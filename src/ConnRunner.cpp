@@ -7,6 +7,7 @@
 #include "ConventionChecker.h"
 #include "LintCollector.h"
 #include "RtlLint.h"
+#include "lint/LintRules.h"
 #include "SourceTextScanner.h"
 #include "WaiverFilter.h"
 
@@ -227,6 +228,10 @@ int connect::runConnWithCompilation(slang::ast::Compilation& compilation,
         auto lint = connect::collectSlangLintIssues(opts.compilationArgs, opts.topModule);
         auto rtl = connect::collectRtlLintIssues(compilation, opts.topModule);
         lint.insert(lint.end(), std::make_move_iterator(rtl.begin()), std::make_move_iterator(rtl.end()));
+        for (auto&& family : {connect::collectProceduralLintIssues(compilation, opts.topModule),
+                              connect::collectStructuralLintIssues(compilation, opts.topModule),
+                              connect::collectStyleLintIssues(compilation, opts.topModule)})
+            lint.insert(lint.end(), family.begin(), family.end());
         issues.insert(issues.end(), std::make_move_iterator(lint.begin()), std::make_move_iterator(lint.end()));
     }
 

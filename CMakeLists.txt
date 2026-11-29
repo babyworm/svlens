@@ -172,6 +172,10 @@ target_link_libraries(svlens-common-lib PUBLIC slang::slang)
 add_library(svlens-conn-lib OBJECT
     src/LintCollector.cpp
     src/RtlLint.cpp
+    src/lint/LintIssue.cpp
+    src/lint/ProceduralLint.cpp
+    src/lint/StructuralLint.cpp
+    src/lint/StyleLint.cpp
     src/ConnRunner.cpp
     src/ConnRunnerUtils.cpp
     src/ConnectionExtractor.cpp

@@ -1,4 +1,5 @@
 #include "RtlLint.h"
+#include "RtlLintUtil.h"
 
 #include "ContinuousAssignment.h"
 
@@ -35,20 +36,13 @@
 
 namespace connect {
 
-namespace {
+namespace lintutil {
 
 using namespace slang::ast;
 using EK = ExpressionKind;
 
 constexpr uint64_t kMaxCaseWidth = 16;
 
-// Ordinal bits [lo, hi] (0 = LSB of the symbol's bitstream) of one symbol.
-struct Slice {
-    const ValueSymbol* sym = nullptr;
-    uint32_t lo = 0;
-    uint32_t hi = 0;
-    uint32_t width() const { return hi - lo + 1; }
-};
 
 uint32_t bitstreamWidth(const Type& type) {
     if (type.isIntegral())
@@ -147,29 +141,15 @@ bool isConstantExpr(const Expression& expr) {
     return constant && *constant;
 }
 
-// A source bit range feeding result bits [offset, offset + width).
-struct SourcePart {
-    Slice src;
-    uint32_t offset = 0;
-    uint32_t width = 0;
-    bool positional = false; // result bit k reads src bit (k - offset)
-};
 
-struct TargetPart {
-    Slice dst;
-    uint32_t offset = 0;
-};
 
 void collectSelectorRefs(const Expression& expr, std::vector<Slice>& refs);
 void collectAllRefs(const Expression& expr, std::vector<Slice>& refs);
 
-// Bits of each formal argument a subroutine body reads, so a call depends only
-// on the argument fields the function uses. Owned by the active Linter.
-struct SubroutineSummary {
-    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> reads; // per formal
-    bool computing = false;
-};
 thread_local std::unordered_map<const SubroutineSymbol*, SubroutineSummary>* gSummaries = nullptr;
+
+SummaryScope::SummaryScope() : previous_(gSummaries) { gSummaries = &summaries_; }
+SummaryScope::~SummaryScope() { gSummaries = previous_; }
 
 const SubroutineSummary* summaryOf(const SubroutineSymbol& subroutine) {
     if (!gSummaries)
@@ -457,7 +437,6 @@ struct Record {
     bool tristate = false;
 };
 
-enum class BlockKind { Combinational, Clocked, Other };
 
 BlockKind classify(const ProceduralBlockSymbol& block) {
     switch (block.procedureKind) {
@@ -493,12 +472,17 @@ BlockKind classify(const ProceduralBlockSymbol& block) {
     }
 }
 
+} // namespace lintutil
+
+namespace {
+
+using namespace slang::ast;
+using namespace lintutil;
+using EK = ExpressionKind;
+
 class Linter {
 public:
-    explicit Linter(const slang::SourceManager* sourceManager) : sourceManager_(sourceManager) {
-        gSummaries = &summaries_;
-    }
-    ~Linter() { gSummaries = nullptr; }
+    explicit Linter(const slang::SourceManager* sourceManager) : sourceManager_(sourceManager) {}
 
     void visitInstance(const InstanceSymbol& instance, const std::string& path) { visitScope(instance.body, path); }
 
@@ -518,7 +502,7 @@ private:
     std::vector<Issue> issues_;
     size_t nextDriver_ = 1;
     const ProceduralBlockSymbol* currentBlock_ = nullptr;
-    std::unordered_map<const SubroutineSymbol*, SubroutineSummary> summaries_;
+    SummaryScope summaryScope_;
     std::set<std::tuple<std::string, std::string, uint64_t>> reported_;
 
     void report(const std::string& rule, const std::string& scope, const std::string& name,

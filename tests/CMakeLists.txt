@@ -6,6 +6,7 @@ add_executable(svlens-tests
     test_synthesizability_checker.cpp
     test_continuous_assignment.cpp
     test_rtl_lint.cpp
+    test_style_lint.cpp
     test_undriven_checker.cpp
     test_protocol_checker.cpp
     test_convention_checker.cpp

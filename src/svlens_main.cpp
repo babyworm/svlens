@@ -408,6 +408,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        connOpts.compilationArgs = connCompilationArgs;
         int connExit = connect::runConnWithCompilation(session.compilation(), connOpts);
         int cdcExit = cdccli::runCdcWithCompilation(session.compilation(), cdcOpts);
 

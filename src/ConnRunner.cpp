@@ -5,6 +5,8 @@
 #include "CommonCli.h"
 #include "ConnRunnerUtils.h"
 #include "ConventionChecker.h"
+#include "LintCollector.h"
+#include "RtlLint.h"
 #include "SourceTextScanner.h"
 #include "WaiverFilter.h"
 
@@ -35,6 +37,7 @@ void connect::printConnUsage() {
         "  --no-check-undriven     Disable undriven input checking\n"
         "  --check-protocol        Enable protocol completeness checking\n"
         "  --check-synth           Enable synthesizability / latch-inference checking (ERROR-gating)\n"
+        "  --check-lint            Enable RTL lint (width loss, drivers, latches, loops, case, dead logic)\n"
         "  --check-convention      Enable naming convention checking\n"
         "  --check-clock-reset     Enable clock/reset topology analysis\n"
         "  --convention <file>     Custom convention rules (YAML, optional)\n"
@@ -122,6 +125,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             opts.checkProtocol = true;
         } else if (arg == "--check-synth") {
             opts.checkSynth = true;
+        } else if (arg == "--check-lint") {
+            opts.checkLint = true;
         } else if (arg == "--check-convention") {
             opts.checkConvention = true;
         } else if (arg == "--check-clock-reset") {
@@ -218,6 +223,13 @@ int connect::runConnWithCompilation(slang::ast::Compilation& compilation,
         return 1;
     }
 
+    if (opts.checkLint) {
+        auto lint = connect::collectSlangLintIssues(opts.compilationArgs, opts.topModule);
+        auto rtl = connect::collectRtlLintIssues(compilation, opts.topModule);
+        lint.insert(lint.end(), std::make_move_iterator(rtl.begin()), std::make_move_iterator(rtl.end()));
+        issues.insert(issues.end(), std::make_move_iterator(lint.begin()), std::make_move_iterator(lint.end()));
+    }
+
     std::vector<connect::Issue> active;
     std::vector<connect::Issue> waived;
     connect::WaiverFilter filter;
@@ -268,5 +280,6 @@ int runConnMain(int argc, char* argv[]) {
         return 1;
     }
 
+    opts.compilationArgs = compilationArgs;
     return connect::runConnWithCompilation(session.compilation(), opts);
 }

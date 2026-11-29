@@ -162,7 +162,12 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const std::vector<Issue>& is
                     (issue.severity == Issue::Severity::ERROR) ? RiskItem::Level::HIGH : RiskItem::Level::MEDIUM;
                 item.reason = "non-synthesizable / latch-prone construct (DC may infer a latch or memory)";
                 break;
-        }
+
+            case Issue::Type::LINT:
+                item.level = RiskItem::Level::MEDIUM;
+                item.reason = "RTL lint finding (width loss, driver, latch, case, or dead-logic hazard)";
+                break;
+            }
 
         result.push_back(std::move(item));
     }

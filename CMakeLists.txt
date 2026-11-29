@@ -170,6 +170,8 @@ target_link_libraries(svlens-common-lib PUBLIC slang::slang)
 
 # conn analysis library
 add_library(svlens-conn-lib OBJECT
+    src/LintCollector.cpp
+    src/RtlLint.cpp
     src/ConnRunner.cpp
     src/ConnRunnerUtils.cpp
     src/ConnectionExtractor.cpp

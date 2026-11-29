@@ -146,6 +146,18 @@ Dependency bootstrap:
 
 ## Current Boundaries
 
+- `svlens conn --check-lint` adds LINT issues. It re-runs slang with
+  `-Weverything` plus dataflow analysis and reports every slang warning as
+  `slang:<option>` (width loss, latches, unassigned/unused signals, implicit
+  nets, case and literal hazards). Structural rules slang lacks are reported
+  as `svlens:<rule>`: `comb-loop` (symbol-level SCC confirmed at bit level,
+  with positional struct patterns, per-function argument summaries, and
+  constant-branch pruning), `blocking-in-ff`, `nonblocking-in-comb`,
+  `case-incomplete`, and `multi-driven` (tri-state excluded). On the pinned
+  OpenTitan SoC the only svlens findings are the two dual-port RAM models
+  that write one memory from two always blocks. A fault-injection catalog of
+  246 cases from Verilator, slang, Yosys, Verible, svlint, and Icarus is
+  detected at 165/246; most remaining misses are style rules.
 - Net declaration assignments (`wire w = expr;`) are continuous assignments
   in conn, CDC, and metrics, so they keep connections, CDC glitch/clock/reset
   paths, and transform cones that the equivalent `assign` keeps. They also

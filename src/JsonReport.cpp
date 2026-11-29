@@ -95,6 +95,8 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         uint32_t column = issue.columnNumber;
         // An explicit issue line can originate from a different syntax node;
         // do not pair it with the port declaration's filename.
+        if (!issue.file.empty())
+            out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(issue.file));
         if (data.sourceManager && issue.port.location.valid() && issue.lineNumber == 0) {
             const auto& manager = *data.sourceManager;
             const std::string filename(manager.getFileName(issue.port.location));

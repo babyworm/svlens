@@ -9,9 +9,7 @@
 
 namespace svlens {
 
-namespace {
-
-std::vector<std::string> expandFilelists(const std::vector<std::string>& args) {
+std::vector<std::string> CompilationSession::expandFilelists(const std::vector<std::string>& args) {
     std::vector<std::string> expanded;
     if (args.empty())
         return expanded;
@@ -54,8 +52,6 @@ std::vector<std::string> expandFilelists(const std::vector<std::string>& args) {
 
     return expanded;
 }
-
-} // namespace
 
 bool CompilationSession::fail(std::string_view message, std::string* errorMessage) {
     if (errorMessage)

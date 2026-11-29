@@ -22,6 +22,9 @@ struct ConnCliOptions {
     bool checkConvention = false;
     bool checkClockReset = false;
     bool checkSynth = false;
+    bool checkLint = false;
+    // Original compilation arguments; --check-lint re-runs slang with -Weverything.
+    std::vector<std::string> compilationArgs;
     std::string conventionFile;
     std::string userRulesFile;
     std::string expectFile;

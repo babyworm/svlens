@@ -18,7 +18,8 @@ struct Issue {
         CONVENTION,
         EXPECT_MISSING,
         EXPECT_FORBIDDEN,
-        SYNTH_RISK
+        SYNTH_RISK,
+        LINT
     };
 
     enum class Severity {
@@ -38,6 +39,9 @@ struct Issue {
     uint32_t lineNumber = 0;
     uint32_t columnNumber = 0;
     std::string ruleId; // optional user-defined checker ID
+    // Source file for issues located outside the analyzed compilation's
+    // source manager (e.g. lint findings); used with lineNumber/columnNumber.
+    std::string file;
 
     static const char* typeToString(Type t) {
         switch (t) {
@@ -51,7 +55,9 @@ struct Issue {
             case Type::EXPECT_FORBIDDEN: return "EXPECT_FORBIDDEN";
             case Type::SYNTH_RISK:
                 return "SYNTH_RISK";
-        }
+            case Type::LINT:
+                return "LINT";
+            }
         return "UNKNOWN";
     }
 

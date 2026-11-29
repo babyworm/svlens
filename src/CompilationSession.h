@@ -26,6 +26,9 @@ public:
 
     const slang::ast::InstanceSymbol* findTopInstance(std::string_view topName) const;
 
+    // Expands svlens -f/-F filelists into plain slang driver arguments.
+    static std::vector<std::string> expandFilelists(const std::vector<std::string>& args);
+
 private:
     static bool fail(std::string_view message, std::string* errorMessage);
 

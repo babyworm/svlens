@@ -21,9 +21,16 @@ Issue makeLintIssue(const std::string& rule, const std::string& scope, const std
 // case labels, loops, initial blocks, FSM state reachability.
 std::vector<Issue> collectProceduralLintIssues(slang::ast::Compilation& compilation, const std::string& top);
 
-// Structure and expressions: partial drives/reads, port usage and ordering,
-// implicit nets, widths/shifts/indices, constants, functions, naming.
+// Structure: partial drives/reads, port usage and ordering, implicit nets,
+// tri-states, functions, hierarchy, naming.
 std::vector<Issue> collectStructuralLintIssues(slang::ast::Compilation& compilation, const std::string& top);
+
+// Expressions: widths, shifts, indices, literals, constant comparisons.
+std::vector<Issue> collectExpressionLintIssues(slang::ast::Compilation& compilation, const std::string& top);
+
+// Clock and reset structure (no SDC): reset synchronization, polarity,
+// sync/async mixing, reset-domain crossings, clocks used as data and back.
+std::vector<Issue> collectResetClockLintIssues(slang::ast::Compilation& compilation, const std::string& top);
 
 // Syntax-level style rules from svlint/Verible that indicate defect risk.
 std::vector<Issue> collectStyleLintIssues(slang::ast::Compilation& compilation, const std::string& top);

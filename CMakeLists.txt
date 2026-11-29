@@ -176,6 +176,8 @@ add_library(svlens-conn-lib OBJECT
     src/lint/ProceduralLint.cpp
     src/lint/StructuralLint.cpp
     src/lint/StyleLint.cpp
+    src/lint/ExpressionLint.cpp
+    src/lint/ResetClockLint.cpp
     src/ConnRunner.cpp
     src/ConnRunnerUtils.cpp
     src/ConnectionExtractor.cpp

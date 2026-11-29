@@ -2130,6 +2130,57 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
     CHECK(graph.bitFlowGapReasons.at("unresolved_source_range") >= 1);
 }
 
+TEST_CASE("Extractor: net declaration assignments are continuous connections", "[extractor][assign][net]") {
+    auto result = compileFile("sv/net_decl_assignment.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "net_decl_assignment_top");
+    const auto graph = extractor.extract();
+
+    bool foundWholeCopy = false;
+    bool foundLowSlice = false;
+    bool foundVariableInitializer = false;
+    for (const auto& conn : graph.connections) {
+        const auto source = conn.source.fullPath();
+        const auto dest = conn.dest.fullPath();
+        if (source == "net_decl_assignment_top.u_src.o_data" && dest == "net_decl_assignment_top.u_copied.i_data") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            foundWholeCopy = true;
+        }
+        if (source == "net_decl_assignment_top.u_src.o_data" && dest == "net_decl_assignment_top.u_low.i_data" &&
+            conn.sourceBits && conn.destBits) {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 3);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            foundLowSlice = true;
+        }
+        if (dest == "net_decl_assignment_top.u_snapshot.i_data")
+            foundVariableInitializer = true;
+    }
+    CHECK(foundWholeCopy);
+    CHECK(foundLowSlice);
+    // A variable initializer runs once at time zero; it is not a driver.
+    CHECK_FALSE(foundVariableInitializer);
+}
+
+TEST_CASE("Extractor: net declaration reads bind whole-interface members", "[extractor][assign][net][interface]") {
+    auto result = compileFile("sv/net_decl_interface_consumer.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "net_decl_interface_consumer_top");
+    const auto graph = extractor.extract();
+
+    bool foundMemberRead = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() == "net_decl_interface_consumer_top.u_src.o" &&
+            conn.dest.fullPath() == "net_decl_interface_consumer_top.u_cons.bus.a") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            foundMemberRead = true;
+        }
+    }
+    CHECK(foundMemberRead);
+}
+
 TEST_CASE("Extractor: packed selections inside unpacked elements keep their owning element",
           "[extractor][slice][array]") {
     auto result = compileFile("sv/mixed_array_selection.sv");

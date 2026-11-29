@@ -1,4 +1,5 @@
 #include "ConnectionExtractor.h"
+#include "ContinuousAssignment.h"
 #include "StyleSyntaxScanner.h"
 
 #include <slang/ast/Expression.h>
@@ -420,7 +421,8 @@ std::optional<InterfaceMemberRange> directInterfaceMemberRange(const slang::ast:
 // local use from the child's elaborated assignments and control expressions.
 // Unused members are omitted, avoiding fabricated links across the bundle.
 std::unordered_map<const slang::ast::Symbol*, InterfaceUsage>
-scanInterfaceUsage(const slang::ast::InstanceSymbol& child, const slang::ast::InstanceSymbol& iface) {
+scanInterfaceUsage(const slang::ast::InstanceSymbol& child, const slang::ast::InstanceSymbol& iface,
+                   svlens::ContinuousAssignmentCache& continuousAssignments) {
     std::unordered_map<const slang::ast::Symbol*, InterfaceUsage> usage;
     for (const auto& member : iface.body.members()) {
         if (member.kind == slang::ast::SymbolKind::Net || member.kind == slang::ast::SymbolKind::Variable)
@@ -499,10 +501,8 @@ scanInterfaceUsage(const slang::ast::InstanceSymbol& child, const slang::ast::In
 
     auto scanScope = [&](auto&& self, const slang::ast::Scope& scope) -> void {
         for (const auto& member : scope.members()) {
-            if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
-                const auto& expr = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
-                if (expr.kind == slang::ast::ExpressionKind::Assignment)
-                    scanAssignment(expr.as<slang::ast::AssignmentExpression>());
+            if (const auto* assignment = continuousAssignments(member)) {
+                scanAssignment(*assignment);
             } else if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
                 const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
                 auto visitor = slang::ast::makeVisitor(
@@ -1533,7 +1533,8 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                 processChildInstance(member.as<slang::ast::InstanceSymbol>(), scopePath);
                 break;
             case slang::ast::SymbolKind::ContinuousAssign:
-                processContinuousAssign(member.as<slang::ast::ContinuousAssignSymbol>(), scopePath);
+                if (const auto* assignment = continuousAssignments_(member))
+                    processContinuousAssign(*assignment, scopePath);
                 break;
             case slang::ast::SymbolKind::ProceduralBlock:
                 processProceduralBlock(member.as<slang::ast::ProceduralBlockSymbol>(), scopePath);
@@ -1624,6 +1625,8 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                         graph_.styleObservations.push_back(std::move(obs));
                     }
                 }
+                if (const auto* assignment = continuousAssignments_(member))
+                    processContinuousAssign(*assignment, scopePath);
                 break;
             }
             case slang::ast::SymbolKind::GenerateBlock: {
@@ -1863,7 +1866,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 }
             } else if (ifaceSym && ifaceSym->kind == slang::ast::SymbolKind::Instance) {
                 const auto& iface = ifaceSym->as<slang::ast::InstanceSymbol>();
-                const auto usage = scanInterfaceUsage(childInst, iface);
+                const auto usage = scanInterfaceUsage(childInst, iface, continuousAssignments_);
                 for (const auto& member : iface.body.members()) {
                     const auto it = usage.find(&member);
                     if (it == usage.end() || (!it->second.read && !it->second.written))
@@ -2042,13 +2045,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
     }
 }
 
-void ConnectionExtractor::processContinuousAssign(const slang::ast::ContinuousAssignSymbol& assignSym,
-                                                    const std::string& scopePath) {
-    auto& assignExpr = assignSym.getAssignment();
-    if (assignExpr.kind != slang::ast::ExpressionKind::Assignment)
-        return;
-
-    auto& assign = assignExpr.as<slang::ast::AssignmentExpression>();
+void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentExpression& assign,
+                                                  const std::string& scopePath) {
     // Round 39 US-39B: any continuous assign means this module has
     // combinational logic context -- set flag before early returns.
     has_comb_context_ = true;

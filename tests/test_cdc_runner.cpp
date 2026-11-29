@@ -1006,3 +1006,54 @@ TEST_CASE("CdcRunner: --strict elevates CAUTION-only fixture to non-zero exit",
     int rc_on = cdccli::runCdcWithCompilation(session.compilation(), opts_on);
     CHECK(rc_on != 0);
 }
+
+TEST_CASE("CdcRunner: net declaration assignments keep CDC paths visible", "[cdc][runner][net_decl]") {
+    // Fixtures 53-55 mirror `assign`-based goldens (05, 21, 19) but write the
+    // intermediate signal as `wire w = expr;`; 56 drives a non-ANSI output port
+    // that way. A net declaration assignment is continuous, so the same rule
+    // must fire on the same crossing. Fixture 57 is the variable-initializer
+    // negative: `logic v = expr;` runs once and must not create a path.
+    struct Case {
+        const char* fixture;
+        const char* top;
+        int exitCode;
+        const char* rule;
+        const char* source;
+        const char* dest;
+    };
+    const Case cases[] = {
+        {"53_net_decl_comb_before_sync.sv", "net_decl_comb_before_sync", 0, "Ac_cdc02", "net_decl_comb_before_sync.q_a",
+         "net_decl_comb_before_sync.sync_ff1"},
+        {"54_net_decl_clock_mux.sv", "net_decl_clock_mux", 1, "Ac_cdc05", "clk_mux", "net_decl_clock_mux.q"},
+        {"55_net_decl_reset_alias.sv", "net_decl_reset_alias", 0, "Ac_cdc06", "net_decl_reset_alias.rst_gen_q",
+         "net_decl_reset_alias.consumer_q"},
+        {"56_net_decl_output_port_chase.sv", "net_decl_output_port_chase", 0, "Ac_cdc01",
+         "net_decl_output_port_chase.u_src.ff_q", "net_decl_output_port_chase.s1"},
+        {"57_neg_variable_initializer_before_sync.sv", "neg_variable_initializer_before_sync", 0, nullptr, nullptr,
+         nullptr},
+    };
+    for (const auto& c : cases) {
+        INFO(c.fixture);
+        connect::CompilationSession session;
+        std::vector<std::string> args = {"test", cdcFixture(c.fixture)};
+        REQUIRE(session.compile(args));
+        const auto out = fs::temp_directory_path() / (std::string("svlens_cdc_net_decl_") + c.top);
+        fs::remove_all(out);
+        cdccli::CdcCliOptions opts;
+        opts.topModule = c.top;
+        opts.outputDir = out.string();
+        opts.format = "json";
+        CHECK(cdccli::runCdcWithCompilation(session.compilation(), opts) == c.exitCode);
+        std::ifstream file(out / "cdc_report.json");
+        REQUIRE(file.good());
+        const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        if (!c.rule) {
+            CHECK(json.find("\"id\": \"") == std::string::npos);
+            continue;
+        }
+        // Only crossing records place "source" and "dest" side by side.
+        CHECK(json.find(std::string("\"source\": \"") + c.source + "\", \"dest\": \"" + c.dest + "\"") !=
+              std::string::npos);
+        CHECK(json.find(std::string("\"rule\": \"") + c.rule + "\"") != std::string::npos);
+    }
+}

@@ -1,8 +1,8 @@
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/ast_utils.h"
+#include "ContinuousAssignment.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
-#include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
@@ -118,6 +118,9 @@ static void buildWireToFFMap(
     const std::unordered_map<std::string, FFNode*>& output_map,
     std::unordered_map<std::string, FFNode*>& wire_map)
 {
+    // The per-port scan below revisits every child member; build each net
+    // declaration assignment once instead of once per output port.
+    svlens::ContinuousAssignmentCache continuousAssignments;
     for (auto& member : inst.body.members()) {
         if (member.kind != slang::ast::SymbolKind::Instance) continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
@@ -148,12 +151,10 @@ static void buildWireToFFMap(
             // wire still resolves back to the underlying FF.
             std::string port_name(conn->port.name);
             for (auto& child_member : child.body.members()) {
-                if (child_member.kind != slang::ast::SymbolKind::ContinuousAssign)
+                const auto* continuous = continuousAssignments(child_member);
+                if (!continuous)
                     continue;
-                auto& ca = child_member.as<slang::ast::ContinuousAssignSymbol>();
-                auto& ca_expr = ca.getAssignment();
-                if (ca_expr.kind != slang::ast::ExpressionKind::Assignment) continue;
-                auto& assign_expr = ca_expr.as<slang::ast::AssignmentExpression>();
+                auto& assign_expr = *continuous;
                 if (assign_expr.left().kind != slang::ast::ExpressionKind::NamedValue)
                     continue;
                 std::string lhs_name(
@@ -445,12 +446,9 @@ static void collectContinuousAssigns(
     std::unordered_map<std::string, std::vector<std::string>>& cont_assigns)
 {
     for (auto& member : inst.body.members()) {
-        if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
-            // ContinuousAssignSymbol has getAssignment() that returns an Assignment expression
-            auto& ca = member.as<slang::ast::ContinuousAssignSymbol>();
-            auto& assignRaw = ca.getAssignment();
-            if (assignRaw.kind != slang::ast::ExpressionKind::Assignment) continue;
-            auto& assign_expr = assignRaw.as<slang::ast::AssignmentExpression>();
+        // `assign w = expr;` and `wire w = expr;` both drive w continuously.
+        if (const auto* continuous = svlens::continuousAssignment(member)) {
+            auto& assign_expr = *continuous;
             std::string lhs_name;
             if (assign_expr.left().kind == slang::ast::ExpressionKind::NamedValue) {
                 lhs_name = std::string(

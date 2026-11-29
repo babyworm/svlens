@@ -37,6 +37,15 @@ TEST_CASE("SynthesizabilityChecker: variable-index partial regfile write + comb 
     CHECK(issues[0].detail.find("latch/memory") != std::string::npos);
 }
 
+TEST_CASE("SynthesizabilityChecker: net declaration read of a partial regfile write is ERROR", "[synth][net]") {
+    auto issues = runSynthCheck("latch_regfile_net_decl_read.sv", "latch_regfile_net_decl_read");
+    REQUIRE(issues.size() == 1);
+    CHECK(issues[0].type == Issue::Type::SYNTH_RISK);
+    CHECK(issues[0].severity == Issue::Severity::ERROR);
+    CHECK(issues[0].port.portName == "mem");
+    CHECK(issues[0].detail.find("ELAB-978") != std::string::npos);
+}
+
 TEST_CASE("SynthesizabilityChecker: explicit full next-state register file is clean", "[synth]") {
     auto issues = runSynthCheck("latch_regfile_fixed.sv", "latch_regfile_fixed");
     CHECK(issues.empty());

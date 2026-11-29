@@ -162,6 +162,7 @@ endif()
 add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
     src/CompilationSession.cpp
+    src/ContinuousAssignment.cpp
     src/cdc/filelist_parser.cpp
 )
 target_include_directories(svlens-common-lib PUBLIC src include)

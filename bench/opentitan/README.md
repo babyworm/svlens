@@ -103,6 +103,12 @@ The constant-arm promotion fix adds another 333 approximate rows with no
 removals, for 97,550 SoC connections and 25,545 gaps. The same 20 sampled IDs
 remain confirmed, and 39 positive / seven negative path gates pass. Most rows
 remain individually unadjudicated; see the [patch snapshot](../../docs/benchmarks/opentitan-2026-11-16.md).
+Net declaration assignments (`wire w = expr;`) are now continuous drivers.
+The two in `pwm_cdc.sv` add 176 direct register-to-synchronizer rows with no
+removals, for 97,726 SoC connections and unchanged gaps; two exact-range
+references raise the positive gates to 41/41 while the 20 sampled IDs stay
+confirmed under a new population hash. See the
+[net declaration snapshot](../../docs/benchmarks/opentitan-2026-11-30.md).
 
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional

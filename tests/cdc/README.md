@@ -91,6 +91,22 @@ handshake -- see fixture 08 (gray_fifo_ptr) and 07 (handshake_req_ack).
 | `24_genfor_module_sync` | per-bit sync MODULE INSTANCE inside generate-for (4 CAUT Ac_cdc04) |
 | `26_genfor_in_wrapper_clock_inherit` | clock-inheritance + per-bit gen_sync (4 CAUT Ac_cdc04) |
 
+## Net declaration assignments (resolved)
+
+`wire w = expr;` is a continuous assignment, but slang stores it as the
+net's initializer rather than as an `assign` item. Each fixture below
+rewrites one signal of an `assign`-based golden in that form and must
+produce the same rule on the same path. Variable initializers such as
+`logic v = expr;` run once and are not treated as drivers.
+
+| Fixture | Mirrors | Expected |
+|---------|---------|----------|
+| `53_net_decl_comb_before_sync` | `05_comb_before_sync` | 1 CAUT `Ac_cdc02` |
+| `54_net_decl_clock_mux` | `21_clock_mux` | 1 VIOL `Ac_cdc05` |
+| `55_net_decl_reset_alias` | `19_missing_reset_sync` plus a reset rename | 1 CAUT `Ac_cdc06` |
+| `56_net_decl_output_port_chase` | non-ANSI `output q; wire q = ff_q;` child | 1 INFO `Ac_cdc01` (two_ff) |
+| `57_neg_variable_initializer_before_sync` | `53` with `logic v = expr;` | 0/0/0 (negative) |
+
 ## Cross-instance synchronizer recognition (resolved)
 
 | Fixture | Pattern |

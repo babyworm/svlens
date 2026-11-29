@@ -452,6 +452,21 @@ known_connections:
     source_bits: {low: 0, high: 0}
     dest_bits: {low: 0, high: 0}
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
+  # Net declaration assignments (`wire w = expr;`) drive continuously, both
+  # at module scope and inside a generate loop.
+  - source: top_earlgrey.u_pwm_aon.u_reg.reg2hw[536:0]
+    dest: top_earlgrey.u_pwm_aon.u_pwm_core.u_pwm_cdc.u_common_sync1.d_i[31:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 504, high: 535}
+    dest_bits: {low: 0, high: 31}
+    evidence: pwm_cdc.sv:18-20,35-38; pwm_reg_pkg.sv:79
+  - source: top_earlgrey.u_pwm_aon.u_reg.reg2hw[536:0]
+    dest: top_earlgrey.u_pwm_aon.u_pwm_core.u_pwm_cdc.gen_chan_cdc[1].u_common_sync2.d_i[83:0]
+    kind: direct
+    source_bits: {low: 32, high: 63}
+    dest_bits: {low: 0, high: 31}
+    evidence: pwm_cdc.sv:58-66,85-88; pwm_reg_pkg.sv:84
 
 # The evaluator also requires both endpoints to occur individually in report
 # rows, so an absent pair cannot pass merely because a port was never seen.

@@ -4,6 +4,7 @@ add_executable(svlens-tests
     test_type_checker.cpp
     test_dangling_checker.cpp
     test_synthesizability_checker.cpp
+    test_continuous_assignment.cpp
     test_undriven_checker.cpp
     test_protocol_checker.cpp
     test_convention_checker.cpp

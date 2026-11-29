@@ -13,6 +13,10 @@
 
 #include <string>
 
+namespace slang::ast {
+class AssignmentExpression;
+} // namespace slang::ast
+
 namespace metrics {
 
 class TransformExtractor {
@@ -27,8 +31,8 @@ private:
     void visitScope(const slang::ast::Scope& scope,
                     const std::string& scopePath);
 
-    void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& sym,
-                                 const std::string& scopePath);
+    // Handles both `assign` items and net declaration assignments.
+    void processContinuousAssign(const slang::ast::AssignmentExpression& assign, const std::string& scopePath);
 
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& scopePath);

@@ -378,5 +378,28 @@ assert 0 < cost('y_and') < cost('y_add') < cost('y_mul'), roots
 " || { echo "FAIL: gate cost proxy" >&2; exit 1; }
 echo "PASS: gate cost proxy"
 
+# ============================================================
+# Test 24: net declaration assignments contribute continuous cones
+# ============================================================
+"$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone_net_decl.sv --top simple_cone \
+    -o "$OUTDIR/net_decl" >/dev/null 2>&1
+"$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/net_decl_ref" >/dev/null 2>&1
+"$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone_var_init.sv --top simple_cone \
+    -o "$OUTDIR/var_init" >/dev/null 2>&1
+python3 -c "
+import json
+keys = ('raw_node_count', 'logic_depth_est', 'gate_cost_proxy', 'source_inputs', 'approximate')
+roots = lambda path: {root['root_id']: root for root in json.load(open(path))['roots']}
+net = roots('$OUTDIR/net_decl/metrics_report.json')
+ref = roots('$OUTDIR/net_decl_ref/metrics_report.json')
+var = roots('$OUTDIR/var_init/metrics_report.json')
+for name in ('y', 'z'):
+    assert {k: net[name][k] for k in keys} == {k: ref[name][k] for k in keys}, (name, net[name], ref[name])
+# Variable initializers run once: sum/diff stay leaves of y; z is unaffected.
+assert var['y']['raw_node_count'] < ref['y']['raw_node_count'], (var['y'], ref['y'])
+assert {k: var['z'][k] for k in keys} == {k: ref['z'][k] for k in keys}, (var['z'], ref['z'])
+" || { echo "FAIL: net declaration assignment cones" >&2; exit 1; }
+echo "PASS: net declaration assignment cones"
+
 echo ""
-echo "PASS: all 23 metrics feature tests"
+echo "PASS: all 24 metrics feature tests"

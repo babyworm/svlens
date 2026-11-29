@@ -81,10 +81,20 @@ static bool isInSkippedContext(const slang::syntax::SyntaxNode& node) {
 static bool isInRtlContext(const slang::syntax::SyntaxNode& node) {
     using slang::syntax::SyntaxKind;
     const slang::syntax::SyntaxNode* cur = node.parent;
+    bool inInitializer = false;
     for (int depth = 0; depth < kAncestorWalkDepth && cur; ++depth, cur = cur->parent) {
         switch (cur->kind) {
             case SyntaxKind::ContinuousAssign:
                 return true;
+            // `wire w = expr;` is a continuous assignment, so its initializer
+            // is RTL like the right-hand side of `assign`. Net delays and
+            // variable initializers are not.
+            case SyntaxKind::EqualsValueClause:
+                inInitializer = true;
+                break;
+            case SyntaxKind::NetDeclaration:
+            case SyntaxKind::UserDefinedNetDeclaration:
+                return inInitializer;
             case SyntaxKind::AssignmentExpression:
                 return true;
             case SyntaxKind::NamedPortConnection:

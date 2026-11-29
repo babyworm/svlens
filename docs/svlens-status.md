@@ -146,6 +146,15 @@ Dependency bootstrap:
 
 ## Current Boundaries
 
+- Net declaration assignments (`wire w = expr;`) are continuous assignments
+  in conn, CDC, and metrics, so they keep connections, CDC glitch/clock/reset
+  paths, and transform cones that the equivalent `assign` keeps. They also
+  count as combinational reads for `--check-synth` latch inference and as
+  RTL context for `--check-convention` literal and `_d`/`_q` checks, so those
+  gates can now report findings that were previously missed. Variable
+  initializers (`logic v = expr;`) run once and are not drivers. The pinned
+  OpenTitan SoC has two, both in `pwm_cdc.sv`; see the
+  [net declaration snapshot](benchmarks/opentitan-2026-11-30.md).
 - Modport members have per-signal edges and width checking; directly used
   whole-interface members gain direction-aware approximate edges. Direct
   constant bit/part selects of an integral member now preserve only the
@@ -437,7 +446,10 @@ Dependency bootstrap:
   The constant-arm promotion fix subsequently adds 333 approximate rows
   without removing earlier rows, for 97,550 connections and 25,545 gaps.
   The same 20 sampled IDs remain confirmed; 39/39 selected positive and 7/7
-  negative gates pass. Most report rows are not individually adjudicated. The
+  negative gates pass. Treating net declaration assignments as continuous
+  then adds 176 direct PWM register-to-synchronizer rows with no removals,
+  for 97,726 connections; two exact-range references bring positive gates to
+  41/41 ([snapshot](benchmarks/opentitan-2026-11-30.md)). Most report rows are not individually adjudicated. The
   lockstep buffer bit index was independently checked by summing 30 operand
   widths. The evaluator gates annotation freshness and contradictions;
   the sample is too small and correlated to estimate whole-SoC precision or

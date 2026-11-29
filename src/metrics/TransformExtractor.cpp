@@ -1,4 +1,5 @@
 #include "TransformExtractor.h"
+#include "ContinuousAssignment.h"
 
 #include <filesystem>
 #include <system_error>
@@ -107,8 +108,9 @@ void TransformExtractor::visitScope(const slang::ast::Scope& scope,
     for (auto& member : scope.members()) {
         switch (member.kind) {
             case slang::ast::SymbolKind::ContinuousAssign:
-                processContinuousAssign(
-                    member.as<slang::ast::ContinuousAssignSymbol>(), scopePath);
+            case slang::ast::SymbolKind::Net:
+                if (const auto* assignment = svlens::continuousAssignment(member))
+                    processContinuousAssign(*assignment, scopePath);
                 break;
 
             case slang::ast::SymbolKind::ProceduralBlock:
@@ -158,10 +160,8 @@ void TransformExtractor::visitScope(const slang::ast::Scope& scope,
     }
 }
 
-void TransformExtractor::processContinuousAssign(
-    const slang::ast::ContinuousAssignSymbol& sym,
-    const std::string& scopePath) {
-    auto& assign = sym.getAssignment().as<slang::ast::AssignmentExpression>();
+void TransformExtractor::processContinuousAssign(const slang::ast::AssignmentExpression& assign,
+                                                 const std::string& scopePath) {
     auto& lhs = assign.left();
     auto& rhs = assign.right();
 

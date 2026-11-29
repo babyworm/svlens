@@ -106,6 +106,29 @@ TEST_CASE("ConnRunner: modport-width paired fixtures stay deterministic",
     CHECK(fs::exists(out_neg / "connect_report.json"));
 }
 
+TEST_CASE("ConnRunner: bare literals in net declaration assignments are RTL context",
+          "[conn][runner][convention][net]") {
+    auto result = testutils::compileFile("sv/net_decl_width_literal.sv");
+    REQUIRE(result);
+    const auto out = uniqueTempDir("conn_net_decl_width_literal");
+    fs::remove_all(out);
+    connect::ConnCliOptions opts;
+    opts.topModule = "net_decl_width_literal";
+    opts.format = "json";
+    opts.outputDir = out.string();
+    opts.checkConvention = true;
+    connect::runConnWithCompilation(*result.compilation, opts);
+    std::ifstream ifs(out / "connect_report.json");
+    const std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    // `assign z_o = b_i + 3` and `wire w = a_i + 5` only; the net delay `#2`
+    // and the variable initializer literal stay unflagged.
+    size_t literals = 0;
+    for (size_t at = body.find("bare integer literal"); at != std::string::npos;
+         at = body.find("bare integer literal", at + 1))
+        ++literals;
+    CHECK(literals == 2);
+}
+
 TEST_CASE("ConnRunner: lowRISC-style YAML produces expected INFO violations",
           "[conn][runner][lowrisc_style]") {
     // Round 36: end-to-end exercise of the lowRISC-style convention

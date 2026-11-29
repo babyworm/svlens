@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConnectionGraph.h"
+#include "ContinuousAssignment.h"
 #include <slang/ast/Compilation.h>
 #include <slang/ast/Statement.h>
 #include <slang/ast/symbols/MemberSymbols.h>
@@ -44,8 +45,8 @@ private:
     void processChildInstance(const slang::ast::InstanceSymbol& childInst,
                               const std::string& scopePath);
 
-    void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& assignSym,
-                                 const std::string& scopePath);
+    // Handles both `assign` items and net declaration assignments.
+    void processContinuousAssign(const slang::ast::AssignmentExpression& assign, const std::string& scopePath);
 
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& scopePath);
@@ -144,6 +145,8 @@ private:
     void scanIncompleteCombAssignments(const slang::ast::ProceduralBlockSymbol& block, const std::string& scopePath);
 
     slang::ast::Compilation& compilation_;
+    // Interface-usage scans revisit child scopes once per interface port.
+    svlens::ContinuousAssignmentCache continuousAssignments_;
     std::string topModule_;
     int maxDepth_;
     bool captureDeclarations_;

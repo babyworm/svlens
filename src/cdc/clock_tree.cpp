@@ -1,4 +1,5 @@
 #include "sv-cdccheck/clock_tree.h"
+#include "ContinuousAssignment.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -103,13 +104,13 @@ void scanInstanceForUnsafeClockDrivers(
         }
     }
 
-    // Walk continuous assigns: `assign <clock_lhs> = <comb_rhs>;`.
+    // Walk continuous assigns: `assign <clock_lhs> = <comb_rhs>;` and the
+    // equivalent net declaration `wire <clock_lhs> = <comb_rhs>;`.
     for (auto& member : inst.body.members()) {
-        if (member.kind != slang::ast::SymbolKind::ContinuousAssign) continue;
-        auto& ca = member.as<slang::ast::ContinuousAssignSymbol>();
-        auto& assignRaw = ca.getAssignment();
-        if (assignRaw.kind != slang::ast::ExpressionKind::Assignment) continue;
-        auto& assign = assignRaw.as<slang::ast::AssignmentExpression>();
+        const auto* continuous = svlens::continuousAssignment(member);
+        if (!continuous)
+            continue;
+        auto& assign = *continuous;
         if (assign.left().kind != slang::ast::ExpressionKind::NamedValue) continue;
         std::string lhs = std::string(
             assign.left().as<slang::ast::NamedValueExpression>().symbol.name);
@@ -700,11 +701,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         }
 
         for (const auto& member : scope.members()) {
-            if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
-                const auto& assign = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
-                if (assign.kind != slang::ast::ExpressionKind::Assignment)
-                    continue;
-                const auto& expr = assign.as<slang::ast::AssignmentExpression>();
+            if (const auto* continuous = svlens::continuousAssignment(member)) {
+                const auto& expr = *continuous;
                 auto lhs = directAliasPathFromExpr(expr.left(), path);
                 auto rhs = directAliasPathFromExpr(expr.right(), path);
                 if (!lhs.empty() && !rhs.empty())

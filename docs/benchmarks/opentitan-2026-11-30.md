@@ -236,3 +236,31 @@ The probe pins the functional mux, scan bypass and clock gate at
 `spi_device.sv:492–515`. With a missing setting, opposite selection or
 closed gate, the TX pointer violation remains. The stock period and untimed
 reports are identical to their pre-feature results.
+
+### Final operator and port verification (December 1)
+
+Earlgrey reports **126,141 connection rows**, zero connectivity errors,
+8,464 warnings and 25,465 positional-flow gaps. The corresponding
+pre-qualification build that already included unpacked arrays reported
+128,079 rows. The only differences were unranged approximate connections.
+
+| Change from the array build | Rows | Evidence |
+| --- | ---: | --- |
+| Added inline port dependencies | 2,942 | Matched by endpoint and kind against independent replay of elaborated pin bindings and register write or scan qualifiers. |
+| Added AES/CSRNG S-box enable and acknowledge dependencies | 80 | `aes_key_expand.sv:209–217,398–418` and `aes_sub_bytes.sv:36–68`; the buffered encodings 011 and 100 yield opposite results at the comparison input (`aes_pkg.sv:144–145,322–323`). |
+| Withheld paths masked in the independent binary analysis | 3,793 | Includes the mutually masked pinmux read strobe and the shadow Ibex stall path. |
+| Withheld paths without an independently established local binary effect in the original audit | 1,160 | Includes both SPI host address-to-error returns. The routed address can only name the one-word window; widening each window by one aligned word restores both rows. |
+| Withheld paths with a local pin witness | 7 | The USB indexed endpoint-done path and six register-adapter feedback paths in AON timer and lifecycle TAP remain outside the bounded producer/caller proof. |
+
+The final report retains 9,509 of the 9,516 independently witnessed local
+operator pairs. The structural report does not prove global sequential
+reachability. The reproducible connection sample has 20 confirmed, zero
+contradicted and zero unresolved entries. All 41 required SoC connection
+checks and seven forbidden-pair checks pass. The HMAC socket probe checks
+the low 107 bits of its flattened 214-bit port.
+
+The stock CDC report has 368 crossings (eight violations, 344 cautions,
+16 information findings). The period SDC has 375 crossings. Adding the
+opt-in firmware clock-mode constraints gives 373 crossings and seven
+violations. Removing a required constraint, selecting scan, choosing the
+opposite clock or closing the gate retains the pointer violation.

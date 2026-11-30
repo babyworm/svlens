@@ -1,6 +1,15 @@
 # svlens Implementation Status
 
-Updated: 2026-10-16
+Updated December 1, 2026
+
+## December 1 verification
+
+The default CLI passes 249 public-tool mutant/control comparisons and 217
+structural comparisons. Regression coverage includes case-arm captures,
+floating child inputs, generated clocks and drivers, computed interface
+members, guarded data captures, input-delay reach, fast-to-slow one-shots,
+and unpacked array lanes. The Earlgrey sample and control experiments are
+recorded in the [benchmark results](benchmarks/opentitan-2026-11-30.md).
 
 ## Summary
 

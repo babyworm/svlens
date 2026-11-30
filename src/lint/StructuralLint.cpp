@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -291,9 +292,10 @@ public:
             collectSelectorRefs(expr, selectors);
             if (!slice || slice->width() > 8 || !selectors.empty())
                 return false;
-            if (!indexOf(*slice)) {
-                leaves_.push_back({*slice, bits_});
-                bits_ += slice->width();
+            // One leaf per symbol bit, so `sel` and `sel[1]` share a variable.
+            for (uint32_t bit = slice->lo; bit <= slice->hi; ++bit) {
+                if (!indexOf(slice->sym, bit))
+                    leaves_.push_back({slice->sym, bit, bits_++});
             }
             return bits_ <= 16;
         }
@@ -330,17 +332,17 @@ public:
 
 private:
     struct Leaf {
-        Slice slice;
+        const ValueSymbol* sym;
+        uint32_t bit;
         uint32_t offset;
     };
     std::vector<Leaf> leaves_;
     uint32_t bits_ = 0;
 
-    std::optional<size_t> indexOf(const Slice& slice) const {
-        for (size_t i = 0; i < leaves_.size(); ++i) {
-            const auto& l = leaves_[i].slice;
-            if (l.sym == slice.sym && l.lo == slice.lo && l.hi == slice.hi)
-                return i;
+    std::optional<uint32_t> indexOf(const ValueSymbol* sym, uint32_t bit) const {
+        for (const auto& leaf : leaves_) {
+            if (leaf.sym == sym && leaf.bit == bit)
+                return leaf.offset;
         }
         return std::nullopt;
     }
@@ -357,11 +359,16 @@ private:
         case EK::RangeSelect:
         case EK::MemberAccess: {
             auto slice = resolveSlice(expr);
-            auto index = slice ? indexOf(*slice) : std::nullopt;
-            if (!index)
+            if (!slice)
                 return std::nullopt;
-            const auto& leaf = leaves_[*index];
-            return (value >> leaf.offset) & ((uint64_t(1) << leaf.slice.width()) - 1);
+            uint64_t result = 0;
+            for (uint32_t bit = slice->lo; bit <= slice->hi; ++bit) {
+                auto offset = indexOf(slice->sym, bit);
+                if (!offset)
+                    return std::nullopt;
+                result |= ((value >> *offset) & 1) << (bit - slice->lo);
+            }
+            return result;
         }
         case EK::Conversion:
             if (auto v = evaluate(expr.as<ConversionExpression>().operand(), value))
@@ -425,6 +432,32 @@ private:
     }
 };
 
+// True when a 'z literal can reach the value of `expr`: directly, through a
+// conditional arm, or as a concatenation member. A 'z compared against
+// (`pin === 1'bz`) yields a 0/1 result, not a high-impedance drive.
+bool drivesHighZ(const Expression& expr) {
+    const auto& e = unwrapConversions(expr);
+    switch (e.kind) {
+    case EK::IntegerLiteral:
+    case EK::UnbasedUnsizedIntegerLiteral:
+        return containsHighZ(e);
+    case EK::ConditionalOp: {
+        const auto& cond = e.as<ConditionalExpression>();
+        return drivesHighZ(cond.left()) || drivesHighZ(cond.right());
+    }
+    case EK::Concatenation:
+        for (const auto* operand : e.as<ConcatenationExpression>().operands()) {
+            if (operand && drivesHighZ(*operand))
+                return true;
+        }
+        return false;
+    case EK::Replication:
+        return drivesHighZ(e.as<ReplicationExpression>().concat());
+    default:
+        return false;
+    }
+}
+
 // `en ? data : 'z` or `en ? 'z : data`: the condition, and true when the
 // driver is enabled while the condition holds. nullopt for any other form.
 std::optional<std::pair<const Expression*, bool>> tristateEnable(const Expression& rhs) {
@@ -434,8 +467,8 @@ std::optional<std::pair<const Expression*, bool>> tristateEnable(const Expressio
     const auto& cond = e.as<ConditionalExpression>();
     if (cond.conditions.size() != 1 || cond.conditions[0].pattern)
         return std::nullopt;
-    const bool leftZ = containsHighZ(cond.left());
-    const bool rightZ = containsHighZ(cond.right());
+    const bool leftZ = drivesHighZ(cond.left());
+    const bool rightZ = drivesHighZ(cond.right());
     if (leftZ == rightZ)
         return std::nullopt;
     return std::make_pair(cond.conditions[0].expr, rightZ);
@@ -502,6 +535,7 @@ public:
     }
 
     std::vector<Issue> finish() {
+        reportCalledRecursion();
         std::stable_sort(issues_.begin(), issues_.end(), [](const Issue& a, const Issue& b) {
             return std::tie(a.ruleId, a.port.instancePath, a.port.portName) <
                    std::tie(b.ruleId, b.port.instancePath, b.port.portName);
@@ -534,6 +568,32 @@ private:
     std::set<std::tuple<std::string, std::string, uint32_t, size_t>> reported_;
     svlens::ContinuousAssignmentCache continuous_;
     SummaryScope summaryScope_;
+    std::map<std::pair<const InstanceBodySymbol*, const ValueSymbol*>, bool> inoutDrives_;
+    std::unordered_set<const SubroutineSymbol*> runtimeCalls_; // called from design logic
+    std::vector<std::pair<const SubroutineSymbol*, std::string>> recursive_;
+
+    void reportCalledRecursion() {
+        std::vector<const SubroutineSymbol*> stack(runtimeCalls_.begin(), runtimeCalls_.end());
+        while (!stack.empty()) {
+            const auto* sub = stack.back();
+            stack.pop_back();
+            RefCollector refs;
+            sub->getBody().visit(refs);
+            for (const auto* callee : refs.calls) {
+                if (runtimeCalls_.insert(callee).second)
+                    stack.push_back(callee);
+            }
+        }
+        for (const auto& [sub, path] : recursive_) {
+            if (!runtimeCalls_.contains(sub))
+                continue;
+            const std::string name(sub->name);
+            report("recursive-function", path, name, sub->location,
+                   fmt::format("'{}' calls itself; recursion is not synthesizable unless elaboration can unroll "
+                               "it to a constant depth",
+                               name));
+        }
+    }
 
     void report(const std::string& rule, const std::string& scope, const std::string& name,
                 slang::SourceLocation location, std::string detail) {
@@ -561,6 +621,7 @@ private:
         }
         for (const auto* hier : refs.hierRefs)
             checkHierarchicalReference(*hier, state.path);
+        runtimeCalls_.insert(refs.calls.begin(), refs.calls.end());
     }
 
     void scanScope(const Scope& scope, BodyState& state, std::vector<const InstanceSymbol*>& queue) {
@@ -610,6 +671,7 @@ private:
                 // Module state a function body touches still counts for the module.
                 std::erase_if(refs.writes, [&](const Write& w) { return isWithin(*w.slice.sym, sub); });
                 std::erase_if(refs.reads, [&](const Slice& r) { return isWithin(*r.sym, sub); });
+                refs.calls.clear(); // calls made by a function count only once it is called
                 absorb(refs, state, DriveKind::Other, &sub);
                 break;
             }
@@ -634,14 +696,18 @@ private:
                 break;
             case SymbolKind::GenerateBlock: {
                 const auto& block = member.as<GenerateBlockSymbol>();
-                if (!block.isUninstantiated)
+                if (!block.isUninstantiated) {
+                    checkShadowing(block, state.path);
                     scanScope(block, state, queue);
+                }
                 break;
             }
             case SymbolKind::GenerateBlockArray:
                 for (const auto* entry : member.as<GenerateBlockArraySymbol>().entries) {
-                    if (entry && !entry->isUninstantiated)
+                    if (entry && !entry->isUninstantiated) {
+                        checkShadowing(*entry, state.path);
                         scanScope(*entry, state, queue);
+                    }
                 }
                 break;
             default:
@@ -682,7 +748,11 @@ private:
                 // An inout connection also drives the outer net.
                 const auto& actual =
                     unwrapConversions(expr->kind == EK::Assignment ? expr->as<AssignmentExpression>().left() : *expr);
-                if (auto slice = stableSlice(actual))
+                auto slice = stableSlice(actual);
+                const bool drives = childDrivesInout(child, port, 0);
+                if (!drives)
+                    refs.writes.clear(); // a passive inout only reads the outer net
+                if (slice && drives)
                     state.drives[slice->sym].push_back(
                         {slice->lo, slice->hi, DriveKind::Port, &child, nullptr, expr->sourceRange.start()});
                 if (actual.kind == EK::NamedValue)
@@ -692,6 +762,114 @@ private:
             absorb(refs, state, DriveKind::Port, &child);
             checkRangeOrder(child, port, *expr, state.path);
         }
+    }
+
+    // False only when the child body provably never drives the net behind its
+    // inout `port` (no assignment, output connection or driving grandchild).
+    bool childDrivesInout(const InstanceSymbol& child, const PortSymbol& port, int depth) {
+        if (!port.internalSymbol || !port.internalSymbol->isValue() || depth > 16)
+            return true;
+        const auto& net = port.internalSymbol->as<ValueSymbol>();
+        const auto key = std::make_pair(&child.body, &net);
+        if (auto it = inoutDrives_.find(key); it != inoutDrives_.end())
+            return it->second;
+        inoutDrives_[key] = true; // cycles: stay conservative
+        const bool drives = scopeDrives(child.body, net, depth);
+        inoutDrives_[key] = drives;
+        return drives;
+    }
+
+    bool scopeDrives(const Scope& scope, const ValueSymbol& net, int depth) {
+        auto writes = [&](const RefCollector& refs) {
+            return std::any_of(refs.writes.begin(), refs.writes.end(),
+                               [&](const Write& w) { return w.slice.sym == &net; });
+        };
+        auto mentions = [&](const Expression& expr) {
+            RefCollector refs;
+            expr.visit(refs);
+            return writes(refs) ||
+                   std::any_of(refs.reads.begin(), refs.reads.end(), [&](const Slice& r) { return r.sym == &net; });
+        };
+        auto instanceDrives = [&](const InstanceSymbol& inst) {
+            if (!inst.isModule())
+                return true;
+            for (const auto* connection : inst.getPortConnections()) {
+                if (!connection || connection->port.kind != SymbolKind::Port)
+                    continue;
+                const auto& port = connection->port.as<PortSymbol>();
+                const auto* expr = connection->getExpression();
+                if (!expr || port.direction == ArgumentDirection::In || !mentions(*expr))
+                    continue;
+                if (port.direction != ArgumentDirection::InOut || childDrivesInout(inst, port, depth + 1))
+                    return true;
+            }
+            return false;
+        };
+        for (const auto& member : scope.members()) {
+            if (const auto* assign = continuous_(member)) {
+                RefCollector refs;
+                assign->visit(refs);
+                if (writes(refs))
+                    return true;
+                continue;
+            }
+            switch (member.kind) {
+            case SymbolKind::Variable:
+            case SymbolKind::Net:
+                if (&member == &net && member.as<ValueSymbol>().getInitializer())
+                    return true;
+                break;
+            case SymbolKind::ProceduralBlock: {
+                RefCollector refs;
+                member.as<ProceduralBlockSymbol>().getBody().visit(refs);
+                if (writes(refs))
+                    return true;
+                break;
+            }
+            case SymbolKind::Subroutine: {
+                RefCollector refs;
+                member.as<SubroutineSymbol>().getBody().visit(refs);
+                if (writes(refs))
+                    return true;
+                break;
+            }
+            case SymbolKind::Instance:
+                if (instanceDrives(member.as<InstanceSymbol>()))
+                    return true;
+                break;
+            case SymbolKind::InstanceArray:
+                for (const auto* element : member.as<InstanceArraySymbol>().elements) {
+                    if (element && element->kind == SymbolKind::Instance &&
+                        instanceDrives(element->as<InstanceSymbol>()))
+                        return true;
+                }
+                break;
+            case SymbolKind::GenerateBlock:
+                if (!member.as<GenerateBlockSymbol>().isUninstantiated &&
+                    scopeDrives(member.as<GenerateBlockSymbol>(), net, depth))
+                    return true;
+                break;
+            case SymbolKind::GenerateBlockArray:
+                for (const auto* entry : member.as<GenerateBlockArraySymbol>().entries) {
+                    if (entry && !entry->isUninstantiated && scopeDrives(*entry, net, depth))
+                        return true;
+                }
+                break;
+            case SymbolKind::PrimitiveInstance:
+                for (const auto* expr : member.as<PrimitiveInstanceSymbol>().getPortConnections()) {
+                    if (expr && mentions(*expr))
+                        return true;
+                }
+                break;
+            case SymbolKind::NetAlias:
+            case SymbolKind::Unknown:
+            case SymbolKind::UninstantiatedDef:
+                return true; // aliases and black boxes may drive it
+            default:
+                break;
+            }
+        }
+        return false;
     }
 
     void checkPositional(const InstanceSymbol& child, const std::string& path) {
@@ -752,9 +930,16 @@ private:
         if (actual->kind == EK::Assignment)
             actual = &actual->as<AssignmentExpression>().left();
         actual = &unwrapConversions(*actual);
-        if (actual->kind != EK::NamedValue || !port.internalSymbol || !port.internalSymbol->isValue())
+        // A part-select `a[3:0]` keeps the bit order of `a`'s declaration.
+        const Expression* base = actual;
+        if (base->kind == EK::RangeSelect) {
+            if (!actual->type || bitstreamWidth(*actual->type) < 2)
+                return;
+            base = &unwrapConversions(base->as<RangeSelectExpression>().value());
+        }
+        if (base->kind != EK::NamedValue || !port.internalSymbol || !port.internalSymbol->isValue())
             return;
-        const auto& outer = actual->as<NamedValueExpression>().symbol;
+        const auto& outer = base->as<NamedValueExpression>().symbol;
         const auto& innerType = port.internalSymbol->as<ValueSymbol>().getType();
         const auto outerDir = descending(outer.getType());
         const auto innerDir = descending(innerType);
@@ -799,7 +984,10 @@ private:
                 checkShadowing(member.as<StatementBlockSymbol>(), path);
                 continue;
             }
-            if (member.kind != SymbolKind::Variable || member.name.empty())
+            const bool inGenerate = local.asSymbol().kind == SymbolKind::GenerateBlock;
+            if (member.name.empty() ||
+                (member.kind != SymbolKind::Variable && member.kind != SymbolKind::FormalArgument &&
+                 !(inGenerate && member.kind == SymbolKind::Net)))
                 continue;
             if (local.asSymbol().kind == SymbolKind::Subroutine &&
                 &member == local.asSymbol().as<SubroutineSymbol>().returnValVar)
@@ -829,12 +1017,10 @@ private:
         sub.getBody().visit(refs);
         const std::string name(sub.name);
 
-        if (callsItself(sub)) {
-            report("recursive-function", path, name, sub.location,
-                   fmt::format("'{}' calls itself; recursion is not synthesizable unless elaboration can unroll "
-                               "it to a constant depth",
-                               name));
-        }
+        // Reported in finish(), and only when design logic calls it: a
+        // recursive constant function used in a parameter or range is fine.
+        if (callsItself(sub))
+            recursive_.emplace_back(&sub, path);
 
         if (sub.subroutineKind == SubroutineKind::Function && inModule) {
             for (const auto& write : refs.writes) {
@@ -1092,7 +1278,7 @@ private:
         const std::string name(symbol.name);
         std::vector<const DriveRec*> tristates;
         for (const auto& d : drives) {
-            if (d.rhs && d.kind != DriveKind::Port && containsHighZ(*d.rhs))
+            if (d.rhs && d.kind != DriveKind::Port && drivesHighZ(*d.rhs))
                 tristates.push_back(&d);
         }
         if (tristates.empty())

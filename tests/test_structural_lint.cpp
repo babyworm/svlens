@@ -339,3 +339,97 @@ endmodule)");
     CHECK(count(good, "array-element-unread") == 0);
     CHECK(count(good, "init-on-comb-net") == 0);
 }
+
+TEST_CASE("StructuralLint: adversarial review regressions", "[lint][structural]") {
+    // Enables over overlapping slices of one signal: sel==2'b01 implies !sel[1].
+    auto exclusive = structuralRules(R"(
+module top(input wire pin, input logic [1:0] sel, input logic d, e, output logic f, inout wire b);
+  assign f = (pin === 1'bz);
+  assign b = (sel == 2'b01) ? d : 1'bz;
+  assign b = sel[1] ? e : 1'bz;
+endmodule)");
+    CHECK(count(exclusive, "tristate-contention") == 0);
+    CHECK(count(exclusive, "tristate-in-core") == 0); // a 'z in a comparison drives nothing
+
+    auto overlapping = structuralRules(R"(
+module top(input logic [1:0] sel, input logic d, e, inout wire b);
+  assign b = (sel == 2'b11) ? d : 1'bz;
+  assign b = sel[1] ? e : 1'bz;
+endmodule)");
+    CHECK(count(overlapping, "tristate-contention") == 1);
+
+    auto coreZ = structuralRules(R"(
+module top(input logic en, input logic [1:0] d, output logic [3:0] y);
+  assign y = {d, en ? 2'b00 : 2'bzz};
+endmodule)");
+    CHECK(count(coreZ, "tristate-in-core") == 1);
+
+    // An input passed to a child inout drives nothing unless the child does.
+    auto passive = structuralRules(R"(
+module sub(inout wire io); endmodule
+module top(input wire a); sub u(.io(a)); endmodule)");
+    CHECK(count(passive, "input-port-driven") == 0);
+
+    auto active = structuralRules(R"(
+module leaf(inout wire p, input logic en); assign p = en ? 1'b1 : 1'bz; endmodule
+module sub(inout wire io, input logic en); leaf l(.p(io), .en(en)); endmodule
+module top(input wire a, input logic en); sub u(.io(a), .en(en)); endmodule)");
+    CHECK(count(active, "input-port-driven") == 1);
+
+    // A recursive constant function used only in a range, or never called, is fine.
+    auto constant = structuralRules(R"(
+package p;
+  function automatic int clog2r(int n); return (n <= 1) ? 0 : 1 + clog2r((n + 1) / 2); endfunction
+  function automatic int fib(int n); return n < 2 ? n : fib(n - 1) + fib(n - 2); endfunction
+endpackage
+module top #(parameter int N = 16)(input logic [p::clog2r(N)-1:0] a, output logic [3:0] y);
+  assign y = a;
+endmodule)");
+    CHECK(count(constant, "recursive-function") == 0);
+
+    auto called = structuralRules(R"(
+package p;
+  function automatic int fib(int n); return n < 2 ? n : fib(n - 1) + fib(n - 2); endfunction
+  function automatic int wrap(int n); return fib(n); endfunction
+endpackage
+module top(input logic [3:0] a, output int y); assign y = p::wrap(a); endmodule)");
+    CHECK(count(called, "recursive-function") == 1);
+
+    // A part-select actual keeps the declared bit order of its base.
+    auto partSelect = structuralRules(R"(
+module sub(input logic [0:3] v, output logic y); assign y = ^v; endmodule
+module top(input logic [7:0] a, output logic y); sub u(.v(a[3:0]), .y(y)); endmodule)");
+    CHECK(count(partSelect, "port-range-order") == 1);
+
+    auto sameOrder = structuralRules(R"(
+module sub(input logic [3:0] v, output logic y); assign y = ^v; endmodule
+module top(input logic [7:0] a, output logic y); sub u(.v(a[7:4]), .y(y)); endmodule)");
+    CHECK(count(sameOrder, "port-range-order") == 0);
+
+    // Formal arguments and generate-block declarations can hide module signals.
+    auto shadow = structuralRules(R"(
+module top(input logic [7:0] data, output logic [7:0] q, output logic [7:0] r);
+  function automatic logic [7:0] inv(input logic [7:0] data); return ~data; endfunction
+  logic [7:0] t;
+  assign t = data;
+  assign q = inv(t);
+  if (1) begin : g
+    logic [7:0] t;
+    assign t = ~data;
+    assign r = t;
+  end
+endmodule)");
+    CHECK(count(shadow, "name-shadowing") == 2);
+
+    auto noShadow = structuralRules(R"(
+module top(input logic [7:0] data, output logic [7:0] q, output logic [7:0] r);
+  function automatic logic [7:0] inv(input logic [7:0] v); return ~v; endfunction
+  assign q = inv(data);
+  if (1) begin : g
+    logic [7:0] u;
+    assign u = ~data;
+    assign r = u;
+  end
+endmodule)");
+    CHECK(count(noShadow, "name-shadowing") == 0);
+}

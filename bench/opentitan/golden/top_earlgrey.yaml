@@ -82,21 +82,6 @@ reference_crossings:
     evidence: lc_ctrl.sv:397; top_earlgrey.sv:1666,2084; flash_ctrl.sv:272-276
     description: "RMA seed path through lc_flash_rma_seed_o/rma_seed_i; exact FF path and roots checked, capture safety not proven"
 
-  - source: top_earlgrey.u_spi_device.u_reg.u_cfg_tx_order.q
-    dest: top_earlgrey.u_spi_device.u_p2s.out_shift
-    source_root_domain: clk_io_i
-    dest_root_domain: ""
-    category: VIOLATION
-    evidence: spi_device.sv:197,692-708; spi_p2s.sv:122-139; spi_device_reg_top.sv:2050-2068
-    description: "Each TX shift-mode case arm uses an unsynchronized peripheral-clock config bit in the SPI output-clock flop's data expression"
-  - source: top_earlgrey.u_spi_device.u_reg.u_cfg_rx_order.q
-    dest: top_earlgrey.u_spi_device.u_s2p.data_q
-    source_root_domain: clk_io_i
-    dest_root_domain: ""
-    category: CAUTION
-    evidence: spi_device.sv:198,676-690; spi_s2p.sv:44-69; spi_device_reg_top.sv:2076-2094
-    description: "The peripheral-clock RX ordering bit drives case-selected combinational logic before SPI input-clock capture"
-
 sva_references:
   - source: top_earlgrey.u_usbdev.usbdev_avfifo.fifo_wptr_gray_q
     dest: top_earlgrey.u_usbdev.usbdev_avfifo.sync_wptr.u_sync_1.q_o

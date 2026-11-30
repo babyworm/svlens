@@ -41,7 +41,10 @@ TX emits the same endpoint pair three times because three assignments use it;
 the existing equivalent if/else traversal also preserves such duplicates.
 Those rows are not three independent physical crossings. Software assumptions
 about stable configuration are not RTL synchronization or SDC constraints.
-Two source-backed CDC references pin the new endpoint pairs and categories.
+The SPI clock roots are unlabeled in this analysis, so these rows are
+documented by the source audit rather than added to the benchmark's
+named-root reference frame. The C++ and fault-injection checks lock the
+case-capture behavior without weakening that existing root-label gate.
 
 The SoC changes from **364** to **368** report rows: **8 violations / 344
 cautions / 16 infos**. Conn remains **97,726** rows, byte-for-byte equivalent

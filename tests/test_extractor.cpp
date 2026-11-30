@@ -3145,3 +3145,26 @@ TEST_CASE("Extractor: attribute computed member and port witnesses to the drivin
                                        });
     }
 }
+
+TEST_CASE("Extractor: a returning cofactor uses the routed packet in its caller", "[extractor][caller-packet]") {
+    auto design = compileFile("sv/caller_packet_witness.sv");
+    REQUIRE(design);
+    const auto graph = ConnectionExtractor(*design.compilation, "caller_packet_witness").extract();
+    auto reaches = [&](std::string instance, std::string source, std::string dest) {
+        const auto prefix = "caller_packet_witness." + instance + ".";
+        return std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& edge) {
+            return edge.kind == ConnectionKind::Approximate && edge.source.fullPath() == prefix + source &&
+                   edge.dest.fullPath() == prefix + dest;
+        });
+    };
+
+    CHECK_FALSE(reaches("restricted_whole", "device.aligned", "device.accepted_error"));
+    CHECK_FALSE(reaches("restricted", "device.aligned", "device.accepted_error"));
+    CHECK(reaches("permitted", "device.aligned", "device.accepted_error"));
+    CHECK(reaches("permitted_split", "device.aligned", "device.accepted_error"));
+    CHECK(reaches("independent", "device.aligned", "device.accepted_error"));
+    CHECK_FALSE(reaches("split_high", "ff.captured", "sink.value"));
+    CHECK(reaches("split_low", "ff.captured", "sink.value"));
+    CHECK_FALSE(reaches("fixed_lane", "ff.captured", "sink.value"));
+    CHECK(reaches("live_lane", "ff.captured", "sink.value"));
+}

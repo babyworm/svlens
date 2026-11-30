@@ -83,6 +83,7 @@ struct OperandWitness::LocalProof {
     const InputDrivers& drivers;
     const InstanceBodySymbol& scope;
     const Symbol* memberSource;
+    const InstanceBodySymbol* inputScope;
     EvalContext context{scope};
     WitnessDecisionDiagram dd;
     enum Mode { Consumer, Producer, Capture };
@@ -100,6 +101,7 @@ struct OperandWitness::LocalProof {
     std::unordered_map<int, Relation> relations;
     std::map<std::pair<Bit, Bit>, Bit> captures;
     static constexpr unsigned workLimit = 200000;
+    std::unordered_map<Bit, Bit> factored;
     unsigned work = 0;
 
     static Word unknown(const Type& type) { return Word(std::min<size_t>(4096, storageWidth(type)), opaque); }
@@ -795,6 +797,76 @@ struct OperandWitness::LocalProof {
         return Word(word.begin() + view.start, word.begin() + view.start + view.width);
     }
 
+    // A forwarded sample input denotes the same instant in sibling logic
+    // reached while reconstructing the caller. Resolve it through the same
+    // formal even when the sibling is visited first.
+    const Symbol* forwardedSample(const Symbol& input) const {
+        for (auto* p : scope.getPortList()) {
+            auto* port = p->as_if<PortSymbol>();
+            if (!port || port->direction != ArgumentDirection::In || !port->internalSymbol)
+                continue;
+            auto* formal = port->internalSymbol->as_if<Symbol>();
+            auto binding = model.equations_.find(formal);
+            if (binding != model.equations_.end() && binding->second.size() == 1) {
+                const auto* rhs = binding->second.front().rhs;
+                if (rhs && wholeValue(*rhs) == &input)
+                    return formal;
+            }
+        }
+        return nullptr;
+    }
+
+    Word inputValue(const Symbol& s, Mode m) {
+        if (!drivers.writes(s).empty())
+            return unknown(s.getType());
+        const Symbol* key = &s;
+        if (!model.inputs_.contains(&s)) {
+            auto binding = model.equations_.find(&s);
+            if (binding == model.equations_.end() || binding->second.size() != 1 || !binding->second.front().rhs)
+                return unknown(s.getType());
+            const auto& actual = *binding->second.front().rhs;
+            key = wholeValue(actual);
+            if (!key || actual.getConstant())
+                return expression(actual, m);
+
+            // Follow whole wire aliases up to the sampled interface. For
+            // split bindings the physical copy offsets, not the names of the
+            // individual wires, determine the value of each lane.
+            std::unordered_set<const Symbol*> visited;
+            for (;;) {
+                if (!visited.insert(key).second || drivers.mayBackdrive(*key))
+                    return unknown(s.getType());
+                auto defs = model.equations_.find(key);
+                if (defs == model.equations_.end()) {
+                    if (!model.inputs_.contains(key) && !model.blocks_.contains(key))
+                        return unknown(s.getType());
+                    break;
+                }
+                for (const auto& q : defs->second) {
+                    if ((q.target && !wholeValue(*q.target)) ||
+                        (q.copy && (m == Capture || q.copyOffset ||
+                                    storageWidth(q.copy->getType()) != storageWidth(key->getType()))))
+                        return signal(*key, m);
+                }
+                if (defs->second.size() != 1 || model.blocks_.contains(key))
+                    break;
+                const auto& q = defs->second.front();
+                if (!q.target || !q.rhs || q.clock)
+                    break;
+                if (q.rhs->getConstant())
+                    return expression(*q.rhs, m);
+                const auto* alias = wholeValue(*q.rhs);
+                if (!alias)
+                    break;
+                key = alias;
+            }
+        }
+        auto [it, added] = boundary[m == Capture].try_emplace(key);
+        if (added)
+            it->second = variables(*key);
+        return it->second;
+    }
+
     Word signal(const Symbol& s, Mode m) {
         if (!representable(s.getType()) || drivers.mayBackdrive(s))
             return {};
@@ -814,10 +886,21 @@ struct OperandWitness::LocalProof {
                 net->getDelay() || net->getDriveStrength().first || net->getDriveStrength().second)
                 return result;
         }
+        if (m == Capture && input && owner == inputScope && owner != &scope && drivers.writes(s).empty()) {
+            if (const auto* formal = forwardedSample(s))
+                return memo[m][&s] = signal(*formal, m);
+        }
+        const bool callerInput = inputScope != &scope;
         if (m == Consumer && (&s == memberSource || model.outputPins_.contains(&s) || (owner == &scope && input))) {
             result = pins(s);
-        } else if (model.inputs_.contains(&s) ||
-                   (input && (owner == &scope || (m != Consumer && owner == parent(&scope))))) {
+        } else if (callerInput &&
+                   (model.inputs_.contains(&s) ||
+                    (input && ((m == Capture && owner == &scope) ||
+                               (m == Producer && owner == inputScope &&
+                                s.getType().getCanonicalType().kind == SymbolKind::PackedStructType))))) {
+            result = inputValue(s, m);
+        } else if (!callerInput && (model.inputs_.contains(&s) ||
+                                    (input && (owner == &scope || (m != Consumer && owner == parent(&scope)))))) {
             result = interfaceValue(s, m);
         } else if (auto it = model.blocks_.find(&s); it != model.blocks_.end()) {
             if (it->second)
@@ -838,7 +921,20 @@ struct OperandWitness::LocalProof {
                 // is enforced for each tuple below, avoiding a parity-network
                 // cross product inside an address or opcode decoder.
                 if (m == Producer && q.copy) {
-                    if (auto it = cut.find(q.copy); it != cut.end() && it->second.size() == rhs.size()) {
+                    // An upstream checker need not be a consumer pin. Factor
+                    // large scalar predicates as well, and require the proxy
+                    // to equal its equation in both feasible tuples.
+                    constexpr size_t inlinePredicateNodes = 64;
+                    if (inputScope != &scope && !cut.contains(q.copy) && rhs.size() == 1 &&
+                        sizeOf(rhs.front()) > inlinePredicateNodes) {
+                        auto [it, added] = factored.try_emplace(rhs.front());
+                        if (added) {
+                            it->second = dd.variable();
+                            if (it->second >= 2)
+                                relations.emplace(dd.node(it->second).variable, Relation{it->second, rhs.front(), 1});
+                        }
+                        rhs.front() = it->second;
+                    } else if (auto it = cut.find(q.copy); it != cut.end() && it->second.size() == rhs.size()) {
                         for (size_t i = 0; i < rhs.size(); ++i) {
                             Bit proxy = it->second[i], actual = rhs[i];
                             if (proxy >= 2 && actual >= 2 && (dd.node(actual).low > 1 || dd.node(actual).high > 1)) {
@@ -1160,6 +1256,7 @@ bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, cons
     if (!s || !d || (!member && !outputPins_.contains(&source)))
         return false;
     std::unordered_set<const InstanceBodySymbol*> ancestors;
+    const bool returning = s == d;
     d = parent(d);
     for (auto* a = parent(s); a; a = parent(a))
         ancestors.insert(a);
@@ -1167,10 +1264,16 @@ bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, cons
         d = parent(d);
     if (!d)
         return false;
-    if (!local_ || &local_->scope != d || local_->memberSource != member || local_->dd.full() ||
-        local_->work > LocalProof::workLimit)
-        local_.reset(new LocalProof{*this, drivers, *d, member});
-    return local_->witness(source, dest, owned);
+    // For a return into the producing instance, the common scope wires its
+    // outputs straight back to its input. Check the caller that supplies
+    // this scope as well: an incoming packet may already have been routed.
+    const auto* caller = parent(d);
+    const auto* inputScope = returning && caller ? caller : d;
+    auto& proof = local_[returning];
+    if (!proof || &proof->scope != d || proof->memberSource != member || proof->dd.full() ||
+        proof->work > LocalProof::workLimit)
+        proof.reset(new LocalProof{*this, drivers, *d, member, inputScope});
+    return proof->witness(source, dest, owned);
 }
 
 } // namespace connect

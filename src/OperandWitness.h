@@ -49,7 +49,7 @@ private:
     bool localWitness(const Symbol& source, const Symbol& dest, const InputDrivers& drivers,
                       const std::vector<bool>& owned) const;
     struct LocalProof;
-    mutable std::shared_ptr<LocalProof> local_;
+    mutable std::shared_ptr<LocalProof> local_[2];
     struct Cone;
 };
 

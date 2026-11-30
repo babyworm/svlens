@@ -5,11 +5,15 @@ clock_domains:
 
 domain_pair_probes: []
 known_connections:
-  - source: hmac.u_reg.u_socket.tl_d_o
+  - source: hmac.u_reg.u_socket.tl_d_o[213:0]
     dest: hmac.u_reg.u_reg_if.tl_i[106:0]
+    kind: direct
+    source_bits: {low: 0, high: 106}
+    dest_bits: {low: 0, high: 106}
     description: >-
-      hmac_reg_top.sv:89,111,137 connects the whole socket output array
-      through tl_socket_h2d[1] to the register adapter input.
+      hmac_reg_top.sv:83,89,111,137 routes element 1 of the two-element
+      socket output to the register adapter. The rightmost element maps
+      aggregate bits 106:0 directly to all 107 input bits.
   - source: hmac.u_sha2.digest[255:0]
     dest: hmac.u_msg_fifo.wdata_i[35:0]
     kind: approximate

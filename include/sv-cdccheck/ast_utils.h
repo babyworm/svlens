@@ -19,6 +19,15 @@ std::string extractSignalName(const slang::ast::Expression& expr);
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
+/// True when an expression only routes bits: names, member accesses,
+/// constant-index selects, concatenations, replications, conversions, and
+/// constants. Such an expression adds no logic in front of a synchronizer.
+bool isPureWiring(const slang::ast::Expression& expr);
+
+/// Dotted reference name for a NamedValue / MemberAccess chain
+/// (`cfg_i.en`); empty for any other expression.
+std::string memberReferenceName(const slang::ast::Expression& expr);
+
 /// Per-variable assignment info: LHS variable name + all RHS signal names
 struct AssignInfo {
     std::string lhs_name;

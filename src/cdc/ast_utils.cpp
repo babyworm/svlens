@@ -63,6 +63,50 @@ static std::string extractMemberReferenceName(const slang::ast::Expression& expr
     return {};
 }
 
+std::string memberReferenceName(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    if (expr.kind == EK::HierarchicalValue)
+        return {};
+    return extractMemberReferenceName(expr);
+}
+
+bool isPureWiring(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    auto constantIndex = [](const slang::ast::Expression& index) {
+        std::vector<std::string> refs;
+        collectReferencedSignals(index, refs);
+        return refs.empty();
+    };
+    switch (expr.kind) {
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::IntegerLiteral:
+    case EK::UnbasedUnsizedIntegerLiteral:
+        return true;
+    case EK::MemberAccess:
+        return isPureWiring(expr.as<slang::ast::MemberAccessExpression>().value());
+    case EK::Conversion:
+        return isPureWiring(expr.as<slang::ast::ConversionExpression>().operand());
+    case EK::Concatenation:
+        for (const auto* op : expr.as<slang::ast::ConcatenationExpression>().operands())
+            if (!op || !isPureWiring(*op))
+                return false;
+        return true;
+    case EK::Replication:
+        return isPureWiring(expr.as<slang::ast::ReplicationExpression>().concat());
+    case EK::ElementSelect: {
+        const auto& sel = expr.as<slang::ast::ElementSelectExpression>();
+        return constantIndex(sel.selector()) && isPureWiring(sel.value());
+    }
+    case EK::RangeSelect: {
+        const auto& sel = expr.as<slang::ast::RangeSelectExpression>();
+        return constantIndex(sel.left()) && constantIndex(sel.right()) && isPureWiring(sel.value());
+    }
+    default:
+        return false;
+    }
+}
+
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals) {
     switch (expr.kind) {

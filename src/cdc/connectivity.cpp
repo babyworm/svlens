@@ -21,8 +21,69 @@
 #include <atomic>
 #include <cassert>
 #include <iostream>
+#include <unordered_set>
 
 namespace sv_cdccheck {
+
+namespace {
+// RHS signals of one continuous driver. `pure` marks a driver that only
+// routes bits (rename, select, concatenation): it adds no glitch-prone logic.
+struct ContDriver {
+    std::vector<std::string> signals;
+    bool pure = false;
+};
+using ContAssignMap = std::unordered_map<std::string, ContDriver>;
+using PortMap = std::unordered_map<std::string, std::string>;
+using PortChain = std::vector<std::pair<PortMap, std::string>>;
+
+// FF sources behind an input port whose connection is not a plain FF name
+// (`.d(a & b)`, `.d(w)` with `assign w = ...`), resolved in the parent scope.
+// Keyed by "<child instance path>.<port>".
+struct PortExprSources {
+    std::vector<FFNode*> ffs;
+    bool comb = false;  // resolved through a continuous driver or expression
+    bool logic = false; // that driver or expression contains gates or muxes
+};
+thread_local std::unordered_map<std::string, PortExprSources> g_port_expr_sources;
+
+// Look up `path` in the FF output map; a struct member path that is not an FF
+// itself falls back to the enclosing struct register (`cfg_q.val` -> `cfg_q`).
+// `member_dots` bounds how many trailing components may be member names.
+FFNode* lookupFF(const std::unordered_map<std::string, FFNode*>& output_map, std::string path, size_t member_dots) {
+    while (true) {
+        if (auto it = output_map.find(path); it != output_map.end())
+            return it->second;
+        if (member_dots == 0)
+            return nullptr;
+        auto dot = path.rfind('.');
+        if (dot == std::string::npos)
+            return nullptr;
+        path.resize(dot);
+        --member_dots;
+    }
+}
+
+size_t memberDots(const std::string& name) {
+    return static_cast<size_t>(std::count(name.begin(), name.end(), '.'));
+}
+
+// Map a name through a port map. A member access `port.field` maps through
+// its head so packed-struct fields follow the port connection.
+bool mapThroughPort(const PortMap& port_map, std::string& name) {
+    if (auto it = port_map.find(name); it != port_map.end()) {
+        name = it->second;
+        return true;
+    }
+    auto dot = name.find('.');
+    if (dot == std::string::npos)
+        return false;
+    if (auto it = port_map.find(name.substr(0, dot)); it != port_map.end()) {
+        name = it->second + name.substr(dot);
+        return true;
+    }
+    return false;
+}
+} // namespace
 
 ConnectivityBuilder::ConnectivityBuilder(slang::ast::Compilation& compilation,
                                          const std::vector<std::unique_ptr<FFNode>>& ff_nodes)
@@ -71,6 +132,8 @@ static std::string extractExprSignalName(const slang::ast::Expression& expr) {
             current = &current->as<slang::ast::ConversionExpression>().operand();
             continue;
         }
+        if (current->kind == EK::MemberAccess)
+            return memberReferenceName(*current);
         return "";
     }
 }
@@ -92,22 +155,60 @@ static std::unordered_map<std::string, std::string> buildPortMap(
     return port_map;
 }
 
-// Extract signal name from an expression, handling Assignment expressions
-// (slang models output port connections as assignments: wire = port_internal)
+// Extract the wire an output port connection drives. slang models output
+// connections as assignments (wire = port_internal); the wire may be a struct
+// member such as `reg2hw.ctrl.q`.
 static std::string extractWireNameFromExpr(const slang::ast::Expression& expr) {
-    // Simple named value
-    if (expr.kind == slang::ast::ExpressionKind::NamedValue) {
+    if (expr.kind == slang::ast::ExpressionKind::NamedValue)
         return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
-    }
-    // Output port: Assignment expression where LHS is the wire
-    if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-        auto& assign = expr.as<slang::ast::AssignmentExpression>();
-        if (assign.left().kind == slang::ast::ExpressionKind::NamedValue) {
-            return std::string(
-                assign.left().as<slang::ast::NamedValueExpression>().symbol.name);
-        }
-    }
+    if (expr.kind == slang::ast::ExpressionKind::Assignment)
+        return memberReferenceName(expr.as<slang::ast::AssignmentExpression>().left());
     return "";
+}
+
+// Chase continuous drivers of an output port inside a child instance,
+// including drivers that live in generate blocks and drivers of individual
+// struct members (`assign reg2hw.en = en_q;`). Each driver that names an FF
+// maps `<parent wire><member suffix>` to that FF.
+static void chaseOutputPortDrivers(const slang::ast::Scope& scope, const std::string& scope_path,
+                                   const std::string& child_path, const std::string& port_name,
+                                   const std::string& wire_name,
+                                   const std::unordered_map<std::string, FFNode*>& output_map,
+                                   std::unordered_map<std::string, FFNode*>& wire_map,
+                                   svlens::ContinuousAssignmentCache& continuousAssignments) {
+    for (auto& member : scope.members()) {
+        if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (gen.isUninstantiated)
+                continue;
+            const std::string gen_name = gen.getExternalName();
+            chaseOutputPortDrivers(gen, gen_name.empty() ? scope_path : scope_path + "." + gen_name, child_path,
+                                   port_name, wire_name, output_map, wire_map, continuousAssignments);
+            continue;
+        }
+        const auto* continuous = continuousAssignments(member);
+        if (!continuous)
+            continue;
+        const std::string lhs_name = memberReferenceName(continuous->left());
+        std::string suffix;
+        if (lhs_name == port_name)
+            suffix.clear();
+        else if (lhs_name.starts_with(port_name + "."))
+            suffix = lhs_name.substr(port_name.size());
+        else
+            continue;
+        // RHS should name the source FF (optionally through a select).
+        if (!isPureWiring(continuous->right()))
+            continue;
+        std::string rhs_name = extractExprSignalName(continuous->right());
+        if (rhs_name.empty())
+            continue;
+        FFNode* src = lookupFF(output_map, scope_path + "." + rhs_name, memberDots(rhs_name));
+        if (!src && scope_path != child_path)
+            src = lookupFF(output_map, child_path + "." + rhs_name, memberDots(rhs_name));
+        if (src)
+            wire_map.emplace(wire_name + suffix, src);
+    }
 }
 
 // Build a map: wire/signal name -> FFNode* for output ports of child instances
@@ -146,29 +247,11 @@ static void buildWireToFFMap(
             }
 
             // Otherwise, the output port may be driven by a continuous
-            // assign inside the child: `assign port_name = local_ff;`.
-            // Chase one level of cont-assign indirection so that the
-            // wire still resolves back to the underlying FF.
-            std::string port_name(conn->port.name);
-            for (auto& child_member : child.body.members()) {
-                const auto* continuous = continuousAssignments(child_member);
-                if (!continuous)
-                    continue;
-                auto& assign_expr = *continuous;
-                if (assign_expr.left().kind != slang::ast::ExpressionKind::NamedValue)
-                    continue;
-                std::string lhs_name(
-                    assign_expr.left().as<slang::ast::NamedValueExpression>().symbol.name);
-                if (lhs_name != port_name) continue;
-                // RHS should be a NamedValue or simple expression naming the source FF
-                std::string rhs_name = extractExprSignalName(assign_expr.right());
-                if (rhs_name.empty()) continue;
-                auto src_it = output_map.find(child_path + "." + rhs_name);
-                if (src_it != output_map.end()) {
-                    wire_map[wire_name] = src_it->second;
-                    break;
-                }
-            }
+            // assign inside the child: `assign port_name = local_ff;`, or
+            // per member for a struct port. Chase one level of cont-assign
+            // indirection so the wire still resolves back to the FF.
+            chaseOutputPortDrivers(child.body, child_path, child_path, std::string(conn->port.name), wire_name,
+                                   output_map, wire_map, continuousAssignments);
         }
     }
 }
@@ -182,9 +265,7 @@ static void buildWireToFFMap(
 // every helper signature would hurt readability for a localized
 // detail.
 namespace {
-thread_local std::vector<std::unordered_map<std::string,
-                                              std::vector<std::string>>>
-    g_parent_cont_chain;
+thread_local std::vector<ContAssignMap> g_parent_cont_chain;
 }
 
 // Find an FFNode by signal name within a given instance scope.
@@ -193,20 +274,21 @@ thread_local std::vector<std::unordered_map<std::string,
 // `parent_port_chain` is a stack of (port_map, parent_path) for ancestors
 // that lets the resolver walk port chains across multiple submodule
 // boundaries when a port maps to another port (Finding 2 fix).
-static FFNode* findFFByName(
-    const std::string& sig_name,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
+static FFNode* findFFByName(const std::string& sig_name, const std::string& inst_path,
+                            const std::unordered_map<std::string, FFNode*>& output_map, const PortMap& port_map,
+                            const std::unordered_map<std::string, FFNode*>& wire_map,
+                            const PortChain& parent_port_chain = {}) {
     // Try full scoped path first (same instance)
     std::string full_name = inst_path + "." + sig_name;
     auto it = output_map.find(full_name);
     if (it != output_map.end())
         return it->second;
+    // A member of a local struct register (`cfg_q.val` -> `cfg_q`). A member
+    // of a port is resolved through the port connection below.
+    if (sig_name.find('.') != std::string::npos && !port_map.contains(sig_name.substr(0, sig_name.find('.')))) {
+        if (auto* ff = lookupFF(output_map, full_name, memberDots(sig_name)))
+            return ff;
+    }
 
     // Try just the signal name as a full path
     it = output_map.find(sig_name);
@@ -331,8 +413,8 @@ static FFNode* findFFByName(
     // Walk up the parent_port_chain so that a port wired to another port at
     // the next level is also resolved (multi-level submodule traversal).
     std::string current = sig_name;
-    auto pit = port_map.find(current);
-    if (pit == port_map.end()) {
+    const bool is_port = mapThroughPort(port_map, current);
+    if (!is_port) {
         // Only a non-port signal may use a local/ancestor wire map by its
         // unqualified name. An input port with the same spelling can be
         // connected to a different parent net.
@@ -340,8 +422,7 @@ static FFNode* findFFByName(
         if (wit != wire_map.end())
             return wit->second;
     }
-    if (pit != port_map.end()) {
-        current = pit->second;
+    if (is_port) {
         // If port_map produced a fully hierarchical path (e.g., a
         // hierarchical port connection like `.d_i(u_a.q)` whose
         // extractExprSignalName resolved to `top.u_a.q`), try a
@@ -360,10 +441,8 @@ static FFNode* findFFByName(
         auto last_dot = inst_path.rfind('.');
         if (last_dot != std::string::npos) {
             parent_path = inst_path.substr(0, last_dot);
-            std::string parent_full = parent_path + "." + current;
-            it = output_map.find(parent_full);
-            if (it != output_map.end())
-                return it->second;
+            if (auto* ff = lookupFF(output_map, parent_path + "." + current, memberDots(current)))
+                return ff;
         }
 
         // Walk up through the ancestor port_maps -- each iteration takes
@@ -398,13 +477,12 @@ static FFNode* findFFByName(
                 --cidx;
                 const auto& ancestor_cont = g_parent_cont_chain[cidx];
                 auto cit = ancestor_cont.find(current);
-                if (cit != ancestor_cont.end() && cit->second.size() == 1) {
-                    current = cit->second.front();
+                if (cit != ancestor_cont.end() && cit->second.signals.size() == 1) {
+                    current = cit->second.signals.front();
                 }
             }
-            auto ait = ancestor_port_map.find(current);
-            if (ait == ancestor_port_map.end()) break;
-            current = ait->second;
+            if (!mapThroughPort(ancestor_port_map, current))
+                break;
             auto wit_anc = wire_map.find(current);
             if (wit_anc != wire_map.end())
                 return wit_anc->second;
@@ -412,10 +490,8 @@ static FFNode* findFFByName(
             auto adot = ancestor_path.rfind('.');
             if (adot != std::string::npos) {
                 anc_parent = ancestor_path.substr(0, adot);
-                std::string anc_full = anc_parent + "." + current;
-                it = output_map.find(anc_full);
-                if (it != output_map.end())
-                    return it->second;
+                if (auto* ff = lookupFF(output_map, anc_parent + "." + current, memberDots(current)))
+                    return ff;
             }
         }
     }
@@ -432,33 +508,41 @@ static FFNode* findFFByName(
         auto pos = ancestor.rfind('.');
         if (pos == std::string::npos) break;
         ancestor = ancestor.substr(0, pos);
-        auto cand_it = output_map.find(ancestor + "." + current);
-        if (cand_it != output_map.end())
-            return cand_it->second;
+        if (auto* ff = lookupFF(output_map, ancestor + "." + current, memberDots(current)))
+            return ff;
     }
 
     return nullptr;
 }
 
-// Collect continuous assign statements: wire_name -> RHS signal names
-static void collectContinuousAssigns(
-    const slang::ast::InstanceSymbol& inst,
-    std::unordered_map<std::string, std::vector<std::string>>& cont_assigns)
-{
-    for (auto& member : inst.body.members()) {
+// Collect the continuous drivers declared directly in `scope`:
+// wire_name -> RHS signal names. `assign w = expr;`, `wire w = expr;`, and
+// single-assignment always_comb/always_latch blocks all count. With
+// `into_generate_blocks`, conditional generate blocks (if/case) are scanned
+// too: their drivers commonly target nets declared in the enclosing module.
+// Generate-loop entries keep their own scope (see processGenerateBlocks).
+static void collectScopeContinuousAssigns(const slang::ast::Scope& scope, ContAssignMap& cont_assigns,
+                                          bool override_existing, bool into_generate_blocks) {
+    for (auto& member : scope.members()) {
+        if (into_generate_blocks && member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (!gen.isUninstantiated)
+                collectScopeContinuousAssigns(gen, cont_assigns, false, true);
+            continue;
+        }
         // `assign w = expr;` and `wire w = expr;` both drive w continuously.
         if (const auto* continuous = svlens::continuousAssignment(member)) {
             auto& assign_expr = *continuous;
-            std::string lhs_name;
-            if (assign_expr.left().kind == slang::ast::ExpressionKind::NamedValue) {
-                lhs_name = std::string(
-                    assign_expr.left().as<slang::ast::NamedValueExpression>().symbol.name);
-            }
+            std::string lhs_name = memberReferenceName(assign_expr.left());
             if (lhs_name.empty()) continue;
 
-            std::vector<std::string> rhs_signals;
-            collectReferencedSignals(assign_expr.right(), rhs_signals);
-            cont_assigns[lhs_name] = std::move(rhs_signals);
+            ContDriver driver;
+            collectReferencedSignals(assign_expr.right(), driver.signals);
+            driver.pure = isPureWiring(assign_expr.right());
+            if (override_existing)
+                cont_assigns[lhs_name] = std::move(driver);
+            else
+                cont_assigns.emplace(lhs_name, std::move(driver));
             continue;
         }
 
@@ -481,28 +565,26 @@ static void collectContinuousAssigns(
                 // same LHS, to avoid clobbering.
                 if (cont_assigns.find(info.lhs_name) != cont_assigns.end())
                     continue;
-                cont_assigns[info.lhs_name] = info.rhs_signals;
+                cont_assigns[info.lhs_name] = ContDriver{info.rhs_signals, false};
             }
         }
     }
 }
 
+static void collectContinuousAssigns(const slang::ast::InstanceSymbol& inst, ContAssignMap& cont_assigns) {
+    collectScopeContinuousAssigns(inst.body, cont_assigns, true, true);
+}
+
 // Resolve a signal name through continuous assigns to find underlying FF sources.
 // Returns all FF sources reachable through combinational logic.
-// Sets has_comb to true if resolution went through a continuous assign.
-static void resolveToFFs(
-    const std::string& sig_name,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map,
-    const std::unordered_map<std::string, std::vector<std::string>>& cont_assigns,
-    std::vector<FFNode*>& result,
-    bool& has_comb,
-    int depth = 0,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
+// Sets has_comb to true if resolution went through a logic (non-wiring)
+// continuous driver or a port connected to a logic expression.
+static void resolveToFFs(const std::string& sig_name, const std::string& inst_path,
+                         const std::unordered_map<std::string, FFNode*>& output_map, const PortMap& port_map,
+                         const std::unordered_map<std::string, FFNode*>& wire_map, const ContAssignMap& cont_assigns,
+                         std::vector<FFNode*>& result, bool& has_comb, int depth = 0,
+                         const PortChain& parent_port_chain = {}, bool* has_logic = nullptr,
+                         std::unordered_set<std::string>* visited = nullptr) {
     // Round 34 Lint-2 fix: surface deep-hierarchy bailouts instead of
     // silently dropping resolution. Cap is set to 10 because realistic
     // SV designs almost always resolve within depth 6-8 (parent module
@@ -520,24 +602,121 @@ static void resolveToFFs(
         }
         return;
     }
+    // Shared comb cones would otherwise be re-walked once per path.
+    std::unordered_set<std::string> local_visited;
+    if (!visited)
+        visited = &local_visited;
+    if (!visited->insert(sig_name).second)
+        return;
+
+    auto add = [&result](FFNode* ff) {
+        if (std::find(result.begin(), result.end(), ff) == result.end())
+            result.push_back(ff);
+    };
 
     // Try direct FF lookup first
     FFNode* ff = findFFByName(sig_name, inst_path, output_map, port_map, wire_map,
                               parent_port_chain);
     if (ff) {
-        if (std::find(result.begin(), result.end(), ff) == result.end())
-            result.push_back(ff);
+        add(ff);
         return;
+    }
+
+    // A port whose connection is an expression (or a comb-driven parent
+    // net) was resolved in the parent scope; walk up port-to-port renames.
+    {
+        std::string current = sig_name;
+        std::string level_path = inst_path;
+        const PortMap* level_ports = &port_map;
+        auto chain_it = parent_port_chain.rbegin();
+        auto record = [&](const std::string& key) {
+            auto pe = g_port_expr_sources.find(key);
+            if (pe == g_port_expr_sources.end())
+                return false;
+            for (auto* src : pe->second.ffs)
+                add(src);
+            has_comb = has_comb || pe->second.comb;
+            if (has_logic && pe->second.logic)
+                *has_logic = true;
+            return true;
+        };
+        // An FF inside a generate scope of the child reads the port by its
+        // bare name; try the enclosing scopes up to the instance itself.
+        const std::string stop = parent_port_chain.empty() ? std::string{} : parent_port_chain.back().second;
+        for (std::string scope = inst_path; !scope.empty() && scope != stop;) {
+            if (record(scope + "." + current))
+                return;
+            auto dot = scope.rfind('.');
+            if (dot == std::string::npos)
+                break;
+            scope.resize(dot);
+        }
+        while (true) {
+            if (level_path != inst_path && record(level_path + "." + current))
+                return;
+            if (!level_ports || !mapThroughPort(*level_ports, current) || chain_it == parent_port_chain.rend())
+                break;
+            level_ports = &chain_it->first;
+            level_path = chain_it->second;
+            ++chain_it;
+        }
     }
 
     // Try resolving through continuous assigns
     auto it = cont_assigns.find(sig_name);
     if (it != cont_assigns.end()) {
         has_comb = true;
-        for (auto& rhs : it->second) {
+        if (has_logic && !it->second.pure)
+            *has_logic = true;
+        for (auto& rhs : it->second.signals) {
             resolveToFFs(rhs, inst_path, output_map, port_map, wire_map, cont_assigns, result, has_comb, depth + 1,
-                         parent_port_chain);
+                         parent_port_chain, has_logic, visited);
         }
+    }
+}
+
+// Resolve every input port of `child` whose connection is not a plain FF
+// name in the parent scope, so the child can see through `.d(a & b)` and
+// `.d(w)` where `w` is a continuously driven parent net.
+static void recordPortExprSources(const slang::ast::InstanceSymbol& child, const std::string& child_path,
+                                  const std::string& parent_path,
+                                  const std::unordered_map<std::string, FFNode*>& output_map,
+                                  const PortMap& parent_port_map,
+                                  const std::unordered_map<std::string, FFNode*>& wire_map,
+                                  const ContAssignMap& cont_assigns, const PortChain& parent_port_chain) {
+    for (auto* conn : child.getPortConnections()) {
+        if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
+            continue;
+        if (conn->port.as<slang::ast::PortSymbol>().direction != slang::ast::ArgumentDirection::In)
+            continue;
+        auto* expr = conn->getExpression();
+        if (!expr)
+            continue;
+        const bool pure = isPureWiring(*expr);
+        if (pure) {
+            // A plain name that already resolves to an FF is handled by the
+            // ordinary port-map walk.
+            const std::string actual = extractExprSignalName(*expr);
+            if (actual.empty() ||
+                findFFByName(actual, parent_path, output_map, parent_port_map, wire_map, parent_port_chain))
+                continue;
+        }
+        std::vector<std::string> refs;
+        collectReferencedSignals(*expr, refs);
+        if (refs.empty())
+            continue;
+        PortExprSources sources;
+        bool has_comb = !pure;
+        bool has_logic = !pure;
+        for (const auto& ref : refs) {
+            resolveToFFs(ref, parent_path, output_map, parent_port_map, wire_map, cont_assigns, sources.ffs, has_comb,
+                         0, parent_port_chain, &has_logic);
+        }
+        if (sources.ffs.empty())
+            continue;
+        sources.comb = has_comb || !pure || extractExprSignalName(*expr).empty();
+        sources.logic = has_logic;
+        g_port_expr_sources[child_path + "." + std::string(conn->port.name)] = std::move(sources);
     }
 }
 
@@ -546,30 +725,19 @@ static void resolveToFFs(
 // looking for procedural blocks and recursing into nested generate blocks.
 // Reuses the surrounding instance's port_map / wire_map / cont_assigns since
 // generate blocks share scope with their enclosing module body.
-static void processScopeForEdges(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& path_prefix,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const std::unordered_map<std::string, std::vector<std::string>>& cont_assigns);
+static void processScopeForEdges(const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst,
+                                 const std::string& path_prefix,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 const std::unordered_map<std::string, FFNode*>& combined_wire_map,
+                                 std::vector<FFEdge>& edges, const PortChain& parent_port_chain,
+                                 const PortMap& enclosing_port_map, const ContAssignMap& cont_assigns);
 
-static void processGenerateBlocks(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const std::unordered_map<std::string, std::vector<std::string>>& cont_assigns)
-{
+static void processGenerateBlocks(const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst,
+                                  const std::string& inst_path,
+                                  const std::unordered_map<std::string, FFNode*>& output_map,
+                                  const std::unordered_map<std::string, FFNode*>& combined_wire_map,
+                                  std::vector<FFEdge>& edges, const PortChain& parent_port_chain,
+                                  const PortMap& enclosing_port_map, const ContAssignMap& cont_assigns) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
@@ -578,9 +746,10 @@ static void processGenerateBlocks(
             std::string gen_path = inst_path;
             if (!gen_name.empty())
                 gen_path = inst_path + "." + gen_name;
-            processScopeForEdges(gen, enclosing_inst, gen_path, output_map,
-                                 combined_wire_map, edges, parent_port_chain,
-                                 enclosing_port_map, cont_assigns);
+            ContAssignMap local = cont_assigns;
+            collectScopeContinuousAssigns(gen, local, true, false);
+            processScopeForEdges(gen, enclosing_inst, gen_path, output_map, combined_wire_map, edges, parent_port_chain,
+                                 enclosing_port_map, local);
         }
         if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
@@ -590,36 +759,28 @@ static void processGenerateBlocks(
                 if (entry_name.empty())
                     entry_name = std::string(arr.name);
                 std::string entry_path = inst_path + "." + entry_name;
-                processScopeForEdges(*entry, enclosing_inst, entry_path,
-                                     output_map, combined_wire_map, edges,
-                                     parent_port_chain, enclosing_port_map,
-                                     cont_assigns);
+                // Loop entries share local names (`assign w = ...` per i);
+                // each entry's drivers shadow the enclosing scope's.
+                ContAssignMap local = cont_assigns;
+                collectScopeContinuousAssigns(*entry, local, true, false);
+                processScopeForEdges(*entry, enclosing_inst, entry_path, output_map, combined_wire_map, edges,
+                                     parent_port_chain, enclosing_port_map, local);
             }
         }
     }
 }
 
-static void processInstanceEdges(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& parent_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain);
+static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 const std::unordered_map<std::string, FFNode*>& parent_wire_map,
+                                 std::vector<FFEdge>& edges, const PortChain& parent_port_chain);
 
-static void processScopeForEdges(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& path_prefix,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const std::unordered_map<std::string, std::vector<std::string>>& cont_assigns)
-{
+static void processScopeForEdges(const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst,
+                                 const std::string& path_prefix,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 const std::unordered_map<std::string, FFNode*>& combined_wire_map,
+                                 std::vector<FFEdge>& edges, const PortChain& parent_port_chain,
+                                 const PortMap& enclosing_port_map, const ContAssignMap& cont_assigns) {
     for (auto& body_member : scope.members()) {
         // Module instances inside a generate block must still be walked
         // so their cross-clock crossings are reported. The `i_sync` inside
@@ -648,6 +809,8 @@ static void processScopeForEdges(
                               << "ancestor renames will be skipped\n";
                 }
             } else {
+                recordPortExprSources(child, child_path, path_prefix, output_map, enclosing_port_map, combined_wire_map,
+                                      cont_assigns, parent_port_chain);
                 g_parent_cont_chain.push_back(cont_assigns);
                 processInstanceEdges(child, child_path, output_map,
                                      combined_wire_map, edges, child_chain);
@@ -684,10 +847,9 @@ static void processScopeForEdges(
                     } else if (!source) {
                         std::vector<FFNode*> resolved;
                         bool has_comb = false;
-                        resolveToFFs(rhs_sig, path_prefix, output_map,
-                                     enclosing_port_map, combined_wire_map,
-                                     cont_assigns, resolved, has_comb, 0,
-                                     parent_port_chain);
+                        bool has_logic = false;
+                        resolveToFFs(rhs_sig, path_prefix, output_map, enclosing_port_map, combined_wire_map,
+                                     cont_assigns, resolved, has_comb, 0, parent_port_chain, &has_logic);
                         for (auto* src : resolved) {
                             if (src && src != dest) {
                                 FFEdge edge;
@@ -695,6 +857,7 @@ static void processScopeForEdges(
                                 edge.dest = dest;
                                 edge.comb_path = assign.rhs_signals;
                                 edge.has_comb_logic = has_comb;
+                                edge.has_logic = has_logic;
                                 edges.push_back(edge);
                             }
                         }
@@ -709,15 +872,10 @@ static void processScopeForEdges(
                           enclosing_port_map, cont_assigns);
 }
 
-static void processInstanceEdges(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& parent_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
+static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 const std::unordered_map<std::string, FFNode*>& parent_wire_map,
+                                 std::vector<FFEdge>& edges, const PortChain& parent_port_chain = {}) {
     // Build port map for this instance (port_name -> actual_signal in parent)
     auto port_map = buildPortMap(inst);
 
@@ -732,7 +890,7 @@ static void processInstanceEdges(
         combined_wire_map[k] = v;
 
     // Collect continuous assigns for combinational path resolution
-    std::unordered_map<std::string, std::vector<std::string>> cont_assigns;
+    ContAssignMap cont_assigns;
     collectContinuousAssigns(inst, cont_assigns);
 
     for (auto& body_member : inst.body.members()) {
@@ -768,9 +926,9 @@ static void processInstanceEdges(
                         // Try resolving through continuous assigns
                         std::vector<FFNode*> resolved;
                         bool has_comb = false;
-                        resolveToFFs(rhs_sig, inst_path, output_map, port_map,
-                                    combined_wire_map, cont_assigns, resolved,
-                                    has_comb, 0, parent_port_chain);
+                        bool has_logic = false;
+                        resolveToFFs(rhs_sig, inst_path, output_map, port_map, combined_wire_map, cont_assigns,
+                                     resolved, has_comb, 0, parent_port_chain, &has_logic);
                         for (auto* src : resolved) {
                             if (src && src != dest) {
                                 FFEdge edge;
@@ -778,6 +936,7 @@ static void processInstanceEdges(
                                 edge.dest = dest;
                                 edge.comb_path = assign.rhs_signals;
                                 edge.has_comb_logic = has_comb;
+                                edge.has_logic = has_logic;
                                 edges.push_back(edge);
                             }
                         }
@@ -811,6 +970,8 @@ static void processInstanceEdges(
                               << "renames will be skipped\n";
                 }
             } else {
+                recordPortExprSources(child, child_path, inst_path, output_map, port_map, combined_wire_map,
+                                      cont_assigns, parent_port_chain);
                 g_parent_cont_chain.push_back(cont_assigns);
                 processInstanceEdges(child, child_path, output_map, combined_wire_map,
                                      edges, child_chain);
@@ -847,7 +1008,9 @@ void ConnectivityBuilder::findFFtoFFEdges(
 
 void ConnectivityBuilder::analyze() {
     auto output_map = buildFFOutputMap();
+    g_port_expr_sources.clear();
     findFFtoFFEdges(output_map);
+    g_port_expr_sources.clear();
 }
 
 const std::vector<FFEdge>& ConnectivityBuilder::getEdges() const {

@@ -1,0 +1,2 @@
+[syntaxrules]
+loop_statement_in_always_comb = true

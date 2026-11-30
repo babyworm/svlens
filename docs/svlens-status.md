@@ -640,3 +640,7 @@ The OTP KDI qualifier check establishes a structural capture condition.
 Its source must still hold the data through acknowledgement. Ternary and
 case alternatives may select opposite levels of the synchronized stage in
 different phases. XOR with a local flop alone cannot prove that property.
+
+The [fault-injection catalogs](../tests/fault_injection/README.md) ship with
+the repository. CI compares each mutant with its control using the built
+CLI, including explicit rule checks for the additional backlog cases.

@@ -206,6 +206,9 @@ jobs:
         run: |
           make test CMAKE_PREFIX_PATH="$HOME/.local"
 
+      - name: Run public-tool and structural fault-injection catalogs
+        run: python3 tests/fault_injection/run.py build/svlens
+
   preinstalled-offline-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45

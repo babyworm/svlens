@@ -1,0 +1,7 @@
++disable-statement
++forbid-negative-array-dim
++instance-shadowing
++macro-string-concatenation
++mismatched-labels
++proper-parameter-declaration
++suspicious-semicolon

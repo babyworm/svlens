@@ -148,8 +148,12 @@ void collectAllRefs(const Expression& expr, std::vector<Slice>& refs);
 
 thread_local std::unordered_map<const SubroutineSymbol*, SubroutineSummary>* gSummaries = nullptr;
 
-SummaryScope::SummaryScope() : previous_(gSummaries) { gSummaries = &summaries_; }
-SummaryScope::~SummaryScope() { gSummaries = previous_; }
+SummaryScope::SummaryScope() : previous_(gSummaries) {
+    gSummaries = &summaries_;
+}
+SummaryScope::~SummaryScope() {
+    gSummaries = previous_;
+}
 
 const SubroutineSummary* summaryOf(const SubroutineSymbol& subroutine) {
     if (!gSummaries)

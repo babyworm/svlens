@@ -2,6 +2,7 @@
 
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/Compilation.h>
+#include <slang/ast/EvalContext.h>
 #include <slang/ast/Statement.h>
 #include <slang/ast/TimingControl.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
@@ -25,10 +26,13 @@
 
 #include <fmt/core.h>
 
+#include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 // Style rules (svlint / Verible / Verilator / Icarus) that point at real
 // defect risk rather than pure formatting:
@@ -104,7 +108,9 @@ bool isImplicitlyStatic(const SubroutineSymbol& sub) {
 
 const VariableSymbol* firstLocalVariable(const Scope& scope, const SubroutineSymbol& sub) {
     for (const auto& member : scope.members()) {
-        if (member.kind == SymbolKind::Variable && &member != sub.returnValVar)
+        // Loop variables and `automatic` locals are per-call even in a static subroutine.
+        if (member.kind == SymbolKind::Variable && &member != sub.returnValVar &&
+            member.as<VariableSymbol>().lifetime == VariableLifetime::Static)
             return &member.as<VariableSymbol>();
         if (member.kind == SymbolKind::StatementBlock) {
             if (const auto* nested = firstLocalVariable(member.as<StatementBlockSymbol>(), sub))
@@ -147,9 +153,14 @@ bool eventEdges(const TimingControl& timing, bool& anyEdge, bool& anyLevel) {
     case TimingControlKind::ImplicitEvent:
         anyLevel = true;
         return true;
-    case TimingControlKind::SignalEvent:
-        (timing.as<SignalEventControl>().edge == EdgeKind::None ? anyLevel : anyEdge) = true;
+    case TimingControlKind::SignalEvent: {
+        const auto& signal = timing.as<SignalEventControl>();
+        // `@(ev)` on a named event is a synchronization point, not a sensitivity list.
+        if (signal.expr.type->isEvent())
+            return false;
+        (signal.edge == EdgeKind::None ? anyLevel : anyEdge) = true;
         return true;
+    }
     case TimingControlKind::EventList:
         for (const auto* event : timing.as<EventListControl>().events) {
             if (!event || !eventEdges(*event, anyEdge, anyLevel))
@@ -181,13 +192,47 @@ const Expression* firstSideEffect(const Statement& action) {
     return found;
 }
 
-bool caseHasDefault(const Statement& stmt) {
-    if (stmt.kind == StatementKind::Case)
-        return stmt.as<CaseStatement>().defaultCase != nullptr;
+// True when a case without default lists every value of a 2-state-sized
+// selector (up to 16 bits), so no value can go unmatched.
+bool caseFullyEnumerated(const CaseStatement& stmt, const Symbol* anchor) {
+    const auto width = stmt.expr.type->getBitWidth();
+    if (!anchor || !anchor->getParentScope() || width == 0 || width > 16 ||
+        stmt.condition != CaseStatementCondition::Normal)
+        return false;
+    EvalContext ctx(*anchor);
+    std::set<uint64_t> values;
+    for (const auto& item : stmt.items) {
+        for (const auto* expr : item.expressions) {
+            const auto value = expr->eval(ctx);
+            if (!value.isInteger() || value.integer().hasUnknown())
+                return false;
+            const auto raw = value.integer().as<uint64_t>();
+            if (!raw)
+                return false;
+            values.insert(*raw);
+        }
+    }
+    return values.size() == (size_t(1) << width);
+}
+
+bool caseHasDefault(const Statement& stmt, const Symbol* anchor) {
+    if (stmt.kind == StatementKind::Case) {
+        const auto& cs = stmt.as<CaseStatement>();
+        return cs.defaultCase != nullptr || caseFullyEnumerated(cs, anchor);
+    }
     if (stmt.kind == StatementKind::PatternCase)
         return stmt.as<PatternCaseStatement>().defaultCase != nullptr;
-    if (stmt.kind == StatementKind::Conditional)
-        return stmt.as<ConditionalStatement>().ifFalse != nullptr;
+    if (stmt.kind == StatementKind::Conditional) {
+        // Follow the `else if` chain to its final branch.
+        const Statement* current = &stmt;
+        while (current->kind == StatementKind::Conditional) {
+            const auto* ifFalse = current->as<ConditionalStatement>().ifFalse;
+            if (!ifFalse)
+                return false;
+            current = ifFalse;
+        }
+        return true;
+    }
     return true;
 }
 
@@ -214,12 +259,18 @@ public:
     void handle(const ProceduralBlockSymbol& block) {
         if (block.procedureKind == ProceduralBlockKind::Always && !block.isFromAssertion)
             checkLegacyAlways(block);
+        const auto* saved = anchor_;
+        anchor_ = &block;
         visitDefault(block);
+        anchor_ = saved;
     }
 
     void handle(const SubroutineSymbol& sub) {
         checkSubroutine(sub);
+        const auto* saved = anchor_;
+        anchor_ = &sub;
         visitDefault(sub);
+        anchor_ = saved;
     }
 
     void handle(const ParameterSymbol& param) {
@@ -238,12 +289,12 @@ public:
     }
 
     void handle(const ImmediateAssertionStatement& stmt) {
-        checkAssertionActions(stmt.ifTrue, stmt.ifFalse, stmt.sourceRange.start());
+        checkAssertionActions(stmt.ifTrue, stmt.ifFalse);
         visitDefault(stmt);
     }
 
     void handle(const ConcurrentAssertionStatement& stmt) {
-        checkAssertionActions(stmt.ifTrue, stmt.ifFalse, stmt.sourceRange.start());
+        checkAssertionActions(stmt.ifTrue, stmt.ifFalse);
         visitDefault(stmt);
     }
 
@@ -280,6 +331,7 @@ private:
     Compilation& compilation_;
     Reporter& reporter_;
     std::string scope_;
+    const Symbol* anchor_ = nullptr; // enclosing procedure, for constant evaluation
 
     void checkLegacyAlways(const ProceduralBlockSymbol& block) {
         const auto& body = block.getBody();
@@ -323,8 +375,8 @@ private:
         if (!isImplicitlyStatic(sub))
             return;
         const auto* local = firstLocalVariable(sub, sub);
-        if (!isTask && !local)
-            return; // a pure static function without locals cannot leak state
+        if (!local && (!isTask || sub.getArguments().empty()))
+            return; // no locals (and, for a task, no arguments): no shared storage
         reporter_.report(
             "implicit-static-subroutine", scope_, name, sub.location,
             local ? fmt::format("{} '{}' has implicit static lifetime, so local '{}' is shared by every call "
@@ -380,6 +432,28 @@ private:
                                                                                   "parameter port list"));
     }
 
+    // Modports (nullptr = none) that child instances of `scope` request on
+    // their connections to `target`.
+    static void childModports(const Scope& scope, const Symbol& target, std::set<const ModportSymbol*>& out) {
+        for (const auto& member : scope.members()) {
+            if (member.kind == SymbolKind::Instance) {
+                for (const auto& childMember : member.as<InstanceSymbol>().body.members()) {
+                    if (childMember.kind != SymbolKind::InterfacePort)
+                        continue;
+                    const auto [conn, modport] = childMember.as<InterfacePortSymbol>().getConnection();
+                    if (conn == &target)
+                        out.insert(modport);
+                }
+            } else if (member.kind == SymbolKind::GenerateBlock) {
+                if (!member.as<GenerateBlockSymbol>().isUninstantiated)
+                    childModports(member.as<GenerateBlockSymbol>(), target, out);
+            } else if (member.kind == SymbolKind::GenerateBlockArray) {
+                for (const auto* entry : member.as<GenerateBlockArraySymbol>().entries)
+                    childModports(*entry, target, out);
+            }
+        }
+    }
+
     void checkInterfacePort(const InterfacePortSymbol& port) {
         if (port.isGeneric || !port.interfaceDef || !port.modport.empty())
             return;
@@ -391,6 +465,14 @@ private:
             hasModports |= member.kind == SymbolKind::Modport;
         if (!hasModports)
             return;
+        // A pass-through port feeding children that need different modports
+        // cannot pick a single one.
+        if (const auto* body = port.getParentScope()) {
+            std::set<const ModportSymbol*> forwarded;
+            childModports(*body, *connected, forwarded);
+            if (forwarded.size() > 1)
+                return;
+        }
         const std::string name(port.name);
         reporter_.report("interface-port-no-modport", scope_, name, port.location,
                          fmt::format("interface port '{}' ({}) has no modport in its declaration or connection, so "
@@ -398,7 +480,7 @@ private:
                                      name, std::string(port.interfaceDef->name)));
     }
 
-    void checkAssertionActions(const Statement* pass, const Statement* fail, SourceLocation location) {
+    void checkAssertionActions(const Statement* pass, const Statement* fail) {
         for (const auto* action : {pass, fail}) {
             if (!action)
                 continue;
@@ -409,7 +491,6 @@ private:
                 return;
             }
         }
-        (void)location;
     }
 
     void checkQualifier(const Statement& stmt, UniquePriorityCheck check, const char* what) {
@@ -419,7 +500,7 @@ private:
                                          "(parallel_case) while no-match is legal; simulation and synthesis can "
                                          "differ; prefer plain or 'unique' {}",
                                          what, what));
-        else if (check == UniquePriorityCheck::Priority && !caseHasDefault(stmt))
+        else if (check == UniquePriorityCheck::Priority && !caseHasDefault(stmt, anchor_))
             reporter_.report("unique0-priority", scope_, "priority", stmt.sourceRange.start(),
                              fmt::format("'priority {}' without a default/else lets synthesis assume full "
                                          "coverage (full_case); an unmatched value holds X in synthesis but not "
@@ -457,11 +538,11 @@ public:
                 const auto& nettype = directive.as<DefaultNetTypeDirectiveSyntax>();
                 const auto location = nettype.directive.location();
                 if (!sm_.isMacroLoc(location))
-                    lastNetType[location.buffer()] = {location, std::string(nettype.netType.rawText())};
+                    lastNetType[rootBuffer(location)] = {location, std::string(nettype.netType.rawText())};
             } else if (directive.kind == SyntaxKind::ResetAllDirective) {
                 const auto location = directive.as<DirectiveSyntax>().directive.location();
                 if (!sm_.isMacroLoc(location))
-                    lastNetType[location.buffer()] = {location, "wire"};
+                    lastNetType[rootBuffer(location)] = {location, "wire"};
             }
         }
     }
@@ -475,9 +556,49 @@ private:
     Reporter& reporter_;
     const SourceManager& sm_;
 
-    // The innermost single-statement body that a following statement could
-    // have been meant to join (if/else/loop without begin..end).
-    static const StatementSyntax* danglingBody(const SyntaxNode& stmt) {
+    // The top-level file a location was `include'd into, so a directive in an
+    // included footer counts for the file that includes it.
+    BufferID rootBuffer(SourceLocation location) const {
+        auto buffer = location.buffer();
+        for (auto from = sm_.getIncludedFrom(buffer); from.valid(); from = sm_.getIncludedFrom(buffer))
+            buffer = from.buffer();
+        return buffer;
+    }
+
+    // Leading whitespace of the token's line, or nullopt if other text
+    // precedes the token on that line.
+    std::optional<std::string_view> indentOf(SourceLocation location) const {
+        const auto text = sm_.getSourceText(location.buffer());
+        const size_t offset = location.offset();
+        if (offset > text.size())
+            return std::nullopt;
+        const size_t lineStart = text.rfind('\n', offset == 0 ? 0 : offset - 1);
+        const size_t begin = (lineStart == std::string_view::npos || offset == 0) ? 0 : lineStart + 1;
+        const auto prefix = text.substr(begin, offset - begin);
+        if (prefix.find_first_not_of(" \t") != std::string_view::npos)
+            return std::nullopt;
+        return prefix;
+    }
+
+    // Visual column (tabs to multiples of 8) of a location.
+    size_t visualColumn(SourceLocation location) const {
+        const auto text = sm_.getSourceText(location.buffer());
+        const size_t offset = std::min<size_t>(location.offset(), text.size());
+        const size_t lineStart = offset == 0 ? std::string_view::npos : text.rfind('\n', offset - 1);
+        size_t col = 0;
+        for (size_t i = lineStart == std::string_view::npos ? 0 : lineStart + 1; i < offset; ++i)
+            col = text[i] == '\t' ? (col / 8 + 1) * 8 : col + 1;
+        return col;
+    }
+
+    struct Dangling {
+        const SyntaxNode* head;
+        const StatementSyntax* body;
+    };
+
+    // Each single-statement body (if/else/loop without begin..end), outermost
+    // first, that a following statement could have been meant to join.
+    static void danglingBodies(const SyntaxNode& stmt, std::vector<Dangling>& out) {
         const StatementSyntax* body = nullptr;
         switch (stmt.kind) {
         case SyntaxKind::ConditionalStatement: {
@@ -485,7 +606,7 @@ private:
             if (cond.elseClause) {
                 const auto& clause = *cond.elseClause->clause;
                 if (!StatementSyntax::isKind(clause.kind))
-                    return nullptr;
+                    return;
                 body = &clause.as<StatementSyntax>();
             } else {
                 body = cond.statement;
@@ -505,45 +626,50 @@ private:
             body = stmt.as<ForeverStatementSyntax>().statement;
             break;
         default:
-            return nullptr;
+            return;
         }
         if (!body || body->kind == SyntaxKind::SequentialBlockStatement ||
             body->kind == SyntaxKind::ParallelBlockStatement || body->kind == SyntaxKind::EmptyStatement)
-            return nullptr;
-        if (const auto* inner = danglingBody(*body))
-            return inner;
-        return body;
+            return;
+        out.push_back({&stmt, body});
+        danglingBodies(*body, out);
     }
 
     void checkMisindent(const SyntaxList<SyntaxNode>& items) {
+        std::vector<Dangling> bodies;
         for (size_t i = 0; i + 1 < items.size(); ++i) {
-            const auto* stmt = items[i];
             const auto* next = items[i + 1];
-            const auto* body = danglingBody(*stmt);
-            if (!body || !StatementSyntax::isKind(next->kind))
+            if (!StatementSyntax::isKind(next->kind))
                 continue;
-            const auto head = stmt->getFirstToken().location();
-            const auto bodyLoc = body->getFirstToken().location();
+            bodies.clear();
+            danglingBodies(*items[i], bodies);
             const auto nextLoc = next->getFirstToken().location();
-            if (!head.valid() || !bodyLoc.valid() || !nextLoc.valid() || sm_.isMacroLoc(head) ||
-                sm_.isMacroLoc(bodyLoc) || sm_.isMacroLoc(nextLoc) || head.buffer() != bodyLoc.buffer() ||
-                head.buffer() != nextLoc.buffer())
+            if (bodies.empty() || !nextLoc.valid() || sm_.isMacroLoc(nextLoc))
                 continue;
-            const auto bodyEnd = body->getLastToken().location();
-            const auto headLine = sm_.getLineNumber(head);
-            const auto bodyLine = sm_.getLineNumber(bodyLoc);
+            const auto nextIndent = indentOf(nextLoc);
             const auto nextLine = sm_.getLineNumber(nextLoc);
-            const auto bodyCol = sm_.getColumnNumber(bodyLoc);
-            // Body on its own, deeper-indented line; the next statement starts a
-            // later line at exactly the body's column.
-            if (bodyLine <= headLine || nextLine <= sm_.getLineNumber(bodyEnd) ||
-                bodyCol <= sm_.getColumnNumber(head) || sm_.getColumnNumber(nextLoc) != bodyCol)
-                continue;
-            reporter_.report("misindent", enclosingModule(*stmt), "begin", nextLoc,
-                             fmt::format("statement on line {} is indented as part of the body on line {}, but "
-                                         "without begin/end only the first statement is controlled; it runs "
-                                         "unconditionally",
-                                         nextLine, bodyLine));
+            for (const auto& [headNode, body] : bodies) {
+                const auto head = headNode->getFirstToken().location();
+                const auto bodyLoc = body->getFirstToken().location();
+                if (!head.valid() || !bodyLoc.valid() || sm_.isMacroLoc(head) || sm_.isMacroLoc(bodyLoc) ||
+                    head.buffer() != bodyLoc.buffer() || head.buffer() != nextLoc.buffer())
+                    continue;
+                const auto bodyLine = sm_.getLineNumber(bodyLoc);
+                const auto bodyIndent = indentOf(bodyLoc);
+                // Body on its own, deeper-indented line; the next statement starts
+                // a later line with exactly the body's indentation (same
+                // characters, so tab width cannot fake a match).
+                if (bodyLine <= sm_.getLineNumber(head) ||
+                    nextLine <= sm_.getLineNumber(body->getLastToken().location()) || !bodyIndent || !nextIndent ||
+                    *bodyIndent != *nextIndent || visualColumn(bodyLoc) <= visualColumn(head))
+                    continue;
+                reporter_.report("misindent", enclosingModule(*items[i]), "begin", nextLoc,
+                                 fmt::format("statement on line {} is indented as part of the body on line {}, but "
+                                             "without begin/end only the first statement is controlled; it runs "
+                                             "unconditionally",
+                                             nextLine, bodyLine));
+                break;
+            }
         }
     }
 };

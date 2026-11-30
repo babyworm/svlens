@@ -3,6 +3,8 @@
 #include "TestHelpersCdc.h"
 #include "lint/LintRules.h"
 
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 
@@ -263,4 +265,77 @@ module top(input logic [W-1:0] a, output logic [W-1:0] y); assign y = ~a; endmod
 package cfg_pkg; localparam int W = 4; endpackage
 module top import cfg_pkg::*; (input logic [W-1:0] a, output logic [W-1:0] y); assign y = ~a; endmodule)");
     CHECK(good.count("svlens:unit-scope-declaration") == 0);
+}
+
+TEST_CASE("StyleLint: adversarial review false positives stay clean", "[lint][style][negative][regression]") {
+    auto rules = styleRules(R"(
+interface bus_if; logic v, r; modport m(output v, input r); modport s(input v, output r); endinterface
+module leaf(bus_if.m b); assign b.v = 1'b0; endmodule
+module leaf2(bus_if.s b); assign b.r = 1'b0; endmodule
+module mid(bus_if b); leaf u0(.b(b)); leaf2 u1(.b(b)); endmodule
+module top(input logic [3:0] a, input logic [1:0] s, output logic q, output logic [3:0] y, output logic [1:0] r);
+  bus_if u_if();
+  mid u_mid(.b(u_if));
+  event e;
+  always @(e) q = 1'b1;
+  function int pop(input logic [3:0] v);
+    pop = 0;
+    for (int i = 0; i < 4; i++) pop += v[i];
+  endfunction
+  function int f(input int v); automatic int tmp; tmp = v + 1; return tmp; endfunction
+  task noop; endtask
+  always_comb begin
+    priority case (s) 2'b00: r = 0; 2'b01: r = 1; 2'b10: r = 2; 2'b11: r = 3; endcase
+  end
+  assign y = 4'(pop(a) + f(1));
+endmodule)");
+    CHECK(rules.count("svlens:interface-port-no-modport") == 0);
+    CHECK(rules.count("svlens:legacy-always") == 0);
+    CHECK(rules.count("svlens:implicit-static-subroutine") == 0);
+    CHECK(rules.count("svlens:unique0-priority") == 0);
+}
+
+TEST_CASE("StyleLint: tab-indented misindent look-alike is clean", "[lint][style][misindent][negative][regression]") {
+    auto rules = styleRules("module top(input logic a, b, output logic x, y);\n"
+                            " always_comb begin\n"
+                            " x = 0; y = 0;\n"
+                            "if (a)\n"
+                            "\t\tx = 1;\n"
+                            "  y = b;\n"
+                            " end\n"
+                            "endmodule\n");
+    CHECK(rules.count("svlens:misindent") == 0);
+}
+
+TEST_CASE("StyleLint: nettype restored in an included footer is clean",
+          "[lint][style][default-nettype-leak][negative][regression]") {
+    const auto footer =
+        std::filesystem::temp_directory_path() / ("style_lint_footer_" + std::to_string(::getpid()) + ".svh");
+    std::ofstream(footer) << "`default_nettype wire\n";
+    auto rules = styleRules("`default_nettype none\n"
+                            "module top(input wire a, output wire q); assign q = a; endmodule\n"
+                            "`include \"" +
+                            footer.string() + "\"\n");
+    std::filesystem::remove(footer);
+    CHECK(rules.count("svlens:default-nettype-leak") == 0);
+}
+
+TEST_CASE("StyleLint: review misses are reported", "[lint][style][misindent][unique0-priority][regression]") {
+    auto rules = styleRules(R"(
+module top(input logic [3:0] a, input logic [1:0] s, output logic [3:0] x, output logic y, output logic [1:0] r);
+  always_comb begin
+    x = 0; y = 0;
+    for (int i = 0; i < 4; i++)
+      if (a[i])
+        x[i] = 1;
+      y = 1;
+  end
+  always_comb begin
+    r = 0;
+    priority if (s == 0) r = 0;
+    else if (s == 1) r = 1;
+  end
+endmodule)");
+    CHECK(rules["svlens:misindent"] == 1);
+    CHECK(rules["svlens:unique0-priority"] == 1);
 }

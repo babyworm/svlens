@@ -1,14 +1,15 @@
 #pragma once
 
 #include "InputDrivers.h"
+#include <memory>
 #include <unordered_set>
 #include <slang/ast/expressions/AssignmentExpressions.h>
 #include <slang/ast/symbols/PortSymbols.h>
 
 namespace connect {
 
-// Small combinational cones are evaluated from their actual primary inputs.
-// A missing equation is opaque, never a fresh independent Boolean variable.
+// Prove computed endpoints with typed four-state replay or two-state local
+// cofactors. Elaborated storage identities preserve reconvergent producers.
 class OperandWitness {
 public:
     using Symbol = slang::ast::ValueSymbol;

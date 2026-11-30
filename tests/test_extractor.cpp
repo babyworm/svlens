@@ -195,6 +195,9 @@ TEST_CASE("Extractor: interface body drivers connect the bound members", "[extra
     }
     CHECK_FALSE(exact.contains("c.undriven"));
     CHECK_FALSE(approximate.contains("c.undriven"));
+    CHECK_FALSE(approximate.contains("c.always_masked"));
+    CHECK_FALSE(approximate.contains("c.overwritten"));
+    CHECK_FALSE(exact.contains("c.overwritten"));
 }
 
 TEST_CASE("Extractor: standalone operators depend on each operand", "[extractor][interface-drivers]") {
@@ -2981,10 +2984,27 @@ TEST_CASE("Extractor: computed paths require a feasible endpoint cofactor", "[ex
     CHECK_FALSE(reaches("a", "u_zero"));
     CHECK_FALSE(reaches("a", "u_correlated"));
     CHECK_FALSE(reaches("f", "u_cast"));
+    CHECK_FALSE(reaches("a", "u_disguised"));
+    CHECK_FALSE(reaches("a", "u_opaque"));
+    CHECK_FALSE(reaches("loaded_source", "u_clamped"));
     CHECK(reaches("a", "u_good"));
     CHECK(reaches("b", "u_good"));
     CHECK(reaches("c", "u_good"));
     CHECK(reaches("f", "u_x"));
+}
+
+TEST_CASE("Extractor: wide registered operand has a reachable launch", "[extractor][operand-witness]") {
+    auto result = compileFile("sv/interface_body_drivers.sv");
+    REQUIRE(result);
+    const auto graph = ConnectionExtractor(*result.compilation, "registered_operands").extract();
+    std::set<std::string> sinks;
+    for (const auto& edge : graph.connections) {
+        if (edge.source.portName == "q") {
+            CHECK(edge.kind == ConnectionKind::Approximate);
+            sinks.insert(edge.dest.fullPath());
+        }
+    }
+    CHECK(sinks == std::set<std::string>{"registered_operands.good.d", "registered_operands.match_tag.i"});
 }
 
 TEST_CASE("Extractor: captured operands and decoded register strobes", "[extractor][operand-witness]") {
@@ -3001,6 +3021,7 @@ TEST_CASE("Extractor: captured operands and decoded register strobes", "[extract
         CHECK(reaches(graph, "operations.u_src.q", "operations.first.i"));
         CHECK(reaches(graph, "operations.u_src.q", "operations.second.i"));
         CHECK(reaches(graph, "operations.u_src.q", "operations.high_bit.i"));
+        CHECK(reaches(graph, "operations.u_src.q", "operations.third.i"));
         CHECK_FALSE(reaches(graph, "operations.u_src.q", "operations.bad.i"));
     }
     SECTION("address qualification and mutually exclusive strobes") {
@@ -3012,4 +3033,22 @@ TEST_CASE("Extractor: captured operands and decoded register strobes", "[extract
         CHECK_FALSE(reaches(graph, "decode.bus.wr", "decode.read_pin.i"));
         CHECK_FALSE(reaches(graph, "decode.bus.lanes", "decode.read_pin.i"));
     }
+}
+
+TEST_CASE("Extractor: local input valuations respect the enclosing binding", "[extractor][operand-witness]") {
+    auto design = compileFile("sv/operand_witness.sv");
+    REQUIRE(design);
+    const auto graph = ConnectionExtractor(*design.compilation, "bound_commands").extract();
+    std::set<std::pair<std::string, std::string>> pairs;
+    for (const auto& c : graph.connections)
+        pairs.emplace(c.source.fullPath(), c.dest.fullPath());
+    CHECK(pairs.contains({"bound_commands.on.a.q", "bound_commands.on.tap.i"}));
+    CHECK_FALSE(pairs.contains({"bound_commands.off.a.q", "bound_commands.off.tap.i"}));
+    CHECK_FALSE(pairs.contains({"bound_commands.on.a.q", "bound_commands.on.reconverged.i"}));
+
+    const auto encoded = ConnectionExtractor(*design.compilation, "encoded_binding").extract();
+    CHECK_FALSE(std::any_of(encoded.connections.begin(), encoded.connections.end(), [](const Connection& edge) {
+        return edge.source.fullPath() == "encoded_binding.wrapped.a.q" &&
+               edge.dest.fullPath() == "encoded_binding.wrapped.tap.i";
+    }));
 }

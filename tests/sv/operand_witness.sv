@@ -13,6 +13,11 @@ module operations(input logic clk, input logic [127:0] data, mask);
   capture u_src(clk, data, q, twin);
   wire [127:0] x = q ^ mask;
   wire [127:0] next_word = x + 128'h701;
+  function automatic logic [127:0] permute(logic [127:0] w);
+    return {w[63:0], w[127:64]};
+  endfunction
+  wire [127:0] mixed = (mask[0] ? next_word : permute(next_word)) * 128'd3;
+  word_sink third(mixed);
   wire [127:0] cancelled = q ^ twin;
   word_sink first(x), second(next_word), bad(cancelled);
   wire high = |(q & 128'h80000000000000000000000000000000);
@@ -44,4 +49,31 @@ module decode(input logic valid, input logic [1:0] opcode, mask, address);
   wire write_en = hit[1] & wr & !err;
   wire read_en = hit[0] & rd & !err;
   flag_sink write_pin(write_en), read_pin(read_en);
+endmodule
+
+typedef struct packed {logic enable; logic [1:0] opcode;} command_t;
+module decode_wrapper(input command_t cmd);
+  wire selected;
+  // The binding shared with both producers can be tied off by this module's caller.
+  wire sibling;
+  bit_source a(cmd.enable, selected), b(cmd.enable, sibling);
+  wire observed = selected & (cmd.opcode == 2);
+  wire together = selected ^ sibling;
+  flag_sink tap(observed), reconverged(together);
+endmodule
+module bit_source(input bit d, output bit q);
+  assign q = d;
+endmodule
+module bound_commands(input command_t cmd);
+  wire command_t disabled = '{enable: 1'b0, opcode: cmd.opcode};
+  decode_wrapper off(disabled), on(cmd);
+endmodule
+
+module encode(input bit v, output command_t packed_cmd);
+  assign packed_cmd = '{enable: v, opcode: {~v, 1'b0}};
+endmodule
+module encoded_binding(input bit v);
+  command_t cmd;
+  encode encoder(v, cmd);
+  decode_wrapper wrapped(cmd);
 endmodule

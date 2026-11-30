@@ -186,32 +186,31 @@ bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
     return changesRepresentation;
 }
 
-bool isSingleUnconditionalAssignment(const slang::ast::Statement& stmt) {
+const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
     case SK::ExpressionStatement: {
         const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
         if (expr.kind != slang::ast::ExpressionKind::Assignment)
-            return false;
+            return nullptr;
         const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
-        return assignment.isBlocking() && !assignment.isCompound() && !assignment.isLValueArg() &&
-               !assignment.timingControl;
+        return assignment.isCompound() || assignment.isLValueArg() || assignment.timingControl ? nullptr : &assignment;
     }
     case SK::Block:
-        return isSingleUnconditionalAssignment(stmt.as<slang::ast::BlockStatement>().body);
+        return singleAssignment(stmt.as<slang::ast::BlockStatement>().body);
     case SK::List: {
         const slang::ast::Statement* only = nullptr;
         for (const auto* child : stmt.as<slang::ast::StatementList>().list) {
             if (!child)
                 continue;
             if (only)
-                return false;
+                return nullptr;
             only = child;
         }
-        return only && isSingleUnconditionalAssignment(*only);
+        return only ? singleAssignment(*only) : nullptr;
     }
     default:
-        return false;
+        return nullptr;
     }
 }
 
@@ -1167,10 +1166,14 @@ void ConnectionExtractor::visitArrayLeaves(const std::string& key, const slang::
 }
 
 bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
-                                        const std::string& scopePath, bool approximate, bool forceInteresting) {
+                                        const std::string& scopePath, bool approximate, bool forceInteresting,
+                                        bool memberTransfer) {
     constexpr size_t kMaxGapExamples = 32;
     bool relevant = false;
     auto visitor = slang::ast::makeVisitor(
+        [&](auto&, const slang::ast::NamedValueExpression& expr) {
+            memberTransfer |= !interfaceMemberPath(expr.symbol).empty();
+        },
         [&](auto& self, const slang::ast::ConcatenationExpression& expr) {
             relevant = true;
             self.visitDefault(expr);
@@ -1478,7 +1481,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 continue;
             }
             bitFlowLinks_.push_back({*source.wire, *target.wire, low - source.offset, low - target.offset, high - low,
-                                     approximate || source.approximate, interesting});
+                                     approximate || source.approximate, interesting, memberTransfer});
             // Arrays outside the bounded element mapping still need the
             // coarse dependency on the aggregate driver.
             if (source.expr && source.expr->kind == slang::ast::ExpressionKind::ElementSelect) {
@@ -1552,6 +1555,7 @@ ConnectionGraph ConnectionExtractor::extract() {
         graph_.allPorts.push_back(pinfo);
     }
 
+    interfaceMembers_.clear();
     operandWitness_ = {};
     operandWitness_.primaryInputs(*topInst);
     inputDrivers_.collect(*topInst);
@@ -1913,9 +1917,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     // Try to get width from the internal symbol's type
                     if (modportPort.internalSymbol) {
                         const auto& member = modportPort.internalSymbol->as<slang::ast::ValueSymbol>();
+                        interfaceMembers_.insert(member.getHierarchicalPath());
                         operandWitness_.member(member, signalPort.fullPath(),
-                                               signalPort.direction == slang::ast::ArgumentDirection::Out ? childPath
-                                                                                                          : "");
+                                               signalPort.direction != slang::ast::ArgumentDirection::In ? childPath
+                                                                                                         : "");
                         auto& internalType = member.getType();
                         signalPort.width = internalType.getBitWidth();
                         signalPort.isSigned = internalType.isSigned();
@@ -2020,6 +2025,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                            : it->second.written                  ? slang::ast::ArgumentDirection::Out
                                                                                  : slang::ast::ArgumentDirection::In;
                     const auto& type = member.as<slang::ast::ValueSymbol>().getType();
+                    interfaceMembers_.insert(member.getHierarchicalPath());
                     operandWitness_.member(member.as<slang::ast::ValueSymbol>(), signalPort.fullPath(),
                                            it->second.written ? childPath : "");
                     signalPort.width = type.getBitWidth();
@@ -2233,10 +2239,12 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
     collectArrayCombReads(&assign.right());
     const auto lhs = resolveExpr(&assign.left());
     const auto rhs = resolveExpr(&assign.right());
-    const bool directedMemberCopy = lhs.is_absolute && rhs.is_absolute;
+    const bool directedMemberCopy = (lhs.is_absolute || rhs.is_absolute) && lhs.netNames.size() == 1 &&
+                                    rhs.netNames.size() == 1 && !lhs.approximate && !rhs.approximate;
     const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
                            assign.right().kind == slang::ast::ExpressionKind::Concatenation;
-    const bool mappedBitFlow = recordBitFlow(assign.left(), assign.right(), scopePath, false, directedMemberCopy);
+    const bool mappedBitFlow =
+        recordBitFlow(assign.left(), assign.right(), scopePath, false, directedMemberCopy, directedMemberCopy);
     if (hasConcat)
         return;
     if (lhs.approximate || lhs.netNames.size() != 1)
@@ -2791,8 +2799,10 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
         scanIncompleteCombAssignments(block, scopePath);
     }
 
+    using namespace slang::ast;
+    const auto* comb = combinational ? singleAssignment(*flowBody) : nullptr;
     operandWitness_.procedure(block);
-    const bool single = combinational && isSingleUnconditionalAssignment(*flowBody);
+    const bool single = comb && comb->isBlocking();
     const bool exact = single && block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysComb;
     BlockFlow flow;
     const size_t start = bitFlowLinks_.size();
@@ -3222,6 +3232,9 @@ void ConnectionExtractor::resolveConnections() {
         return matches;
     };
 
+    std::unordered_set<std::string> memberGroups;
+    for (const auto& key : interfaceMembers_)
+        memberGroups.insert(findCanonical(key));
     using Reach = std::pair<std::string, bool>;
     std::unordered_map<std::string, std::vector<Reach>> dependencySources;
     for (const auto& [source, dest, needsWitness] : proceduralDependencies_) {
@@ -3239,14 +3252,17 @@ void ConnectionExtractor::resolveConnections() {
             const auto destCanon = findCanonical(expandedDest);
             for (const auto& expandedSource : sources) {
                 const auto sourceCanon = findCanonical(expandedSource);
-                if (sourceCanon != destCanon)
-                    dependencySources[destCanon].emplace_back(sourceCanon, needsWitness);
+                if (sourceCanon != destCanon) {
+                    bool memberFlow = memberGroups.contains(sourceCanon) || memberGroups.contains(destCanon);
+                    dependencySources[destCanon].emplace_back(sourceCanon, needsWitness || memberFlow);
+                }
             }
         }
     }
 
-    std::set<std::pair<std::string, std::string>> approximatePairs;
-    std::map<std::pair<std::string, std::string>, Connection> witnessCandidates;
+    using PortPair = std::pair<std::string, std::string>;
+    std::set<PortPair> approximatePairs;
+    std::map<PortPair, std::pair<const PortInfo*, const PortInfo*>> candidates;
     for (auto& [canon, bindings] : canonicalGroups) {
         // Collect drivers and loads
         std::vector<const NetBinding*> drivers;
@@ -3278,8 +3294,8 @@ void ConnectionExtractor::resolveConnections() {
         }
 
         // Follow combinational data dependencies toward this net's loads.
-        // Each source is visited once so reconvergent mux branches and loops
-        // do not duplicate edges or turn input nets into aliases.
+        // Keep structural routes distinct from routes requiring a witness.
+        // Encountering one first must not hide the other at reconvergence.
         std::unordered_set<std::string> visited[2] = {{canon}, {canon}};
         auto pending = dependencySources[canon];
         while (!pending.empty()) {
@@ -3294,25 +3310,16 @@ void ConnectionExtractor::resolveConnections() {
                     for (auto* load : loads) {
                         const auto pair = std::pair{driver->port.fullPath(), load->port.fullPath()};
                         if (needsWitness || driver->dependencyOnly || load->dependencyOnly) {
-                            witnessCandidates.try_emplace(
-                                pair, Connection{driver->port, load->port, ConnectionKind::Approximate});
-                            continue;
-                        }
-                        if (approximatePairs.insert(pair).second)
+                            candidates.try_emplace(pair, &driver->port, &load->port);
+                        } else if (approximatePairs.insert(pair).second) {
                             graph_.connections.push_back({driver->port, load->port, ConnectionKind::Approximate});
+                        }
                     }
                 }
             }
             if (auto sources = dependencySources.find(source); sources != dependencySources.end())
                 for (const auto& [previous, qualified] : sources->second)
                     pending.emplace_back(previous, needsWitness || qualified);
-        }
-    }
-
-    for (const auto& [pair, connection] : witnessCandidates) {
-        if (!approximatePairs.contains(pair) && operandWitness_.proves(pair.first, pair.second, inputDrivers_)) {
-            approximatePairs.insert(pair);
-            graph_.connections.push_back(connection);
         }
     }
 
@@ -3398,17 +3405,19 @@ void ConnectionExtractor::resolveConnections() {
             return std::hash<std::string>{}(node.key) ^ (std::hash<int64_t>{}(node.bit) << 1);
         }
     };
+    enum BitPathFlag { Approximate = 1, Interesting = 2, MemberTransfer = 4 };
     struct BitEdge {
         BitNode dest;
-        bool approximate = false;
-        bool interesting = false;
+        unsigned flags;
     };
     std::unordered_map<BitNode, std::vector<BitEdge>, BitNodeHash> bitEdges;
     for (const auto& link : bitFlowLinks_) {
         for (uint32_t i = 0; i < link.width; ++i) {
             BitNode source{link.source.baseKey, link.source.bitAt(link.sourceOffset + i)};
             BitNode dest{link.dest.baseKey, link.dest.bitAt(link.destOffset + i)};
-            bitEdges[std::move(source)].push_back({std::move(dest), link.approximate, link.interesting});
+            const unsigned flags = (link.approximate ? Approximate : 0) | (link.interesting ? Interesting : 0) |
+                                   (link.memberTransfer ? MemberTransfer : 0);
+            bitEdges[std::move(source)].push_back({std::move(dest), flags});
         }
     }
 
@@ -3432,41 +3441,41 @@ void ConnectionExtractor::resolveConnections() {
             if (!driver->isDriver || !covers(*driver, start.bit))
                 continue;
             const int64_t sourceBit = std::abs(start.bit - driver->portRight.value_or(driver->wire.right));
-            struct State {
-                BitNode node;
-                bool approximate = false;
-                bool interesting = false;
-            };
-            std::vector<State> pending;
-            for (const auto& edge : edges)
-                pending.push_back({edge.dest, edge.approximate, edge.interesting});
+            auto pending = edges;
             std::unordered_map<BitNode, uint8_t, BitNodeHash> visited;
             while (!pending.empty()) {
-                State state = std::move(pending.back());
+                auto [node, flags] = std::move(pending.back());
                 pending.pop_back();
-                const uint8_t flag = static_cast<uint8_t>(
-                    1u << (static_cast<unsigned>(state.approximate) * 2u + static_cast<unsigned>(state.interesting)));
-                if (visited[state.node] & flag)
+                const auto flag = static_cast<uint8_t>(1u << flags);
+                if (visited[node] & flag)
                     continue;
-                visited[state.node] |= flag;
-                if (state.interesting) {
-                    if (auto loads = rangesByNet.find(state.node.key); loads != rangesByNet.end()) {
+                visited[node] |= flag;
+                if (flags & Interesting) {
+                    if (auto loads = rangesByNet.find(node.key); loads != rangesByNet.end()) {
                         for (const auto* load : loads->second) {
-                            if (load->isDriver || !covers(*load, state.node.bit) ||
+                            if (load->isDriver || !covers(*load, node.bit) ||
                                 driver->port.fullPath() == load->port.fullPath())
                                 continue;
-                            bitConnections.push_back(
-                                {driver, load, sourceBit,
-                                 std::abs(state.node.bit - load->portRight.value_or(load->wire.right)),
-                                 state.approximate || driver->kind == ConnectionKind::Approximate ||
-                                     load->kind == ConnectionKind::Approximate});
+                            // A weak lane reached through an interface-body assignment
+                            // may be masked or overwritten. Only a witnessed endpoint
+                            // change is justified, without a positional claim.
+                            const bool approximate = (flags & Approximate) ||
+                                                     driver->kind == ConnectionKind::Approximate ||
+                                                     load->kind == ConnectionKind::Approximate;
+                            if ((flags & MemberTransfer) && approximate) {
+                                candidates.try_emplace(PortPair{driver->port.fullPath(), load->port.fullPath()},
+                                                       &driver->port, &load->port);
+                                continue;
+                            }
+                            bitConnections.push_back({driver, load, sourceBit,
+                                                      std::abs(node.bit - load->portRight.value_or(load->wire.right)),
+                                                      approximate});
                         }
                     }
                 }
-                if (auto next = bitEdges.find(state.node); next != bitEdges.end()) {
+                if (auto next = bitEdges.find(node); next != bitEdges.end()) {
                     for (const auto& edge : next->second) {
-                        pending.push_back(
-                            {edge.dest, state.approximate || edge.approximate, state.interesting || edge.interesting});
+                        pending.push_back({edge.dest, flags | edge.flags});
                     }
                 }
             }
@@ -3499,6 +3508,14 @@ void ConnectionExtractor::resolveConnections() {
         conn.destBits = BitRange{bitConnections[i].destBit, bitConnections[end - 1].destBit};
         graph_.connections.push_back(std::move(conn));
         i = end;
+    }
+
+    // Qualify a new endpoint pair once, after all pre-existing structural
+    // routes (including distinct concat bindings) have been accounted for.
+    for (const auto& [pair, ends] : candidates) {
+        if (!approximatePairs.contains(pair) && operandWitness_.proves(pair.first, pair.second, inputDrivers_)) {
+            graph_.connections.push_back({*ends.first, *ends.second, ConnectionKind::Approximate});
+        }
     }
 
     // A full-width exact row subsumes a coarse direct row for the same

@@ -2,6 +2,7 @@
 
 #include <slang/ast/Expression.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace connect {
@@ -16,7 +17,10 @@ public:
     // must account for every one before substituting a whole-signal equation.
     std::span<const slang::ast::Expression* const> writes(const slang::ast::ValueSymbol& symbol) const;
 
+    bool mayBackdrive(const slang::ast::ValueSymbol& symbol) const { return backdriven_.contains(&symbol); }
+
 private:
+    std::unordered_set<const slang::ast::ValueSymbol*> backdriven_;
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<const slang::ast::Expression*>> writes_;
 };
 

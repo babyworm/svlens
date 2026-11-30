@@ -84,9 +84,11 @@ private:
         uint32_t width = 0;
         bool approximate = false;
         bool interesting = false; // positional flow to surface, including exact procedural copies
+        bool memberTransfer = false;
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
-                       const std::string& scopePath, bool approximate, bool forceInteresting = false);
+                       const std::string& scopePath, bool approximate, bool forceInteresting = false,
+                       bool memberTransfer = false);
     static void collectDependencyKeys(const slang::ast::Expression& expr, const std::string& scopePath,
                                       std::vector<std::string>& keys);
     void recordAlias(const std::string& lhsKey, const std::string& rhsKey);
@@ -163,6 +165,7 @@ private:
     ConnectionGraph graph_;
     InputDrivers inputDrivers_;
     OperandWitness operandWitness_;
+    std::unordered_set<std::string> interfaceMembers_;
 
     std::string findCanonical(const std::string& key);
 

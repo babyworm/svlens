@@ -227,7 +227,44 @@ struct OperandWitness::Cone {
                 return SVInt::concat(parts);
             });
         }
-        return 0;
+        // Let slang evaluate selectors, ternaries, replications and pure
+        // language functions with the actual typed signal values. Keep every
+        // free reference in the graph so reconvergence remains visible.
+        std::map<const Symbol*, NodeId> refs;
+        bool safe = true;
+        auto visitor = makeVisitor(
+            [&](auto&, const NamedValueExpression& n) {
+                if (n.symbol.kind != SymbolKind::Parameter && n.symbol.kind != SymbolKind::EnumValue)
+                    refs[&n.symbol] = signal(n.symbol);
+            },
+            [&](auto&, const HierarchicalValueExpression&) { safe = false; },
+            [&](auto&, const AssignmentExpression&) { safe = false; },
+            [&](auto& self, const UnaryExpression& u) {
+                if (OpInfo::isLValue(u.op))
+                    safe = false;
+                else
+                    self.visitDefault(u);
+            },
+            [&](auto& self, const CallExpression& c) {
+                if (c.isSystemCall() || c.hasOutputArgs())
+                    safe = false;
+                else
+                    self.visitDefault(c);
+            });
+        expr.visit(visitor);
+        if (!safe)
+            return 0;
+        std::vector<NodeId> args;
+        for (const auto& [_, id] : refs)
+            args.push_back(id);
+        return append(args, [this, &expr, refs = std::move(refs)](const auto& v) {
+            context.pushEmptyFrame();
+            for (const auto& [ref, id] : refs)
+                context.createLocal(ref, v[id]);
+            auto value = expr.eval(context);
+            context.popFrame();
+            return value;
+        });
     }
 
     NodeId signal(const Symbol& symbol) {
@@ -235,7 +272,7 @@ struct OperandWitness::Cone {
         if (!inserted)
             return it->second;
         const auto& type = symbol.getType();
-        if (!supported(type) || type.isEnum())
+        if (!supported(type) || type.isEnum() || drivers.mayBackdrive(symbol))
             return 0;
         if (auto* net = symbol.as_if<NetSymbol>()) {
             auto kind = net->netType.netKind;
@@ -337,7 +374,14 @@ struct OperandWitness::Cone {
         for (unsigned i = 0; i < trials; ++i) {
             unsigned offset = 0;
             for (auto [id, t] : inputs) {
-                values[id] = SVInt(t->getBitWidth(), bits <= 6 ? i >> offset : patterns[i], t->isSigned());
+                auto width = t->getBitWidth();
+                if (bits <= 6)
+                    values[id] = SVInt(width, i >> offset, t->isSigned());
+                else {
+                    auto v = SVInt(64, patterns[i], false).replicate(SVInt((width + 63) / 64)).resize(width);
+                    v.setSigned(t->isSigned());
+                    values[id] = std::move(v);
+                }
                 if (auto clk = clocks.find(id); clk != clocks.end())
                     values[id] = SVInt(1, clk->second, false);
                 offset += t->getBitWidth();

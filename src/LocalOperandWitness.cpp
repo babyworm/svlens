@@ -177,6 +177,30 @@ struct OperandWitness::LocalProof {
         return {};
     }
 
+    struct Slice {
+        const Symbol* symbol;
+        size_t start, width;
+    };
+    std::optional<Slice> slice(const Expr& expr) {
+        const Expr* part = &expr;
+        size_t start = 0;
+        while (!wholeValue(*part)) {
+            auto pos = offset(*part);
+            if (!pos)
+                return {};
+            start += *pos;
+            if (auto* e = part->as_if<ElementSelectExpression>())
+                part = &e->value();
+            else if (auto* r = part->as_if<RangeSelectExpression>())
+                part = &r->value();
+            else if (auto* f = part->as_if<MemberAccessExpression>())
+                part = &f->value();
+            else
+                return {};
+        }
+        return Slice{wholeValue(*part), start, storageWidth(*expr.type)};
+    }
+
     Word expression(const Expr& e, Mode m, Store* locals = nullptr) {
         if (!representable(*e.type) || ++work > 200000)
             return {};
@@ -383,27 +407,11 @@ struct OperandWitness::LocalProof {
     }
 
     bool write(const Expr& lhs, const Word& value, Store& env) {
-        auto* s = storage(lhs);
-        if (!s || !representable(s->getType()))
+        auto target = slice(lhs);
+        if (!target || !representable(target->symbol->getType()))
             return false;
+        auto [s, start, width] = *target;
         auto& word = env.try_emplace(s, unknown(s->getType())).first->second;
-        size_t start = 0;
-        const Expr* part = &lhs;
-        while (!wholeValue(*part)) {
-            auto pos = offset(*part);
-            if (!pos)
-                return false;
-            start += *pos;
-            if (auto* e = part->as_if<ElementSelectExpression>())
-                part = &e->value();
-            else if (auto* r = part->as_if<RangeSelectExpression>())
-                part = &r->value();
-            else if (auto* m = part->as_if<MemberAccessExpression>())
-                part = &m->value();
-            else
-                return false;
-        }
-        size_t width = storageWidth(*lhs.type);
         if (start > word.size() || width > word.size() - start)
             return false;
         if (value.size() == width)
@@ -545,8 +553,131 @@ struct OperandWitness::LocalProof {
         }
     }
 
+    // A producer implemented entirely as equations of its own inputs has a
+    // local output relation we can substitute. Stop at a state or child port.
+    std::unordered_map<const Symbol*, bool> combinationalOutputs;
+    bool functionOfInputs(const Symbol& s) {
+        if (s.kind == SymbolKind::Parameter || s.kind == SymbolKind::EnumValue)
+            return true;
+        if (auto p = s.getFirstPortBackref(); p && p->port->direction == ArgumentDirection::In)
+            return true;
+        auto [it, added] = combinationalOutputs.try_emplace(&s, false);
+        if (!added)
+            return it->second;
+        auto eq = model.equations_.find(&s);
+        if (eq == model.equations_.end())
+            return false;
+        for (const auto& q : eq->second) {
+            if (!q.rhs || q.clock)
+                return false;
+            bool known = true;
+            auto visit = makeVisitor([&](auto&, const NamedValueExpression& n) { known &= functionOfInputs(n.symbol); },
+                                     [&](auto&, const HierarchicalValueExpression&) { known = false; });
+            q.rhs->visit(visit);
+            if (!known)
+                return false;
+        }
+        return combinationalOutputs[&s] = true;
+    }
+
+    Word interfaceValue(const Symbol& formal, Mode m) {
+        // Normalize copies and fixed slices at the enclosing interface. Two
+        // aliases of a bus share storage, and a local tie-off or transformation
+        // is evaluated. Only a driven external port can supply a local value.
+        Slice view{&formal, 0, storageWidth(formal.getType())};
+        std::unordered_set<const Symbol*> path;
+        while (!model.inputs_.contains(view.symbol)) {
+            if (!path.insert(view.symbol).second || drivers.mayBackdrive(*view.symbol))
+                return {};
+            auto equations = model.equations_.find(view.symbol);
+            if (equations == model.equations_.end()) {
+                if (!model.blocks_.contains(view.symbol))
+                    return {};
+                auto word = signal(*view.symbol, m);
+                if (view.start + view.width > word.size())
+                    return {};
+                return Word(word.begin() + view.start, word.begin() + view.start + view.width);
+            }
+            const Equation* selected = nullptr;
+            size_t base = 0;
+            for (const auto& q : equations->second) {
+                auto dst = q.target ? slice(*q.target)
+                                    : std::optional<Slice>(Slice{view.symbol, 0, storageWidth(view.symbol->getType())});
+                if (!dst)
+                    return {};
+                if (dst->start + dst->width <= view.start || view.start + view.width <= dst->start)
+                    continue;
+                if (selected || dst->start > view.start || view.start + view.width > dst->start + dst->width)
+                    return {};
+                selected = &q;
+                base = dst->start;
+            }
+            if (!selected)
+                return {};
+            for (auto* write : drivers.writes(*view.symbol)) {
+                if (write == (selected->writeSite ? selected->writeSite : selected->target))
+                    continue;
+                auto other = slice(*write);
+                if (!other || (other->start + other->width > view.start && view.start + view.width > other->start))
+                    return {};
+            }
+            view.start -= base;
+            if (selected->copy) {
+                view.symbol = selected->copy;
+                view.start += selected->copyOffset;
+                if (!model.outputPins_.contains(view.symbol))
+                    return {};
+                // Preserve constant functions of the external driver.
+                auto impl = model.equations_.find(view.symbol);
+                if (impl != model.equations_.end() && impl->second.size() == 1) {
+                    const auto& eq = impl->second.front();
+                    if (eq.rhs && !eq.clock && eq.target && wholeValue(*eq.target) == view.symbol) {
+                        auto value = literal(eq.rhs->eval(context));
+                        if (view.start + view.width <= value.size())
+                            return Word(value.begin() + view.start, value.begin() + view.start + view.width);
+                    }
+                }
+                // A port can encode correlated bits even when it is the
+                // only external interface in the tuple. Substitute its known
+                // combinational writers, including disjoint partial assignments.
+                if (view.width > 1 && functionOfInputs(*view.symbol)) {
+                    auto bits = signal(*view.symbol, m);
+                    if (view.start + view.width > bits.size())
+                        return {};
+                    return Word(bits.begin() + view.start, bits.begin() + view.start + view.width);
+                }
+                if (impl == model.equations_.end() && !model.blocks_.contains(view.symbol) &&
+                    drivers.writes(*view.symbol).empty())
+                    return {};
+                break;
+            }
+            if (!selected->rhs || selected->clock)
+                return {};
+            auto next = slice(*selected->rhs);
+            if (!next || next->symbol->kind == SymbolKind::Parameter || next->symbol->kind == SymbolKind::EnumValue) {
+                auto word = expression(*selected->rhs, m);
+                if (view.start + view.width > word.size())
+                    return {};
+                return Word(word.begin() + view.start, word.begin() + view.start + view.width);
+            }
+            view.symbol = next->symbol;
+            view.start += next->start;
+        }
+        if (drivers.mayBackdrive(*view.symbol) || !representable(view.symbol->getType()) ||
+            (model.inputs_.contains(view.symbol) && !drivers.writes(*view.symbol).empty()))
+            return {};
+        auto& inputs = boundary[m == Capture];
+        auto [it, added] = inputs.try_emplace(view.symbol);
+        if (added)
+            it->second = variables(*view.symbol);
+        const auto& word = it->second;
+        if (view.start + view.width > word.size())
+            return {};
+        return Word(word.begin() + view.start, word.begin() + view.start + view.width);
+    }
+
     Word signal(const Symbol& s, Mode m) {
-        if (!representable(s.getType()))
+        if (!representable(s.getType()) || drivers.mayBackdrive(s))
             return {};
         if (auto it = memo[m].find(&s); it != memo[m].end())
             return it->second;
@@ -567,29 +698,8 @@ struct OperandWitness::LocalProof {
         if (m == Consumer && (model.outputPins_.contains(&s) || (owner == &scope && input))) {
             result = pins(s);
         } else if (model.inputs_.contains(&s) ||
-                   (owner == &scope && input &&
-                    (m == Capture || s.getType().getCanonicalType().kind == SymbolKind::PackedStructType))) {
-            // A packed input at the common ancestor is one local interface value.
-            // Keep direct tie-offs and actual aliases, including repeated bindings.
-            if (!drivers.writes(s).empty())
-                return result;
-            if (eq != model.equations_.end()) {
-                if (eq->second.size() != 1 || !eq->second.front().rhs)
-                    return result;
-                const auto& actual = *eq->second.front().rhs;
-                if (!wholeValue(actual) || actual.getConstant()) {
-                    result = expression(actual, m);
-                    return memo[m][&s] = result;
-                }
-            }
-            const Symbol* key = &s;
-            if (eq != model.equations_.end())
-                key = wholeValue(*eq->second.front().rhs);
-            auto& inputs = boundary[m == Capture];
-            auto [it, added] = inputs.try_emplace(key);
-            if (added)
-                it->second = variables(*key);
-            result = it->second;
+                   (input && (owner == &scope || (m != Consumer && owner == parent(&scope))))) {
+            result = interfaceValue(s, m);
         } else if (auto it = model.blocks_.find(&s); it != model.blocks_.end()) {
             if (it->second)
                 simulate(*it->second, m);
@@ -619,23 +729,10 @@ struct OperandWitness::LocalProof {
                         }
                     }
                 }
-                size_t pos = 0;
-                const Expr* part = q.target;
-                while (part && !wholeValue(*part)) {
-                    auto start = offset(*part);
-                    if (!start)
-                        return memo[m][&s];
-                    pos += *start;
-                    if (auto* field = part->as_if<MemberAccessExpression>())
-                        part = &field->value();
-                    else if (auto* sel = part->as_if<ElementSelectExpression>())
-                        part = &sel->value();
-                    else if (auto* r = part->as_if<RangeSelectExpression>())
-                        part = &r->value();
-                    else
-                        return memo[m][&s];
-                }
-                size_t width = q.target ? storageWidth(*q.target->type) : result.size();
+                auto target = q.target ? slice(*q.target) : std::optional<Slice>(Slice{&s, 0, result.size()});
+                if (!target || target->symbol != &s)
+                    return memo[m][&s];
+                auto pos = target->start, width = target->width;
                 if (pos > result.size() || width > result.size() - pos)
                     return memo[m][&s];
                 for (size_t i = 0; i < width; ++i) {
@@ -769,17 +866,42 @@ struct OperandWitness::LocalProof {
             auto value = signal(*s, Producer);
             if (i >= value.size() || value[i] == opaque)
                 return false;
+            if (value[i] < 2) {
+                if (v == varied)
+                    return false;
+                diff = dd.restrictBit(diff, v, value[i] == 1);
+            }
             pins.push_back({v, cut.at(s)[i], value[i]});
+        }
+        // A local interface may be varied as a unit. Without an outer proof
+        // of independence, do not combine distinct external interface cuts
+        // (or one such cut and primary inputs) at the same sample instant.
+        for (const auto& frame : boundary) {
+            if (frame.size() > 1 && std::any_of(frame.begin(), frame.end(), [&](const auto& entry) {
+                    return !model.inputs_.contains(entry.first);
+                }))
+                return false;
         }
         // Failure to find a tuple in the bounded search is inconclusive.
         for (unsigned trial = 0; trial < 32 && diff > 0; ++trial) {
             std::unordered_map<int, bool> assignment;
             Bit node = diff;
-            while (node >= 2) {
-                auto n = dd.node(node);
-                bool high = n.low == 0 || ((trial & 1) && n.high != 0);
-                assignment[n.variable] = high;
-                node = high ? n.high : n.low;
+            // Prefer low unsigned words first. This reaches the first hole
+            // of sparse decodes even when an upstream route limits the address.
+            for (auto it = pins.rbegin(); it != pins.rend(); ++it) {
+                if (it->var == varied)
+                    continue;
+                if (it->actual < 2) {
+                    assignment[it->var] = it->actual == 1;
+                    continue;
+                }
+                bool preferHigh = trial & 1;
+                Bit next = dd.restrictBit(node, it->var, preferHigh);
+                bool high = next > 0 ? preferHigh : !preferHigh;
+                node = next > 0 ? next : dd.restrictBit(node, it->var, high);
+                if (node <= 0)
+                    return false;
+                assignment[it->var] = high;
             }
             std::vector<Bit> lo = captureConditions, hi = captureConditions;
             Bit cube = 1;

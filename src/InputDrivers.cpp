@@ -2,6 +2,7 @@
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/LSPUtilities.h>
 #include <slang/ast/EvalContext.h>
+#include <algorithm>
 
 namespace connect {
 
@@ -9,19 +10,31 @@ using namespace slang::ast;
 
 void InputDrivers::collect(const InstanceSymbol& top) {
     writes_.clear();
+    backdriven_.clear();
+    // Net ports can collapse electrically. A writer on the receiving end
+    // invalidates directional substitution, including through nested ports.
+    struct NetPort {
+        const NetSymbol* sender;
+        const NetSymbol* receiver;
+        const Expression* binding;
+        const PortSymbol* formal;
+    };
+    std::vector<NetPort> netPorts;
     EvalContext context(top);
     slang::BumpAllocator scratch;
-    auto mark = [&](const Expression& actual) {
-        const auto* assignment = actual.as_if<AssignmentExpression>();
-        const auto& target = assignment ? assignment->left() : actual;
+    auto targets = [&](const Expression& target, auto&& visit) {
         LSPUtilities::expandIndirectLSPs(scratch, target, context,
                                          [&](const ValueSymbol& symbol, const Expression&, bool written) {
-                                             if (written) {
-                                                 auto& sites = writes_[&symbol];
-                                                 if (std::find(sites.begin(), sites.end(), &target) == sites.end())
-                                                     sites.push_back(&target);
-                                             }
+                                             if (written)
+                                                 visit(symbol);
                                          });
+    };
+    auto mark = [&](const Expression& target) {
+        targets(target, [&](const ValueSymbol& symbol) {
+            auto& sites = writes_[&symbol];
+            if (std::find(sites.begin(), sites.end(), &target) == sites.end())
+                sites.push_back(&target);
+        });
     };
 
     auto visitor = makeVisitor(
@@ -41,13 +54,36 @@ void InputDrivers::collect(const InstanceSymbol& top) {
         },
         [&](auto& self, const InstanceSymbol& inst) {
             for (const auto* conn : inst.getPortConnections()) {
-                if (conn->port.kind != SymbolKind::Port ||
-                    conn->port.as<PortSymbol>().direction == ArgumentDirection::In)
+                const auto* port = conn->port.as_if<PortSymbol>();
+                const auto* actual = conn->getExpression();
+                if (!port || !actual)
                     continue;
-                if (const auto* actual = conn->getExpression())
-                    mark(*actual);
+                const auto* assign = actual->as_if<AssignmentExpression>();
+                const auto& target = assign ? assign->left() : *actual;
+                if (port->direction != ArgumentDirection::In)
+                    mark(target);
+                const auto* formal = port->internalSymbol ? port->internalSymbol->as_if<NetSymbol>() : nullptr;
+                if (!formal && port->internalSymbol)
+                    continue;
+                targets(target, [&](const ValueSymbol& symbol) {
+                    if (const auto* external = symbol.as_if<NetSymbol>()) {
+                        if (!formal || port->direction == ArgumentDirection::InOut)
+                            backdriven_.insert(external);
+                        else if (port->direction == ArgumentDirection::In)
+                            netPorts.push_back({external, formal, nullptr, port});
+                        else if (port->direction == ArgumentDirection::Out)
+                            netPorts.push_back({formal, external, &target, nullptr});
+                    }
+                });
             }
             self.visitDefault(inst);
+        },
+        [&](auto& self, const PrimitiveInstanceSymbol& prim) {
+            if (prim.primitiveType.primitiveKind == PrimitiveSymbol::BiDiSwitch) {
+                for (const auto* expr : prim.getPortConnections())
+                    targets(*expr, [&](const ValueSymbol& s) { backdriven_.insert(&s); });
+            }
+            self.visitDefault(prim);
         },
         [&](auto& self, const CallExpression& call) {
             if (!call.isSystemCall()) {
@@ -69,6 +105,30 @@ void InputDrivers::collect(const InstanceSymbol& top) {
                 mark(*net);
         });
     top.visit(visitor);
+    std::unordered_map<const ValueSymbol*, std::vector<const ValueSymbol*>> upstream;
+    for (const auto& [sender, receiver, binding, formal] : netPorts) {
+        upstream[receiver].push_back(sender);
+        const auto sites = writes(*receiver);
+        const auto kind = receiver->netType.netKind;
+        bool extraDrive = receiver->getInitializer() ||
+                          (kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire) ||
+                          std::any_of(sites.begin(), sites.end(), [&](auto* site) { return site != binding; });
+        for (auto ref = receiver->getFirstPortBackref(); ref; ref = ref->getNextBackreference())
+            extraDrive |= ref->port != formal && ref->port->direction != ArgumentDirection::Out;
+        if (extraDrive)
+            backdriven_.insert(sender);
+    }
+    std::vector<const ValueSymbol*> pending(backdriven_.begin(), backdriven_.end());
+    while (!pending.empty()) {
+        auto* receiver = pending.back();
+        pending.pop_back();
+        if (auto it = upstream.find(receiver); it != upstream.end()) {
+            for (auto* sender : it->second) {
+                if (backdriven_.insert(sender).second)
+                    pending.push_back(sender);
+            }
+        }
+    }
 }
 
 std::span<const Expression* const> InputDrivers::writes(const ValueSymbol& symbol) const {

@@ -140,6 +140,10 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
+    // The FF's next state depends on its own output, directly or through
+    // continuous drivers (`wire nxt = tgl ^ ev; tgl <= nxt;`). Set by
+    // ConnectivityBuilder.
+    bool self_feedback = false;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
@@ -174,6 +178,12 @@ struct FFEdge {
     // Gates or muxes on the path (a subset of has_comb_logic, which also
     // covers pure renames/concatenations through continuous drivers).
     bool has_logic = false;
+    // The procedural assignment that loads `dest` has gates or muxes in its
+    // own RHS (`m <= a | b`), as opposed to routing bits (`m <= {a, b}`).
+    bool rhs_logic = false;
+    // Bit group of the source inside a concatenation port expression; edges
+    // into one dest with different groups drive different bits.
+    std::string merge_group;
 };
 
 /// Crossing severity

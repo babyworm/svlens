@@ -43,8 +43,15 @@ struct PortExprSources {
     std::vector<FFNode*> ffs;
     bool comb = false;  // resolved through a continuous driver or expression
     bool logic = false; // that driver or expression contains gates or muxes
+    // For a concatenation port expression (`.d({a1 & a2, c1 & c2})`): the
+    // operand each source FF feeds. Sources in different operands drive
+    // different bits and are never merged by logic.
+    std::unordered_map<const FFNode*, int> operand_of;
 };
 thread_local std::unordered_map<std::string, PortExprSources> g_port_expr_sources;
+// While building one edge set: source FF -> "<port>#<operand>" bit group,
+// filled by resolveToFFs when it resolves through a concatenation port.
+thread_local std::unordered_map<const FFNode*, std::string>* g_merge_groups = nullptr;
 
 // Look up `path` in the FF output map; a struct member path that is not an FF
 // itself falls back to the enclosing struct register (`cfg_q.val` -> `cfg_q`).
@@ -633,8 +640,11 @@ static void resolveToFFs(const std::string& sig_name, const std::string& inst_pa
             auto pe = g_port_expr_sources.find(key);
             if (pe == g_port_expr_sources.end())
                 return false;
-            for (auto* src : pe->second.ffs)
+            for (auto* src : pe->second.ffs) {
                 add(src);
+                if (auto op = pe->second.operand_of.find(src); g_merge_groups && op != pe->second.operand_of.end())
+                    g_merge_groups->emplace(src, key + "#" + std::to_string(op->second));
+            }
             has_comb = has_comb || pe->second.comb;
             if (has_logic && pe->second.logic)
                 *has_logic = true;
@@ -714,6 +724,29 @@ static void recordPortExprSources(const slang::ast::InstanceSymbol& child, const
         }
         if (sources.ffs.empty())
             continue;
+        const auto* bare = expr;
+        while (bare->kind == slang::ast::ExpressionKind::Conversion)
+            bare = &bare->as<slang::ast::ConversionExpression>().operand();
+        if (bare->kind == slang::ast::ExpressionKind::Concatenation) {
+            int index = 0;
+            for (const auto* operand : bare->as<slang::ast::ConcatenationExpression>().operands()) {
+                std::vector<std::string> operand_refs;
+                if (operand)
+                    collectReferencedSignals(*operand, operand_refs);
+                std::vector<FFNode*> operand_ffs;
+                bool ignored_comb = false;
+                for (const auto& ref : operand_refs)
+                    resolveToFFs(ref, parent_path, output_map, parent_port_map, wire_map, cont_assigns, operand_ffs,
+                                 ignored_comb, 0, parent_port_chain);
+                for (const auto* ff : operand_ffs) {
+                    auto [it, inserted] = sources.operand_of.emplace(ff, index);
+                    if (!inserted && it->second != index)
+                        it->second = -1; // feeds several bits: no single group
+                }
+                ++index;
+            }
+            std::erase_if(sources.operand_of, [](const auto& entry) { return entry.second < 0; });
+        }
         sources.comb = has_comb || !pure || extractExprSignalName(*expr).empty();
         sources.logic = has_logic;
         g_port_expr_sources[child_path + "." + std::string(conn->port.name)] = std::move(sources);
@@ -843,13 +876,19 @@ static void processScopeForEdges(const slang::ast::Scope& scope, const slang::as
                         edge.source = source;
                         edge.dest = dest;
                         edge.comb_path = assign.rhs_signals;
+                        edge.rhs_logic = !assign.rhs_pure;
                         edges.push_back(edge);
-                    } else if (!source) {
+                    } else if (source) {
+                        dest->self_feedback = true;
+                    } else {
                         std::vector<FFNode*> resolved;
                         bool has_comb = false;
                         bool has_logic = false;
+                        std::unordered_map<const FFNode*, std::string> merge_groups;
+                        g_merge_groups = &merge_groups;
                         resolveToFFs(rhs_sig, path_prefix, output_map, enclosing_port_map, combined_wire_map,
                                      cont_assigns, resolved, has_comb, 0, parent_port_chain, &has_logic);
+                        g_merge_groups = nullptr;
                         for (auto* src : resolved) {
                             if (src && src != dest) {
                                 FFEdge edge;
@@ -858,7 +897,12 @@ static void processScopeForEdges(const slang::ast::Scope& scope, const slang::as
                                 edge.comb_path = assign.rhs_signals;
                                 edge.has_comb_logic = has_comb;
                                 edge.has_logic = has_logic;
+                                edge.rhs_logic = !assign.rhs_pure;
+                                if (auto group = merge_groups.find(src); group != merge_groups.end())
+                                    edge.merge_group = group->second;
                                 edges.push_back(edge);
+                            } else if (src) {
+                                dest->self_feedback = true;
                             }
                         }
                     }
@@ -921,14 +965,20 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
                         edge.source = source;
                         edge.dest = dest;
                         edge.comb_path = assign.rhs_signals;
+                        edge.rhs_logic = !assign.rhs_pure;
                         edges.push_back(edge);
-                    } else if (!source) {
+                    } else if (source) {
+                        dest->self_feedback = true;
+                    } else {
                         // Try resolving through continuous assigns
                         std::vector<FFNode*> resolved;
                         bool has_comb = false;
                         bool has_logic = false;
+                        std::unordered_map<const FFNode*, std::string> merge_groups;
+                        g_merge_groups = &merge_groups;
                         resolveToFFs(rhs_sig, inst_path, output_map, port_map, combined_wire_map, cont_assigns,
                                      resolved, has_comb, 0, parent_port_chain, &has_logic);
+                        g_merge_groups = nullptr;
                         for (auto* src : resolved) {
                             if (src && src != dest) {
                                 FFEdge edge;
@@ -937,7 +987,12 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
                                 edge.comb_path = assign.rhs_signals;
                                 edge.has_comb_logic = has_comb;
                                 edge.has_logic = has_logic;
+                                edge.rhs_logic = !assign.rhs_pure;
+                                if (auto group = merge_groups.find(src); group != merge_groups.end())
+                                    edge.merge_group = group->second;
                                 edges.push_back(edge);
+                            } else if (src) {
+                                dest->self_feedback = true;
                             }
                         }
                     }

@@ -338,3 +338,117 @@ endmodule
     REQUIRE(gen);
     CHECK(gen->rule == "Ac_cdc02");
 }
+
+// Regressions from the adversarial review of the structural rules.
+
+TEST_CASE("CDC structural review: synced bits stored side by side do not converge", "[cdc][structural][conv]") {
+    const auto run = runCdc("conv03_concat", "top", kSync2 + R"(
+module top(input logic clk_a, clk_b, clk_c, rst_n, x, y, output logic [1:0] st);
+  logic xa, yc, xb, yb;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) xa <= 0; else xa <= x;
+  always_ff @(posedge clk_c or negedge rst_n) if (!rst_n) yc <= 0; else yc <= y;
+  sync2 u_x(.clk(clk_b), .rst_n, .d(xa), .q(xb));
+  sync2 u_y(.clk(clk_b), .rst_n, .d(yc), .q(yb));
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) st <= 0; else st <= {xb, yb};
+endmodule
+)");
+    CHECK(run.count("Ac_conv03") == 0);
+    CHECK(run.count("Ac_cdc01", Category::Info) == 2);
+}
+
+TEST_CASE("CDC structural review: a toggle written through a wire is not Ac_cdc01a", "[cdc][structural][pulse]") {
+    const std::string fastSlow = "create_clock -name clk_a -period 2 [get_ports clk_a]\n"
+                                 "create_clock -name clk_b -period 10 [get_ports clk_b]\n"
+                                 "set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n";
+    const auto toggle = runCdc("pulse_toggle_wire", "top", R"(
+module top(input logic clk_a, clk_b, rst_n, ev, output logic q);
+  logic tgl, s1; wire nxt = tgl ^ ev;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) tgl <= 0; else tgl <= nxt;
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) {q,s1} <= 0; else {q,s1} <= {s1,tgl};
+endmodule
+)",
+                               fastSlow);
+    CHECK(toggle.count("Ac_cdc01a") == 0);
+    CHECK(toggle.count("Ac_cdc01", Category::Info) == 1);
+}
+
+TEST_CASE("CDC structural review: an SDC-declared divider is not Ac_cdc10", "[cdc][structural][clock]") {
+    const std::string rtl = R"(
+module top(input logic clk, rst_n, d, output logic q);
+  logic div;
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) div <= 0; else div <= ~div;
+  always_ff @(posedge div or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+endmodule
+)";
+    CHECK(runCdc("div_undeclared", "top", rtl).count("Ac_cdc10") == 1);
+    for (const std::string target : {"[get_pins div_reg/Q]", "[get_nets div]", "top.div"}) {
+        INFO(target);
+        const auto run = runCdc("div_declared", "top", rtl,
+                                "create_clock -name clk -period 10 [get_ports clk]\n"
+                                "create_generated_clock -name div -source [get_ports clk] -divide_by 2 " +
+                                    target + "\n");
+        CHECK(run.count("Ac_cdc10") == 0);
+        for (const auto& domain : run.result.clock_db.domains)
+            CHECK(domain->canonical_name != "div_div2");
+    }
+}
+
+TEST_CASE("CDC structural review: glitch-safe and constant-select clocks with plain names",
+          "[cdc][structural][clock]") {
+    // Falling-edge enable gate on a clock whose name does not look like one.
+    const auto negGate = runCdc("negedge_gate_plain", "top", R"(
+module top(input logic c, rst_n, en, d, output logic q);
+  logic en_n, g;
+  always_ff @(negedge c) en_n <= en;
+  assign g = c & en_n;
+  always_ff @(posedge g or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+endmodule
+)");
+    CHECK(negGate.count("Ac_cdc05") == 0);
+    // A clock mux whose select is a localparam is a buffer.
+    const auto constSel = runCdc("const_sel_clock", "top", R"(
+module top(input logic c, rst_n, d, output logic q);
+  localparam bit USE_INV = 1'b0;
+  wire g = USE_INV ? ~c : c;
+  always_ff @(posedge g or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+endmodule
+)");
+    CHECK(constSel.count("Ac_cdc05") == 0);
+    // Same mux with a runtime select is still a hazard.
+    const auto liveSel = runCdc("live_sel_clock", "top", R"(
+module top(input logic c, c2, s, rst_n, d, output logic q);
+  wire g = s ? c2 : c;
+  always_ff @(posedge g or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+endmodule
+)");
+    CHECK(liveSel.count("Ac_cdc05") >= 1);
+}
+
+TEST_CASE("CDC structural review: separate bits from different domains are not Ac_glitch02",
+          "[cdc][structural][glitch]") {
+    const auto run = runCdc("glitch02_bits", "top", R"(
+module s2w (input logic clk, rst_n, input logic [1:0] d, output logic [1:0] q);
+  logic [1:0] m;
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) begin q<=0; m<=0; end else begin m <= d; q <= m; end
+endmodule
+module top (input logic clk_a, clk_b, clk_c, rst_n, x, y, output logic [1:0] o);
+  logic a1, a2, c1, c2;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) {a1,a2} <= 0; else {a1,a2} <= {x,y};
+  always_ff @(posedge clk_c or negedge rst_n) if (!rst_n) {c1,c2} <= 0; else {c1,c2} <= {x,y};
+  s2w u(.clk(clk_b), .rst_n, .d({a1 & a2, c1 & c2}), .q(o));
+endmodule
+)");
+    CHECK(run.count("Ac_glitch02") == 0);
+    CHECK(run.count("Ac_cdc02") == 4);
+}
+
+TEST_CASE("CDC structural review: Clock_info03a does not depend on the clock port name", "[cdc][structural][clock]") {
+    const auto run = runCdc("clock_info03a_plain", "top", R"(
+module top(input logic clk, clk2, rst_n, d, output logic q, q2);
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+  always_ff @(posedge clk2 or negedge rst_n) if (!rst_n) q2 <= 0; else q2 <= d;
+endmodule
+)",
+                            "create_clock -name clk -period 10 [get_ports clk]\n");
+    CHECK(run.count("Clock_info03a") == 1);
+}

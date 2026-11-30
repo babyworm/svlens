@@ -1,4 +1,5 @@
 #include "sv-cdccheck/sync_verifier.h"
+#include "sv-cdccheck/clock_tree.h"
 
 #include <algorithm>
 #include <array>
@@ -301,7 +302,8 @@ void SyncVerifier::detectCombBeforeSync() {
     for (const auto& crossing : crossings_) {
         const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
         if (edge && edge->has_logic && crossing.source_domain)
-            merged_domains[crossing.dest_signal].insert(crossing.source_domain->canonical_name);
+            merged_domains[crossing.dest_signal + "|" + edge->merge_group].insert(
+                crossing.source_domain->canonical_name);
     }
     for (auto& crossing : crossings_) {
         // Find the edge for this crossing
@@ -319,7 +321,7 @@ void SyncVerifier::detectCombBeforeSync() {
             crossing.rule = "Ac_cdc02";
             crossing.recommendation = "[Ac_cdc02, Ac_glitch01] Combinational logic before sync FF introduces "
                 "glitch risk. Drive synchronizer input directly from a source-domain FF.";
-            if (merged_domains[crossing.dest_signal].size() > 1) {
+            if (merged_domains[crossing.dest_signal + "|" + edge->merge_group].size() > 1) {
                 crossing.rule = "Ac_glitch02";
                 crossing.recommendation =
                     "[Ac_glitch02] Signals from multiple asynchronous source domains are "
@@ -1442,11 +1444,16 @@ void SyncVerifier::detectFastToSlowPulse() {
         // stable for whole source cycles; only an unconditional register
         // can produce a one-cycle pulse.
         const std::string leaf = leafOf(src->hier_path);
-        if (std::find(src->fanin_signals.begin(), src->fanin_signals.end(), leaf) != src->fanin_signals.end())
+        if (src->self_feedback ||
+            std::find(src->fanin_signals.begin(), src->fanin_signals.end(), leaf) != src->fanin_signals.end())
             continue;
+        // A reset (async, or a reset-named sync clear) only forces a
+        // constant; it does not hold the level.
         const std::string reset_leaf = src->reset ? leafOf(src->reset->hier_path) : std::string{};
-        const bool gated = std::any_of(src->capture_conditions.begin(), src->capture_conditions.end(),
-                                       [&](const std::string& cond) { return cond != reset_leaf; });
+        const bool gated =
+            std::any_of(src->capture_conditions.begin(), src->capture_conditions.end(), [&](const std::string& cond) {
+                return cond != reset_leaf && !ClockTreeAnalyzer::isResetName(cond);
+            });
         if (gated)
             continue;
         c.category = ViolationCategory::Caution;
@@ -1486,6 +1493,10 @@ void SyncVerifier::detectSyncConvergence() {
         std::unordered_set<const FFNode*> seen;
         for (const auto* edge : out->second) {
             if (!edge->dest || edge->dest->domain != chain.back()->domain)
+                continue;
+            // Storing synchronized bits side by side (`st <= {xb, yb}`) or
+            // renaming them combines nothing; only gates or muxes converge.
+            if (!edge->has_logic && !edge->rhs_logic)
                 continue;
             if (std::find(chain.begin(), chain.end(), edge->dest) != chain.end())
                 continue;

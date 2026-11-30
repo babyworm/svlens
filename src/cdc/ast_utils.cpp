@@ -321,13 +321,14 @@ void collectAssignments(const slang::ast::Statement& stmt,
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
             auto& expr = exprStmt.expr;
             if (expr.kind == slang::ast::ExpressionKind::Assignment) {
+                const auto& assign = expr.as<slang::ast::AssignmentExpression>();
+                const bool rhs_pure = isPureWiring(assign.right());
                 splitAssignmentByLHS(
-                    expr.as<slang::ast::AssignmentExpression>(),
-                    [&assignments](std::string lhs_name,
-                                   std::vector<std::string> rhs_signals) {
+                    assign, [&assignments, rhs_pure](std::string lhs_name, std::vector<std::string> rhs_signals) {
                         AssignInfo info;
                         info.lhs_name = std::move(lhs_name);
                         info.rhs_signals = std::move(rhs_signals);
+                        info.rhs_pure = rhs_pure;
                         assignments.push_back(std::move(info));
                     });
             }

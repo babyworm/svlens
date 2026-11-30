@@ -53,6 +53,26 @@ bool isCombDriverExpr(const slang::ast::Expression& expr) {
            current->kind == EK::UnaryOp;
 }
 
+// Resolve `cond ? a : b` whose condition is a compile-time constant
+// (`localparam USE_INV = 0; wire g = USE_INV ? ~clk : clk;`) to the branch
+// it always selects: a constant select is a buffer, not a clock mux.
+const slang::ast::Expression& foldConstantSelects(const slang::ast::Expression& expr, const slang::ast::Symbol& scope) {
+    using EK = slang::ast::ExpressionKind;
+    const auto* current = &expr;
+    while (current->kind == EK::Conversion)
+        current = &current->as<slang::ast::ConversionExpression>().operand();
+    if (current->kind != EK::ConditionalOp)
+        return expr;
+    const auto& cond = current->as<slang::ast::ConditionalExpression>();
+    if (cond.conditions.size() != 1 || cond.conditions.front().pattern || !cond.conditions.front().expr)
+        return expr;
+    slang::ast::EvalContext context(scope);
+    const auto value = cond.conditions.front().expr->eval(context);
+    if (!value || !value.isInteger() || value.hasUnknown())
+        return expr;
+    return foldConstantSelects(value.isTrue() ? cond.left() : cond.right(), scope);
+}
+
 // Visit `scope` and every instantiated generate block nested in it. Generate
 // blocks share their enclosing instance's clocking, so clock and driver scans
 // must not stop at inst.body.
@@ -108,8 +128,11 @@ void collectClockSymbols(const slang::ast::Scope& scope, std::unordered_set<cons
                 if (ev && ev->kind == slang::ast::TimingControlKind::SignalEvent)
                     events.push_back(&ev->as<slang::ast::SignalEventControl>());
         }
+        // Pass 0: a clock-like name; pass 1: the first posedge; pass 2: the
+        // first edge of any polarity (`always_ff @(negedge c)` has no other
+        // candidate, whatever the clock is called).
         const slang::ast::Symbol* clock = nullptr;
-        for (const bool byName : {true, false}) {
+        for (const int pass : {0, 1, 2}) {
             for (const auto* ev : events) {
                 if (ev->edge != slang::ast::EdgeKind::PosEdge && ev->edge != slang::ast::EdgeKind::NegEdge)
                     continue;
@@ -119,7 +142,10 @@ void collectClockSymbols(const slang::ast::Scope& scope, std::unordered_set<cons
                 const std::string name(sym->name);
                 if (ClockTreeAnalyzer::isResetName(name) && !ClockTreeAnalyzer::isClockName(name))
                     continue;
-                if (byName ? ClockTreeAnalyzer::isClockName(name) : ev->edge == slang::ast::EdgeKind::PosEdge) {
+                const bool chosen = pass == 0   ? ClockTreeAnalyzer::isClockName(name)
+                                    : pass == 1 ? ev->edge == slang::ast::EdgeKind::PosEdge
+                                                : true;
+                if (chosen) {
                     clock = sym;
                     break;
                 }
@@ -298,9 +324,10 @@ void scanInstanceForUnsafeClockDrivers(
             std::string lhs = std::string(lhs_symbol.name);
             if (safe_driven_wires.count(lhs))
                 continue;
-            if (!isCombDriverExpr(assign.right()))
+            const auto& rhs = foldConstantSelects(assign.right(), inst);
+            if (!isCombDriverExpr(rhs))
                 continue;
-            const bool glitch_safe = isGlitchSafeClockExpr(assign.right(), latch_targets, flop_clocks);
+            const bool glitch_safe = isGlitchSafeClockExpr(rhs, latch_targets, flop_clocks);
             const bool named_clock = clock_signals.count(lhs) > 0;
             const bool local_clock = local_clocks.contains(&lhs_symbol);
             if (!named_clock && !local_clock)
@@ -321,7 +348,7 @@ void scanInstanceForUnsafeClockDrivers(
                     continue;
                 // A gate whose enable cannot change while the clock is high
                 // (falling-edge flop) is the glitch-free switch structure.
-                if (glitch_safe && isGateExpr(assign.right()))
+                if (glitch_safe && isGateExpr(rhs))
                     continue;
                 src->is_unsafe_comb_clock = true;
             }
@@ -388,10 +415,37 @@ void ClockTreeAnalyzer::analyze() {
             continue;
         for (const auto* port : top->body.getPortList()) {
             if (port && port->kind == slang::ast::SymbolKind::Port &&
-                port->as<slang::ast::PortSymbol>().direction == slang::ast::ArgumentDirection::In)
+                port->as<slang::ast::PortSymbol>().direction == slang::ast::ArgumentDirection::In) {
+                // Auto-detected clocks carry either the bare port name or
+                // the hierarchical `top.clk2`; record both spellings.
                 clock_db_.top_input_ports.insert(std::string(port->name));
+                clock_db_.top_input_ports.insert(std::string(top->name) + "." + std::string(port->name));
+            }
         }
     }
+}
+
+// True when clock source origin `origin` (an SDC target or an RTL path) names
+// the flop output `divided_path`: the exact hierarchical path, the bare name
+// at the top level, or a netlist-style pin such as `div_reg/Q`.
+static bool sdcTargetNames(std::string origin, const std::string& divided_path, const std::string& inst_path,
+                           const std::string& leaf) {
+    if (origin == divided_path)
+        return true;
+    if (origin.empty())
+        return false;
+    std::replace(origin.begin(), origin.end(), '/', '.');
+    for (const char* pin : {".Q", ".q", ".QN", ".Z"}) {
+        if (origin.size() > std::strlen(pin) && origin.ends_with(pin)) {
+            origin.resize(origin.size() - std::strlen(pin));
+            break;
+        }
+    }
+    if (origin.ends_with("_reg"))
+        origin.resize(origin.size() - 4);
+    // Relative SDC names are anchored at the top instance.
+    const std::string top = inst_path.substr(0, inst_path.find('.'));
+    return origin == divided_path || top + "." + origin == divided_path || (inst_path == top && origin == leaf);
 }
 
 // ── Phase 1a: Source identification ──
@@ -1611,15 +1665,26 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                         const std::string divided_path = inst_path + "." + lhs;
                         ClockSource* divided_src = nullptr;
                         for (const auto& src : clock_db_.sources) {
-                            if (src->origin_signal != divided_path)
+                            if (!sdcTargetNames(src->origin_signal, divided_path, inst_path, lhs))
                                 continue;
                             if (!divided_src || src->type == ClockSource::Type::Generated)
                                 divided_src = src.get();
                             if (src->type == ClockSource::Type::Generated)
                                 break;
                         }
-                        if (divided_src && divided_src->type != ClockSource::Type::AutoDetected)
+                        if (divided_src && divided_src->type != ClockSource::Type::AutoDetected) {
+                            // An SDC create_generated_clock already declares
+                            // this divider: bind the flop net to it instead of
+                            // inferring a duplicate domain.
+                            if (!clock_db_.net_by_path.contains(divided_path)) {
+                                auto net = std::make_unique<ClockNet>();
+                                net->hier_path = divided_path;
+                                net->source = divided_src;
+                                net->is_gated = false;
+                                clock_db_.addNet(std::move(net));
+                            }
                             break;
+                        }
                         if (master_src == divided_src)
                             master_src = nullptr;
 

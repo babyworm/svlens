@@ -32,6 +32,8 @@ std::string memberReferenceName(const slang::ast::Expression& expr);
 struct AssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
+    // The RHS only routes bits (see isPureWiring).
+    bool rhs_pure = false;
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,

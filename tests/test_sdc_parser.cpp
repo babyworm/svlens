@@ -169,3 +169,27 @@ TEST_CASE("SDC parser: unknown commands ignored", "[sdc]") {
     REQUIRE(sdc.clocks.size() == 1);
     CHECK(sdc.clocks[0].name == "sys_clk");
 }
+
+TEST_CASE("SDC parser accepts complete static case constraints only", "[cdc][sdc][case_analysis]") {
+    const auto path =
+        writeTempSdc("if {0} {\nset_case_analysis 1 [get_ports skip]\n}\n"
+                     "current_instance u_sub\nset_case_analysis 1 [get_pins u_mux/sel]\ncurrent_instance\n"
+                     "set_case_analysis rise [get_ports mode]\n"
+                     "set_case_analysis 1 [get_pins -hier sel]\n"
+                     "set_case_analysis 0 [get_pins ${mux}/sel]\n"
+                     "set_case_analysis 1 [get_ports mode] trailing\n"
+                     "set_case_analysis 0 [get_pins u0//sel]\n"
+                     "set_case_analysis 0 [get_ports {mode scan}]\n"
+                     "set_case_analysis 1 [get_pins {u0/sel}]\n"
+                     "set_case_analysis 0 [get_ports scan]\n");
+    const auto sdc = SdcParser::parse(path);
+    fs::remove(path);
+    CHECK(sdc.skipped_case_analysis == 8);
+    REQUIRE(sdc.case_analysis.size() == 2);
+    CHECK(sdc.case_analysis[0].kind == SdcCaseAnalysis::Target::Pin);
+    CHECK(sdc.case_analysis[0].path == "u0.sel");
+    CHECK(sdc.case_analysis[0].value);
+    CHECK(sdc.case_analysis[1].kind == SdcCaseAnalysis::Target::Port);
+    CHECK(sdc.case_analysis[1].path == "scan");
+    CHECK_FALSE(sdc.case_analysis[1].value);
+}

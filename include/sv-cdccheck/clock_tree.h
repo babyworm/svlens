@@ -48,6 +48,8 @@ public:
     void analyze();
     size_t skippedSdcRelationshipGroups() const { return skipped_sdc_relationship_groups_; }
 
+    const std::vector<std::string>& caseAnalysisWarnings() const { return case_analysis_warnings_; }
+
     /// Walk continuous assigns in every instance and mark any clock
     /// source whose origin signal is driven by a combinational mux /
     /// conditional / boolean expression as `is_unsafe_comb_clock`,
@@ -70,6 +72,9 @@ private:
     std::unordered_set<std::string> safe_mux_cells_;
     std::unordered_set<std::string> safe_sync_cells_;
     size_t skipped_sdc_relationship_groups_ = 0;
+    std::vector<std::string> case_analysis_warnings_;
+    // Single-bit clock assignments proven transparent in the requested mode.
+    std::unordered_set<const slang::ast::Symbol*> selected_clock_muxes_;
     /// Reverse of the transparent clock-alias graph (sink -> drivers), from
     /// propagateTransparentAliases.
     std::unordered_map<std::string, std::vector<std::string>> alias_drivers_;

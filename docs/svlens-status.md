@@ -621,3 +621,8 @@ Fixed unpacked arrays now preserve element order across module ports, including
 nested dimensions, assignment patterns and constant element selections.
 Positional flow through ordered blocking assignments excludes bits that a
 later statement overwrites on every path.
+
+SDC `set_case_analysis 0|1` accepts an exact scalar input from `get_ports`
+or a precisely named instance input from `get_pins`. CDC uses the specified
+value to follow recognized clock muxes and open gates. Conflicting,
+unresolved or ambiguous constraints do not select a clock.

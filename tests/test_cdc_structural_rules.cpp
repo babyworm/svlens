@@ -1165,3 +1165,86 @@ endmodule
         REQUIRE(run.find(std::string(path) + ".src", std::string(path) + ".u_sink.q"));
     }
 }
+
+TEST_CASE("CDC case analysis follows only the selected SRAM clock through an explicitly open gate",
+          "[cdc][structural][case_analysis]") {
+    const std::string rtl = R"(
+module prim_clock_mux2(input logic clk0_i, clk1_i, sel_i, output logic clk_o);
+  assign clk_o = sel_i ? clk1_i : clk0_i;
+endmodule
+module prim_clock_gating(input logic clk_i, en_i, test_en_i, output logic clk_o);
+  logic en_latch;
+  always_latch if (!clk_i) en_latch = en_i | test_en_i;
+  assign clk_o = clk_i & en_latch;
+endmodule
+module top(input logic clk_spi, clk_bus, clk_scan, cfg, scan, en, d,
+           output logic q, other, direct);
+  logic a, b, muxed, scanned, sram_clk;
+  prim_clock_mux2 u_fw(clk_spi, clk_bus, cfg, muxed);
+  prim_clock_mux2 u_scan(muxed, clk_scan, scan, scanned);
+  prim_clock_gating u_gate(scanned, en, scan, sram_clk);
+  always_ff @(posedge clk_bus) a <= d;
+  always_ff @(posedge clk_spi) b <= d;
+  always_ff @(posedge sram_clk) q <= a;
+  always_ff @(posedge sram_clk) other <= b;
+  always_ff @(posedge muxed) direct <= a;
+endmodule
+)";
+    const std::string fw = "set_case_analysis 1 [get_pins u_fw/sel_i]\n";
+    const std::string scan = "set_case_analysis 0 [get_pins top.u_scan.sel_i]\n";
+    const std::string gate = "set_case_analysis 1 [get_pins u_gate/en_i]\n";
+    auto check = [&](const std::string& sdc, bool directCrossing, bool sramCrossing) {
+        CAPTURE(sdc);
+        const auto run = runCdc("case_analysis_sram", "top", rtl, sdc);
+        CHECK((run.find("top.a", "top.direct") != nullptr) == directCrossing);
+        CHECK((run.find("top.a", "top.q") != nullptr) == sramCrossing);
+        CHECK(run.find("top.b", "top.other") != nullptr);
+    };
+    check("", true, true);
+    check(fw, false, true);
+    check(fw + scan, false, true);
+    check(fw + gate, false, true);
+    check(fw + scan + gate, false, false);
+    check(fw + scan + "set_case_analysis 0 [get_pins u_gate/en_i]\n", false, true);
+    const auto spi =
+        runCdc("case_analysis_spi", "top", rtl, "set_case_analysis 0 [get_pins u_fw/sel_i]\n" + scan + gate);
+    CHECK(spi.find("top.a", "top.q"));
+    CHECK_FALSE(spi.find("top.b", "top.other"));
+    check("set_case_analysis 1 [get_ports {cfg}]\n" + scan + gate, false, false);
+    check("set_case_analysis 0 [get_pins u_fw/sel_i]\n", true, true);
+    check(fw + "set_case_analysis 1 [get_ports scan]\n" + gate, false, true);
+    check(fw + "set_case_analysis 0 [get_pins top/u_fw/sel_i]\n" + scan + gate, true, true);
+    check(fw + "set_case_analysis 0 [get_ports cfg]\n" + scan + gate, true, true);
+    for (const auto* invalid :
+         {"set_case_analysis x [get_pins u_fw/sel_i]", "set_case_analysis 1 [get_pins */sel_i]",
+          "set_case_analysis 1 [get_pins sel_i]", "set_case_analysis 1 [get_ports u_fw/sel_i]",
+          "set_case_analysis 1 [get_pins typo/sel_i]", "set_case_analysis 1 [get_pins {u_fw/sel_i u_scan/sel_i}]"}) {
+        check(std::string(invalid) + "\n" + scan + gate, true, true);
+    }
+}
+
+TEST_CASE("CDC case analysis keeps sibling clock mux hazards and rejects scalar tie-off conflicts",
+          "[cdc][structural][case_analysis]") {
+    const std::string rtl = R"(
+module capture(input logic clk_a, clk_b, sel, d, output logic q);
+  wire mux_clk = sel ? clk_a : clk_b;
+  always_ff @(posedge mux_clk) q <= d;
+endmodule
+module top(input logic clk_a, clk_b, mode, d, output logic q1, q2, q3);
+  logic a;
+  always_ff @(posedge clk_a) a <= d;
+  capture u1(clk_a, clk_b, mode, a, q1);
+  capture u2(clk_a, clk_b, mode, a, q2);
+  capture u3(clk_a, clk_b, ~1'b1, a, q3);
+endmodule
+)";
+    const auto base = runCdc("case_siblings", "top", rtl);
+    const auto mode = runCdc("case_siblings", "top", rtl,
+                             "set_case_analysis 1 [get_pins top/u1/sel]\n"
+                             "set_case_analysis 1 [get_pins top/u3/sel]\n");
+    CHECK(base.find("top.a", "top.u1.q"));
+    CHECK_FALSE(mode.find("top.a", "top.u1.q"));
+    CHECK(mode.find("top.a", "top.u2.q"));
+    CHECK(mode.find("top.a", "top.u3.q"));
+    CHECK(mode.count("Ac_cdc05") == base.count("Ac_cdc05") - 1);
+}

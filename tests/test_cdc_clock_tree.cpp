@@ -756,3 +756,36 @@ TEST_CASE("CDC ClockTreeAnalyzer: auto-detects clock ports in single-domain desi
     }
     CHECK(foundClk);
 }
+
+TEST_CASE("CDC case analysis refuses ambiguous relative pins and ports across top instances",
+          "[cdc][clock_tree][case_analysis]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+module mux(input logic sel, a, b, output logic c);
+  assign c = sel ? b : a;
+endmodule
+module t1(input logic clk_a, clk_b, mode, output logic q);
+  logic clk_c;
+  mux u(mode, clk_a, clk_b, clk_c);
+  always_ff @(posedge clk_c) q <= mode;
+endmodule
+module t2(input logic clk_a, clk_b, mode, output logic q);
+  logic clk_c;
+  mux u(mode, clk_a, clk_b, clk_c);
+  always_ff @(posedge clk_c) q <= mode;
+endmodule
+)");
+    REQUIRE(compiled);
+    SdcConstraints sdc;
+    sdc.case_analysis = {{SdcCaseAnalysis::Target::Pin, "u.sel", true}, {SdcCaseAnalysis::Target::Port, "mode", false}};
+    ClockDatabase db;
+    ClockTreeAnalyzer analyzer(*compiled.compilation, db);
+    analyzer.loadSdc(sdc);
+    analyzer.analyze();
+    REQUIRE(analyzer.caseAnalysisWarnings().size() == 2);
+    for (const auto& message : analyzer.caseAnalysisWarnings())
+        CHECK(message.ends_with("found 2"));
+    for (const std::string top : {"t1", "t2"}) {
+        CHECK(db.net_by_path.at(top + ".clk_c")->source != db.net_by_path.at(top + ".clk_a")->source);
+        CHECK(db.net_by_path.at(top + ".clk_c")->source != db.net_by_path.at(top + ".clk_b")->source);
+    }
+}

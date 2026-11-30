@@ -9,14 +9,66 @@
 
 namespace sv_cdccheck {
 
+// Only a single static collection member can select a clock path. Reject Tcl
+// substitutions, patterns, options, and lists as a whole.
+static std::optional<SdcCaseAnalysis> parseCaseAnalysis(const std::vector<std::string>& tokens) {
+    if (tokens.size() != 3 || (tokens[1] != "0" && tokens[1] != "1"))
+        return std::nullopt;
+    static const std::regex selector(R"(^\[(get_pins|get_ports)\s+(\{[^{}]+\}|[^\s{}]+)\s*\]$)");
+    static const std::regex pathSyntax(R"(^[A-Za-z_][A-Za-z_0-9]*([./][A-Za-z_][A-Za-z_0-9]*)*$)");
+    std::smatch match;
+    if (!std::regex_match(tokens[2], match, selector))
+        return std::nullopt;
+    auto path = match[2].str();
+    if (path.starts_with('{'))
+        path = path.substr(1, path.size() - 2);
+    if (!std::regex_match(path, pathSyntax))
+        return std::nullopt;
+    std::replace(path.begin(), path.end(), '/', '.');
+    const auto kind = match[1] == "get_ports" ? SdcCaseAnalysis::Target::Port : SdcCaseAnalysis::Target::Pin;
+    return SdcCaseAnalysis{kind, std::move(path), tokens[1] == "1"};
+}
+
+// Modes can remove crossings. Do not lift a line from a multiline Tcl
+// block, substitution or quoted string into an unconditional constraint.
+static void trackCommandGrouping(const std::string& line, std::string& closers) {
+    bool escaped = false;
+    for (char c : line) {
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (c == '\\') {
+            escaped = true;
+            continue;
+        }
+        const char closing = closers.empty() ? '\0' : closers.back();
+        if (!closers.empty() && c == closing)
+            closers.pop_back();
+        else if (closing == '}') {
+            if (c == '{')
+                closers += '}';
+        } else if (c == '[')
+            closers += ']';
+        else if (closing != '"' && (c == '{' || c == '"'))
+            closers += c == '{' ? '}' : '"';
+    }
+}
+
 SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     SdcConstraints result;
     auto lines = preprocessLines(sdc_path);
 
+    std::string commandClosers;
+    bool rootScope = true;
     for (auto& line : lines) {
+        const bool standalone = commandClosers.empty();
+        trackCommandGrouping(line, commandClosers);
         auto tokens = tokenize(line);
         if (tokens.empty()) continue;
 
+        if (standalone && tokens[0] == "current_instance")
+            rootScope = tokens.size() == 1;
         if (tokens[0] == "create_clock") {
             result.clocks.push_back(parseCreateClock(tokens));
         } else if (tokens[0] == "create_generated_clock") {
@@ -33,6 +85,11 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
                 result.max_delays.push_back(*maxDelay);
             else
                 ++result.skipped_max_delays;
+        } else if (tokens[0] == "set_case_analysis") {
+            if (auto mode = standalone && rootScope ? parseCaseAnalysis(tokens) : std::nullopt)
+                result.case_analysis.push_back(std::move(*mode));
+            else
+                ++result.skipped_case_analysis;
         } else if (tokens[0] == "set_input_delay") {
             for (size_t i = 1; i < tokens.size(); ++i)
                 if (tokens[i].starts_with("[get_ports"))

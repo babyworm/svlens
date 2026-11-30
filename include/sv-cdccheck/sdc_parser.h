@@ -49,6 +49,13 @@ struct SdcMaxDelay {
     bool datapath_only = false;
 };
 
+struct SdcCaseAnalysis {
+    enum class Target { Pin, Port };
+    Target kind;
+    std::string path;
+    bool value;
+};
+
 /// Complete SDC constraints relevant to CDC analysis
 struct SdcConstraints {
     std::vector<SdcClockDef> clocks;
@@ -57,6 +64,8 @@ struct SdcConstraints {
     std::vector<SdcFalsePath> false_paths;
     std::vector<SdcMaxDelay> max_delays;
     std::vector<std::string> input_delay_ports; // [get_ports ...] targets of set_input_delay
+    std::vector<SdcCaseAnalysis> case_analysis;
+    size_t skipped_case_analysis = 0;
     size_t skipped_clock_groups = 0; // unsupported set_clock_groups commands, not partial groups
     size_t skipped_max_delays = 0;   // malformed or non-clock-pair set_max_delay commands
 };

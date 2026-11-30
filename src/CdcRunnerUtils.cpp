@@ -286,6 +286,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         if (sdc.skipped_clock_groups)
             std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_clock_groups
                       << " unsupported set_clock_groups command(s); CDC relationships may be incomplete\n";
+        if (sdc.skipped_case_analysis)
+            std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_case_analysis
+                      << " unsupported or invalid set_case_analysis command(s)\n";
         if (sdc.skipped_max_delays)
             std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_max_delays
                       << " unsupported or invalid set_max_delay command(s); timing context may be incomplete\n";
@@ -310,6 +313,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     }
 
     clockAnalyzer.analyze();
+    for (const auto& warning : clockAnalyzer.caseAnalysisWarnings())
+        std::cerr << "svlens cdc: warning: set_case_analysis: " << warning << "\n";
     if (clockAnalyzer.skippedSdcRelationshipGroups())
         std::cerr << "svlens cdc: warning: skipped " << clockAnalyzer.skippedSdcRelationshipGroups()
                   << " SDC clock relationship group(s) with unresolved, ambiguous, or overlapping clocks\n";

@@ -223,3 +223,16 @@ All four zero-width mismatch gaps disappeared, including the two Ibex
 IDs were unchanged relative to the operator baseline. Independent review
 identified two masked operator paths inherited from that baseline; their
 functional verdicts were corrected before rerunning the annotation gate.
+
+### Opt-in SPI firmware clock mode (December 1)
+
+Adding [the firmware-mode constraints](../../bench/opentitan/constraints/spi_device_fwmode.sdc)
+to the stock period SDC changes 375 CDC rows and eight violations to 373
+rows and seven violations. The TX pointer and RX timer no longer cross
+clocks in this mode. Four SPI Gray-pointer synchronizer rows are reclassified
+as reconvergence cautions. All six changed rows belong to `u_spi_device`.
+
+The probe pins the functional mux, scan bypass and clock gate at
+`spi_device.sv:492–515`. With a missing setting, opposite selection or
+closed gate, the TX pointer violation remains. The stock period and untimed
+reports are identical to their pre-feature results.

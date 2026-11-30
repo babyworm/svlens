@@ -310,11 +310,9 @@ bool isGlitchSafeClockExpr(const slang::ast::Expression& rhs, const std::unorder
     return safeEnable(*lhs, *rhs_sym) || safeEnable(*rhs_sym, *lhs);
 }
 
-void scanInstanceForUnsafeClockDrivers(
-    const slang::ast::InstanceSymbol& inst,
-    ClockDatabase& clock_db,
-    const std::unordered_set<std::string>& safe_mux_cells)
-{
+void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, ClockDatabase& clock_db,
+                                       const std::unordered_set<std::string>& safe_mux_cells,
+                                       const std::unordered_set<const slang::ast::Symbol*>& selected_muxes) {
     // Build a set of "clock signal names" we are watching for.
     std::unordered_set<std::string> clock_signals;
     for (auto& src : clock_db.sources) {
@@ -393,7 +391,7 @@ void scanInstanceForUnsafeClockDrivers(
                 continue;
             const auto& lhs_symbol = assign.left().as<slang::ast::NamedValueExpression>().symbol;
             std::string lhs = std::string(lhs_symbol.name);
-            if (safe_driven_wires.count(lhs))
+            if (safe_driven_wires.count(lhs) || selected_muxes.contains(&member))
                 continue;
             const auto& rhs = foldConstantSelects(assign.right(), inst);
             if (!isCombDriverExpr(rhs))
@@ -444,7 +442,7 @@ void scanInstanceForUnsafeClockDrivers(
 
     // Recurse into child instances, including those inside generate blocks.
     for (const auto* child : children)
-        scanInstanceForUnsafeClockDrivers(*child, clock_db, safe_mux_cells);
+        scanInstanceForUnsafeClockDrivers(*child, clock_db, safe_mux_cells, selected_muxes);
 }
 
 } // namespace
@@ -453,7 +451,7 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
     auto& root = compilation_.getRoot();
     for (auto* inst : root.topInstances) {
         if (!inst) continue;
-        scanInstanceForUnsafeClockDrivers(*inst, clock_db_, safe_mux_cells_);
+        scanInstanceForUnsafeClockDrivers(*inst, clock_db_, safe_mux_cells_, selected_clock_muxes_);
     }
 }
 
@@ -915,6 +913,111 @@ static const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const
     return nullptr;
 }
 
+namespace {
+
+using namespace slang::ast;
+
+const PortSymbol* oneBitPort(const InstanceSymbol& inst, std::string_view name, ArgumentDirection direction) {
+    const auto* symbol = inst.body.findPort(name);
+    const auto* port = symbol ? symbol->as_if<PortSymbol>() : nullptr;
+    return port && port->direction == direction && port->getType().isIntegral() && port->getType().getBitWidth() == 1
+               ? port
+               : nullptr;
+}
+
+// Key by the elaborated port's internal symbol. A pin assertion applies only
+// on the receiving side, even when its actual expression also drives siblings.
+using CaseValues = std::unordered_map<const Symbol*, std::optional<bool>>;
+
+void mergeCaseValue(CaseValues& values, const Symbol& signal, std::optional<bool> value,
+                    std::vector<std::string>& warnings) {
+    auto [it, inserted] = values.emplace(&signal, value);
+    if (!inserted && it->second && it->second != value) {
+        it->second.reset();
+        warnings.push_back("conflicting values at " + signal.getHierarchicalPath());
+    }
+}
+
+CaseValues bindCaseValues(const RootSymbol& root, const std::vector<SdcCaseAnalysis>& constraints,
+                          std::vector<std::string>& warnings) {
+    CaseValues values;
+    for (const auto& constraint : constraints) {
+        std::vector<const Symbol*> matches;
+        const auto dot = constraint.path.rfind('.');
+        const std::string leaf = constraint.path.substr(dot == std::string::npos ? 0 : dot + 1);
+        auto match = [&](const InstanceSymbol& inst) {
+            if (const auto* port = inst.body.findPort(leaf))
+                matches.push_back(port);
+        };
+        for (const auto* top : root.topInstances) {
+            const std::string prefix = std::string(top->name) + ".";
+            if (constraint.kind == SdcCaseAnalysis::Target::Port) {
+                if (constraint.path == leaf || constraint.path == prefix + leaf)
+                    match(*top);
+            } else if (dot != std::string::npos) {
+                auto matchChild = [&](const std::string& path) {
+                    const auto* symbol = root.lookupName(path);
+                    if (symbol && symbol->kind == SymbolKind::Instance && symbol != top &&
+                        symbol->getHierarchicalPath() == path)
+                        match(symbol->as<InstanceSymbol>());
+                };
+                const auto owner = constraint.path.substr(0, dot);
+                matchChild(prefix + owner);
+                if (owner.starts_with(prefix))
+                    matchChild(owner);
+            }
+        }
+        if (matches.size() != 1) {
+            warnings.push_back("expected one port for " + constraint.path + ", found " +
+                               std::to_string(matches.size()));
+            continue;
+        }
+        const auto* port = matches.front()->as_if<PortSymbol>();
+        if (!port || !port->internalSymbol || port->direction != ArgumentDirection::In ||
+            !port->getType().isIntegral() || port->getType().getBitWidth() != 1) {
+            warnings.push_back("expected a scalar input at " + constraint.path);
+            continue;
+        }
+        mergeCaseValue(values, *port->internalSymbol, constraint.value, warnings);
+    }
+    return values;
+}
+
+void propagateCaseValue(const PortSymbol& port, const Expression& actual, CaseValues& values,
+                        std::vector<std::string>& warnings) {
+    if (port.direction != ArgumentDirection::In || !port.internalSymbol || !port.getType().isIntegral() ||
+        port.getType().getBitWidth() != 1)
+        return;
+    if (actual.kind == ExpressionKind::NamedValue) {
+        if (auto source = values.find(namedSymbol(actual)); source != values.end())
+            mergeCaseValue(values, *port.internalSymbol, source->second, warnings);
+    }
+    // slang does not cache every constant expression (e.g. ~1'b1).
+    // Check the actual before allowing an assertion to override a tie-off.
+    if (values.contains(port.internalSymbol)) {
+        EvalContext context(port);
+        const auto literal = actual.eval(context);
+        if (literal && literal.isInteger())
+            mergeCaseValue(values, *port.internalSymbol,
+                           literal.hasUnknown() ? std::nullopt : std::optional(literal.isTrue()), warnings);
+    }
+}
+
+const Expression* caseSelectedInput(const AssignmentExpression& assignment, const CaseValues& modes) {
+    const auto* mux = assignment.right().as_if<ConditionalExpression>();
+    if (!mux || assignment.left().type->getBitWidth() != 1 || mux->conditions.size() != 1)
+        return nullptr;
+    const auto& condition = mux->conditions.front();
+    if (condition.pattern || !condition.expr || condition.expr->kind != ExpressionKind::NamedValue)
+        return nullptr;
+    const auto select = modes.find(namedSymbol(*condition.expr));
+    if (select == modes.end() || !select->second)
+        return nullptr;
+    return *select->second ? &mux->left() : &mux->right();
+}
+
+} // namespace
+
 void ClockTreeAnalyzer::propagateTransparentAliases() {
     // Direct assignments and directed port connections form a clock-alias
     // graph. Compute it before the ordinary top-down walk so a clock-manager
@@ -944,6 +1047,18 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             resetInversions[std::move(source)].push_back(std::move(lhs));
     };
 
+    case_analysis_warnings_.clear();
+    selected_clock_muxes_.clear();
+    CaseValues modes;
+    if (sdc_)
+        modes = bindCaseValues(compilation_.getRoot(), sdc_->case_analysis, case_analysis_warnings_);
+    // These edges are clock-only. Keep data and reset driver queries on the
+    // unconditional directed_aliases graph.
+    decltype(aliases) modeAliases;
+    auto modeAlias = [&](const std::string& from, const std::string& to) {
+        modeAliases[from].push_back(to);
+        root_edges[from].push_back(to);
+    };
     auto visitScope = [&](auto&& self, const slang::ast::Scope& scope, const std::string& path,
                           const std::string& parent_path, const slang::ast::InstanceSymbol* inst) -> void {
         if (inst && !parent_path.empty()) {
@@ -951,19 +1066,10 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             if (definition == "prim_clock_buf" || definition == "prim_generic_clock_buf") {
                 addAlias(path + ".clk_i", path + ".clk_o");
             } else if (definition == "prim_clock_mux2" || definition == "prim_generic_clock_mux2") {
-                auto hasPort = [&](const char* name, slang::ast::ArgumentDirection direction) {
-                    for (const auto* member : inst->body.getPortList()) {
-                        if (!member || member->kind != slang::ast::SymbolKind::Port || member->name != name)
-                            continue;
-                        const auto& port = member->as<slang::ast::PortSymbol>();
-                        return port.direction == direction && port.getType().getBitWidth() == 1;
-                    }
-                    return false;
-                };
-                if (hasPort("clk0_i", slang::ast::ArgumentDirection::In) &&
-                    hasPort("clk1_i", slang::ast::ArgumentDirection::In) &&
-                    hasPort("sel_i", slang::ast::ArgumentDirection::In) &&
-                    hasPort("clk_o", slang::ast::ArgumentDirection::Out)) {
+                if (oneBitPort(*inst, "clk0_i", slang::ast::ArgumentDirection::In) &&
+                    oneBitPort(*inst, "clk1_i", slang::ast::ArgumentDirection::In) &&
+                    oneBitPort(*inst, "sel_i", slang::ast::ArgumentDirection::In) &&
+                    oneBitPort(*inst, "clk_o", slang::ast::ArgumentDirection::Out)) {
                     resetMuxInputs.emplace(path + ".clk_o",
                                            ResetMuxInputs{path + ".clk0_i", path + ".clk1_i", path + ".sel_i"});
                 }
@@ -980,6 +1086,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 if (!expr)
                     continue;
                 const auto& port = conn->port.as<slang::ast::PortSymbol>();
+                if (!modes.empty())
+                    propagateCaseValue(port, *expr, modes, case_analysis_warnings_);
                 const std::string inner = path + "." + std::string(port.name);
                 auto outer = directAliasPathFromExpr(*expr, parent_path);
                 const auto selectedBit = outer.empty() && port.getType().getBitWidth() == 1
@@ -1065,6 +1173,19 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     link("");
                 }
             }
+            // In the OpenTitan ICG, en_i | test_en_i feeds the low-phase
+            // latch. A static high on either input holds the gate open.
+            if (!modes.empty() && (definition == "prim_clock_gating" || definition == "prim_generic_clock_gating") &&
+                oneBitPort(*inst, "clk_i", slang::ast::ArgumentDirection::In) &&
+                oneBitPort(*inst, "clk_o", slang::ast::ArgumentDirection::Out)) {
+                auto high = [&](const char* name) {
+                    const auto* pin = oneBitPort(*inst, name, slang::ast::ArgumentDirection::In);
+                    auto value = pin ? modes.find(pin->internalSymbol) : modes.end();
+                    return value != modes.end() && value->second == true;
+                };
+                if (high("en_i") || high("test_en_i"))
+                    modeAlias(path + ".clk_i", path + ".clk_o");
+            }
         }
 
         for (const auto& member : scope.members()) {
@@ -1072,6 +1193,15 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 const auto& expr = *continuous;
                 auto lhs = directAliasPathFromExpr(expr.left(), path);
                 auto rhs = directAliasPathFromExpr(expr.right(), path);
+                if (!modes.empty() && !lhs.empty()) {
+                    if (const auto* selected = caseSelectedInput(expr, modes)) {
+                        auto input = directAliasPathFromExpr(*selected, path);
+                        if (!input.empty()) {
+                            modeAlias(input, lhs);
+                            selected_clock_muxes_.insert(&member);
+                        }
+                    }
+                }
                 if (!lhs.empty() && !rhs.empty())
                     addAlias(std::move(rhs), std::move(lhs));
                 recordResetInversion(expr, path);
@@ -1147,12 +1277,13 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     while (!pending.empty()) {
         auto [path, source] = std::move(pending.front());
         pending.pop_front();
-        auto it = aliases.find(path);
-        if (it == aliases.end())
-            continue;
-        for (const auto& next : it->second) {
-            if (candidates[next].insert(source).second)
-                pending.emplace_back(next, source);
+        for (const auto* graph : {&aliases, &modeAliases}) {
+            auto it = graph->find(path);
+            if (it == graph->end())
+                continue;
+            for (const auto& next : it->second)
+                if (candidates[next].insert(source).second)
+                    pending.emplace_back(next, source);
         }
     }
 
@@ -1193,9 +1324,10 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     }
     alias_drivers_.clear();
     port_clock_by_origin_.clear();
-    for (const auto& [from, sinks] : aliases)
-        for (const auto& to : sinks)
-            alias_drivers_[to].push_back(from);
+    for (const auto* graph : {&aliases, &modeAliases})
+        for (const auto& [from, sinks] : *graph)
+            for (const auto& to : sinks)
+                alias_drivers_[to].push_back(from);
     clock_db_.directed_aliases = std::move(aliases);
     clock_db_.reset_inversions = std::move(resetInversions);
     clock_db_.reset_selected_aliases = std::move(resetSelectedAliases);

@@ -105,6 +105,19 @@ An indexed part-select with a runtime base can similarly retain a range-free
 `approximate` dependency on the underlying vector; it never names an exact
 selected lane.
 
+Fixed-size unpacked ports with integral leaves use the total flattened width.
+The rightmost element of each declared dimension occupies the lowest ordinal
+bits. Positional assignment patterns, element connections and whole-array
+forwarding use this order across module boundaries. A later unconditional
+blocking write replaces the earlier mapping for the overwritten bits.
+
+Computed interface members and input expressions can produce unranged
+`approximate` connections. For these paths the checker looks for a change
+in the destination attributable to the source under a consistent local RTL
+valuation. The proof accounts for the lanes driven by the source instance.
+Unsupported expressions and analysis limits can leave a dependency unreported.
+Exact bit correspondence requires separate positional evidence.
+
 ## `bit_flow_gaps[*]` (provisional)
 
 At most four source-ordered examples per reason (32 total) of assignments

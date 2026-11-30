@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 1def4ebafd618ebc2790b82a47ea6d70c29a115708754942c04b4cbd7316a8de
+population_sha256: d5620e559241734db81e480b2726dd5ce040cfed74aac0319d1679cf0fe05761
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -17,14 +17,14 @@ labels:
   - id: 00728bc155a2ce46
     verdict: confirmed
     evidence: prim_generic_flop_2sync.sv:23-39
-  - id: 00017625baf1d593
-    verdict: confirmed
-    evidence: rom_ctrl.sv:157-160,180,191-200,238-256; rom_ctrl_mux.sv:61; rom_ctrl_fsm.sv:226; rom_ctrl_reg_pkg.sv:44-66
-    note: scr_rdata[23] reaches hw2reg.exp_digest[2].d[23]; packed offset 33*2 + 1 + 23 = 90
   - id: 000141623ad17573
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2275-2281; csrng_core.sv:1275-1277
     note: The reset manager uses the mux clk_o as the Domain0 system reset output, which feeds CSRNG and its arbiter reset
+  - id: 00017625baf1d593
+    verdict: confirmed
+    evidence: rom_ctrl.sv:157-160,180,191-200,238-256; rom_ctrl_mux.sv:61; rom_ctrl_fsm.sv:226; rom_ctrl_reg_pkg.sv:44-66
+    note: scr_rdata[23] reaches hw2reg.exp_digest[2].d[23]; packed offset 33*2 + 1 + 23 = 90
   - id: 00030268d6cfeb77
     verdict: confirmed
     evidence: top_earlgrey/ip/clkmgr/rtl/autogen/clkmgr.sv:428-432; top_earlgrey.sv:1866-1870; adc_ctrl_core.sv:245-323
@@ -37,32 +37,25 @@ labels:
     verdict: confirmed
     evidence: tlul_pkg.sv:38-83; xbar_main.sv:509; top_earlgrey.sv:2099-2102,2691; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:95,20152-20158,22902
     note: TL a_data[24] is aggregate bit 1 d_ready + 21 a_user + 24 = 46 and feeds subregister wd bit 0
-  - id: 009a89bac0c940eb
+  - id: 000098f2913ca8d3
     verdict: confirmed
-    evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
-    note: The indexed CSR read mux can place another counter value on the shared CSR SET/CLEAR write-data bus; this does not imply the target counter write-enable is asserted
-  - id: 00b30b43bef1bbed
+    evidence: usbdev_reg_top.sv:144,6098,150,6632,4966
+  - id: 000335a55aff42ce
     verdict: confirmed
-    evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
-    note: The selected counter read value may reach every counter_val_i port through the shared CSR write-data bus, independent of the per-counter write-enable
-  - id: 00cae7a2bef0eb5e
+    evidence: spi_device_reg_top.sv:140,12775,1636
+  - id: 0009b4f6de6f85fa
     verdict: confirmed
-    evidence: prim_alert_sender.sv:100-116
-    note: The two-bit buffer output concatenation carries ack_n to the decoder diff_ni input; the coarse row does not certify the exact bit index
+    evidence: alert_handler_reg_top.sv:96,10118,102,10947,5911
+  - id: 000ec173b34c7b4f
+    verdict: confirmed
+    evidence: pinmux_reg_top.sv:96,20749,102,22254,9642 (structural path through wr_err and reg_error; read/write exclusion masks value influence on legal bus transactions)
+  - id: 000f1b14127a8d7b
+    verdict: confirmed
+    evidence: ibex_id_stage.sv:479,625,839,860,869,1050,984,616
   - id: 0000184e8b06eb11
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886
     note: The scan-mode reset mux makes u_0_sys.q_o a possible, not unconditional, source of the entropy-source FIFO reset
-  - id: 0020789ae0cfe1c4
-    verdict: confirmed
-    evidence: ibex_cs_registers.sv:278,435-449,729-745,1222-1229,1250-1262
-    note: The counter may affect the combinational CSR SET/CLEAR write-data port even when mcycle write-enable is low
-  - id: 003e80a7a9551a45
-    verdict: confirmed
-    evidence: prim_alert_receiver.sv:61-78
-  - id: 00029290f413b192
-    verdict: confirmed
-    evidence: rv_plic_reg_top.sv:95-101,23286
   - id: 0000f82ad3e8dc07
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:516-537; top_earlgrey.sv:1280-1295; spi_host.sv:419
@@ -71,6 +64,9 @@ labels:
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
     note: The Domain0 system reset is a possible branch of the scan mux feeding the PLIC subregister reset
+  - id: 00029290f413b192
+    verdict: confirmed
+    evidence: rv_plic_reg_top.sv:95-101,23286
   - id: 000bd4720527eba9
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:458-476; top_earlgrey.sv:1912-1948; pinmux_wkup.sv:164

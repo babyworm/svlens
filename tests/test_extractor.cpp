@@ -151,6 +151,84 @@ TEST_CASE("Extractor: interface modport ports preserve a bus-level connection", 
     REQUIRE(graph.connections.size() >= 1);
 }
 
+TEST_CASE("Extractor: interface body drivers connect the bound members", "[extractor][interface][interface-drivers]") {
+    auto result = compileFile("sv/interface_body_drivers.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "interface_body_drivers");
+    const auto graph = extractor.extract();
+    const std::string top = "interface_body_drivers.";
+    std::set<std::string> exact, approximate;
+    std::set<std::string> wholeMembers;
+    bool named = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() == top + "u_whole.p.a" && conn.dest.instancePath == top + "u_other") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            wholeMembers.insert(conn.dest.portName);
+        }
+        // A second driver on the copied net cannot drive the original.
+        if (conn.source.fullPath() == top + "u_extra.p.copied")
+            CHECK(conn.dest.fullPath() != top + "u_c.c.a");
+        if (conn.source.fullPath() != top + "u_p.p.a")
+            continue;
+        CHECK(conn.dest.instancePath != top + "u_other");
+        if (conn.dest.fullPath() == top + "u_named.b") {
+            named = true;
+            CHECK(conn.kind == ConnectionKind::Approximate);
+        }
+        if (conn.dest.instancePath != top + "u_c")
+            continue;
+        (conn.kind == ConnectionKind::Direct ? exact : approximate).insert(conn.dest.portName);
+        if (conn.dest.portName == "c.masked" || conn.dest.portName == "c.sum") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+        }
+    }
+    CHECK(wholeMembers == std::set<std::string>{"c.masked", "c.sum"});
+    CHECK(named);
+    CHECK(exact.contains("c.a"));
+    CHECK(exact.contains("c.copied"));
+    for (const auto* member : {"c.masked", "c.sum", "c.transformed"}) {
+        CAPTURE(member);
+        CHECK(approximate.contains(member));
+        CHECK_FALSE(exact.contains(member));
+    }
+    CHECK_FALSE(exact.contains("c.undriven"));
+    CHECK_FALSE(approximate.contains("c.undriven"));
+}
+
+TEST_CASE("Extractor: standalone operators depend on each operand", "[extractor][interface-drivers]") {
+    auto result = compileFile("sv/interface_body_drivers.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "standalone_operators");
+    const auto graph = extractor.extract();
+    for (const std::string source : {"u_p", "u_k"}) {
+        CAPTURE(source);
+        std::set<std::string> exact, approximate;
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() != "standalone_operators." + source + ".a")
+                continue;
+            const auto& dest = conn.dest.instancePath;
+            (conn.kind == ConnectionKind::Direct ? exact : approximate).insert(dest);
+            if (conn.kind == ConnectionKind::Approximate) {
+                CHECK_FALSE(conn.sourceBits);
+                CHECK_FALSE(conn.destBits);
+            }
+        }
+        CHECK(std::count_if(graph.connections.begin(), graph.connections.end(), [&](const Connection& edge) {
+                  return edge.source.fullPath() == "standalone_operators." + source + ".a" &&
+                         edge.dest.instancePath == "standalone_operators.u_rejoin";
+              }) == 1);
+        const bool first = source == "u_p";
+        CHECK(exact.contains("standalone_operators.u_identity") == first);
+        for (const std::string sink : {"u_masked", "u_inverted", "u_added", "u_shifted", "u_combined", "u_chosen"}) {
+            CAPTURE(sink);
+            CHECK_FALSE(exact.contains("standalone_operators." + sink));
+            CHECK(approximate.contains("standalone_operators." + sink) ==
+                  (first || sink == "u_added" || sink == "u_shifted" || sink == "u_combined"));
+        }
+    }
+}
+
 TEST_CASE("Extractor: scalar modport bridge follows assignment direction", "[extractor][interface][modport]") {
     auto result = compileFile("sv/interface_modport.sv");
     REQUIRE(result);

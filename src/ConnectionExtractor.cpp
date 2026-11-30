@@ -615,19 +615,19 @@ ConnectionExtractor::ConnectionExtractor(slang::ast::Compilation& compilation, c
     : compilation_(compilation), topModule_(topModule), maxDepth_(maxDepth), captureDeclarations_(captureDeclarations) {
 }
 
-// Round 33 deslop: shared helper for the modport-rendezvous logic
-// used by HierarchicalValue and ArbitrarySymbol cases. Returns the
-// underlying signal's absolute hier path when `sym` is a ModportPort
-// with a non-null internalSymbol; empty string otherwise. The empty
-// return is the caller's signal to fall back to scope-relative
-// keying without claiming is_absolute=true.
-static std::string modportInternalAbsPath(const slang::ast::Symbol& sym) {
-    if (sym.kind != slang::ast::SymbolKind::ModportPort)
-        return {};
-    auto& mpp = sym.as<slang::ast::ModportPortSymbol>();
-    if (!mpp.internalSymbol)
-        return {};
-    return mpp.internalSymbol->getHierarchicalPath();
+// Body assignments, hierarchical reads and modport bindings all refer to the
+// same elaborated interface member. Other local signals retain scoped keys.
+static std::string interfaceMemberPath(const slang::ast::Symbol& symbol) {
+    using namespace slang::ast;
+    if (const auto* port = symbol.as_if<ModportPortSymbol>())
+        return port->internalSymbol ? port->internalSymbol->getHierarchicalPath() : std::string{};
+    if (symbol.kind == SymbolKind::Net || symbol.kind == SymbolKind::Variable) {
+        const auto* scope = symbol.getParentScope();
+        const auto* body = scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+        if (body && body->getDefinition().definitionKind == DefinitionKind::Interface)
+            return symbol.getHierarchicalPath();
+    }
+    return {};
 }
 
 ConnectionExtractor::ResolvedExpr ConnectionExtractor::resolveExpr(
@@ -645,20 +645,17 @@ ConnectionExtractor::ResolvedExpr ConnectionExtractor::resolveExpr(
                 result.tieOff = true;
                 return result;
             }
+            if (auto path = interfaceMemberPath(named.symbol); !path.empty()) {
+                result.netNames.push_back(std::move(path));
+                result.is_absolute = true;
+                return result;
+            }
             result.netNames.push_back(std::string(named.symbol.name));
             return result;
         }
         case slang::ast::ExpressionKind::HierarchicalValue: {
-            // Round 30 US-R05 / Round 32 WARN-1 / Round 33 deslop:
-            // for ModportPort references, follow internalSymbol to the
-            // underlying signal's hier path so the consumer-side key
-            // rendezvous with the modport-expansion side
-            // ("top.inst.data"). Otherwise the bare hier path goes
-            // through the modport scope ("top.inst.slave.data") and
-            // would silently fail to pair; fall back to
-            // scope-relative keying without is_absolute=true.
             auto& hier = expr->as<slang::ast::HierarchicalValueExpression>();
-            std::string hp = modportInternalAbsPath(hier.symbol);
+            std::string hp = interfaceMemberPath(hier.symbol);
             if (!hp.empty()) {
                 result.netNames.push_back(std::move(hp));
                 result.is_absolute = true;
@@ -677,7 +674,7 @@ ConnectionExtractor::ResolvedExpr ConnectionExtractor::resolveExpr(
             // leaf name (i.e. the symbol lives under an instance).
             auto& symbolExpr = expr->as<slang::ast::ArbitrarySymbolExpression>();
             std::string leaf{symbolExpr.symbol->name};
-            std::string hp = modportInternalAbsPath(*symbolExpr.symbol);
+            std::string hp = interfaceMemberPath(*symbolExpr.symbol);
             if (hp.empty()) {
                 auto raw = symbolExpr.symbol->getHierarchicalPath();
                 if (!raw.empty() && raw != leaf)
@@ -1079,7 +1076,7 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
     }
     if (base->kind == EK::HierarchicalValue) {
         const auto& symbol = base->as<slang::ast::HierarchicalValueExpression>().symbol;
-        auto path = modportInternalAbsPath(symbol);
+        auto path = interfaceMemberPath(symbol);
         if (path.empty())
             path = symbol.getHierarchicalPath();
         if (path.empty())
@@ -1894,10 +1891,15 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                                       WireRange{member.getHierarchicalPath(), left, right},
                                                       signalPort.fullPath(), declared.right, kind});
                         };
+                        auto bindWhole = [&](bool isDriver) {
+                            bindRange(isDriver, declared.left, declared.right, ConnectionKind::Approximate);
+                            netMap_[member.getHierarchicalPath()].push_back(
+                                {signalPort, isDriver, ConnectionKind::Approximate, /*dependencyOnly=*/true});
+                        };
                         if (it->second.unknownWrite)
-                            bindRange(true, declared.left, declared.right, ConnectionKind::Approximate);
+                            bindWhole(true);
                         if (it->second.unknownRead)
-                            bindRange(false, declared.left, declared.right, ConnectionKind::Approximate);
+                            bindWhole(false);
                         for (const auto& [left, right] : it->second.writeRanges)
                             bindRange(true, left, right, ConnectionKind::Direct);
                         for (const auto& [left, right] : it->second.readRanges)
@@ -2060,31 +2062,26 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
     // unpacked-array element-select read on its RHS (run before the
     // element-select early-return below).
     collectArrayCombReads(&assign.right());
-    const auto isModportMember = [](const slang::ast::Expression& expr) {
-        if (expr.kind == slang::ast::ExpressionKind::MemberAccess)
-            return expr.as<slang::ast::MemberAccessExpression>().member.kind == slang::ast::SymbolKind::ModportPort;
-        if (expr.kind == slang::ast::ExpressionKind::HierarchicalValue)
-            return expr.as<slang::ast::HierarchicalValueExpression>().symbol.kind ==
-                   slang::ast::SymbolKind::ModportPort;
-        return false;
-    };
-    const bool directedModportCopy = isModportMember(assign.left()) && isModportMember(assign.right());
+    const auto lhs = resolveExpr(&assign.left());
+    const auto rhs = resolveExpr(&assign.right());
+    const bool directedMemberCopy = lhs.is_absolute && rhs.is_absolute;
     const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
                            assign.right().kind == slang::ast::ExpressionKind::Concatenation;
-    const bool mappedBitFlow = recordBitFlow(assign.left(), assign.right(), scopePath, false, directedModportCopy);
+    const bool mappedBitFlow = recordBitFlow(assign.left(), assign.right(), scopePath, false, directedMemberCopy);
     if (hasConcat)
         return;
-    auto lhs = resolveExpr(&assign.left());
-    auto rhs = resolveExpr(&assign.right());
-    if (lhs.approximate || rhs.approximate ||
-        lhs.netNames.size() != 1 || rhs.netNames.size() != 1)
+    if (lhs.approximate || lhs.netNames.size() != 1)
         return;
 
-    std::string lhsKey = netKeyForExpression(assign.left(), lhs.netNames.front(), lhs.is_absolute, scopePath);
-    std::string rhsKey = netKeyForExpression(assign.right(), rhs.netNames.front(), rhs.is_absolute, scopePath);
-
-    if (lhsKey == rhsKey)
+    using EK = slang::ast::ExpressionKind;
+    const auto* value = &assign.right();
+    while (value->kind == EK::Conversion)
+        value = &value->as<slang::ast::ConversionExpression>().operand();
+    const bool computed = value->kind == EK::UnaryOp || value->kind == EK::BinaryOp;
+    if (!computed && (rhs.approximate || rhs.netNames.size() != 1))
         return;
+
+    const auto lhsKey = netKeyForExpression(assign.left(), lhs.netNames.front(), lhs.is_absolute, scopePath);
 
     // Round 39 US-39B: collect _d-suffixed LHS names from continuous
     // assigns for the registered-output pairing check.  Round 39
@@ -2097,10 +2094,9 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
         collectDBaseFromLeaf(leaf);
     }
 
-    if (hasNonIdentityConversion(assign.right())) {
-        // Width- or state-changing casts are not whole-net aliases. Exact mapped bits
-        // already have bit-flow links; unsupported forms keep only a coarse
-        // may-dependency rather than inventing a direct full-width wire.
+    if (computed || hasNonIdentityConversion(assign.right())) {
+        // Record operand influence without equating the nets or their bit positions.
+        // A supported conversion already has its mapped bit-flow links.
         if (!mappedBitFlow) {
             std::vector<std::string> refs;
             collectDependencyKeys(assign.right(), scopePath, refs);
@@ -2111,11 +2107,13 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
         }
         return;
     }
-    if (directedModportCopy) {
-        // A member-to-member assignment is directional. A whole-net alias
-        // would also connect the output port back to the input port.
-        if (!mappedBitFlow)
-            proceduralDependencies_.emplace_back(rhsKey, lhsKey);
+    const auto rhsKey = netKeyForExpression(assign.right(), rhs.netNames.front(), rhs.is_absolute, scopePath);
+    if (lhsKey == rhsKey)
+        return;
+    if (directedMemberCopy) {
+        // Bit-flow maps the copy exactly. Keep its direction in the coarse graph
+        // too, so a later operator can depend on it without back-driving the source.
+        proceduralDependencies_.emplace_back(rhsKey, lhsKey);
         return;
     }
     recordAlias(lhsKey, rhsKey);
@@ -2667,6 +2665,12 @@ void ConnectionExtractor::collectDependencyKeys(const slang::ast::Expression& ex
                     [](const std::string& name) { return hasDynamicIndex(name); }))
         add(expr);
     auto visitor = slang::ast::makeVisitor(
+        [&](auto& self, const slang::ast::ConditionalExpression& conditional) {
+            if (const auto* known = conditional.knownSide())
+                known->visit(self);
+            else
+                self.visitDefault(conditional);
+        },
         [&](auto&, const slang::ast::NamedValueExpression& ref) {
             if (ref.symbol.kind != slang::ast::SymbolKind::Parameter &&
                 ref.symbol.kind != slang::ast::SymbolKind::TypeParameter &&
@@ -2925,6 +2929,7 @@ void ConnectionExtractor::resolveConnections() {
         }
     }
 
+    std::set<std::pair<std::string, std::string>> approximatePairs;
     for (auto& [canon, bindings] : canonicalGroups) {
         // Collect drivers and loads
         std::vector<const NetBinding*> drivers;
@@ -2941,11 +2946,15 @@ void ConnectionExtractor::resolveConnections() {
         // Create connections: each driver connects to each load
         for (auto* driver : drivers) {
             for (auto* load : loads) {
+                if (driver->dependencyOnly || load->dependencyOnly)
+                    continue;
                 Connection conn;
                 conn.source = driver->port;
                 conn.dest = load->port;
                 if (driver->kind == ConnectionKind::Approximate || load->kind == ConnectionKind::Approximate) {
                     conn.kind = ConnectionKind::Approximate;
+                    if (!approximatePairs.emplace(driver->port.fullPath(), load->port.fullPath()).second)
+                        continue;
                 }
                 graph_.connections.push_back(conn);
             }
@@ -2965,8 +2974,10 @@ void ConnectionExtractor::resolveConnections() {
                 for (auto* driver : group->second) {
                     if (!driver->isDriver)
                         continue;
-                    for (auto* load : loads)
-                        graph_.connections.push_back({driver->port, load->port, ConnectionKind::Approximate});
+                    for (auto* load : loads) {
+                        if (approximatePairs.emplace(driver->port.fullPath(), load->port.fullPath()).second)
+                            graph_.connections.push_back({driver->port, load->port, ConnectionKind::Approximate});
+                    }
                 }
             }
             if (auto sources = dependencySources.find(source); sources != dependencySources.end())
@@ -2977,13 +2988,9 @@ void ConnectionExtractor::resolveConnections() {
     // A runtime selector may name any connected element in its declaration
     // scope. Pair only keys that agree on fixed indices and member names;
     // keep the result approximate because the chosen lane is data-dependent.
-    std::set<std::pair<std::string, std::string>> approximatePairs;
-    for (const auto& conn : graph_.connections) {
-        if (conn.kind == ConnectionKind::Approximate)
-            approximatePairs.emplace(conn.source.fullPath(), conn.dest.fullPath());
-    }
     auto appendDynamic = [&](const NetBinding* driver, const NetBinding* load) {
-        if (!driver || !load || driver->port.fullPath() == load->port.fullPath())
+        if (!driver || !load || driver->dependencyOnly || load->dependencyOnly ||
+            driver->port.fullPath() == load->port.fullPath())
             return;
         const auto pair = std::pair{driver->port.fullPath(), load->port.fullPath()};
         if (approximatePairs.insert(pair).second)

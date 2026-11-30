@@ -164,3 +164,20 @@ clock domains. Of these, 96 changed only the source and destination names:
 (`gen_com_det` and `gen_combo_act`). In every changed field, the previous
 `genblkN` was replaced by its RTL loop label with the same index N. The
 97,726 connection rows were identical.
+
+### Interface and operator dependencies (December 1)
+
+The SoC gained 14,469 approximate, unranged rows. Removing 123 duplicate
+rows left the same endpoint pair and kind available for each removal. The
+result has 112,072 connections, unchanged diagnostic counts and 368 CDC
+crossings. An independent elaborated-RTL dependency trace matched all but
+one added row automatically. The remaining USB address path is explicit
+in `usbdev_usbif.sv:240–243,307,313`: the address comparison drives the
+indexed endpoint-done bit. The row ledger retains the RTL steps for each
+addition in the fault-injection archive.
+
+The five new sample entries have RTL references in the connection-sample
+golden. These rows report combinational structure. For example,
+`pinmux_reg_top.sv:20749,22254` connects byte enable through write error to
+a read enable, while the legal bus protocol excludes concurrent reads and
+writes. None of the added rows claims an exact bit mapping.

@@ -161,6 +161,7 @@ private:
         PortInfo port;
         bool isDriver;
         ConnectionKind kind = ConnectionKind::Direct;
+        bool dependencyOnly = false; // range bindings already handle same-net connections
     };
     std::unordered_map<std::string, std::vector<NetBinding>> netMap_;
     struct RangeBinding {
@@ -185,7 +186,7 @@ private:
 
     // Net alias map: key -> parent key; findCanonical compresses paths.
     std::unordered_map<std::string, std::string> netAliases_;
-    // Directed signal dependencies from combinational procedural assignments.
+    // Directed signal dependencies from combinational assignments and selectors.
     // Unlike aliases, multiple mux inputs must not merge into one net.
     std::vector<std::pair<std::string, std::string>> proceduralDependencies_;
 };

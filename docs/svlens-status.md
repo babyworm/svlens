@@ -597,3 +597,8 @@ to part of a bus counts as a driver for that signal.
 CDC follows drivers declared in generate scopes, including hierarchical data
 and clock references from an enclosing scope. Generated instance paths use
 the elaborated block label and index, e.g. `g_for[0]`.
+
+Interface-body identity assignments connect member ports directly. Operators
+in continuous assignments and combinational blocks yield approximate
+operand dependencies. An undriven interface member has no such path.
+Reconvergent operands produce one unranged connection per endpoint pair.

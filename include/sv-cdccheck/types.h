@@ -185,6 +185,8 @@ struct FFNode {
     std::string clock_path;
     std::string declared_path; // AST variable path for emitted signal references
     std::vector<std::string> setup_input_ports; // Top inputs reaching this flop's data or control reads.
+    // A high bit forces a zero on the next source edge, even with feedback.
+    bool self_clearing = false;
 };
 
 /// Synchronizer type

@@ -535,6 +535,44 @@ endmodule
     CHECK(noPeriods.count("Ac_cdc01a") == 0);
 }
 
+TEST_CASE("CDC structural: self-clearing feedback can pulse across a fast-to-slow synchronizer",
+          "[cdc][structural][pulse]") {
+    const std::string sdc = "create_clock -name clk_a -period 2 [get_ports clk_a]\n"
+                            "create_clock -name clk_b -period 10 [get_ports clk_b]\n"
+                            "set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n";
+    const auto check = [&](const std::string& update, bool pulse) {
+        CAPTURE(update);
+        const auto run = runCdc("pulse_feedback", "top", R"(
+module top(input logic clk_a, clk_b, rst_n, d, en, output logic q);
+  logic p, r, s1;
+  always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin r <= 0; p <= 0; end
+    else begin r <= d; )" + update + R"( end
+  always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) {q,s1} <= 0; else {q,s1} <= {s1,p};
+endmodule
+)",
+                                sdc);
+        const auto* crossing = run.find("top.p", "top.s1");
+        REQUIRE(crossing);
+        CHECK(crossing->rule == (pulse ? "Ac_cdc01a" : "Ac_cdc01"));
+        CHECK(crossing->category == (pulse ? Category::Caution : Category::Info));
+    };
+
+    check("p <= d & ~p;", true);
+    check("p <= !p && d;", true);
+    check("if (p) p <= 1'b0; else p <= r;", true);
+    check("p <= p ^ d;", false);
+    check("p <= p ~^ d;", false);
+    check("if (en) p <= ~p;", false);
+    check("if (en) p <= d;", false);
+    check("p <= en ? d : p;", false);
+    check("p <= (p | d) & ~en;", false);
+    check("if (en) p <= d & ~p;", false);
+    check("if (!p) p <= d;", false);
+    check("p <= d & ~p; if (en) p <= d;", false);
+}
+
 TEST_CASE("CDC structural: synchronized signals from two source domains converging is Ac_conv03",
           "[cdc][structural][conv]") {
     const auto bad = runCdc("conv_bad", "top", kSync2 + R"(

@@ -190,6 +190,67 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     });
 }
 
+// Evaluate writes to a one-bit register assuming its current value is high.
+// Only a definite zero on every path can override the pulse rule's hold filter.
+enum class HighBitUpdate { NoWrite, Clear, Unknown };
+
+static HighBitUpdate updateWhenHigh(const slang::ast::Statement& stmt, const slang::ast::Symbol& reg) {
+    using namespace slang::ast;
+    if (const auto* block = stmt.as_if<BlockStatement>())
+        return block->blockKind == StatementBlockKind::Sequential ? updateWhenHigh(block->body, reg)
+                                                                  : HighBitUpdate::Unknown;
+    if (const auto* list = stmt.as_if<StatementList>()) {
+        auto result = HighBitUpdate::NoWrite;
+        for (const auto* child : list->list) {
+            const auto update = updateWhenHigh(*child, reg);
+            if (update == HighBitUpdate::NoWrite)
+                continue;
+            // Multiple writes may override a clear.
+            if (result != HighBitUpdate::NoWrite)
+                return HighBitUpdate::Unknown;
+            result = update;
+        }
+        return result;
+    }
+    if (const auto* cond = stmt.as_if<ConditionalStatement>()) {
+        const auto taken = updateWhenHigh(cond->ifTrue, reg);
+        if (cond->conditions.size() == 1 && !cond->conditions[0].pattern) {
+            const auto* select = cond->conditions[0].expr->as_if<NamedValueExpression>();
+            if (select && &select->symbol == &reg)
+                return taken;
+        }
+        const auto other = cond->ifFalse ? updateWhenHigh(*cond->ifFalse, reg) : HighBitUpdate::NoWrite;
+        return taken == other ? taken : HighBitUpdate::Unknown;
+    }
+    const auto* expr = stmt.as_if<ExpressionStatement>();
+    const auto* assign = expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+    if (!assign || !assign->isNonBlocking() || assign->timingControl)
+        return HighBitUpdate::Unknown;
+    const auto* lhs = assign->left().as_if<NamedValueExpression>();
+    if (!lhs || assign->isCompound())
+        return HighBitUpdate::Unknown;
+    if (&lhs->symbol != &reg)
+        return HighBitUpdate::NoWrite;
+
+    const auto& rhs = assign->right().unwrapImplicitConversions();
+    if (rhs.kind == ExpressionKind::IntegerLiteral || rhs.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
+        return buildGuardExpr(rhs).op == GuardExpr::Op::Zero ? HighBitUpdate::Clear : HighBitUpdate::Unknown;
+
+    const auto* binary = rhs.as_if<BinaryExpression>();
+    if (binary && (binary->op == BinaryOperator::BinaryAnd || binary->op == BinaryOperator::LogicalAnd)) {
+        const auto invertedSelf = [&](const Expression& operand) {
+            const auto* unary = operand.as_if<UnaryExpression>();
+            if (!unary || (unary->op != UnaryOperator::BitwiseNot && unary->op != UnaryOperator::LogicalNot))
+                return false;
+            const auto* value = unary->operand().as_if<NamedValueExpression>();
+            return value && &value->symbol == &reg;
+        };
+        if (invertedSelf(binary->left()) || invertedSelf(binary->right()))
+            return HighBitUpdate::Clear;
+    }
+    return HighBitUpdate::Unknown;
+}
+
 // Collect variable names assigned in a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<std::string>& vars,
                                 std::vector<FFAssignInfo>& assign_infos,
@@ -540,10 +601,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // the enclosing scope so we can record the bit width.
                     // Width feeds the wide-bus-CDC rule (Ac_cdc04) in
                     // sync_verifier.
+                    const slang::ast::Symbol* reg = nullptr;
                     for (auto& sm : scope.members()) {
                         if (sm.kind != slang::ast::SymbolKind::Variable) continue;
                         if (std::string(sm.name) != var_name) continue;
                         auto& var = sm.as<slang::ast::VariableSymbol>();
+                        reg = &var;
                         ff->location = var.location;
                         ff->declared_path = var.getHierarchicalPath();
                         auto& type = var.getType();
@@ -584,6 +647,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->load_guards.push_back(ai.path_guard);
                         }
                     }
+                    const auto referencesSelf = [&](const std::vector<std::string>& signals) {
+                        return std::find(signals.begin(), signals.end(), var_name) != signals.end();
+                    };
+                    if (reg && ff->width == 1 && !ff->load_guards.empty() &&
+                        (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
+                        ff->self_clearing = updateWhenHigh(*inner_stmt, *reg) == HighBitUpdate::Clear;
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its

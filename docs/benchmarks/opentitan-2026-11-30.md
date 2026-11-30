@@ -198,3 +198,11 @@ The pinmux samples `mio_in_i` via the pad ring into `tap_strap_q`
 `edn0_edn_req[2]` (`top_earlgrey.sv:657`), reaching the EDN arbiter mask
 through its request logic (`prim_arbiter_ppc.sv:70–104`). Neither input has
 an input delay in the period SDC. The eight CDC violations are unchanged.
+
+### Self-clearing pulses (December 1)
+
+The one-shot mutant gains one `Ac_cdc01a` caution over its XOR-toggle
+control with a 2 ns source and 10 ns destination clock. Reversing the
+clocks or omitting the periods retains the synchronized-level result.
+Earlgrey retained the same 112,072 connection rows and 368 untimed CDC
+rows. The period probe retained 375 rows.

@@ -611,3 +611,8 @@ first-stage enable or unresolved subroutine remains unqualified.
 With an SDC loaded, `Setup_port01` tracks data and control reads by
 elaborated symbol, including through function bodies, hierarchical names
 and interface modports. It reports each unconstrained top input once.
+
+The fast-to-slow pulse rule recognizes a scalar register whose next source
+clock must clear an asserted bit, including `p <= request & ~p`.
+Enable-held levels, XOR toggles and later overriding writes are distinguished
+from this one-cycle case.

@@ -1681,13 +1681,11 @@ void SyncVerifier::detectFastToSlowPulse() {
         const FFNode* src = src_it->second;
         if (src->width != 1 || !src->fanin_populated || src->fanin_signals.empty())
             continue;
-        // A held level (enable-gated or self-feedback, e.g. a toggle) stays
-        // stable for whole source cycles; only an unconditional register
-        // can produce a one-cycle pulse.
+        // Feedback can hold a level or encode a toggle. A proven self-clear
+        // still produces a one-cycle high, including an explicit "if (p)" clear.
         const std::string leaf = leafOf(src->hier_path);
-        if (src->self_feedback ||
-            std::find(src->fanin_signals.begin(), src->fanin_signals.end(), leaf) != src->fanin_signals.end())
-            continue;
+        const bool feedback = src->self_feedback || std::find(src->fanin_signals.begin(), src->fanin_signals.end(),
+                                                              leaf) != src->fanin_signals.end();
         // A reset (async, or a reset-named sync clear) only forces a
         // constant; it does not hold the level.
         const std::string reset_leaf = src->reset ? leafOf(src->reset->hier_path) : std::string{};
@@ -1695,7 +1693,7 @@ void SyncVerifier::detectFastToSlowPulse() {
             std::any_of(src->capture_conditions.begin(), src->capture_conditions.end(), [&](const std::string& cond) {
                 return cond != reset_leaf && !ClockTreeAnalyzer::isResetName(cond);
             });
-        if (gated)
+        if ((feedback || gated) && !src->self_clearing)
             continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -1705,8 +1703,9 @@ void SyncVerifier::detectFastToSlowPulse() {
                            " cycle, shorter than a " + c.dest_domain->canonical_name +
                            " cycle; the synchronizer may miss it. Use a toggle (pulse) synchronizer or a "
                            "req/ack handshake, or stretch the pulse.";
-        c.rationale = "SDC periods make the source clock at least twice as fast as the destination clock, and "
-                      "the source FF is updated every cycle with no hold condition.";
+        c.rationale = "SDC periods make the source clock at least twice as fast as the destination clock, and ";
+        c.rationale += src->self_clearing ? "the source FF clears on the next source edge after going high."
+                                          : "the source FF is updated every cycle with no hold condition.";
     }
 }
 

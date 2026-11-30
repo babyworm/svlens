@@ -171,7 +171,7 @@ struct OperandWitness::LocalProof {
                 return {};
             auto index = n.integer().as<int32_t>();
             auto range = e->value().type->getFixedRange();
-            if (index && range.containsPoint(*index))
+            if (index && (n.integer().isSigned() || *index >= 0) && range.containsPoint(*index))
                 return size_t(range.translateIndex(*index)) * storageWidth(*expr.type);
         }
         if (auto* r = expr.as_if<RangeSelectExpression>()) {
@@ -413,9 +413,60 @@ struct OperandWitness::LocalProof {
         return literal(e.eval(context));
     }
 
-    bool write(const Expr& lhs, const Word& value, Store& env) {
+    bool writeIndexed(const ElementSelectExpression& lhs, const Word& value, Mode m, Store& env) {
+        const auto& type = *lhs.value().type;
+        if (!type.isIntegral() || !type.hasFixedRange())
+            return false;
+        auto base = slice(lhs.value());
+        if (!base || !representable(base->symbol->getType()))
+            return false;
+
+        // A constant selector that failed slice() is invalid (including X/Z).
+        // An opaque symbolic selector, on the other hand, has no such proof.
+        if (lhs.selector().eval(context).isInteger())
+            return true;
+        auto index = expression(lhs.selector(), m, &env);
+        if (index.empty() || std::find(index.begin(), index.end(), opaque) != index.end())
+            return false;
+
+        const auto range = type.getFixedRange();
+        const size_t width = storageWidth(*lhs.type);
+        const auto count = range.fullWidth();
+        if (!width || count * width != base->width)
+            return false;
+        work += count * index.size();
+        if (work > workLimit)
+            return false;
+
+        auto& word = env.try_emplace(base->symbol, unknown(base->symbol->getType())).first->second;
+        if (base->start > word.size() || base->width > word.size() - base->start)
+            return false;
+        const bool isSigned = lhs.selector().type->isSigned();
+        for (int64_t i = range.lower(); i <= range.upper(); ++i) {
+            if (i < 0 && !isSigned)
+                continue;
+            auto encoded = isSigned ? SVInt(i) : SVInt(uint64_t(i));
+            if (encoded.getBitWidth() > index.size())
+                continue;
+            const auto selected = equal(index, literal(encoded.resize(bitwidth_t(index.size()))));
+            const size_t start = base->start + size_t(range.translateIndex(int32_t(i))) * width;
+            // Each in-range index updates only its own lane. With no match the
+            // previous value remains, including a whole-vector default.
+            for (size_t bit = 0; bit < width; ++bit) {
+                auto& old = word[start + bit];
+                old = dd.select(selected, value.size() == width ? value[bit] : opaque, old);
+            }
+        }
+        return true;
+    }
+
+    bool write(const Expr& lhs, const Word& value, Mode m, Store& env, bool capture) {
         auto target = slice(lhs);
-        if (!target || !representable(target->symbol->getType()))
+        if (!target) {
+            const auto* element = lhs.as_if<ElementSelectExpression>();
+            return !capture && element && writeIndexed(*element, value, m, env);
+        }
+        if (!representable(target->symbol->getType()))
             return false;
         auto [s, start, width] = *target;
         auto& word = env.try_emplace(s, unknown(s->getType())).first->second;
@@ -468,7 +519,7 @@ struct OperandWitness::LocalProof {
             if (!a || a->isCompound() || a->isLValueArg() || a->timingControl || a->isNonBlocking() != capture)
                 return false;
 
-            return write(a->left(), expression(a->right(), m, capture ? nullptr : &env), env);
+            return write(a->left(), expression(a->right(), m, capture ? nullptr : &env), m, env, capture);
         }
         if (auto* c = s.as_if<ConditionalStatement>()) {
             if (c->conditions.size() != 1 || c->conditions[0].pattern || returned)

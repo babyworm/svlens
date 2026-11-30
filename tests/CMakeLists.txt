@@ -60,6 +60,7 @@ add_executable(svlens-tests
     test_reports.cpp
     test_compilation_session.cpp
     test_extractor.cpp
+    test_indexed_write_witness.cpp
     test_connection_filters.cpp
     test_fixture_resolution.cpp
     test_integration_advanced.cpp

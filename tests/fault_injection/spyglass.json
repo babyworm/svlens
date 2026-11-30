@@ -3644,5 +3644,20 @@
     "control_sdc": "triage/triage-case-analysis/control.sdc"
    }
   ]
+ },
+ {
+  "family": "operand-sensitivity",
+  "cases": [
+   {
+    "id": "wide_registered_operator_chain",
+    "family": "connectivity",
+    "rule": "EXPECT_MISSING",
+    "expected_finding": "conn:EXPECT_MISSING",
+    "top": "operand_top",
+    "mutant": "triage/triage-interface-drivers/wide_reg_operand_mutant.sv",
+    "control": "triage/triage-interface-drivers/wide_reg_operand_control.sv",
+    "expect": "triage/triage-interface-drivers/wide_reg_operand_expect.yaml"
+   }
+  ]
  }
 ]

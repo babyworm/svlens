@@ -1,0 +1,3 @@
+expected:
+  - from: operand_top.source_i.q
+    to: operand_top.sink_i.i

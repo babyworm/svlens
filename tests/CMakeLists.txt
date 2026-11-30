@@ -9,6 +9,7 @@ add_executable(svlens-tests
     test_procedural_lint.cpp
     test_structural_lint.cpp
     test_expression_lint.cpp
+    test_reset_clock_lint.cpp
     test_undriven_checker.cpp
     test_protocol_checker.cpp
     test_convention_checker.cpp

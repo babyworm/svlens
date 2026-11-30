@@ -97,6 +97,29 @@ private:
     /// Post-processing: detect quasi-static signals [Ac_cdc12]
     void detectQuasiStaticSignals();
 
+    /// Post-processing: an unsynchronized (bundled-data) crossing whose
+    /// destination FF only captures while a synchronized enable from the
+    /// same source domain is asserted is a qualified MCP transfer.
+    void detectQualifiedCrossings();
+
+    /// Post-processing: a source FF that can change every source cycle,
+    /// synchronized into an asynchronous clock at least 2x slower (SDC
+    /// periods), may pulse for less than one destination cycle [Ac_cdc01a]
+    void detectFastToSlowPulse();
+
+    /// Post-processing: synchronized signals from different source domains
+    /// converge in one destination-domain FF [Ac_conv03]
+    void detectSyncConvergence();
+
+    /// Post-processing: clock setup issues -- an inferred flop-divided clock
+    /// [Ac_cdc10 / Clock_info01] and, with an SDC, a primary clock input
+    /// without a create_clock [Clock_info03a]
+    void detectClockSetupIssues();
+
+    /// FFs of the synchronizer chain that starts at `first` (first stage
+    /// included), following findNextFF.
+    std::vector<const FFNode*> syncChain(const FFNode* first) const;
+
     int info_counter_ = 0;
     int caution_counter_ = 0;
     int required_stages_ = 2;

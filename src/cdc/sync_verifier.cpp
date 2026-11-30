@@ -1,4 +1,5 @@
 #include "sv-cdccheck/sync_verifier.h"
+#include "sv-cdccheck/clock_tree.h"
 
 #include <algorithm>
 #include <array>
@@ -296,13 +297,23 @@ void SyncVerifier::detectReconvergence() {
 }
 
 void SyncVerifier::detectCombBeforeSync() {
+    // Source domains merged by logic in front of each first sync stage.
+    std::unordered_map<std::string, std::unordered_set<std::string>> merged_domains;
+    for (const auto& crossing : crossings_) {
+        const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
+        if (edge && edge->has_logic && crossing.source_domain)
+            merged_domains[crossing.dest_signal + "|" + edge->merge_group].insert(
+                crossing.source_domain->canonical_name);
+    }
     for (auto& crossing : crossings_) {
         // Find the edge for this crossing
         const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
         if (!edge) continue;
 
-        // If the edge has combinational logic between source and dest FF
-        if (edge->has_comb_logic) {
+        // Gates or muxes between the source FF and the first sync stage can
+        // glitch. Pure wiring (renames, constant selects, concatenations)
+        // cannot, even when it passes through a continuous driver.
+        if (edge->has_logic) {
             crossing.category = ViolationCategory::Caution;
             crossing.severity = Severity::Medium;
             if (crossing.id.find("CAUTION") == std::string::npos)
@@ -310,6 +321,12 @@ void SyncVerifier::detectCombBeforeSync() {
             crossing.rule = "Ac_cdc02";
             crossing.recommendation = "[Ac_cdc02, Ac_glitch01] Combinational logic before sync FF introduces "
                 "glitch risk. Drive synchronizer input directly from a source-domain FF.";
+            if (merged_domains[crossing.dest_signal + "|" + edge->merge_group].size() > 1) {
+                crossing.rule = "Ac_glitch02";
+                crossing.recommendation =
+                    "[Ac_glitch02] Signals from multiple asynchronous source domains are "
+                    "merged by logic into one synchronizer. Synchronize each source separately, then combine.";
+            }
         }
     }
 }
@@ -533,6 +550,12 @@ void SyncVerifier::analyze() {
     detectPulseSyncPattern();
     detectMuxSyncPattern();
 
+    // Phase 5b: Bundled data captured under a synchronized enable (MCP),
+    // short pulses into slower domains, and converging synchronized domains
+    detectQualifiedCrossings();
+    detectSyncConvergence();
+    detectFastToSlowPulse();
+
     // Phase 6: Detect fan-out before sync completion
     detectFanoutBeforeSync();
 
@@ -554,6 +577,9 @@ void SyncVerifier::analyze() {
 
     // Phase 12: Detect quasi-static signals [Ac_cdc12]
     detectQuasiStaticSignals();
+
+    // Phase 13: Clock setup issues [Clock_info01, Clock_info03a]
+    detectClockSetupIssues();
 }
 
 // ─── Advanced synchronizer pattern detection ───
@@ -1265,6 +1291,283 @@ void SyncVerifier::detectQuasiStaticSignals() {
                 "-- verify data stability before use";
             crossings_.push_back(std::move(report));
         }
+    }
+}
+
+std::vector<const FFNode*> SyncVerifier::syncChain(const FFNode* first) const {
+    std::vector<const FFNode*> chain;
+    for (const FFNode* stage = first; stage && chain.size() < 4; stage = findNextFF(stage)) {
+        if (std::find(chain.begin(), chain.end(), stage) != chain.end())
+            break;
+        chain.push_back(stage);
+    }
+    return chain;
+}
+
+namespace {
+
+bool isSynchronizedType(SyncType type) {
+    return type != SyncType::None;
+}
+
+std::string leafOf(const std::string& path) {
+    auto dot = path.rfind('.');
+    return dot == std::string::npos ? path : path.substr(dot + 1);
+}
+
+} // namespace
+
+void SyncVerifier::detectQualifiedCrossings() {
+    // Stage >= 2 of each synchronizer chain, by source domain. The first
+    // stage may be metastable and never qualifies a capture.
+    struct SyncedEnable {
+        const ClockDomain* source_domain;
+        size_t crossing;
+    };
+    std::unordered_map<const FFNode*, SyncedEnable> synced_enable_domain;
+    for (size_t ci = 0; ci < crossings_.size(); ++ci) {
+        const auto& c = crossings_[ci];
+        if (!isSynchronizedType(c.sync_type) || !c.source_domain)
+            continue;
+        auto it = ff_by_path_.find(c.dest_signal);
+        if (it == ff_by_path_.end())
+            continue;
+        const auto chain = syncChain(it->second);
+        for (size_t i = 1; i < chain.size(); ++i)
+            synced_enable_domain.emplace(chain[i], SyncedEnable{c.source_domain, ci});
+    }
+    std::unordered_set<size_t> qualified;
+    std::unordered_set<size_t> used_enables;
+    if (synced_enable_domain.empty())
+        return;
+
+    for (auto& c : crossings_) {
+        if (c.sync_type != SyncType::None || !c.source_domain || !c.dest_domain)
+            continue;
+        if (c.category != ViolationCategory::Violation && c.category != ViolationCategory::Caution)
+            continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01")
+            continue;
+        auto dest_it = ff_by_path_.find(c.dest_signal);
+        if (dest_it == ff_by_path_.end())
+            continue;
+        const FFNode* dest = dest_it->second;
+        const std::string reset_leaf = dest->reset ? leafOf(dest->reset->hier_path) : std::string{};
+        const std::string scope = dest->hier_path.substr(0, dest->hier_path.rfind('.'));
+        const FFNode* qualifier = nullptr;
+        for (const auto& condition : dest->capture_conditions) {
+            if (condition == reset_leaf)
+                continue;
+            // Resolve the condition within the FF's own module scope.
+            for (std::string level = scope; !level.empty() && !qualifier;) {
+                if (auto ff = ff_by_path_.find(level + "." + condition); ff != ff_by_path_.end()) {
+                    auto enable = synced_enable_domain.find(ff->second);
+                    if (enable != synced_enable_domain.end() &&
+                        enable->second.source_domain->isSameDomain(*c.source_domain) &&
+                        ff->second->domain == dest->domain) {
+                        qualifier = ff->second;
+                        used_enables.insert(enable->second.crossing);
+                    }
+                    break;
+                }
+                if (level == dest->module_path)
+                    break;
+                auto dot = level.rfind('.');
+                if (dot == std::string::npos)
+                    break;
+                level.resize(dot);
+            }
+            if (qualifier)
+                break;
+        }
+        if (!qualifier)
+            continue;
+        c.sync_type = SyncType::MuxSync;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "[Ac_cdc01] Bundled-data transfer: capture is qualified by synchronized enable " +
+                           qualifier->hier_path + ". Keep the data stable while the enable is asserted.";
+        c.rationale = "The destination FF only loads while a multi-flop synchronized enable from the same "
+                      "source domain is asserted (MCP / enable synchronizer).";
+        qualified.insert(static_cast<size_t>(&c - crossings_.data()));
+    }
+
+    // The enable and the data it qualifies form one bundle, not independent
+    // reconverging bits. Drop an Ac_cdc03 that only that bundle caused.
+    for (size_t ei : used_enables) {
+        auto& enable = crossings_[ei];
+        if (enable.rule != "Ac_cdc03" || !enable.source_domain || !enable.dest_domain)
+            continue;
+        bool other = false;
+        for (size_t i = 0; i < crossings_.size() && !other; ++i) {
+            const auto& c = crossings_[i];
+            other = i != ei && !qualified.contains(i) && isSynchronizedType(c.sync_type) && c.source_domain &&
+                    c.dest_domain && c.source_domain->isSameDomain(*enable.source_domain) &&
+                    c.dest_domain->isSameDomain(*enable.dest_domain);
+        }
+        if (other)
+            continue;
+        enable.category = ViolationCategory::Info;
+        enable.severity = Severity::Info;
+        enable.id = "INFO-" + std::to_string(++info_counter_);
+        enable.rule = "Ac_cdc01";
+        enable.recommendation = "Synchronized enable of a bundled-data transfer.";
+    }
+}
+
+void SyncVerifier::detectFastToSlowPulse() {
+    for (auto& c : crossings_) {
+        if (c.category != ViolationCategory::Info || !isSynchronizedType(c.sync_type))
+            continue;
+        if (c.sync_type != SyncType::TwoFF && c.sync_type != SyncType::ThreeFF)
+            continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01")
+            continue;
+        if (c.relationship != "asynchronous" || !c.source_domain || !c.dest_domain || !c.source_domain->source ||
+            !c.dest_domain->source)
+            continue;
+        const auto& src_period = c.source_domain->source->period_ns;
+        const auto& dst_period = c.dest_domain->source->period_ns;
+        // At least a 2x period ratio: a one-cycle source pulse then covers
+        // under half a destination cycle. Near-equal clocks are left alone
+        // because a level and a pulse look the same structurally.
+        if (!src_period || !dst_period || !(*src_period > 0) || *dst_period < 2.0 * *src_period)
+            continue;
+        auto src_it = ff_by_path_.find(c.source_signal);
+        if (src_it == ff_by_path_.end())
+            continue;
+        const FFNode* src = src_it->second;
+        if (src->width != 1 || !src->fanin_populated || src->fanin_signals.empty())
+            continue;
+        // A held level (enable-gated or self-feedback, e.g. a toggle) stays
+        // stable for whole source cycles; only an unconditional register
+        // can produce a one-cycle pulse.
+        const std::string leaf = leafOf(src->hier_path);
+        if (src->self_feedback ||
+            std::find(src->fanin_signals.begin(), src->fanin_signals.end(), leaf) != src->fanin_signals.end())
+            continue;
+        // A reset (async, or a reset-named sync clear) only forces a
+        // constant; it does not hold the level.
+        const std::string reset_leaf = src->reset ? leafOf(src->reset->hier_path) : std::string{};
+        const bool gated =
+            std::any_of(src->capture_conditions.begin(), src->capture_conditions.end(), [&](const std::string& cond) {
+                return cond != reset_leaf && !ClockTreeAnalyzer::isResetName(cond);
+            });
+        if (gated)
+            continue;
+        c.category = ViolationCategory::Caution;
+        c.severity = Severity::Medium;
+        c.id = "CAUTION-" + std::to_string(++caution_counter_);
+        c.rule = "Ac_cdc01a";
+        c.recommendation = "[Ac_cdc01a] Source register can pulse for one " + c.source_domain->canonical_name +
+                           " cycle, shorter than a " + c.dest_domain->canonical_name +
+                           " cycle; the synchronizer may miss it. Use a toggle (pulse) synchronizer or a "
+                           "req/ack handshake, or stretch the pulse.";
+        c.rationale = "SDC periods make the source clock at least twice as fast as the destination clock, and "
+                      "the source FF is updated every cycle with no hold condition.";
+    }
+}
+
+void SyncVerifier::detectSyncConvergence() {
+    struct Arrival {
+        size_t crossing;
+        const ClockDomain* source_domain;
+    };
+    std::unordered_map<const FFNode*, std::vector<Arrival>> arrivals;
+    for (size_t i = 0; i < crossings_.size(); ++i) {
+        const auto& c = crossings_[i];
+        if (!isSynchronizedType(c.sync_type) || !c.source_domain || !c.dest_domain)
+            continue;
+        if (c.category == ViolationCategory::Waived)
+            continue;
+        auto it = ff_by_path_.find(c.dest_signal);
+        if (it == ff_by_path_.end())
+            continue;
+        const auto chain = syncChain(it->second);
+        if (chain.size() < 2)
+            continue;
+        auto out = edges_from_.find(chain.back());
+        if (out == edges_from_.end())
+            continue;
+        std::unordered_set<const FFNode*> seen;
+        for (const auto* edge : out->second) {
+            if (!edge->dest || edge->dest->domain != chain.back()->domain)
+                continue;
+            // Storing synchronized bits side by side (`st <= {xb, yb}`) or
+            // renaming them combines nothing; only gates or muxes converge.
+            if (!edge->has_logic && !edge->rhs_logic)
+                continue;
+            if (std::find(chain.begin(), chain.end(), edge->dest) != chain.end())
+                continue;
+            if (seen.insert(edge->dest).second)
+                arrivals[edge->dest].push_back({i, c.source_domain});
+        }
+    }
+    for (const auto& [consumer, list] : arrivals) {
+        std::unordered_set<const ClockSource*> sources;
+        for (const auto& a : list)
+            sources.insert(a.source_domain->source);
+        if (sources.size() < 2)
+            continue;
+        for (const auto& a : list) {
+            auto& c = crossings_[a.crossing];
+            if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+                continue;
+            if (c.category == ViolationCategory::Info) {
+                c.category = ViolationCategory::Caution;
+                c.severity = Severity::Medium;
+                c.id = "CAUTION-" + std::to_string(++caution_counter_);
+            }
+            c.rule = "Ac_conv03";
+            c.recommendation = "[Ac_conv03] Synchronized signals from different source domains converge in " +
+                               consumer->hier_path +
+                               "; their relative timing is undefined. Synchronize them as one group in a "
+                               "common domain, or verify the logic tolerates any arrival order.";
+        }
+    }
+}
+
+void SyncVerifier::detectClockSetupIssues() {
+    if (!clock_db_)
+        return;
+    auto firstSink = [&](const ClockSource* source) -> const FFNode* {
+        for (const auto& ff : ff_nodes_)
+            if (ff->domain && ff->domain->source == source)
+                return ff.get();
+        return nullptr;
+    };
+    for (const auto& clock : clock_db_->sources) {
+        std::string rule;
+        std::string recommendation;
+        if (clock->inferred_divider) {
+            // Ac_cdc10 covers registered data used as an undeclared clock; an
+            // inferred toggle divider is the same hazard (Clock_info01).
+            rule = "Ac_cdc10";
+            recommendation = "[Ac_cdc10, Clock_info01] A flop output (divider) is used as a clock; the derived "
+                             "domain is only inferred. Declare it with create_generated_clock, or use a clock "
+                             "enable.";
+        } else if (clock_db_->sdc_loaded && clock->type == ClockSource::Type::AutoDetected &&
+                   !clock->is_unsafe_comb_clock && clock_db_->top_input_ports.contains(clock->origin_signal)) {
+            rule = "Clock_info03a";
+            recommendation = "[Clock_info03a] Primary input " + clock->origin_signal +
+                             " clocks flops but has no create_clock in the SDC.";
+        } else {
+            continue;
+        }
+        const FFNode* sink = firstSink(clock.get());
+        if (!sink)
+            continue;
+        CrossingReport report;
+        report.id = "CAUTION-" + std::to_string(++caution_counter_);
+        report.category = ViolationCategory::Caution;
+        report.severity = Severity::Low;
+        report.source_signal = clock->origin_signal;
+        report.dest_signal = sink->hier_path;
+        report.dest_domain = sink->domain;
+        report.rule = rule;
+        report.recommendation = recommendation;
+        crossings_.push_back(std::move(report));
     }
 }
 

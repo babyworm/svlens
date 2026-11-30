@@ -162,8 +162,15 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
             }
         } else if (tokens[i] == "-invert") {
             def.invert = true;
+        } else if ((tokens[i] == "-master_clock" || tokens[i] == "-duty_cycle" || tokens[i] == "-edges" ||
+                    tokens[i] == "-edge_shift") &&
+                   i + 1 < tokens.size()) {
+            ++i;
         } else if (tokens[i].starts_with("[get_")) {
             def.target = extractTarget(tokens[i]);
+        } else if (def.target.empty() && !tokens[i].starts_with("-") && !tokens[i].starts_with("[")) {
+            // A bare object name (`top.div`) is the positional source object.
+            def.target = tokens[i];
         }
     }
     return def;
@@ -204,7 +211,7 @@ std::string SdcParser::extractTarget(const std::string& tcl_expr) {
     // [get_ports sys_clk] → "sys_clk"
     // [get_clocks {sys_clk}] → "sys_clk" (one braced name only)
     // [get_pins u_div/clk_out] → "u_div/clk_out"
-    static std::regex re(R"(\[get_(?:ports|pins|clocks)\s+(\S+)\])");
+    static std::regex re(R"(\[get_(?:ports|pins|nets|clocks)\s+(\S+)\])");
     std::smatch match;
     if (std::regex_search(tcl_expr, match, re)) {
         std::string target = match[1].str();

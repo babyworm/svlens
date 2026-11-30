@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <memory>
 #include <cstdint>
@@ -43,6 +44,10 @@ struct ClockSource {
     // mux primitive. Populated by ClockTreeAnalyzer::detectUnsafeCombClocks
     // and consumed by the Ac_cdc05 emitter in CdcRunnerUtils.
     bool is_unsafe_comb_clock = false;
+
+    // True for a generated source svlens inferred from an RTL toggle divider
+    // (`q <= ~q` used as a clock) rather than an SDC declaration.
+    bool inferred_divider = false;
 };
 
 // ─── Clock Net: a hierarchical net carrying a clock ───
@@ -135,6 +140,10 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
+    // The FF's next state depends on its own output, directly or through
+    // continuous drivers (`wire nxt = tgl ^ ev; tgl <= nxt;`). Set by
+    // ConnectivityBuilder.
+    bool self_feedback = false;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
@@ -166,6 +175,15 @@ struct FFEdge {
     std::vector<std::string> comb_path;
     SyncType sync_type = SyncType::None;
     bool has_comb_logic = false; // combinational logic between source and dest FF
+    // Gates or muxes on the path (a subset of has_comb_logic, which also
+    // covers pure renames/concatenations through continuous drivers).
+    bool has_logic = false;
+    // The procedural assignment that loads `dest` has gates or muxes in its
+    // own RHS (`m <= a | b`), as opposed to routing bits (`m <= {a, b}`).
+    bool rhs_logic = false;
+    // Bit group of the source inside a concatenation port expression; edges
+    // into one dest with different groups drive different bits.
+    std::string merge_group;
 };
 
 /// Crossing severity
@@ -255,6 +273,12 @@ struct ClockDatabase {
     std::unordered_map<std::string, ResetMuxInputs> reset_mux_inputs;
     // Lookup: canonical domain name → ClockDomain
     std::unordered_map<std::string, ClockDomain*> domain_by_name;
+
+    // Constraint-setup context for the clock coverage check: whether an SDC
+    // file was loaded (set by ClockTreeAnalyzer).
+    bool sdc_loaded = false;
+    // Input port names of the elaborated top instance(s).
+    std::unordered_set<std::string> top_input_ports;
 
     ClockSource* addSource(std::unique_ptr<ClockSource> src);
     ClockNet* addNet(std::unique_ptr<ClockNet> net);

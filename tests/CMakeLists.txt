@@ -32,6 +32,7 @@ add_executable(svlens-tests
     test_cdc_report_generator.cpp
     test_conn_runner.cpp
     test_cdc_runner.cpp
+    test_cdc_structural_rules.cpp
     test_clock_database.cpp
     test_clock_tree.cpp
     test_clock_yaml.cpp

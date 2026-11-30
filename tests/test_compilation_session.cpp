@@ -75,6 +75,29 @@ TEST_CASE("CompilationSession: rejects elaboration errors after parsing", "[comp
     CHECK_FALSE(error.empty());
 }
 
+TEST_CASE("CompilationSession: elaboration failure message carries each slang error", "[compilation]") {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "svlens_compilation_errors";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto file = root / "recursive.sv";
+    {
+        std::ofstream sv(file);
+        REQUIRE(sv.good());
+        sv << "module a1(input logic d, output logic q); a2 u(.d(d), .q(q)); endmodule\n";
+        sv << "module a2(input logic d, output logic q); a1 u(.d(d), .q(q)); endmodule\n";
+    }
+
+    CompilationSession session;
+    std::vector<std::string> args = {"test", file.string(), "--top", "a2"};
+    std::string error;
+    CHECK_FALSE(session.compile(args, &error));
+    CHECK(error.find("elaboration reported 1 error(s)") != std::string::npos);
+    CHECK(error.find("recursive.sv:1:") != std::string::npos);
+    CHECK(error.find("infinitely recursive instantiation") != std::string::npos);
+    fs::remove_all(root);
+}
+
 TEST_CASE("CompilationSession: filelist expansion preserves library metadata", "[compilation]") {
     namespace fs = std::filesystem;
 

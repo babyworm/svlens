@@ -3,7 +3,9 @@
 #include "sv-cdccheck/filelist_parser.h"
 
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
+#include <slang/diagnostics/DiagnosticEngine.h>
 #include <slang/diagnostics/Diagnostics.h>
+#include <slang/diagnostics/TextDiagnosticClient.h>
 
 #include <stdexcept>
 
@@ -86,14 +88,28 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
         return fail("failed to create compilation", errorMessage);
 
     compilation_->getRoot();
+    // Render each error (file:line:col: error: message) so the caller's
+    // failure message names the defect, not just the error count.
+    slang::DiagnosticEngine engine(*compilation_->getSourceManager());
+    auto client = std::make_shared<slang::TextDiagnosticClient>();
+    client->showColors(false);
+    engine.addClient(client);
     size_t errors = 0;
     for (const auto& diagnostic : compilation_->getAllDiagnostics()) {
-        if (diagnostic.isError())
-            ++errors;
+        if (!diagnostic.isError())
+            continue;
+        ++errors;
+        engine.issue(diagnostic);
     }
     if (errors) {
+        std::string message = "elaboration reported " + std::to_string(errors) + " error(s)";
+        if (auto rendered = client->getString(); !rendered.empty()) {
+            while (!rendered.empty() && rendered.back() == '\n')
+                rendered.pop_back();
+            message += ":\n" + rendered;
+        }
         compilation_.reset();
-        return fail("elaboration reported " + std::to_string(errors) + " error(s)", errorMessage);
+        return fail(message, errorMessage);
     }
 
     if (errorMessage)

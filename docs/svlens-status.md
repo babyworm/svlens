@@ -146,7 +146,7 @@ lives in its own source file under `src/lint/` and has its own Catch2 suite.
 | structural | `StructuralLint.cpp` | `output-read-back`, `input-bits-unread`, `partially-driven`, `tristate-contention`, `floating-inout`, `hierarchical-reference`, `recursive-function` |
 | expression | `ExpressionLint.cpp` | `carry-loss`, `index-out-of-range`, `shift-overflow`, `compare-width-mismatch`, `constant-condition`, `constant-case-selector`, `x-assignment` |
 | reset/clock | `ResetClockLint.cpp` | `reset-unsynchronized`, `reset-domain-crossing`, `reset-crossing-converge`, `partial-reset`, `async-reset-nonconst`, `clock-as-data`, `clock-gating-no-icg` |
-| style | `StyleLint.cpp` | `legacy-always`, `body-parameter`, `parameter-in-package`, `eventlist-comma-always-ff`, `unit-scope-declaration`, `default-nettype-leak`, `interface-port-no-modport`, `unique0-priority` |
+| style | `StyleLint.cpp` | `legacy-always`, `body-parameter`, `parameter-in-package`, `eventlist-comma-always-ff`, `unit-scope-declaration`, `default-nettype-leak`, `interface-port-no-modport`, `unique0-priority`, `sequential-block-in-always-{comb,ff,latch}`, `loop-in-always-{comb,ff,latch}`, `input-without-var`, `output-without-var`, `inout-without-tri` |
 
 The CDC structural rules (`svlens cdc`) were extended in the same pass:
 struct-field and port-expression sources, inferred divided clocks, and
@@ -156,17 +156,29 @@ Fault-injection matrices (mutant vs. control, a case is detected when svlens
 reports a rule on the mutant more often than on the control):
 
 - Public-tool catalog (Verilator, slang, Yosys, Verible, svlint, Icarus):
-  **236 / 246** (was 165 / 246). The remaining 10 are svlint style rules
-  that do not indicate a defect (`sequential_block_in_always_*`,
-  `loop_statement_in_always_*`, `*_with_var`, `inout_with_tri`) plus
-  `slang_missing_top`, where a design with no top cannot elaborate.
+  **246 / 246** (was 236 / 246). The last nine svlint style rules
+  (`sequential_block_in_always_*`, `loop_statement_in_always_*`,
+  `input_with_var`, `output_with_var`, `inout_with_tri`) are now `StyleLint`
+  rules. `slang_missing_top` (recursive instantiation, so no top elaborates)
+  counts as detected because conn/cdc/metrics now print every slang error
+  (`file:line:col: error: message`) on stderr when elaboration fails; the
+  matrix counts a mutant that fails to elaborate with a printed error, while
+  its control elaborates, as detected.
 - SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **194 / 195**. The
   miss is `Setup_port01` (the defect lives only in the control SDC, which the
   matrix harness does not pass to the control run).
 
 OpenTitan false-positive gate (`top_earlgrey`, `--single-unit --check-lint`,
-other checks off): 1607 LINT issues, of which 1246 are `slang:*` and 361 are
-`svlens:*`. `output-read-back` (193) dominates; it reports outputs read back
+other checks off): 3758 LINT issues, of which 1246 are `slang:*` and 2512 are
+`svlens:*`. The svlint-derived rules account for 2151 of them:
+`sequential-block-in-always-ff` 631, `sequential-block-in-always-comb` 573,
+`sequential-block-in-always-latch` 4, `loop-in-always-comb` 93,
+`loop-in-always-ff` 16, `inout-without-tri` 14, and `input-without-var` /
+`output-without-var` 410 each. The two port rules are aggregated to one finding
+per module (3648 input and 2521 output ports without `var`); the others are
+reported per always block or port. All are style findings: lowRISC RTL uses
+`begin`/`end` in always blocks and `input logic` ports throughout. Before
+them, svlens reported 361 `svlens:*` issues. `output-read-back` (193) dominates; it reports outputs read back
 inside their own module, which is legal RTL and a style finding.
 `parameter-in-package` (69, one per package) follows the lowRISC convention of
 `parameter` in packages, mostly generated `*_reg_pkg`; it is a style finding.
@@ -204,7 +216,7 @@ Dependency bootstrap:
   OpenTitan SoC are the dual-port RAM models that write one memory from two
   always blocks. A fault-injection catalog of
   246 cases from Verilator, slang, Yosys, Verible, svlint, and Icarus is
-  detected at 236/246; see
+  detected at 246/246; see
   [`--check-lint` rule families](#--check-lint-rule-families-2026-11-30).
 - Net declaration assignments (`wire w = expr;`) are continuous assignments
   in conn, CDC, and metrics, so they keep connections, CDC glitch/clock/reset

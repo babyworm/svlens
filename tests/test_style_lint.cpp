@@ -376,3 +376,95 @@ endmodule)");
     CHECK(rules["svlens:misindent"] == 1);
     CHECK(rules["svlens:unique0-priority"] == 1);
 }
+
+TEST_CASE("StyleLint: begin/end and loops inside always_comb/ff/latch are reported",
+          "[lint][style][sequential-block-in-always][loop-in-always]") {
+    auto rules = styleRules(R"(
+module top(input var logic clk, input var logic en, input var logic [3:0] a, output var logic [3:0] y, q, l);
+  always_comb begin
+    y = '0;
+    for (int i = 0; i < 4; i++) y[i] = a[3-i];
+  end
+  always_ff @(posedge clk)
+    for (int i = 0; i < 4; i++) q[i] <= a[i];
+  always_ff @(posedge clk) if (en) begin q[0] <= a[0]; end
+  always_latch if (en) begin l = a; end
+  always_latch if (en) foreach (l[i]) l[i] = a[i];
+endmodule)");
+    CHECK(rules["svlens:sequential-block-in-always-comb"] == 1);
+    CHECK(rules["svlens:sequential-block-in-always-ff"] == 1);
+    CHECK(rules["svlens:sequential-block-in-always-latch"] == 1);
+    CHECK(rules["svlens:loop-in-always-comb"] == 1);
+    CHECK(rules["svlens:loop-in-always-ff"] == 1);
+    CHECK(rules["svlens:loop-in-always-latch"] == 1);
+}
+
+TEST_CASE("StyleLint: single-statement always blocks and loops elsewhere are clean",
+          "[lint][style][sequential-block-in-always][loop-in-always][negative]") {
+    auto rules = styleRules(R"(
+module top(input var logic clk, input var logic en, input var logic [3:0] a, output var logic [3:0] y, q, l);
+  always_comb y = {a[0], a[1], a[2], a[3]};
+  always_ff @(posedge clk) q <= a;
+  always_latch if (en) l = a;
+  initial begin for (int i = 0; i < 4; i++) $display(i); end
+  function automatic logic [3:0] rev(input logic [3:0] v);
+    for (int i = 0; i < 4; i++) rev[i] = v[3-i];
+  endfunction
+endmodule)");
+    CHECK(rules.count("svlens:sequential-block-in-always-comb") == 0);
+    CHECK(rules.count("svlens:sequential-block-in-always-ff") == 0);
+    CHECK(rules.count("svlens:sequential-block-in-always-latch") == 0);
+    CHECK(rules.count("svlens:loop-in-always-comb") == 0);
+    CHECK(rules.count("svlens:loop-in-always-ff") == 0);
+    CHECK(rules.count("svlens:loop-in-always-latch") == 0);
+}
+
+TEST_CASE("StyleLint: input/output without var and inout without tri are reported per module",
+          "[lint][style][input-without-var][output-without-var][inout-without-tri]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+module sub(input logic a, input wire b, input var logic c, output logic y, output var logic z, inout wire p);
+  assign y = a & b;
+  assign z = c;
+endmodule
+module legacy(a, y);
+  input a;
+  output y;
+  assign y = a;
+endmodule
+module top(input var logic a, input var logic b, output var logic y, output var logic z, output var logic w,
+           inout tri p);
+  sub u_sub(.a(a), .b(b), .c(a), .y(y), .z(z), .p(p));
+  legacy u_legacy(.a(a), .y(w));
+endmodule)",
+                                                    "style_lint");
+    REQUIRE(compiled);
+    std::map<std::string, int> rules;
+    std::string inputDetail;
+    for (const auto& issue : connect::collectStyleLintIssues(*compiled.compilation, "top")) {
+        ++rules[issue.ruleId];
+        if (issue.ruleId == "svlens:input-without-var" && issue.detail.find("occurrences") != std::string::npos)
+            inputDetail = issue.detail;
+    }
+    // sub (a, b) and legacy (a): one aggregated finding per module.
+    CHECK(rules["svlens:input-without-var"] == 2);
+    CHECK(inputDetail.find("2 occurrences") != std::string::npos);
+    CHECK(rules["svlens:output-without-var"] == 2);
+    CHECK(rules["svlens:inout-without-tri"] == 1);
+}
+
+TEST_CASE("StyleLint: var ports, tri inout, and interface ports are clean",
+          "[lint][style][input-without-var][output-without-var][inout-without-tri][negative]") {
+    auto rules = styleRules(R"(
+interface bus_if; logic req; modport mst(output req); endinterface
+module sub(input var logic a, input var logic [1:0] b, c, output var logic y, inout tri p, bus_if.mst bus);
+  assign y = a & b[0] & c[0];
+  assign bus.req = a;
+endmodule
+module top(input var logic a, input var logic [1:0] b, output var logic y, inout tri p);
+  bus_if u_if();
+  sub u_sub(.a(a), .b(b), .c(b), .y(y), .p(p), .bus(u_if.mst));
+endmodule)");
+    CHECK(rules.count("svlens:input-without-var") == 0);
+    CHECK(rules.count("svlens:output-without-var") == 0);
+    CHECK(rules.count("svlens:inout-without-tri") == 0);
+}

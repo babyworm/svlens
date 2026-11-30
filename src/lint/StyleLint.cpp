@@ -53,6 +53,13 @@
 //   assert-action-side-effect  assertion action block modifies design state
 //   disable-fork-label       `disable <fork label>` instead of `disable fork`
 //   unique0-priority         unique0 / priority-without-default qualifiers
+//   sequential-block-in-always-{comb,ff,latch}  begin/end inside always_comb/ff/latch
+//   loop-in-always-{comb,ff,latch}  loop statement inside always_comb/ff/latch
+//   input-without-var / output-without-var  ANSI or non-ANSI port without `var`
+//   inout-without-tri        inout port not declared `tri`
+// The last four families follow svlint's definitions. The port-`var` rules fire
+// on thousands of ports in a large design, so they are reported once per
+// module (first site, with the module's occurrence count).
 
 namespace connect {
 
@@ -619,9 +626,173 @@ public:
         visitDefault(block);
     }
 
+    void handle(const ModuleDeclarationSyntax& module) {
+        auto saved = std::move(pending_);
+        auto savedModule = std::move(module_);
+        pending_.clear();
+        module_ = std::string(module.header->name.valueText());
+        visitDefault(module);
+        flushPending(module_);
+        pending_ = std::move(saved);
+        module_ = std::move(savedModule);
+    }
+
+    void handle(const ProceduralBlockSyntax& block) {
+        std::string_view kind;
+        switch (block.kind) {
+        case SyntaxKind::AlwaysCombBlock:
+            kind = "comb";
+            break;
+        case SyntaxKind::AlwaysFFBlock:
+            kind = "ff";
+            break;
+        case SyntaxKind::AlwaysLatchBlock:
+            kind = "latch";
+            break;
+        default:
+            break;
+        }
+        if (!kind.empty()) {
+            const auto location = block.keyword.location();
+            if (containsKind(*block.statement, isSequentialBlock))
+                note(fmt::format("sequential-block-in-always-{}", kind), fmt::format("always_{}", kind), location,
+                     fmt::format("always_{} body contains a begin/end block; svlint requires a single statement "
+                                 "per always_{} (split it into one block per driven signal)",
+                                 kind, kind));
+            if (containsKind(*block.statement, isLoopStatement))
+                note(fmt::format("loop-in-always-{}", kind), fmt::format("always_{}", kind), location,
+                     fmt::format("always_{} contains a loop statement; the unrolled hardware is hidden inside "
+                                 "one procedural block (use a generate loop or index the vector directly)",
+                                 kind));
+        }
+        visitDefault(block);
+    }
+
+    void handle(const ImplicitAnsiPortSyntax& port) {
+        checkPortHeader(*port.header, port.declarator->name);
+        visitDefault(port);
+    }
+
+    void handle(const PortDeclarationSyntax& decl) {
+        if (!decl.declarators.empty())
+            checkPortHeader(*decl.header, decl.declarators[0]->name);
+        visitDefault(decl);
+    }
+
+    // Report the per-module aggregates of the port-`var` rules.
+    void flushPending(const std::string& module) {
+        for (auto& [rule, site] : pending_) {
+            std::string detail = std::move(site.detail);
+            if (site.count > 1)
+                detail += fmt::format(" ({} occurrences in this module; first shown)", site.count);
+            reporter_.report(rule, module, site.name, site.location, std::move(detail));
+        }
+        pending_.clear();
+    }
+
 private:
     Reporter& reporter_;
     const SourceManager& sm_;
+
+    struct PendingSite {
+        std::string name;
+        SourceLocation location;
+        std::string detail;
+        size_t count = 0;
+    };
+    std::map<std::string, PendingSite> pending_;
+    std::string module_;
+
+    void note(const std::string& rule, std::string name, SourceLocation location, std::string detail) {
+        if (rule != "input-without-var" && rule != "output-without-var") {
+            reporter_.report(rule, module_, name, location, std::move(detail));
+            return;
+        }
+        auto& site = pending_[rule];
+        if (site.count++ == 0) {
+            site.name = std::move(name);
+            site.location = location;
+            site.detail = std::move(detail);
+        }
+    }
+
+    static bool isSequentialBlock(SyntaxKind kind) {
+        switch (kind) {
+        case SyntaxKind::SequentialBlockStatement:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static bool isLoopStatement(SyntaxKind kind) {
+        switch (kind) {
+        case SyntaxKind::ForLoopStatement:
+        case SyntaxKind::ForeachLoopStatement:
+        case SyntaxKind::LoopStatement:
+        case SyntaxKind::DoWhileStatement:
+        case SyntaxKind::ForeverStatement:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static bool containsKind(const SyntaxNode& node, bool (*match)(SyntaxKind)) {
+        if (match(node.kind))
+            return true;
+        for (size_t i = 0; i < node.getChildCount(); ++i) {
+            if (const auto* child = node.childNode(i); child && containsKind(*child, match))
+                return true;
+        }
+        return false;
+    }
+
+    // svlint input_with_var / output_with_var / inout_with_tri. Ports that
+    // inherit the previous port's header have no direction token and are skipped.
+    void checkPortHeader(const PortHeaderSyntax& header, parsing::Token nameToken) {
+        parsing::Token direction;
+        bool hasVar = false;
+        bool isTri = false;
+        if (header.kind == SyntaxKind::VariablePortHeader) {
+            const auto& var = header.as<VariablePortHeaderSyntax>();
+            direction = var.direction;
+            hasVar = var.varKeyword.kind == TokenKind::VarKeyword;
+        } else if (header.kind == SyntaxKind::NetPortHeader) {
+            const auto& net = header.as<NetPortHeaderSyntax>();
+            direction = net.direction;
+            isTri = net.netType.kind == TokenKind::TriKeyword;
+        } else {
+            return;
+        }
+        const std::string name(nameToken.valueText());
+        const auto location = nameToken.location();
+        switch (direction.kind) {
+        case TokenKind::InputKeyword:
+            if (!hasVar)
+                note("input-without-var", name, location,
+                     fmt::format("input port '{}' is declared without 'var', so it is an implicit net whose "
+                                 "extra drivers inside the module are not rejected; declare it 'input var'",
+                                 name));
+            break;
+        case TokenKind::OutputKeyword:
+            if (!hasVar)
+                note("output-without-var", name, location,
+                     fmt::format("output port '{}' is declared without 'var', so whether it is a net or a "
+                                 "variable is implicit; declare it 'output var'",
+                                 name));
+            break;
+        case TokenKind::InOutKeyword:
+            if (!isTri)
+                note("inout-without-tri", name, location,
+                     fmt::format("inout port '{}' is not declared 'tri'; declare it 'inout tri' so the "
+                                 "multi-driver net is explicit",
+                                 name));
+            break;
+        default:
+            break;
+        }
+    }
 
     // The top-level file a location was `include'd into, so a directive in an
     // included footer counts for the file that includes it.
@@ -747,6 +918,7 @@ void checkSourceRules(Compilation& compilation, Reporter& reporter) {
     std::set<const DefineDirectiveSyntax*> macros;
     for (const auto& tree : compilation.getSyntaxTrees()) {
         tree->root().visit(visitor);
+        visitor.flushPending("");
         for (const auto* define : tree->getDefinedMacros()) {
             if (!define || !macros.insert(define).second)
                 continue;

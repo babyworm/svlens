@@ -134,10 +134,7 @@ private:
                 for (const auto* entry : arr.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    std::string name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(arr.name);
-                    walkScope(*entry, modulePath, scopePath + "." + name);
+                    walkScope(*entry, modulePath, entry->getHierarchicalPath());
                 }
             }
         }
@@ -450,7 +447,10 @@ void scanInstanceForUnsafeClockDrivers(
             const std::string lhs_path = lhs_symbol.getHierarchicalPath();
             bool matched = false;
             for (auto& src : clock_db.sources) {
-                if (src->origin_signal != lhs && src->name != lhs && src->origin_signal != lhs_path)
+                const bool module_name = lhs_symbol.getParentScope() == &inst.body &&
+                                         src->origin_signal.find('.') == std::string::npos &&
+                                         (src->origin_signal == lhs || src->name == lhs);
+                if (src->origin_signal != lhs_path && !module_name)
                     continue;
                 matched = true;
                 // Skip SDC-declared clocks: a user that wrote
@@ -1138,10 +1138,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 for (const auto* entry : array.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    std::string name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(array.name);
-                    self(self, *entry, path + "." + name, path, nullptr);
+                    self(self, *entry, entry->getHierarchicalPath(), path, nullptr);
                 }
             }
         }
@@ -1442,11 +1439,7 @@ void ClockTreeAnalyzer::propagateChildren(
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (!entry || entry->isUninstantiated) continue;
-                std::string entry_name = entry->getExternalName();
-                if (entry_name.empty())
-                    entry_name = std::string(arr.name);
-                std::string entry_path = inst_path + "." + entry_name;
-                propagateChildren(*entry, local_nets, entry_path);
+                propagateChildren(*entry, local_nets, entry->getHierarchicalPath());
             }
         }
     }

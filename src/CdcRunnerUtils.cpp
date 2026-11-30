@@ -168,8 +168,7 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    appendNamedReqackReviews(*entry, parentPath + "." + entry->getExternalName(), clocks, crossings,
-                                             sequence);
+                    appendNamedReqackReviews(*entry, entry->getHierarchicalPath(), clocks, crossings, sequence);
         }
     }
 }
@@ -219,7 +218,7 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    annotateFifoTransferContracts(*entry, parentPath + "." + entry->getExternalName(), crossings);
+                    annotateFifoTransferContracts(*entry, entry->getHierarchicalPath(), crossings);
         }
     }
 }

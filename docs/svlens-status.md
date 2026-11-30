@@ -593,3 +593,7 @@ expressions over floating signals. The diagnostic names the child port and
 points to the source declaration. Driver lookup follows elaborated instances
 and resolves modport assignments. It operates at signal granularity; a write
 to part of a bus counts as a driver for that signal.
+
+CDC follows drivers declared in generate scopes, including hierarchical data
+and clock references from an enclosing scope. Generated instance paths use
+the elaborated block label and index, e.g. `g_for[0]`.

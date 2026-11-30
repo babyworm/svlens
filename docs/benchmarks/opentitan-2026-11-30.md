@@ -154,3 +154,13 @@ top_earlgrey. The SoC connection and CDC reports retained all 97,726 edges
 and 368 crossings. Three Verilator mutants (unassigned variable, floating
 wire and implicit-net typo) each gained a native `UNDRIVEN_INPUT` finding.
 The public catalog reached 249/249 and the structural catalog passed 197/197.
+
+### Generate-scope resolution (December 1)
+
+All 368 CDC findings retained their rule, severity, source locations and
+clock domains. Of these, 96 changed only the source and destination names:
+64 in `adc_ctrl_core.sv:245` (`gen_filter_sync`), 16 in `pinmux.sv:410`
+(`gen_wkup_detect`), and eight each in `sysrst_ctrl_combo.sv:132,311`
+(`gen_com_det` and `gen_combo_act`). In every changed field, the previous
+`genblkN` was replaced by its RTL loop label with the same index N. The
+97,726 connection rows were identical.

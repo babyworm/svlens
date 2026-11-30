@@ -857,3 +857,100 @@ TEST_CASE("CDC structural: one gated clock passed through clock-free hierarchy l
     REQUIRE(crossing);
     CHECK(crossing->category == Category::Violation);
 }
+
+TEST_CASE("CDC traces generated drivers into a module-scope synchronizer", "[cdc][generate_drivers]") {
+    std::string driver;
+    std::string sampled;
+    std::string source_a = "top.a_q";
+    SECTION("if-generate local wire") {
+        driver = "if (1) begin : g_blk wire gw = a_q & c_q; end";
+        sampled = "g_blk.gw";
+    }
+    SECTION("for-generate local wire with same-named nets in sibling entries") {
+        driver = R"(
+          for (genvar i = 2; i <= 3; i++) begin : g_for
+            logic a_q;
+            always_ff @(posedge clk_a) a_q <= a;
+            wire src = a_q;
+            wire gw = src & c_q;
+          end
+        )";
+        sampled = "g_for[2].gw";
+        source_a = "top.g_for[2].a_q";
+    }
+    SECTION("for-generate assignment to an enclosing net") {
+        driver = "wire g; for (genvar i = 0; i < 1; i++) begin : g_for assign g = a_q & c_q; end";
+        sampled = "g";
+    }
+    const auto run = runCdc("generated_driver", "top",
+                            R"(
+module top(input logic clk_a, clk_b, clk_c, rst_n, a, c, output logic q);
+  logic a_q, c_q, s1;
+  always_ff @(posedge clk_a) a_q <= a;
+  always_ff @(posedge clk_c) c_q <= c;
+)" + driver + R"(
+  always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) {q,s1} <= '0; else {q,s1} <= {s1,)" +
+                                sampled + R"(};
+endmodule
+)");
+    CHECK(run.count("Ac_glitch02", Category::Caution) == 2);
+    for (const auto& source : {source_a, std::string("top.c_q")}) {
+        const auto* crossing = run.find(source, "top.s1");
+        REQUIRE(crossing);
+        CHECK(crossing->sync_type == sv_cdccheck::SyncType::TwoFF);
+    }
+}
+
+TEST_CASE("CDC resolves generated driver operands in their declaring scope", "[cdc][generate_drivers]") {
+    const auto run = runCdc("generated_driver_scope", "top", R"(
+module top(input logic clk_a, clk_b, clk_c, a, c, output logic q);
+  logic a_q, c_q;
+  always_ff @(posedge clk_a) a_q <= a;
+  always_ff @(posedge clk_c) c_q <= c;
+  if (1) begin : producer wire gw = a_q & c_q; end
+  if (1) begin : consumer
+    logic a_q, s1;
+    always_ff @(posedge clk_b) a_q <= a;
+    always_ff @(posedge clk_b) {q,s1} <= {s1,producer.gw};
+  end
+endmodule
+)");
+    CHECK(run.count("Ac_glitch02", Category::Caution) == 2);
+    CHECK(run.find("top.a_q", "top.consumer.s1"));
+    CHECK(run.find("top.c_q", "top.consumer.s1"));
+}
+
+TEST_CASE("CDC identifies the flop clocked by a hierarchical clock mux", "[cdc][generate_drivers]") {
+    const auto run = runCdc("generated_clock", "top", R"(
+module top(input logic clk_a, clk_b, clk_g, sel, rst_n, d, output logic q, loop_q, safe_q);
+  if (1) begin : g_blk wire clk_g = sel ? clk_a : clk_b; end
+  for (genvar i = 0; i < 1; i++) begin : g_for wire clk_g = sel ? clk_b : clk_a; end
+  always_ff @(posedge g_blk.clk_g or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+  always_ff @(posedge g_for[0].clk_g or negedge rst_n) if (!rst_n) loop_q <= 0; else loop_q <= d;
+  always_ff @(posedge clk_g or negedge rst_n) if (!rst_n) safe_q <= 0; else safe_q <= d;
+endmodule
+)");
+    CHECK(run.result.ff_nodes.size() == 3);
+    CHECK(run.count("Ac_cdc05", Category::Violation) == 2);
+    CHECK(run.find("top.g_blk.clk_g", "top.q"));
+    CHECK(run.find("top.g_for[0].clk_g", "top.loop_q"));
+}
+
+TEST_CASE("CDC keeps the generate label and elaborated index on crossing endpoints", "[cdc][generate_drivers]") {
+    const auto run = runCdc("generated_paths", "top", R"(
+module sink(input logic clk_b, d, output logic q);
+  always_ff @(posedge clk_b) q <= d;
+endmodule
+module top(input logic clk_a, clk_b, d, output logic [2:1] q);
+  for (genvar i = 2; i >= 1; i--) begin : g_for
+    logic src;
+    always_ff @(posedge clk_a) src <= d;
+    sink u_sink(.clk_b, .d(src), .q(q[i]));
+  end
+endmodule
+)");
+    for (const auto* path : {"top.g_for[2]", "top.g_for[1]"}) {
+        REQUIRE(run.find(std::string(path) + ".src", std::string(path) + ".u_sink.q"));
+    }
+}

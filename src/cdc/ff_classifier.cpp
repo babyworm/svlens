@@ -55,8 +55,13 @@ static std::string eventSignalPath(const slang::ast::Expression& expr) {
 // Parse a single SignalEventControl into EventInfo
 static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
     EventInfo info;
-    info.signal_name = extractSignalName(sec.expr);
-    info.signal_path = eventSignalPath(sec.expr);
+    const auto& expr = sec.expr.unwrapImplicitConversions();
+    if (expr.kind == slang::ast::ExpressionKind::NamedValue ||
+        expr.kind == slang::ast::ExpressionKind::HierarchicalValue) {
+        const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
+        info.signal_name = symbol.name;
+        info.signal_path = symbol.getHierarchicalPath();
+    }
     info.is_posedge = (sec.edge == slang::ast::EdgeKind::PosEdge);
     info.is_negedge = (sec.edge == slang::ast::EdgeKind::NegEdge);
     return info;
@@ -409,52 +414,19 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             // Find or create the domain for this clock
             ClockDomain* domain = nullptr;
 
-            // 1) Clock net lookup: the clock may have been propagated through
-            //    port connections with a different name (e.g., proc_clk <- sys_clk).
-            //    Search clock nets by matching instance + clock name patterns,
-            //    walking ALL ancestor scopes -- needed when the FF lives inside
-            //    a deep generate block (`u_sub.gen_blk[1].i_sync`) but the
-            //    propagated ClockNet lives on the enclosing instance scope
-            //    (`u_sub.clk_i`).
-            std::vector<std::string> candidate_paths;
-            candidate_paths.push_back(inst_path + "." + sens.clock_name);
-            // Ancestor walk: try every prefix of inst_path with the
-            // clock name suffix appended. This is what unblocks
-            // genvar-wrapped synchronizers in pulp/cdc_fifo_gray. An
-            // unqualified `clk_i` may be a different physical source, so
-            // global name matching belongs after this scoped walk.
-            std::string ancestor = inst_path;
-            while (true) {
-                auto pos = ancestor.rfind('.');
-                if (pos == std::string::npos)
-                    break;
-                ancestor = ancestor.substr(0, pos);
-                candidate_paths.push_back(ancestor + "." + sens.clock_name);
-            }
-            // An explicitly declared generated clock overrides a propagated
-            // master net only at its scoped target. A generated source named
-            // `clk_i` in a sibling instance must not preempt this FF's net.
+            // The bound event symbol identifies the clock even when the FF
+            // reads it from another generate scope with same-named siblings.
+            // An explicitly generated clock at that path overrides its master.
             for (auto& src : clock_db.sources) {
-                if (src->type == ClockSource::Type::Generated &&
-                    std::find(candidate_paths.begin(), candidate_paths.end(), src->origin_signal) !=
-                        candidate_paths.end()) {
+                if (src->type == ClockSource::Type::Generated && src->origin_signal == sens.clock_path) {
                     domain = clock_db.findOrCreateDomain(src.get(), sens.clock_edge);
                     break;
                 }
             }
-            // Use clock_db.net_by_path hash (O(1) per candidate)
-            // instead of a linear scan over clock_db.nets. The
-            // ancestor walk is itself O(D) where D is hierarchy
-            // depth, so total cost stays O(D) instead of the
-            // previous O(D * N_nets). (Code-reviewer Round 12 #1.)
-            for (auto& cp : candidate_paths) {
-                if (domain)
-                    break;
-                auto net_it = clock_db.net_by_path.find(cp);
-                if (net_it != clock_db.net_by_path.end()) {
-                    domain = clock_db.findOrCreateDomain(net_it->second->source, sens.clock_edge);
-                    break;
-                }
+            if (!domain) {
+                auto net = clock_db.net_by_path.find(sens.clock_path);
+                if (net != clock_db.net_by_path.end())
+                    domain = clock_db.findOrCreateDomain(net->second->source, sens.clock_edge);
             }
 
             // 2) Reuse an inferred clock already attached to this exact
@@ -468,12 +440,9 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
             }
 
-            // 3) Only fall back to a global source name when no scoped net
-            // or exact inferred origin exists. A child `clk_i` can be wired
-            // to a different parent clock even when the top has a `clk_i`.
-            // A qualified auto-detected origin belongs to one instance;
-            // matching its leaf globally merges unrelated data clocks.
-            if (!domain) {
+            // Module-level names are also used for unqualified SDC clocks.
+            // A generate-local (or hierarchical) declaration is scoped.
+            if (!domain && sens.clock_path == module_path + "." + sens.clock_name) {
                 for (auto& src : clock_db.sources) {
                     const bool scoped_auto = src->type == ClockSource::Type::AutoDetected &&
                                              src->origin_signal.find('.') != std::string::npos;
@@ -707,12 +676,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (entry && !entry->isUninstantiated) {
-                    std::string entry_name = entry->getExternalName();
-                    if (entry_name.empty())
-                        entry_name = std::string(arr.name);
-                    std::string entry_path = inst_path + "." + entry_name;
-                    processMembers(*entry, entry_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings,
-                                   errors);
+                    processMembers(*entry, entry->getHierarchicalPath(), module_path, primitive_name, clock_db,
+                                   ff_nodes, latch_warnings, errors);
                 }
             }
         }

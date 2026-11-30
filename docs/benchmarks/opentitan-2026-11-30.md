@@ -206,3 +206,20 @@ control with a 2 ns source and 10 ns destination clock. Reversing the
 clocks or omitting the periods retains the synchronized-level result.
 Earlgrey retained the same 112,072 connection rows and 368 untimed CDC
 rows. The period probe retained 375 rows.
+
+### Unpacked arrays and blocking overwrites (December 1)
+
+Against the 112,072-row operator baseline, the integrated conn run produced
+128,079 rows. The elaborated RTL audit checked all 14,892 added direct rows
+and 1,242 added approximate rows. Of 127 removed rows, 103 had overstated
+the surviving bit range. For instance, `tlul_rsp_intg_gen.sv:48–50` replaces
+integrity fields after copying the response. The other 24 coarse rows gave
+way to positional evidence. The per-row ledger and RTL evidence are in the
+fault-injection archive.
+
+All four zero-width mismatch gaps disappeared, including the two Ibex
+`imd_val` assignments and the nested timer compare register pattern in
+`rv_timer.sv:64`. No new connectivity errors were reported. The sampled
+IDs were unchanged relative to the operator baseline. Independent review
+identified two masked operator paths inherited from that baseline; their
+functional verdicts were corrected before rerunning the annotation gate.

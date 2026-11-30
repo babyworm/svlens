@@ -65,3 +65,12 @@ TEST_CASE("WidthChecker: approximate aggregate edges are skipped") {
     WidthChecker checker;
     CHECK(checker.check(graph).empty());
 }
+
+TEST_CASE("WidthChecker: an unknown width on either endpoint cannot prove a mismatch") {
+    ConnectionGraph graph;
+    graph.connections.push_back(
+        {makePort("top.u_a", "o", ArgumentDirection::Out, 0), makePort("top.u_b", "i", ArgumentDirection::In, 8)});
+    graph.connections.push_back(
+        {makePort("top.u_c", "o", ArgumentDirection::Out, 8), makePort("top.u_d", "i", ArgumentDirection::In, 0)});
+    CHECK(WidthChecker{}.check(graph).empty());
+}

@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: d5620e559241734db81e480b2726dd5ce040cfed74aac0319d1679cf0fe05761
+population_sha256: 6293379496752893eb062ca6a9bd5d00746210aeab7269530b978a9410bdfb3f
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -47,10 +47,10 @@ labels:
     verdict: confirmed
     evidence: alert_handler_reg_top.sv:96,10118,102,10947,5911
   - id: 000ec173b34c7b4f
-    verdict: confirmed
+    verdict: contradicted
     evidence: pinmux_reg_top.sv:96,20749,102,22254,9642 (structural path through wr_err and reg_error; read/write exclusion masks value influence on legal bus transactions)
   - id: 000f1b14127a8d7b
-    verdict: confirmed
+    verdict: contradicted
     evidence: ibex_id_stage.sv:479,625,839,860,869,1050,984,616
   - id: 0000184e8b06eb11
     verdict: confirmed

@@ -9,7 +9,7 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             continue;
         const auto sourceWidth = conn.sourceBits ? conn.sourceBits->width() : conn.source.width;
         const auto destWidth = conn.destBits ? conn.destBits->width() : conn.dest.width;
-        if (sourceWidth == destWidth)
+        if (sourceWidth == 0 || destWidth == 0 || sourceWidth == destWidth)
             continue;
         Issue issue;
         issue.type = Issue::Type::WIDTH_MISMATCH;

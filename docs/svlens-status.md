@@ -616,3 +616,8 @@ The fast-to-slow pulse rule recognizes a scalar register whose next source
 clock must clear an asserted bit, including `p <= request & ~p`.
 Enable-held levels, XOR toggles and later overriding writes are distinguished
 from this one-cycle case.
+
+Fixed unpacked arrays now preserve element order across module ports, including
+nested dimensions, assignment patterns and constant element selections.
+Positional flow through ordered blocking assignments excludes bits that a
+later statement overwrites on every path.

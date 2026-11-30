@@ -15,6 +15,10 @@
 #include <utility>
 #include <vector>
 
+namespace slang::ast {
+class FixedSizeUnpackedArrayType;
+}
+
 namespace connect {
 
 class ConnectionExtractor {
@@ -52,9 +56,10 @@ private:
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& scopePath);
 
+    struct BlockFlow;
     void processProceduralStatement(const slang::ast::Statement& stmt, const slang::ast::ProceduralBlockSymbol& owner,
                                     const std::string& scopePath, bool combinational, bool exactSingleAssignment,
-                                    std::vector<std::string> guardKeys = {});
+                                    BlockFlow* flow, std::vector<std::string> guardKeys = {});
 
     void resolveConnections();
 
@@ -63,7 +68,11 @@ private:
         std::string baseKey;
         int64_t left = 0;
         int64_t right = 0;
+        int64_t bitAt(uint32_t offset) const { return left >= right ? right + offset : right - offset; }
     };
+    template <typename Visitor>
+    static void visitArrayLeaves(const std::string& key, const slang::ast::FixedSizeUnpackedArrayType& array,
+                                 uint32_t offset, const Visitor& visit);
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth,
                                                      std::vector<WireRange>* dynamicCandidates = nullptr);

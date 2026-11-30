@@ -8,6 +8,7 @@
 #include <slang/ast/symbols/ParameterSymbols.h>
 
 #include <algorithm>
+#include <array>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1987,6 +1988,7 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
 
     bool zero = false;
     bool one = false;
+    std::set<int64_t> candidateLanes;
     bool portDynamic = false;
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
@@ -2004,13 +2006,21 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
         if (source == "dynamic_array_write_top.u_port_source.o_data" &&
             dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
             CHECK(conn.kind == ConnectionKind::Approximate);
-            CHECK_FALSE(conn.sourceBits);
-            portDynamic = true;
+            if (conn.sourceBits) {
+                REQUIRE(conn.destBits);
+                CHECK(conn.sourceBits->high == conn.sourceBits->low + 7);
+                CHECK(conn.destBits->low == 0);
+                CHECK(conn.destBits->high == 7);
+                candidateLanes.insert(conn.sourceBits->low);
+            } else {
+                portDynamic = true;
+            }
         }
     }
     CHECK(zero);
     CHECK(one);
     CHECK(portDynamic);
+    CHECK(candidateLanes == std::set<int64_t>{0, 8});
 }
 
 TEST_CASE("Extractor: concatenations preserve positional bit flow through chains", "[extractor][slice][concat]") {
@@ -2171,13 +2181,20 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
     for (const auto& conn : graph.connections) {
         if (conn.source.fullPath() == "unpacked_array_element_top.u_whole.o_data" &&
             conn.dest.fullPath() == "unpacked_array_element_top.u_whole_sink.i_data") {
-            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
             foundWholeArrayPort = true;
         }
         if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data" &&
             conn.dest.fullPath() == "unpacked_array_element_top.u_copied.i_data")
             crossedElements = true;
-        if (conn.dest.fullPath() == "unpacked_array_element_top.u_dynamic.i_data" && !conn.sourceBits) {
+        if (conn.dest.fullPath() == "unpacked_array_element_top.u_dynamic.i_data") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
             if (conn.source.fullPath() == "unpacked_array_element_top.u_source.o_data")
                 dynamicFromSource = conn.kind == ConnectionKind::Approximate;
             if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data")
@@ -2199,13 +2216,13 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
             foundDynamic = true;
     }
     CHECK(foundExact);
-    CHECK_FALSE(foundDynamic);
+    CHECK(foundDynamic);
     CHECK(dynamicFromSource);
     CHECK(dynamicFromOther);
     CHECK_FALSE(crossedElements);
     CHECK(foundWholeArrayPort);
     CHECK_FALSE(redundantCoarseRow);
-    CHECK(graph.bitFlowGapReasons.at("unresolved_source_range") >= 1);
+    CHECK(graph.bitFlowGapCount == 0);
 }
 
 TEST_CASE("Extractor: net declaration assignments are continuous connections", "[extractor][assign][net]") {
@@ -2742,4 +2759,210 @@ TEST_CASE("Extractor: interface modport produces per-signal edges", "[extractor]
     CHECK(hasDataEdge);
     CHECK(hasValidEdge);
     CHECK(hasReadyEdge);
+}
+
+TEST_CASE("Extractor: fixed unpacked arrays preserve lanes across module ports", "[extractor][unpacked-ports]") {
+    auto result = compileFile("sv/unpacked_port_flow.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "unpacked_port_flow");
+    const auto graph = extractor.extract();
+    CHECK(graph.bitFlowGapCount == 0);
+
+    const std::string top = "unpacked_port_flow.";
+    auto checkLane = [&](std::string source, std::string dest, int low, int high, int destLow,
+                         ConnectionKind kind = ConnectionKind::Direct) {
+        CAPTURE(source, dest, low, high, destLow);
+        CHECK(std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& c) {
+            return c.source.fullPath() == top + source && c.dest.fullPath() == top + dest && c.kind == kind &&
+                   c.sourceBits && c.destBits && c.sourceBits->low == low && c.sourceBits->high == high &&
+                   c.destBits->low == destLow && c.destBits->high == destLow + high - low;
+        }));
+    };
+    auto checkAbsent = [&](std::string source, std::string dest) {
+        CAPTURE(source, dest);
+        CHECK(std::none_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& c) {
+            return c.source.fullPath() == top + source && c.dest.fullPath() == top + dest;
+        }));
+    };
+
+    checkLane("u_a.o", "u_words.i", 0, 3, 12);
+    checkLane("u_a.o", "u_first.i", 0, 3, 4);
+    checkLane("u_b.o", "u_first.i", 4, 7, 0);
+    checkLane("u_b.o", "u_last.i", 0, 7, 0);
+    checkAbsent("u_a.o", "u_last.i");
+
+    checkLane("u_b.o", "u_picked.i", 0, 7, 0);
+    checkAbsent("u_a.o", "u_picked.i");
+    checkLane("u_a.o", "u_high.i", 7, 7, 0);
+    checkAbsent("u_b.o", "u_high.i");
+    checkLane("u_a.o", "u_key0.i", 0, 7, 0);
+    checkLane("u_b.o", "u_key1.i", 0, 7, 0);
+    checkAbsent("u_b.o", "u_key0.i");
+    checkAbsent("u_a.o", "u_key1.i");
+    checkLane("u_a.o", "u_rep0.i", 0, 7, 0);
+    checkLane("u_a.o", "u_rep1.i", 0, 7, 0);
+
+    checkLane("u_a.o", "u_asc0.i", 0, 7, 0);
+    checkLane("u_b.o", "u_asc1.i", 0, 7, 0);
+    checkAbsent("u_a.o", "u_asc1.i");
+    checkAbsent("u_b.o", "u_asc0.i");
+    checkLane("u_a.o", "u_dynamic.i", 0, 7, 0, ConnectionKind::Approximate);
+    checkLane("u_b.o", "u_dynamic.i", 0, 7, 0, ConnectionKind::Approximate);
+    for (const auto* sink : {"u_dynamic.i", "u_guard0.i", "u_guard1.i"}) {
+        CAPTURE(sink);
+        CHECK(std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& c) {
+            return c.source.fullPath() == top + "u_index.o" && c.dest.fullPath() == top + sink &&
+                   c.kind == ConnectionKind::Approximate;
+        }));
+    }
+    for (const auto& c : graph.connections) {
+        if (c.dest.fullPath() == top + "u_dynamic.i" || c.dest.fullPath() == top + "u_guard0.i" ||
+            c.dest.fullPath() == top + "u_guard1.i")
+            CHECK(c.kind == ConnectionKind::Approximate);
+    }
+    checkLane("u_whole.o", "u_copy.d", 0, 15, 0);
+    checkLane("u_whole.o", "u_whole_sink.i", 0, 15, 0);
+    checkLane("u_copy.q", "u_one.i", 0, 7, 0);
+    checkLane("u_whole.o", "u_one.i", 0, 7, 0);
+    checkLane("u_a.o", "u_guard0.i", 0, 7, 0, ConnectionKind::Approximate);
+    checkLane("u_b.o", "u_guard1.i", 0, 7, 0, ConnectionKind::Approximate);
+    checkAbsent("u_b.o", "u_guard0.i");
+    checkAbsent("u_a.o", "u_guard1.i");
+}
+
+TEST_CASE("Extractor: nested timer pattern carries both compare fields through the selected row",
+          "[extractor][unpacked-ports][nested-array]") {
+    auto result = compileFile("sv/nested_unpacked_pattern.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "nested_unpacked_pattern");
+    const auto graph = extractor.extract();
+    CHECK(graph.bitFlowGapCount == 0);
+
+    // Each qe bit sits immediately below its q field in the packed source.
+    using Lane = std::tuple<int64_t, int64_t, int64_t, int64_t>;
+    const std::set<Lane> expected{{34, 65, 32, 63}, {1, 32, 0, 31}};
+    for (const auto* dest : {"u_core.mtimecmp", "u_core.u_word.i"}) {
+        CAPTURE(dest);
+        std::set<Lane> lanes;
+        for (const auto& edge : graph.connections) {
+            if (edge.source.fullPath() != "nested_unpacked_pattern.u_reg.reg2hw" ||
+                edge.dest.fullPath() != std::string("nested_unpacked_pattern.") + dest)
+                continue;
+            CHECK(edge.kind == ConnectionKind::Direct);
+            REQUIRE(edge.sourceBits);
+            REQUIRE(edge.destBits);
+            lanes.emplace(edge.sourceBits->low, edge.sourceBits->high, edge.destBits->low, edge.destBits->high);
+        }
+        CHECK(lanes == expected);
+    }
+}
+
+TEST_CASE("Extractor: nested layouts outside the bit-flow model report the reason", "[extractor][nested-array]") {
+    auto result = compileFile("sv/nested_unpacked_pattern.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "nested_array_limits");
+    const auto graph = extractor.extract();
+    CHECK(graph.bitFlowGapCount == 2);
+    for (const auto& gap : graph.bitFlowGaps) {
+        CAPTURE(gap.reason, gap.lhsWidth, gap.rhsWidth);
+        if (gap.lhsWidth == 4160) {
+            CHECK(gap.rhsWidth == 4160);
+            CHECK(gap.reason == "width_limit");
+        } else {
+            CHECK(gap.lhsWidth == 0);
+            CHECK(gap.rhsWidth == 0);
+            CHECK(gap.reason == "unflattenable_expression");
+        }
+    }
+    CHECK(graph.bitFlowGapReasons.count("width_limit") == 1);
+    CHECK(graph.bitFlowGapReasons.count("unflattenable_expression") == 1);
+}
+
+TEST_CASE("Extractor: nested array ports preserve both dimensions across opposite declared bounds",
+          "[extractor][nested-array]") {
+    auto result = compileFile("sv/nested_unpacked_pattern.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "nested_grid_pattern");
+    const auto graph = extractor.extract();
+    CHECK(graph.bitFlowGapCount == 0);
+    std::set<std::pair<int64_t, int64_t>> gridLanes;
+    std::set<int64_t> picked;
+    for (const auto& edge : graph.connections) {
+        CHECK(edge.source.fullPath() == "nested_grid_pattern.u_reg.reg2hw");
+        CHECK(edge.kind == ConnectionKind::Direct);
+        REQUIRE(edge.sourceBits);
+        REQUIRE(edge.destBits);
+        CHECK(edge.sourceBits->width() == 8);
+        CHECK(edge.destBits->width() == 8);
+        if (edge.dest.fullPath() == "nested_grid_pattern.u_grid.grid")
+            gridLanes.emplace(edge.sourceBits->low, edge.destBits->low);
+        else if (edge.dest.fullPath() == "nested_grid_pattern.u_grid.u_pick.i") {
+            CHECK(edge.destBits->low == 0);
+            picked.insert(edge.sourceBits->low);
+        }
+    }
+    CHECK(gridLanes == std::set<std::pair<int64_t, int64_t>>{{34, 24}, {1, 16}, {58, 8}, {25, 0}});
+    CHECK(picked == std::set<int64_t>{1});
+}
+
+namespace {
+using Interval = std::array<int64_t, 4>;
+
+// Compare complete sets of positional rows so a surviving lane cannot hide an extra one.
+std::set<Interval> overwriteRanges(const ConnectionGraph& graph, const std::string& source, const std::string& dest) {
+    std::set<Interval> rows;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() == graph.topModule + "." + source &&
+            conn.dest.fullPath() == graph.topModule + "." + dest + ".i" && conn.sourceBits && conn.destBits) {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            rows.insert({conn.sourceBits->low, conn.sourceBits->high, conn.destBits->low, conn.destBits->high});
+        }
+    }
+    return rows;
+}
+} // namespace
+
+TEST_CASE("Extractor: blocking overwrites replace only the reaching positional lanes",
+          "[extractor][procedural][blocking_overwrite]") {
+    auto result = compileFile("sv/blocking_overwrite.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "blocking_overwrite");
+    const auto graph = extractor.extract();
+
+    const std::set<Interval> whole{{0, 65, 0, 65}};
+    const std::set<Interval> unaffected{{0, 1, 0, 1}, {16, 65, 16, 65}};
+    CHECK(overwriteRanges(graph, "u_a.o", "u_prior") == whole);
+    CHECK(overwriteRanges(graph, "u_a.o", "u_final") == unaffected);
+    CHECK(overwriteRanges(graph, "u_regen.u_rsp.check_o", "u_final") == std::set<Interval>{{0, 6, 9, 15}});
+    CHECK(overwriteRanges(graph, "u_regen.u_data.check_o", "u_final") == std::set<Interval>{{0, 6, 2, 8}});
+    CHECK(overwriteRanges(graph, "u_regen.u_rsp.check_o", "u_prior").empty());
+    CHECK(overwriteRanges(graph, "u_regen.u_data.check_o", "u_prior").empty());
+    CHECK(overwriteRanges(graph, "u_a.o", "u_choice") == unaffected);
+    CHECK(overwriteRanges(graph, "u_b.o", "u_choice") == std::set<Interval>{{9, 15, 9, 15}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_optional") == unaffected);
+    CHECK(overwriteRanges(graph, "u_b.o", "u_optional") == std::set<Interval>{{0, 15, 0, 15}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_indexed") == whole);
+}
+
+TEST_CASE("Extractor: ordered packed copies sample overlapping and branch-local values",
+          "[extractor][procedural][blocking_overwrite]") {
+    auto result = compileFile("sv/blocking_overwrite.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "blocking_order_controls");
+    const auto graph = extractor.extract();
+
+    CHECK(overwriteRanges(graph, "u_a.o", "u_swap") == std::set<Interval>{{0, 3, 4, 7}, {4, 7, 0, 3}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_ascending") == std::set<Interval>{{0, 5, 0, 5}, {7, 7, 7, 7}});
+    CHECK(overwriteRanges(graph, "u_b.o", "u_ascending") == std::set<Interval>{{0, 0, 6, 6}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_arithmetic") == std::set<Interval>{{0, 1, 0, 1}, {6, 7, 6, 7}});
+    CHECK(overwriteRanges(graph, "u_b.o", "u_arithmetic").empty());
+    CHECK(overwriteRanges(graph, "u_a.o", "u_case").empty());
+    CHECK(overwriteRanges(graph, "u_b.o", "u_case") == std::set<Interval>{{0, 3, 0, 3}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_snap") == std::set<Interval>{{0, 7, 0, 7}});
+    CHECK(overwriteRanges(graph, "u_b.o", "u_snap") == std::set<Interval>{{0, 7, 0, 7}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_wide").empty());
+    CHECK(overwriteRanges(graph, "u_b.o", "u_early").empty());
+    CHECK(overwriteRanges(graph, "u_b.o", "u_later") == std::set<Interval>{{0, 7, 0, 7}});
+    CHECK(overwriteRanges(graph, "u_a.o", "u_incomplete") == std::set<Interval>{{0, 7, 0, 7}});
+    CHECK(overwriteRanges(graph, "u_b.o", "u_incomplete") == std::set<Interval>{{0, 7, 0, 7}});
 }

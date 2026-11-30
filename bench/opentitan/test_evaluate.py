@@ -241,6 +241,21 @@ class EvaluateTests(unittest.TestCase):
         self.assertFalse(evaluate_sva_probe(base, changed, sva, references)["classification_preserved"])
         self.assertIsNone(evaluate_sva_probe(base, {}, sva, references)["classification_preserved"])
 
+    def test_period_probe_ignores_sdc_coverage_findings(self):
+        base = {"crossings": [
+            {"source": "top.a", "dest": "top.b", "rule": "Ac_cdc01",
+             "sync_type": "none", "category": "VIOLATION"},
+        ]}
+        coverage = {"source": "din", "dest": "top.q", "rule": "Setup_port01",
+                    "sync_type": "none", "category": "INFO"}
+        timed = {"crossings": [base["crossings"][0], coverage]}
+        result = evaluate_period_probe(base, timed)
+        self.assertTrue(result["classification_preserved"])
+        self.assertEqual(result["sdc_coverage_findings"], 1)
+        # A real reclassification still breaks the gate.
+        timed["crossings"][0] = {**base["crossings"][0], "category": "INFO"}
+        self.assertFalse(evaluate_period_probe(base, timed)["classification_preserved"])
+
     def test_period_probe_counts_context_without_reclassifying_paths(self):
         base = {"crossings": [
             {"source": "top.a", "dest": "top.b", "rule": "Ac_cdc01",

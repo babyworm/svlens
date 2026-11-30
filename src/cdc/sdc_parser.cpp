@@ -33,6 +33,11 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
                 result.max_delays.push_back(*maxDelay);
             else
                 ++result.skipped_max_delays;
+        } else if (tokens[0] == "set_input_delay") {
+            for (size_t i = 1; i < tokens.size(); ++i)
+                if (tokens[i].starts_with("[get_ports"))
+                    for (auto& port : extractPortNames(tokens[i]))
+                        result.input_delay_ports.push_back(std::move(port));
         }
         // Other SDC commands are silently ignored
     }
@@ -221,6 +226,20 @@ std::string SdcParser::extractTarget(const std::string& tcl_expr) {
         return target;
     }
     return tcl_expr;
+}
+
+std::vector<std::string> SdcParser::extractPortNames(const std::string& tcl_expr) {
+    // [get_ports din] / [get_ports {a b}] / [get_ports {bus[0]}]
+    std::vector<std::string> names;
+    constexpr std::string_view prefix = "[get_ports";
+    if (!tcl_expr.starts_with(prefix) || !tcl_expr.ends_with(']'))
+        return names;
+    std::string inner = tcl_expr.substr(prefix.size(), tcl_expr.size() - prefix.size() - 1);
+    std::erase_if(inner, [](char c) { return c == '{' || c == '}'; });
+    std::istringstream words(inner);
+    for (std::string word; words >> word;)
+        names.push_back(word);
+    return names;
 }
 
 std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const std::string& selector,

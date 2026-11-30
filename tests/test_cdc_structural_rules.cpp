@@ -452,3 +452,104 @@ endmodule
                             "create_clock -name clk -period 10 [get_ports clk]\n");
     CHECK(run.count("Clock_info03a") == 1);
 }
+
+TEST_CASE("CDC structural: data inputs without set_input_delay are Setup_port01", "[cdc][structural][setup]") {
+    const std::string design = R"(
+module leaf(input logic clk, rst_n, d, output logic q);
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 1'b0; else q <= d;
+endmodule
+module top(input logic clk_a, rst_n, din, sub_in, unused_in, output logic q, qs);
+  logic mid;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) q <= 1'b0; else q <= din;
+  assign mid = ~sub_in;
+  leaf u_leaf(.clk(clk_a), .rst_n(rst_n), .d(mid), .q(qs));
+endmodule
+)";
+    const std::string clockOnly = "create_clock -name clk_a -period 10 [get_ports clk_a]\n";
+    const auto bad = runCdc("setup_port01_bad", "top", design, clockOnly);
+    // din (direct) and sub_in (through an assign and a child port); never the
+    // clock, the reset, or an input that reaches no flop.
+    CHECK(bad.count("Setup_port01", Category::Info) == 2);
+    CHECK(bad.find("din", "top.q") != nullptr);
+
+    const auto good = runCdc("setup_port01_good", "top", design,
+                             clockOnly + "set_input_delay -clock clk_a 2 [get_ports din]\n"
+                                         "set_input_delay -clock clk_a 2 [get_ports {sub_in unused_in}]\n");
+    CHECK(good.count("Setup_port01") == 0);
+
+    const auto noSdc = runCdc("setup_port01_nosdc", "top", design);
+    CHECK(noSdc.count("Setup_port01") == 0);
+}
+
+TEST_CASE("CDC structural: packed-struct fields of a child-driven port reach the synchronizer",
+          "[cdc][structural][connectivity][struct-port]") {
+    const std::string regs = R"(
+typedef struct packed { logic [3:0] en; logic [3:0] param; } reg2hw_t;
+module regs(input logic clk_i, rst_ni, input logic [7:0] wd, output reg2hw_t reg2hw);
+  always_ff @(posedge clk_i or negedge rst_ni) if (!rst_ni) reg2hw <= '0; else reg2hw <= wd;
+endmodule
+)";
+    const std::string top = R"(
+module top(input logic clk_a, clk_b, rst_ni, input logic [7:0] wd, output logic [7:0] q);
+  reg2hw_t r;
+  regs u_regs(.clk_i(clk_a), .rst_ni, .wd, .reg2hw(r));
+  cdc_blk u_cdc(.clk_b, .rst_ni, .reg2hw(r), .q);
+endmodule
+)";
+    // PWM-style: a net declaration concatenates struct fields of an input port.
+    const auto concat = runCdc("struct_port_concat", "top", kSync2 + regs + R"(
+module cdc_blk(input logic clk_b, rst_ni, input reg2hw_t reg2hw, output logic [7:0] q);
+  wire [7:0] cfg = {reg2hw.en, reg2hw.param};
+  for (genvar i = 0; i < 8; i++) begin : g_s
+    sync2 u_sync(.clk(clk_b), .rst_n(rst_ni), .d(cfg[i]), .q(q[i]));
+  end
+endmodule
+)" + top,
+                               kAsyncAB);
+    bool fromStruct = false;
+    for (const auto& c : concat.result.crossings)
+        fromStruct |= c.source_signal == "top.u_regs.reg2hw";
+    CHECK(fromStruct);
+
+    // A field used directly as the synchronizer input.
+    const auto member = runCdc("struct_port_member", "top", kSync2 + regs + R"(
+module cdc_blk(input logic clk_b, rst_ni, input reg2hw_t reg2hw, output logic [7:0] q);
+  sync2 u_sync(.clk(clk_b), .rst_n(rst_ni), .d(reg2hw.en[0]), .q(q[0]));
+  assign q[7:1] = '0;
+endmodule
+)" + top,
+                               kAsyncAB);
+    bool memberFromStruct = false;
+    for (const auto& c : member.result.crossings)
+        memberFromStruct |= c.source_signal == "top.u_regs.reg2hw" && c.dest_signal.find("u_sync") != std::string::npos;
+    CHECK(memberFromStruct);
+}
+
+TEST_CASE("CDC structural: struct fields driven by grandchild register outputs reach the synchronizer",
+          "[cdc][structural][connectivity][struct-port]") {
+    // OpenTitan reg_top shape: each reg2hw field is the q output of a subreg.
+    const auto run = runCdc("struct_port_subreg", "top", kSync2 + R"(
+typedef struct packed { struct packed { logic q; } en; struct packed { logic [2:0] q; } param; } reg2hw_t;
+module subreg #(parameter int W = 1) (input logic clk_i, rst_ni, input logic [W-1:0] wd, output logic [W-1:0] q);
+  always_ff @(posedge clk_i or negedge rst_ni) if (!rst_ni) q <= '0; else q <= wd;
+endmodule
+module reg_top(input logic clk_i, rst_ni, input logic [3:0] wd, output reg2hw_t reg2hw);
+  subreg u_en(.clk_i, .rst_ni, .wd(wd[0]), .q(reg2hw.en.q));
+  subreg #(.W(3)) u_param(.clk_i, .rst_ni, .wd(wd[3:1]), .q(reg2hw.param.q));
+endmodule
+module cdc_blk(input logic clk_b, rst_ni, input reg2hw_t reg2hw, output logic q);
+  wire en = reg2hw.en.q;
+  sync2 u_sync(.clk(clk_b), .rst_n(rst_ni), .d(en), .q(q));
+endmodule
+module top(input logic clk_a, clk_b, rst_ni, input logic [3:0] wd, output logic q);
+  reg2hw_t r;
+  reg_top u_reg(.clk_i(clk_a), .rst_ni, .wd, .reg2hw(r));
+  cdc_blk u_cdc(.clk_b, .rst_ni, .reg2hw(r), .q);
+endmodule
+)",
+                            kAsyncAB);
+    bool found = false;
+    for (const auto& c : run.result.crossings)
+        found |= c.source_signal == "top.u_reg.u_en.q" && c.dest_signal.find("u_sync") != std::string::npos;
+    CHECK(found);
+}

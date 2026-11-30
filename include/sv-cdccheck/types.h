@@ -279,6 +279,12 @@ struct ClockDatabase {
     bool sdc_loaded = false;
     // Input port names of the elaborated top instance(s).
     std::unordered_set<std::string> top_input_ports;
+    // Top input ports named by an SDC set_input_delay (Setup_port01).
+    std::unordered_set<std::string> sdc_input_delay_ports;
+    // `<instance path>.<signal>` -> top input port whose value reaches it
+    // through port connections, continuous assigns, or combinational blocks.
+    // Built only when an SDC is loaded; first port wins on fan-in.
+    std::unordered_map<std::string, std::string> top_input_reach;
 
     ClockSource* addSource(std::unique_ptr<ClockSource> src);
     ClockNet* addNet(std::unique_ptr<ClockNet> net);

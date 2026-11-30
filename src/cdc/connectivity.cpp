@@ -70,6 +70,20 @@ FFNode* lookupFF(const std::unordered_map<std::string, FFNode*>& output_map, std
     }
 }
 
+// `wire_map` lookup that, like lookupFF, lets a struct member of a wire driven
+// by a child output port (`r.en` where `r` <- `u_regs.reg2hw`) resolve to the
+// whole register. Wire keys are scope-local, so every dot is a member access.
+FFNode* lookupWire(const std::unordered_map<std::string, FFNode*>& wire_map, std::string name) {
+    while (true) {
+        if (auto it = wire_map.find(name); it != wire_map.end())
+            return it->second;
+        auto dot = name.rfind('.');
+        if (dot == std::string::npos)
+            return nullptr;
+        name.resize(dot);
+    }
+}
+
 size_t memberDots(const std::string& name) {
     return static_cast<size_t>(std::count(name.begin(), name.end(), '.'));
 }
@@ -182,7 +196,7 @@ static void chaseOutputPortDrivers(const slang::ast::Scope& scope, const std::st
                                    const std::string& wire_name,
                                    const std::unordered_map<std::string, FFNode*>& output_map,
                                    std::unordered_map<std::string, FFNode*>& wire_map,
-                                   svlens::ContinuousAssignmentCache& continuousAssignments) {
+                                   svlens::ContinuousAssignmentCache& continuousAssignments, int depth = 0) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
@@ -190,7 +204,30 @@ static void chaseOutputPortDrivers(const slang::ast::Scope& scope, const std::st
                 continue;
             const std::string gen_name = gen.getExternalName();
             chaseOutputPortDrivers(gen, gen_name.empty() ? scope_path : scope_path + "." + gen_name, child_path,
-                                   port_name, wire_name, output_map, wire_map, continuousAssignments);
+                                   port_name, wire_name, output_map, wire_map, continuousAssignments, depth);
+            continue;
+        }
+        if (member.kind == slang::ast::SymbolKind::Instance && depth < 8) {
+            // A grandchild output drives the port or one of its members
+            // (`subreg u_en(.q(reg2hw.en.q))`, the OpenTitan reg_top shape).
+            const auto& grandchild = member.as<slang::ast::InstanceSymbol>();
+            const std::string grandchild_path = scope_path + "." + std::string(grandchild.name);
+            for (const auto* conn : grandchild.getPortConnections()) {
+                if (!conn || conn->port.kind != slang::ast::SymbolKind::Port ||
+                    conn->port.as<slang::ast::PortSymbol>().direction != slang::ast::ArgumentDirection::Out)
+                    continue;
+                const auto* expr = conn->getExpression();
+                const std::string driven = expr ? extractWireNameFromExpr(*expr) : std::string();
+                if (driven != port_name && !driven.starts_with(port_name + "."))
+                    continue;
+                const std::string target = wire_name + driven.substr(port_name.size());
+                const std::string inner_port(conn->port.name);
+                if (auto it = output_map.find(grandchild_path + "." + inner_port); it != output_map.end())
+                    wire_map.emplace(target, it->second);
+                else
+                    chaseOutputPortDrivers(grandchild.body, grandchild_path, grandchild_path, inner_port, target,
+                                           output_map, wire_map, continuousAssignments, depth + 1);
+            }
             continue;
         }
         const auto* continuous = continuousAssignments(member);
@@ -440,9 +477,8 @@ static FFNode* findFFByName(const std::string& sig_name, const std::string& inst
                 return it->second;
         }
         // Try wire_map / output_map at each ancestor level.
-        auto wit_local = wire_map.find(current);
-        if (wit_local != wire_map.end())
-            return wit_local->second;
+        if (auto* ff = lookupWire(wire_map, current))
+            return ff;
 
         std::string parent_path;
         auto last_dot = inst_path.rfind('.');
@@ -490,9 +526,8 @@ static FFNode* findFFByName(const std::string& sig_name, const std::string& inst
             }
             if (!mapThroughPort(ancestor_port_map, current))
                 break;
-            auto wit_anc = wire_map.find(current);
-            if (wit_anc != wire_map.end())
-                return wit_anc->second;
+            if (auto* ff = lookupWire(wire_map, current))
+                return ff;
             std::string anc_parent;
             auto adot = ancestor_path.rfind('.');
             if (adot != std::string::npos) {

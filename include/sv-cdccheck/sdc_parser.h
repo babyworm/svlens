@@ -56,6 +56,7 @@ struct SdcConstraints {
     std::vector<SdcClockGroup> clock_groups;
     std::vector<SdcFalsePath> false_paths;
     std::vector<SdcMaxDelay> max_delays;
+    std::vector<std::string> input_delay_ports; // [get_ports ...] targets of set_input_delay
     size_t skipped_clock_groups = 0; // unsupported set_clock_groups commands, not partial groups
     size_t skipped_max_delays = 0;   // malformed or non-clock-pair set_max_delay commands
 };
@@ -85,6 +86,9 @@ private:
 
     /// Extract signal name from Tcl expression: [get_ports sys_clk] → "sys_clk"
     static std::string extractTarget(const std::string& tcl_expr);
+
+    /// Every name in a static [get_ports a] or [get_ports {a b}] selector.
+    static std::vector<std::string> extractPortNames(const std::string& tcl_expr);
 
     /// Parse a static brace list or get_clocks selector; reject dynamic Tcl.
     static std::optional<std::vector<std::string>> parseClockGroupNames(const std::string& s, bool& includeGenerated);

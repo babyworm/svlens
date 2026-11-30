@@ -31,6 +31,121 @@
 
 namespace sv_cdccheck {
 
+namespace {
+
+// Forward reach of top input ports, keyed the way FFClassifier names a flop's
+// owning instance (`top.u_a.u_b`, generate scopes kept in child paths).
+class TopInputReach {
+public:
+    explicit TopInputReach(std::unordered_map<std::string, std::string>& out) : out_(out) {}
+
+    void walkInstance(const slang::ast::InstanceSymbol& inst, const std::string& path) {
+        walkScope(inst.body, path, path);
+    }
+
+    std::unordered_map<const slang::ast::Symbol*, std::string> tainted;
+
+private:
+    std::unordered_map<std::string, std::string>& out_;
+    svlens::ContinuousAssignmentCache assigns_;
+
+    const std::string* sourceOf(const slang::ast::Expression& expr) const {
+        const std::string* found = nullptr;
+        auto visitor = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) {
+            if (!found)
+                if (auto it = tainted.find(&named.symbol); it != tainted.end())
+                    found = &it->second;
+        });
+        expr.visit(visitor);
+        return found;
+    }
+
+    void taintTargets(const slang::ast::Expression& lhs, const std::string& port, const std::string& modulePath,
+                      bool& changed) {
+        auto visitor = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) {
+            if (tainted.emplace(&named.symbol, port).second) {
+                out_.emplace(modulePath + "." + std::string(named.symbol.name), port);
+                changed = true;
+            }
+        });
+        lhs.visit(visitor);
+    }
+
+    void propagateAssignments(const slang::ast::Scope& scope, const std::string& modulePath, bool& changed) {
+        for (const auto& member : scope.members()) {
+            if (const auto* assign = assigns_(member)) {
+                if (const auto* port = sourceOf(assign->right()))
+                    taintTargets(assign->left(), *port, modulePath, changed);
+                continue;
+            }
+            if (member.kind != slang::ast::SymbolKind::ProceduralBlock)
+                continue;
+            const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
+            using PK = slang::ast::ProceduralBlockKind;
+            if (block.procedureKind != PK::AlwaysComb && block.procedureKind != PK::AlwaysLatch &&
+                block.procedureKind != PK::Always)
+                continue;
+            if (block.procedureKind == PK::Always && block.getBody().kind == slang::ast::StatementKind::Timed) {
+                const auto& timing = block.getBody().as<slang::ast::TimedStatement>().timing;
+                if (timing.kind != slang::ast::TimingControlKind::ImplicitEvent)
+                    continue; // edge-sensitive: a flop, not a combinational path
+            }
+            auto visitor = slang::ast::makeVisitor([&](auto&, const slang::ast::AssignmentExpression& expr) {
+                if (const auto* port = sourceOf(expr.right()))
+                    taintTargets(expr.left(), *port, modulePath, changed);
+            });
+            block.getBody().visit(visitor);
+        }
+    }
+
+    void walkScope(const slang::ast::Scope& scope, const std::string& modulePath, const std::string& scopePath) {
+        // Fixed point inside the scope: assigns may be listed in any order.
+        for (bool changed = true; changed;) {
+            changed = false;
+            propagateAssignments(scope, modulePath, changed);
+        }
+        for (const auto& member : scope.members()) {
+            if (member.kind == slang::ast::SymbolKind::Instance) {
+                const auto& child = member.as<slang::ast::InstanceSymbol>();
+                const std::string childPath = scopePath + "." + std::string(child.name);
+                for (const auto* conn : child.getPortConnections()) {
+                    if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
+                        continue;
+                    const auto& port = conn->port.as<slang::ast::PortSymbol>();
+                    if (port.direction != slang::ast::ArgumentDirection::In || !port.internalSymbol)
+                        continue;
+                    const auto* expr = conn->getExpression();
+                    if (!expr)
+                        continue;
+                    if (const auto* source = sourceOf(*expr)) {
+                        if (tainted.emplace(port.internalSymbol, *source).second)
+                            out_.emplace(childPath + "." + std::string(port.internalSymbol->name), *source);
+                    }
+                }
+                walkScope(child.body, childPath, childPath);
+            } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+                const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+                if (gen.isUninstantiated)
+                    continue;
+                const std::string name = gen.getExternalName();
+                walkScope(gen, modulePath, name.empty() ? scopePath : scopePath + "." + name);
+            } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+                const auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
+                for (const auto* entry : arr.entries) {
+                    if (!entry || entry->isUninstantiated)
+                        continue;
+                    std::string name = entry->getExternalName();
+                    if (name.empty())
+                        name = std::string(arr.name);
+                    walkScope(*entry, modulePath, scopePath + "." + name);
+                }
+            }
+        }
+    }
+};
+
+} // namespace
+
 ClockTreeAnalyzer::ClockTreeAnalyzer(slang::ast::Compilation& compilation,
                                      ClockDatabase& clock_db)
     : compilation_(compilation), clock_db_(clock_db) {}
@@ -421,6 +536,30 @@ void ClockTreeAnalyzer::analyze() {
                 clock_db_.top_input_ports.insert(std::string(port->name));
                 clock_db_.top_input_ports.insert(std::string(top->name) + "." + std::string(port->name));
             }
+        }
+    }
+
+    // Data-input constraint coverage (Setup_port01) needs the SDC's
+    // set_input_delay ports and where each top input port's value goes.
+    clock_db_.sdc_input_delay_ports.clear();
+    clock_db_.top_input_reach.clear();
+    if (sdc_) {
+        clock_db_.sdc_input_delay_ports.insert(sdc_->input_delay_ports.begin(), sdc_->input_delay_ports.end());
+        for (const auto* top : compilation_.getRoot().topInstances) {
+            if (!top)
+                continue;
+            const std::string topPath(top->name);
+            TopInputReach reach(clock_db_.top_input_reach);
+            for (const auto* port : top->body.getPortList()) {
+                if (!port || port->kind != slang::ast::SymbolKind::Port)
+                    continue;
+                const auto& sym = port->as<slang::ast::PortSymbol>();
+                if (sym.direction != slang::ast::ArgumentDirection::In || !sym.internalSymbol)
+                    continue;
+                reach.tainted.emplace(sym.internalSymbol, std::string(sym.name));
+                clock_db_.top_input_reach.emplace(topPath + "." + std::string(sym.name), std::string(sym.name));
+            }
+            reach.walkInstance(*top, topPath);
         }
     }
 }

@@ -62,11 +62,37 @@ cautions are:
 - one `Ac_cdc03` from `lc_ctrl.lc_done_q` into the `pwrmgr` slow-domain 2FF
   synchronizer, which is a real asynchronous crossing.
 
-The PWM register-to-synchronizer path still yields no crossing.
-A reduced fixture with the same shape yields no crossing even when the net is
-written with `assign`, while the same design with plain vector ports does.
-CDC source resolution therefore does not yet follow packed-struct fields such
-as `reg2hw.*` through module ports; restoring the net was necessary but not
-sufficient for that path. The plain-vector control also classifies a pure
-concatenation before the synchronizer as `Ac_cdc02` combinational logic,
-which needs separate review.
+Follow-up (same day). The PWM register-to-synchronizer path was missing
+because CDC source resolution stopped at packed-struct members of a port:
+`reg2hw.cfg.clk_div.q` mapped through the port to the parent's `reg2hw.cfg.clk_div.q`,
+but the parent's wire map only knew the whole `reg2hw`, and the members of
+`reg2hw` inside `pwm_reg_top` are driven by `prim_subreg` output ports, not by
+`assign`. Wire lookups now strip trailing member names the way flop lookups
+already did, and output-port chasing follows grandchild output connections
+(`.q(reg2hw.x.q)`). The earlier note that a pure concatenation before the
+synchronizer is classified `Ac_cdc02` is stale: the plain-vector control now
+reports `Ac_cdc04` (multi-bit bus through a 2FF).
+
+The SoC CDC report grows from 247 to 371 crossings (17 violations, 329
+cautions, 25 infos); no earlier crossing is removed or reclassified, and CDC
+time is unchanged (1.2 s). The additions are 89 `Ac_cdc03` cautions
+(register fields into 2FF synchronizers, e.g. `adc_ctrl`, `pwm`, `usbdev`),
+10 `Ac_glitch02` cautions on `clkmgr` status synchronizers, 3 `Ac_cdc04`,
+2 `Ac_cdc02`, 6 Ac_cdc01 infos/cautions, and 14 `Ac_cdc01` violations:
+
+- 5 `pwrmgr` `control_*` fields into `pwrmgr_cdc.slow_*_o`: false positives.
+  The capture is qualified by `slow_cdc_sync`, a `prim_pulse_sync` output.
+  The bundled-data check only accepts a synchronizer flop as the qualifier,
+  not a combinational output port of a pulse synchronizer.
+- 2 `aon_timer` synchronized interrupts into `rv_plic` gateways: structurally
+  real (the PLIC samples `intr_src_i` without a synchronizer; OpenTitan treats
+  interrupts as quasi-static levels).
+- 4 `otp_ctrl` KDI key/nonce into `flash_hw_if` scrambling keys and 2
+  `spi_host` packer data into the RX async FIFO storage: need review; the
+  FIFO destination domain (`clk_core_i`) looks wrong for a write-side storage.
+- 1 `spi_device` TX FIFO pointer into `fwmode`, whose clock is the muxed
+  `sram_clk`: needs review.
+
+With a period SDC, the timed run also reports 5 `Setup_port01` infos (data
+inputs without `set_input_delay`); the period probe now excludes such
+SDC-coverage findings from its classification comparison.

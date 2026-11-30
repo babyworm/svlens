@@ -1569,6 +1569,53 @@ void SyncVerifier::detectClockSetupIssues() {
         report.recommendation = recommendation;
         crossings_.push_back(std::move(report));
     }
+    detectUnconstrainedInputPorts();
+}
+
+void SyncVerifier::detectUnconstrainedInputPorts() {
+    if (!clock_db_ || !clock_db_->sdc_loaded || clock_db_->top_input_reach.empty())
+        return;
+    // Clock and reset inputs are covered by create_clock / reset checks.
+    std::unordered_set<std::string> excluded;
+    auto excludeReach = [&](const std::string& path) {
+        if (auto it = clock_db_->top_input_reach.find(path); it != clock_db_->top_input_reach.end())
+            excluded.insert(it->second);
+    };
+    for (const auto& clock : clock_db_->sources)
+        excludeReach(clock->origin_signal);
+    for (const auto& net : clock_db_->nets)
+        excludeReach(net->hier_path);
+    for (const auto& reset : clock_db_->resets)
+        excludeReach(reset->hier_path);
+
+    std::unordered_set<std::string> reported;
+    for (const auto& ff : ff_nodes_) {
+        if (!ff || ff->module_path.empty())
+            continue;
+        for (const auto& fanin : ff->fanin_signals) {
+            std::string name = fanin.substr(0, fanin.find_first_of("[."));
+            const auto it = clock_db_->top_input_reach.find(ff->module_path + "." + name);
+            if (it == clock_db_->top_input_reach.end())
+                continue;
+            const std::string& port = it->second;
+            if (excluded.contains(port) || clock_db_->sdc_input_delay_ports.contains(port) ||
+                !reported.insert(port).second)
+                continue;
+            CrossingReport report;
+            report.id = "INFO-" + std::to_string(++info_counter_);
+            report.category = ViolationCategory::Info;
+            report.severity = Severity::Info;
+            report.source_signal = port;
+            report.dest_signal = ff->hier_path;
+            report.dest_domain = ff->domain;
+            report.rule = "Setup_port01";
+            report.recommendation = "[Setup_port01] Primary input " + port + " reaches flop " + ff->hier_path +
+                                    " but has no set_input_delay in the SDC, so its clock domain is unknown. "
+                                    "Add set_input_delay -clock <clk>, or declare it asynchronous and "
+                                    "synchronize it.";
+            crossings_.push_back(std::move(report));
+        }
+    }
 }
 
 } // namespace sv_cdccheck

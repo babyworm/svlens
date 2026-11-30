@@ -115,6 +115,8 @@ private:
     /// [Ac_cdc10 / Clock_info01] and, with an SDC, a primary clock input
     /// without a create_clock [Clock_info03a]
     void detectClockSetupIssues();
+    /// Data inputs that reach flops without an SDC set_input_delay [Setup_port01]
+    void detectUnconstrainedInputPorts();
 
     /// FFs of the synchronizer chain that starts at `first` (first stage
     /// included), following findNextFF.

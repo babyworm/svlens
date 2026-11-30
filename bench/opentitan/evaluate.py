@@ -199,6 +199,9 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     return result
 
 
+SDC_COVERAGE_RULES = frozenset({"Setup_port01", "Clock_info03a"})
+
+
 def evaluate_period_probe(base_report: dict, timed_report: dict, references: list | None = None,
                           clock_references: list | None = None) -> dict:
     references = references or []
@@ -210,12 +213,18 @@ def evaluate_period_probe(base_report: dict, timed_report: dict, references: lis
         "period_references_expected": len(references), "period_references_matched": None,
         "clock_period_references_expected": len(clock_references),
         "clock_period_references_matched": None,
+        "sdc_coverage_findings": None,
     }
     if not base_report or not timed_report:
         return result
 
     base = base_report.get("crossings", [])
-    timed = timed_report.get("crossings", [])
+    # Constraint-coverage findings exist only because an SDC was given; they
+    # report what the SDC omits, not how the probe reclassified a path.
+    coverage = [crossing for crossing in timed_report.get("crossings", [])
+                if crossing.get("rule") in SDC_COVERAGE_RULES]
+    timed = [crossing for crossing in timed_report.get("crossings", [])
+             if crossing.get("rule") not in SDC_COVERAGE_RULES]
     def signature(crossing):
         return (crossing.get("source"), crossing.get("dest"), crossing.get("rule"),
                 crossing.get("sync_type"), crossing.get("category"), crossing.get("severity"))
@@ -240,7 +249,8 @@ def evaluate_period_probe(base_report: dict, timed_report: dict, references: lis
                   classification_preserved=Counter(map(signature, base)) ==
                   Counter(map(signature, timed)),
                   period_references_matched=matched,
-                  clock_period_references_matched=matched_clocks)
+                  clock_period_references_matched=matched_clocks,
+                  sdc_coverage_findings=len(coverage))
     return result
 
 

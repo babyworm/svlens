@@ -164,9 +164,12 @@ reports a rule on the mutant more often than on the control):
   (`file:line:col: error: message`) on stderr when elaboration fails; the
   matrix counts a mutant that fails to elaborate with a printed error, while
   its control elaborates, as detected.
-- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **194 / 195**. The
-  miss is `Setup_port01` (the defect lives only in the control SDC, which the
-  matrix harness does not pass to the control run).
+- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **195 / 195**.
+  `Setup_port01` is now a CDC Info finding: with an SDC loaded, a top data
+  input that reaches a flop (through port connections, continuous assigns, and
+  combinational blocks) without a `set_input_delay` is reported once per port.
+  Clock and reset inputs are excluded. The matrix harness now passes the
+  control's own SDC (`control_sdc`) to the control run.
 
 OpenTitan false-positive gate (`top_earlgrey`, `--single-unit --check-lint`,
 other checks off): 3758 LINT issues, of which 1246 are `slang:*` and 2512 are

@@ -11,3 +11,4 @@ create_generated_clock -name clk_sdc_gen \
     [get_pins clk_sdc_gen]
 
 set_clock_groups -asynchronous -group {clk_a clk_sdc_gen} -group {clk_b}
+set_input_delay -clock clk_sdc_gen 2 [get_ports data_in]

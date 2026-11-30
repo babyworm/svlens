@@ -133,6 +133,50 @@ checked here. The pinned SoC SVA is also elaborated, not simulated.
 
 The former 464-test figure predates metrics and is no longer representative.
 
+## `--check-lint` Rule Families (2026-11-30)
+
+`svlens conn --check-lint` reports every slang `-Weverything` warning as
+`slang:<option>` plus the svlens rules below (`svlens:<rule>`). Each family
+lives in its own source file under `src/lint/` and has its own Catch2 suite.
+
+| Family | Source | Example rules |
+|--------|--------|---------------|
+| core | `src/RtlLint.cpp` | `comb-loop`, `blocking-in-ff`, `nonblocking-in-comb`, `case-incomplete`, `multi-driven` |
+| procedural | `ProceduralLint.cpp` | `latch-inferred`, `sensitivity-missing`, `fsm-dead-state`, `fsm-no-reset`, `overridden-assignment`, `loop-var-modified`, `initial-block` |
+| structural | `StructuralLint.cpp` | `output-read-back`, `input-bits-unread`, `partially-driven`, `tristate-contention`, `floating-inout`, `hierarchical-reference`, `recursive-function` |
+| expression | `ExpressionLint.cpp` | `carry-loss`, `index-out-of-range`, `shift-overflow`, `compare-width-mismatch`, `constant-condition`, `constant-case-selector`, `x-assignment` |
+| reset/clock | `ResetClockLint.cpp` | `reset-unsynchronized`, `reset-domain-crossing`, `reset-crossing-converge`, `partial-reset`, `async-reset-nonconst`, `clock-as-data`, `clock-gating-no-icg` |
+| style | `StyleLint.cpp` | `legacy-always`, `body-parameter`, `unit-scope-declaration`, `default-nettype-leak`, `interface-port-no-modport`, `unique0-priority` |
+
+The CDC structural rules (`svlens cdc`) were extended in the same pass:
+struct-field and port-expression sources, inferred divided clocks, and
+SDC `create_clock` coverage (fixtures `tests/cdc/basic/58`-`71`).
+
+Fault-injection matrices (mutant vs. control, a case is detected when svlens
+reports a rule on the mutant more often than on the control):
+
+- Public-tool catalog (Verilator, slang, Yosys, Verible, svlint, Icarus):
+  **234 / 246** (was 165 / 246). The remaining 12 are mostly svlint style
+  rules that do not indicate a defect (`sequential_block_in_always_*`,
+  `loop_statement_in_always_*`, `*_with_var`, `inout_with_tri`,
+  `parameter_in_package`, `eventlist_comma_always_ff`) plus `slang_missing_top`,
+  where a design with no top cannot elaborate.
+- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **193 / 195**. The
+  misses are `W226` (case selector is a localparam; the mutant is not
+  distinguished from its control) and `Setup_port01` (the defect lives only in
+  the control SDC, which the matrix harness does not pass to the control run).
+
+OpenTitan false-positive gate (`top_earlgrey`, `--single-unit --check-lint`,
+other checks off): 1536 LINT issues, of which 1246 are `slang:*` and 290 are
+`svlens:*`. `output-read-back` (193) dominates; it reports outputs read back
+inside their own module, which is legal RTL and a style finding. The other
+svlens rules each fire 1-16 times. After the CDC changes the SoC reports 247
+crossings (3 violations, 223 cautions, 21 infos), up from 244. The three new
+cautions are two `Ac_cdc02` paths from `sram_ctrl` `nonce_q` into the RAM
+scrambler LFSR (gated branches of one root clock, which svlens already treats
+as asynchronous) and one `Ac_cdc03` from `lc_ctrl.lc_done_q` into the
+`pwrmgr` slow-domain synchronizer. All benchmark gates still pass.
+
 ## Packaging / CI
 
 Primary build/install flow:
@@ -153,11 +197,13 @@ Dependency bootstrap:
   as `svlens:<rule>`: `comb-loop` (symbol-level SCC confirmed at bit level,
   with positional struct patterns, per-function argument summaries, and
   constant-branch pruning), `blocking-in-ff`, `nonblocking-in-comb`,
-  `case-incomplete`, and `multi-driven` (tri-state excluded). On the pinned
-  OpenTitan SoC the only svlens findings are the two dual-port RAM models
-  that write one memory from two always blocks. A fault-injection catalog of
+  `case-incomplete`, and `multi-driven` (tri-state excluded), plus the five
+  rule families listed above. The two `multi-driven` findings on the pinned
+  OpenTitan SoC are the dual-port RAM models that write one memory from two
+  always blocks. A fault-injection catalog of
   246 cases from Verilator, slang, Yosys, Verible, svlint, and Icarus is
-  detected at 165/246; most remaining misses are style rules.
+  detected at 234/246; see
+  [`--check-lint` rule families](#--check-lint-rule-families-2026-11-30).
 - Net declaration assignments (`wire w = expr;`) are continuous assignments
   in conn, CDC, and metrics, so they keep connections, CDC glitch/clock/reset
   paths, and transform cones that the equivalent `assign` keeps. They also

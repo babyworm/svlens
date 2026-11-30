@@ -341,3 +341,88 @@ module top(input logic a, b, output logic y, z);
 endmodule)");
     CHECK(count(rules, "comb-read-before-write") == 1);
 }
+
+TEST_CASE("ProceduralLint: single-block FSMs use the reset branch as reset", "[lint][procedural][fsm][single-block]") {
+    // Sync reset written in the same always_ff as the state case: has a reset.
+    auto sync = proceduralRules(R"(
+module top(input logic clk, rst, output logic busy);
+  typedef enum logic [1:0] {S0, S1, S2} st_t;
+  st_t st;
+  always_ff @(posedge clk) begin
+    if (rst) st <= S0;
+    else case (st) S0: st <= S1; S1: st <= S2; S2: st <= S0; endcase
+  end
+  assign busy = st != S0;
+endmodule)");
+    CHECK(count(sync, "fsm-no-reset") == 0);
+    CHECK(count(sync, "fsm-unreachable-state") == 0);
+    CHECK(count(sync, "fsm-dead-state") == 0);
+
+    // Async reset: reachability still runs, S2 and S3 are unreachable.
+    auto async = proceduralRules(R"(
+module top(input logic clk, rst_n, go, output logic busy);
+  typedef enum logic [1:0] {S0, S1, S2, S3} st_t;
+  st_t st;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) st <= S0;
+    else case (st) S0: if (go) st <= S1; S1: st <= S0; S2: st <= S3; S3: st <= S3; endcase
+  end
+  assign busy = st != S0;
+endmodule)");
+    CHECK(count(async, "fsm-unreachable-state") == 2);
+    CHECK(count(async, "fsm-no-reset") == 0);
+
+    // No reset at all is still reported.
+    auto none = proceduralRules(R"(
+module top(input logic clk, output logic busy);
+  typedef enum logic [1:0] {S0, S1, S2} st_t;
+  st_t st;
+  always_ff @(posedge clk) case (st) S0: st <= S1; S1: st <= S2; S2: st <= S0; endcase
+  assign busy = st != S0;
+endmodule)");
+    CHECK(count(none, "fsm-no-reset") == 1);
+}
+
+TEST_CASE("ProceduralLint: reads in function bodies and assertions count", "[lint][procedural][deep-reads]") {
+    auto rules = proceduralRules(R"(
+module top(input logic [3:0] a, b, output logic [3:0] q, y, y3, y4);
+  function automatic logic [3:0] f(input logic [3:0] x); return x ^ b; endfunction
+  always @(a or b) q = f(a);
+  logic [3:0] t, u;
+  function automatic logic [3:0] rd(); return t; endfunction
+  always @* begin t = a; y = rd(); t = ~a; y3 = t; end
+  always_comb begin u = a; assert (u != 4'hF); u = b; y4 = u; end
+endmodule)");
+    CHECK(count(rules, "sensitivity-unread") == 0);
+    CHECK(count(rules, "overridden-assignment") == 0);
+
+    // A genuinely dead store is still reported.
+    auto dead = proceduralRules(R"(
+module top(input logic [3:0] a, b, output logic [3:0] y);
+  logic [3:0] t;
+  always_comb begin t = a; t = b; y = t; end
+endmodule)");
+    CHECK(count(dead, "overridden-assignment") == 1);
+}
+
+TEST_CASE("ProceduralLint: unique if covers the whole else-if chain", "[lint][procedural][latch][unique]") {
+    auto rules = proceduralRules(R"(
+module top(input logic [1:0] s, input logic a, output logic y, z);
+  always @* begin
+    unique if (s == 0) y = 0; else if (s == 1) y = 1; else if (s == 2) y = a;
+  end
+  always @* begin
+    if (s == 0) z = 0; else if (s == 1) z = 1;
+  end
+endmodule)");
+    CHECK(count(rules, "latch-inferred") == 1); // z only
+}
+
+TEST_CASE("ProceduralLint: bit-select sensitivity lists are checked per bit", "[lint][procedural][sensitivity]") {
+    auto rules = proceduralRules(R"(
+module top(input logic [1:0] a, output logic y, output logic [1:0] z);
+  always @(a[0]) y = a[1];
+  always @(a[0] or a[1]) z = a[1:0];
+endmodule)");
+    CHECK(count(rules, "sensitivity-missing") == 1);
+}

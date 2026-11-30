@@ -108,6 +108,34 @@ bool isEventControl(const TimingControl& timing) {
 
 // ---- ordered read/write accesses --------------------------------------------
 
+// Design signals a user subroutine body touches directly (not via its
+// arguments), following nested calls. Used to keep reads hidden in a function
+// body visible to rules that would otherwise call a value unread.
+void collectCalleeReads(const Expression& expr, std::vector<Slice>& refs,
+                        std::unordered_set<const SubroutineSymbol*>& visited) {
+    auto visitor = makeVisitor([&](auto& self, const CallExpression& call) {
+        if (const auto* const* sub = std::get_if<const SubroutineSymbol*>(&call.subroutine);
+            sub && *sub && !call.isSystemCall() && visited.insert(*sub).second) {
+            auto body = makeVisitor(
+                [&](auto&, const NamedValueExpression& named) {
+                    if (isDesignSignal(named.symbol))
+                        refs.push_back(wholeSlice(named.symbol));
+                },
+                [&](auto&, const HierarchicalValueExpression& hier) {
+                    if (isDesignSignal(hier.symbol))
+                        refs.push_back(wholeSlice(hier.symbol));
+                },
+                [&](auto& inner, const CallExpression& nested) {
+                    collectCalleeReads(nested, refs, visited);
+                    inner.visitDefault(nested);
+                });
+            (*sub)->getBody().visit(body);
+        }
+        self.visitDefault(call);
+    });
+    expr.visit(visitor);
+}
+
 struct Access {
     Slice slice;
     bool write = false;
@@ -120,6 +148,10 @@ struct Access {
 class AccessCollector {
 public:
     std::vector<Access> accesses;
+    // Also count reads inside called function bodies and immediate assertions.
+    // Only rules that report unread values use this, so it can hide findings
+    // but never add them.
+    bool deep = false;
 
     void statement(const Statement& stmt) {
         switch (stmt.kind) {
@@ -233,6 +265,18 @@ public:
             reads(stmt.as<WaitStatement>().cond);
             statement(stmt.as<WaitStatement>().stmt);
             return;
+        case StatementKind::ImmediateAssertion: {
+            if (!deep)
+                return;
+            ++ordinal_;
+            const auto& assertion = stmt.as<ImmediateAssertionStatement>();
+            reads(assertion.cond);
+            if (assertion.ifTrue)
+                statement(*assertion.ifTrue);
+            if (assertion.ifFalse)
+                statement(*assertion.ifFalse);
+            return;
+        }
         default:
             return;
         }
@@ -281,6 +325,10 @@ public:
     void reads(const Expression& expr) {
         std::vector<Slice> refs;
         collectAllRefs(expr, refs);
+        if (deep) {
+            std::unordered_set<const SubroutineSymbol*> visited;
+            collectCalleeReads(expr, refs, visited);
+        }
         for (const auto& ref : refs)
             push(ref, false, false, expr.sourceRange.start());
     }
@@ -305,14 +353,16 @@ private:
     }
 };
 
-std::vector<Access> accessesOf(const Statement& stmt) {
+std::vector<Access> accessesOf(const Statement& stmt, bool deep = false) {
     AccessCollector collector;
+    collector.deep = deep;
     collector.statement(stmt);
     return std::move(collector.accesses);
 }
 
-std::vector<Access> accessesOf(const Expression& expr) {
+std::vector<Access> accessesOf(const Expression& expr, bool deep = false) {
     AccessCollector collector;
+    collector.deep = deep;
     collector.expression(expr);
     return std::move(collector.accesses);
 }
@@ -442,22 +492,8 @@ public:
             return flow(stmt.as<TimedStatement>().stmt, std::move(must));
         case StatementKind::VariableDeclaration:
             return must;
-        case StatementKind::Conditional: {
-            const auto& conditional = stmt.as<ConditionalStatement>();
-            if (conditional.conditions.size() == 1 && !conditional.conditions.front().pattern) {
-                if (const auto value = constantOf(*conditional.conditions.front().expr)) {
-                    if (value->isTrue())
-                        return flow(conditional.ifTrue, std::move(must));
-                    return conditional.ifFalse ? flow(*conditional.ifFalse, std::move(must)) : must;
-                }
-            }
-            auto whenTrue = flow(conditional.ifTrue, must);
-            if (conditional.ifFalse)
-                return intersect(whenTrue, flow(*conditional.ifFalse, must));
-            if (conditional.check == UniquePriorityCheck::Unique || conditional.check == UniquePriorityCheck::Priority)
-                return whenTrue;
-            return intersect(whenTrue, must);
-        }
+        case StatementKind::Conditional:
+            return flowConditional(stmt.as<ConditionalStatement>(), std::move(must), false);
         case StatementKind::Case: {
             const auto& caseStmt = stmt.as<CaseStatement>();
             if (caseStmt.condition != CaseStatementCondition::Inside) {
@@ -506,6 +542,31 @@ public:
 
 private:
     const Symbol& context_;
+
+    // `unique if` / `priority if` asserts that some branch of the whole
+    // else-if series is taken (IEEE 1800 12.4.2), so the final missing else
+    // of the chain does not leave a path without an assignment.
+    BitMap flowConditional(const ConditionalStatement& conditional, BitMap must, bool fullChain) {
+        if (conditional.conditions.size() == 1 && !conditional.conditions.front().pattern) {
+            if (const auto value = constantOf(*conditional.conditions.front().expr)) {
+                if (value->isTrue())
+                    return flow(conditional.ifTrue, std::move(must));
+                return conditional.ifFalse ? flow(*conditional.ifFalse, std::move(must)) : must;
+            }
+        }
+        fullChain = fullChain || conditional.check == UniquePriorityCheck::Unique ||
+                    conditional.check == UniquePriorityCheck::Priority;
+        auto whenTrue = flow(conditional.ifTrue, must);
+        if (conditional.ifFalse) {
+            if (conditional.ifFalse->kind == StatementKind::Conditional)
+                return intersect(whenTrue, flowConditional(conditional.ifFalse->as<ConditionalStatement>(),
+                                                           std::move(must), fullChain));
+            return intersect(whenTrue, flow(*conditional.ifFalse, std::move(must)));
+        }
+        if (fullChain)
+            return whenTrue;
+        return intersect(whenTrue, must);
+    }
 };
 
 // ---- blocking analysis for always processes ------------------------------------
@@ -1059,15 +1120,22 @@ private:
             return;
         const auto& stmt = block.getBody().as<TimedStatement>().stmt;
         const auto accesses = accessesOf(stmt);
-        std::unordered_set<const ValueSymbol*> readSyms, writtenSyms, anyRead;
+        std::unordered_set<const ValueSymbol*> writtenSyms, anyRead;
+        std::vector<Slice> readSlices;
         for (const auto& access : accesses) {
             if (access.write)
                 writtenSyms.insert(access.slice.sym);
             else {
                 anyRead.insert(access.slice.sym);
                 if (!isLocalVariable(*access.slice.sym))
-                    readSyms.insert(access.slice.sym);
+                    readSlices.push_back(access.slice);
             }
+        }
+        // Reads hidden in called function bodies or assertions still make a
+        // listed signal necessary.
+        for (const auto& access : accessesOf(stmt, true)) {
+            if (!access.write)
+                anyRead.insert(access.slice.sym);
         }
         if (list->implicit) {
             if (block.procedureKind == ProceduralBlockKind::Always && anyRead.empty() && !list->complex &&
@@ -1081,6 +1149,7 @@ private:
             return;
         size_t edges = 0;
         std::vector<std::pair<const ValueSymbol*, const SignalEventControl*>> listed;
+        std::unordered_map<const ValueSymbol*, std::vector<Slice>> listedBits;
         bool resolved = true;
         for (const auto* event : list->events) {
             if (event->edge != EdgeKind::None)
@@ -1088,8 +1157,10 @@ private:
             auto slice = resolveSlice(event->expr);
             if (!slice || !isSignal(*slice->sym))
                 resolved = false;
-            else
+            else {
                 listed.emplace_back(slice->sym, event);
+                listedBits[slice->sym].push_back(*slice);
+            }
         }
         const size_t levels = list->events.size() - edges;
         if ((edges && levels) || (block.procedureKind == ProceduralBlockKind::AlwaysFF && levels)) {
@@ -1113,13 +1184,27 @@ private:
         }
         if (edges || !resolved || block.procedureKind != ProceduralBlockKind::Always)
             return;
-        std::unordered_set<const ValueSymbol*> listedSyms;
-        for (const auto& entry : listed)
-            listedSyms.insert(entry.first);
+        // A read is covered only when every bit it reads is listed: `@(a[0])`
+        // does not cover a read of a[1].
+        auto covered = [&](const Slice& read) {
+            const auto it = listedBits.find(read.sym);
+            if (it == listedBits.end())
+                return false;
+            for (uint32_t bit = read.lo; bit <= read.hi; ++bit) {
+                const auto hit = std::find_if(it->second.begin(), it->second.end(),
+                                              [&](const Slice& s) { return s.lo <= bit && bit <= s.hi; });
+                if (hit == it->second.end())
+                    return false;
+                bit = hit->hi; // skip the rest of this listed range
+                if (bit >= read.hi)
+                    break;
+            }
+            return true;
+        };
         std::set<std::string> missing;
-        for (const auto* symbol : readSyms) {
-            if (!listedSyms.contains(symbol) && !writtenSyms.contains(symbol))
-                missing.insert(std::string(symbol->name));
+        for (const auto& read : readSlices) {
+            if (!writtenSyms.contains(read.sym) && !covered(read))
+                missing.insert(std::string(read.sym->name));
         }
         for (const auto& name : missing)
             report("sensitivity-missing", path, name, list->timing->sourceRange.start(),
@@ -1265,7 +1350,7 @@ private:
                     pending.clear(); // time passes: earlier values are observable
                     continue;
                 }
-                const auto accesses = accessesOf(*child);
+                const auto accesses = accessesOf(*child, true);
                 std::unordered_set<const ValueSymbol*> readHere;
                 for (const auto& access : accesses) {
                     if (access.write)
@@ -1281,7 +1366,7 @@ private:
                 continue;
             }
             const auto& assign = child->as<ExpressionStatement>().expr.as<AssignmentExpression>();
-            const auto accesses = accessesOf(assign);
+            const auto accesses = accessesOf(assign, true);
             for (const auto& access : accesses) {
                 if (!access.write)
                     std::erase_if(pending,
@@ -1525,6 +1610,48 @@ private:
         }
     }
 
+    static bool hasStateCase(const Statement& stmt, const ValueSymbol& state) {
+        bool found = false;
+        auto visitor = makeVisitor([&](auto& self, const CaseStatement& caseStmt) {
+            const auto& selector = stripImplicit(caseStmt.expr);
+            if (selector.kind == EK::NamedValue && &selector.as<NamedValueExpression>().symbol == &state)
+                found = true;
+            self.visitDefault(caseStmt);
+        });
+        stmt.visit(visitor);
+        return found;
+    }
+
+    // The top-level `if (reset) ... else ...` of a clocked block whose true
+    // branch only assigns constants to `state` and whose false branch holds
+    // the case on the state; null when the block is not shaped like that.
+    static const ConditionalStatement* resetSplit(const Statement& body, const ValueSymbol& state) {
+        const Statement* node = &body;
+        while (true) {
+            if (node->kind == StatementKind::Timed)
+                node = &node->as<TimedStatement>().stmt;
+            else if (node->kind == StatementKind::Block)
+                node = &node->as<BlockStatement>().body;
+            else if (node->kind == StatementKind::List && node->as<StatementList>().list.size() == 1)
+                node = node->as<StatementList>().list.front();
+            else
+                break;
+        }
+        if (node->kind != StatementKind::Conditional)
+            return nullptr;
+        const auto& conditional = node->as<ConditionalStatement>();
+        if (!conditional.ifFalse || hasStateCase(conditional.ifTrue, state) ||
+            !hasStateCase(*conditional.ifFalse, state))
+            return nullptr;
+        std::set<uint64_t> values;
+        collectResets(conditional.ifTrue, state, values);
+        FsmGraph probe;
+        collectTransitions(conditional.ifTrue, state, state, std::nullopt, {}, probe);
+        if (values.empty() || probe.unknown)
+            return nullptr;
+        return &conditional;
+    }
+
     void checkFsms(const std::vector<const ProceduralBlockSymbol*>& blocks, const std::string& path) {
         // Writers per symbol in this scope.
         std::unordered_map<const ValueSymbol*, std::vector<const ProceduralBlockSymbol*>> writers;
@@ -1605,14 +1732,18 @@ private:
                 collectTransitions(it->second.front()->getBody(), *state, *next, std::nullopt, all, graph);
                 collectResets(clocked->getBody(), *state, resets);
             } else if (!next && directCase) {
-                collectTransitions(clocked->getBody(), *state, *state, std::nullopt, all, graph);
-                // Constant writes outside the state case are reset values; inside it they are transitions.
-                std::set<uint64_t> constWrites;
-                collectResets(clocked->getBody(), *state, constWrites);
-                resets = constWrites;
-                for (auto to : graph.fromAll)
-                    resets.erase(to);
-                graph.fromAll.clear();
+                // Single-block FSM: `if (rst) st <= S0; else case (st) ...`. The
+                // leading branch holds the reset values; the rest is the graph.
+                if (const auto* conditional = resetSplit(clocked->getBody(), *state)) {
+                    collectResets(conditional->ifTrue, *state, resets);
+                    collectTransitions(*conditional->ifFalse, *state, *state, std::nullopt, all, graph);
+                } else {
+                    collectTransitions(clocked->getBody(), *state, *state, std::nullopt, all, graph);
+                    // Constant writes outside the state case cannot be told apart
+                    // from reset values here: give up rather than guess.
+                    if (!graph.fromAll.empty())
+                        continue;
+                }
             } else {
                 continue;
             }

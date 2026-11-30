@@ -1552,6 +1552,8 @@ ConnectionGraph ConnectionExtractor::extract() {
         graph_.allPorts.push_back(pinfo);
     }
 
+    operandWitness_ = {};
+    operandWitness_.primaryInputs(*topInst);
     inputDrivers_.collect(*topInst);
     visitInstance(*topInst, topPath);
     resolveConnections();
@@ -1659,8 +1661,13 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                 processChildInstance(member.as<slang::ast::InstanceSymbol>(), scopePath);
                 break;
             case slang::ast::SymbolKind::ContinuousAssign:
-                if (const auto* assignment = continuousAssignments_(member))
+                if (const auto* assignment = continuousAssignments_(member)) {
+                    const auto& driver = member.as<slang::ast::ContinuousAssignSymbol>();
+                    auto [s0, s1] = driver.getDriveStrength();
+                    if (!s0 && !s1 && !driver.getDelay())
+                        operandWitness_.assignment(*assignment, scopePath);
                     processContinuousAssign(*assignment, scopePath);
+                }
                 break;
             case slang::ast::SymbolKind::ProceduralBlock:
                 processProceduralBlock(member.as<slang::ast::ProceduralBlockSymbol>(), scopePath);
@@ -1751,8 +1758,10 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                         graph_.styleObservations.push_back(std::move(obs));
                     }
                 }
-                if (const auto* assignment = continuousAssignments_(member))
+                if (const auto* assignment = continuousAssignments_(member)) {
+                    operandWitness_.assignment(*assignment, scopePath);
                     processContinuousAssign(*assignment, scopePath);
+                }
                 break;
             }
             case slang::ast::SymbolKind::GenerateBlock: {
@@ -1903,7 +1912,11 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
 
                     // Try to get width from the internal symbol's type
                     if (modportPort.internalSymbol) {
-                        auto& internalType = modportPort.internalSymbol->as<slang::ast::ValueSymbol>().getType();
+                        const auto& member = modportPort.internalSymbol->as<slang::ast::ValueSymbol>();
+                        operandWitness_.member(member, signalPort.fullPath(),
+                                               signalPort.direction == slang::ast::ArgumentDirection::Out ? childPath
+                                                                                                          : "");
+                        auto& internalType = member.getType();
                         signalPort.width = internalType.getBitWidth();
                         signalPort.isSigned = internalType.isSigned();
                     }
@@ -2007,6 +2020,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                            : it->second.written                  ? slang::ast::ArgumentDirection::Out
                                                                                  : slang::ast::ArgumentDirection::In;
                     const auto& type = member.as<slang::ast::ValueSymbol>().getType();
+                    operandWitness_.member(member.as<slang::ast::ValueSymbol>(), signalPort.fullPath(),
+                                           it->second.written ? childPath : "");
                     signalPort.width = type.getBitWidth();
                     signalPort.isSigned = type.isSigned();
                     graph_.allPorts.push_back(signalPort);
@@ -2064,6 +2079,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 graph_.floatingInputs.emplace(pinfo.fullPath(),
                                               FloatingSource{source->getHierarchicalPath(), source->location});
         }
+        if (const auto* port = portSym.as_if<slang::ast::PortSymbol>())
+            operandWitness_.port(*port, *expr, pinfo.fullPath());
         auto resolved = resolveExpr(expr);
         if (resolved.tieOff)
             graph_.tieOffPorts.insert(pinfo.fullPath());
@@ -2254,7 +2271,7 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
             collectDependencyKeys(assign.right(), scopePath, refs);
             for (const auto& ref : refs) {
                 if (ref != lhsKey)
-                    proceduralDependencies_.emplace_back(ref, lhsKey);
+                    proceduralDependencies_.emplace_back(ref, lhsKey, computed);
             }
         }
         return;
@@ -2265,7 +2282,7 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::AssignmentEx
     if (directedMemberCopy) {
         // Bit-flow maps the copy exactly. Keep its direction in the coarse graph
         // too, so a later operator can depend on it without back-driving the source.
-        proceduralDependencies_.emplace_back(rhsKey, lhsKey);
+        proceduralDependencies_.emplace_back(rhsKey, lhsKey, true);
         return;
     }
     recordAlias(lhsKey, rhsKey);
@@ -2774,6 +2791,7 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
         scanIncompleteCombAssignments(block, scopePath);
     }
 
+    operandWitness_.procedure(block);
     const bool single = combinational && isSingleUnconditionalAssignment(*flowBody);
     const bool exact = single && block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysComb;
     BlockFlow flow;
@@ -2955,6 +2973,8 @@ void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement
             }
 
             auto& assign = expr.as<slang::ast::AssignmentExpression>();
+            if (combinational && exactSingleAssignment)
+                operandWitness_.assignment(assign, scopePath);
             if (combinational) {
                 const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
                                        assign.right().kind == slang::ast::ExpressionKind::Concatenation;
@@ -3202,8 +3222,9 @@ void ConnectionExtractor::resolveConnections() {
         return matches;
     };
 
-    std::unordered_map<std::string, std::vector<std::string>> dependencySources;
-    for (const auto& [source, dest] : proceduralDependencies_) {
+    using Reach = std::pair<std::string, bool>;
+    std::unordered_map<std::string, std::vector<Reach>> dependencySources;
+    for (const auto& [source, dest, needsWitness] : proceduralDependencies_) {
         std::vector<std::string> sources{source};
         std::vector<std::string> destinations{dest};
         if (hasDynamicIndex(source)) {
@@ -3219,12 +3240,13 @@ void ConnectionExtractor::resolveConnections() {
             for (const auto& expandedSource : sources) {
                 const auto sourceCanon = findCanonical(expandedSource);
                 if (sourceCanon != destCanon)
-                    dependencySources[destCanon].push_back(sourceCanon);
+                    dependencySources[destCanon].emplace_back(sourceCanon, needsWitness);
             }
         }
     }
 
     std::set<std::pair<std::string, std::string>> approximatePairs;
+    std::map<std::pair<std::string, std::string>, Connection> witnessCandidates;
     for (auto& [canon, bindings] : canonicalGroups) {
         // Collect drivers and loads
         std::vector<const NetBinding*> drivers;
@@ -3258,25 +3280,39 @@ void ConnectionExtractor::resolveConnections() {
         // Follow combinational data dependencies toward this net's loads.
         // Each source is visited once so reconvergent mux branches and loops
         // do not duplicate edges or turn input nets into aliases.
-        std::unordered_set<std::string> visited{canon};
-        std::vector<std::string> pending = dependencySources[canon];
+        std::unordered_set<std::string> visited[2] = {{canon}, {canon}};
+        auto pending = dependencySources[canon];
         while (!pending.empty()) {
-            std::string source = std::move(pending.back());
+            auto [source, needsWitness] = std::move(pending.back());
             pending.pop_back();
-            if (!visited.insert(source).second)
+            if (!visited[needsWitness].insert(source).second)
                 continue;
             if (auto group = canonicalGroups.find(source); group != canonicalGroups.end()) {
                 for (auto* driver : group->second) {
                     if (!driver->isDriver)
                         continue;
                     for (auto* load : loads) {
-                        if (approximatePairs.emplace(driver->port.fullPath(), load->port.fullPath()).second)
+                        const auto pair = std::pair{driver->port.fullPath(), load->port.fullPath()};
+                        if (needsWitness || driver->dependencyOnly || load->dependencyOnly) {
+                            witnessCandidates.try_emplace(
+                                pair, Connection{driver->port, load->port, ConnectionKind::Approximate});
+                            continue;
+                        }
+                        if (approximatePairs.insert(pair).second)
                             graph_.connections.push_back({driver->port, load->port, ConnectionKind::Approximate});
                     }
                 }
             }
             if (auto sources = dependencySources.find(source); sources != dependencySources.end())
-                pending.insert(pending.end(), sources->second.begin(), sources->second.end());
+                for (const auto& [previous, qualified] : sources->second)
+                    pending.emplace_back(previous, needsWitness || qualified);
+        }
+    }
+
+    for (const auto& [pair, connection] : witnessCandidates) {
+        if (!approximatePairs.contains(pair) && operandWitness_.proves(pair.first, pair.second, inputDrivers_)) {
+            approximatePairs.insert(pair);
+            graph_.connections.push_back(connection);
         }
     }
 

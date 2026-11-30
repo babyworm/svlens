@@ -2966,3 +2966,50 @@ TEST_CASE("Extractor: ordered packed copies sample overlapping and branch-local 
     CHECK(overwriteRanges(graph, "u_a.o", "u_incomplete") == std::set<Interval>{{0, 7, 0, 7}});
     CHECK(overwriteRanges(graph, "u_b.o", "u_incomplete") == std::set<Interval>{{0, 7, 0, 7}});
 }
+
+TEST_CASE("Extractor: computed paths require a feasible endpoint cofactor", "[extractor][operand-witness]") {
+    auto result = compileFile("sv/interface_body_drivers.sv");
+    REQUIRE(result);
+    const auto graph = ConnectionExtractor(*result.compilation, "operand_chains").extract();
+    auto reaches = [&](std::string_view source, std::string_view dest) {
+        return std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& edge) {
+            return edge.source.fullPath() == std::string("operand_chains.") + std::string(source) + ".o" &&
+                   edge.dest.fullPath() == std::string("operand_chains.") + std::string(dest) + ".i";
+        });
+    };
+    CHECK_FALSE(reaches("a", "u_bad"));
+    CHECK_FALSE(reaches("a", "u_zero"));
+    CHECK_FALSE(reaches("a", "u_correlated"));
+    CHECK_FALSE(reaches("f", "u_cast"));
+    CHECK(reaches("a", "u_good"));
+    CHECK(reaches("b", "u_good"));
+    CHECK(reaches("c", "u_good"));
+    CHECK(reaches("f", "u_x"));
+}
+
+TEST_CASE("Extractor: captured operands and decoded register strobes", "[extractor][operand-witness]") {
+    auto design = compileFile("sv/operand_witness.sv");
+    REQUIRE(design);
+    auto reaches = [&](const auto& graph, std::string_view source, std::string_view sink) {
+        return std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& edge) {
+            return edge.source.fullPath() == source && edge.dest.fullPath() == sink &&
+                   edge.kind == ConnectionKind::Approximate;
+        });
+    };
+    SECTION("a shared capture stays correlated through wide and chained operations") {
+        const auto graph = ConnectionExtractor(*design.compilation, "operations").extract();
+        CHECK(reaches(graph, "operations.u_src.q", "operations.first.i"));
+        CHECK(reaches(graph, "operations.u_src.q", "operations.second.i"));
+        CHECK(reaches(graph, "operations.u_src.q", "operations.high_bit.i"));
+        CHECK_FALSE(reaches(graph, "operations.u_src.q", "operations.bad.i"));
+    }
+    SECTION("address qualification and mutually exclusive strobes") {
+        const auto graph = ConnectionExtractor(*design.compilation, "decode").extract();
+        CHECK(reaches(graph, "decode.bus.wr", "decode.write_pin.i"));
+        CHECK(reaches(graph, "decode.bus.rd", "decode.read_pin.i"));
+        CHECK(reaches(graph, "decode.bus.lanes", "decode.write_pin.i"));
+        CHECK_FALSE(reaches(graph, "decode.bus.rd", "decode.write_pin.i"));
+        CHECK_FALSE(reaches(graph, "decode.bus.wr", "decode.read_pin.i"));
+        CHECK_FALSE(reaches(graph, "decode.bus.lanes", "decode.read_pin.i"));
+    }
+}

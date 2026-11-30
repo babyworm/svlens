@@ -2,7 +2,7 @@
 
 #include "ConnectionGraph.h"
 #include "ContinuousAssignment.h"
-#include "InputDrivers.h"
+#include "OperandWitness.h"
 #include <slang/ast/Compilation.h>
 #include <slang/ast/Statement.h>
 #include <slang/ast/symbols/MemberSymbols.h>
@@ -162,6 +162,7 @@ private:
     bool captureDeclarations_;
     ConnectionGraph graph_;
     InputDrivers inputDrivers_;
+    OperandWitness operandWitness_;
 
     std::string findCanonical(const std::string& key);
 
@@ -197,7 +198,12 @@ private:
     std::unordered_map<std::string, std::string> netAliases_;
     // Directed signal dependencies from combinational assignments and selectors.
     // Unlike aliases, multiple mux inputs must not merge into one net.
-    std::vector<std::pair<std::string, std::string>> proceduralDependencies_;
+    struct Dependency {
+        std::string source;
+        std::string dest;
+        bool needsWitness = false;
+    };
+    std::vector<Dependency> proceduralDependencies_;
 };
 
 } // namespace connect

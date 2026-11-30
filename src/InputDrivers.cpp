@@ -11,11 +11,16 @@ void InputDrivers::collect(const InstanceSymbol& top) {
     writes_.clear();
     EvalContext context(top);
     slang::BumpAllocator scratch;
-    auto mark = [&](const Expression& target) {
+    auto mark = [&](const Expression& actual) {
+        const auto* assignment = actual.as_if<AssignmentExpression>();
+        const auto& target = assignment ? assignment->left() : actual;
         LSPUtilities::expandIndirectLSPs(scratch, target, context,
                                          [&](const ValueSymbol& symbol, const Expression&, bool written) {
-                                             if (written)
-                                                 writes_.insert(&symbol);
+                                             if (written) {
+                                                 auto& sites = writes_[&symbol];
+                                                 if (std::find(sites.begin(), sites.end(), &target) == sites.end())
+                                                     sites.push_back(&target);
+                                             }
                                          });
     };
 
@@ -64,6 +69,12 @@ void InputDrivers::collect(const InstanceSymbol& top) {
                 mark(*net);
         });
     top.visit(visitor);
+}
+
+std::span<const Expression* const> InputDrivers::writes(const ValueSymbol& symbol) const {
+    if (auto it = writes_.find(&symbol); it != writes_.end())
+        return it->second;
+    return {};
 }
 
 const ValueSymbol* InputDrivers::floatingSource(const Expression& actual) const {

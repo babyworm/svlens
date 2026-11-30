@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 6293379496752893eb062ca6a9bd5d00746210aeab7269530b978a9410bdfb3f
+population_sha256: ce499d5d46c4cc711581b5ea6cff65d6e21810128e22e91faf3354871a1d5f9f
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -39,19 +39,24 @@ labels:
     note: TL a_data[24] is aggregate bit 1 d_ready + 21 a_user + 24 = 46 and feeds subregister wd bit 0
   - id: 000098f2913ca8d3
     verdict: confirmed
-    evidence: usbdev_reg_top.sv:144,6098,150,6632,4966
+    evidence: tlul_adapter_reg.sv:29; prim_subreg.sv:17; usbdev_reg_top.sv:6085,150,6098,6122,6128
+    note: The register decode permits the sampled address. Changing be_o[3:0] changes the we output in the checked local input pair.
   - id: 000335a55aff42ce
     verdict: confirmed
-    evidence: spi_device_reg_top.sv:140,12775,1636
+    evidence: tlul_adapter_reg.sv:26; prim_subreg.sv:17; spi_device_reg_top.sv:12668,150,12712,12714,12751
+    note: The register decode permits the sampled address. Changing we_o changes the we output in the checked local input pair.
   - id: 0009b4f6de6f85fa
     verdict: confirmed
-    evidence: alert_handler_reg_top.sv:96,10118,102,10947,5911
-  - id: 000ec173b34c7b4f
-    verdict: contradicted
-    evidence: pinmux_reg_top.sv:96,20749,102,22254,9642 (structural path through wr_err and reg_error; read/write exclusion masks value influence on legal bus transactions)
-  - id: 000f1b14127a8d7b
-    verdict: contradicted
-    evidence: ibex_id_stage.sv:479,625,839,860,869,1050,984,616
+    evidence: tlul_adapter_reg.sv:29; prim_subreg.sv:17; alert_handler_reg_top.sv:9997,102,10118,10290,10404
+    note: The register decode permits the sampled address. Changing be_o[3:0] changes the we output in the checked local input pair.
+  - id: 0011fdec103b0663
+    verdict: confirmed
+    evidence: tlul_cmd_intg_chk.sv:16; prim_subreg.sv:17; usbdev_reg_top.sv:6078,150,6098,6115,6128
+    note: The register decode permits the sampled address. Changing err_o changes the we output in the checked local input pair.
+  - id: 0012cc695c330bf4
+    verdict: confirmed
+    evidence: tlul_cmd_intg_chk.sv:16; prim_subreg_ext.sv:11; csrng_reg_top.sv:1613,102,1637,1640,1657
+    note: The register decode permits the sampled address. Changing err_o changes the we output in the checked local input pair.
   - id: 0000184e8b06eb11
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886

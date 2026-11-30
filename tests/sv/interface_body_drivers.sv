@@ -71,3 +71,32 @@ module standalone_operators(input logic [7:0] din, kin);
           u_added(added), u_shifted(shifted), u_combined(combined), u_chosen(chosen);
   op_join u_rejoin({inverted, shifted});
 endmodule
+
+module operand_chains(input bit data, select_i, enable, input logic four);
+  wire d, s, e, x;
+  assign_scalar a(data, d), b(select_i, s), c(enable, e);
+  assign_four_state f(four, x);
+  wire write_hit = s & e;
+  wire read_hit = ~s & e;
+  wire err = write_hit & d;
+  wire blocked = read_hit & err;
+  wire live = write_hit & err;
+  wire x_only = x ^ x;
+  wire tied = d & 1'b0;
+  // Both producer pins are driven by the same top input.
+  wire other;
+  assign_scalar a2(data, other);
+  wire correlated = d ^ other;
+  // A 4-state to 2-state conversion eliminates the unknown witness.
+  bit cast_masked; assign cast_masked = x_only;
+  scalar_sink u_bad(blocked), u_good(live), u_x(x_only), u_zero(tied),
+              u_correlated(correlated), u_cast(cast_masked);
+endmodule
+module assign_scalar(input bit i, output bit o);
+  assign o = i;
+endmodule
+module assign_four_state(input logic i, output logic o);
+  assign o = i;
+endmodule
+module scalar_sink(input logic i);
+endmodule

@@ -600,7 +600,7 @@ static void collectScopeContinuousAssigns(const slang::ast::Scope& scope, ContAs
                 block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysLatch)
                 continue;
             std::vector<AssignInfo> infos;
-            collectAssignments(block.getBody(), infos);
+            collectAssignments(block.getBody(), infos, &block);
             for (auto& info : infos) {
                 if (info.lhs_name.empty()) continue;
                 // Only register if not already a continuous assign with the
@@ -1140,7 +1140,7 @@ static void processScopeForEdges(const slang::ast::Scope& scope, const slang::as
                 continue;
             auto& body = block.getBody();
             std::vector<AssignInfo> assignments;
-            collectAssignments(body, assignments);
+            collectAssignments(body, assignments, &block);
 
             for (auto& assign : assignments) {
                 FFNode* dest = findFFByName(assign.lhs_name, path_prefix,
@@ -1228,7 +1228,7 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
 
             auto& body = block.getBody();
             std::vector<AssignInfo> assignments;
-            collectAssignments(body, assignments);
+            collectAssignments(body, assignments, &block);
 
             for (auto& assign : assignments) {
                 FFNode* dest = findFFByName(assign.lhs_name, inst_path,

@@ -354,6 +354,51 @@ TEST_CASE("CDC structural: a synchronized enable ORed with a local flop does not
           Category::Violation);
 }
 
+TEST_CASE("CDC structural: case captures retain their data crossings and qualifiers",
+          "[cdc][structural][mcp][case-capture]") {
+    SECTION("unsynchronized case-item capture") {
+        CHECK(qualifierCategory(runQualifier("case_capture_unsync",
+                                             "case (lq) 1'b1: dout <= ra; default: ; endcase")) == Category::Violation);
+    }
+    SECTION("unsynchronized default capture") {
+        CHECK(qualifierCategory(
+                  runQualifier("case_capture_default", "case (lq) 1'b1: dout <= '0; default: dout <= ra; endcase")) ==
+              Category::Violation);
+    }
+    SECTION("outer synchronized enable still gates every case arm") {
+        CHECK(qualifierCategory(runQualifier(
+                  "case_capture_outer",
+                  "if (v2) case ({vld_a, 1'b0}) 2'b00: dout <= ra; default: dout <= ~ra; endcase")) == Category::Info);
+    }
+    SECTION("case on synchronized enable") {
+        CHECK(qualifierCategory(runQualifier("case_capture_stage", "case (v2) 1'b1: dout <= ra; default: ; endcase")) ==
+              Category::Info);
+    }
+    SECTION("default after synchronized zero case") {
+        CHECK(qualifierCategory(runQualifier("case_capture_stage_default",
+                                             "case (v2) 1'b0: ; default: dout <= ra; endcase")) == Category::Info);
+    }
+    SECTION("both enable levels load the data unconditionally") {
+        CHECK(qualifierCategory(
+                  runQualifier("case_capture_both_levels", "case (v2) 1'b0: dout <= ra; 1'b1: dout <= ra; endcase")) ==
+              Category::Violation);
+    }
+    SECTION("wildcard case must not hide an unsynchronized capture") {
+        CHECK(qualifierCategory(runQualifier(
+                  "case_capture_wildcard", "casez (lq) 1'b?: dout <= ra; default: ; endcase")) == Category::Violation);
+    }
+    SECTION("pattern case must not hide an unsynchronized capture") {
+        CHECK(qualifierCategory(
+                  runQualifier("case_capture_pattern", "case (lq) matches 1'b1: dout <= ra; default: ; endcase")) ==
+              Category::Violation);
+    }
+    SECTION("known case does not introduce its inactive data source") {
+        const auto run =
+            runQualifier("case_capture_known", "case (1'b0) 1'b0: dout <= '0; default: dout <= ra; endcase");
+        CHECK(run.find("top.ra", "top.dout") == nullptr);
+    }
+}
+
 TEST_CASE("CDC structural: a synchronized enable gated by a local flop qualifies the capture",
           "[cdc][structural][mcp][qualifier]") {
     CHECK(qualifierCategory(runQualifier("qual_and", "if (v2 & lq) dout <= ra;")) == Category::Info);

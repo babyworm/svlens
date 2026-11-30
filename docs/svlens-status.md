@@ -164,7 +164,10 @@ reports a rule on the mutant more often than on the control):
   (`file:line:col: error: message`) on stderr when elaboration fails; the
   matrix counts a mutant that fails to elaborate with a printed error, while
   its control elaborates, as detected.
-- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **196 / 196**.
+- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **197 / 197**.
+  The case-capture regression adds `Ac_unsync02_case_capture`: an async bus
+  loaded inside a `case` must be a violation; the synchronized-selector
+  control remains qualified. Public-tool coverage stays **246 / 246**.
   The new `Ac_cdc01` qualifier case captures bundled data under a
   synchronized valid ORed with a destination-local flop (mutant) or ANDed
   with it (control).
@@ -217,6 +220,15 @@ set is unchanged by this tightening. The 5 remaining
 violations are 2 `spi_device` passthrough paths, the multi-mode `sram_clk`
 TX FIFO pointer, and 2 `aon_timer` interrupts into `rv_plic`; each is
 adjudicated in the [snapshot](benchmarks/opentitan-2026-11-30.md).
+
+The case-capture traversal fix subsequently raises the SoC report to **368**
+rows (**8 violations / 344 cautions / 16 infos**), with four source-adjudicated
+additions and no removals or existing-row reclassification. Three TX order
+case arms share one SPI shifter endpoint pair; one RX ordering mux feeds a
+SPI capture flop. Both config registers use the peripheral clock and have no
+synchronizer on these paths. Conn remains **97,726** rows. The expanded
+case/default/wildcard/pattern/constant regressions pass with **868/868** CTest
+and CDC golden; see the [row audit](benchmarks/opentitan-2026-12-01.md).
 
 ## Packaging / CI
 

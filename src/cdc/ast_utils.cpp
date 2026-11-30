@@ -11,6 +11,7 @@
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/types/Type.h"
+#include "slang/ast/EvalContext.h"
 
 #include <algorithm>
 
@@ -427,8 +428,18 @@ void splitAssignmentByLHS(
     splitConcatPair(assign.left(), assign.right(), emit);
 }
 
-void collectAssignments(const slang::ast::Statement& stmt,
-                        std::vector<AssignInfo>& assignments) {
+std::optional<const slang::ast::Statement*> knownCaseBranch(const slang::ast::CaseStatement& statement,
+                                                            const slang::ast::Symbol& owner) {
+    const auto* selector = statement.expr.getConstant();
+    if (!selector || !*selector || statement.condition == slang::ast::CaseStatementCondition::Inside)
+        return std::nullopt;
+    slang::ast::EvalContext context(owner);
+    const auto [branch, known] = statement.getKnownBranch(context);
+    return known ? std::optional<const slang::ast::Statement*>{branch} : std::nullopt;
+}
+
+void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments,
+                        const slang::ast::Symbol* owner) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
@@ -449,25 +460,49 @@ void collectAssignments(const slang::ast::Statement& stmt,
         }
         case slang::ast::StatementKind::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignments(timed.stmt, assignments);
+            collectAssignments(timed.stmt, assignments, owner);
             break;
         }
         case slang::ast::StatementKind::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignments(block.body, assignments);
+            collectAssignments(block.body, assignments, owner);
             break;
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
             for (auto* child : list.list)
-                if (child) collectAssignments(*child, assignments);
+                if (child)
+                    collectAssignments(*child, assignments, owner);
             break;
         }
         case slang::ast::StatementKind::Conditional: {
             auto& cond = stmt.as<slang::ast::ConditionalStatement>();
-            collectAssignments(cond.ifTrue, assignments);
+            collectAssignments(cond.ifTrue, assignments, owner);
             if (cond.ifFalse)
-                collectAssignments(*cond.ifFalse, assignments);
+                collectAssignments(*cond.ifFalse, assignments, owner);
+            break;
+        }
+        case slang::ast::StatementKind::Case: {
+            const auto& cs = stmt.as<slang::ast::CaseStatement>();
+            if (owner) {
+                if (const auto selected = knownCaseBranch(cs, *owner)) {
+                    if (*selected)
+                        collectAssignments(**selected, assignments, owner);
+                    break;
+                }
+            }
+            for (const auto& item : cs.items)
+                collectAssignments(*item.stmt, assignments, owner);
+            if (cs.defaultCase)
+                collectAssignments(*cs.defaultCase, assignments, owner);
+            break;
+        }
+        case slang::ast::StatementKind::PatternCase: {
+            const auto& cs = stmt.as<slang::ast::PatternCaseStatement>();
+            for (const auto& item : cs.items)
+                collectAssignments(*item.stmt, assignments, owner);
+            if (cs.defaultCase)
+                collectAssignments(*cs.defaultCase, assignments, owner);
             break;
         }
         default: break;

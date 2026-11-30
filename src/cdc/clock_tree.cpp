@@ -276,7 +276,7 @@ void collectClockSymbols(const slang::ast::Scope& scope, std::unordered_set<cons
             if (namedSymbol(ev->expr) == clock)
                 edge = ev->edge;
         std::vector<AssignInfo> infos;
-        collectAssignments(body, infos);
+        collectAssignments(body, infos, &block);
         for (auto& info : infos)
             flop_clocks.emplace(info.lhs_name, std::make_pair(std::string(clock->name), edge));
     }
@@ -290,7 +290,7 @@ void collectLatchTargets(const slang::ast::Scope& scope, std::unordered_set<std:
         if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysLatch)
             continue;
         std::vector<AssignInfo> infos;
-        collectAssignments(block.getBody(), infos);
+        collectAssignments(block.getBody(), infos, &block);
         for (auto& info : infos)
             targets.insert(info.lhs_name);
     }

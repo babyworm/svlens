@@ -170,7 +170,7 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
 // Collect variable names assigned in a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<std::string>& vars,
                                 std::vector<FFAssignInfo>& assign_infos, const std::vector<std::string>& guards,
-                                const std::vector<GuardExpr>& path) {
+                                const std::vector<GuardExpr>& path, const slang::ast::Symbol& owner) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
@@ -205,19 +205,19 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
         }
         case slang::ast::StatementKind::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignedVars(timed.stmt, vars, assign_infos, guards, path);
+            collectAssignedVars(timed.stmt, vars, assign_infos, guards, path, owner);
             break;
         }
         case slang::ast::StatementKind::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignedVars(block.body, vars, assign_infos, guards, path);
+            collectAssignedVars(block.body, vars, assign_infos, guards, path, owner);
             break;
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
             for (auto* child : list.list)
                 if (child)
-                    collectAssignedVars(*child, vars, assign_infos, guards, path);
+                    collectAssignedVars(*child, vars, assign_infos, guards, path, owner);
             break;
         }
         case slang::ast::StatementKind::Conditional: {
@@ -231,15 +231,89 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
             }
             auto truePath = path;
             truePath.push_back(taken);
-            collectAssignedVars(cond.ifTrue, vars, assign_infos, conditionalGuards, truePath);
+            collectAssignedVars(cond.ifTrue, vars, assign_infos, conditionalGuards, truePath, owner);
             if (cond.ifFalse) {
                 auto falsePath = path;
                 GuardExpr notTaken;
                 notTaken.op = GuardExpr::Op::Not;
                 notTaken.args.push_back(std::move(taken));
                 falsePath.push_back(std::move(notTaken));
-                collectAssignedVars(*cond.ifFalse, vars, assign_infos, conditionalGuards, falsePath);
+                collectAssignedVars(*cond.ifFalse, vars, assign_infos, conditionalGuards, falsePath, owner);
             }
+            break;
+        }
+        case slang::ast::StatementKind::Case: {
+            const auto& cs = stmt.as<slang::ast::CaseStatement>();
+            if (const auto selected = knownCaseBranch(cs, owner)) {
+                if (*selected)
+                    collectAssignedVars(**selected, vars, assign_infos, guards, path, owner);
+                break;
+            }
+            auto caseGuards = guards;
+            collectReferencedSignals(cs.expr, caseGuards);
+            GuardExpr anyMatch;
+            anyMatch.op = GuardExpr::Op::Or;
+            bool allMatchesKnown = true;
+            for (const auto& item : cs.items) {
+                GuardExpr match;
+                match.op = GuardExpr::Op::Or;
+                bool booleanMatch = cs.condition == slang::ast::CaseStatementCondition::Normal && cs.expr.type &&
+                                    cs.expr.type->getBitWidth() == 1;
+                auto itemGuards = caseGuards;
+                for (const auto* expression : item.expressions) {
+                    collectReferencedSignals(*expression, itemGuards);
+                    const auto* value = expression->getConstant();
+                    const auto bit =
+                        value && *value && value->isInteger() ? value->integer().as<uint64_t>() : std::nullopt;
+                    if (!bit || *bit > 1) {
+                        booleanMatch = false;
+                        continue;
+                    }
+                    auto condition = buildGuardExpr(cs.expr);
+                    if (*bit == 0) {
+                        GuardExpr negated;
+                        negated.op = GuardExpr::Op::Not;
+                        negated.args.push_back(std::move(condition));
+                        condition = std::move(negated);
+                    }
+                    match.args.push_back(std::move(condition));
+                }
+                auto itemPath = path;
+                if (booleanMatch && !match.args.empty()) {
+                    itemPath.push_back(match);
+                    anyMatch.args.push_back(std::move(match));
+                } else {
+                    // An unmodeled choice only narrows an outer capture
+                    // condition. Overapproximate its load, never invent a
+                    // synchronized qualifier from that choice.
+                    allMatchesKnown = false;
+                }
+                collectAssignedVars(*item.stmt, vars, assign_infos, itemGuards, itemPath, owner);
+            }
+            if (cs.defaultCase) {
+                auto defaultPath = path;
+                if (allMatchesKnown) {
+                    GuardExpr notMatched;
+                    notMatched.op = GuardExpr::Op::Not;
+                    notMatched.args.push_back(std::move(anyMatch));
+                    defaultPath.push_back(std::move(notMatched));
+                }
+                collectAssignedVars(*cs.defaultCase, vars, assign_infos, caseGuards, defaultPath, owner);
+            }
+            break;
+        }
+        case slang::ast::StatementKind::PatternCase: {
+            const auto& cs = stmt.as<slang::ast::PatternCaseStatement>();
+            auto caseGuards = guards;
+            collectReferencedSignals(cs.expr, caseGuards);
+            for (const auto& item : cs.items) {
+                auto itemGuards = caseGuards;
+                if (item.filter)
+                    collectReferencedSignals(*item.filter, itemGuards);
+                collectAssignedVars(*item.stmt, vars, assign_infos, itemGuards, path, owner);
+            }
+            if (cs.defaultCase)
+                collectAssignedVars(*cs.defaultCase, vars, assign_infos, caseGuards, path, owner);
             break;
         }
         default: break;
@@ -438,7 +512,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             std::vector<std::string> assigned_vars;
             std::vector<FFAssignInfo> assign_infos;
             if (inner_stmt)
-                collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {}, {});
+                collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {}, {}, block);
 
             if (assigned_vars.empty()) {
                 // Fallback: create a single FF node for the entire block.

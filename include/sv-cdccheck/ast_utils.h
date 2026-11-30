@@ -6,8 +6,13 @@
 #include "sv-cdccheck/types.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
+
+namespace slang::ast {
+class CaseStatement;
+}
 
 namespace sv_cdccheck {
 
@@ -44,8 +49,13 @@ struct AssignInfo {
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
 /// records which signals the RHS references.
-void collectAssignments(const slang::ast::Statement& stmt,
-                        std::vector<AssignInfo>& assignments);
+void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments,
+                        const slang::ast::Symbol* owner = nullptr);
+
+/// A known case choice, including a known choice of no branch. Runtime
+/// selectors return nullopt; both FF and edge collection use the same result.
+std::optional<const slang::ast::Statement*> knownCaseBranch(const slang::ast::CaseStatement& statement,
+                                                            const slang::ast::Symbol& owner);
 
 /// Split an Assignment expression into one (lhs_name, rhs_signals) pair per
 /// LHS sub-target and invoke `emit` for each. Handles three LHS kinds:

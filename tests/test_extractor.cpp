@@ -3007,6 +3007,39 @@ TEST_CASE("Extractor: wide registered operand has a reachable launch", "[extract
     CHECK(sinks == std::set<std::string>{"registered_operands.good.d", "registered_operands.match_tag.i"});
 }
 
+TEST_CASE("Extractor: capture queries isolate opposite edges across producer renames", "[extractor][capture-scope]") {
+    auto design = compileFile("sv/capture_query_scope.sv");
+    REQUIRE(design);
+    for (const std::string top : {"cq_rising_first", "cq_falling_first"}) {
+        CAPTURE(top);
+        const auto graph = ConnectionExtractor(*design.compilation, top).extract();
+        std::set<std::pair<std::string, std::string>> actual;
+        for (const auto& edge : graph.connections)
+            if (edge.kind == ConnectionKind::Approximate)
+                actual.emplace(edge.source.fullPath(), edge.dest.fullPath());
+        bool risingFirst = top == "cq_rising_first";
+        CHECK(actual.contains({top + (risingFirst ? ".a.q" : ".z.q"), top + ".pos_sink.i"}));
+        CHECK(actual.contains({top + (risingFirst ? ".z.q" : ".a.q"), top + ".neg_sink.i"}));
+    }
+}
+
+TEST_CASE("Extractor: async reset captures real data on either clock polarity", "[extractor][capture-scope]") {
+    auto design = compileFile("sv/capture_query_scope.sv");
+    REQUIRE(design);
+    const std::string top = "cq_reset_top";
+    const auto graph = ConnectionExtractor(*design.compilation, top).extract();
+    std::set<std::pair<std::string, std::string>> expected{{top + ".high_data.q", top + ".reset_pulse_sink.i"},
+                                                           {top + ".a.q", top + ".first.i"},
+                                                           {top + ".b.q", top + ".second.i"},
+                                                           {top + ".c.q", top + ".neg_sink.i"},
+                                                           {top + ".released.q", top + ".released_sink.i"}};
+    std::set<std::pair<std::string, std::string>> actual;
+    for (const auto& edge : graph.connections)
+        if (edge.kind == ConnectionKind::Approximate)
+            actual.emplace(edge.source.fullPath(), edge.dest.fullPath());
+    CHECK(actual == expected);
+}
+
 TEST_CASE("Extractor: captured operands and decoded register strobes", "[extractor][operand-witness]") {
     auto design = compileFile("sv/operand_witness.sv");
     REQUIRE(design);

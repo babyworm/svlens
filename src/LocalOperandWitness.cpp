@@ -91,8 +91,14 @@ struct OperandWitness::LocalProof {
 
     std::unordered_set<const ProceduralBlockSymbol*> evaluated[3];
     std::unordered_map<const Symbol*, Word> boundary[2];
-    std::vector<Bit> captureConditions;
-    std::map<Bit, Bit> relations;
+    // A proxy is usable only with its defining value and capture condition.
+    // Both are immutable for the lifetime of this decision diagram.
+    struct Relation {
+        Bit proxy, value, condition;
+    };
+    std::unordered_map<int, Relation> relations;
+    std::map<std::pair<Bit, Bit>, Bit> captures;
+    static constexpr unsigned workLimit = 200000;
     unsigned work = 0;
 
     static Word unknown(const Type& type) { return Word(std::min<size_t>(4096, storageWidth(type)), opaque); }
@@ -202,7 +208,7 @@ struct OperandWitness::LocalProof {
     }
 
     Word expression(const Expr& e, Mode m, Store* locals = nullptr) {
-        if (!representable(*e.type) || ++work > 200000)
+        if (!representable(*e.type) || ++work > workLimit)
             return {};
         if (auto* c = e.getConstant(); c && c->isInteger())
             return literal(*c);
@@ -432,7 +438,7 @@ struct OperandWitness::LocalProof {
     }
 
     bool execute(const Statement& s, Mode m, Store& env, Word* returned = nullptr, bool capture = false) {
-        if (++work > 200000)
+        if (++work > workLimit)
             return false;
         if (auto* b = s.as_if<BlockStatement>())
             return execute(b->body, m, env, returned, capture);
@@ -497,51 +503,112 @@ struct OperandWitness::LocalProof {
         return false;
     }
 
+    Bit captured(Bit value, Bit condition) {
+        if (condition <= 0 || value == opaque)
+            return opaque;
+        if (condition == 1)
+            return value;
+        auto [it, added] = captures.try_emplace({value, condition});
+        if (added) {
+            Bit proxy = it->second = dd.variable();
+            if (proxy >= 2)
+                relations.emplace(dd.node(proxy).variable, Relation{proxy, value, condition});
+        }
+        return it->second;
+    }
+
+    Bit edgeLevel(const SignalEventControl& edge) {
+        auto value = expression(edge.expr, Capture);
+        if (value.size() != 1)
+            return opaque;
+        return edge.edge == EdgeKind::PosEdge ? value[0] : dd.negate(value[0]);
+    }
+
+    static bool clockEdge(const SignalEventControl* e) {
+        return e && !e->iffCondition && (e->edge == EdgeKind::PosEdge || e->edge == EdgeKind::NegEdge);
+    }
+
+    Store capture(const TimedStatement& timed) {
+        Store env;
+        auto& step = unwrap(timed.stmt);
+        if (auto* edge = timed.timing.as_if<SignalEventControl>(); clockEdge(edge)) {
+            Bit when = edgeLevel(*edge);
+            if (when < 2 || !execute(step, Capture, env, nullptr, true))
+                return {};
+            for (auto& [_, word] : env)
+                for (auto& bit : word)
+                    bit = captured(bit, when);
+            return env;
+        }
+
+        auto* list = timed.timing.as_if<EventListControl>();
+        auto* cond = step.as_if<ConditionalStatement>();
+        if (!list || list->events.size() != 2 || !cond || cond->conditions.size() != 1 || cond->conditions[0].pattern)
+            return {};
+        const Expr* guard = cond->conditions[0].expr;
+        bool activeLow = false;
+        if (auto* u = guard->as_if<UnaryExpression>();
+            u && (u->op == UnaryOperator::LogicalNot || u->op == UnaryOperator::BitwiseNot)) {
+            activeLow = true;
+            guard = &u->operand();
+        }
+        auto* reset = wholeValue(*guard);
+        if (!reset || reset->getType().getBitWidth() != 1)
+            return {};
+        auto* resetEdge = list->events[0]->as_if<SignalEventControl>();
+        auto* clock = list->events[1]->as_if<SignalEventControl>();
+        if (!clockEdge(resetEdge) || !clockEdge(clock))
+            return {};
+        if (wholeValue(clock->expr) == reset)
+            std::swap(resetEdge, clock);
+        if (wholeValue(resetEdge->expr) != reset || wholeValue(clock->expr) == reset ||
+            resetEdge->edge != (activeLow ? EdgeKind::NegEdge : EdgeKind::PosEdge))
+            return {};
+
+        // All flops sample the same pre-NBA inputs. A dynamic reset may
+        // assert without a clock. A statically asserted reset needs a clock.
+        Bit asserted = edgeLevel(*resetEdge);
+        if (asserted == opaque)
+            return {};
+        Bit tick = edgeLevel(*clock);
+        if (tick < 2)
+            tick = 0;
+        Bit onReset = asserted == 1 ? tick : asserted;
+        Bit onData = dd.both(dd.negate(asserted), tick);
+        Bit onEither = dd.either(onReset, onData);
+        Store data;
+        if (onReset > 0 && !execute(cond->ifTrue, Capture, env, nullptr, true))
+            env.clear();
+        if (onData > 0 && cond->ifFalse && !execute(*cond->ifFalse, Capture, data, nullptr, true))
+            data.clear();
+
+        for (const auto& [s, word] : data)
+            env.try_emplace(s, word.size(), opaque);
+        for (auto& [s, word] : env) {
+            auto it = data.find(s);
+            for (size_t i = 0; i < word.size(); ++i) {
+                Bit d = it == data.end() ? opaque : it->second[i];
+                if (d == opaque)
+                    word[i] = captured(word[i], onReset);
+                else if (word[i] == opaque)
+                    word[i] = captured(d, onData);
+                else
+                    word[i] = captured(dd.select(asserted, word[i], d), onEither);
+            }
+        }
+        return env;
+    }
+
     void simulate(const ProceduralBlockSymbol& b, Mode m) {
         if (!evaluated[m].insert(&b).second)
             return;
         Store env;
         auto& body = unwrap(b.getBody());
         if (b.procedureKind == ProceduralBlockKind::AlwaysFF) {
-            if (m == Capture)
-                return;
             auto* timed = body.as_if<TimedStatement>();
-            if (!timed)
+            if (!timed || m == Capture)
                 return;
-            auto* step = &unwrap(timed->stmt);
-            auto* event = timed->timing.as_if<SignalEventControl>();
-            // From a reset edge, only use values actually assigned by the reset arm.
-            // Sample the reset guard at that same instant for all participating flops.
-            if (auto* list = timed->timing.as_if<EventListControl>()) {
-                auto* cond = step->as_if<ConditionalStatement>();
-                if (!cond || cond->conditions.size() != 1 || cond->conditions[0].pattern)
-                    return;
-                const Expr* reset = cond->conditions[0].expr;
-                bool low = false;
-                if (auto* u = reset->as_if<UnaryExpression>();
-                    u && (u->op == UnaryOperator::LogicalNot || u->op == UnaryOperator::BitwiseNot)) {
-                    low = true;
-                    reset = &u->operand();
-                }
-                auto* pin = wholeValue(*reset);
-                if (!pin || pin->getType().getBitWidth() != 1)
-                    return;
-                for (auto* t : list->events) {
-                    auto* edge = t->as_if<SignalEventControl>();
-                    if (edge && wholeValue(edge->expr) == pin &&
-                        edge->edge == (low ? EdgeKind::NegEdge : EdgeKind::PosEdge))
-                        event = edge;
-                }
-                step = &cond->ifTrue;
-            }
-            if (!event || event->iffCondition || (event->edge != EdgeKind::PosEdge && event->edge != EdgeKind::NegEdge))
-                return;
-            auto clk = any(expression(event->expr, Capture));
-            if (clk < 2)
-                return; // a constant/opaque clock cannot certify an edge
-            captureConditions.push_back(event->edge == EdgeKind::PosEdge ? clk : dd.negate(clk));
-            if (!execute(*step, Capture, env, nullptr, true))
-                return;
+            env = capture(*timed);
         } else if (!execute(body, m, env))
             return;
         for (auto& [s, w] : env) {
@@ -723,7 +790,7 @@ struct OperandWitness::LocalProof {
                         for (size_t i = 0; i < rhs.size(); ++i) {
                             Bit proxy = it->second[i], actual = rhs[i];
                             if (proxy >= 2 && actual >= 2 && (dd.node(actual).low > 1 || dd.node(actual).high > 1)) {
-                                relations[proxy] = actual;
+                                relations.emplace(dd.node(proxy).variable, Relation{proxy, actual, 1});
                                 rhs[i] = proxy;
                             }
                         }
@@ -747,6 +814,40 @@ struct OperandWitness::LocalProof {
         return memo[m][&s] = result;
     }
 
+    struct Pin {
+        int var;
+        Bit input, actual;
+        bool bindProxy = false;
+    };
+    struct Query {
+        Bit output = opaque;
+        std::set<int> support;
+        std::vector<Pin> pins;
+        std::vector<Bit> conditions;
+        bool ready = false;
+    } query;
+
+    // Retain one sink bit across source candidates. All of its cofactors
+    // share the same producer pins and the same transitive definitions.
+    void selectOutput(Bit f) {
+        if (query.output == f)
+            return;
+        query = {};
+        query.output = f;
+        std::unordered_set<Bit> seen;
+        std::vector<Bit> stack{f};
+        while (!stack.empty()) {
+            auto id = stack.back();
+            stack.pop_back();
+            if (id < 2 || !seen.insert(id).second)
+                continue;
+            auto n = dd.node(id);
+            query.support.insert(n.variable);
+            stack.push_back(n.low);
+            stack.push_back(n.high);
+        }
+    }
+
     // Both valuations fix every other interface bit used by this sink bit.
     // A nonzero producer predicate certifies a simultaneous legal valuation.
     bool witness(const Symbol& source, const Symbol& dest) {
@@ -759,29 +860,19 @@ struct OperandWitness::LocalProof {
         for (Bit f : output) {
             if (f < 2)
                 continue;
-            std::unordered_set<Bit> seen;
-            std::vector<Bit> stack{f};
-            std::set<int> support;
-            while (!stack.empty()) {
-                auto id = stack.back();
-                stack.pop_back();
-                if (id < 2 || !seen.insert(id).second)
-                    continue;
-                auto n = dd.node(id);
-                support.insert(n.variable);
-                stack.push_back(n.low);
-                stack.push_back(n.high);
-            }
+            selectOutput(f);
             for (Bit x : sourceBits) {
                 if (x < 2)
                     continue;
                 auto v = dd.node(x).variable;
-                if (!support.contains(v))
+                if (!query.support.contains(v))
                     continue;
                 Bit diff = dd.xorOf(dd.restrictBit(f, v, false), dd.restrictBit(f, v, true));
                 if (diff <= 0)
                     continue;
-                if (feasible(diff, v, support))
+                if (!query.ready)
+                    prepareQuery();
+                if (!query.pins.empty() && feasible(diff, v))
                     return true;
             }
         }
@@ -854,33 +945,107 @@ struct OperandWitness::LocalProof {
         return terms.empty() || search(search, 0, terms.front());
     }
 
-    bool feasible(Bit diff, int varied, const std::set<int>& support) {
-        struct Pin {
-            int var;
-            Bit input;
-            Bit actual;
-        };
-        std::vector<Pin> pins;
-        for (auto v : support) {
-            auto [s, i] = cutBits.at(v);
-            auto value = signal(*s, Producer);
-            if (i >= value.size() || value[i] == opaque)
-                return false;
-            if (value[i] < 2) {
-                if (v == varied)
-                    return false;
-                diff = dd.restrictBit(diff, v, value[i] == 1);
+    void prepareQuery() {
+        query.ready = true;
+        std::vector<Bit> pending;
+        for (int v : query.support) {
+            if (auto it = cutBits.find(v); it != cutBits.end()) {
+                auto [s, i] = it->second;
+                if (!memo[Producer].contains(s))
+                    signal(*s, Producer);
+                const auto& word = memo[Producer].at(s);
+                if (i >= word.size() || word[i] == opaque) {
+                    query.pins.clear();
+                    return;
+                }
+                query.pins.push_back({v, cut.at(s)[i], word[i]});
+            } else if (auto it = relations.find(v); it != relations.end()) {
+                // A capture inside the consumer is also a fixed background bit.
+                query.pins.push_back({v, it->second.proxy, it->second.proxy});
+            } else {
+                query.pins.clear();
+                return;
             }
-            pins.push_back({v, cut.at(s)[i], value[i]});
+            // A directly sampled pin needs only its value and edge guard.
+            // Avoid a second SAT variable/equality for every bit of a register.
+            auto& actual = query.pins.back().actual;
+            if (actual >= 2) {
+                auto it = relations.find(dd.node(actual).variable);
+                if (it != relations.end() && actual == it->second.proxy) {
+                    actual = it->second.value;
+                    if (it->second.condition != 1) {
+                        query.conditions.push_back(it->second.condition);
+                        pending.push_back(it->second.condition);
+                    }
+                }
+            }
+            pending.push_back(actual);
         }
-        // A local interface may be varied as a unit. Without an outer proof
-        // of independence, do not combine distinct external interface cuts
-        // (or one such cut and primary inputs) at the same sample instant.
-        for (const auto& frame : boundary) {
-            if (frame.size() > 1 && std::any_of(frame.begin(), frame.end(), [&](const auto& entry) {
-                    return !model.inputs_.contains(entry.first);
-                }))
-                return false;
+
+        // Visit shared subexpressions once, following only reachable definitions.
+        // A proxy that is itself a tuple pin can be bound by a literal in each
+        // valuation. Its defining value is already checked via that pin.
+        std::unordered_set<Bit> seen;
+        std::unordered_set<int> used;
+        // Cached producer cones may refer to other endpoints in the same
+        // scope. Check the independence of only this query's external cuts.
+        const auto mixedCuts = [&](const auto& ports) {
+            return ports.size() > 1 && std::any_of(ports.begin(), ports.end(), [&](const auto& port) {
+                       return !model.inputs_.contains(port.first);
+                   });
+        };
+        const bool checkBoundaries = mixedCuts(boundary[0]) || mixedCuts(boundary[1]);
+        std::unordered_set<int> variablesUsed;
+        while (!pending.empty() && (!relations.empty() || checkBoundaries)) {
+            Bit bit = pending.back();
+            pending.pop_back();
+            if (bit < 2 || !seen.insert(bit).second)
+                continue;
+            auto n = dd.node(bit);
+            pending.push_back(n.low);
+            pending.push_back(n.high);
+            if (checkBoundaries)
+                variablesUsed.insert(n.variable);
+            auto it = relations.find(n.variable);
+            if (it == relations.end() || !used.insert(n.variable).second)
+                continue;
+            auto [proxy, value, condition] = it->second;
+            if (condition != 1)
+                query.conditions.push_back(condition);
+            if (!query.support.contains(n.variable))
+                query.conditions.push_back(dd.select(proxy, value, dd.negate(value)));
+            pending.push_back(value);
+            pending.push_back(condition);
+        }
+        if (checkBoundaries) {
+            for (const auto& frame : boundary) {
+                size_t count = 0;
+                bool external = false;
+                for (const auto& [symbol, bits] : frame) {
+                    if (std::any_of(bits.begin(), bits.end(), [&](Bit bit) {
+                            return bit >= 2 && variablesUsed.contains(dd.node(bit).variable);
+                        })) {
+                        ++count;
+                        external |= !model.inputs_.contains(symbol);
+                    }
+                }
+                if (count > 1 && external) {
+                    query.pins.clear();
+                    return;
+                }
+            }
+        }
+        for (auto& pin : query.pins)
+            pin.bindProxy = used.contains(pin.var);
+    }
+
+    bool feasible(Bit diff, int varied) {
+        for (const auto& pin : query.pins) {
+            if (pin.actual == 0 || pin.actual == 1) {
+                if (pin.var == varied)
+                    return false;
+                diff = dd.restrictBit(diff, pin.var, pin.actual == 1);
+            }
         }
         // Failure to find a tuple in the bounded search is inconclusive.
         for (unsigned trial = 0; trial < 32 && diff > 0; ++trial) {
@@ -888,7 +1053,7 @@ struct OperandWitness::LocalProof {
             Bit node = diff;
             // Prefer low unsigned words first. This reaches the first hole
             // of sparse decodes even when an upstream route limits the address.
-            for (auto it = pins.rbegin(); it != pins.rend(); ++it) {
+            for (auto it = query.pins.rbegin(); it != query.pins.rend(); ++it) {
                 if (it->var == varied)
                     continue;
                 if (it->actual < 2) {
@@ -903,12 +1068,10 @@ struct OperandWitness::LocalProof {
                     return false;
                 assignment[it->var] = high;
             }
-            std::vector<Bit> lo = captureConditions, hi = captureConditions;
+            std::vector<Bit> lo = query.conditions, hi = query.conditions;
             Bit cube = 1;
-            std::unordered_set<Bit> bound;
-            for (auto [v, input, actual] : pins) {
-                if (relations.contains(input)) {
-                    bound.insert(input);
+            for (auto [v, input, actual, bindProxy] : query.pins) {
+                if (bindProxy) {
                     const bool val = assignment.contains(v) ? assignment[v] : (trial & 1);
                     lo.push_back(v == varied || !val ? dd.negate(input) : input);
                     hi.push_back(v == varied || val ? input : dd.negate(input));
@@ -925,13 +1088,6 @@ struct OperandWitness::LocalProof {
                 }
                 if (lo.back() == 0 || hi.back() == 0)
                     break;
-            }
-            for (const auto& [proxy, actual] : relations) {
-                if (bound.contains(proxy))
-                    continue;
-                Bit relation = dd.select(proxy, actual, dd.negate(actual));
-                lo.push_back(relation);
-                hi.push_back(relation);
             }
             if (joint(std::move(lo)) && joint(std::move(hi)))
                 return true;
@@ -954,7 +1110,7 @@ bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, cons
         d = parent(d);
     if (!d)
         return false;
-    if (!local_ || &local_->scope != d || local_->dd.full())
+    if (!local_ || &local_->scope != d || local_->dd.full() || local_->work > LocalProof::workLimit)
         local_.reset(new LocalProof{*this, drivers, *d});
     return local_->witness(source, dest);
 }

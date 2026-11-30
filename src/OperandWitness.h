@@ -16,10 +16,10 @@ public:
     using Expr = slang::ast::Expression;
 
     void primaryInputs(const slang::ast::InstanceSymbol& top);
-    void assignment(const slang::ast::AssignmentExpression& assign, const std::string& scope);
+    void assignment(const slang::ast::AssignmentExpression& assign);
     void procedure(const slang::ast::ProceduralBlockSymbol& block);
     void port(const slang::ast::PortSymbol& port, const Expr& actual, const std::string& path);
-    void member(const Symbol& symbol, const std::string& path, const std::string& writerScope = {});
+    void member(const Symbol& symbol, const std::string& path, const slang::ast::InstanceBodySymbol* writer = nullptr);
     bool proves(const std::string& source, const std::string& dest, const InputDrivers& drivers) const;
 
 private:
@@ -27,7 +27,6 @@ private:
         const Expr* target;
         const Expr* rhs;
         const Symbol* copy;
-        std::string scope;
         const Expr* clock = nullptr;
         bool rising = true;
         const Expr* writeSite = nullptr; // complete lvalue, including concatenations
@@ -35,7 +34,7 @@ private:
     };
     struct Endpoint {
         const Symbol* symbol;
-        std::string writerScope;
+        const slang::ast::InstanceBodySymbol* writer;
     };
     std::unordered_map<const Symbol*, std::vector<Equation>> equations_;
     std::unordered_set<const Symbol*> inputs_;
@@ -47,7 +46,8 @@ private:
     static const Symbol* storage(const Expr& expr);
     static size_t storageWidth(const slang::ast::Type& type);
     static bool supported(const slang::ast::Type& type);
-    bool localWitness(const Symbol& source, const Symbol& dest, const InputDrivers& drivers) const;
+    bool localWitness(const Symbol& source, const Symbol& dest, const InputDrivers& drivers,
+                      const std::vector<bool>& owned) const;
     struct LocalProof;
     mutable std::shared_ptr<LocalProof> local_;
     struct Cone;

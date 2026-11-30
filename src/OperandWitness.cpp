@@ -79,6 +79,20 @@ ConstantValue unary(UnaryOperator op, const SVInt& v) {
     }
 }
 
+// Walk a packed lvalue in least-significant-first order. Each leaf retains
+// its offset into the RHS, even when several leaves refer to the same storage.
+void visitLvalue(const Expression& lhs, size_t offset, function_ref<void(const Expression&, size_t)> visit) {
+    if (auto* concat = lhs.as_if<ConcatenationExpression>()) {
+        auto parts = concat->operands();
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+            visitLvalue(**it, offset, visit);
+            offset += (*it)->type->getBitstreamWidth();
+        }
+    } else {
+        visit(lhs, offset);
+    }
+}
+
 } // namespace
 
 void OperandWitness::primaryInputs(const InstanceSymbol& top) {
@@ -91,13 +105,15 @@ void OperandWitness::primaryInputs(const InstanceSymbol& top) {
     }
 }
 
-void OperandWitness::assignment(const AssignmentExpression& assign, const std::string& scope) {
-    if (const auto* target = storage(assign.left()))
-        equations_[target].push_back({&assign.left(), &assign.right(), nullptr, scope});
+void OperandWitness::assignment(const AssignmentExpression& assign) {
+    visitLvalue(assign.left(), 0, [&](const Expr& part, size_t offset) {
+        if (const auto* target = storage(part))
+            equations_[target].push_back({&part, &assign.right(), nullptr, nullptr, true, &assign.left(), offset});
+    });
 }
 
-void OperandWitness::member(const Symbol& symbol, const std::string& path, const std::string& writerScope) {
-    endpoints_[path] = {&symbol, writerScope};
+void OperandWitness::member(const Symbol& symbol, const std::string& path, const InstanceBodySymbol* writer) {
+    endpoints_[path] = {&symbol, writer};
 }
 
 void OperandWitness::port(const PortSymbol& port, const Expr& actual, const std::string& path) {
@@ -107,25 +123,16 @@ void OperandWitness::port(const PortSymbol& port, const Expr& actual, const std:
     if (!internal || !storageWidth(internal->getType()) || storageWidth(internal->getType()) > 4096)
         return;
     if (port.direction == ArgumentDirection::In)
-        equations_[internal].push_back({nullptr, &actual, nullptr, {}});
+        equations_[internal].push_back({nullptr, &actual, nullptr});
     else if (port.direction == ArgumentDirection::Out) {
         const auto* assignment = actual.as_if<AssignmentExpression>();
         const auto& lhs = assignment ? assignment->left() : actual;
         if (storageWidth(*lhs.type) != storageWidth(internal->getType()))
             return;
-        size_t offset = 0;
-        auto bind = [&](auto& self, const Expr& part) -> void {
-            if (auto* concat = part.as_if<ConcatenationExpression>()) {
-                auto parts = concat->operands();
-                for (auto it = parts.rbegin(); it != parts.rend(); ++it)
-                    self(self, **it);
-            } else {
-                if (auto* target = storage(part))
-                    equations_[target].push_back({&part, nullptr, internal, {}, nullptr, true, &lhs, offset});
-                offset += storageWidth(*part.type);
-            }
-        };
-        bind(bind, lhs);
+        visitLvalue(lhs, 0, [&](const Expr& part, size_t offset) {
+            if (auto* target = storage(part))
+                equations_[target].push_back({&part, nullptr, internal, nullptr, true, &lhs, offset});
+        });
         outputPins_.insert(internal);
     } else
         return;
@@ -416,13 +423,19 @@ bool OperandWitness::proves(const std::string& source, const std::string& dest, 
     if (s == endpoints_.end() || d == endpoints_.end())
         return false;
     const auto* src = s->second.symbol;
-    if (!s->second.writerScope.empty()) {
-        const auto eq = equations_.find(src);
-        if (eq == equations_.end() || eq->second.size() != 1 || eq->second.front().scope != s->second.writerScope)
+    std::vector<bool> owned;
+    if (s->second.writer) {
+        owned = drivers.ownedMemberBits(*src, *s->second.writer);
+        if (std::none_of(owned.begin(), owned.end(), [](bool b) { return b; }))
             return false;
     }
-    Cone cone{*this, drivers, *src};
-    return cone.witness(cone.signal(*d->second.symbol)) || localWitness(*src, *d->second.symbol, drivers);
+    // The word-level evaluator can attribute a change only to a whole source.
+    if (std::all_of(owned.begin(), owned.end(), [](bool b) { return b; })) {
+        Cone cone{*this, drivers, *src};
+        if (cone.witness(cone.signal(*d->second.symbol)))
+            return true;
+    }
+    return localWitness(*src, *d->second.symbol, drivers, owned);
 }
 
 } // namespace connect

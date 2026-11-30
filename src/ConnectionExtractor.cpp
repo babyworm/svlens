@@ -51,6 +51,16 @@ void appendUnique(std::vector<std::string>& dest, const std::vector<std::string>
     }
 }
 
+bool hasInputOperator(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (const auto* conv = expr.as_if<ConversionExpression>())
+        return hasInputOperator(conv->operand());
+    if (const auto* concat = expr.as_if<ConcatenationExpression>())
+        return std::ranges::any_of(concat->operands(), [](const auto* part) { return hasInputOperator(*part); });
+    return expr.kind == ExpressionKind::UnaryOp || expr.kind == ExpressionKind::BinaryOp ||
+           expr.kind == ExpressionKind::ConditionalOp;
+}
+
 bool hasDynamicIndex(std::string_view key) {
     return key.find("[?]") != std::string_view::npos;
 }
@@ -1669,7 +1679,7 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                     const auto& driver = member.as<slang::ast::ContinuousAssignSymbol>();
                     auto [s0, s1] = driver.getDriveStrength();
                     if (!s0 && !s1 && !driver.getDelay())
-                        operandWitness_.assignment(*assignment, scopePath);
+                        operandWitness_.assignment(*assignment);
                     processContinuousAssign(*assignment, scopePath);
                 }
                 break;
@@ -1763,7 +1773,7 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                     }
                 }
                 if (const auto* assignment = continuousAssignments_(member)) {
-                    operandWitness_.assignment(*assignment, scopePath);
+                    operandWitness_.assignment(*assignment);
                     processContinuousAssign(*assignment, scopePath);
                 }
                 break;
@@ -1918,9 +1928,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     if (modportPort.internalSymbol) {
                         const auto& member = modportPort.internalSymbol->as<slang::ast::ValueSymbol>();
                         interfaceMembers_.insert(member.getHierarchicalPath());
-                        operandWitness_.member(member, signalPort.fullPath(),
-                                               signalPort.direction != slang::ast::ArgumentDirection::In ? childPath
-                                                                                                         : "");
+                        operandWitness_.member(
+                            member, signalPort.fullPath(),
+                            signalPort.direction == slang::ast::ArgumentDirection::In ? nullptr : &childInst.body);
                         auto& internalType = member.getType();
                         signalPort.width = internalType.getBitWidth();
                         signalPort.isSigned = internalType.isSigned();
@@ -2027,7 +2037,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     const auto& type = member.as<slang::ast::ValueSymbol>().getType();
                     interfaceMembers_.insert(member.getHierarchicalPath());
                     operandWitness_.member(member.as<slang::ast::ValueSymbol>(), signalPort.fullPath(),
-                                           it->second.written ? childPath : "");
+                                           it->second.written ? &childInst.body : nullptr);
                     signalPort.width = type.getBitWidth();
                     signalPort.isSigned = type.isSigned();
                     graph_.allPorts.push_back(signalPort);
@@ -2137,6 +2147,34 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     rangeBindings_.push_back({pinfo, output, std::move(wire), key, portRight});
                 });
             }
+        }
+
+        if (portSym.kind == slang::ast::SymbolKind::Port && pinfo.direction == slang::ast::ArgumentDirection::In &&
+            hasInputOperator(*expr)) {
+            const auto key = childPath + "::" + pinfo.portName + "#computed_actual";
+            std::vector<std::string> refs;
+            collectDependencyKeys(*expr, scopePath, refs);
+            netMap_[key].push_back({pinfo, false, ConnectionKind::Approximate, /*dependencyOnly=*/true});
+            for (const auto& ref : refs)
+                proceduralDependencies_.emplace_back(ref, key, true);
+            // A mixed concatenation also has ordinary wire operands. Keep their
+            // existing positional or structural bindings below.
+        }
+
+        if (portSym.kind == slang::ast::SymbolKind::Port && pinfo.direction == slang::ast::ArgumentDirection::Out) {
+            // Operators read the containing packed value. A pin bound to a slice
+            // can supply a candidate, but only the actual copy lanes can prove it.
+            std::set<std::string> bases;
+            auto addSelected = [&](const slang::ast::Expression& part) {
+                if (auto wire = resolveWireRange(part, scopePath, flowWidth(part.type)))
+                    bases.insert(wire->baseKey);
+            };
+            auto selections = slang::ast::makeVisitor(
+                [&](auto&, const slang::ast::ElementSelectExpression& part) { addSelected(part); },
+                [&](auto&, const slang::ast::RangeSelectExpression& part) { addSelected(part); });
+            expr->visit(selections);
+            for (const auto& base : bases)
+                netMap_[base].push_back({pinfo, true, ConnectionKind::Approximate, /*dependencyOnly=*/true});
         }
 
         if (resolved.netNames.empty())
@@ -2984,7 +3022,7 @@ void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement
 
             auto& assign = expr.as<slang::ast::AssignmentExpression>();
             if (combinational && exactSingleAssignment)
-                operandWitness_.assignment(assign, scopePath);
+                operandWitness_.assignment(assign);
             if (combinational) {
                 const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
                                        assign.right().kind == slang::ast::ExpressionKind::Concatenation;

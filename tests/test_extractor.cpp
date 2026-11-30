@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -3084,4 +3085,63 @@ TEST_CASE("Extractor: local input valuations respect the enclosing binding", "[e
         return edge.source.fullPath() == "encoded_binding.wrapped.a.q" &&
                edge.dest.fullPath() == "encoded_binding.wrapped.tap.i";
     }));
+}
+
+TEST_CASE("Extractor: attribute computed member and port witnesses to the driving lanes",
+          "[extractor][member-operand-attribution]") {
+    auto design = compileFile("sv/member_operand_attribution.sv");
+    REQUIRE(design);
+    auto check = [&](const std::string& top, const std::map<std::string, std::set<std::string>>& expected) {
+        const auto graph = ConnectionExtractor(*design.compilation, top).extract();
+        for (const auto& [source, sinks] : expected) {
+            CAPTURE(top, source);
+            std::set<std::string> actual;
+            for (const auto& edge : graph.connections) {
+                if (edge.source.fullPath() == top + "." + source) {
+                    CHECK(edge.kind == ConnectionKind::Approximate);
+                    CHECK_FALSE(edge.sourceBits);
+                    CHECK_FALSE(edge.destBits);
+                    actual.insert(edge.dest.fullPath().substr(top.size() + 1));
+                }
+            }
+            CHECK(actual == sinks);
+        }
+    };
+    SECTION("only written member lanes can witness a cofactor") {
+        check("attributed_members", {
+                                        {"whole.p.data", {"ra.p.inverted", "ra.p.even", "ra.p.odd"}},
+                                        {"split_driver.p.data", {"rb.p.inverted", "rb.p.even", "rb.p.odd"}},
+                                        {"sampled.p.data", {"rc.p.inverted", "rc.p.even", "rc.p.odd"}},
+                                        {"comb_driver.p.data", {"re.p.inverted", "re.p.even", "re.p.odd"}},
+                                        {"even_writer.p.data", {"rm.p.inverted", "rm.p.even"}},
+                                        {"odd_writer.p.data", {"rm.p.inverted", "rm.p.odd"}},
+                                    });
+    }
+    SECTION("inline operators use the same witness as named equations") {
+        check("attributed_actuals",
+              {
+                  {"data_pin.q", {"named_sink.i", "inline_sink.i", "gated.i", "both.i", "decision.i", "same_arms.i"}},
+                  {"select_pin.q", {"gated.i", "mixed.i", "both.i", "decision.i"}},
+              });
+    }
+    SECTION("plain concatenation lanes retain their structural binding") {
+        check("attributed_plain_lane", {
+                                           {"latch_pin.q", {"named_sink.i", "inline_sink.i"}},
+                                           {"data_pin.q", {"named_sink.i", "inline_sink.i"}},
+                                       });
+    }
+    SECTION("disjoint concatenated output actuals preserve producer ownership") {
+        check("attributed_scatter", {
+                                        {"even_pin.q", {"named_sink.i", "mixed.i"}},
+                                        {"odd_pin.q", {"inline_odd.i"}},
+                                    });
+    }
+    SECTION("a concatenated output feeds only the live capturing wrapper") {
+        check("attributed_split_port", {
+                                           {"constant_lane.ff.q", {}},
+                                           {"live_lane.ff.q", {"live_lane.sink.i"}},
+                                           {"alias_constant.ff.q", {}},
+                                           {"alias_live.ff.q", {"alias_live.sink.i"}},
+                                       });
+    }
 }

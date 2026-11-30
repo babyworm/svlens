@@ -11,6 +11,8 @@ using namespace slang::ast;
 void InputDrivers::collect(const InstanceSymbol& top) {
     writes_.clear();
     backdriven_.clear();
+    memberWrites_.clear();
+    const InstanceBodySymbol* owner = nullptr;
     // Net ports can collapse electrically. A writer on the receiving end
     // invalidates directional substitution, including through nested ports.
     struct NetPort {
@@ -24,16 +26,26 @@ void InputDrivers::collect(const InstanceSymbol& top) {
     slang::BumpAllocator scratch;
     auto targets = [&](const Expression& target, auto&& visit) {
         LSPUtilities::expandIndirectLSPs(scratch, target, context,
-                                         [&](const ValueSymbol& symbol, const Expression&, bool written) {
+                                         [&](const ValueSymbol& symbol, const Expression& lsp, bool written) {
                                              if (written)
-                                                 visit(symbol);
+                                                 visit(symbol, lsp);
                                          });
     };
     auto mark = [&](const Expression& target) {
-        targets(target, [&](const ValueSymbol& symbol) {
+        targets(target, [&](const ValueSymbol& symbol, const Expression& lsp) {
             auto& sites = writes_[&symbol];
             if (std::find(sites.begin(), sites.end(), &target) == sites.end())
                 sites.push_back(&target);
+            const auto* body = symbol.getParentScope()->getContainingInstance();
+            const auto& type = symbol.getType();
+            if (!body || body->getDefinition().definitionKind != DefinitionKind::Interface || !type.isIntegral() ||
+                type.getBitWidth() > 4096)
+                return;
+            auto bounds = LSPUtilities::getBounds(lsp, context, type);
+            if (bounds && bounds->second < type.getBitWidth())
+                memberWrites_[&symbol].push_back({owner, bounds->first, bounds->second});
+            else
+                memberWrites_[&symbol].push_back({nullptr, 0, type.getBitWidth() - 1});
         });
     };
 
@@ -65,7 +77,7 @@ void InputDrivers::collect(const InstanceSymbol& top) {
                 const auto* formal = port->internalSymbol ? port->internalSymbol->as_if<NetSymbol>() : nullptr;
                 if (!formal && port->internalSymbol)
                     continue;
-                targets(target, [&](const ValueSymbol& symbol) {
+                targets(target, [&](const ValueSymbol& symbol, const Expression&) {
                     if (const auto* external = symbol.as_if<NetSymbol>()) {
                         if (!formal || port->direction == ArgumentDirection::InOut)
                             backdriven_.insert(external);
@@ -76,12 +88,15 @@ void InputDrivers::collect(const InstanceSymbol& top) {
                     }
                 });
             }
+            const auto* enclosing = owner;
+            owner = &inst.body;
             self.visitDefault(inst);
+            owner = enclosing;
         },
         [&](auto& self, const PrimitiveInstanceSymbol& prim) {
             if (prim.primitiveType.primitiveKind == PrimitiveSymbol::BiDiSwitch) {
                 for (const auto* expr : prim.getPortConnections())
-                    targets(*expr, [&](const ValueSymbol& s) { backdriven_.insert(&s); });
+                    targets(*expr, [&](const ValueSymbol& s, const Expression&) { backdriven_.insert(&s); });
             }
             self.visitDefault(prim);
         },
@@ -135,6 +150,20 @@ std::span<const Expression* const> InputDrivers::writes(const ValueSymbol& symbo
     if (auto it = writes_.find(&symbol); it != writes_.end())
         return it->second;
     return {};
+}
+
+std::vector<bool> InputDrivers::ownedMemberBits(const ValueSymbol& symbol, const InstanceBodySymbol& owner) const {
+    auto it = memberWrites_.find(&symbol);
+    if (it == memberWrites_.end())
+        return {};
+    std::vector<bool> owned(symbol.getType().getBitWidth()), other(owned.size());
+    for (const auto& write : it->second) {
+        auto& mask = write.owner == &owner ? owned : other;
+        std::fill(mask.begin() + write.first, mask.begin() + write.last + 1, true);
+    }
+    for (size_t i = 0; i < owned.size(); ++i)
+        owned[i] = owned[i] && !other[i];
+    return owned;
 }
 
 const ValueSymbol* InputDrivers::floatingSource(const Expression& actual) const {

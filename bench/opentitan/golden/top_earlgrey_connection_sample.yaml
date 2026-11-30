@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: ce499d5d46c4cc711581b5ea6cff65d6e21810128e22e91faf3354871a1d5f9f
+population_sha256: 4b4dbd31e7c0e7ec9572fd6cac309a54b21cd20b5221f2963a1bc3b638dffde3
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -45,6 +45,10 @@ labels:
     verdict: confirmed
     evidence: tlul_adapter_reg.sv:26; prim_subreg.sv:17; spi_device_reg_top.sv:12668,150,12712,12714,12751
     note: The register decode permits the sampled address. Changing we_o changes the we output in the checked local input pair.
+  - id: 0008c1f8616912c8
+    verdict: confirmed
+    evidence: alert_handler_reg_top.sv:50,52,102,7451,7456,11118
+    note: For a selected LOC_ALERT_CLASS_4 write with the register enabled, the integrity error changes reg_error and suppresses the inline write-enable input.
   - id: 0009b4f6de6f85fa
     verdict: confirmed
     evidence: tlul_adapter_reg.sv:29; prim_subreg.sv:17; alert_handler_reg_top.sv:9997,102,10118,10290,10404
@@ -52,10 +56,6 @@ labels:
   - id: 0011fdec103b0663
     verdict: confirmed
     evidence: tlul_cmd_intg_chk.sv:16; prim_subreg.sv:17; usbdev_reg_top.sv:6078,150,6098,6115,6128
-    note: The register decode permits the sampled address. Changing err_o changes the we output in the checked local input pair.
-  - id: 0012cc695c330bf4
-    verdict: confirmed
-    evidence: tlul_cmd_intg_chk.sv:16; prim_subreg_ext.sv:11; csrng_reg_top.sv:1613,102,1637,1640,1657
     note: The register decode permits the sampled address. Changing err_o changes the we output in the checked local input pair.
   - id: 0000184e8b06eb11
     verdict: confirmed

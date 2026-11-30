@@ -71,7 +71,7 @@ void OperandWitness::procedure(const ProceduralBlockSymbol& block) {
     if (straightLine(straightLine, timed->stmt)) {
         for (auto* a : captures)
             equations_[wholeValue(a->left())].push_back(
-                {&a->left(), &a->right(), nullptr, {}, &edge->expr, edge->edge == EdgeKind::PosEdge});
+                {&a->left(), &a->right(), nullptr, &edge->expr, edge->edge == EdgeKind::PosEdge});
     }
 }
 
@@ -82,6 +82,7 @@ struct OperandWitness::LocalProof {
     const OperandWitness& model;
     const InputDrivers& drivers;
     const InstanceBodySymbol& scope;
+    const Symbol* memberSource;
     EvalContext context{scope};
     WitnessDecisionDiagram dd;
     enum Mode { Consumer, Producer, Capture };
@@ -707,7 +708,7 @@ struct OperandWitness::LocalProof {
                 // A port can encode correlated bits even when it is the
                 // only external interface in the tuple. Substitute its known
                 // combinational writers, including disjoint partial assignments.
-                if (view.width > 1 && functionOfInputs(*view.symbol)) {
+                if (storageWidth(view.symbol->getType()) > 1 && functionOfInputs(*view.symbol)) {
                     auto bits = signal(*view.symbol, m);
                     if (view.start + view.width > bits.size())
                         return {};
@@ -762,7 +763,7 @@ struct OperandWitness::LocalProof {
                 net->getDelay() || net->getDriveStrength().first || net->getDriveStrength().second)
                 return result;
         }
-        if (m == Consumer && (model.outputPins_.contains(&s) || (owner == &scope && input))) {
+        if (m == Consumer && (&s == memberSource || model.outputPins_.contains(&s) || (owner == &scope && input))) {
             result = pins(s);
         } else if (model.inputs_.contains(&s) ||
                    (input && (owner == &scope || (m != Consumer && owner == parent(&scope))))) {
@@ -850,7 +851,7 @@ struct OperandWitness::LocalProof {
 
     // Both valuations fix every other interface bit used by this sink bit.
     // A nonzero producer predicate certifies a simultaneous legal valuation.
-    bool witness(const Symbol& source, const Symbol& dest) {
+    bool witness(const Symbol& source, const Symbol& dest, const std::vector<bool>& owned) {
         work = 0;
         auto output = signal(dest, Consumer);
         auto found = cut.find(&source);
@@ -861,7 +862,10 @@ struct OperandWitness::LocalProof {
             if (f < 2)
                 continue;
             selectOutput(f);
-            for (Bit x : sourceBits) {
+            for (size_t i = 0; i < sourceBits.size(); ++i) {
+                if (!owned.empty() && !owned[i])
+                    continue;
+                Bit x = sourceBits[i];
                 if (x < 2)
                     continue;
                 auto v = dd.node(x).variable;
@@ -1097,10 +1101,12 @@ struct OperandWitness::LocalProof {
     }
 };
 
-bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, const InputDrivers& drivers) const {
+bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, const InputDrivers& drivers,
+                                  const std::vector<bool>& owned) const {
     auto* s = source.getParentScope()->getContainingInstance();
     auto* d = dest.getParentScope()->getContainingInstance();
-    if (!s || !d || !outputPins_.contains(&source))
+    const auto* member = owned.empty() ? nullptr : &source;
+    if (!s || !d || (!member && !outputPins_.contains(&source)))
         return false;
     std::unordered_set<const InstanceBodySymbol*> ancestors;
     d = parent(d);
@@ -1110,9 +1116,10 @@ bool OperandWitness::localWitness(const Symbol& source, const Symbol& dest, cons
         d = parent(d);
     if (!d)
         return false;
-    if (!local_ || &local_->scope != d || local_->dd.full() || local_->work > LocalProof::workLimit)
-        local_.reset(new LocalProof{*this, drivers, *d});
-    return local_->witness(source, dest);
+    if (!local_ || &local_->scope != d || local_->memberSource != member || local_->dd.full() ||
+        local_->work > LocalProof::workLimit)
+        local_.reset(new LocalProof{*this, drivers, *d, member});
+    return local_->witness(source, dest, owned);
 }
 
 } // namespace connect

@@ -1316,9 +1316,14 @@ std::string leafOf(const std::string& path) {
     return dot == std::string::npos ? path : path.substr(dot + 1);
 }
 
+bool isCaptureReset(const FFNode& dest, const std::string& name) {
+    const std::string leaf = leafOf(name);
+    return (dest.reset && leaf == leafOf(dest.reset->hier_path)) || ClockTreeAnalyzer::isResetName(leaf);
+}
+
 // What a capture-condition leaf is, seen from one crossing's destination.
 enum class GuardLeaf {
-    Synced,  // stage >= 2 of a synchronizer from the crossing's source domain
+    Synced,  // stage >= 2 of an eligible synchronizer
     Local,   // destination-domain flop that receives no crossing, or its reset
     Unknown, // anything else: another crossing, another domain, an input port
 };
@@ -1332,13 +1337,40 @@ struct GuardJudge {
         const FFNode* ff;
         const GuardExpr* logic; // a computed net's driver logic
     };
+    const FFNode& dest;
+    const std::unordered_map<std::string, const FFNode*>& ff_by_path;
+    const std::unordered_set<std::string>& ambiguous_ff_paths;
     std::function<GuardLeaf(const FFNode*)> classify;
-    std::function<Resolved(const GuardExpr&)> resolve;
+    bool ignore_reset_names = false;
 
     Resolved leaf(const GuardExpr& e) const {
+        if (ignore_reset_names && isCaptureReset(dest, e.name))
+            return {GuardLeaf::Local, nullptr, nullptr};
         if (e.ff)
             return {classify(e.ff), e.ff, nullptr};
-        return resolve(e);
+        const auto& name = e.name;
+        if (e.hierarchical) {
+            const auto ff = ff_by_path.find(name);
+            if (ff != ff_by_path.end() && !ambiguous_ff_paths.contains(name))
+                return {classify(ff->second), ff->second, nullptr};
+            return {GuardLeaf::Unknown, nullptr, nullptr};
+        }
+        if (dest.reset && name == leafOf(dest.reset->hier_path))
+            return {GuardLeaf::Local, nullptr, nullptr};
+        // Resolve the name within the FF's own module scope.
+        for (std::string scope = dest.hier_path.substr(0, dest.hier_path.rfind('.')); !scope.empty();) {
+            if (auto ff = ff_by_path.find(scope + "." + name); ff != ff_by_path.end())
+                return {classify(ff->second), ff->second, nullptr};
+            if (scope == dest.module_path)
+                break;
+            auto dot = scope.rfind('.');
+            if (dot == std::string::npos)
+                break;
+            scope.resize(dot);
+        }
+        if (auto logic = dest.capture_condition_sources.find(name); logic != dest.capture_condition_sources.end())
+            return {GuardLeaf::Unknown, nullptr, &logic->second};
+        return {GuardLeaf::Unknown, nullptr, nullptr};
     }
 
     template <typename Pred> static bool all(const std::vector<GuardExpr>& v, Pred pred) {
@@ -1560,8 +1592,6 @@ void SyncVerifier::detectQualifiedCrossings() {
         if (dest_it == ff_by_path_.end())
             continue;
         const FFNode* dest = dest_it->second;
-        const std::string reset_leaf = dest->reset ? leafOf(dest->reset->hier_path) : std::string{};
-        const std::string scope = dest->hier_path.substr(0, dest->hier_path.rfind('.'));
         // A synchronizer stage >= 2 from the capture's source domain, clocked
         // with the destination.
         auto syncedEnable = [&](const FFNode* ff) -> const SyncedEnable* {
@@ -1571,37 +1601,12 @@ void SyncVerifier::detectQualifiedCrossings() {
                 return nullptr;
             return &enable->second;
         };
-        GuardJudge judge;
-        judge.classify = [&](const FFNode* ff) {
+        const auto classify = [&](const FFNode* ff) {
             if (syncedEnable(ff))
                 return GuardLeaf::Synced;
             return ff->domain == dest->domain && !crossing_dests.contains(ff) ? GuardLeaf::Local : GuardLeaf::Unknown;
         };
-        judge.resolve = [&](const GuardExpr& e) -> GuardJudge::Resolved {
-            const auto& name = e.name;
-            if (e.hierarchical) {
-                const auto ff = ff_by_path_.find(name);
-                if (ff != ff_by_path_.end() && !ambiguous_ff_paths_.contains(name))
-                    return {judge.classify(ff->second), ff->second, nullptr};
-                return {GuardLeaf::Unknown, nullptr, nullptr};
-            }
-            if (name == reset_leaf)
-                return {GuardLeaf::Local, nullptr, nullptr};
-            // Resolve the name within the FF's own module scope.
-            for (std::string level = scope; !level.empty();) {
-                if (auto ff = ff_by_path_.find(level + "." + name); ff != ff_by_path_.end())
-                    return {judge.classify(ff->second), ff->second, nullptr};
-                if (level == dest->module_path)
-                    break;
-                auto dot = level.rfind('.');
-                if (dot == std::string::npos)
-                    break;
-                level.resize(dot);
-            }
-            if (auto logic = dest->capture_condition_sources.find(name); logic != dest->capture_condition_sources.end())
-                return {GuardLeaf::Unknown, nullptr, &logic->second};
-            return {GuardLeaf::Unknown, nullptr, nullptr};
-        };
+        const GuardJudge judge{*dest, ff_by_path_, ambiguous_ff_paths_, classify};
         // The flop loads when any of its load paths is taken; that condition
         // must only hold while a synchronized stage enables it: `v2 & lq`
         // qualifies, `v2 | lq` does not.
@@ -1727,7 +1732,11 @@ void SyncVerifier::detectSyncConvergence() {
         size_t crossing;
         const ClockDomain* source_domain;
     };
+    const auto asynchronous = [&](const ClockDomain* a, const ClockDomain* b) {
+        return a->source && b->source && (clock_db_ ? clock_db_->isAsynchronous(a, b) : a->source != b->source);
+    };
     std::unordered_map<const FFNode*, std::vector<Arrival>> arrivals;
+    std::unordered_map<const FFNode*, std::vector<Arrival>> synced_stages;
     for (size_t i = 0; i < crossings_.size(); ++i) {
         const auto& c = crossings_[i];
         if (!isSynchronizedType(c.sync_type) || !c.source_domain || !c.dest_domain)
@@ -1740,6 +1749,17 @@ void SyncVerifier::detectSyncConvergence() {
         const auto chain = syncChain(it->second);
         if (chain.size() < 2)
             continue;
+        if (asynchronous(c.source_domain, c.dest_domain)) {
+            for (size_t stage = 1; stage < chain.size(); ++stage) {
+                const auto* ff = chain[stage];
+                // A single-data-input load with an enable may look like the
+                // next sync stage to the chain walker. Its input is the arrival.
+                if (std::any_of(ff->capture_conditions.begin(), ff->capture_conditions.end(),
+                                [&](const auto& name) { return !isCaptureReset(*ff, name); }))
+                    break;
+                synced_stages[ff].push_back({i, c.source_domain});
+            }
+        }
         auto out = edges_from_.find(chain.back());
         if (out == edges_from_.end())
             continue;
@@ -1757,26 +1777,76 @@ void SyncVerifier::detectSyncConvergence() {
                 arrivals[edge->dest].push_back({i, c.source_domain});
         }
     }
+    const auto report = [&](const FFNode& consumer, size_t crossing) {
+        auto& c = crossings_[crossing];
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+            return;
+        if (c.category == ViolationCategory::Info) {
+            c.category = ViolationCategory::Caution;
+            c.severity = Severity::Medium;
+            c.id = "CAUTION-" + std::to_string(++caution_counter_);
+        }
+        c.rule = "Ac_conv03";
+        c.recommendation = "[Ac_conv03] Synchronized signals from different source domains converge in " +
+                           consumer.hier_path +
+                           "; their relative timing is undefined. Synchronize them as one group in a "
+                           "common domain, or verify the logic tolerates any arrival order.";
+    };
     for (const auto& [consumer, list] : arrivals) {
         std::unordered_set<const ClockSource*> sources;
         for (const auto& a : list)
             sources.insert(a.source_domain->source);
         if (sources.size() < 2)
             continue;
-        for (const auto& a : list) {
-            auto& c = crossings_[a.crossing];
-            if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
-                continue;
-            if (c.category == ViolationCategory::Info) {
-                c.category = ViolationCategory::Caution;
-                c.severity = Severity::Medium;
-                c.id = "CAUTION-" + std::to_string(++caution_counter_);
+        for (const auto& a : list)
+            report(*consumer, a.crossing);
+    }
+    if (synced_stages.empty())
+        return;
+
+    // The FF edges describe data reads. With one non-constant load, any
+    // incoming data edge belongs to the same assignment as its load guard.
+    std::unordered_map<const FFNode*, std::vector<Arrival>> guarded_loads;
+    for (const auto& edge : edges_) {
+        if (!edge.source || !edge.dest || edge.source->domain != edge.dest->domain ||
+            edge.dest->load_guards.size() != 1 || edge.dest->load_guards.front().args.empty())
+            continue;
+        if (auto stage = synced_stages.find(edge.source); stage != synced_stages.end()) {
+            auto& data = guarded_loads[edge.dest];
+            data.insert(data.end(), stage->second.begin(), stage->second.end());
+        }
+    }
+    for (const auto& consumer : ff_nodes_) {
+        const auto data = guarded_loads.find(consumer.get());
+        if (data == guarded_loads.end())
+            continue;
+        const auto classify = [&](const FFNode* ff) {
+            if (ff->domain != consumer->domain)
+                return GuardLeaf::Unknown;
+            if (ff != consumer.get() && !isCaptureReset(*consumer, ff->hier_path) && synced_stages.contains(ff))
+                return GuardLeaf::Synced;
+            return GuardLeaf::Local;
+        };
+        const GuardJudge judge{*consumer, ff_by_path_, ambiguous_ff_paths_, classify, true};
+        const auto& load = consumer->load_guards.front();
+        if (!judge.known(load))
+            continue;
+        const auto verdict = judge.enables(load, true);
+        if (!verdict.ok || verdict.vacuous)
+            continue;
+        std::vector<std::pair<const FFNode*, std::string>> guard_stages;
+        judge.syncedLeaves(load, guard_stages);
+        for (const auto& [stage, via] : guard_stages) {
+            for (const auto& guard : synced_stages.at(stage)) {
+                for (const auto& arrival : data->second) {
+                    if (!asynchronous(arrival.source_domain, guard.source_domain))
+                        continue;
+                    if (crossings_[arrival.crossing].rule != "Ac_conv03")
+                        report(*consumer, arrival.crossing);
+                    if (crossings_[guard.crossing].rule != "Ac_conv03")
+                        report(*consumer, guard.crossing);
+                }
             }
-            c.rule = "Ac_conv03";
-            c.recommendation = "[Ac_conv03] Synchronized signals from different source domains converge in " +
-                               consumer->hier_path +
-                               "; their relative timing is undefined. Synchronize them as one group in a "
-                               "common domain, or verify the logic tolerates any arrival order.";
         }
     }
 }

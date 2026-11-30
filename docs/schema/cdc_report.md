@@ -209,9 +209,13 @@ and data stability obligations of bundled-data protocols.
   register copies it directly under a recognized synchronized enable.
   The crossing keeps its `mux_sync` classification and becomes a caution.
 
-These checks cover specific elaborated register updates. They do not prove
-request reachability, eventual ACK, or the stability of arbitrary payload
-logic.
+These checks cover specific elaborated register updates. Request reachability,
+eventual ACK, and general payload stability require protocol verification.
+
+`Ac_conv03` also covers a destination FF whose single runtime data load
+combines independently synchronized data with a synchronized load guard.
+The detector requires distinct asynchronous source domains and resolved
+synchronizer stages in the destination domain.
 
 The `prim_sync_reqack` ACK-needs-REQ property is emitted only for a recognized
 `src_req_q` FF crossing into the primitive's first `req_sync` stage, with

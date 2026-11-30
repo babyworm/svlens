@@ -606,6 +606,45 @@ endmodule
     CHECK(sameDomain.count("Ac_conv03") == 0);
 }
 
+TEST_CASE("CDC structural: guarded synchronized data loads converge at the capture FF", "[cdc][structural][conv]") {
+    const auto check = [](const std::string& clock, const std::string& capture, bool converges) {
+        CAPTURE(clock, capture);
+        const auto run = runCdc("conv03_guard", "top", kSync2 + R"(
+module top(input logic clk_a, clk_b, clk_c, rst_n, x, y, output logic out, other);
+  logic data_src, ctrl_src, data_sync, ctrl_sync;
+  always_ff @(posedge clk_a) data_src <= x;
+  always_ff @(posedge )" + clock + R"() ctrl_src <= y;
+  sync2 u_data(.clk(clk_b), .rst_n, .d(data_src), .q(data_sync));
+  sync2 u_ctrl(.clk(clk_b), .rst_n, .d(ctrl_src), .q(ctrl_sync));
+  wire gate = !ctrl_sync;
+  wire rst_sync_n = ctrl_sync;
+  always_ff @(posedge clk_b) begin
+    )" + capture + R"(
+  end
+endmodule
+)");
+        CHECK(run.count("Ac_conv03") == (converges ? 2 : 0));
+        for (const auto& [source, sync] :
+             {std::pair{"top.data_src", "top.u_data.m"}, std::pair{"top.ctrl_src", "top.u_ctrl.m"}}) {
+            const auto* crossing = run.find(source, sync);
+            REQUIRE(crossing);
+            if (converges) {
+                CHECK(crossing->rule == "Ac_conv03");
+                CHECK(crossing->category == Category::Caution);
+                CHECK(crossing->recommendation.find("top.out;") != std::string::npos);
+            }
+        }
+    };
+
+    check("clk_c", "if (ctrl_sync) out <= data_sync; other <= ctrl_sync;", true);
+    check("clk_c", "if (gate) out <= data_sync; other <= ctrl_sync;", true);
+    check("clk_c", "if (ctrl_sync) out <= data_sync; else out <= 1'b0; other <= ctrl_sync;", true);
+    check("clk_a", "if (ctrl_sync) out <= data_sync; other <= ctrl_sync;", false);
+    check("clk_c", "out <= data_sync; if (ctrl_sync) other <= y;", false);
+    check("clk_c", "if (ctrl_sync) out <= y; out <= data_sync; other <= ctrl_sync;", false);
+    check("clk_c", "if (!rst_sync_n) out <= 1'b0; else out <= data_sync; other <= ctrl_sync;", false);
+}
+
 TEST_CASE("CDC structural: comb-driven clocks with non-clock names are Ac_cdc05", "[cdc][structural][clock]") {
     const auto mux = runCdc("clkmux_bad", "top", R"(
 module top(input logic clk_a, clk_b, sel, rst_n, x, output logic z);

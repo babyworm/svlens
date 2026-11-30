@@ -4,12 +4,19 @@ Updated December 1, 2026
 
 ## December 1 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 217
+The default CLI passes 249 public-tool mutant/control comparisons and 221
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
 and unpacked array lanes. The Earlgrey sample and control experiments are
 recorded in the [benchmark results](benchmarks/opentitan-2026-11-30.md).
+
+Four additional SpyGlass-style fault pairs cover premature request release,
+free-running data during an ACK wait, a changing payload under a synchronized
+capture enable, and reconvergence through a synchronized load guard. Each
+pair requires its exact caution on the mutant and zero corresponding
+findings on the control. The models exercise the CDC defect classes described
+in the [Synopsys VC SpyGlass CDC datasheet](https://www.synopsys.com/content/dam/synopsys/verification/datasheets/vc-spyglass-cdc-ds.pdf).
 
 ## Summary
 

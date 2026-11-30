@@ -3694,5 +3694,21 @@
     "require_clean_control": true
    }
   ]
+ },
+ {
+  "family": "guarded-load-convergence",
+  "cases": [
+   {
+    "id": "Ac_conv03_guarded_load",
+    "rule": "Ac_conv03",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ac_conv03_guarded_load_bad.sv",
+    "control": "spyglass/cdc/ac_conv03_guarded_load_ok.sv",
+    "sdc": "spyglass/cdc/async_abc.sdc",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_conv03",
+    "require_clean_control": true
+   }
+  ]
  }
 ]

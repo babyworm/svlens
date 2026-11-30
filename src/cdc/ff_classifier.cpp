@@ -16,6 +16,7 @@
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
 #include "slang/ast/Expression.h"
+#include "slang/ast/EvalContext.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/SemanticFacts.h"
@@ -249,6 +250,84 @@ static HighBitUpdate updateWhenHigh(const slang::ast::Statement& stmt, const sla
             return HighBitUpdate::Clear;
     }
     return HighBitUpdate::Unknown;
+}
+
+static const slang::ast::Statement& unwrapSingleStatement(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    if (const auto* block = stmt.as_if<BlockStatement>(); block && block->blockKind == StatementBlockKind::Sequential)
+        return unwrapSingleStatement(block->body);
+    if (const auto* list = stmt.as_if<StatementList>(); list && list->list.size() == 1)
+        return unwrapSingleStatement(*list->list.front());
+    return stmt;
+}
+
+static const slang::ast::Expression* wholeRegisterUpdate(const slang::ast::Statement& stmt,
+                                                         const slang::ast::Symbol& reg) {
+    using namespace slang::ast;
+    const auto* expr = unwrapSingleStatement(stmt).as_if<ExpressionStatement>();
+    const auto* assign = expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+    if (!assign || !assign->isNonBlocking() || assign->isCompound() || assign->timingControl)
+        return nullptr;
+    const auto* lhs = assign->left().as_if<NamedValueExpression>();
+    return lhs && &lhs->symbol == &reg ? &assign->right() : nullptr;
+}
+
+static bool changesEveryCycle(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& reg,
+                              const SensitivityInfo& sensitivity, const std::vector<EventInfo>& events,
+                              const slang::ast::Symbol& owner) {
+    using namespace slang::ast;
+    const auto* body = &unwrapSingleStatement(stmt);
+    EvalContext context(owner);
+    if (sensitivity.reset_is_async && events.size() == 2 && !sensitivity.reset_path.empty()) {
+        const auto* cond = body->as_if<ConditionalStatement>();
+        if (!cond || !cond->ifFalse || cond->conditions.size() != 1 || cond->conditions.front().pattern)
+            return false;
+        const auto* resetTest = &cond->conditions.front().expr->unwrapImplicitConversions();
+        if (sensitivity.reset_polarity == ResetSignal::Polarity::ActiveLow) {
+            const auto* inverted = resetTest->as_if<UnaryExpression>();
+            if (!inverted || inverted->op != UnaryOperator::LogicalNot)
+                return false;
+            resetTest = &inverted->operand();
+        }
+        const auto* resetValue = wholeRegisterUpdate(cond->ifTrue, reg);
+        if (eventSignalPath(*resetTest) != sensitivity.reset_path || !resetValue)
+            return false;
+        const auto value = resetValue->eval(context);
+        if (!value.isInteger() || value.hasUnknown())
+            return false;
+        body = cond->ifFalse;
+    } else if (events.size() != 1 || !sensitivity.reset_name.empty()) {
+        return false;
+    } else if (reg.getType().isFourState()) {
+        const auto* init = reg.getInitializer();
+        const auto value = init ? init->eval(context) : slang::ConstantValue{};
+        if (!value.isInteger() || value.hasUnknown())
+            return false;
+    }
+
+    const auto* next = wholeRegisterUpdate(*body, reg);
+    if (!next)
+        return false;
+    auto isRegister = [&](const Expression& operand) {
+        const auto* rhs = operand.unwrapImplicitConversions().as_if<NamedValueExpression>();
+        return rhs && &rhs->symbol == &reg;
+    };
+    const auto& rhs = next->unwrapImplicitConversions();
+    if (const auto* invert = rhs.as_if<UnaryExpression>())
+        return invert->op == UnaryOperator::BitwiseNot && isRegister(invert->operand());
+    const auto* step = rhs.as_if<BinaryExpression>();
+    if (!step || (step->op != BinaryOperator::Add && step->op != BinaryOperator::Subtract))
+        return false;
+    const Expression* delta = nullptr;
+    if (isRegister(step->left()))
+        delta = &step->right();
+    else if (step->op == BinaryOperator::Add && isRegister(step->right()))
+        delta = &step->left();
+    if (!delta)
+        return false;
+    const auto value = delta->eval(context);
+    return value.isInteger() && !value.hasUnknown() &&
+           bool(value.integer().resize(reg.getType().getBitWidth()) != slang::SVInt(0));
 }
 
 // Collect variable names assigned in a statement (the FF registers) with fanin info
@@ -625,6 +704,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         }
                     }
 
+                    bool directDataLoad = true;
                     // Populate fanin_signals from all assignments to this variable
                     for (auto& ai : assign_infos) {
                         if (ai.lhs_name == var_name) {
@@ -643,16 +723,25 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             // (`q <= q`) loads only the flop itself.
                             const bool loads = std::any_of(rhsSignals.begin(), rhsSignals.end(),
                                                            [&](const std::string& rhs) { return rhs != var_name; });
-                            if (loads)
+                            if (loads) {
                                 ff->load_guards.push_back(ai.path_guard);
+                                const auto& value = ai.rhs->unwrapImplicitConversions();
+                                directDataLoad &= value.kind == slang::ast::ExpressionKind::NamedValue &&
+                                                  value.type->getBitWidth() == ff->width;
+                            }
                         }
                     }
+                    ff->direct_data_load = directDataLoad && !ff->load_guards.empty() && ff->fanin_signals.size() == 1;
                     const auto referencesSelf = [&](const std::vector<std::string>& signals) {
                         return std::find(signals.begin(), signals.end(), var_name) != signals.end();
                     };
                     if (reg && ff->width == 1 && !ff->load_guards.empty() &&
                         (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
                         ff->self_clearing = updateWhenHigh(*inner_stmt, *reg) == HighBitUpdate::Clear;
+                    if (reg && referencesSelf(ff->fanin_signals) &&
+                        reg->as<slang::ast::VariableSymbol>().getType().isIntegral())
+                        ff->free_running_update =
+                            changesEveryCycle(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block);
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its

@@ -192,6 +192,27 @@ including generated arrays. This checks pointer gating, not FIFO full/empty
 logic, data stability, throughput, or CDC safety. Other FIFO records remain
 documentation-only unless a separately qualified assertion applies.
 
+### Static caller checks for CDC protocols
+
+The CDC report can flag three caller patterns derived from the request hold
+and data stability obligations of bundled-data protocols.
+
+- `Ac_handshake01` reports a directly connected request register that
+  clears itself on the next source edge or toggles every cycle. The check
+  requires an asynchronous `prim_sync_reqack` or `prim_sync_reqack_data`
+  instance with `EnReqStabA=1`.
+- `Ac_handshake02` reports a free-running payload register connected to
+  the source-to-destination, unbuffered `data_i` of
+  `prim_sync_reqack_data`. Inversion and a nonzero constant arithmetic
+  step, evaluated at the register width, establish a changing value.
+- `Ac_datahold01a` reports the same kind of payload when a destination
+  register copies it directly under a recognized synchronized enable.
+  The crossing keeps its `mux_sync` classification and becomes a caution.
+
+These checks cover specific elaborated register updates. They do not prove
+request reachability, eventual ACK, or the stability of arbitrary payload
+logic.
+
 The `prim_sync_reqack` ACK-needs-REQ property is emitted only for a recognized
 `src_req_q` FF crossing into the primitive's first `req_sync` stage, with
 single-bit source/destination FFs, known destination clock, and matching

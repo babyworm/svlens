@@ -1631,6 +1631,19 @@ void SyncVerifier::detectQualifiedCrossings() {
                            qualifier_name + ". Keep the data stable while the enable is asserted.";
         c.rationale = "The destination FF only loads while a multi-flop synchronized enable from the same "
                       "source domain is asserted (MCP / enable synchronizer).";
+        const auto source = ff_by_path_.find(c.source_signal);
+        if (c.relationship == "asynchronous" && dest->direct_data_load && source != ff_by_path_.end() &&
+            source->second->free_running_update && source->second->width == dest->width &&
+            source->second->module_path == dest->module_path &&
+            dest->fanin_signals.front() == leafOf(c.source_signal)) {
+            c.category = ViolationCategory::Caution;
+            c.severity = Severity::Medium;
+            c.id = "CAUTION-" + std::to_string(++caution_counter_);
+            c.rule = "Ac_datahold01a";
+            c.recommendation = "[Ac_datahold01a] The synchronized enable controls when the destination captures, "
+                               "but the source register changes on every non-reset source edge. Hold the payload "
+                               "until the destination captures it, or use a handshaked transfer.";
+        }
         qualified.insert(static_cast<size_t>(&c - crossings_.data()));
     }
 

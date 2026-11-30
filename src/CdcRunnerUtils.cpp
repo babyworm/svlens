@@ -18,6 +18,7 @@
 #include <slang/ast/symbols/PortSymbols.h>
 #include <slang/ast/types/Type.h>
 #include <slang/ast/Expression.h>
+#include <slang/ast/expressions/MiscExpressions.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -63,55 +64,133 @@ const std::unordered_set<std::string>& defaultSafeSyncCells() {
     return kCells;
 }
 
-std::optional<sv_cdccheck::ReqAckDataContract>
-reqAckDataContract(const slang::ast::InstanceSymbol& child, const std::string& path,
-                   const std::unordered_set<std::string>& connectedPorts) {
-    auto parameterValue = [&](std::string_view name) -> std::optional<uint64_t> {
-        for (const auto* parameter : child.body.getParameters()) {
-            if (!parameter || parameter->symbol.name != name ||
-                parameter->symbol.kind != slang::ast::SymbolKind::Parameter)
-                continue;
-            const auto& value = parameter->symbol.as<slang::ast::ParameterSymbol>().getValue();
-            if (!value.isInteger() || value.hasUnknown())
-                return std::nullopt;
-            return value.integer().as<uint64_t>();
-        }
-        return std::nullopt;
-    };
-    const auto width = parameterValue("Width");
-    const auto direction = parameterValue("DataSrc2Dst");
-    const auto dataReg = parameterValue("DataReg");
-    const auto reqStability = parameterValue("EnReqStabA");
+std::optional<uint64_t> parameterValue(const slang::ast::InstanceSymbol& child, std::string_view name) {
+    for (const auto* parameter : child.body.getParameters()) {
+        if (!parameter || parameter->symbol.name != name || parameter->symbol.kind != slang::ast::SymbolKind::Parameter)
+            continue;
+        const auto& value = parameter->symbol.as<slang::ast::ParameterSymbol>().getValue();
+        if (!value.isInteger() || value.hasUnknown())
+            return std::nullopt;
+        return value.integer().as<uint64_t>();
+    }
+    return std::nullopt;
+}
+
+const slang::ast::Expression* connectedPort(const slang::ast::InstanceSymbol& child, std::string_view name,
+                                            slang::ast::ArgumentDirection direction, uint64_t width = 1) {
+    using namespace slang::ast;
+    const auto* symbol = child.body.findPort(name);
+    const auto* port = symbol ? symbol->as_if<PortSymbol>() : nullptr;
+    if (!port || port->direction != direction || !port->getType().isIntegral() ||
+        port->getType().getBitWidth() != width)
+        return nullptr;
+    const auto* connection = child.getPortConnection(*port);
+    const auto* actual = connection ? connection->getExpression() : nullptr;
+    return actual && actual->kind != ExpressionKind::EmptyArgument ? actual : nullptr;
+}
+
+std::optional<sv_cdccheck::ReqAckDataContract> reqAckDataContract(const slang::ast::InstanceSymbol& child,
+                                                                  const std::string& path) {
+    const auto width = parameterValue(child, "Width");
+    const auto direction = parameterValue(child, "DataSrc2Dst");
+    const auto dataReg = parameterValue(child, "DataReg");
+    const auto reqStability = parameterValue(child, "EnReqStabA");
     if (!width || *width == 0 || *width > std::numeric_limits<uint32_t>::max() || !direction || *direction > 1 ||
         !dataReg || *dataReg != 0 || !reqStability || *reqStability > 1)
         return std::nullopt;
 
-    auto hasPort = [&](std::string_view name, slang::ast::ArgumentDirection expected, uint64_t expectedWidth) {
-        const auto* symbol = child.body.findPort(name);
-        if (!symbol || symbol->kind != slang::ast::SymbolKind::Port || !connectedPorts.contains(std::string(name)))
-            return false;
-        const auto& port = symbol->as<slang::ast::PortSymbol>();
-        return port.direction == expected && port.getType().isIntegral() &&
-               port.getType().getBitWidth() == expectedWidth;
-    };
     using Direction = slang::ast::ArgumentDirection;
-    if (!hasPort("clk_src_i", Direction::In, 1) || !hasPort("rst_src_ni", Direction::In, 1) ||
-        !hasPort("clk_dst_i", Direction::In, 1) || !hasPort("rst_dst_ni", Direction::In, 1) ||
-        !hasPort("src_req_i", Direction::In, 1) || !hasPort("src_ack_o", Direction::Out, 1) ||
-        !hasPort("dst_req_o", Direction::Out, 1) || !hasPort("dst_ack_i", Direction::In, 1) ||
-        !hasPort("data_i", Direction::In, *width) || !hasPort("data_o", Direction::Out, *width))
+    if (!connectedPort(child, "clk_src_i", Direction::In) || !connectedPort(child, "rst_src_ni", Direction::In) ||
+        !connectedPort(child, "clk_dst_i", Direction::In) || !connectedPort(child, "rst_dst_ni", Direction::In) ||
+        !connectedPort(child, "src_req_i", Direction::In) || !connectedPort(child, "src_ack_o", Direction::Out) ||
+        !connectedPort(child, "dst_req_o", Direction::Out) || !connectedPort(child, "dst_ack_i", Direction::In) ||
+        !connectedPort(child, "data_i", Direction::In, *width) ||
+        !connectedPort(child, "data_o", Direction::Out, *width))
         return std::nullopt;
     return sv_cdccheck::ReqAckDataContract{path, *direction == 1, static_cast<uint32_t>(*width)};
 }
 
+using RegisterByPath = std::unordered_map<std::string, const sv_cdccheck::FFNode*>;
+
+void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const std::string& path,
+                                sv_cdccheck::ClockDomain* src, sv_cdccheck::ClockDomain* dst,
+                                const RegisterByPath& registers, std::vector<sv_cdccheck::CrossingReport>& crossings,
+                                int& sequence) {
+    using namespace slang::ast;
+    using namespace sv_cdccheck;
+    using Direction = ArgumentDirection;
+    const auto* req = connectedPort(child, "src_req_i", Direction::In);
+    if (!req || !connectedPort(child, "src_ack_o", Direction::Out) ||
+        !connectedPort(child, "dst_req_o", Direction::Out) || !connectedPort(child, "dst_ack_i", Direction::In) ||
+        !connectedPort(child, "clk_src_i", Direction::In) || !connectedPort(child, "clk_dst_i", Direction::In) ||
+        !connectedPort(child, "rst_src_ni", Direction::In) || !connectedPort(child, "rst_dst_ni", Direction::In))
+        return;
+    const auto* request = req->unwrapImplicitConversions().as_if<NamedValueExpression>();
+    if (!request || !request->symbol.getType().isIntegral() || request->symbol.getType().getBitWidth() != 1)
+        return;
+    const auto requestReg = registers.find(request->symbol.getHierarchicalPath());
+    if (requestReg == registers.end() || !requestReg->second || !requestReg->second->domain ||
+        !requestReg->second->domain->isSameDomain(*src))
+        return;
+
+    auto append = [&](const FFNode& ff, const char* port, const char* rule, const char* rationale,
+                      const char* recommendation) {
+        CrossingReport report;
+        report.id = "CAUTION-REQACK-" + std::to_string(++sequence);
+        report.category = ViolationCategory::Caution;
+        report.severity = Severity::Medium;
+        report.source_signal = ff.hier_path;
+        report.dest_signal = path + "." + port;
+        report.source_domain = src;
+        report.dest_domain = dst;
+        report.sync_type = SyncType::Handshake;
+        report.relationship = "asynchronous";
+        report.rule = rule;
+        report.rationale = rationale;
+        report.recommendation = recommendation;
+        crossings.push_back(std::move(report));
+    };
+    if ((requestReg->second->self_clearing || requestReg->second->free_running_update) &&
+        parameterValue(child, "EnReqStabA") == 1) {
+        append(*requestReg->second, "src_req_i", "Ac_handshake01",
+               "Once asserted, the request register clears on the next source clock edge independently of ACK.",
+               "Hold the request asserted until the source-side acknowledgment arrives.");
+    }
+    if (child.getDefinition().name != "prim_sync_reqack_data")
+        return;
+    const auto contract = reqAckDataContract(child, path);
+    if (!contract || !contract->src_to_dst)
+        return;
+    const auto* data = connectedPort(child, "data_i", Direction::In, contract->width);
+    const auto* directData = data ? data->unwrapImplicitConversions().as_if<NamedValueExpression>() : nullptr;
+    if (!directData)
+        return;
+    const auto dataReg = registers.find(directData->symbol.getHierarchicalPath());
+    if (dataReg != registers.end() && dataReg->second && dataReg->second->domain &&
+        dataReg->second->domain->isSameDomain(*src) && dataReg->second->width == contract->width &&
+        dataReg->second->free_running_update) {
+        append(*dataReg->second, "data_i", "Ac_handshake02",
+               "The unbuffered payload register changes on every non-reset source edge, including while "
+               "a request is waiting for ACK.",
+               "Hold the payload stable until the source-side request is acknowledged.");
+    }
+}
+
 void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string& parentPath,
-                              const sv_cdccheck::ClockDatabase& clocks,
+                              const sv_cdccheck::ClockDatabase& clocks, const RegisterByPath& registers,
                               std::vector<sv_cdccheck::CrossingReport>& crossings, int& sequence) {
     for (const auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             const auto& child = member.as<slang::ast::InstanceSymbol>();
             const std::string path = parentPath + "." + std::string(child.name);
-            if (child.getDefinition().name == "prim_sync_reqack_data") {
+            const auto name = child.getDefinition().name;
+            if (name == "prim_sync_reqack" || name == "prim_sync_reqack_data") {
+                auto* src = clocks.domainForSignal(path + ".clk_src_i");
+                auto* dst = clocks.domainForSignal(path + ".clk_dst_i");
+                if (src && dst && clocks.isAsynchronous(src, dst))
+                    appendReqAckCallerFindings(child, path, src, dst, registers, crossings, sequence);
+            }
+            if (name == "prim_sync_reqack_data") {
                 std::unordered_set<std::string> ports;
                 std::unordered_set<std::string> connectedPorts;
                 for (const auto* connection : child.getPortConnections()) {
@@ -128,7 +207,7 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
                 auto* srcDomain = clocks.domainForSignal(path + ".clk_src_i");
                 auto* dstDomain = clocks.domainForSignal(path + ".clk_dst_i");
                 if (signature && srcDomain && dstDomain && !srcDomain->isSameDomain(*dstDomain)) {
-                    const auto dataContract = reqAckDataContract(child, path, connectedPorts);
+                    const auto dataContract = reqAckDataContract(child, path);
                     auto append = [&](sv_cdccheck::ClockDomain* from, sv_cdccheck::ClockDomain* to,
                                       const char* sourcePort, const char* destPort) {
                         sv_cdccheck::CrossingReport report;
@@ -158,17 +237,18 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
                         append(dstDomain, srcDomain, "dst_ack_i", "src_ack_o");
                 }
             }
-            appendNamedReqackReviews(child.body, path, clocks, crossings, sequence);
+            appendNamedReqackReviews(child.body, path, clocks, registers, crossings, sequence);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
             if (!block.isUninstantiated)
-                appendNamedReqackReviews(block, parentPath + "." + block.getExternalName(), clocks, crossings,
-                                         sequence);
+                appendNamedReqackReviews(block, parentPath + "." + block.getExternalName(), clocks, registers,
+                                         crossings, sequence);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    appendNamedReqackReviews(*entry, entry->getHierarchicalPath(), clocks, crossings, sequence);
+                    appendNamedReqackReviews(*entry, entry->getHierarchicalPath(), clocks, registers, crossings,
+                                             sequence);
         }
     }
 }
@@ -387,9 +467,17 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // internal FF graph is opaque to the generic crossing detector. A name
     // and port signature merit CAUTION, not a claim of safe synchronization.
     int reqackSequence = 0;
+    RegisterByPath registers;
+    for (const auto& ff : classifier->getFFNodes()) {
+        if (ff->declared_path.empty())
+            continue;
+        const auto [entry, inserted] = registers.try_emplace(ff->declared_path, ff.get());
+        if (!inserted)
+            entry->second = nullptr;
+    }
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top && top->name == opts.topModule) {
-            appendNamedReqackReviews(top->body, std::string(top->name), clockDb, crossings, reqackSequence);
+            appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, crossings, reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), crossings);
         }
     }

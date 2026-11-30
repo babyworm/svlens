@@ -3659,5 +3659,40 @@
     "expect": "triage/triage-interface-drivers/wide_reg_operand_expect.yaml"
    }
   ]
+ },
+ {
+  "family": "reqack-caller-contract",
+  "cases": [
+   {
+    "id": "Ac_handshake01_one_shot",
+    "rule": "Ac_handshake01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake01_one_shot_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake01_one_shot_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake01",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_autonomous_data",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_autonomous_data_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_autonomous_data_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_datahold01a_free_running",
+    "rule": "Ac_datahold01a",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_datahold01a_free_running_mutant.sv",
+    "control": "spyglass/cdc/Ac_datahold01a_free_running_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_datahold01a",
+    "require_clean_control": true
+   }
+  ]
  }
 ]

@@ -187,6 +187,10 @@ struct FFNode {
     std::vector<std::string> setup_input_ports; // Top inputs reaching this flop's data or control reads.
     // A high bit forces a zero on the next source edge, even with feedback.
     bool self_clearing = false;
+    // A whole-register inversion or nonzero modular step on every non-reset edge.
+    bool free_running_update = false;
+    // Runtime loads all copy the same whole named value at the register width.
+    bool direct_data_load = false;
 };
 
 /// Synchronizer type

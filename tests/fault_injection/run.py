@@ -47,6 +47,8 @@ def check_case(binary, case):
         mutant = findings(binary, case, case["mutant"], case.get("sdc"), path / "mutant",
                           expected == "conn:ELAB_ERROR")
     added = mutant - control
+    if expected and case.get("require_clean_control", False) and control[expected]:
+        return False
     return bool(added[expected]) if expected else bool(added)
 
 

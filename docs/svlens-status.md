@@ -602,3 +602,8 @@ Interface-body identity assignments connect member ports directly. Operators
 in continuous assignments and combinational blocks yield approximate
 operand dependencies. An undriven interface member has no such path.
 Reconvergent operands produce one unranged connection per endpoint pair.
+
+Bundled-data capture qualifiers can use a direct hierarchical synchronizer
+stage, an identity function or task, or a copy in a provably nonempty loop.
+A primary-input mask can restrict a synchronized enable. An OR bypass,
+first-stage enable or unresolved subroutine remains unqualified.

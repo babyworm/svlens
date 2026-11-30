@@ -124,15 +124,17 @@ struct GuardExpr {
         And,
         Or,
         Not,
-        Mix,    // XOR, compare, arithmetic, reduction: depends on every operand's value
-        Select, // ternary / case / bit select: one of `args`, chosen by `controls`
-        Opaque, // anything not modeled
+        InputMask, // AND with an unconstrained primary input; only its true result implies the operand
+        Mix,       // XOR, compare, arithmetic, reduction: depends on every operand's value
+        Select,    // ternary / case / bit select: one of `args`, chosen by `controls`
+        Opaque,    // anything not modeled
     };
     Op op = Op::Opaque;
     std::string name;
     const FFNode* ff = nullptr;
     std::vector<GuardExpr> args;
     std::vector<GuardExpr> controls;
+    bool hierarchical = false; // Signal name is an absolute elaborated path
 };
 
 // ─── Flip-flop node in connectivity graph ───

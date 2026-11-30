@@ -1333,25 +1333,26 @@ struct GuardJudge {
         const GuardExpr* logic; // a computed net's driver logic
     };
     std::function<GuardLeaf(const FFNode*)> classify;
-    std::function<Resolved(const std::string&)> resolve;
+    std::function<Resolved(const GuardExpr&)> resolve;
 
     Resolved leaf(const GuardExpr& e) const {
         if (e.ff)
             return {classify(e.ff), e.ff, nullptr};
-        return resolve(e.name);
+        return resolve(e);
     }
 
     template <typename Pred> static bool all(const std::vector<GuardExpr>& v, Pred pred) {
         return std::all_of(v.begin(), v.end(), pred);
     }
 
-    // No leaf is Unknown or unmodeled.
-    bool known(const GuardExpr& e) const {
+    // An external mask may restrict an enable. It cannot select the
+    // expected phase of a synchronizer or participate in a pulse expression.
+    bool known(const GuardExpr& e, bool allowMask = true) const {
         using Op = GuardExpr::Op;
         switch (e.op) {
         case Op::Signal: {
             const auto r = leaf(e);
-            return r.logic ? known(*r.logic) : r.leaf != GuardLeaf::Unknown;
+            return r.logic ? known(*r.logic, allowMask) : r.leaf != GuardLeaf::Unknown;
         }
         case Op::Zero:
         case Op::One:
@@ -1359,8 +1360,11 @@ struct GuardJudge {
         case Op::Opaque:
             return false;
         default: {
-            auto k = [this](const GuardExpr& a) { return known(a); };
-            return all(e.args, k) && all(e.controls, k);
+            if (e.op == Op::InputMask && !allowMask)
+                return false;
+            const bool allowOperandMask = allowMask && e.op != Op::Mix;
+            return all(e.args, [&](const GuardExpr& a) { return known(a, allowOperandMask); }) &&
+                   all(e.controls, [&](const GuardExpr& a) { return known(a, false); });
         }
         }
     }
@@ -1377,6 +1381,7 @@ struct GuardJudge {
         case Op::Zero:
         case Op::One:
             return true;
+        case Op::InputMask:
         case Op::Opaque:
             return false;
         default:
@@ -1412,6 +1417,8 @@ struct GuardJudge {
             out.ok = out.vacuous;
             return out;
         }
+        case Op::InputMask:
+            return value && e.args.size() == 1 ? enables(e.args.front(), true) : Enable{};
         case Op::Not:
             return e.args.size() == 1 ? enables(e.args.front(), !value) : Enable{};
         case Op::And:
@@ -1570,7 +1577,14 @@ void SyncVerifier::detectQualifiedCrossings() {
                 return GuardLeaf::Synced;
             return ff->domain == dest->domain && !crossing_dests.contains(ff) ? GuardLeaf::Local : GuardLeaf::Unknown;
         };
-        judge.resolve = [&](const std::string& name) -> GuardJudge::Resolved {
+        judge.resolve = [&](const GuardExpr& e) -> GuardJudge::Resolved {
+            const auto& name = e.name;
+            if (e.hierarchical) {
+                const auto ff = ff_by_path_.find(name);
+                if (ff != ff_by_path_.end() && !ambiguous_ff_paths_.contains(name))
+                    return {judge.classify(ff->second), ff->second, nullptr};
+                return {GuardLeaf::Unknown, nullptr, nullptr};
+            }
             if (name == reset_leaf)
                 return {GuardLeaf::Local, nullptr, nullptr};
             // Resolve the name within the FF's own module scope.

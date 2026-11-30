@@ -9,6 +9,10 @@
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/EvalContext.h"
+#include "slang/ast/statements/LoopStatements.h"
+#include "slang/ast/expressions/CallExpression.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
@@ -719,9 +723,128 @@ struct ScopeDrivers {
 thread_local std::unordered_map<std::string, ScopeDrivers> g_scope_drivers;
 thread_local std::unordered_map<std::string, std::vector<FFNode*>> g_ffs_by_module;
 
-void collectCombLogic(const slang::ast::Statement& stmt, const std::vector<GuardExpr>& controls,
-                      std::unordered_map<std::string, CombLogic>& logic, std::vector<std::string>& targets,
-                      std::unordered_set<std::string>& opaque_targets, bool& opaque) {
+// ScopeDrivers is indexed by instance-local names. A procedural local
+// shadowing a module signal cannot be used as that signal's driver.
+bool isModuleSignal(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    return expr.kind == ExpressionKind::NamedValue &&
+           expr.as<NamedValueExpression>().symbol.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody;
+}
+
+GuardExpr functionCopy(const slang::ast::CallExpression& call) {
+    using namespace slang::ast;
+    if (call.isSystemCall() || call.thisClass() || call.arguments().size() != 1 ||
+        !isModuleSignal(*call.arguments()[0]))
+        return {};
+    const auto& sub = *std::get<const SubroutineSymbol*>(call.subroutine);
+    const auto args = sub.getArguments();
+    const auto& body = sub.getBody();
+    if (args.size() != 1 || args[0]->direction != ArgumentDirection::In || body.kind != StatementKind::Return)
+        return {};
+    const auto* result = body.as<ReturnStatement>().expr;
+    if (!result || result->kind != ExpressionKind::NamedValue || result->getSymbolReference() != args[0])
+        return {};
+    return buildGuardExpr(*call.arguments()[0]);
+}
+
+// A task contributes a driver only if its whole body copies an input formal
+// to an output formal. Slang represents the output actual as an lvalue assignment.
+const slang::ast::Expression* taskCopy(const slang::ast::CallExpression& call, std::string& target) {
+    using namespace slang::ast;
+    if (call.isSystemCall() || call.thisClass() || call.getSubroutineKind() != SubroutineKind::Task ||
+        call.arguments().size() != 2)
+        return nullptr;
+    const auto& task = *std::get<const SubroutineSymbol*>(call.subroutine);
+    const auto args = task.getArguments();
+    if (args.size() != 2 || task.getBody().kind != StatementKind::ExpressionStatement)
+        return nullptr;
+    const auto& expr = task.getBody().as<ExpressionStatement>().expr;
+    if (expr.kind != ExpressionKind::Assignment)
+        return nullptr;
+    const auto& copy = expr.as<AssignmentExpression>();
+    const unsigned out = args[0]->direction == ArgumentDirection::Out ? 0 : 1;
+    const unsigned in = 1 - out;
+    if (args[out]->direction != ArgumentDirection::Out || args[in]->direction != ArgumentDirection::In ||
+        copy.isCompound() || copy.isNonBlocking() || copy.timingControl ||
+        copy.left().kind != ExpressionKind::NamedValue || copy.right().kind != ExpressionKind::NamedValue ||
+        copy.left().getSymbolReference() != args[out] || copy.right().getSymbolReference() != args[in])
+        return nullptr;
+    const auto& actual = *call.arguments()[out];
+    if (actual.kind != ExpressionKind::Assignment || !actual.as<AssignmentExpression>().isLValueArg())
+        return nullptr;
+    const auto& lhs = actual.as<AssignmentExpression>().left();
+    if (!isModuleSignal(lhs) || !isModuleSignal(*call.arguments()[in]))
+        return nullptr;
+    target = memberReferenceName(lhs);
+    return call.arguments()[in];
+}
+
+// For an unconditional copy independent of the loop index, visiting once
+// suffices if the loop executes at least once. An empty or runtime-sized
+// loop might leave the old enable latched.
+const slang::ast::Statement* loopCopyBody(const slang::ast::Statement& stmt, const slang::ast::Symbol& owner) {
+    using namespace slang::ast;
+    const Statement* body;
+    if (stmt.kind == StatementKind::ForLoop) {
+        const auto& loop = stmt.as<ForLoopStatement>();
+        if (loop.loopVars.size() != 1 || !loop.stopExpr || loop.steps.size() != 1 ||
+            loop.steps[0]->kind != ExpressionKind::UnaryOp)
+            return nullptr;
+        const auto* var = loop.loopVars.front();
+        if (loop.stopExpr->kind != ExpressionKind::BinaryOp)
+            return nullptr;
+        const auto& cond = loop.stopExpr->as<BinaryExpression>();
+        if (!OpInfo::isComparison(cond.op) || cond.left().kind != ExpressionKind::NamedValue ||
+            cond.left().getSymbolReference() != var)
+            return nullptr;
+        const auto& step = loop.steps[0]->as<UnaryExpression>();
+        if (!OpInfo::isLValue(step.op) || step.operand().kind != ExpressionKind::NamedValue ||
+            step.operand().getSymbolReference() != var || !var->getInitializer())
+            return nullptr;
+        EvalContext context(*var);
+        if (!cond.right().eval(context).isInteger())
+            return nullptr;
+        context.pushEmptyFrame();
+        const auto initial = var->getInitializer()->eval(context);
+        if (!initial.isInteger())
+            return nullptr;
+        context.createLocal(var, initial);
+        if (!loop.stopExpr->eval(context).isTrue())
+            return nullptr;
+        body = &loop.body;
+    } else if (stmt.kind == StatementKind::RepeatLoop) {
+        const auto& loop = stmt.as<RepeatLoopStatement>();
+        EvalContext context(owner);
+        const auto count = loop.count.eval(context);
+        if (!count.isInteger() || count.integer().as<int64_t>().value_or(0) <= 0)
+            return nullptr;
+        body = &loop.body;
+    } else {
+        const auto& loop = stmt.as<ForeachLoopStatement>();
+        if (loop.arrayRef.kind != ExpressionKind::NamedValue ||
+            !std::all_of(loop.loopDims.begin(), loop.loopDims.end(),
+                         [](const auto& dim) { return dim.range.has_value(); }))
+            return nullptr;
+        body = &loop.body;
+    }
+    if (body->kind == StatementKind::Block && body->as<BlockStatement>().blockKind == StatementBlockKind::Sequential)
+        body = &body->as<BlockStatement>().body;
+    if (body->kind != StatementKind::ExpressionStatement)
+        return nullptr;
+    const auto& expr = body->as<ExpressionStatement>().expr;
+    if (expr.kind != ExpressionKind::Assignment)
+        return nullptr;
+    const auto& assign = expr.as<AssignmentExpression>();
+    if (assign.isCompound() || !assign.isBlocking() || assign.timingControl || !isModuleSignal(assign.left()) ||
+        !isModuleSignal(assign.right()))
+        return nullptr;
+    return body;
+}
+
+void collectCombLogic(const slang::ast::Statement& stmt, const slang::ast::Symbol& owner,
+                      const std::vector<GuardExpr>& controls, std::unordered_map<std::string, CombLogic>& logic,
+                      std::vector<std::string>& targets, std::unordered_set<std::string>& opaque_targets,
+                      bool& opaque) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
     case SK::Empty:
@@ -729,6 +852,14 @@ void collectCombLogic(const slang::ast::Statement& stmt, const std::vector<Guard
         break;
     case SK::ExpressionStatement: {
         const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+        if (expr.kind == slang::ast::ExpressionKind::Call && controls.empty()) {
+            std::string lhs;
+            if (const auto* rhs = taskCopy(expr.as<slang::ast::CallExpression>(), lhs)) {
+                logic[lhs].values.push_back(buildGuardExpr(*rhs));
+                targets.push_back(std::move(lhs));
+                break;
+            }
+        }
         if (expr.kind != slang::ast::ExpressionKind::Assignment) {
             opaque = true;
             break;
@@ -745,30 +876,44 @@ void collectCombLogic(const slang::ast::Statement& stmt, const std::vector<Guard
             break;
         }
         auto& into = logic[lhs];
-        into.values.push_back(buildGuardExpr(assign.right()));
+        if (assign.right().kind == slang::ast::ExpressionKind::Call && controls.empty() &&
+            isModuleSignal(assign.left()) && assign.isBlocking() && !assign.timingControl)
+            into.values.push_back(functionCopy(assign.right().as<slang::ast::CallExpression>()));
+        else
+            into.values.push_back(buildGuardExpr(assign.right()));
         into.controls.insert(into.controls.end(), controls.begin(), controls.end());
         targets.push_back(std::move(lhs));
         break;
     }
+    case SK::ForLoop:
+    case SK::RepeatLoop:
+    case SK::ForeachLoop:
+        if (const auto* body = loopCopyBody(stmt, owner); body && controls.empty())
+            collectCombLogic(*body, owner, controls, logic, targets, opaque_targets, opaque);
+        else
+            opaque = true;
+        break;
     case SK::Timed:
-        collectCombLogic(stmt.as<slang::ast::TimedStatement>().stmt, controls, logic, targets, opaque_targets, opaque);
+        collectCombLogic(stmt.as<slang::ast::TimedStatement>().stmt, owner, controls, logic, targets, opaque_targets,
+                         opaque);
         break;
     case SK::Block:
-        collectCombLogic(stmt.as<slang::ast::BlockStatement>().body, controls, logic, targets, opaque_targets, opaque);
+        collectCombLogic(stmt.as<slang::ast::BlockStatement>().body, owner, controls, logic, targets, opaque_targets,
+                         opaque);
         break;
     case SK::List:
         for (const auto* child : stmt.as<slang::ast::StatementList>().list)
             if (child)
-                collectCombLogic(*child, controls, logic, targets, opaque_targets, opaque);
+                collectCombLogic(*child, owner, controls, logic, targets, opaque_targets, opaque);
         break;
     case SK::Conditional: {
         const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
         auto inner = controls;
         for (const auto& condition : cond.conditions)
             inner.push_back(buildGuardExpr(*condition.expr));
-        collectCombLogic(cond.ifTrue, inner, logic, targets, opaque_targets, opaque);
+        collectCombLogic(cond.ifTrue, owner, inner, logic, targets, opaque_targets, opaque);
         if (cond.ifFalse)
-            collectCombLogic(*cond.ifFalse, inner, logic, targets, opaque_targets, opaque);
+            collectCombLogic(*cond.ifFalse, owner, inner, logic, targets, opaque_targets, opaque);
         break;
     }
     case SK::Case: {
@@ -781,9 +926,9 @@ void collectCombLogic(const slang::ast::Statement& stmt, const std::vector<Guard
                     inner.push_back(buildGuardExpr(*e));
         for (const auto& item : cs.items)
             if (item.stmt)
-                collectCombLogic(*item.stmt, inner, logic, targets, opaque_targets, opaque);
+                collectCombLogic(*item.stmt, owner, inner, logic, targets, opaque_targets, opaque);
         if (cs.defaultCase)
-            collectCombLogic(*cs.defaultCase, inner, logic, targets, opaque_targets, opaque);
+            collectCombLogic(*cs.defaultCase, owner, inner, logic, targets, opaque_targets, opaque);
         break;
     }
     default:
@@ -819,7 +964,7 @@ void collectScopeDriverLogic(const slang::ast::Scope& scope, ScopeDrivers& drive
             continue;
         std::vector<std::string> targets;
         bool opaque = false;
-        collectCombLogic(block.getBody(), {}, drivers.comb_logic, targets, drivers.opaque_comb, opaque);
+        collectCombLogic(block.getBody(), block, {}, drivers.comb_logic, targets, drivers.opaque_comb, opaque);
         if (opaque)
             drivers.opaque_comb.insert(targets.begin(), targets.end());
     }
@@ -847,6 +992,9 @@ GuardExpr resolveConditionLogic(const slang::ast::InstanceSymbol& inst, const st
 GuardExpr resolveGuardLeaves(const GuardExpr& expr, const slang::ast::InstanceSymbol& inst,
                              const std::string& inst_path, const std::unordered_map<std::string, FFNode*>& output_map,
                              const ScopeDrivers& drivers, std::unordered_set<std::string>& active, int depth) {
+    // The verifier resolves absolute references in its design-wide FF map.
+    if (expr.hierarchical)
+        return expr;
     if (expr.op == GuardExpr::Op::Signal)
         return resolveConditionLogic(inst, inst_path, expr.name, output_map, drivers, active, depth);
     GuardExpr out;

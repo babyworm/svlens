@@ -181,3 +181,10 @@ golden. These rows report combinational structure. For example,
 `pinmux_reg_top.sv:20749,22254` connects byte enable through write error to
 a read enable, while the legal bus protocol excludes concurrent reads and
 writes. None of the added rows claims an exact bit mapping.
+
+### Qualifier wrappers (December 1)
+
+The six function, task, loop, hierarchical and input-mask reproductions
+retain both crossings as a two-flop synchronizer and a qualified data
+capture. OpenTitan retained all 368 CDC findings and 112,072 connection
+rows, with zero additions, removals or reclassifications.

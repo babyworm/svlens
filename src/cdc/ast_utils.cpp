@@ -12,6 +12,8 @@
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/types/Type.h"
 #include "slang/ast/EvalContext.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/symbols/PortSymbols.h"
 
 #include <algorithm>
 
@@ -219,6 +221,30 @@ GuardExpr guardConstant(const slang::ConstantValue& value) {
         return guardOf(GuardExpr::Op::Opaque);
     return guardOf(value.isTrue() ? GuardExpr::Op::One : GuardExpr::Op::Zero);
 }
+
+// Only a top-level input or its constant bit select is an external mask.
+// A child input can be driven by a first synchronizer stage in its parent.
+bool isPrimaryInputMask(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    const Expression* base = &expr;
+    if (expr.kind == ExpressionKind::ElementSelect) {
+        const auto& select = expr.as<ElementSelectExpression>();
+        const auto* index = select.selector().getConstant();
+        if (!index || !index->isInteger() || index->integer().hasUnknown())
+            return false;
+        base = &select.value();
+    }
+    if (base->kind != ExpressionKind::NamedValue)
+        return false;
+    const auto& symbol = base->as<NamedValueExpression>().symbol;
+    const auto* port = symbol.getFirstPortBackref();
+    if (!port || port->getNextBackreference() || port->port->internalSymbol != &symbol ||
+        port->port->direction != ArgumentDirection::In)
+        return false;
+    const auto* body = symbol.getParentScope()->getContainingInstance();
+    return body && body->parentInstance && body->parentInstance->isTopLevel();
+}
+
 } // namespace
 
 GuardExpr buildGuardExpr(const slang::ast::Expression& expr) {
@@ -246,6 +272,7 @@ GuardExpr buildGuardExpr(const slang::ast::Expression& expr) {
             return guardOf(Op::Opaque);
         GuardExpr leaf = guardOf(Op::Signal);
         leaf.name = names.front();
+        leaf.hierarchical = expr.kind == EK::HierarchicalValue;
         return leaf;
     }
     case EK::MemberAccess: {
@@ -274,6 +301,10 @@ GuardExpr buildGuardExpr(const slang::ast::Expression& expr) {
         switch (binary.op) {
         case BO::LogicalAnd:
         case BO::BinaryAnd:
+            if (isPrimaryInputMask(binary.left()))
+                return guardOf(Op::InputMask, {std::move(args[1])});
+            if (isPrimaryInputMask(binary.right()))
+                return guardOf(Op::InputMask, {std::move(args[0])});
             return guardOf(Op::And, std::move(args));
         case BO::LogicalOr:
         case BO::BinaryOr:

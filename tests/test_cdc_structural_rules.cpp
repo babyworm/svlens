@@ -308,7 +308,7 @@ namespace {
 CdcRun runQualifier(const std::string& name, const std::string& capture, const std::string& body = {}) {
     return runCdc(name, "top",
                   R"(
-module top(input logic clk_a, clk_b, rst_n, input logic [7:0] din, input logic vld_a,
+module top(input logic clk_a, clk_b, rst_n, input logic [7:0] din, input logic vld_a, input logic [1:0] mode,
            output logic [7:0] dout);
   logic [7:0] ra; logic va, v1, v2, lq, en;
   always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) begin ra <= '0; va <= 1'b0; end
@@ -327,6 +327,15 @@ Category qualifierCategory(const CdcRun& run) {
     const auto* data = run.find("top.ra", "top.dout");
     REQUIRE(data);
     return data->category;
+}
+
+void checkQualifiedBundle(const CdcRun& run) {
+    const auto* data = run.find("top.ra", "top.dout");
+    REQUIRE(data);
+    CHECK(data->category == Category::Info);
+    CHECK(data->sync_type == sv_cdccheck::SyncType::MuxSync);
+    CHECK(run.count("Ac_cdc01", Category::Info) == 2);
+    CHECK(run.count("Ac_cdc03") == 0);
 }
 } // namespace
 
@@ -352,6 +361,78 @@ TEST_CASE("CDC structural: a synchronized enable ORed with a local flop does not
     CHECK(qualifierCategory(runQualifier("qual_comb_case", "if (en) dout <= ra;",
                                          "always_comb case (lq) 1'b0: en = v2; default: en = 1'b1; endcase")) ==
           Category::Violation);
+}
+
+TEST_CASE("CDC structural: combinational wrappers preserve a synchronized qualifier", "[cdc][mcp][qualifier-gaps]") {
+    const std::string capture = "if (en) dout <= ra;";
+    const std::string function = "function automatic logic pass(input logic x); return x; endfunction ";
+    const std::string task = "task automatic setv(output logic o, input logic x); o = x; endtask ";
+    checkQualifiedBundle(runQualifier("qual_function", capture, function + "always_comb en = pass(v2);"));
+    checkQualifiedBundle(runQualifier("qual_task", capture, task + "always_comb setv(en, v2);"));
+    for (const auto& loop : {"for (int i = 0; i < 1; i++)", "repeat (1)", "foreach (mode[i])"}) {
+        CAPTURE(loop);
+        checkQualifiedBundle(
+            runQualifier("qual_loop", capture, std::string("always_comb begin en = 0; ") + loop + " en = v2; end"));
+    }
+    CHECK(qualifierCategory(runQualifier("qual_function_first", capture, function + "always_comb en = pass(v1);")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(
+              runQualifier("qual_func_bypass", capture,
+                           "function automatic logic bypass(input logic x); return x | mode[0]; endfunction "
+                           "always_comb en = bypass(v2);")) == Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_task_local", capture, task + "always_comb setv(en, lq);")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_task_bypass", capture,
+                                         "task automatic setv(input logic x, output logic o); o = x | mode[0]; endtask "
+                                         "always_comb begin en = v2; setv(v2, en); end")) == Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_func_latch", capture,
+                                         function + "always_comb if (lq) en = pass(v2);")) == Category::Violation);
+    const std::string shadow = "always_comb begin logic v2; v2 = mode[0]; ";
+    CHECK(qualifierCategory(runQualifier("qual_func_shadow", capture, function + shadow + "en = pass(v2); end")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_task_shadow", capture, task + shadow + "setv(en, v2); end")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_loop_bypass", capture,
+                                         "always_comb begin en = 1; for (int i=0; i<0; i++) en = v2; end")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_loop_latch", capture,
+                                         "always_comb for (int i=0; i<mode; i++) en = v2;")) == Category::Violation);
+}
+
+TEST_CASE("CDC structural: a primary input can mask a synchronized qualifier", "[cdc][mcp][qualifier-gaps]") {
+    checkQualifiedBundle(runQualifier("qual_mode_direct", "if (v2 & mode[0]) dout <= ra;"));
+    checkQualifiedBundle(runQualifier("qual_mode_comb", "if (en) dout <= ra;", "always_comb en = v2 & mode[0];"));
+    for (const auto& guard : {"mode[0]", "mode[0] | v2", "mode[0] ^ v2", "!(v2 & mode[0])", "v1 & mode[0]", "v2 & v1",
+                              "(mode[0] & v2) ? v2 : !v2", "(v2 & mode[0]) ^ v2"}) {
+        CAPTURE(guard);
+        CHECK(qualifierCategory(runQualifier("qual_mode_bypass", std::string("if (") + guard + ") dout <= ra;")) ==
+              Category::Violation);
+    }
+}
+
+TEST_CASE("CDC structural: hierarchical qualifiers use the referenced synchronizer stage",
+          "[cdc][mcp][qualifier-gaps]") {
+    const std::string design = R"(
+module sync2(input logic clk, d, output logic q);
+  logic s1, s2;
+  always_ff @(posedge clk) begin s1 <= d; s2 <= s1; end
+  assign q = s2;
+endmodule
+module top(input logic clk_a, clk_b, vld, input logic [7:0] din, output logic [7:0] dout);
+  logic [7:0] ra; logic va, unused1, unused2, en;
+  always_ff @(posedge clk_a) begin va <= vld; if (vld) ra <= din; end
+  sync2 u_sync(.clk(clk_b), .d(va), .q(unused1));
+  sync2 u_other(.clk(clk_b), .d(vld), .q(unused2));
+  always_comb en = u_sync.s2;
+  always_ff @(posedge clk_b) if ()";
+    for (const auto& guard : {"u_sync.s2", "en", "u_sync.s1", "u_other.s2"}) {
+        CAPTURE(guard);
+        const auto run = runCdc("qual_hier", "top", design + guard + ") dout <= ra; endmodule", kAsyncAB);
+        if (std::string_view(guard) == "u_sync.s2" || std::string_view(guard) == "en")
+            checkQualifiedBundle(run);
+        else
+            CHECK(qualifierCategory(run) == Category::Violation);
+    }
 }
 
 TEST_CASE("CDC structural: case captures retain their data crossings and qualifiers",

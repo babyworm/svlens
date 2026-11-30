@@ -626,3 +626,9 @@ SDC `set_case_analysis 0|1` accepts an exact scalar input from `get_ports`
 or a precisely named instance input from `get_pins`. CDC uses the specified
 value to follow recognized clock muxes and open gates. Conflicting,
 unresolved or ambiguous constraints do not select a clock.
+
+The `input_with_var` and `output_with_var` style checks intentionally
+include non-ANSI port declarations. They check the explicit keyword on
+the port declaration in all supplied source files. A separately declared
+variable can therefore receive a style finding. The diagnostic describes
+the spelling and does not infer a net type.

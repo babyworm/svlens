@@ -771,16 +771,12 @@ private:
         case TokenKind::InputKeyword:
             if (!hasVar)
                 note("input-without-var", name, location,
-                     fmt::format("input port '{}' is declared without 'var', so it is an implicit net whose "
-                                 "extra drivers inside the module are not rejected; declare it 'input var'",
-                                 name));
+                     fmt::format("input port '{}' omits the 'var' keyword required by this style check", name));
             break;
         case TokenKind::OutputKeyword:
             if (!hasVar)
                 note("output-without-var", name, location,
-                     fmt::format("output port '{}' is declared without 'var', so whether it is a net or a "
-                                 "variable is implicit; declare it 'output var'",
-                                 name));
+                     fmt::format("output port '{}' omits the 'var' keyword required by this style check", name));
             break;
         case TokenKind::InOutKeyword:
             if (!isTri)

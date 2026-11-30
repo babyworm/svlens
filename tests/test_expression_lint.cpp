@@ -27,10 +27,9 @@ int count(const std::map<std::string, int>& rules, const std::string& rule) {
 TEST_CASE("ExpressionLint: constant conditions and case selectors", "[lint][expression]") {
     auto bad = exprRules(R"(
 module top(input logic a, b, input logic [3:0] x, output logic y, output logic [3:0] z);
-  localparam logic [1:0] MODE = 2'd1;
   always_comb begin
     if (1'b1) y = a; else y = b;
-    case (MODE)
+    case (2'd1)
       2'd0: z = x;
       2'd1: z = ~x;
       default: z = '0;
@@ -40,11 +39,16 @@ endmodule)");
     CHECK(count(bad, "constant-condition") == 1);
     CHECK(count(bad, "constant-case-selector") == 1);
 
-    // Parameter-driven conditions and the reverse-case idiom are intentional.
+    // Parameter-driven conditions and selectors and the reverse-case idiom
+    // are intentional.
     auto good = exprRules(R"(
-module top #(parameter bit En = 1'b1) (input logic a, b, input logic [1:0] s, output logic y);
+module top #(parameter bit En = 1'b1, parameter int Mode = 1) (input logic a, b, input logic [1:0] s,
+           output logic y);
+  localparam logic [1:0] LMode = 2'd1;
   always_comb begin
     if (En) y = a; else y = b;
+    case (Mode) 0: y = a; 1: y = b; default: y = 1'b0; endcase
+    case (LMode) 2'd0: y = a; default: y = b; endcase
     case (1'b1)
       s[0]: y = a;
       s[1]: y = b;
@@ -91,6 +95,18 @@ module top(input logic sel, a, input logic [3:0] v, output logic y, output logic
   assign d = (v === 4'bxxxx);
 endmodule)");
     CHECK(count(good, "x-assignment") == 0);
+
+    // An all-X fill in a case default is the synthesis don't-care idiom; an X
+    // shift amount is still reported, but as a shift amount.
+    auto dontCare = exprRules(R"(
+module top(input logic [3:0] s, input logic [7:0] a, output logic [7:0] y, z, w);
+  always_comb begin
+    case (s) 4'd0: y = a; default: y = 'x; endcase
+    case (s) 4'd0: z = a; default: z = 8'hxx; endcase
+    w = a <<< 'x;
+  end
+endmodule)");
+    CHECK(count(dontCare, "x-assignment") == 1);
     CHECK(count(good, "undersized-binary-literal") == 0);
 }
 
@@ -138,6 +154,40 @@ endmodule)");
     CHECK(count(good, "index-too-narrow") == 0);
     CHECK(count(good, "index-out-of-range") == 0);
     CHECK(count(good, "part-select-out-of-range") == 0);
+
+    // Range proofs through else branches, negation, ternary else, case labels.
+    good = exprRules(R"(
+module top(input logic [3:0] idx, i, input logic [7:0] arr [0:7], output logic [7:0] y, z, w, u, v);
+  logic [7:0] tbl [0:9];
+  always_comb begin
+    if (idx >= 8) y = '0; else y = arr[idx];
+    if (!(idx > 7)) z = arr[idx]; else z = '0;
+    case (idx) inside [0:7]: w = arr[idx]; default: w = '0; endcase
+    case (idx) 4'd0, 4'd5: v = arr[idx]; default: v = '0; endcase
+    u = (i >= 10) ? 8'h0 : tbl[i];
+  end
+endmodule)");
+    CHECK(count(good, "index-out-of-range") == 0);
+
+    // The negated guard does not leak into the other branch.
+    auto leak = exprRules(R"(
+module top(input logic [3:0] idx, input logic [7:0] arr [0:7], output logic [7:0] y, z);
+  always_comb begin
+    if (idx >= 8) y = arr[idx]; else y = '0;
+    case (idx) inside [0:7]: z = '0; default: z = arr[idx]; endcase
+  end
+endmodule)");
+    CHECK(count(leak, "index-out-of-range") == 2);
+
+    // Indices wider than the modeled interval are still checked.
+    auto wide = exprRules(R"(
+module top(input logic [63:0] i64, input logic [99:0] x, output logic [7:0] q, p);
+  logic [7:0] m [0:3];
+  assign q = m[i64];
+  assign p = x[i64 +: 8];
+endmodule)");
+    CHECK(count(wide, "index-out-of-range") == 1);
+    CHECK(count(wide, "part-select-out-of-range") == 1);
 }
 
 TEST_CASE("ExpressionLint: shifts and carry loss", "[lint][expression]") {
@@ -164,6 +214,25 @@ endmodule)");
     CHECK(count(good, "shift-overflow") == 0);
     CHECK(count(good, "shift-amount-overflow") == 0);
     CHECK(count(good, "carry-loss") == 0);
+
+    // Shift registers and parameter-derived amounts are intentional.
+    auto idioms = exprRules(R"(
+module top #(parameter int W = 4) (input logic clk, input logic [W-1:0] x, output logic [7:0] sr,
+           output logic [3:0] q);
+  localparam int SH = 4;
+  always_ff @(posedge clk) sr <= sr << 1;
+  assign q = 4'(x >> SH);
+endmodule)");
+    CHECK(count(idioms, "shift-overflow") == 0);
+    CHECK(count(idioms, "shift-amount-overflow") == 0);
+
+    // Amounts too large for 64 bits, or negative (treated as unsigned).
+    auto huge = exprRules(R"(
+module top(input logic [99:0] x, output logic [99:0] y, z);
+  assign y = x >> 72'hFF_FFFF_FFFF_FFFF_FFFF;
+  assign z = x << -1;
+endmodule)");
+    CHECK(count(huge, "shift-amount-overflow") == 2);
 }
 
 TEST_CASE("ExpressionLint: comparisons", "[lint][expression]") {
@@ -186,6 +255,15 @@ module top #(parameter int unsigned Min = 0) (input logic [7:0] a, input logic [
 endmodule)");
     CHECK(count(good, "compare-width-mismatch") == 0);
     CHECK(count(good, "constant-comparison") == 0);
+
+    // 64-bit and wider operands.
+    auto wide = exprRules(R"(
+module top(input logic [63:0] a, input logic [99:0] x, output logic e, f, g);
+  assign e = (a == 65'h1_0000_0000_0000_0000);
+  assign f = (a <= 64'hFFFF_FFFF_FFFF_FFFF);
+  assign g = (x > 100'h1);
+endmodule)");
+    CHECK(count(wide, "constant-comparison") == 2);
 }
 
 TEST_CASE("ExpressionLint: bitwise conditions and nested ternaries", "[lint][expression]") {
@@ -197,9 +275,18 @@ endmodule)");
     CHECK(count(bad, "bitwise-in-condition") == 1);
     CHECK(count(bad, "nested-ternary-parentheses") == 1);
 
+    auto loops = exprRules(R"(
+module top(input logic [3:0] va, vb, output logic [3:0] y);
+  always_comb begin
+    y = '0;
+    for (int i = 0; va & vb; i++) y = y + 1'b1;
+  end
+endmodule)");
+    CHECK(count(loops, "bitwise-in-condition") == 1);
+
     auto good = exprRules(R"(
 module top(input logic [3:0] va, vb, input logic s0, s1, a, b, c, d, output logic y, z, w);
-  always_comb if (s0 & s1) y = d; else y = 1'b0;
+  always_comb if (s0 & s1) y = d; else if (va & 4'h8) y = c; else y = 1'b0;
   assign z = s0 ? (s1 ? a : b) : c;
   assign w = s0 ? a : s1 ? b : c;
 endmodule)");
@@ -241,4 +328,19 @@ module top #(parameter int W = 8) (input logic [7:0] a, output logic [7:0] y);
   end
 endmodule)");
     CHECK(count(rules, "shift-amount-overflow") == 0);
+}
+
+TEST_CASE("ExpressionLint: instances with different findings are all reported", "[lint][expression]") {
+    auto rules = exprRules(R"(
+module sub #(parameter int W = 4) (input logic [W-1:0] x, output logic [W-1:0] y);
+  assign y = x >> 4;
+endmodule
+module top(input logic [3:0] a, input logic [2:0] b, output logic [3:0] p, output logic [2:0] q,
+           output logic [3:0] r);
+  sub #(.W(4)) u0 (.x(a), .y(p));
+  sub #(.W(3)) u1 (.x(b), .y(q));
+  sub #(.W(4)) u2 (.x(a), .y(r));
+endmodule)");
+    // u0 and u2 give the same finding; u1's differs and must not be dropped.
+    CHECK(count(rules, "shift-amount-overflow") == 2);
 }

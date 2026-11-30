@@ -14,6 +14,7 @@
 #include <slang/ast/expressions/OperatorExpressions.h>
 #include <slang/ast/expressions/SelectExpressions.h>
 #include <slang/ast/statements/ConditionalStatements.h>
+#include <slang/ast/statements/LoopStatements.h>
 #include <slang/ast/statements/MiscStatements.h>
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/InstanceSymbols.h>
@@ -271,7 +272,16 @@ bool hasXBit(const SVInt& value) {
 struct Interval {
     int64_t lo = 0;
     int64_t hi = 0;
+    // Set when `hi` is clamped from an input port wider than the modeled
+    // limit; the true upper bound is 2^wideBits - 1.
+    uint32_t wideBits = 0;
 };
+
+std::string upperText(const Interval& bounds, int64_t offset = 0) {
+    if (!bounds.wideBits)
+        return std::to_string(bounds.hi + offset);
+    return offset ? fmt::format("2^{}+{}", bounds.wideBits, offset - 1) : fmt::format("2^{}-1", bounds.wideBits);
+}
 
 class ExpressionLinter : public ASTVisitor<ExpressionLinter, true, true> {
 public:
@@ -345,11 +355,16 @@ public:
             condition.expr->visit(*this);
         const size_t mark = guards_.size();
         for (const auto& condition : stmt.conditions)
-            collectGuards(*condition.expr);
+            collectGuards(*condition.expr, true);
         stmt.ifTrue.visit(*this);
         guards_.resize(mark);
-        if (stmt.ifFalse)
+        if (stmt.ifFalse) {
+            // The else branch runs only when a single condition is false.
+            if (stmt.conditions.size() == 1 && !stmt.conditions.front().pattern)
+                collectGuards(*stmt.conditions.front().expr, false);
             stmt.ifFalse->visit(*this);
+            guards_.resize(mark);
+        }
     }
 
     void handle(const ConditionalExpression& expr) {
@@ -370,10 +385,13 @@ public:
             condition.expr->visit(*this);
         const size_t mark = guards_.size();
         for (const auto& condition : expr.conditions)
-            collectGuards(*condition.expr);
+            collectGuards(*condition.expr, true);
         expr.left().visit(*this);
         guards_.resize(mark);
+        if (expr.conditions.size() == 1 && !expr.conditions.front().pattern)
+            collectGuards(*expr.conditions.front().expr, false);
         expr.right().visit(*this);
+        guards_.resize(mark);
     }
 
     void handle(const CaseStatement& stmt) {
@@ -395,10 +413,50 @@ public:
                 }
                 stmt.expr.visit(*this);
                 if (taken)
-                    taken->visit(*this);
+                    visitCaseBody(*taken, taken == stmt.defaultCase);
                 return;
             }
         }
+        stmt.expr.visit(*this);
+        // Under `case (sel)` / `case (sel) inside`, an item runs only when the
+        // selector matches one of its labels, which bounds the selector.
+        const bool narrows =
+            stmt.condition == CaseStatementCondition::Normal || stmt.condition == CaseStatementCondition::Inside;
+        const auto& selector = stripAllConversions(stmt.expr);
+        for (const auto& item : stmt.items) {
+            bool known = !item.expressions.empty();
+            int64_t bound = 0;
+            for (const auto* label : item.expressions) {
+                label->visit(*this);
+                const auto upper = label->kind == EK::ValueRange ? knownInt(label->as<ValueRangeExpression>().right())
+                                                                 : knownInt(*label);
+                known = known && upper;
+                if (upper)
+                    bound = std::max(bound, *upper);
+            }
+            const size_t mark = guards_.size();
+            if (narrows && known && selector.kind == EK::NamedValue)
+                guards_.emplace_back(&selector.as<NamedValueExpression>().symbol, bound);
+            visitCaseBody(*item.stmt, false);
+            guards_.resize(mark);
+        }
+        if (stmt.defaultCase)
+            visitCaseBody(*stmt.defaultCase, true);
+    }
+
+    void handle(const WhileLoopStatement& stmt) {
+        checkLoopCondition(stmt.cond);
+        visitDefault(stmt);
+    }
+
+    void handle(const DoWhileLoopStatement& stmt) {
+        checkLoopCondition(stmt.cond);
+        visitDefault(stmt);
+    }
+
+    void handle(const ForLoopStatement& stmt) {
+        if (stmt.stopExpr)
+            checkLoopCondition(*stmt.stopExpr);
         visitDefault(stmt);
     }
 
@@ -431,12 +489,21 @@ private:
     ConstantFolder folder_;
     ConstantFolder* previous_;
     std::string path_;
-    std::set<std::tuple<std::string, uint32_t, uint64_t>> reported_;
+    std::set<std::tuple<std::string, uint32_t, uint64_t, std::string>> reported_;
     std::unordered_map<const ValueSymbol*, int64_t> constantDrivers_;
     svlens::ContinuousAssignmentCache assignments_;
     // Inclusive upper bounds `sym < N` / `sym <= N` proven by enclosing
     // conditions on the branch being visited.
     std::vector<std::pair<const ValueSymbol*, int64_t>> guards_;
+    // True while visiting the default item of a case statement.
+    bool inCaseDefault_ = false;
+
+    void visitCaseBody(const Statement& body, bool isDefault) {
+        const bool saved = inCaseDefault_;
+        inCaseDefault_ = isDefault;
+        body.visit(*this);
+        inCaseDefault_ = saved;
+    }
 
     static const Expression& stripAllConversions(const Expression& expr) {
         const Expression* current = &expr;
@@ -445,38 +512,86 @@ private:
         return *current;
     }
 
-    void collectGuards(const Expression& cond) {
+    // Records the inclusive upper bounds that `cond` evaluating to `truth`
+    // proves for unsigned named values (`i < N`, `!(i > N)`, else of `i >= N`).
+    void collectGuards(const Expression& cond, bool truth) {
         const auto& inner = stripAllConversions(cond);
+        if (inner.kind == EK::UnaryOp) {
+            const auto& unary = inner.as<UnaryExpression>();
+            if (unary.op == UnaryOperator::LogicalNot)
+                collectGuards(unary.operand(), !truth);
+            return;
+        }
         if (inner.kind != EK::BinaryOp)
             return;
         const auto& binary = inner.as<BinaryExpression>();
-        if (binary.op == BO::LogicalAnd) {
-            collectGuards(binary.left());
-            collectGuards(binary.right());
+        if ((binary.op == BO::LogicalAnd && truth) || (binary.op == BO::LogicalOr && !truth)) {
+            collectGuards(binary.left(), truth);
+            collectGuards(binary.right(), truth);
             return;
         }
         const auto& left = stripAllConversions(binary.left());
         const auto& right = stripAllConversions(binary.right());
         const Expression* named = nullptr;
-        std::optional<int64_t> bound;
-        if (left.kind == EK::NamedValue && (binary.op == BO::LessThan || binary.op == BO::LessThanEqual)) {
+        std::optional<int64_t> c;
+        BO op = binary.op;
+        if (left.kind == EK::NamedValue) {
             named = &left;
-            if (auto c = knownInt(binary.right()))
-                bound = binary.op == BO::LessThan ? *c - 1 : *c;
-        } else if (right.kind == EK::NamedValue &&
-                   (binary.op == BO::GreaterThan || binary.op == BO::GreaterThanEqual)) {
+            c = knownInt(binary.right());
+        } else if (right.kind == EK::NamedValue) {
+            // Mirror `N op sym` into `sym op' N`.
             named = &right;
-            if (auto c = knownInt(binary.left()))
-                bound = binary.op == BO::GreaterThan ? *c - 1 : *c;
+            c = knownInt(binary.left());
+            switch (op) {
+            case BO::LessThan:
+                op = BO::GreaterThan;
+                break;
+            case BO::LessThanEqual:
+                op = BO::GreaterThanEqual;
+                break;
+            case BO::GreaterThan:
+                op = BO::LessThan;
+                break;
+            case BO::GreaterThanEqual:
+                op = BO::LessThanEqual;
+                break;
+            default:
+                break;
+            }
         }
-        if (named && bound)
-            guards_.emplace_back(&named->as<NamedValueExpression>().symbol, *bound);
+        if (!named || !c)
+            return;
+        if (!truth) {
+            switch (op) {
+            case BO::LessThan:
+                op = BO::GreaterThanEqual;
+                break;
+            case BO::LessThanEqual:
+                op = BO::GreaterThan;
+                break;
+            case BO::GreaterThan:
+                op = BO::LessThanEqual;
+                break;
+            case BO::GreaterThanEqual:
+                op = BO::LessThan;
+                break;
+            default:
+                return;
+            }
+        }
+        const auto& symbol = named->as<NamedValueExpression>().symbol;
+        if (op == BO::LessThan)
+            guards_.emplace_back(&symbol, *c - 1);
+        else if (op == BO::LessThanEqual || (op == BO::Equality && truth))
+            guards_.emplace_back(&symbol, *c);
     }
 
     void report(const std::string& rule, const std::string& name, slang::SourceLocation location, std::string detail) {
         const uint32_t buffer = location.valid() ? location.buffer().getId() : 0;
         const uint64_t offset = location.valid() ? location.offset() : 0;
-        if (!reported_.emplace(rule, buffer, offset).second)
+        // Instances that differ only in path are reported once; a different
+        // parameterization that changes the finding is reported separately.
+        if (!reported_.emplace(rule, buffer, offset, detail).second)
             return;
         issues.push_back(makeLintIssue(rule, path_, name, location, std::move(detail)));
     }
@@ -537,12 +652,16 @@ private:
             const auto& symbol = expr.as<NamedValueExpression>().symbol;
             if (auto it = constantDrivers_.find(&symbol); it != constantDrivers_.end())
                 return Interval{it->second, it->second};
-            if (!isInputPort(symbol) || expr.type->isSigned() || width > kMaxIntervalWidth)
+            if (!isInputPort(symbol) || expr.type->isSigned())
                 return std::nullopt;
-            Interval result{0, (int64_t(1) << width) - 1};
+            Interval result{0, (int64_t(1) << std::min(width, kMaxIntervalWidth)) - 1};
+            if (width > kMaxIntervalWidth)
+                result.wideBits = width;
             for (const auto& [guarded, bound] : guards_) {
-                if (guarded == &symbol)
-                    result.hi = std::min(result.hi, bound);
+                if (guarded == &symbol && bound < result.hi) {
+                    result.hi = bound;
+                    result.wideBits = 0;
+                }
             }
             if (result.hi < result.lo)
                 return std::nullopt;
@@ -553,7 +672,7 @@ private:
         const auto& binary = expr.as<BinaryExpression>();
         const auto left = interval(binary.left());
         const auto right = interval(binary.right());
-        if (!left || !right)
+        if (!left || !right || left->wideBits || right->wideBits)
             return std::nullopt;
         Interval result;
         switch (binary.op) {
@@ -622,7 +741,9 @@ private:
                                    narrow + 1, narrow, target));
             }
         }
-        if (isLeftShift(binary.op) && !isConstant(left) && isHardwareVector(left)) {
+        // `sr <= sr << 1` is a shift register: dropping the MSB is the point.
+        if (isLeftShift(binary.op) && !isConstant(left) && isHardwareVector(left) &&
+            !(target_symbol && readsSymbol(rhs, *target_symbol))) {
             const auto amount = knownInt(binary.right());
             const uint32_t width = effectiveWidth(left);
             if (amount && *amount > 0 && *amount < 1024 && width + *amount > target) {
@@ -634,15 +755,42 @@ private:
         }
     }
 
+    static bool isAllX(const SVInt& value) {
+        for (uint32_t i = 0; i < value.getBitWidth(); ++i) {
+            if (value[static_cast<int32_t>(i)].value != logic_t::x.value)
+                return false;
+        }
+        return value.getBitWidth() > 0;
+    }
+
     // X literals inside a data expression (comparison operands are checks,
-    // not data, and are ignored).
+    // not data, and are ignored). An all-X fill in a case default is the
+    // synthesis don't-care idiom and is not flagged.
     void checkXAssignment(const Expression& rhs, const std::string& name, slang::SourceLocation location) {
-        bool found = false;
+        if (inCaseDefault_) {
+            const auto& value = stripImplicit(rhs);
+            if ((value.kind == EK::UnbasedUnsizedIntegerLiteral &&
+                 isAllX(value.as<UnbasedUnsizedIntegerLiteral>().getValue())) ||
+                (value.kind == EK::IntegerLiteral && isAllX(value.as<IntegerLiteral>().getValue())))
+                return;
+        }
+        bool data = false;
+        bool amount = false;
         struct XFinder : public ASTVisitor<XFinder, false, true> {
             bool* found;
+            bool* amount;
             void handle(const BinaryExpression& expr) {
-                if (!isComparison(expr.op) && expr.op != BO::WildcardEquality && expr.op != BO::WildcardInequality)
-                    visitDefault(expr);
+                if (isComparison(expr.op) || expr.op == BO::WildcardEquality || expr.op == BO::WildcardInequality)
+                    return;
+                if (isShift(expr.op)) {
+                    expr.left().visit(*this);
+                    bool* saved = found;
+                    found = amount;
+                    expr.right().visit(*this);
+                    found = saved;
+                    return;
+                }
+                visitDefault(expr);
             }
             void handle(const InsideExpression&) {}
             void handle(const IntegerLiteral& literal) {
@@ -654,11 +802,14 @@ private:
                     *found = true;
             }
         } finder;
-        finder.found = &found;
+        finder.found = &data;
+        finder.amount = &amount;
         rhs.visit(finder);
-        if (found)
+        if (data)
             report("x-assignment", name, location,
                    "X value assigned in a data expression; simulation and synthesis may disagree");
+        else if (amount)
+            report("x-assignment", name, location, "X value used as a shift amount; the shifted result is all X");
     }
 
     void checkCondition(const Expression& cond, const char* what) {
@@ -681,6 +832,9 @@ private:
         default:
             return;
         }
+        // `if (a & MASK)` is a mask test; `&&` with a constant would be meaningless.
+        if (binary.op == BO::BinaryAnd && (isConstant(binary.left()) || isConstant(binary.right())))
+            return;
         const uint32_t width =
             std::max(integralWidth(stripImplicit(binary.left())), integralWidth(stripImplicit(binary.right())));
         if (width > 1)
@@ -688,6 +842,13 @@ private:
                    fmt::format("bitwise '{}' on {}-bit vectors used as {}; a logical operator was likely "
                                "intended",
                                opText(binary.op), width, what));
+    }
+
+    // Loop conditions: a constant (`while (1)`) is an intentional loop form,
+    // so only the bitwise-operator check applies.
+    void checkLoopCondition(const Expression& cond) {
+        if (!isConstant(cond))
+            checkCondition(cond, "loop condition");
     }
 
     void checkNestedTernary(const ConditionalExpression& expr) {
@@ -721,7 +882,8 @@ private:
             }
         }
         if (isConstant(stmt.expr)) {
-            if (allConstant)
+            // A parameter selector is configuration, like `if (EN)`.
+            if (allConstant && !namesValue(stmt.expr))
                 report("constant-case-selector", "case", stmt.expr.sourceRange.start(),
                        "case selector is a constant expression; the case always takes the same branch");
             return;
@@ -760,17 +922,18 @@ private:
         if (!isHardwareVector(variable) || variable.type->isSigned() || namesValue(leftConst ? left : right))
             return;
         const uint32_t width = variable.type->getBitWidth();
-        if (width >= 63)
-            return;
         const auto* constant = constantOf(constantSide);
         if (!constant || !constant->isInteger() || constant->integer().hasUnknown())
             return;
         const SVInt& raw = constant->integer();
         if (raw.isSigned() && raw.isNegative())
             return;
-        const uint64_t max = (uint64_t(1) << width) - 1;
-        const bool huge = raw.getActiveBits() > 63;
-        const uint64_t c = huge ? 0 : *raw.as<uint64_t>();
+        // Compare c with max = 2^width - 1 through its bit pattern, so any
+        // width works.
+        const uint32_t active = raw.getActiveBits();
+        const bool isZero = active == 0;
+        const bool aboveMax = active > width;
+        const bool atOrAboveMax = aboveMax || (active == width && raw.countOnes() == width);
         // Normalize to `variable OP c`.
         BO op = expr.op;
         if (leftConst) {
@@ -794,54 +957,67 @@ private:
         std::optional<bool> result;
         switch (op) {
         case BO::GreaterThan:
-            if (huge || c >= max)
+            if (atOrAboveMax)
                 result = false;
             break;
         case BO::GreaterThanEqual:
-            if (!huge && c == 0)
+            if (isZero)
                 result = true;
-            else if (huge || c > max)
+            else if (aboveMax)
                 result = false;
             break;
         case BO::LessThan:
-            if (!huge && c == 0)
+            if (isZero)
                 result = false;
-            else if (huge || c > max)
+            else if (aboveMax)
                 result = true;
             break;
         case BO::LessThanEqual:
-            if (huge || c >= max)
+            if (atOrAboveMax)
                 result = true;
             break;
         case BO::Equality:
-            if (huge || c > max)
+            if (aboveMax)
                 result = false;
             break;
         case BO::Inequality:
-            if (huge || c > max)
+            if (aboveMax)
                 result = true;
             break;
         default:
             break;
         }
-        if (result)
+        if (result) {
+            const std::string max =
+                width < 64 ? std::to_string((uint64_t(1) << width) - 1) : fmt::format("2^{}-1", width);
             report("constant-comparison", opText(expr.op), expr.sourceRange.start(),
                    fmt::format("unsigned {}-bit value (range 0..{}) compared with constant {}: the result is always "
                                "{}",
-                               width, max, huge ? raw.toString() : std::to_string(c), *result ? "true" : "false"));
+                               width, max, raw.toString(slang::LiteralBase::Decimal, false),
+                               *result ? "true" : "false"));
+        }
     }
 
     void checkShiftAmount(const BinaryExpression& expr) {
         const auto& value = stripImplicit(expr.left());
         if (isConstant(value) || !isHardwareVector(value) || !expr.type || !expr.type->isIntegral())
             return;
-        const auto amount = knownInt(expr.right());
+        // A parameter-derived amount only degenerates for some configurations.
+        if (namesValue(expr.right()))
+            return;
+        const auto* constant = constantOf(expr.right());
+        if (!constant || !constant->isInteger() || constant->integer().hasUnknown())
+            return;
+        // The shift amount is always treated as unsigned (`x << -1` is huge).
+        SVInt amount = constant->integer();
+        amount.setSigned(false);
         const uint32_t width = expr.type->getBitWidth();
-        if (amount && *amount >= 0 && static_cast<uint64_t>(*amount) >= width)
-            report("shift-amount-overflow", rootName(value), expr.sourceRange.start(),
-                   fmt::format("constant shift amount {} is not less than the {}-bit operand width; every "
-                               "data bit is shifted out",
-                               *amount, width));
+        if (amount.getActiveBits() <= 32 && *amount.as<uint64_t>() < width)
+            return;
+        report("shift-amount-overflow", rootName(value), expr.sourceRange.start(),
+               fmt::format("constant shift amount {} is not less than the {}-bit operand width; every "
+                           "data bit is shifted out",
+                           amount.toString(slang::LiteralBase::Decimal, false), width));
     }
 
     void checkElementSelect(const ElementSelectExpression& expr) {
@@ -864,8 +1040,8 @@ private:
         const auto bounds = interval(expr.selector());
         if (bounds && (bounds->hi > range.upper() || bounds->lo < range.lower()))
             report("index-out-of-range", rootName(expr.value()), expr.selector().sourceRange.start(),
-                   fmt::format("index can take values {}..{} outside the indexed range [{}:{}]", bounds->lo, bounds->hi,
-                               range.left, range.right));
+                   fmt::format("index can take values {}..{} outside the indexed range [{}:{}]", bounds->lo,
+                               upperText(*bounds), range.left, range.right));
     }
 
     void checkRangeSelect(const RangeSelectExpression& expr) {
@@ -884,7 +1060,8 @@ private:
         const int64_t hi = kind == RangeSelectionKind::IndexedUp ? base->hi + *count - 1 : base->hi;
         if (hi > range.upper() || lo < range.lower())
             report("part-select-out-of-range", rootName(expr.value()), expr.left().sourceRange.start(),
-                   fmt::format("indexed part-select can address bits {}..{} outside the range [{}:{}]", lo, hi,
+                   fmt::format("indexed part-select can address bits {}..{} outside the range [{}:{}]", lo,
+                               kind == RangeSelectionKind::IndexedUp ? upperText(*base, *count - 1) : upperText(*base),
                                range.left, range.right));
     }
 

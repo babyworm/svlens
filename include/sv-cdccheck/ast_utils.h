@@ -3,6 +3,7 @@
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
+#include "sv-cdccheck/types.h"
 
 #include <functional>
 #include <string>
@@ -18,6 +19,11 @@ std::string extractSignalName(const slang::ast::Expression& expr);
 /// Concatenation, ElementSelect, RangeSelect, and Conversion expressions.
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
+
+/// Boolean structure of an expression used as a condition or a condition
+/// net's driver. Signal leaves are named as collectReferencedSignals names
+/// them; parameters, enum values and literals become Zero / One.
+GuardExpr buildGuardExpr(const slang::ast::Expression& expr);
 
 /// True when an expression only routes bits: names, member accesses,
 /// constant-index selects, concatenations, replications, conversions, and

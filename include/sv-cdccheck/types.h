@@ -111,6 +111,30 @@ struct ResetMuxInputs {
     std::vector<std::string> select_dependencies;
 };
 
+struct FFNode;
+
+// Boolean structure of a capture condition. The flat capture_conditions
+// list cannot tell a synchronized enable gating a local flop (`v2 & lq`)
+// from one that a local flop bypasses (`v2 | lq`); this tree can.
+struct GuardExpr {
+    enum class Op {
+        Signal, // `name`, or `ff` once connectivity resolved it to a flop
+        Zero,   // constant false
+        One,    // constant true
+        And,
+        Or,
+        Not,
+        Mix,    // XOR, compare, arithmetic, reduction: depends on every operand's value
+        Select, // ternary / case / bit select: one of `args`, chosen by `controls`
+        Opaque, // anything not modeled
+    };
+    Op op = Op::Opaque;
+    std::string name;
+    const FFNode* ff = nullptr;
+    std::vector<GuardExpr> args;
+    std::vector<GuardExpr> controls;
+};
+
 // ─── Flip-flop node in connectivity graph ───
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
@@ -140,12 +164,16 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
-    // Capture conditions that are nets computed from flops through
-    // continuous logic and child output ports (`if (pulse)` with
-    // `pulse <- u_ps.dst_pulse_o = q ^ q_d`): condition -> every flop the net
-    // reads. Absent when any leaf of that cone is not a flop. Set by
-    // ConnectivityBuilder.
-    std::unordered_map<std::string, std::vector<const FFNode*>> capture_condition_sources;
+    // One entry per assignment that loads a non-constant value: the
+    // conjunction of the if/else conditions on its path (an else branch
+    // contributes the negated condition). Set by ff_classifier.
+    std::vector<GuardExpr> load_guards;
+    // Capture conditions that are nets computed through continuous logic,
+    // always_comb drivers and child output ports (`if (pulse)` with
+    // `pulse <- u_ps.dst_pulse_o = q ^ q_d`): condition -> its logic, with
+    // Signal leaves resolved to flops and unresolved leaves left Opaque.
+    // Set by ConnectivityBuilder.
+    std::unordered_map<std::string, GuardExpr> capture_condition_sources;
     // The FF's next state depends on its own output, directly or through
     // continuous drivers (`wire nxt = tgl ^ ev; tgl <= nxt;`). Set by
     // ConnectivityBuilder.

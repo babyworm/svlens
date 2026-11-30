@@ -164,7 +164,10 @@ reports a rule on the mutant more often than on the control):
   (`file:line:col: error: message`) on stderr when elaboration fails; the
   matrix counts a mutant that fails to elaborate with a printed error, while
   its control elaborates, as detected.
-- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **195 / 195**.
+- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **196 / 196**.
+  The new `Ac_cdc01` qualifier case captures bundled data under a
+  synchronized valid ORed with a destination-local flop (mutant) or ANDed
+  with it (control).
   `Setup_port01` is now a CDC Info finding: with an SDC loaded, a top data
   input that reaches a flop (through port connections, continuous assigns, and
   combinational blocks) without a `set_input_delay` is reported once per port.
@@ -199,7 +202,18 @@ to 364 (5 violations, 343 cautions, 16 infos): a capture condition computed
 from synchronizer outputs (a `prim_pulse_sync` edge detect, a
 `prim_sync_reqack` acknowledge) now qualifies a bundled-data capture, and
 port clocks that pass through clock-free hierarchy levels share one domain
-when they have the same upstream transparent alias. The 5 remaining
+when they have the same upstream transparent alias. The qualifier check keeps the
+boolean structure of the capture condition: the OR of every path that loads
+the flop must only hold while a synchronizer stage (>= 2) from the source
+domain enables it. A synchronized conjunct qualifies an AND (`v2 & lq`); an
+OR needs every operand qualified, so `v2 | lq` with a local flop stays an
+`Ac_cdc01` violation, as do two load paths gated on opposite levels of the
+same stage. XOR, compares and arithmetic qualify only when every operand is a
+synchronizer stage (`q2 ^ q3` edge detect); a ternary or case qualifies when
+every selected value does (the `prim_sync_reqack` phase-corrected
+acknowledge). Every leaf must be a synchronizer stage, a destination-domain
+flop that receives no crossing, the flop's reset, or a constant. The SoC row
+set is unchanged by this tightening. The 5 remaining
 violations are 2 `spi_device` passthrough paths, the multi-mode `sram_clk`
 TX FIFO pointer, and 2 `aon_timer` interrupts into `rv_plic`; each is
 adjudicated in the [snapshot](benchmarks/opentitan-2026-11-30.md).

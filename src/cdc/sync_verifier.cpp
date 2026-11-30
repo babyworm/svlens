@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
@@ -1315,6 +1316,200 @@ std::string leafOf(const std::string& path) {
     return dot == std::string::npos ? path : path.substr(dot + 1);
 }
 
+// What a capture-condition leaf is, seen from one crossing's destination.
+enum class GuardLeaf {
+    Synced,  // stage >= 2 of a synchronizer from the crossing's source domain
+    Local,   // destination-domain flop that receives no crossing, or its reset
+    Unknown, // anything else: another crossing, another domain, an input port
+};
+
+// Decides whether a capture condition is a synchronized qualifier: every
+// leaf is known, and the condition can only take the value that loads the
+// flop while a synchronized stage enables it.
+struct GuardJudge {
+    struct Resolved {
+        GuardLeaf leaf;
+        const FFNode* ff;
+        const GuardExpr* logic; // a computed net's driver logic
+    };
+    std::function<GuardLeaf(const FFNode*)> classify;
+    std::function<Resolved(const std::string&)> resolve;
+
+    Resolved leaf(const GuardExpr& e) const {
+        if (e.ff)
+            return {classify(e.ff), e.ff, nullptr};
+        return resolve(e.name);
+    }
+
+    template <typename Pred> static bool all(const std::vector<GuardExpr>& v, Pred pred) {
+        return std::all_of(v.begin(), v.end(), pred);
+    }
+
+    // No leaf is Unknown or unmodeled.
+    bool known(const GuardExpr& e) const {
+        using Op = GuardExpr::Op;
+        switch (e.op) {
+        case Op::Signal: {
+            const auto r = leaf(e);
+            return r.logic ? known(*r.logic) : r.leaf != GuardLeaf::Unknown;
+        }
+        case Op::Zero:
+        case Op::One:
+            return true;
+        case Op::Opaque:
+            return false;
+        default: {
+            auto k = [this](const GuardExpr& a) { return known(a); };
+            return all(e.args, k) && all(e.controls, k);
+        }
+        }
+    }
+
+    // Every value-carrying leaf is a synchronized stage or a constant, so
+    // the expression only changes when synchronized stages do (`q2 ^ q3`).
+    bool synced(const GuardExpr& e) const {
+        using Op = GuardExpr::Op;
+        switch (e.op) {
+        case Op::Signal: {
+            const auto r = leaf(e);
+            return r.logic ? synced(*r.logic) : r.leaf == GuardLeaf::Synced;
+        }
+        case Op::Zero:
+        case Op::One:
+            return true;
+        case Op::Opaque:
+            return false;
+        default:
+            return !e.args.empty() && all(e.args, [this](const GuardExpr& a) { return synced(a); });
+        }
+    }
+
+    // Whether `e == value` can only hold while a synchronized stage enables
+    // it, and which synchronized stage values it then implies.
+    struct Enable {
+        bool ok = false;
+        bool vacuous = false; // `e` never takes `value`
+        // (stage, level) pairs that hold whenever `e == value`. Empty for an
+        // ok result that is an event of synchronized stages (`q2 ^ q3`).
+        std::vector<std::pair<const FFNode*, bool>> implied;
+    };
+
+    Enable enables(const GuardExpr& e, bool value) const {
+        using Op = GuardExpr::Op;
+        switch (e.op) {
+        case Op::Signal: {
+            const auto r = leaf(e);
+            if (r.logic)
+                return enables(*r.logic, value);
+            if (r.leaf != GuardLeaf::Synced)
+                return {};
+            return {true, false, {{r.ff, value}}};
+        }
+        case Op::Zero:
+        case Op::One: {
+            Enable out;
+            out.vacuous = (e.op == Op::One) != value;
+            out.ok = out.vacuous;
+            return out;
+        }
+        case Op::Not:
+            return e.args.size() == 1 ? enables(e.args.front(), !value) : Enable{};
+        case Op::And:
+        case Op::Or:
+            // AND is true only when every operand is (one synchronized
+            // conjunct gates it); it is false when any operand is, and then
+            // every operand must be gated, as for a true OR.
+            if ((e.op == Op::And) == value)
+                return conjunction(e.args, value);
+            return disjunction(e.args, value, false);
+        case Op::Mix:
+            if (synced(e) && hasSignal(e))
+                return {true, false, {}};
+            return {};
+        case Op::Select:
+            // Each selected value is gated on its own; a selector may pick
+            // the expected phase of a synchronized acknowledge.
+            return disjunction(e.args, value, true);
+        case Op::Opaque:
+            return {};
+        }
+        return {};
+    }
+
+    Enable conjunction(const std::vector<GuardExpr>& args, bool value) const {
+        Enable out;
+        for (const auto& arg : args) {
+            auto part = enables(arg, value);
+            if (part.vacuous)
+                return part;
+            if (!part.ok)
+                continue;
+            out.ok = true;
+            for (const auto& lit : part.implied)
+                if (std::find(out.implied.begin(), out.implied.end(), lit) == out.implied.end())
+                    out.implied.push_back(lit);
+        }
+        return out;
+    }
+
+    // Every operand must be gated. Unless the operands are alternatives
+    // picked by a selector, gating one operand on a stage being high and
+    // another on it being low leaves the stage out of the result
+    // (`v2 | !v2 & lq` loads whenever `lq` does).
+    Enable disjunction(const std::vector<GuardExpr>& args, bool value, bool selected) const {
+        std::vector<Enable> parts;
+        for (const auto& arg : args) {
+            auto part = enables(arg, value);
+            if (!part.ok)
+                return {};
+            if (!part.vacuous)
+                parts.push_back(std::move(part));
+        }
+        if (parts.empty()) {
+            Enable out;
+            out.ok = out.vacuous = !args.empty();
+            return out;
+        }
+        if (!selected)
+            for (const auto& x : parts)
+                for (const auto& [ff, level] : x.implied)
+                    for (const auto& y : parts)
+                        if (std::find(y.implied.begin(), y.implied.end(), std::make_pair(ff, !level)) !=
+                            y.implied.end())
+                            return {};
+        Enable out = parts.front();
+        for (size_t i = 1; i < parts.size(); ++i)
+            std::erase_if(out.implied, [&](const auto& lit) {
+                return std::find(parts[i].implied.begin(), parts[i].implied.end(), lit) == parts[i].implied.end();
+            });
+        return out;
+    }
+
+    bool hasSignal(const GuardExpr& e) const {
+        return e.op == GuardExpr::Op::Signal ||
+               std::any_of(e.args.begin(), e.args.end(), [this](const GuardExpr& a) { return hasSignal(a); });
+    }
+
+    // Synchronized stages the condition reads, each with the computed net
+    // it was reached through (empty when named directly).
+    void syncedLeaves(const GuardExpr& e, std::vector<std::pair<const FFNode*, std::string>>& out,
+                      const std::string& via = {}) const {
+        if (e.op == GuardExpr::Op::Signal) {
+            const auto r = leaf(e);
+            if (r.logic)
+                syncedLeaves(*r.logic, out, via.empty() ? e.name : via);
+            else if (r.leaf == GuardLeaf::Synced &&
+                     std::none_of(out.begin(), out.end(), [&](const auto& seen) { return seen.first == r.ff; }))
+                out.emplace_back(r.ff, via);
+            return;
+        }
+        for (const auto& a : e.args)
+            syncedLeaves(a, out, via);
+        for (const auto& a : e.controls)
+            syncedLeaves(a, out, via);
+    }
+};
+
 } // namespace
 
 void SyncVerifier::detectQualifiedCrossings() {
@@ -1360,8 +1555,6 @@ void SyncVerifier::detectQualifiedCrossings() {
         const FFNode* dest = dest_it->second;
         const std::string reset_leaf = dest->reset ? leafOf(dest->reset->hier_path) : std::string{};
         const std::string scope = dest->hier_path.substr(0, dest->hier_path.rfind('.'));
-        const FFNode* qualifier = nullptr;
-        std::string qualifier_name;
         // A synchronizer stage >= 2 from the capture's source domain, clocked
         // with the destination.
         auto syncedEnable = [&](const FFNode* ff) -> const SyncedEnable* {
@@ -1371,21 +1564,19 @@ void SyncVerifier::detectQualifiedCrossings() {
                 return nullptr;
             return &enable->second;
         };
-        for (const auto& condition : dest->capture_conditions) {
-            if (condition == reset_leaf)
-                continue;
-            // Resolve the condition within the FF's own module scope.
-            bool named_ff = false;
-            for (std::string level = scope; !level.empty() && !qualifier;) {
-                if (auto ff = ff_by_path_.find(level + "." + condition); ff != ff_by_path_.end()) {
-                    named_ff = true;
-                    if (const auto* enable = syncedEnable(ff->second)) {
-                        qualifier = ff->second;
-                        qualifier_name = qualifier->hier_path;
-                        used_enables.insert(enable->crossing);
-                    }
-                    break;
-                }
+        GuardJudge judge;
+        judge.classify = [&](const FFNode* ff) {
+            if (syncedEnable(ff))
+                return GuardLeaf::Synced;
+            return ff->domain == dest->domain && !crossing_dests.contains(ff) ? GuardLeaf::Local : GuardLeaf::Unknown;
+        };
+        judge.resolve = [&](const std::string& name) -> GuardJudge::Resolved {
+            if (name == reset_leaf)
+                return {GuardLeaf::Local, nullptr, nullptr};
+            // Resolve the name within the FF's own module scope.
+            for (std::string level = scope; !level.empty();) {
+                if (auto ff = ff_by_path_.find(level + "." + name); ff != ff_by_path_.end())
+                    return {judge.classify(ff->second), ff->second, nullptr};
                 if (level == dest->module_path)
                     break;
                 auto dot = level.rfind('.');
@@ -1393,34 +1584,31 @@ void SyncVerifier::detectQualifiedCrossings() {
                     break;
                 level.resize(dot);
             }
-            // A computed net (a pulse synchronizer's edge detect, a req/ack
-            // phase-corrected acknowledge) qualifies when it reads at least
-            // one synchronized stage from the source domain and otherwise
-            // only destination-domain flops that receive no crossing.
-            auto cone = dest->capture_condition_sources.find(condition);
-            if (!qualifier && !named_ff && cone != dest->capture_condition_sources.end()) {
-                const FFNode* synced = nullptr;
-                bool clean = true;
-                for (const auto* ff : cone->second) {
-                    if (syncedEnable(ff)) {
-                        synced = synced ? synced : ff;
-                        continue;
-                    }
-                    clean = clean && ff->domain == dest->domain && !crossing_dests.contains(ff);
-                }
-                if (synced && clean) {
-                    qualifier = synced;
-                    qualifier_name = condition + " (from " + synced->hier_path + ")";
-                    for (const auto* ff : cone->second)
-                        if (const auto* enable = syncedEnable(ff))
-                            used_enables.insert(enable->crossing);
-                }
-            }
-            if (qualifier)
-                break;
-        }
-        if (!qualifier)
+            if (auto logic = dest->capture_condition_sources.find(name); logic != dest->capture_condition_sources.end())
+                return {GuardLeaf::Unknown, nullptr, &logic->second};
+            return {GuardLeaf::Unknown, nullptr, nullptr};
+        };
+        // The flop loads when any of its load paths is taken; that condition
+        // must only hold while a synchronized stage enables it: `v2 & lq`
+        // qualifies, `v2 | lq` does not.
+        GuardExpr load;
+        load.op = GuardExpr::Op::Or;
+        load.args = dest->load_guards;
+        if (load.args.empty() || !judge.known(load))
             continue;
+        const auto verdict = judge.enables(load, true);
+        if (!verdict.ok || verdict.vacuous)
+            continue;
+        std::vector<std::pair<const FFNode*, std::string>> stages;
+        judge.syncedLeaves(load, stages);
+        if (stages.empty())
+            continue;
+        const auto& [qualifier, via] = stages.front();
+        const std::string qualifier_name =
+            via.empty() ? qualifier->hier_path : via + " (from " + qualifier->hier_path + ")";
+        for (const auto& stage : stages)
+            if (const auto* enable = syncedEnable(stage.first))
+                used_enables.insert(enable->crossing);
         c.sync_type = SyncType::MuxSync;
         c.category = ViolationCategory::Info;
         c.severity = Severity::Info;

@@ -301,6 +301,77 @@ endmodule
     CHECK(mixedData->category == Category::Violation);
 }
 
+namespace {
+// `ra` (clk_a) is captured by `dout` (clk_b) under `capture`; `v2` is the
+// second stage of the valid synchronizer and `lq` a clk_b-local toggle that
+// receives no crossing. `body` declares extra clk_b logic.
+CdcRun runQualifier(const std::string& name, const std::string& capture, const std::string& body = {}) {
+    return runCdc(name, "top",
+                  R"(
+module top(input logic clk_a, clk_b, rst_n, input logic [7:0] din, input logic vld_a,
+           output logic [7:0] dout);
+  logic [7:0] ra; logic va, v1, v2, lq, en;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) begin ra <= '0; va <= 1'b0; end
+    else begin va <= vld_a; if (vld_a) ra <= din; end
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) {v2,v1} <= '0; else {v2,v1} <= {v1,va};
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) lq <= 1'b0; else lq <= ~lq;
+  )" + body + R"(
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) dout <= '0; else )" +
+                      capture + R"(
+endmodule
+)",
+                  kAsyncAB);
+}
+
+Category qualifierCategory(const CdcRun& run) {
+    const auto* data = run.find("top.ra", "top.dout");
+    REQUIRE(data);
+    return data->category;
+}
+} // namespace
+
+TEST_CASE("CDC structural: a synchronized enable ORed with a local flop does not qualify the capture",
+          "[cdc][structural][mcp][qualifier]") {
+    // lq alone loads dout while ra may be changing.
+    CHECK(qualifierCategory(runQualifier("qual_or", "if (v2 | lq) dout <= ra;")) == Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_lor", "if (v2 || lq) dout <= ra;")) == Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_wire_or", "if (en) dout <= ra;", "assign en = v2 | lq;")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_xor_local", "if (v2 ^ lq) dout <= ra;")) == Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_ternary_local", "if (lq ? v2 : lq) dout <= ra;")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_not_and", "if (!(v2 & lq)) dout <= ra;")) == Category::Violation);
+    // A second load path that only the local flop enables.
+    CHECK(qualifierCategory(runQualifier("qual_two_paths", "if (v2) dout <= ra; else if (lq) dout <= ra;")) ==
+          Category::Violation);
+    // Each path is gated by v2, but on opposite levels: together they load
+    // whenever lq equals v2.
+    CHECK(qualifierCategory(
+              runQualifier("qual_split_levels", "if (lq) begin if (v2) dout <= ra; end else if (!v2) dout <= ra;")) ==
+          Category::Violation);
+    CHECK(qualifierCategory(runQualifier("qual_comb_case", "if (en) dout <= ra;",
+                                         "always_comb case (lq) 1'b0: en = v2; default: en = 1'b1; endcase")) ==
+          Category::Violation);
+}
+
+TEST_CASE("CDC structural: a synchronized enable gated by a local flop qualifies the capture",
+          "[cdc][structural][mcp][qualifier]") {
+    CHECK(qualifierCategory(runQualifier("qual_and", "if (v2 & lq) dout <= ra;")) == Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_land", "if (lq && v2) dout <= ra;")) == Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_wire_and", "if (en) dout <= ra;", "assign en = v2 & lq;")) ==
+          Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_nested", "if (lq) begin if (v2) dout <= ra; end")) == Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_ternary_gate", "if (lq ? v2 : 1'b0) dout <= ra;")) == Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_not_or", "if (!(!v2 | lq)) dout <= ra;")) == Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_active_low", "if (!v2) dout <= ra;")) == Category::Info);
+    // A local clear loads a constant, not the crossing data.
+    CHECK(qualifierCategory(runQualifier("qual_local_clear", "if (lq) dout <= '0; else if (v2) dout <= ra;")) ==
+          Category::Info);
+    CHECK(qualifierCategory(runQualifier("qual_comb_case_gate", "if (en) dout <= ra;",
+                                         "always_comb case (lq) 1'b0: en = v2; default: en = 1'b0; endcase")) ==
+          Category::Info);
+}
+
 TEST_CASE("CDC structural: a one-cycle pulse from a faster async clock is Ac_cdc01a", "[cdc][structural][pulse]") {
     const std::string sdc = "create_clock -name clk_a -period 2 [get_ports clk_a]\n"
                             "create_clock -name clk_b -period 10 [get_ports clk_b]\n"

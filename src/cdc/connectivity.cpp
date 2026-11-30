@@ -789,30 +789,32 @@ static void recordPortExprSources(const slang::ast::InstanceSymbol& child, const
 }
 
 namespace {
+// Per-target logic of the always_comb / always_latch blocks of one scope:
+// every value assigned to the target and every condition or case selector
+// on the way to those assignments.
+struct CombLogic {
+    std::vector<GuardExpr> values;
+    std::vector<GuardExpr> controls;
+};
+
 // Flop-output wires and continuous drivers of one instance body, built once
-// per instance for capture-condition cones.
+// per instance for capture-condition logic.
 struct ScopeDrivers {
     std::unordered_map<std::string, FFNode*> wire_map;
-    ContAssignMap cont_assigns;
-    // always_comb / always_latch targets -> every signal they depend on:
-    // each assignment's RHS plus the conditions and case selectors that
-    // guard it. `opaque_comb` targets come from blocks with statements this
-    // walk does not model.
-    std::unordered_map<std::string, std::vector<std::string>> comb_deps;
+    // `assign w = expr;` / `wire w = expr;` -> expr.
+    std::unordered_map<std::string, GuardExpr> cont_logic;
+    std::unordered_map<std::string, CombLogic> comb_logic;
+    // Targets of blocks with statements or assignment shapes this walk does
+    // not model.
     std::unordered_set<std::string> opaque_comb;
 };
 thread_local std::unordered_map<std::string, ScopeDrivers> g_scope_drivers;
 thread_local std::unordered_map<std::string, std::vector<FFNode*>> g_ffs_by_module;
 
-void collectCombDependencies(const slang::ast::Statement& stmt, const std::vector<std::string>& guards,
-                             std::unordered_map<std::string, std::vector<std::string>>& deps,
-                             std::vector<std::string>& targets, bool& opaque) {
+void collectCombLogic(const slang::ast::Statement& stmt, const std::vector<GuardExpr>& controls,
+                      std::unordered_map<std::string, CombLogic>& logic, std::vector<std::string>& targets,
+                      std::unordered_set<std::string>& opaque_targets, bool& opaque) {
     using SK = slang::ast::StatementKind;
-    auto addAll = [](std::vector<std::string>& into, const std::vector<std::string>& from) {
-        for (const auto& name : from)
-            if (std::find(into.begin(), into.end(), name) == into.end())
-                into.push_back(name);
-    };
     switch (stmt.kind) {
     case SK::Empty:
     case SK::VariableDeclaration:
@@ -823,49 +825,57 @@ void collectCombDependencies(const slang::ast::Statement& stmt, const std::vecto
             opaque = true;
             break;
         }
-        splitAssignmentByLHS(expr.as<slang::ast::AssignmentExpression>(),
-                             [&](std::string lhs, std::vector<std::string> rhs) {
-                                 auto& into = deps[lhs];
-                                 addAll(into, rhs);
-                                 addAll(into, guards);
-                                 targets.push_back(std::move(lhs));
-                             });
+        const auto& assign = expr.as<slang::ast::AssignmentExpression>();
+        std::string lhs = memberReferenceName(assign.left());
+        if (lhs.empty() || assign.isCompound()) {
+            // Partial or packed-concatenation targets: values per target
+            // are not separable here.
+            splitAssignmentByLHS(assign, [&](std::string target, std::vector<std::string>) {
+                opaque_targets.insert(target);
+                targets.push_back(std::move(target));
+            });
+            break;
+        }
+        auto& into = logic[lhs];
+        into.values.push_back(buildGuardExpr(assign.right()));
+        into.controls.insert(into.controls.end(), controls.begin(), controls.end());
+        targets.push_back(std::move(lhs));
         break;
     }
     case SK::Timed:
-        collectCombDependencies(stmt.as<slang::ast::TimedStatement>().stmt, guards, deps, targets, opaque);
+        collectCombLogic(stmt.as<slang::ast::TimedStatement>().stmt, controls, logic, targets, opaque_targets, opaque);
         break;
     case SK::Block:
-        collectCombDependencies(stmt.as<slang::ast::BlockStatement>().body, guards, deps, targets, opaque);
+        collectCombLogic(stmt.as<slang::ast::BlockStatement>().body, controls, logic, targets, opaque_targets, opaque);
         break;
     case SK::List:
         for (const auto* child : stmt.as<slang::ast::StatementList>().list)
             if (child)
-                collectCombDependencies(*child, guards, deps, targets, opaque);
+                collectCombLogic(*child, controls, logic, targets, opaque_targets, opaque);
         break;
     case SK::Conditional: {
         const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
-        auto inner = guards;
+        auto inner = controls;
         for (const auto& condition : cond.conditions)
-            collectReferencedSignals(*condition.expr, inner);
-        collectCombDependencies(cond.ifTrue, inner, deps, targets, opaque);
+            inner.push_back(buildGuardExpr(*condition.expr));
+        collectCombLogic(cond.ifTrue, inner, logic, targets, opaque_targets, opaque);
         if (cond.ifFalse)
-            collectCombDependencies(*cond.ifFalse, inner, deps, targets, opaque);
+            collectCombLogic(*cond.ifFalse, inner, logic, targets, opaque_targets, opaque);
         break;
     }
     case SK::Case: {
         const auto& cs = stmt.as<slang::ast::CaseStatement>();
-        auto inner = guards;
-        collectReferencedSignals(cs.expr, inner);
+        auto inner = controls;
+        inner.push_back(buildGuardExpr(cs.expr));
         for (const auto& item : cs.items)
             for (const auto* e : item.expressions)
                 if (e)
-                    collectReferencedSignals(*e, inner);
+                    inner.push_back(buildGuardExpr(*e));
         for (const auto& item : cs.items)
             if (item.stmt)
-                collectCombDependencies(*item.stmt, inner, deps, targets, opaque);
+                collectCombLogic(*item.stmt, inner, logic, targets, opaque_targets, opaque);
         if (cs.defaultCase)
-            collectCombDependencies(*cs.defaultCase, inner, deps, targets, opaque);
+            collectCombLogic(*cs.defaultCase, inner, logic, targets, opaque_targets, opaque);
         break;
     }
     default:
@@ -874,12 +884,24 @@ void collectCombDependencies(const slang::ast::Statement& stmt, const std::vecto
     }
 }
 
-void collectScopeCombDependencies(const slang::ast::Scope& scope, ScopeDrivers& drivers) {
+void collectScopeDriverLogic(const slang::ast::Scope& scope, ScopeDrivers& drivers, bool top) {
     for (const auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
             if (!gen.isUninstantiated)
-                collectScopeCombDependencies(gen, drivers);
+                collectScopeDriverLogic(gen, drivers, false);
+            continue;
+        }
+        // Same precedence as collectContinuousAssigns: the instance body's
+        // own driver wins over one from a generate block.
+        if (const auto* continuous = svlens::continuousAssignment(member)) {
+            std::string lhs = memberReferenceName(continuous->left());
+            if (lhs.empty())
+                continue;
+            if (top)
+                drivers.cont_logic.insert_or_assign(lhs, buildGuardExpr(continuous->right()));
+            else
+                drivers.cont_logic.emplace(lhs, buildGuardExpr(continuous->right()));
             continue;
         }
         if (member.kind != slang::ast::SymbolKind::ProceduralBlock)
@@ -890,7 +912,7 @@ void collectScopeCombDependencies(const slang::ast::Scope& scope, ScopeDrivers& 
             continue;
         std::vector<std::string> targets;
         bool opaque = false;
-        collectCombDependencies(block.getBody(), {}, drivers.comb_deps, targets, opaque);
+        collectCombLogic(block.getBody(), {}, drivers.comb_logic, targets, drivers.opaque_comb, opaque);
         if (opaque)
             drivers.opaque_comb.insert(targets.begin(), targets.end());
     }
@@ -901,54 +923,76 @@ const ScopeDrivers& scopeDrivers(const slang::ast::InstanceSymbol& inst, const s
     auto [it, inserted] = g_scope_drivers.try_emplace(inst_path);
     if (inserted) {
         buildWireToFFMap(inst, inst_path, output_map, it->second.wire_map);
-        collectContinuousAssigns(inst, it->second.cont_assigns);
-        collectScopeCombDependencies(inst.body, it->second);
+        collectScopeDriverLogic(inst.body, it->second, true);
     }
     return it->second;
 }
 
-// Every flop the net `name` of `inst` reads, through continuous drivers and
-// child output ports driven by logic (`assign pulse_o = lvl_q ^ lvl;`).
-// False when some leaf is not a flop (an input port, an undriven net, a
-// constant-only driver): the cone is then not fully known.
-bool resolveConditionCone(const slang::ast::InstanceSymbol& inst, const std::string& inst_path, const std::string& name,
-                          const std::unordered_map<std::string, FFNode*>& output_map, const ScopeDrivers& drivers,
-                          std::vector<const FFNode*>& out, std::unordered_set<std::string>& visited, int depth) {
+GuardExpr opaqueGuard() {
+    return GuardExpr{};
+}
+
+GuardExpr resolveConditionLogic(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                const std::string& name, const std::unordered_map<std::string, FFNode*>& output_map,
+                                const ScopeDrivers& drivers, std::unordered_set<std::string>& active, int depth);
+
+// `expr` with every Signal leaf replaced by its resolved logic.
+GuardExpr resolveGuardLeaves(const GuardExpr& expr, const slang::ast::InstanceSymbol& inst,
+                             const std::string& inst_path, const std::unordered_map<std::string, FFNode*>& output_map,
+                             const ScopeDrivers& drivers, std::unordered_set<std::string>& active, int depth) {
+    if (expr.op == GuardExpr::Op::Signal)
+        return resolveConditionLogic(inst, inst_path, expr.name, output_map, drivers, active, depth);
+    GuardExpr out;
+    out.op = expr.op;
+    for (const auto& arg : expr.args)
+        out.args.push_back(resolveGuardLeaves(arg, inst, inst_path, output_map, drivers, active, depth));
+    for (const auto& control : expr.controls)
+        out.controls.push_back(resolveGuardLeaves(control, inst, inst_path, output_map, drivers, active, depth));
+    return out;
+}
+
+// The logic driving net `name` of `inst`, through continuous assigns,
+// always_comb drivers and child output ports, down to flops
+// (`assign pulse_o = lvl_q ^ lvl;` -> Mix(lvl_q, lvl)). Leaves that are not
+// flops (an input port, an undriven net, a combinational loop) are Opaque.
+GuardExpr resolveConditionLogic(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                const std::string& name, const std::unordered_map<std::string, FFNode*>& output_map,
+                                const ScopeDrivers& drivers, std::unordered_set<std::string>& active, int depth) {
     if (depth > 8)
-        return false;
-    if (!visited.insert(inst_path + "." + name).second)
-        return true;
-    auto add = [&out](const FFNode* ff) {
-        if (std::find(out.begin(), out.end(), ff) == out.end())
-            out.push_back(ff);
+        return opaqueGuard();
+    auto flop = [&name](const FFNode* ff) {
+        GuardExpr leaf;
+        leaf.op = GuardExpr::Op::Signal;
+        leaf.name = name;
+        leaf.ff = ff;
+        return leaf;
     };
-    if (auto* ff = lookupFF(output_map, inst_path + "." + name, memberDots(name))) {
-        add(ff);
-        return true;
+    if (auto* ff = lookupFF(output_map, inst_path + "." + name, memberDots(name)))
+        return flop(ff);
+    if (auto* ff = lookupWire(drivers.wire_map, name))
+        return flop(ff);
+    const std::string key = inst_path + "." + name;
+    if (!active.insert(key).second)
+        return opaqueGuard();
+    struct Release {
+        std::unordered_set<std::string>& set;
+        const std::string& key;
+        ~Release() { set.erase(key); }
+    } release{active, key};
+    if (auto it = drivers.comb_logic.find(name); it != drivers.comb_logic.end()) {
+        if (drivers.opaque_comb.contains(name))
+            return opaqueGuard();
+        GuardExpr select;
+        select.op = GuardExpr::Op::Select;
+        for (const auto& value : it->second.values)
+            select.args.push_back(resolveGuardLeaves(value, inst, inst_path, output_map, drivers, active, depth + 1));
+        for (const auto& control : it->second.controls)
+            select.controls.push_back(
+                resolveGuardLeaves(control, inst, inst_path, output_map, drivers, active, depth + 1));
+        return select;
     }
-    if (auto* ff = lookupWire(drivers.wire_map, name)) {
-        add(ff);
-        return true;
-    }
-    // A procedural combinational driver; the cont_assigns entry for it only
-    // keeps the first assignment.
-    if (auto it = drivers.comb_deps.find(name); it != drivers.comb_deps.end()) {
-        if (drivers.opaque_comb.contains(name) || it->second.empty())
-            return false;
-        for (const auto& dep : it->second)
-            if (dep != name &&
-                !resolveConditionCone(inst, inst_path, dep, output_map, drivers, out, visited, depth + 1))
-                return false;
-        return true;
-    }
-    if (auto it = drivers.cont_assigns.find(name); it != drivers.cont_assigns.end()) {
-        if (it->second.signals.empty())
-            return false;
-        for (const auto& rhs : it->second.signals)
-            if (!resolveConditionCone(inst, inst_path, rhs, output_map, drivers, out, visited, depth + 1))
-                return false;
-        return true;
-    }
+    if (auto it = drivers.cont_logic.find(name); it != drivers.cont_logic.end())
+        return resolveGuardLeaves(it->second, inst, inst_path, output_map, drivers, active, depth + 1);
     for (const auto& member : inst.body.members()) {
         if (member.kind != slang::ast::SymbolKind::Instance)
             continue;
@@ -961,11 +1005,11 @@ bool resolveConditionCone(const slang::ast::InstanceSymbol& inst, const std::str
             if (!expr || extractWireNameFromExpr(*expr) != name)
                 continue;
             const std::string child_path = inst_path + "." + std::string(child.name);
-            return resolveConditionCone(child, child_path, std::string(conn->port.name), output_map,
-                                        scopeDrivers(child, child_path, output_map), out, visited, depth + 1);
+            return resolveConditionLogic(child, child_path, std::string(conn->port.name), output_map,
+                                         scopeDrivers(child, child_path, output_map), active, depth + 1);
         }
     }
-    return false;
+    return opaqueGuard();
 }
 
 // Resolve the capture conditions of the flops declared in `inst` that are
@@ -980,12 +1024,11 @@ void recordCaptureConditionCones(const slang::ast::InstanceSymbol& inst, const s
         for (const auto& condition : ff->capture_conditions) {
             if (lookupFF(output_map, inst_path + "." + condition, memberDots(condition)))
                 continue;
-            std::vector<const FFNode*> cone;
-            std::unordered_set<std::string> visited;
-            if (resolveConditionCone(inst, inst_path, condition, output_map, scopeDrivers(inst, inst_path, output_map),
-                                     cone, visited, 0) &&
-                !cone.empty())
-                ff->capture_condition_sources.emplace(condition, std::move(cone));
+            std::unordered_set<std::string> active;
+            auto logic = resolveConditionLogic(inst, inst_path, condition, output_map,
+                                               scopeDrivers(inst, inst_path, output_map), active, 0);
+            if (logic.op != GuardExpr::Op::Opaque)
+                ff->capture_condition_sources.emplace(condition, std::move(logic));
         }
     }
 }

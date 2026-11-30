@@ -5,6 +5,9 @@
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/expressions/LiteralExpressions.h"
+#include "slang/ast/symbols/ParameterSymbols.h"
+#include "slang/ast/types/AllTypes.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/types/Type.h"
@@ -199,6 +202,116 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
         }
         default:
             return;
+    }
+}
+
+namespace {
+GuardExpr guardOf(GuardExpr::Op op, std::vector<GuardExpr> args = {}) {
+    GuardExpr g;
+    g.op = op;
+    g.args = std::move(args);
+    return g;
+}
+
+GuardExpr guardConstant(const slang::ConstantValue& value) {
+    if (!value.isInteger())
+        return guardOf(GuardExpr::Op::Opaque);
+    return guardOf(value.isTrue() ? GuardExpr::Op::One : GuardExpr::Op::Zero);
+}
+} // namespace
+
+GuardExpr buildGuardExpr(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    using Op = GuardExpr::Op;
+    switch (expr.kind) {
+    case EK::IntegerLiteral:
+        return guardOf(expr.as<slang::ast::IntegerLiteral>().getValue() == 0 ? Op::Zero : Op::One);
+    case EK::UnbasedUnsizedIntegerLiteral: {
+        const auto bit = expr.as<slang::ast::UnbasedUnsizedIntegerLiteral>().getLiteralValue();
+        if (bit.isUnknown())
+            return guardOf(Op::Opaque);
+        return guardOf(bit.value ? Op::One : Op::Zero);
+    }
+    case EK::NamedValue:
+    case EK::HierarchicalValue: {
+        const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
+        if (symbol.kind == slang::ast::SymbolKind::Parameter)
+            return guardConstant(symbol.as<slang::ast::ParameterSymbol>().getValue());
+        if (symbol.kind == slang::ast::SymbolKind::EnumValue)
+            return guardConstant(symbol.as<slang::ast::EnumValueSymbol>().getValue());
+        std::vector<std::string> names;
+        collectReferencedSignals(expr, names);
+        if (names.size() != 1)
+            return guardOf(Op::Opaque);
+        GuardExpr leaf = guardOf(Op::Signal);
+        leaf.name = names.front();
+        return leaf;
+    }
+    case EK::MemberAccess: {
+        auto name = extractMemberReferenceName(expr);
+        if (name.empty())
+            return guardOf(Op::Opaque);
+        GuardExpr leaf = guardOf(Op::Signal);
+        leaf.name = std::move(name);
+        return leaf;
+    }
+    case EK::Conversion:
+        return buildGuardExpr(expr.as<slang::ast::ConversionExpression>().operand());
+    case EK::UnaryOp: {
+        const auto& unary = expr.as<slang::ast::UnaryExpression>();
+        auto operand = buildGuardExpr(unary.operand());
+        using UO = slang::ast::UnaryOperator;
+        if (unary.op == UO::LogicalNot ||
+            (unary.op == UO::BitwiseNot && unary.operand().type && unary.operand().type->getBitWidth() == 1))
+            return guardOf(Op::Not, {std::move(operand)});
+        return guardOf(Op::Mix, {std::move(operand)});
+    }
+    case EK::BinaryOp: {
+        const auto& binary = expr.as<slang::ast::BinaryExpression>();
+        using BO = slang::ast::BinaryOperator;
+        std::vector<GuardExpr> args{buildGuardExpr(binary.left()), buildGuardExpr(binary.right())};
+        switch (binary.op) {
+        case BO::LogicalAnd:
+        case BO::BinaryAnd:
+            return guardOf(Op::And, std::move(args));
+        case BO::LogicalOr:
+        case BO::BinaryOr:
+            return guardOf(Op::Or, std::move(args));
+        default:
+            return guardOf(Op::Mix, std::move(args));
+        }
+    }
+    case EK::ConditionalOp: {
+        const auto& cond = expr.as<slang::ast::ConditionalExpression>();
+        GuardExpr select = guardOf(Op::Select, {buildGuardExpr(cond.left()), buildGuardExpr(cond.right())});
+        for (const auto& condition : cond.conditions)
+            select.controls.push_back(buildGuardExpr(*condition.expr));
+        return select;
+    }
+    case EK::ElementSelect: {
+        const auto& sel = expr.as<slang::ast::ElementSelectExpression>();
+        GuardExpr select = guardOf(Op::Select, {buildGuardExpr(sel.value())});
+        select.controls.push_back(buildGuardExpr(sel.selector()));
+        return select;
+    }
+    case EK::RangeSelect: {
+        const auto& sel = expr.as<slang::ast::RangeSelectExpression>();
+        GuardExpr select = guardOf(Op::Select, {buildGuardExpr(sel.value())});
+        select.controls.push_back(buildGuardExpr(sel.left()));
+        select.controls.push_back(buildGuardExpr(sel.right()));
+        return select;
+    }
+    case EK::Concatenation: {
+        // Nonzero when any operand is.
+        std::vector<GuardExpr> args;
+        for (const auto* op : expr.as<slang::ast::ConcatenationExpression>().operands())
+            args.push_back(op ? buildGuardExpr(*op) : guardOf(Op::Opaque));
+        return guardOf(Op::Or, std::move(args));
+    }
+    case EK::Replication:
+        return buildGuardExpr(expr.as<slang::ast::ReplicationExpression>().concat());
+    default:
+        return guardOf(Op::Opaque);
     }
 }
 

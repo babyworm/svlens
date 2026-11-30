@@ -155,6 +155,8 @@ struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
+    // Conjunction of the branch conditions on this assignment's path.
+    GuardExpr path_guard;
     std::string declared_path;
     int lhs_width = 0;
 };
@@ -167,7 +169,8 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
 
 // Collect variable names assigned in a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<std::string>& vars,
-                                std::vector<FFAssignInfo>& assign_infos, const std::vector<std::string>& guards) {
+                                std::vector<FFAssignInfo>& assign_infos, const std::vector<std::string>& guards,
+                                const std::vector<GuardExpr>& path) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
@@ -183,7 +186,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentByLHS(assignment, [&vars, &assign_infos, &guards, &memberPath, memberWidth](
+                splitAssignmentByLHS(assignment, [&vars, &assign_infos, &guards, &path, &memberPath, memberWidth](
                                                      std::string lhs_name, std::vector<std::string> rhs_signals) {
                     if (std::find(vars.begin(), vars.end(), lhs_name) == vars.end())
                         vars.push_back(lhs_name);
@@ -191,6 +194,8 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     info.lhs_name = std::move(lhs_name);
                     info.rhs_signals = std::move(rhs_signals);
                     info.guard_signals = guards;
+                    info.path_guard.op = GuardExpr::Op::And;
+                    info.path_guard.args = path;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
                     assign_infos.push_back(std::move(info));
@@ -200,29 +205,41 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
         }
         case slang::ast::StatementKind::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignedVars(timed.stmt, vars, assign_infos, guards);
+            collectAssignedVars(timed.stmt, vars, assign_infos, guards, path);
             break;
         }
         case slang::ast::StatementKind::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignedVars(block.body, vars, assign_infos, guards);
+            collectAssignedVars(block.body, vars, assign_infos, guards, path);
             break;
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
             for (auto* child : list.list)
                 if (child)
-                    collectAssignedVars(*child, vars, assign_infos, guards);
+                    collectAssignedVars(*child, vars, assign_infos, guards, path);
             break;
         }
         case slang::ast::StatementKind::Conditional: {
             auto& cond = stmt.as<slang::ast::ConditionalStatement>();
             auto conditionalGuards = guards;
-            for (const auto& condition : cond.conditions)
+            GuardExpr taken;
+            taken.op = GuardExpr::Op::And;
+            for (const auto& condition : cond.conditions) {
                 collectReferencedSignals(*condition.expr, conditionalGuards);
-            collectAssignedVars(cond.ifTrue, vars, assign_infos, conditionalGuards);
-            if (cond.ifFalse)
-                collectAssignedVars(*cond.ifFalse, vars, assign_infos, conditionalGuards);
+                taken.args.push_back(buildGuardExpr(*condition.expr));
+            }
+            auto truePath = path;
+            truePath.push_back(taken);
+            collectAssignedVars(cond.ifTrue, vars, assign_infos, conditionalGuards, truePath);
+            if (cond.ifFalse) {
+                auto falsePath = path;
+                GuardExpr notTaken;
+                notTaken.op = GuardExpr::Op::Not;
+                notTaken.args.push_back(std::move(taken));
+                falsePath.push_back(std::move(notTaken));
+                collectAssignedVars(*cond.ifFalse, vars, assign_infos, conditionalGuards, falsePath);
+            }
             break;
         }
         default: break;
@@ -421,7 +438,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             std::vector<std::string> assigned_vars;
             std::vector<FFAssignInfo> assign_infos;
             if (inner_stmt)
-                collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {});
+                collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {}, {});
 
             if (assigned_vars.empty()) {
                 // Fallback: create a single FF node for the entire block.
@@ -498,6 +515,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                     ff->capture_conditions.end())
                                     ff->capture_conditions.push_back(guard);
                             }
+                            // Reset and clear values load nothing; a hold
+                            // (`q <= q`) loads only the flop itself.
+                            const bool loads = std::any_of(ai.rhs_signals.begin(), ai.rhs_signals.end(),
+                                                           [&](const std::string& rhs) { return rhs != var_name; });
+                            if (loads)
+                                ff->load_guards.push_back(ai.path_guard);
                         }
                     }
                     // Mark that the always_ff body was walked. If

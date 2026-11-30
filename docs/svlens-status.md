@@ -146,7 +146,7 @@ lives in its own source file under `src/lint/` and has its own Catch2 suite.
 | structural | `StructuralLint.cpp` | `output-read-back`, `input-bits-unread`, `partially-driven`, `tristate-contention`, `floating-inout`, `hierarchical-reference`, `recursive-function` |
 | expression | `ExpressionLint.cpp` | `carry-loss`, `index-out-of-range`, `shift-overflow`, `compare-width-mismatch`, `constant-condition`, `constant-case-selector`, `x-assignment` |
 | reset/clock | `ResetClockLint.cpp` | `reset-unsynchronized`, `reset-domain-crossing`, `reset-crossing-converge`, `partial-reset`, `async-reset-nonconst`, `clock-as-data`, `clock-gating-no-icg` |
-| style | `StyleLint.cpp` | `legacy-always`, `body-parameter`, `unit-scope-declaration`, `default-nettype-leak`, `interface-port-no-modport`, `unique0-priority` |
+| style | `StyleLint.cpp` | `legacy-always`, `body-parameter`, `parameter-in-package`, `eventlist-comma-always-ff`, `unit-scope-declaration`, `default-nettype-leak`, `interface-port-no-modport`, `unique0-priority` |
 
 The CDC structural rules (`svlens cdc`) were extended in the same pass:
 struct-field and port-expression sources, inferred divided clocks, and
@@ -156,21 +156,23 @@ Fault-injection matrices (mutant vs. control, a case is detected when svlens
 reports a rule on the mutant more often than on the control):
 
 - Public-tool catalog (Verilator, slang, Yosys, Verible, svlint, Icarus):
-  **234 / 246** (was 165 / 246). The remaining 12 are mostly svlint style
-  rules that do not indicate a defect (`sequential_block_in_always_*`,
-  `loop_statement_in_always_*`, `*_with_var`, `inout_with_tri`,
-  `parameter_in_package`, `eventlist_comma_always_ff`) plus `slang_missing_top`,
-  where a design with no top cannot elaborate.
-- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **193 / 195**. The
-  misses are `W226` (case selector is a localparam; the mutant is not
-  distinguished from its control) and `Setup_port01` (the defect lives only in
-  the control SDC, which the matrix harness does not pass to the control run).
+  **236 / 246** (was 165 / 246). The remaining 10 are svlint style rules
+  that do not indicate a defect (`sequential_block_in_always_*`,
+  `loop_statement_in_always_*`, `*_with_var`, `inout_with_tri`) plus
+  `slang_missing_top`, where a design with no top cannot elaborate.
+- SpyGlass-class catalog (lint, CDC, RDC, clock/reset): **194 / 195**. The
+  miss is `Setup_port01` (the defect lives only in the control SDC, which the
+  matrix harness does not pass to the control run).
 
 OpenTitan false-positive gate (`top_earlgrey`, `--single-unit --check-lint`,
-other checks off): 1536 LINT issues, of which 1246 are `slang:*` and 290 are
+other checks off): 1607 LINT issues, of which 1246 are `slang:*` and 361 are
 `svlens:*`. `output-read-back` (193) dominates; it reports outputs read back
-inside their own module, which is legal RTL and a style finding. The other
-svlens rules each fire 1-16 times. After the CDC changes the SoC reports 247
+inside their own module, which is legal RTL and a style finding.
+`parameter-in-package` (69, one per package) follows the lowRISC convention of
+`parameter` in packages, mostly generated `*_reg_pkg`; it is a style finding.
+`eventlist-comma-always-ff` (2) is the vendored PULP `dmi_jtag_tap`, which
+writes `@(posedge tck_i, negedge trst_ni)`. `constant-case-selector` does not
+fire. The other svlens rules each fire 1-16 times. After the CDC changes the SoC reports 247
 crossings (3 violations, 223 cautions, 21 infos), up from 244. The three new
 cautions are two `Ac_cdc02` paths from `sram_ctrl` `nonce_q` into the RAM
 scrambler LFSR (gated branches of one root clock, which svlens already treats
@@ -202,7 +204,7 @@ Dependency bootstrap:
   OpenTitan SoC are the dual-port RAM models that write one memory from two
   always blocks. A fault-injection catalog of
   246 cases from Verilator, slang, Yosys, Verible, svlint, and Icarus is
-  detected at 234/246; see
+  detected at 236/246; see
   [`--check-lint` rule families](#--check-lint-rule-families-2026-11-30).
 - Net declaration assignments (`wire w = expr;`) are continuous assignments
   in conn, CDC, and metrics, so they keep connections, CDC glitch/clock/reset

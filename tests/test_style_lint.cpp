@@ -102,10 +102,10 @@ endmodule)");
     CHECK(rules["svlens:parameter-no-default"] == 1);
 }
 
-TEST_CASE("StyleLint: localparams, defaulted ports, and package parameters are clean",
-          "[lint][style][body-parameter][negative]") {
+TEST_CASE("StyleLint: localparams, defaulted ports, and package localparams are clean",
+          "[lint][style][body-parameter][parameter-in-package][negative]") {
     auto rules = styleRules(R"(
-package p; parameter int W = 8; endpackage
+package p; localparam int W = 8; endpackage
 module sub #(parameter int W = 4, parameter type T = logic) (input logic [W-1:0] a, output logic [W-1:0] y);
   localparam int SH = 1;
   if (W > 2) begin : g
@@ -120,6 +120,43 @@ module top(input logic [3:0] a, output logic [3:0] y);
 endmodule)");
     CHECK(rules.count("svlens:body-parameter") == 0);
     CHECK(rules.count("svlens:parameter-no-default") == 0);
+    CHECK(rules.count("svlens:parameter-in-package") == 0);
+}
+
+TEST_CASE("StyleLint: package parameters are reported", "[lint][style][parameter-in-package]") {
+    auto rules = styleRules(R"(
+package p;
+  parameter int W = 8;
+  parameter logic [1:0] M = 2'd1, N = 2'd2;
+  localparam int D = 4;
+endpackage
+package q; parameter bit E = 1'b1; endpackage
+module top(input logic [p::W-1:0] a, output logic [p::W-1:0] y);
+  assign y = a;
+endmodule)");
+    // One finding per package, not per constant.
+    CHECK(rules["svlens:parameter-in-package"] == 2);
+    CHECK(rules.count("svlens:body-parameter") == 0);
+}
+
+TEST_CASE("StyleLint: comma-separated always_ff event lists are reported", "[lint][style][eventlist-comma-always-ff]") {
+    auto rules = styleRules(R"(
+module top(input logic clk, rst_n, set_n, d, output logic q, r);
+  always_ff @(posedge clk, negedge rst_n) if (!rst_n) q <= 1'b0; else q <= d;
+  always_ff @(posedge clk or negedge rst_n, negedge set_n)
+    if (!rst_n) r <= 1'b0; else if (!set_n) r <= 1'b1; else r <= d;
+endmodule)");
+    CHECK(rules["svlens:eventlist-comma-always-ff"] == 2);
+}
+
+TEST_CASE("StyleLint: 'or' event lists and non-always_ff commas are clean",
+          "[lint][style][eventlist-comma-always-ff][negative]") {
+    auto rules = styleRules(R"(
+module top(input logic clk, rst_n, a, b, d, output logic q, output logic y);
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 1'b0; else q <= d;
+  always_comb y = a & b;
+endmodule)");
+    CHECK(rules.count("svlens:eventlist-comma-always-ff") == 0);
 }
 
 TEST_CASE("StyleLint: preprocessor hazards are reported", "[lint][style][default-nettype-leak][macro-string-paste]") {

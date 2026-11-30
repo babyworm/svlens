@@ -39,12 +39,27 @@ endmodule)");
     CHECK(count(bad, "constant-condition") == 1);
     CHECK(count(bad, "constant-case-selector") == 1);
 
-    // Parameter-driven conditions and selectors and the reverse-case idiom
-    // are intentional.
+    // SpyGlass W226: a localparam fixed to a literal (directly or through
+    // another literal localparam) is as constant as the literal itself.
+    auto fixed = exprRules(R"(
+package cfg_pkg; localparam logic [1:0] PkgMode = 2'd2; endpackage
+module top(input logic [3:0] a, b, output logic [3:0] y, z);
+  localparam logic [1:0] MODE = 2'd1;
+  localparam logic [1:0] MODE2 = MODE + 2'd1;
+  always_comb begin
+    case (MODE) 2'd0: y = a; 2'd1: y = b; default: y = '0; endcase
+    case (MODE2) 2'd2: z = a; default: z = b; endcase
+    case (cfg_pkg::PkgMode) 2'd2: z = a; default: z = b; endcase
+  end
+endmodule)");
+    CHECK(count(fixed, "constant-case-selector") == 3);
+
+    // Parameter-driven conditions and selectors (including localparams
+    // derived from parameters) and the reverse-case idiom are intentional.
     auto good = exprRules(R"(
 module top #(parameter bit En = 1'b1, parameter int Mode = 1) (input logic a, b, input logic [1:0] s,
            output logic y);
-  localparam logic [1:0] LMode = 2'd1;
+  localparam logic [1:0] LMode = 2'(Mode + 1);
   always_comb begin
     if (En) y = a; else y = b;
     case (Mode) 0: y = a; 1: y = b; default: y = 1'b0; endcase

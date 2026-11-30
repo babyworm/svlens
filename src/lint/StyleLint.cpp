@@ -27,6 +27,7 @@
 #include <fmt/core.h>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -40,6 +41,8 @@
 //   implicit-static-subroutine  module/package function or task with implicit
 //                            static lifetime and shared storage
 //   body-parameter           `parameter` outside a parameter port list
+//   parameter-in-package     `parameter` (not localparam) in a package
+//   eventlist-comma-always-ff  always_ff event list separated by ',' not 'or'
 //   parameter-no-default     parameter port without a default value
 //   unit-scope-declaration   declaration in the $unit compilation-unit scope
 //   default-nettype-leak     `default_nettype left non-wire at end of file
@@ -244,6 +247,22 @@ public:
 
     void setScope(std::string scope) { scope_ = std::move(scope); }
 
+    void flushPackageParameters() {
+        if (packageParams_.empty())
+            return;
+        const auto& first = *packageParams_.front();
+        const std::string name(first.name);
+        const size_t count = packageParams_.size();
+        reporter_.report("parameter-in-package", scope_, name, first.location,
+                         count == 1 ? fmt::format("'parameter {}' in a package cannot be overridden; declare "
+                                                  "package constants as localparam",
+                                                  name)
+                                    : fmt::format("{} package constants (first: '{}') are declared 'parameter' "
+                                                  "but cannot be overridden; declare them as localparam",
+                                                  count, name));
+        packageParams_.clear();
+    }
+
     void handle(const InstanceSymbol& instance) {
         const auto saved = scope_;
         scope_ = scope_.empty() ? std::string(instance.name) : scope_ + "." + std::string(instance.name);
@@ -259,6 +278,8 @@ public:
     void handle(const ProceduralBlockSymbol& block) {
         if (block.procedureKind == ProceduralBlockKind::Always && !block.isFromAssertion)
             checkLegacyAlways(block);
+        if (block.procedureKind == ProceduralBlockKind::AlwaysFF)
+            checkEventListComma(block);
         const auto* saved = anchor_;
         anchor_ = &block;
         visitDefault(block);
@@ -331,6 +352,7 @@ private:
     Compilation& compilation_;
     Reporter& reporter_;
     std::string scope_;
+    std::vector<const Symbol*> packageParams_;
     const Symbol* anchor_ = nullptr; // enclosing procedure, for constant evaluation
 
     void checkLegacyAlways(const ProceduralBlockSymbol& block) {
@@ -354,6 +376,44 @@ private:
             detail = "level-sensitive 'always @(...)' list; use always_comb (or always_latch) so an incomplete "
                      "sensitivity list cannot cause a simulation/synthesis mismatch";
         reporter_.report("legacy-always", scope_, "always", block.location, std::move(detail));
+    }
+
+    // svlint eventlist_comma_always_ff: `@(posedge clk, negedge rst_n)`
+    // is legal but the clock/reset list should read `or`, as in every
+    // synthesis template.
+    void checkEventListComma(const ProceduralBlockSymbol& block) {
+        const auto* syntax = block.getSyntax();
+        if (!syntax || syntax->kind != SyntaxKind::AlwaysFFBlock)
+            return;
+        const auto& statement = *syntax->as<ProceduralBlockSyntax>().statement;
+        if (statement.kind != SyntaxKind::TimingControlStatement)
+            return;
+        const auto& control = *statement.as<TimingControlStatementSyntax>().timingControl;
+        if (control.kind != SyntaxKind::EventControlWithExpression)
+            return;
+        const SyntaxNode* expr = control.as<EventControlWithExpressionSyntax>().expr;
+        while (expr && expr->kind == SyntaxKind::ParenthesizedEventExpression)
+            expr = expr->as<ParenthesizedEventExpressionSyntax>().expr;
+        std::optional<SourceLocation> comma;
+        std::function<void(const SyntaxNode&)> scan = [&](const SyntaxNode& node) {
+            if (node.kind == SyntaxKind::ParenthesizedEventExpression) {
+                scan(*node.as<ParenthesizedEventExpressionSyntax>().expr);
+                return;
+            }
+            if (node.kind != SyntaxKind::BinaryEventExpression)
+                return;
+            const auto& binary = node.as<BinaryEventExpressionSyntax>();
+            if (binary.operatorToken.kind == TokenKind::Comma && !comma)
+                comma = binary.operatorToken.location();
+            scan(*binary.left);
+            scan(*binary.right);
+        };
+        if (expr)
+            scan(*expr);
+        if (comma)
+            reporter_.report("eventlist-comma-always-ff", scope_, "always_ff", *comma,
+                             "always_ff event list is separated by ','; use 'or' between the clock and "
+                             "asynchronous reset events");
     }
 
     void checkSubroutine(const SubroutineSymbol& sub) {
@@ -417,6 +477,13 @@ private:
         if (!parentScope)
             return;
         const auto scopeKind = parentScope->asSymbol().kind;
+        if (scopeKind == SymbolKind::Package) {
+            // svlint parameter_in_package: a package parameter can never be
+            // overridden, so the keyword misstates intent. Reported once per
+            // package (generated register packages declare hundreds).
+            packageParams_.push_back(&param);
+            return;
+        }
         if (scopeKind == SymbolKind::InstanceBody && !isLocal)
             reporter_.report("body-parameter", scope_, name, param.location,
                              fmt::format("'parameter {}' in the module body is overridable from outside the "
@@ -744,6 +811,7 @@ std::vector<Issue> collectStyleLintIssues(slang::ast::Compilation& compilation, 
             continue;
         design.setScope(std::string(package->name));
         package->visit(design);
+        design.flushPackageParameters();
     }
     for (const auto* unit : compilation.getCompilationUnits()) {
         design.setScope("$unit");

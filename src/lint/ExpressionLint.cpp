@@ -139,6 +139,28 @@ bool namesValue(const Expression& expr) {
     return found;
 }
 
+// True when every value the expression names is a body localparam whose
+// initializer is itself literal-only: a hard-coded constant that no
+// parameter override can change (unlike `localparam X = P * 2`).
+bool namesOnlyFixedLocalparams(const Expression& expr, int depth = 0) {
+    bool fixed = true;
+    auto visitor = makeVisitor(
+        [&](auto&, const NamedValueExpression& named) {
+            if (named.symbol.kind != SymbolKind::Parameter) {
+                fixed = false;
+                return;
+            }
+            const auto& param = named.symbol.as<ParameterSymbol>();
+            const auto* init = param.getDeclaredType()->getInitializer();
+            if (!param.isLocalParam() || param.isPortParam() || !init || depth > 8 ||
+                (namesValue(*init) && !namesOnlyFixedLocalparams(*init, depth + 1)))
+                fixed = false;
+        },
+        [&](auto&, const HierarchicalValueExpression&) { fixed = false; });
+    expr.visit(visitor);
+    return fixed;
+}
+
 bool isComparison(BO op) {
     switch (op) {
     case BO::Equality:
@@ -882,8 +904,9 @@ private:
             }
         }
         if (isConstant(stmt.expr)) {
-            // A parameter selector is configuration, like `if (EN)`.
-            if (allConstant && !namesValue(stmt.expr))
+            // A parameter selector is configuration, like `if (EN)`; a
+            // localparam fixed to a literal is not (SpyGlass W226).
+            if (allConstant && (!namesValue(stmt.expr) || namesOnlyFixedLocalparams(stmt.expr)))
                 report("constant-case-selector", "case", stmt.expr.sourceRange.start(),
                        "case selector is a constant expression; the case always takes the same branch");
             return;

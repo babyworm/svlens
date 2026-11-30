@@ -51,8 +51,18 @@ Source-derived direct, pass-through, and ternary-control frames remain
 358/358, 16/16, and 6/6. These counts do not establish whole-design precision
 or recall.
 
-The SoC CDC reports are unchanged (244 crossings: 3 violations, 220 cautions,
-21 infos). The PWM register-to-synchronizer path still yields no crossing.
+After the CDC rule family, the SoC CDC report has 247 crossings (3
+violations, 223 cautions, 21 infos), up from 244 (220 cautions). The three new
+cautions are:
+
+- two `Ac_cdc02` paths from `sram_ctrl_main.nonce_q` and
+  `sram_ctrl_ret_aon.nonce_q` into the RAM scrambler LFSR. Source and
+  destination are gated branches of one root clock; svlens treats such pairs
+  as asynchronous, as it already does for 29 other same-root pairs.
+- one `Ac_cdc03` from `lc_ctrl.lc_done_q` into the `pwrmgr` slow-domain 2FF
+  synchronizer, which is a real asynchronous crossing.
+
+The PWM register-to-synchronizer path still yields no crossing.
 A reduced fixture with the same shape yields no crossing even when the net is
 written with `assign`, while the same design with plain vector ports does.
 CDC source resolution therefore does not yet follow packed-struct fields such

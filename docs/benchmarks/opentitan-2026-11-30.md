@@ -146,3 +146,11 @@ Nothing was added. Conn reports are unchanged. CDC SVA assertions go from
 With a period SDC, the timed run also reports 5 `Setup_port01` infos (data
 inputs without `set_input_delay`); the period probe now excludes such
 SDC-coverage findings from its classification comparison.
+
+### Floating-input check (December 1)
+
+The default input-driver check added no findings on aes, hmac, uart or
+top_earlgrey. The SoC connection and CDC reports retained all 97,726 edges
+and 368 crossings. Three Verilator mutants (unassigned variable, floating
+wire and implicit-net typo) each gained a native `UNDRIVEN_INPUT` finding.
+The public catalog reached 249/249 and the structural catalog passed 197/197.

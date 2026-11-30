@@ -584,3 +584,12 @@ Dependency bootstrap:
 
 See [`README.md`](../README.md) for current user-facing limits and
 [`docs/design/feature-roadmap.md`](design/feature-roadmap.md) for planned work.
+
+### Floating child inputs
+
+Default connectivity analysis reports `UNDRIVEN_INPUT` when a child input
+reads a parent wire or variable with no driver, including implicit nets and
+expressions over floating signals. The diagnostic names the child port and
+points to the source declaration. Driver lookup follows elaborated instances
+and resolves modport assignments. It operates at signal granularity; a write
+to part of a bus counts as a driver for that signal.

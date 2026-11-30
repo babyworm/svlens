@@ -187,6 +187,7 @@ add_library(svlens-conn-lib OBJECT
     src/WidthChecker.cpp
     src/TypeChecker.cpp
     src/DanglingChecker.cpp
+    src/InputDrivers.cpp
     src/UndrivenChecker.cpp
     src/ProtocolChecker.cpp
     src/SynthesizabilityChecker.cpp

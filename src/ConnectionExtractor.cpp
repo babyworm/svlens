@@ -1427,6 +1427,7 @@ ConnectionGraph ConnectionExtractor::extract() {
         graph_.allPorts.push_back(pinfo);
     }
 
+    inputDrivers_.collect(*topInst);
     visitInstance(*topInst, topPath);
     resolveConnections();
 
@@ -1927,6 +1928,11 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         // Port has a non-empty expression — mark as connected
         graph_.connectedPorts.insert(pinfo.fullPath());
 
+        if (portSym.kind == slang::ast::SymbolKind::Port && pinfo.direction == slang::ast::ArgumentDirection::In) {
+            if (const auto* source = inputDrivers_.floatingSource(*expr))
+                graph_.floatingInputs.emplace(pinfo.fullPath(),
+                                              FloatingSource{source->getHierarchicalPath(), source->location});
+        }
         auto resolved = resolveExpr(expr);
         if (resolved.tieOff)
             graph_.tieOffPorts.insert(pinfo.fullPath());

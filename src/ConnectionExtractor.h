@@ -2,6 +2,7 @@
 
 #include "ConnectionGraph.h"
 #include "ContinuousAssignment.h"
+#include "InputDrivers.h"
 #include <slang/ast/Compilation.h>
 #include <slang/ast/Statement.h>
 #include <slang/ast/symbols/MemberSymbols.h>
@@ -151,6 +152,7 @@ private:
     int maxDepth_;
     bool captureDeclarations_;
     ConnectionGraph graph_;
+    InputDrivers inputDrivers_;
 
     std::string findCanonical(const std::string& key);
 

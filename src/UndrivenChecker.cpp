@@ -29,15 +29,20 @@ std::vector<Issue> UndrivenChecker::check(const ConnectionGraph& graph) const {
         // Round 37: top-module inputs are driven externally
         // (testbench/parent), so we cannot detect undriven here.
         if (port.instancePath == graph.topModule) continue;
-        if (drivenDests.contains(port.fullPath())) continue;
-        // Port connected to a local wire (not another instance) is not undriven
-        if (graph.connectedPorts.contains(port.fullPath())) continue;
+        const auto path = port.fullPath();
+        const auto floating = graph.floatingInputs.find(path);
+        if (floating == graph.floatingInputs.end() &&
+            (drivenDests.contains(path) || graph.connectedPorts.contains(path)))
+            continue;
         if (isSuppressedOptionalInput(graph, port)) continue;
         Issue issue;
         issue.type = Issue::Type::UNDRIVEN_INPUT;
         issue.severity = Issue::Severity::ERROR;
         issue.port = port;
-        if (port.width <= 1)
+        if (floating != graph.floatingInputs.end()) {
+            issue.port.location = floating->second.location;
+            issue.detail = fmt::format("{} — connected source {} has no driver", path, floating->second.signal);
+        } else if (port.width <= 1)
             issue.detail = fmt::format("{} — no driver (will propagate X)", port.fullPath());
         else
             issue.detail = fmt::format("{}[{}:0] — no driver (will propagate X)", port.fullPath(), port.width - 1);

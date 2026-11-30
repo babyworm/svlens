@@ -86,6 +86,9 @@ ConnectionGraph applyGraphFilters(const ConnectionGraph& graph,
                                               }),
                                filtered.connections.end());
 
+    for (const auto& ignored : ignoredPorts)
+        filtered.floatingInputs.erase(ignored);
+
     for (auto it = filtered.connectedPorts.begin(); it != filtered.connectedPorts.end();) {
         if (ignoredPorts.contains(*it))
             it = filtered.connectedPorts.erase(it);

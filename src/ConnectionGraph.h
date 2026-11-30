@@ -127,7 +127,13 @@ struct SynthRisk {
     bool isError = false; // true -> ERROR severity (process-fatal); false -> WARN
 };
 
+struct FloatingSource {
+    std::string signal;
+    slang::SourceLocation location;
+};
+
 struct ConnectionGraph {
+    std::map<std::string, FloatingSource> floatingInputs;
     std::vector<Connection> connections;
     size_t bitFlowGapCount = 0;
     std::map<std::string, size_t> bitFlowGapReasons;

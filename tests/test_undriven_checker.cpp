@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "UndrivenChecker.h"
 #include "TestUtils.h"
+#include "ConnectionExtractor.h"
+#include <set>
 
 using namespace connect;
 using slang::ast::ArgumentDirection;
@@ -73,4 +75,19 @@ TEST_CASE("UndrivenChecker: optional exists_* suppression is limited to same ins
     REQUIRE(issues.size() == 2);
     CHECK(issues[0].type == Issue::Type::UNDRIVEN_INPUT);
     CHECK(issues[1].type == Issue::Type::UNDRIVEN_INPUT);
+}
+
+TEST_CASE("UndrivenChecker: report connected input expressions without an elaborated driver") {
+    auto result = testutils::compileFile("sv/undriven_connected.sv");
+    REQUIRE(result);
+    auto graph = ConnectionExtractor(*result.compilation, "undriven_connected").extract();
+    const auto issues = UndrivenChecker().check(graph);
+    std::set<std::string> paths;
+    for (const auto& issue : issues) {
+        CHECK(issue.type == Issue::Type::UNDRIVEN_INPUT);
+        paths.insert(issue.port.fullPath());
+    }
+    const std::set<std::string> expected{"undriven_connected.a.d", "undriven_connected.b.d", "undriven_connected.c.d",
+                                         "undriven_connected.off.u.d"};
+    CHECK(paths == expected);
 }

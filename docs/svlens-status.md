@@ -632,3 +632,11 @@ include non-ANSI port declarations. They check the explicit keyword on
 the port declaration in all supplied source files. A separately declared
 variable can therefore receive a style finding. The diagnostic describes
 the spelling and does not infer a net type.
+
+### Interpreting clock domains and capture qualifiers
+
+Shared port clocks take the first consumer's path as their displayed name.
+The OTP KDI qualifier check establishes a structural capture condition.
+Its source must still hold the data through acknowledgement. Ternary and
+case alternatives may select opposite levels of the synchronized stage in
+different phases. XOR with a local flop alone cannot prove that property.

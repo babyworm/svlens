@@ -1337,6 +1337,12 @@ void SyncVerifier::detectQualifiedCrossings() {
             synced_enable_domain.emplace(chain[i], SyncedEnable{c.source_domain, ci});
     }
     std::unordered_set<size_t> qualified;
+    // Flops that capture another domain's data directly (first synchronizer
+    // stages included); a qualifier reading one is not synchronized.
+    std::unordered_set<const FFNode*> crossing_dests;
+    for (const auto& c : crossings_)
+        if (auto it = ff_by_path_.find(c.dest_signal); it != ff_by_path_.end())
+            crossing_dests.insert(it->second);
     std::unordered_set<size_t> used_enables;
     if (synced_enable_domain.empty())
         return;
@@ -1355,18 +1361,28 @@ void SyncVerifier::detectQualifiedCrossings() {
         const std::string reset_leaf = dest->reset ? leafOf(dest->reset->hier_path) : std::string{};
         const std::string scope = dest->hier_path.substr(0, dest->hier_path.rfind('.'));
         const FFNode* qualifier = nullptr;
+        std::string qualifier_name;
+        // A synchronizer stage >= 2 from the capture's source domain, clocked
+        // with the destination.
+        auto syncedEnable = [&](const FFNode* ff) -> const SyncedEnable* {
+            auto enable = synced_enable_domain.find(ff);
+            if (enable == synced_enable_domain.end() || !enable->second.source_domain->isSameDomain(*c.source_domain) ||
+                ff->domain != dest->domain)
+                return nullptr;
+            return &enable->second;
+        };
         for (const auto& condition : dest->capture_conditions) {
             if (condition == reset_leaf)
                 continue;
             // Resolve the condition within the FF's own module scope.
+            bool named_ff = false;
             for (std::string level = scope; !level.empty() && !qualifier;) {
                 if (auto ff = ff_by_path_.find(level + "." + condition); ff != ff_by_path_.end()) {
-                    auto enable = synced_enable_domain.find(ff->second);
-                    if (enable != synced_enable_domain.end() &&
-                        enable->second.source_domain->isSameDomain(*c.source_domain) &&
-                        ff->second->domain == dest->domain) {
+                    named_ff = true;
+                    if (const auto* enable = syncedEnable(ff->second)) {
                         qualifier = ff->second;
-                        used_enables.insert(enable->second.crossing);
+                        qualifier_name = qualifier->hier_path;
+                        used_enables.insert(enable->crossing);
                     }
                     break;
                 }
@@ -1376,6 +1392,29 @@ void SyncVerifier::detectQualifiedCrossings() {
                 if (dot == std::string::npos)
                     break;
                 level.resize(dot);
+            }
+            // A computed net (a pulse synchronizer's edge detect, a req/ack
+            // phase-corrected acknowledge) qualifies when it reads at least
+            // one synchronized stage from the source domain and otherwise
+            // only destination-domain flops that receive no crossing.
+            auto cone = dest->capture_condition_sources.find(condition);
+            if (!qualifier && !named_ff && cone != dest->capture_condition_sources.end()) {
+                const FFNode* synced = nullptr;
+                bool clean = true;
+                for (const auto* ff : cone->second) {
+                    if (syncedEnable(ff)) {
+                        synced = synced ? synced : ff;
+                        continue;
+                    }
+                    clean = clean && ff->domain == dest->domain && !crossing_dests.contains(ff);
+                }
+                if (synced && clean) {
+                    qualifier = synced;
+                    qualifier_name = condition + " (from " + synced->hier_path + ")";
+                    for (const auto* ff : cone->second)
+                        if (const auto* enable = syncedEnable(ff))
+                            used_enables.insert(enable->crossing);
+                }
             }
             if (qualifier)
                 break;
@@ -1387,7 +1426,7 @@ void SyncVerifier::detectQualifiedCrossings() {
         c.severity = Severity::Info;
         c.id = "INFO-" + std::to_string(++info_counter_);
         c.recommendation = "[Ac_cdc01] Bundled-data transfer: capture is qualified by synchronized enable " +
-                           qualifier->hier_path + ". Keep the data stable while the enable is asserted.";
+                           qualifier_name + ". Keep the data stable while the enable is asserted.";
         c.rationale = "The destination FF only loads while a multi-flop synchronized enable from the same "
                       "source domain is asserted (MCP / enable synchronizer).";
         qualified.insert(static_cast<size_t>(&c - crossings_.data()));

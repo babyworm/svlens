@@ -70,6 +70,12 @@ private:
     std::unordered_set<std::string> safe_mux_cells_;
     std::unordered_set<std::string> safe_sync_cells_;
     size_t skipped_sdc_relationship_groups_ = 0;
+    /// Reverse of the transparent clock-alias graph (sink -> drivers), from
+    /// propagateTransparentAliases.
+    std::unordered_map<std::string, std::vector<std::string>> alias_drivers_;
+    /// Lazily created port clocks by their furthest upstream transparent
+    /// alias, so every consumer of one clock shares one source.
+    std::unordered_map<std::string, ClockSource*> port_clock_by_origin_;
 
     // ── Phase 1a: Source identification ──
 

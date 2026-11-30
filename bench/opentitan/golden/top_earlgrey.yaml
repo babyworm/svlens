@@ -72,9 +72,9 @@ reference_crossings:
     dest: top_earlgrey.u_pwrmgr_aon.i_cdc.pwrup_cause_o
     source_root_domain: clk_aon_i
     dest_root_domain: clk_io_i
-    category: VIOLATION
+    category: INFO
     evidence: pwrmgr_slow_fsm.sv:69-85,224; pwrmgr.sv:189,217,295; pwrmgr_cdc.sv:201-230; top_earlgrey.sv:1747-1751
-    description: "Bundled-data path gated by a synchronized cause toggle; path and roots checked, stability not proven"
+    description: "Bundled-data path captured only on pwrup_cause_chg, the edge of the 2FF-synchronized cause toggle (pwrmgr_cdc.sv:223-229); qualified transfer, stability of cause_q while the toggle settles is a design assumption"
   - source: top_earlgrey.u_lc_ctrl.transition_token_q
     dest: top_earlgrey.u_flash_ctrl.u_lfsr.lfsr_q
     source_root_domain: clk_io_i
@@ -131,7 +131,7 @@ period_references:
     timing_basis_ns: 4750
     source_root_domain: AON_CLK
     dest_root_domain: IO_CLK
-    category: VIOLATION
+    category: INFO
 
 clock_period_references:
   - source: MAIN_CLK
@@ -156,8 +156,16 @@ guidance_references:
     excludes: ["Insert 2-FF synchronizer"]
   - source: top_earlgrey.u_pwrmgr_aon.i_slow_fsm.cause_q
     dest: top_earlgrey.u_pwrmgr_aon.i_cdc.pwrup_cause_o
+    category: INFO
+    contains: ["Bundled-data transfer", "pwrup_cause_chg"]
+    excludes: ["Insert 2-FF synchronizer"]
+  # Multi-mode sram_clk (FwMode selects clk_i, other modes the SPI clock):
+  # structurally a conditional wide-bus capture; keeps the Ac_cdc08 guidance
+  # covered now that pwrup_cause_o is a qualified transfer.
+  - source: top_earlgrey.u_spi_device.u_reg.u_txf_ptr_wptr.q
+    dest: top_earlgrey.u_spi_device.u_fwmode.u_txf_ctrl.wptr_q
     category: VIOLATION
-    contains: ["coherent multi-bit CDC scheme", "Ac_cdc08"]
+    contains: ["coherent multi-bit CDC scheme", "Ac_cdc08", "latch_wptr"]
     excludes: ["Insert 2-FF synchronizer"]
 
 reset_unresolved_references:

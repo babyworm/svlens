@@ -193,6 +193,16 @@ cautions are two `Ac_cdc02` paths from `sram_ctrl` `nonce_q` into the RAM
 scrambler LFSR (gated branches of one root clock, which svlens already treats
 as asynchronous) and one `Ac_cdc03` from `lc_ctrl.lc_done_q` into the
 `pwrmgr` slow-domain synchronizer. All benchmark gates still pass.
+Following packed-struct register fields across ports then grows the report
+to 371 crossings (17 violations, 329 cautions, 25 infos). Two fixes bring it
+to 364 (5 violations, 343 cautions, 16 infos): a capture condition computed
+from synchronizer outputs (a `prim_pulse_sync` edge detect, a
+`prim_sync_reqack` acknowledge) now qualifies a bundled-data capture, and
+port clocks that pass through clock-free hierarchy levels share one domain
+when they have the same upstream transparent alias. The 5 remaining
+violations are 2 `spi_device` passthrough paths, the multi-mode `sram_clk`
+TX FIFO pointer, and 2 `aon_timer` interrupts into `rv_plic`; each is
+adjudicated in the [snapshot](benchmarks/opentitan-2026-11-30.md).
 
 ## Packaging / CI
 
@@ -442,10 +452,12 @@ Dependency bootstrap:
   SoC FIFO crossings, one
   power-manager bundled-data path, and one LC-to-flash RMA seed path are
   present with expected roots (6/6);
-  the power-manager `VIOLATION` category is also pinned (1/1), while path
-  presence does not prove the data hold interval. Three SoC CDC guidance probes
-  pin review-oriented recommendations for the two SPI paths and the
-  power-manager path (3/3), without certifying safety. HMAC has three checked
+  the power-manager category is also pinned (1/1), now `INFO` as a transfer
+  qualified by the synchronized cause toggle, while path presence does not
+  prove the data hold interval. Four SoC CDC guidance probes pin
+  recommendations for the two SPI passthrough paths, the `spi_device` TX FIFO
+  pointer (`Ac_cdc08`), and the power-manager qualified transfer (4/4),
+  without certifying safety. HMAC has three checked
   connectivity paths (3/3), including two runtime FIFO mux influences, and
   two selected absent-path probes (2/2). Six SoC EDN packed-array lanes, two AES
   SubBytes-to-ShiftRows share paths, and five generated AES PRNG seed lanes

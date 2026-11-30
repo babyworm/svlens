@@ -78,20 +78,70 @@ cautions, 25 infos); no earlier crossing is removed or reclassified, and CDC
 time is unchanged (1.2 s). The additions are 89 `Ac_cdc03` cautions
 (register fields into 2FF synchronizers, e.g. `adc_ctrl`, `pwm`, `usbdev`),
 10 `Ac_glitch02` cautions on `clkmgr` status synchronizers, 3 `Ac_cdc04`,
-2 `Ac_cdc02`, 6 Ac_cdc01 infos/cautions, and 14 `Ac_cdc01` violations:
+2 `Ac_cdc02`, 6 Ac_cdc01 infos/cautions, and 14 `Ac_cdc01` violations.
+Each violation was then checked against the RTL:
 
-- 5 `pwrmgr` `control_*` fields into `pwrmgr_cdc.slow_*_o`: false positives.
-  The capture is qualified by `slow_cdc_sync`, a `prim_pulse_sync` output.
-  The bundled-data check only accepts a synchronizer flop as the qualifier,
-  not a combinational output port of a pulse synchronizer.
-- 2 `aon_timer` synchronized interrupts into `rv_plic` gateways: structurally
-  real (the PLIC samples `intr_src_i` without a synchronizer; OpenTitan treats
-  interrupts as quasi-static levels).
-- 4 `otp_ctrl` KDI key/nonce into `flash_hw_if` scrambling keys and 2
-  `spi_host` packer data into the RX async FIFO storage: need review; the
-  FIFO destination domain (`clk_core_i`) looks wrong for a write-side storage.
-- 1 `spi_device` TX FIFO pointer into `fwmode`, whose clock is the muxed
-  `sram_clk`: needs review.
+| Rows | Path | Verdict |
+|-----:|------|---------|
+| 5 | `pwrmgr` `u_reg.u_control_*.q` -> `i_cdc.slow_*_o` | False positive, fixed. The slow flops load only under `slow_cdc_sync`, the `dst_pulse_o` of `prim_pulse_sync i_slow_cdc_sync` (`pwrmgr_cdc.sv:96-103,161`), an XOR of two flops after the 2FF level synchronizer. |
+| 4 | `otp_ctrl_kdi.{key,nonce}_out_q` -> `flash_hw_if.{addr,data}_key_o`, `rand_*_key_o` | False positive, fixed. Capture is `addr_key_req_d && addr_key_ack_q` (`flash_ctrl_lcmgr.sv:251-258`); the ack is `prim_sync_reqack.src_ack_o`, an `always_comb` case on the requester-side phase flop over the 2FF-synchronized OTP ack. |
+| 2 | `spi_host{0,1}` `u_packer.data_q` -> `u_rx_async_fifo.g_storage_mux.storage` | False positive, fixed. Both run on `clk_core_i` (`spi_host.sv:438`, `spi_host_data_cdc.sv:171`). Each subtree that clocked flops from that port minted its own auto-detected source, because `spi_host` and `spi_host_data_cdc` themselves clock nothing on it. |
+| 1 | `spi_device` `u_reg.u_txf_ptr_wptr.q` -> `u_fwmode.u_txf_ctrl.wptr_q` | Real, kept. `sram_clk` is `prim_clock_mux2` of the SPI clock and `clk_i`, then gated (`spi_device.sv:492-515`). Firmware uses the TX FIFO only in FwMode, where it selects `clk_i`, but without mode constraints the capture clock can be the SPI clock. A `set_case_analysis` on the mode select would waive it. |
+| 2 | `aon_timer` `u_sync_{wdog,wkup}_intr.u_sync_2.q_o` -> `rv_plic.u_gateway.src_q` | Real, kept. The PLIC samples `intr_src_i` without a synchronizer; OpenTitan treats interrupts as quasi-static levels. |
+
+The same qualified-capture fix also reclassifies the pre-existing violation
+`pwrmgr i_slow_fsm.cause_q -> i_cdc.pwrup_cause_o` to `INFO`: `pwrup_cause_o`
+loads only on `pwrup_cause_chg = pwrup_cause_toggle_q2 ^ pwrup_cause_toggle_q`
+(`pwrmgr_cdc.sv:223-229`). Its reference, period reference, and guidance probe
+now expect `INFO`. The `Ac_cdc08` wording probe moved to the `spi_device` TX
+FIFO pointer, the only remaining row that carries it.
+
+How the fixes work:
+
+- Connectivity resolves a capture condition that is not itself a flop through
+  continuous assigns, guard-aware `always_comb` drivers (assignment RHS plus
+  `if` conditions and `case` selectors), and child output ports, down to
+  flops. Any other leaf (an input port, a constant-only driver, an
+  unmodelled statement) leaves the condition unresolved. The condition
+  qualifies when that cone has at least one synchronizer stage >= 2 from
+  the capture's source domain, and every other flop in the cone is in the
+  destination domain and receives no crossing.
+- When a clock port has no parent net, the lazily created source is shared
+  by every consumer whose furthest upstream transparent alias (port
+  connections and plain assigns, never gates, muxes, or dividers) is the
+  same. If an existing clock net is found on that walk, its source is
+  reused. The source keeps the first consumer's path as its name.
+
+The SoC CDC report goes from 371 to 364 crossings (5 violations, 343
+cautions, 16 infos). Every change from the 371-row report:
+
+- Removed (7): the 2 `spi_host` rows above; 4 `aes` `prim_sync_reqack_data`
+  rows, because `clk_i` and `clk_edn_i` are both `clk_main_aes`; and the
+  `Ac_cdc02` caution `sram_ctrl_main.nonce_q -> ram1p_ram_main.u_lfsr.lfsr_q`,
+  because `clk_main_secure` and `clk_main_infra` are both `clk_main_root`
+  (`clkmgr.sv:389-395`).
+- Violation to `INFO` qualified transfer (10): 5 `pwrmgr` control fields, 4
+  OTP KDI keys/nonces, and `pwrup_cause_o`.
+- `INFO`/`CAUTION` `Ac_cdc01` to `CAUTION` `Ac_cdc03` (19): req/ack and 2FF
+  synchronizers in `alert_handler`, `clkmgr`, `flash_ctrl`, `lc_ctrl`,
+  `otp_ctrl`, `pwrmgr`, `spi_host`, and `sram_ctrl`. Their auxiliary-clock
+  ports (`clk_edn_i`, `clk_kmac_i`, `clk_dst_i`) used to be private auto
+  domains. They are now the same root as other synchronizers between the same
+  pair of domains, so the existing pair-level reconvergence review applies.
+  The 371-row report already had 34 handshake rows classified this way.
+- Sync label `two_ff` to `handshake` (8): the `spi_host` async-FIFO Gray
+  pointer synchronizers, still `CAUTION` `Ac_cdc03`. Now that both FIFO
+  clocks resolve, the opposite-direction pointer pair matches the handshake
+  pattern.
+- Domain name only (127): the 16 domain names on these rows map onto 6
+  domains, each checked against `top_earlgrey.sv` and `clkmgr.sv`. The report
+  lists 49 domains, down from 88, counting domains with no crossing. For example,
+  `clk_main_infra`, `clk_main_secure`, `clk_proc_main`, `clk_main_timers`,
+  and `rv_plic.clk_i` are all `clk_main_root`; `clk_io_div4_infra`,
+  `clk_io_div4_timers`, and `clk_io_div4_secure` are all `clk_io_div4_root`.
+
+Nothing was added. Conn reports are unchanged. CDC SVA assertions go from
+501 to 490 with the removed crossings. CDC time is 1.3 s.
 
 With a period SDC, the timed run also reports 5 `Setup_port01` infos (data
 inputs without `set_input_delay`); the period probe now excludes such

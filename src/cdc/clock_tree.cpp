@@ -1237,6 +1237,11 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         if (sources.size() == 1)
             clock_db_.root_by_path[path] = *sources.begin();
     }
+    alias_drivers_.clear();
+    port_clock_by_origin_.clear();
+    for (const auto& [from, sinks] : aliases)
+        for (const auto& to : sinks)
+            alias_drivers_[to].push_back(from);
     clock_db_.directed_aliases = std::move(aliases);
     clock_db_.reset_inversions = std::move(resetInversions);
     clock_db_.reset_selected_aliases = std::move(resetSelectedAliases);
@@ -1295,12 +1300,13 @@ void ClockTreeAnalyzer::propagateInstance(
 
             ClockNet* parent_clock_net = nullptr;
             std::string actual_signal;
+            std::string declared_path;
 
             // Resolve the actual signal name from the connection expression
             auto* expr = conn->getExpression();
             if (expr) {
                 actual_signal = extractSignalNameFromExpr(*expr);
-                const auto declared_path = extractSignalPathFromExpr(*expr, parent_scope);
+                declared_path = extractSignalPathFromExpr(*expr, parent_scope);
                 if (auto known = clock_db_.net_by_path.find(declared_path); known != clock_db_.net_by_path.end())
                     parent_clock_net = known->second;
                 if (!actual_signal.empty()) {
@@ -1341,8 +1347,32 @@ void ClockTreeAnalyzer::propagateInstance(
                     ? actual_signal
                     : parent_scope + "." + actual_signal;
 
-                ClockSource* src_ptr = nullptr;
+                // Consumers of one clock that no intermediate level clocks
+                // itself (`ip.clk_core_i` -> `u_core.clk_i`, `u_cdc.clk_core_i`)
+                // each reach here at a different scope. Share one source
+                // among those with the same furthest upstream transparent
+                // alias -- port connections and plain assigns, never gates,
+                // muxes or dividers -- and reuse a net found on the way. The
+                // source keeps the first consumer's path as its identity.
+                const std::string start = declared_path.empty() ? qualified : declared_path;
+                std::string origin = start;
+                const ClockNet* upstream = nullptr;
+                for (size_t steps = 0; steps < 64 && !upstream; ++steps) {
+                    auto drivers = alias_drivers_.find(origin);
+                    if (drivers == alias_drivers_.end() || drivers->second.size() != 1)
+                        break;
+                    origin = drivers->second.front();
+                    if (auto known = clock_db_.net_by_path.find(origin); known != clock_db_.net_by_path.end())
+                        upstream = known->second;
+                }
+
+                ClockSource* src_ptr = upstream ? upstream->source : nullptr;
+                if (!src_ptr && origin != start)
+                    if (auto shared = port_clock_by_origin_.find(origin); shared != port_clock_by_origin_.end())
+                        src_ptr = shared->second;
                 for (auto& s : clock_db_.sources) {
+                    if (src_ptr)
+                        break;
                     if (s->origin_signal == qualified) {
                         src_ptr = s.get();
                         break;
@@ -1356,9 +1386,13 @@ void ClockTreeAnalyzer::propagateInstance(
                     src->origin_signal = qualified;  // structural identity
                     src_ptr = clock_db_.addSource(std::move(src));
                 }
+                if (origin != start)
+                    port_clock_by_origin_.emplace(origin, src_ptr);
                 auto net = std::make_unique<ClockNet>();
                 net->hier_path = qualified;
                 net->source = src_ptr;
+                if (upstream)
+                    net->edge = upstream->edge;
                 parent_clock_net = clock_db_.addNet(std::move(net));
             }
 

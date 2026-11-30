@@ -174,6 +174,133 @@ endmodule
     CHECK(raw->category == Category::Violation);
 }
 
+namespace {
+// prim_pulse_sync shape: source toggle, 2FF level sync, edge-detect XOR on
+// the synchronized level and one more destination flop.
+const std::string kPulseSync = R"(
+module psync(input logic clk_src, rst_src_n, src_pulse, clk_dst, rst_dst_n, output logic dst_pulse);
+  logic src_level, dst_level, dst_level_q;
+  always_ff @(posedge clk_src or negedge rst_src_n)
+    if (!rst_src_n) src_level <= 1'b0; else src_level <= src_level ^ src_pulse;
+  sync2 u_sync(.clk(clk_dst), .rst_n(rst_dst_n), .d(src_level), .q(dst_level));
+  always_ff @(posedge clk_dst or negedge rst_dst_n)
+    if (!rst_dst_n) dst_level_q <= 1'b0; else dst_level_q <= dst_level;
+  assign dst_pulse = dst_level_q ^ dst_level;
+endmodule
+)";
+
+std::string pulseQualifiedTop(const std::string& qualifier_module) {
+    return R"(
+module top(input logic clk_a, clk_b, rst_n, go, input logic [7:0] din, output logic [7:0] dout);
+  logic [7:0] ra; logic ld;
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) ra <= '0; else if (go) ra <= din;
+  )" + qualifier_module +
+           R"( u_ps(.clk_src(clk_a), .rst_src_n(rst_n), .src_pulse(go), .clk_dst(clk_b), .rst_dst_n(rst_n),
+           .dst_pulse(ld));
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) dout <= '0; else if (ld) dout <= ra;
+endmodule
+)";
+}
+} // namespace
+
+TEST_CASE("CDC structural: a bus captured under a pulse-synchronizer output is a qualified transfer",
+          "[cdc][structural][mcp]") {
+    const auto good = runCdc("mcp_pulse_ok", "top", kSync2 + kPulseSync + pulseQualifiedTop("psync"), kAsyncAB);
+    const auto* data = good.find("top.ra", "top.dout");
+    REQUIRE(data);
+    CHECK(data->category == Category::Info);
+    CHECK(data->sync_type == sv_cdccheck::SyncType::MuxSync);
+    CHECK(good.result.violation_count() == 0);
+}
+
+TEST_CASE("CDC structural: data captured on a req/ack synchronized acknowledge is a qualified transfer",
+          "[cdc][structural][mcp]") {
+    // prim_sync_reqack shape: the requester-side ack is a case-selected
+    // phase of the synchronized ack, read through an always_comb. The data
+    // producer (clk_b) is the ack side; the capture (clk_a) waits for it.
+    const auto run = runCdc("mcp_reqack_ok", "top", kSync2 + R"(
+module reqack(input logic clk_src, rst_src_n, clk_dst, rst_dst_n, src_req_i, dst_ack_i,
+              output logic src_ack_o, dst_req_o);
+  typedef enum logic {EVEN, ODD} fsm_e;
+  fsm_e src_fsm_cs, src_fsm_ns;
+  logic src_req_d, src_req_q, src_ack, dst_ack_q;
+  sync2 u_req(.clk(clk_dst), .rst_n(rst_dst_n), .d(src_req_q), .q(dst_req_o));
+  sync2 u_ack(.clk(clk_src), .rst_n(rst_src_n), .d(dst_ack_q), .q(src_ack));
+  always_comb begin
+    src_fsm_ns = src_fsm_cs;
+    src_req_d = src_req_q;
+    src_ack_o = 1'b0;
+    unique case (src_fsm_cs)
+      EVEN: begin
+        src_req_d = src_req_i;
+        src_ack_o = src_ack;
+        if (src_req_i & src_ack_o) src_fsm_ns = ODD;
+      end
+      ODD: begin
+        src_req_d = ~src_req_i;
+        src_ack_o = ~src_ack;
+        if (src_req_i & src_ack_o) src_fsm_ns = EVEN;
+      end
+      default: ;
+    endcase
+  end
+  always_ff @(posedge clk_src or negedge rst_src_n)
+    if (!rst_src_n) begin src_fsm_cs <= EVEN; src_req_q <= 1'b0; end
+    else begin src_fsm_cs <= src_fsm_ns; src_req_q <= src_req_d; end
+  always_ff @(posedge clk_dst or negedge rst_dst_n)
+    if (!rst_dst_n) dst_ack_q <= 1'b0; else dst_ack_q <= dst_ack_q ^ dst_ack_i;
+endmodule
+module top(input logic clk_a, clk_b, rst_n, go, input logic [7:0] din, output logic [7:0] key);
+  logic [7:0] kd; logic req, ack, dreq;
+  always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) kd <= '0; else if (dreq) kd <= din;
+  always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) req <= 1'b0; else if (req && ack) req <= 1'b0; else if (go) req <= 1'b1;
+  reqack u_ra(.clk_src(clk_a), .rst_src_n(rst_n), .clk_dst(clk_b), .rst_dst_n(rst_n), .src_req_i(req),
+              .src_ack_o(ack), .dst_req_o(dreq), .dst_ack_i(dreq));
+  always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) key <= '0; else if (req && ack) key <= kd;
+endmodule
+)",
+                            kAsyncAB);
+    const auto* data = run.find("top.kd", "top.key");
+    REQUIRE(data);
+    CHECK(data->category == Category::Info);
+    CHECK(data->sync_type == sv_cdccheck::SyncType::MuxSync);
+}
+
+TEST_CASE("CDC structural: a child-output qualifier that reads an unsynchronized flop stays a violation",
+          "[cdc][structural][mcp]") {
+    // The edge detector reads the metastable first stage.
+    const auto stage1 = runCdc("mcp_pulse_stage1", "top", R"(
+module psync1(input logic clk_src, rst_src_n, src_pulse, clk_dst, rst_dst_n, output logic dst_pulse);
+  logic src_level, m, m_q;
+  always_ff @(posedge clk_src or negedge rst_src_n)
+    if (!rst_src_n) src_level <= 1'b0; else src_level <= src_level ^ src_pulse;
+  always_ff @(posedge clk_dst or negedge rst_dst_n) if (!rst_dst_n) {m_q, m} <= '0; else {m_q, m} <= {m, src_level};
+  assign dst_pulse = m_q ^ m;
+endmodule
+)" + pulseQualifiedTop("psync1"),
+                               kAsyncAB);
+    const auto* raw = stage1.find("top.ra", "top.dout");
+    REQUIRE(raw);
+    CHECK(raw->category == Category::Violation);
+
+    // A synchronized level gated with an unsynchronized input is not a
+    // synchronized qualifier either.
+    const auto mixed = runCdc("mcp_pulse_mixed", "top", kSync2 + R"(
+module psync_mix(input logic clk_src, rst_src_n, src_pulse, clk_dst, rst_dst_n, output logic dst_pulse);
+  logic src_level, dst_level;
+  always_ff @(posedge clk_src or negedge rst_src_n)
+    if (!rst_src_n) src_level <= 1'b0; else src_level <= src_level ^ src_pulse;
+  sync2 u_sync(.clk(clk_dst), .rst_n(rst_dst_n), .d(src_level), .q(dst_level));
+  assign dst_pulse = dst_level & src_pulse;
+endmodule
+)" + pulseQualifiedTop("psync_mix"),
+                              kAsyncAB);
+    const auto* mixedData = mixed.find("top.ra", "top.dout");
+    REQUIRE(mixedData);
+    CHECK(mixedData->category == Category::Violation);
+}
+
 TEST_CASE("CDC structural: a one-cycle pulse from a faster async clock is Ac_cdc01a", "[cdc][structural][pulse]") {
     const std::string sdc = "create_clock -name clk_a -period 2 [get_ports clk_a]\n"
                             "create_clock -name clk_b -period 10 [get_ports clk_b]\n"
@@ -552,4 +679,65 @@ endmodule
     for (const auto& c : run.result.crossings)
         found |= c.source_signal == "top.u_reg.u_en.q" && c.dest_signal.find("u_sync") != std::string::npos;
     CHECK(found);
+}
+
+namespace {
+// spi_host shape: a gated clock-manager output reaches an IP whose clock
+// port is only used by children; one child holds a packer register, the
+// other an async-FIFO write side. `core_clk` picks which IP clock the
+// packer runs on.
+std::string gatedClockIp(const std::string& core_clk) {
+    return R"(
+typedef struct packed { logic clk_io_peri; logic clk_io_div4; } clocks_t;
+module prim_clock_gating(input logic clk_i, en_i, output logic clk_o);
+  assign clk_o = clk_i & en_i;
+endmodule
+module clkgen(input logic clk_io_i, en, output clocks_t clocks_o);
+  logic [1:0] cnt; logic peri;
+  always_ff @(posedge clk_io_i) cnt <= cnt + 1;
+  prim_clock_gating u_cg(.clk_i(clk_io_i), .en_i(en), .clk_o(peri));
+  assign clocks_o.clk_io_peri = peri;
+  assign clocks_o.clk_io_div4 = cnt[1];
+endmodule
+module packer(input logic clk_i, rst_ni, input logic [7:0] d, output logic [7:0] data_q);
+  always_ff @(posedge clk_i or negedge rst_ni) if (!rst_ni) data_q <= '0; else data_q <= d;
+endmodule
+module core(input logic clk_i, rst_ni, input logic [7:0] d, output logic [7:0] q);
+  packer u_packer(.clk_i, .rst_ni, .d, .data_q(q));
+endmodule
+module fifo(input logic clk_wr_i, input logic [7:0] wdata_i, input logic we, output logic [7:0] rdata);
+  logic [7:0] storage;
+  always_ff @(posedge clk_wr_i) if (we) storage <= wdata_i;
+  assign rdata = storage;
+endmodule
+module data_cdc(input logic clk_i, clk_core_i, input logic [7:0] core_d, input logic we, output logic [7:0] rd);
+  fifo u_rx(.clk_wr_i(clk_core_i), .wdata_i(core_d), .we, .rdata(rd));
+endmodule
+module ip(input logic clk_i, clk_core_i, rst_ni, input logic [7:0] d, input logic we, output logic [7:0] rd);
+  logic [7:0] core_q;
+  data_cdc u_data_cdc(.clk_i, .clk_core_i, .core_d(core_q), .we, .rd);
+  core u_core(.clk_i()" +
+           core_clk +
+           R"(), .rst_ni, .d, .q(core_q));
+endmodule
+module top(input logic clk_io_i, en, rst_ni, input logic [7:0] d, input logic we, output logic [7:0] rd);
+  clocks_t clocks;
+  clkgen u_clkgen(.clk_io_i, .en, .clocks_o(clocks));
+  ip u_ip(.clk_i(clocks.clk_io_div4), .clk_core_i(clocks.clk_io_peri), .rst_ni, .d, .we, .rd);
+endmodule
+)";
+}
+} // namespace
+
+TEST_CASE("CDC structural: one gated clock passed through clock-free hierarchy levels is one domain",
+          "[cdc][structural][clock]") {
+    const auto same = runCdc("gated_clk_same", "top", gatedClockIp("clk_core_i"));
+    CHECK(same.find("top.u_ip.u_core.u_packer.data_q", "top.u_ip.u_data_cdc.u_rx.storage") == nullptr);
+    CHECK(same.result.violation_count() == 0);
+
+    // The packer on the divided clock still crosses into the FIFO.
+    const auto other = runCdc("gated_clk_other", "top", gatedClockIp("clk_i"));
+    const auto* crossing = other.find("top.u_ip.u_core.u_packer.data_q", "top.u_ip.u_data_cdc.u_rx.storage");
+    REQUIRE(crossing);
+    CHECK(crossing->category == Category::Violation);
 }

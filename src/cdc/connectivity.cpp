@@ -788,6 +788,209 @@ static void recordPortExprSources(const slang::ast::InstanceSymbol& child, const
     }
 }
 
+namespace {
+// Flop-output wires and continuous drivers of one instance body, built once
+// per instance for capture-condition cones.
+struct ScopeDrivers {
+    std::unordered_map<std::string, FFNode*> wire_map;
+    ContAssignMap cont_assigns;
+    // always_comb / always_latch targets -> every signal they depend on:
+    // each assignment's RHS plus the conditions and case selectors that
+    // guard it. `opaque_comb` targets come from blocks with statements this
+    // walk does not model.
+    std::unordered_map<std::string, std::vector<std::string>> comb_deps;
+    std::unordered_set<std::string> opaque_comb;
+};
+thread_local std::unordered_map<std::string, ScopeDrivers> g_scope_drivers;
+thread_local std::unordered_map<std::string, std::vector<FFNode*>> g_ffs_by_module;
+
+void collectCombDependencies(const slang::ast::Statement& stmt, const std::vector<std::string>& guards,
+                             std::unordered_map<std::string, std::vector<std::string>>& deps,
+                             std::vector<std::string>& targets, bool& opaque) {
+    using SK = slang::ast::StatementKind;
+    auto addAll = [](std::vector<std::string>& into, const std::vector<std::string>& from) {
+        for (const auto& name : from)
+            if (std::find(into.begin(), into.end(), name) == into.end())
+                into.push_back(name);
+    };
+    switch (stmt.kind) {
+    case SK::Empty:
+    case SK::VariableDeclaration:
+        break;
+    case SK::ExpressionStatement: {
+        const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+        if (expr.kind != slang::ast::ExpressionKind::Assignment) {
+            opaque = true;
+            break;
+        }
+        splitAssignmentByLHS(expr.as<slang::ast::AssignmentExpression>(),
+                             [&](std::string lhs, std::vector<std::string> rhs) {
+                                 auto& into = deps[lhs];
+                                 addAll(into, rhs);
+                                 addAll(into, guards);
+                                 targets.push_back(std::move(lhs));
+                             });
+        break;
+    }
+    case SK::Timed:
+        collectCombDependencies(stmt.as<slang::ast::TimedStatement>().stmt, guards, deps, targets, opaque);
+        break;
+    case SK::Block:
+        collectCombDependencies(stmt.as<slang::ast::BlockStatement>().body, guards, deps, targets, opaque);
+        break;
+    case SK::List:
+        for (const auto* child : stmt.as<slang::ast::StatementList>().list)
+            if (child)
+                collectCombDependencies(*child, guards, deps, targets, opaque);
+        break;
+    case SK::Conditional: {
+        const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+        auto inner = guards;
+        for (const auto& condition : cond.conditions)
+            collectReferencedSignals(*condition.expr, inner);
+        collectCombDependencies(cond.ifTrue, inner, deps, targets, opaque);
+        if (cond.ifFalse)
+            collectCombDependencies(*cond.ifFalse, inner, deps, targets, opaque);
+        break;
+    }
+    case SK::Case: {
+        const auto& cs = stmt.as<slang::ast::CaseStatement>();
+        auto inner = guards;
+        collectReferencedSignals(cs.expr, inner);
+        for (const auto& item : cs.items)
+            for (const auto* e : item.expressions)
+                if (e)
+                    collectReferencedSignals(*e, inner);
+        for (const auto& item : cs.items)
+            if (item.stmt)
+                collectCombDependencies(*item.stmt, inner, deps, targets, opaque);
+        if (cs.defaultCase)
+            collectCombDependencies(*cs.defaultCase, inner, deps, targets, opaque);
+        break;
+    }
+    default:
+        opaque = true;
+        break;
+    }
+}
+
+void collectScopeCombDependencies(const slang::ast::Scope& scope, ScopeDrivers& drivers) {
+    for (const auto& member : scope.members()) {
+        if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (!gen.isUninstantiated)
+                collectScopeCombDependencies(gen, drivers);
+            continue;
+        }
+        if (member.kind != slang::ast::SymbolKind::ProceduralBlock)
+            continue;
+        const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
+        if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysComb &&
+            block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysLatch)
+            continue;
+        std::vector<std::string> targets;
+        bool opaque = false;
+        collectCombDependencies(block.getBody(), {}, drivers.comb_deps, targets, opaque);
+        if (opaque)
+            drivers.opaque_comb.insert(targets.begin(), targets.end());
+    }
+}
+
+const ScopeDrivers& scopeDrivers(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map) {
+    auto [it, inserted] = g_scope_drivers.try_emplace(inst_path);
+    if (inserted) {
+        buildWireToFFMap(inst, inst_path, output_map, it->second.wire_map);
+        collectContinuousAssigns(inst, it->second.cont_assigns);
+        collectScopeCombDependencies(inst.body, it->second);
+    }
+    return it->second;
+}
+
+// Every flop the net `name` of `inst` reads, through continuous drivers and
+// child output ports driven by logic (`assign pulse_o = lvl_q ^ lvl;`).
+// False when some leaf is not a flop (an input port, an undriven net, a
+// constant-only driver): the cone is then not fully known.
+bool resolveConditionCone(const slang::ast::InstanceSymbol& inst, const std::string& inst_path, const std::string& name,
+                          const std::unordered_map<std::string, FFNode*>& output_map, const ScopeDrivers& drivers,
+                          std::vector<const FFNode*>& out, std::unordered_set<std::string>& visited, int depth) {
+    if (depth > 8)
+        return false;
+    if (!visited.insert(inst_path + "." + name).second)
+        return true;
+    auto add = [&out](const FFNode* ff) {
+        if (std::find(out.begin(), out.end(), ff) == out.end())
+            out.push_back(ff);
+    };
+    if (auto* ff = lookupFF(output_map, inst_path + "." + name, memberDots(name))) {
+        add(ff);
+        return true;
+    }
+    if (auto* ff = lookupWire(drivers.wire_map, name)) {
+        add(ff);
+        return true;
+    }
+    // A procedural combinational driver; the cont_assigns entry for it only
+    // keeps the first assignment.
+    if (auto it = drivers.comb_deps.find(name); it != drivers.comb_deps.end()) {
+        if (drivers.opaque_comb.contains(name) || it->second.empty())
+            return false;
+        for (const auto& dep : it->second)
+            if (dep != name &&
+                !resolveConditionCone(inst, inst_path, dep, output_map, drivers, out, visited, depth + 1))
+                return false;
+        return true;
+    }
+    if (auto it = drivers.cont_assigns.find(name); it != drivers.cont_assigns.end()) {
+        if (it->second.signals.empty())
+            return false;
+        for (const auto& rhs : it->second.signals)
+            if (!resolveConditionCone(inst, inst_path, rhs, output_map, drivers, out, visited, depth + 1))
+                return false;
+        return true;
+    }
+    for (const auto& member : inst.body.members()) {
+        if (member.kind != slang::ast::SymbolKind::Instance)
+            continue;
+        const auto& child = member.as<slang::ast::InstanceSymbol>();
+        for (const auto* conn : child.getPortConnections()) {
+            if (!conn || conn->port.kind != slang::ast::SymbolKind::Port ||
+                conn->port.as<slang::ast::PortSymbol>().direction != slang::ast::ArgumentDirection::Out)
+                continue;
+            const auto* expr = conn->getExpression();
+            if (!expr || extractWireNameFromExpr(*expr) != name)
+                continue;
+            const std::string child_path = inst_path + "." + std::string(child.name);
+            return resolveConditionCone(child, child_path, std::string(conn->port.name), output_map,
+                                        scopeDrivers(child, child_path, output_map), out, visited, depth + 1);
+        }
+    }
+    return false;
+}
+
+// Resolve the capture conditions of the flops declared in `inst` that are
+// computed nets rather than flops, so SyncVerifier can see whether a
+// condition such as a pulse-synchronizer output is itself synchronized.
+void recordCaptureConditionCones(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map) {
+    auto flops = g_ffs_by_module.find(inst_path);
+    if (flops == g_ffs_by_module.end())
+        return;
+    for (auto* ff : flops->second) {
+        for (const auto& condition : ff->capture_conditions) {
+            if (lookupFF(output_map, inst_path + "." + condition, memberDots(condition)))
+                continue;
+            std::vector<const FFNode*> cone;
+            std::unordered_set<std::string> visited;
+            if (resolveConditionCone(inst, inst_path, condition, output_map, scopeDrivers(inst, inst_path, output_map),
+                                     cone, visited, 0) &&
+                !cone.empty())
+                ff->capture_condition_sources.emplace(condition, std::move(cone));
+        }
+    }
+}
+} // namespace
+
 // Recursive: process an instance and its children for FF-to-FF edges
 // Forward declaration: walk a Scope (InstanceBody, GenerateBlockSymbol, ...)
 // looking for procedural blocks and recursing into nested generate blocks.
@@ -971,6 +1174,7 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
     // Collect continuous assigns for combinational path resolution
     ContAssignMap cont_assigns;
     collectContinuousAssigns(inst, cont_assigns);
+    recordCaptureConditionCones(inst, inst_path, output_map);
 
     for (auto& body_member : inst.body.members()) {
         if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
@@ -1099,8 +1303,15 @@ void ConnectivityBuilder::findFFtoFFEdges(
 void ConnectivityBuilder::analyze() {
     auto output_map = buildFFOutputMap();
     g_port_expr_sources.clear();
+    g_scope_drivers.clear();
+    g_ffs_by_module.clear();
+    for (auto& ff : ff_nodes_)
+        if (!ff->capture_conditions.empty())
+            g_ffs_by_module[ff->module_path].push_back(ff.get());
     findFFtoFFEdges(output_map);
     g_port_expr_sources.clear();
+    g_scope_drivers.clear();
+    g_ffs_by_module.clear();
 }
 
 const std::vector<FFEdge>& ConnectivityBuilder::getEdges() const {

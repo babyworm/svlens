@@ -140,6 +140,12 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
+    // Capture conditions that are nets computed from flops through
+    // continuous logic and child output ports (`if (pulse)` with
+    // `pulse <- u_ps.dst_pulse_o = q ^ q_d`): condition -> every flop the net
+    // reads. Absent when any leaf of that cone is not a flop. Set by
+    // ConnectivityBuilder.
+    std::unordered_map<std::string, std::vector<const FFNode*>> capture_condition_sources;
     // The FF's next state depends on its own output, directly or through
     // continuous drivers (`wire nxt = tgl ^ ev; tgl <= nxt;`). Set by
     // ConnectivityBuilder.

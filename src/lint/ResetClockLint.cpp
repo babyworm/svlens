@@ -85,7 +85,6 @@ struct AsyncCtl {
     Slice sig;
     bool activeLow = false;
     slang::SourceLocation loc;
-    std::set<const ValueSymbol*> targets;
 };
 
 struct SyncCtl {
@@ -135,15 +134,46 @@ std::string lower(std::string_view s) {
     return out;
 }
 
-bool isDftName(std::string_view name) {
-    const auto n = lower(name);
-    return n.find("scan") != std::string::npos || n.find("test") != std::string::npos ||
-           n.find("dft") != std::string::npos;
+// Identifier words split on non-alphanumerics and camelCase humps:
+// "scan_mode_i" -> scan, mode, i; "sysRstN" -> sys, rst, n.
+std::vector<std::string> nameWords(std::string_view name) {
+    std::vector<std::string> words(1);
+    char prev = 0;
+    for (const char c : name) {
+        const auto u = static_cast<unsigned char>(c);
+        if (!std::isalnum(u)) {
+            if (!words.back().empty())
+                words.emplace_back();
+        } else {
+            if (std::isupper(u) && std::islower(static_cast<unsigned char>(prev)) && !words.back().empty())
+                words.emplace_back();
+            words.back() += static_cast<char>(std::tolower(u));
+        }
+        prev = c;
+    }
+    if (words.back().empty())
+        words.pop_back();
+    return words;
 }
 
+// Word-based so that functional names ("latest", "attest") do not match.
+bool isDftName(std::string_view name) {
+    for (const auto& w : nameWords(name)) {
+        if (w.starts_with("scan") || w.starts_with("test") || w.starts_with("dft") || w == "tst")
+            return true;
+    }
+    return false;
+}
+
+// A word starting with rst/reset, optionally after a one-letter qualifier
+// (srst, arst, presetn); "burst" and "first" do not match.
 bool isResetName(std::string_view name) {
-    const auto n = lower(name);
-    return n.find("rst") != std::string::npos || n.find("reset") != std::string::npos;
+    auto resetWord = [](std::string_view w) { return w.starts_with("rst") || w.starts_with("reset"); };
+    for (const auto& w : nameWords(name)) {
+        if (resetWord(w) || (w.size() > 1 && resetWord(std::string_view(w).substr(1))))
+            return true;
+    }
+    return false;
 }
 
 bool isClockName(std::string_view name) {
@@ -210,13 +240,27 @@ bool readsSignal(const Expression& expr) {
     collectAllRefs(expr, refs);
     for (const auto& ref : refs) {
         const auto kind = ref.sym->kind;
-        if ((kind == SymbolKind::Variable || kind == SymbolKind::Net) && !isLocalVariable(*ref.sym))
+        if ((kind == SymbolKind::Variable || kind == SymbolKind::Net || kind == SymbolKind::ModportPort) &&
+            !isLocalVariable(*ref.sym))
             return true;
     }
     return false;
 }
 
-// `x`, `!x`, `~x`, `x == 0`, `x != 1'b0`, ... on a 1-bit reference.
+// Integer value of a comparison constant, including unbased `'0` / `'1`.
+std::optional<int64_t> testConstant(const Expression& expr) {
+    if (auto value = constantInt(expr))
+        return value;
+    const auto& e = stripConversions(expr);
+    if (e.kind == EK::UnbasedUnsizedIntegerLiteral) {
+        const auto value = e.as<UnbasedUnsizedIntegerLiteral>().getValue();
+        if (!value.hasUnknown())
+            return value.isOdd() ? 1 : 0;
+    }
+    return constantInt(e);
+}
+
+// `x`, `!x`, `~x`, `x == 0`, `x != 1'b0`, `x === '0`, ... on a 1-bit reference.
 std::optional<std::pair<Slice, bool>> matchTest(const Expression& cond) {
     const auto& e = stripConversions(cond);
     if (e.kind == EK::UnaryOp) {
@@ -236,10 +280,10 @@ std::optional<std::pair<Slice, bool>> matchTest(const Expression& cond) {
         if (!eq && !ne)
             return std::nullopt;
         const Expression* sig = &b.left();
-        auto value = constantInt(b.right());
+        auto value = testConstant(b.right());
         if (!value) {
             sig = &b.right();
-            value = constantInt(b.left());
+            value = testConstant(b.left());
         }
         if (!value || (*value != 0 && *value != 1))
             return std::nullopt;
@@ -254,6 +298,30 @@ std::optional<std::pair<Slice, bool>> matchTest(const Expression& cond) {
     if (!slice || slice->width() != 1)
         return std::nullopt;
     return std::make_pair(*slice, false); // active high
+}
+
+// A disjunction of 1-bit tests (`!a || !b`, `~(a & b)`): every term is one
+// reset assertion that enters the same branch.
+bool matchTests(const Expression& cond, bool negate, std::vector<std::pair<Slice, bool>>& out) {
+    const auto& e = stripConversions(cond);
+    if (e.kind == EK::UnaryOp) {
+        const auto& u = e.as<UnaryExpression>();
+        if (u.op == UnaryOperator::LogicalNot || u.op == UnaryOperator::BitwiseNot)
+            return matchTests(u.operand(), !negate, out);
+    } else if (e.kind == EK::BinaryOp) {
+        const auto& b = e.as<BinaryExpression>();
+        const bool orOp = b.op == BinaryOperator::LogicalOr || b.op == BinaryOperator::BinaryOr;
+        const bool andOp = b.op == BinaryOperator::LogicalAnd || b.op == BinaryOperator::BinaryAnd;
+        if ((orOp && !negate) || (andOp && negate))
+            return matchTests(b.left(), negate, out) && matchTests(b.right(), negate, out);
+    }
+    auto test = matchTest(e);
+    if (!test)
+        return false;
+    if (negate)
+        test->second = !test->second;
+    out.push_back(*test);
+    return true;
 }
 
 const Statement* unwrap(const Statement* stmt) {
@@ -360,7 +428,49 @@ struct Event {
     Slice sig;
     EdgeKind edge;
     bool matched = false;
+    const Expression* iff = nullptr;
 };
+
+// A modport member names the interface signal behind it.
+const ValueSymbol* canon(const ValueSymbol* sym) {
+    for (int guard = 0; sym && sym->kind == SymbolKind::ModportPort && guard < 8; ++guard) {
+        const auto* internal = sym->as<ModportPortSymbol>().internalSymbol;
+        if (!internal || !internal->isValue())
+            break;
+        sym = &internal->as<ValueSymbol>();
+    }
+    return sym;
+}
+
+Slice canon(Slice s) {
+    s.sym = canon(s.sym);
+    return s;
+}
+
+void canonTargets(std::vector<TargetPart>& targets) {
+    for (auto& t : targets)
+        t.dst.sym = canon(t.dst.sym);
+}
+
+void canonParts(std::vector<SourcePart>& parts) {
+    for (auto& p : parts)
+        p.src.sym = canon(p.src.sym);
+}
+
+// Marks the bits of `s` in a per-symbol bit map; very wide values (memories)
+// are tracked as one unit.
+void markBits(std::vector<bool>& bits, const Slice& s) {
+    constexpr uint32_t kMaxTrackedBits = 4096;
+    const uint32_t width = bitstreamWidth(s.sym->getType());
+    if (width > kMaxTrackedBits) {
+        bits.assign(1, true);
+        return;
+    }
+    if (bits.size() < width)
+        bits.resize(width, false);
+    for (uint32_t k = s.lo; k <= s.hi && k < width; ++k)
+        bits[k] = true;
+}
 
 class ResetClockLinter {
 public:
@@ -371,6 +481,7 @@ public:
                 const auto& p = port->as<PortSymbol>();
                 if (!p.internalSymbol || !p.internalSymbol->isValue())
                     continue;
+                portSyms_.insert(&p.internalSymbol->as<ValueSymbol>());
                 if (p.direction == ArgumentDirection::In)
                     primaryInputs_.insert(&p.internalSymbol->as<ValueSymbol>());
                 else if (p.direction == ArgumentDirection::Out)
@@ -388,6 +499,7 @@ private:
     std::unordered_map<const ValueSymbol*, std::vector<std::pair<size_t, size_t>>> drivers_;
     std::unordered_set<const ValueSymbol*> primaryInputs_;
     std::unordered_set<const ValueSymbol*> primaryOutputs_;
+    std::unordered_set<const ValueSymbol*> portSyms_;
     std::vector<std::pair<const ValueSymbol*, std::string>> initialized_;
     std::unordered_map<const ValueSymbol*, std::string> symScope_;
     std::vector<Issue> issues_;
@@ -421,6 +533,9 @@ private:
     // ---- netlist construction ---------------------------------------------
 
     size_t addRec(Rec rec) {
+        canonTargets(rec.targets);
+        for (auto* parts : {&rec.sources, &rec.controls, &rec.armTrue, &rec.armFalse, &rec.select})
+            canonParts(*parts);
         const size_t id = recs_.size();
         for (size_t i = 0; i < rec.targets.size(); ++i) {
             drivers_[rec.targets[i].dst.sym].emplace_back(id, i);
@@ -456,6 +571,8 @@ private:
             flattenSources(c.right(), 0, width, true, rec.armFalse);
             rec.sources.insert(rec.sources.end(), rec.armTrue.begin(), rec.armTrue.end());
             rec.sources.insert(rec.sources.end(), rec.armFalse.begin(), rec.armFalse.end());
+        } else if (rec.kind == RecKind::Logic && !readsSignal(rhs)) {
+            rec.kind = RecKind::Wire; // elaboration-time constant (`P + 1`): a tie-off
         } else {
             flattenSources(rhs, 0, width, true, rec.sources);
         }
@@ -560,6 +677,7 @@ private:
                 continue;
             const auto& value = internal->as<ValueSymbol>();
             symScope_.try_emplace(&value, childPath);
+            portSyms_.insert(&value);
             Rec rec;
             rec.loc = expr->sourceRange.start();
             if (port.direction == ArgumentDirection::In) {
@@ -600,9 +718,13 @@ private:
         }
     }
 
-    std::vector<size_t> addProcedural(const Statement& stmt, const std::string& path, RecKind kind, int flop) {
+    std::vector<size_t> addProcedural(const Statement& stmt, const std::string& path, RecKind kind, int flop,
+                                      const Expression* enable = nullptr) {
         std::vector<size_t> ids;
-        collectAssigns(stmt, {}, [&](const AssignmentExpression& assign, const std::vector<Slice>& controls) {
+        std::vector<Slice> outer;
+        if (enable)
+            collectAllRefs(*enable, outer);
+        collectAssigns(stmt, outer, [&](const AssignmentExpression& assign, const std::vector<Slice>& controls) {
             Rec rec;
             rec.loc = assign.sourceRange.start();
             rec.scope = path;
@@ -634,11 +756,12 @@ private:
             if (s.edge == EdgeKind::None)
                 return; // level-sensitive member of an edge list
             auto slice = resolveSlice(s.expr);
-            if (!slice || slice->width() != 1 || s.iffCondition) {
+            if (!slice || slice->width() != 1) {
                 complex = true;
                 return;
             }
-            events.push_back({*slice, s.edge});
+            // `posedge clk iff en` is a clock enable; the event still clocks.
+            events.push_back({canon(*slice), s.edge, false, s.iffCondition});
         } else if (timing.kind == TimingControlKind::EventList) {
             for (const auto* e : timing.as<EventListControl>().events) {
                 if (e)
@@ -650,6 +773,21 @@ private:
     }
 
     static bool sameSlice(const Slice& a, const Slice& b) { return a.sym == b.sym && a.lo == b.lo && a.hi == b.hi; }
+
+    // Module-local rules are keyed by source location so that a defect in a
+    // module instantiated N times is reported once.
+    static std::string locKey(slang::SourceLocation loc, std::string_view extra = {}) {
+        return fmt::format("{}:{}:{}", loc.buffer().getId(), loc.offset(), extra);
+    }
+
+    // Constant text of a reset value, or empty if it reads a signal.
+    static std::string resetValueText(const AssignmentExpression& assign) {
+        if (assign.isLValueArg())
+            return {};
+        if (const auto* value = assign.right().getConstant(); value && *value)
+            return value->toString();
+        return {};
+    }
 
     void analyzeFlop(const ProceduralBlockSymbol& block, const std::string& path) {
         const auto& body = block.getBody();
@@ -679,33 +817,46 @@ private:
         }
         if (dual) {
             const std::string name(dual->sym->name);
-            report("dual-edge-clock", fmt::format("{}", static_cast<const void*>(&block)), path, name, flop.loc,
+            report("dual-edge-clock", locKey(flop.loc), path, name, flop.loc,
                    fmt::format("process is sensitive to both edges of '{}'; a flop cannot be clocked on both "
                                "edges (synthesis rejects or mis-maps it)",
                                name));
         }
 
-        // Leading if-chain on edge signals = async controls.
+        // Leading if-chain on edge signals = async controls. One branch may
+        // test several resets at once (`!rst_n || !por_n`).
         const Statement* stmt = unwrap(&timed.stmt);
         std::vector<const Statement*> asyncBranches;
         while (stmt && stmt->kind == StatementKind::Conditional) {
             const auto& c = stmt->as<ConditionalStatement>();
             if (c.conditions.size() != 1 || c.conditions[0].pattern)
                 break;
-            auto test = matchTest(*c.conditions[0].expr);
-            if (!test)
+            std::vector<std::pair<Slice, bool>> tests;
+            if (!matchTests(*c.conditions[0].expr, false, tests))
                 break;
-            auto it = std::find_if(events.begin(), events.end(), [&](const Event& e) {
-                return !e.matched && sameSlice(e.sig, test->first) && (!dual || !sameSlice(e.sig, *dual));
-            });
-            if (it == events.end())
+            std::vector<Event*> hits;
+            for (auto& test : tests) {
+                test.first = canon(test.first);
+                auto it = std::find_if(events.begin(), events.end(), [&](const Event& e) {
+                    return !e.matched && sameSlice(e.sig, test.first) && (!dual || !sameSlice(e.sig, *dual)) &&
+                           std::find(hits.begin(), hits.end(), &e) == hits.end();
+                });
+                if (it == events.end()) {
+                    hits.clear();
+                    break;
+                }
+                hits.push_back(&*it);
+            }
+            if (hits.empty())
                 break;
-            it->matched = true;
-            AsyncCtl ctl;
-            ctl.sig = test->first;
-            ctl.activeLow = test->second;
-            ctl.loc = c.conditions[0].expr->sourceRange.start();
-            flop.asyncs.push_back(ctl);
+            for (size_t k = 0; k < hits.size(); ++k) {
+                hits[k]->matched = true;
+                AsyncCtl ctl;
+                ctl.sig = tests[k].first;
+                ctl.activeLow = tests[k].second;
+                ctl.loc = c.conditions[0].expr->sourceRange.start();
+                flop.asyncs.push_back(ctl);
+            }
             asyncBranches.push_back(&c.ifTrue);
             stmt = c.ifFalse ? unwrap(c.ifFalse) : nullptr;
         }
@@ -714,16 +865,17 @@ private:
             if (!e.matched)
                 unmatched.push_back(&e);
         }
+        const Expression* clockEnable = nullptr;
         if (dual) {
             flop.clock = *dual;
             flop.edge = EdgeKind::PosEdge;
         } else if (!unmatched.empty()) {
             flop.clock = unmatched.front()->sig;
             flop.edge = unmatched.front()->edge;
+            clockEnable = unmatched.front()->iff;
             for (size_t i = 1; i < unmatched.size(); ++i) {
                 const std::string name(unmatched[i]->sig.sym->name);
-                report("async-reset-unused", fmt::format("{}:{}", static_cast<const void*>(&block), name), path, name,
-                       flop.loc,
+                report("async-reset-unused", locKey(flop.loc, name), path, name, flop.loc,
                        fmt::format("edge event '{}' is in the sensitivity list but no leading if tests it, so it "
                                    "is neither a clock nor an async reset (not synthesizable as a flop)",
                                    name));
@@ -732,16 +884,23 @@ private:
             return; // every edge is an async control: no clock
         }
 
-        // Async branches: reset values and targets.
-        for (size_t i = 0; i < asyncBranches.size(); ++i) {
-            auto& ctl = flop.asyncs[i];
-            collectAssigns(*asyncBranches[i], {}, [&](const AssignmentExpression& assign, const std::vector<Slice>&) {
+        // Async branches: reset values and targets (bit ranges per target).
+        std::map<const ValueSymbol*, std::vector<bool>> resetBits;
+        // target -> constant value loaded by each branch ("" = non-constant)
+        std::map<const ValueSymbol*, std::map<size_t, std::string>> branchValues;
+        for (size_t br = 0; br < asyncBranches.size(); ++br) {
+            collectAssigns(*asyncBranches[br], {}, [&](const AssignmentExpression& assign, const std::vector<Slice>&) {
                 std::vector<TargetPart> targets;
                 std::vector<Slice> unused;
                 flattenTargets(assign.left(), 0, targets, unused);
+                canonTargets(targets);
+                std::erase_if(targets, [](const TargetPart& t) { return isLocalVariable(*t.dst.sym); });
+                const std::string valueText = resetValueText(assign);
                 for (const auto& t : targets) {
-                    if (!isLocalVariable(*t.dst.sym))
-                        ctl.targets.insert(t.dst.sym);
+                    markBits(resetBits[t.dst.sym], t.dst);
+                    auto& values = branchValues[t.dst.sym];
+                    if (auto [it, inserted] = values.emplace(br, valueText); !inserted && it->second != valueText)
+                        it->second.clear();
                 }
                 if (!targets.empty() && !assign.isLValueArg() && readsSignal(assign.right()))
                     resetLoads_.push_back({&assign, path, std::string(targets.front().dst.sym->name)});
@@ -751,25 +910,25 @@ private:
                 rec.scope = path;
                 rec.loc = assign.sourceRange.start();
                 rec.targets = targets;
-                std::erase_if(rec.targets, [](const TargetPart& t) { return isLocalVariable(*t.dst.sym); });
                 if (!rec.targets.empty())
                     addRec(std::move(rec));
             });
         }
 
-        // Async set and reset on one flop.
-        if (flop.asyncs.size() > 1) {
-            std::map<const ValueSymbol*, int> count;
-            for (const auto& ctl : flop.asyncs) {
-                for (const auto* t : ctl.targets)
-                    ++count[t];
-            }
-            for (const auto& [sym, n] : count) {
-                if (n < 2)
+        // More than one asynchronous control branch on one flop. Branches that
+        // all load the same constant are one reset split in two, not a set and
+        // a reset.
+        if (asyncBranches.size() > 1) {
+            for (const auto& [sym, values] : branchValues) {
+                if (values.size() < 2)
+                    continue;
+                const auto& first = values.begin()->second;
+                const bool sameValue = !first.empty() && std::all_of(values.begin(), values.end(),
+                                                                     [&](const auto& v) { return v.second == first; });
+                if (sameValue)
                     continue;
                 const std::string name(sym->name);
-                report("async-set-reset", fmt::format("{}:{}", static_cast<const void*>(&block), name), path, name,
-                       flop.loc,
+                report("async-set-reset", locKey(flop.loc, name), path, name, flop.loc,
                        fmt::format("flop '{}' has more than one asynchronous control (async set and reset); "
                                    "simultaneous assertion and release order are undefined",
                                    name));
@@ -790,33 +949,52 @@ private:
                                 constant = false;
                         });
                         if (constant && count > 0)
-                            flop.sync = SyncCtl{test->first, test->second, c.conditions[0].expr->sourceRange.start()};
+                            flop.sync =
+                                SyncCtl{canon(test->first), test->second, c.conditions[0].expr->sourceRange.start()};
                     }
                 }
             }
-            flop.recs = addProcedural(*stmt, path, RecKind::FlopD, flopId);
+            flop.recs = addProcedural(*stmt, path, RecKind::FlopD, flopId, clockEnable);
             for (const auto id : flop.recs) {
                 for (const auto& t : recs_[id].targets)
                     flop.funcTargets.insert(t.dst.sym);
             }
         }
 
-        // Registers updated in the functional branch but missing from the reset branch.
-        if (!flop.asyncs.empty()) {
-            std::set<const ValueSymbol*> resetTargets;
-            for (const auto& ctl : flop.asyncs)
-                resetTargets.insert(ctl.targets.begin(), ctl.targets.end());
-            if (!resetTargets.empty()) {
-                for (const auto* sym : flop.funcTargets) {
-                    if (resetTargets.contains(sym))
+        // Register bits updated in the functional branch but missing from the
+        // reset branch.
+        if (!flop.asyncs.empty() && !resetBits.empty()) {
+            std::map<const ValueSymbol*, std::vector<bool>> funcBits;
+            for (const auto id : flop.recs) {
+                for (const auto& t : recs_[id].targets)
+                    markBits(funcBits[t.dst.sym], t.dst);
+            }
+            for (const auto& [sym, bits] : funcBits) {
+                const auto it = resetBits.find(sym);
+                std::string missing;
+                if (it == resetBits.end()) {
+                    missing = std::string(sym->name);
+                } else {
+                    const auto& reset = it->second;
+                    uint32_t lo = 0, hi = 0;
+                    bool any = false;
+                    for (uint32_t k = 0; k < bits.size(); ++k) {
+                        if (bits[k] && (k >= reset.size() || !reset[k])) {
+                            hi = k;
+                            if (!any)
+                                lo = k;
+                            any = true;
+                        }
+                    }
+                    if (!any)
                         continue;
-                    const std::string name(sym->name);
-                    report("partial-reset", fmt::format("{}:{}", static_cast<const void*>(&block), name), path, name,
-                           flop.loc,
-                           fmt::format("'{}' is assigned in an async-reset process but not in its reset branch: it "
-                                       "becomes a flop without reset whose load enable depends on the reset",
-                                       name));
+                    missing = fmt::format("{}[{}:{}]", sym->name, hi, lo);
                 }
+                const std::string name(sym->name);
+                report("partial-reset", locKey(flop.loc, name), path, name, flop.loc,
+                       fmt::format("'{}' is assigned in an async-reset process but not in its reset branch: it "
+                                   "becomes a flop without reset whose load enable depends on the reset",
+                                   missing));
             }
         }
         flops_.push_back(std::move(flop));
@@ -893,7 +1071,8 @@ private:
         return exact;
     }
 
-    Root trace(const Bit& b, int depth = 0) {
+    Root trace(Bit b, int depth = 0) {
+        b.sym = canon(b.sym);
         if (auto it = traceMemo_.find(b); it != traceMemo_.end())
             return it->second;
         if (depth > kMaxTraceDepth || tracing_.contains(b))
@@ -962,10 +1141,11 @@ private:
                     transparentMux_.insert(recId);
                     return rt;
                 }
-                // Test-mode select: functional mode is select == 0.
+                // Test-mode select: functional mode is test signal == 0,
+                // which picks the false arm unless the select inverts it.
                 if (dftSelect(rec)) {
                     transparentMux_.insert(recId);
-                    return rf;
+                    return selectInverted(rec) ? rt : rf;
                 }
             }
             return Root{RootKind::Logic, b, recId, r};
@@ -977,9 +1157,20 @@ private:
 
     // True if a signal derives (through wiring, logic, or synchronizer flops)
     // from a scan/test-mode signal.
-    bool dftSignal(const Bit& b, int depth, std::unordered_set<Bit, BitHash>& seen) {
-        if (isDftName(b.sym->name))
-            return true;
+    // A register's own name does not count: a functional flop called
+    // `test_q` is judged by what it loads, not by its name.
+    bool dftSignal(Bit b, int depth, std::unordered_set<Bit, BitHash>& seen) {
+        b.sym = canon(b.sym);
+        if (isDftName(b.sym->name)) {
+            const auto covers = coversOf(b);
+            const bool reg = !covers.empty() && !portSyms_.contains(b.sym) &&
+                             std::all_of(covers.begin(), covers.end(), [&](const Cover& c) {
+                                 const auto kind = recs_[c.rec].kind;
+                                 return kind == RecKind::FlopD || kind == RecKind::FlopR;
+                             });
+            if (!reg)
+                return true;
+        }
         if (depth > 6 || !seen.insert(b).second)
             return false;
         for (const auto& c : coversOf(b)) {
@@ -992,6 +1183,19 @@ private:
             }
         }
         return false;
+    }
+
+    // True if the mux select is the inverse of its (single-bit) source, e.g.
+    // `!scan_mode ? clk : tck` or a select driven by `~test_en`.
+    bool selectInverted(const Rec& rec) {
+        if (!rec.rhs)
+            return false;
+        const auto& cond = *stripConversions(*rec.rhs).as<ConditionalExpression>().conditions[0].expr;
+        const auto test = matchTest(cond);
+        if (!test)
+            return false;
+        const Root root = trace({test->first.sym, test->first.lo});
+        return test->second != root.inverted;
     }
 
     bool dftSelect(const Rec& rec) {
@@ -1403,8 +1607,16 @@ private:
             }
         }
         // A reset controller register: registered logic of already
-        // synchronized resets in its own clock domain.
-        if (synchronous && synchronized)
+        // synchronized resets in its own clock domain, or same-domain logic
+        // (a reset stretcher / counter) on a flop whose own async reset is a
+        // synchronized reset of that domain.
+        bool ownSynchronized = false;
+        if (facts_[rr.flop].resets.size() == 1) {
+            const Root& own = facts_[rr.flop].resets[0];
+            ownSynchronized = own.kind == RootKind::Flop && !(own.node == rr.node) && syncDepth(own.node) >= 2 &&
+                              sameDomain(own.flop, rr.flop);
+        }
+        if (synchronous && (synchronized || ownSynchronized))
             return;
         report("reset-internal", key, g.scope, bitName(rr.node), g.loc,
                fmt::format("asynchronous reset is generated internally by flop '{}' instead of a primary reset or "
@@ -1647,12 +1859,24 @@ private:
         }
         for (size_t id = 0; id < recs_.size(); ++id) {
             const auto& rec = recs_[id];
-            if (rec.kind == RecKind::Wire || rec.kind == RecKind::Invert || rec.kind == RecKind::FlopR ||
-                rec.kind == RecKind::Latch || controlPathRecs_.contains(id) || transparentMux_.contains(id))
+            if (rec.kind == RecKind::Wire || rec.kind == RecKind::FlopR || rec.kind == RecKind::Latch ||
+                controlPathRecs_.contains(id) || transparentMux_.contains(id))
+                continue;
+            // A reset leaving through an output port named as a reset is
+            // exported for use elsewhere; an inverted reset on any other output
+            // (`busy = !rst_q`) is a status read.
+            bool toOutputs = !rec.targets.empty();
+            bool resetNamed = true;
+            for (const auto& t : rec.targets) {
+                toOutputs = toOutputs && primaryOutputs_.contains(t.dst.sym);
+                resetNamed = resetNamed && isResetName(t.dst.sym->name);
+            }
+            const bool exported = toOutputs && resetNamed;
+            if (rec.kind == RecKind::Invert && (!toOutputs || exported))
                 continue;
             for (const auto& part : rec.sources) {
-                bool r = resetSyms.contains(part.src.sym);
-                bool c = clockSyms.contains(part.src.sym);
+                bool r = !exported && resetSyms.contains(part.src.sym);
+                bool c = rec.kind != RecKind::Invert && clockSyms.contains(part.src.sym);
                 if (!r && !c)
                     continue;
                 for (uint32_t k = part.src.lo; k <= part.src.hi && (r || c); ++k) {
@@ -1767,9 +1991,18 @@ private:
         return all;
     }
 
-    // Two reset groups are ordered when one forces the other into reset.
-    bool relatedResets(const Key& a, const Key& b) {
-        return a == b || ancestors(a).contains(b) || ancestors(b).contains(a);
+    // A crossing from source group `src` into destination group `dst` is safe
+    // when asserting the source reset also resets the destination (the source
+    // is the destination's group or one of its ancestors). The reverse order
+    // (destination is the parent) is safe only when the child reset is a
+    // reset-controller register, whose assertion the controller sequences; a
+    // child reset made by combinational logic (`parent & sw_rst_n`) can assert
+    // alone at any time.
+    bool resetCovers(const Key& dst, const Key& src) {
+        if (dst == src || ancestors(dst).contains(src))
+            return true;
+        const auto root = groupRoots_.find(src);
+        return root != groupRoots_.end() && root->second.kind == RootKind::Flop && ancestors(src).contains(dst);
     }
 
     std::set<Key> resetGroups(const Root& r) {
@@ -1963,7 +2196,7 @@ private:
                         continue;
                     const Key srcGroup = resetGroup(gr);
                     if (!noReset && std::any_of(destGroups.begin(), destGroups.end(),
-                                                [&](const Key& dg) { return relatedResets(dg, srcGroup); }))
+                                                [&](const Key& dg) { return resetCovers(dg, srcGroup); }))
                         continue;
                     // Qualified capture: the load enable comes from the source
                     // reset domain (or the source reset itself).
@@ -2032,7 +2265,7 @@ private:
             if (!f.asyncs.empty() || f.sync)
                 continue;
             const std::string name(sym->name);
-            report("flop-init-value", fmt::format("{}", static_cast<const void*>(sym)), scope, name, sym->location,
+            report("flop-init-value", locKey(sym->location), scope, name, sym->location,
                    fmt::format("flop '{}' relies on a declaration initializer instead of a reset; synthesis ignores "
                                "the initial value",
                                name));

@@ -25,6 +25,10 @@ std::string extractSignalName(const slang::ast::Expression& expr);
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
+/// Visit resolved data reads for Setup_port01, including enclosing-scope
+/// reads in called functions and the connected members of interface modports.
+void visitSetupReads(const slang::ast::Expression& expr, const std::function<void(const slang::ast::Symbol&)>& emit);
+
 /// Boolean structure of an expression used as a condition or a condition
 /// net's driver. Signal leaves are named as collectReferencedSignals names
 /// them; parameters, enum values and literals become Zero / One.
@@ -72,5 +76,9 @@ std::optional<const slang::ast::Statement*> knownCaseBranch(const slang::ast::Ca
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit);
+
+/// The expression-preserving form of splitAssignmentByLHS for symbol-based consumers.
+void forEachAssignmentRHS(const slang::ast::AssignmentExpression& assign,
+                          const std::function<void(std::string, const slang::ast::Expression&)>& emit);
 
 } // namespace sv_cdccheck

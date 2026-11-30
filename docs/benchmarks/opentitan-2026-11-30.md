@@ -188,3 +188,13 @@ The six function, task, loop, hierarchical and input-mask reproductions
 retain both crossings as a two-flop synchronizer and a qualified data
 capture. OpenTitan retained all 368 CDC findings and 112,072 connection
 rows, with zero additions, removals or reclassifications.
+
+### Input delay coverage (December 1)
+
+Without SDC, the CDC and connection rows were identical. With the period
+SDC, 373 findings became 375, adding two `Setup_port01` information rows.
+The pinmux samples `mio_in_i` via the pad ring into `tap_strap_q`
+(`pinmux_strap_sampling.sv:91–94,145`). The AST entropy request feeds
+`edn0_edn_req[2]` (`top_earlgrey.sv:657`), reaching the EDN arbiter mask
+through its request logic (`prim_arbiter_ppc.sv:70–104`). Neither input has
+an input delay in the period SDC. The eight CDC violations are unchanged.

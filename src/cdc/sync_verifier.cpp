@@ -1820,25 +1820,20 @@ void SyncVerifier::detectUnconstrainedInputPorts() {
     std::unordered_set<std::string> excluded;
     auto excludeReach = [&](const std::string& path) {
         if (auto it = clock_db_->top_input_reach.find(path); it != clock_db_->top_input_reach.end())
-            excluded.insert(it->second);
+            excluded.insert(it->second.begin(), it->second.end());
     };
     for (const auto& clock : clock_db_->sources)
         excludeReach(clock->origin_signal);
     for (const auto& net : clock_db_->nets)
         excludeReach(net->hier_path);
     for (const auto& reset : clock_db_->resets)
-        excludeReach(reset->hier_path);
+        excludeReach(reset->declared_path.empty() ? reset->hier_path : reset->declared_path);
 
     std::unordered_set<std::string> reported;
     for (const auto& ff : ff_nodes_) {
         if (!ff || ff->module_path.empty())
             continue;
-        for (const auto& fanin : ff->fanin_signals) {
-            std::string name = fanin.substr(0, fanin.find_first_of("[."));
-            const auto it = clock_db_->top_input_reach.find(ff->module_path + "." + name);
-            if (it == clock_db_->top_input_reach.end())
-                continue;
-            const std::string& port = it->second;
+        for (const auto& port : ff->setup_input_ports) {
             if (excluded.contains(port) || clock_db_->sdc_input_delay_ports.contains(port) ||
                 !reported.insert(port).second)
                 continue;

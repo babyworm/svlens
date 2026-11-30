@@ -158,13 +158,31 @@ static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
     std::string lhs_name;
-    std::vector<std::string> rhs_signals;
-    std::vector<std::string> guard_signals;
+    const slang::ast::Expression* rhs;
+    std::vector<const slang::ast::Expression*> guards;
     // Conjunction of the branch conditions on this assignment's path.
     GuardExpr path_guard;
     std::string declared_path;
     int lhs_width = 0;
 };
+
+// Setup needs the declaring symbol at each read, including reads inside
+// functions. Keep the existing signal names for synchronizer classification.
+static void collectSetupInputPorts(const FFAssignInfo& assignment, const ClockDatabase& db,
+                                   std::vector<std::string>& ports) {
+    auto addPorts = [&](const slang::ast::Symbol& symbol) {
+        auto it = db.top_input_reach.find(symbol.getHierarchicalPath());
+        if (it == db.top_input_reach.end())
+            return;
+        for (const auto& port : it->second) {
+            if (std::find(ports.begin(), ports.end(), port) == ports.end())
+                ports.push_back(port);
+        }
+    };
+    visitSetupReads(*assignment.rhs, addPorts);
+    for (const auto* guard : assignment.guards)
+        visitSetupReads(*guard, addPorts);
+}
 
 static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     return std::any_of(events.begin(), events.end(), [](const EventInfo& ev) {
@@ -174,7 +192,8 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
 
 // Collect variable names assigned in a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<std::string>& vars,
-                                std::vector<FFAssignInfo>& assign_infos, const std::vector<std::string>& guards,
+                                std::vector<FFAssignInfo>& assign_infos,
+                                const std::vector<const slang::ast::Expression*>& guards,
                                 const std::vector<GuardExpr>& path, const slang::ast::Symbol& owner) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
@@ -191,14 +210,14 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentByLHS(assignment, [&vars, &assign_infos, &guards, &path, &memberPath, memberWidth](
-                                                     std::string lhs_name, std::vector<std::string> rhs_signals) {
+                forEachAssignmentRHS(assignment, [&vars, &assign_infos, &guards, &path, &memberPath, memberWidth](
+                                                     std::string lhs_name, const slang::ast::Expression& rhs) {
                     if (std::find(vars.begin(), vars.end(), lhs_name) == vars.end())
                         vars.push_back(lhs_name);
                     FFAssignInfo info;
                     info.lhs_name = std::move(lhs_name);
-                    info.rhs_signals = std::move(rhs_signals);
-                    info.guard_signals = guards;
+                    info.rhs = &rhs;
+                    info.guards = guards;
                     info.path_guard.op = GuardExpr::Op::And;
                     info.path_guard.args = path;
                     info.declared_path = memberPath;
@@ -231,7 +250,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
             GuardExpr taken;
             taken.op = GuardExpr::Op::And;
             for (const auto& condition : cond.conditions) {
-                collectReferencedSignals(*condition.expr, conditionalGuards);
+                conditionalGuards.push_back(condition.expr);
                 taken.args.push_back(buildGuardExpr(*condition.expr));
             }
             auto truePath = path;
@@ -255,7 +274,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                 break;
             }
             auto caseGuards = guards;
-            collectReferencedSignals(cs.expr, caseGuards);
+            caseGuards.push_back(&cs.expr);
             GuardExpr anyMatch;
             anyMatch.op = GuardExpr::Op::Or;
             bool allMatchesKnown = true;
@@ -266,7 +285,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                                     cs.expr.type->getBitWidth() == 1;
                 auto itemGuards = caseGuards;
                 for (const auto* expression : item.expressions) {
-                    collectReferencedSignals(*expression, itemGuards);
+                    itemGuards.push_back(expression);
                     const auto* value = expression->getConstant();
                     const auto bit =
                         value && *value && value->isInteger() ? value->integer().as<uint64_t>() : std::nullopt;
@@ -310,11 +329,11 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
         case slang::ast::StatementKind::PatternCase: {
             const auto& cs = stmt.as<slang::ast::PatternCaseStatement>();
             auto caseGuards = guards;
-            collectReferencedSignals(cs.expr, caseGuards);
+            caseGuards.push_back(&cs.expr);
             for (const auto& item : cs.items) {
                 auto itemGuards = caseGuards;
                 if (item.filter)
-                    collectReferencedSignals(*item.filter, itemGuards);
+                    itemGuards.push_back(item.filter);
                 collectAssignedVars(*item.stmt, vars, assign_infos, itemGuards, path, owner);
             }
             if (cs.defaultCase)
@@ -546,21 +565,20 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // Populate fanin_signals from all assignments to this variable
                     for (auto& ai : assign_infos) {
                         if (ai.lhs_name == var_name) {
-                            for (auto& rhs : ai.rhs_signals) {
-                                if (std::find(ff->fanin_signals.begin(),
-                                              ff->fanin_signals.end(),
-                                              rhs) == ff->fanin_signals.end()) {
+                            std::vector<std::string> rhsSignals;
+                            collectReferencedSignals(*ai.rhs, rhsSignals);
+                            for (const auto& rhs : rhsSignals) {
+                                if (std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), rhs) ==
+                                    ff->fanin_signals.end())
                                     ff->fanin_signals.push_back(rhs);
-                                }
                             }
-                            for (const auto& guard : ai.guard_signals) {
-                                if (std::find(ff->capture_conditions.begin(), ff->capture_conditions.end(), guard) ==
-                                    ff->capture_conditions.end())
-                                    ff->capture_conditions.push_back(guard);
-                            }
+                            for (const auto* guard : ai.guards)
+                                collectReferencedSignals(*guard, ff->capture_conditions);
+                            if (clock_db.sdc_loaded)
+                                collectSetupInputPorts(ai, clock_db, ff->setup_input_ports);
                             // Reset and clear values load nothing; a hold
                             // (`q <= q`) loads only the flop itself.
-                            const bool loads = std::any_of(ai.rhs_signals.begin(), ai.rhs_signals.end(),
+                            const bool loads = std::any_of(rhsSignals.begin(), rhsSignals.end(),
                                                            [&](const std::string& rhs) { return rhs != var_name; });
                             if (loads)
                                 ff->load_guards.push_back(ai.path_guard);

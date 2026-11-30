@@ -184,6 +184,7 @@ struct FFNode {
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
     std::string declared_path; // AST variable path for emitted signal references
+    std::vector<std::string> setup_input_ports; // Top inputs reaching this flop's data or control reads.
 };
 
 /// Synchronizer type
@@ -317,10 +318,8 @@ struct ClockDatabase {
     std::unordered_set<std::string> top_input_ports;
     // Top input ports named by an SDC set_input_delay (Setup_port01).
     std::unordered_set<std::string> sdc_input_delay_ports;
-    // `<instance path>.<signal>` -> top input port whose value reaches it
-    // through port connections, continuous assigns, or combinational blocks.
-    // Built only when an SDC is loaded; first port wins on fan-in.
-    std::unordered_map<std::string, std::string> top_input_reach;
+    // Declaring-scope signal path -> top inputs reaching it combinationally (Setup_port01).
+    std::unordered_map<std::string, std::vector<std::string>> top_input_reach;
 
     ClockSource* addSource(std::unique_ptr<ClockSource> src);
     ClockNet* addNet(std::unique_ptr<ClockNet> net);

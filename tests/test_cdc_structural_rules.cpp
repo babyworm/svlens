@@ -805,6 +805,98 @@ endmodule
     CHECK(noSdc.count("Setup_port01") == 0);
 }
 
+TEST_CASE("Setup_port01 follows data and control reads to their capturing flop",
+          "[cdc][structural][setup][port-reach]") {
+    const std::string clock = "create_clock -name clk -period 10 [get_ports clk]\n";
+    std::string design, name, dest = "top.q";
+    std::vector<std::string> expected;
+    SECTION("if enable with a constant load") {
+        name = "enable";
+        design = R"(
+module top(input logic clk, rst_n, en, unused, output logic q);
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else if (en) q <= 1;
+endmodule)";
+        expected = {"en"};
+    }
+    SECTION("case selector and data") {
+        name = "case";
+        design = R"(
+module top(input logic clk, input logic [1:0] sel, input logic d, output logic q);
+  always_ff @(posedge clk) case (sel) 0: q <= d; default: q <= 0; endcase
+endmodule)";
+        expected = {"sel", "d"};
+    }
+    SECTION("function reads a port") {
+        design = R"(
+module top(input logic clk, d, mask, unused, output logic q, y);
+  function automatic logic get(input logic x); return x & d & ($bits(unused) == 1); endfunction
+  function automatic logic other(); return unused; endfunction
+  assign y = other();
+)";
+        SECTION("from always_comb") {
+            name = "comb_func";
+            design += "logic m; always_comb m = get(mask); always_ff @(posedge clk) q <= m;";
+        }
+        SECTION("from always_ff") {
+            name = "ff_func";
+            design += "always_ff @(posedge clk) q <= get(mask);";
+        }
+        design += "endmodule";
+        expected = {"d", "mask"};
+    }
+    SECTION("upward reference in a generate child") {
+        name = "hier";
+        design = R"(
+module leaf(input logic clk, d, output logic q);
+  always_ff @(posedge clk) q <= top.d;
+endmodule
+module top(input logic clk, d, unused, output logic q);
+  if (1) begin : g
+    leaf u(.clk, .d(unused), .q);
+  end
+endmodule)";
+        expected = {"d"};
+        dest = "top.g.u.q";
+    }
+    SECTION("only the sampled member of the connected interface instance") {
+        design = R"(
+interface bus_if;
+  logic v, unused; modport rx(input v, unused);
+endinterface
+module leaf(input logic clk, bus_if.rx b, output logic q);
+  always_ff @(posedge clk) q <= b.v;
+endmodule
+module top(input logic clk, d, other_member, other_instance, output logic q);
+  bus_if a(), b();
+  assign a.v = d;
+  assign a.unused = other_member;
+  assign b.v = other_instance;
+)";
+        SECTION("from a top flop") {
+            name = "interface";
+            design += "always_ff @(posedge clk) q <= a.v;";
+        }
+        SECTION("from a child modport") {
+            name = "modport";
+            design += "leaf u(.clk, .b(a), .q);";
+            dest = "top.u.q";
+        }
+        design += "endmodule";
+        expected = {"d"};
+    }
+
+    const auto run = runCdc("reach_" + name, "top", design, clock);
+    CHECK(run.count("Setup_port01") == expected.size());
+    std::string constraints = clock;
+    for (const auto& port : expected) {
+        CAPTURE(port, dest);
+        const auto* report = run.find(port, dest);
+        CHECK((report && report->rule == "Setup_port01" && report->category == Category::Info));
+        constraints += "set_input_delay -clock clk 2 [get_ports " + port + "]\n";
+    }
+    CHECK(runCdc("reach_delayed_" + name, "top", design, constraints).count("Setup_port01") == 0);
+}
+
 TEST_CASE("CDC structural: packed-struct fields of a child-driven port reach the synchronizer",
           "[cdc][structural][connectivity][struct-port]") {
     const std::string regs = R"(

@@ -14,6 +14,8 @@
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
+#include "slang/ast/ASTVisitor.h"
+#include "slang/ast/SystemSubroutine.h"
 
 #include <algorithm>
 
@@ -208,6 +210,46 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
     }
 }
 
+void visitSetupReads(const slang::ast::Expression& expr, const std::function<void(const slang::ast::Symbol&)>& emit) {
+    using namespace slang::ast;
+    std::unordered_set<const SubroutineSymbol*> visited;
+    auto reads = makeVisitor(
+        [&](auto& visitor, const ValueExpressionBase& value) {
+            if (value.symbol.kind == SymbolKind::ModportPort) {
+                if (const auto* connection = value.symbol.as<ModportPortSymbol>().getConnectionExpr())
+                    connection->visit(visitor);
+            } else {
+                emit(value.symbol);
+            }
+        },
+        [&](auto& visitor, const CallExpression& call) {
+            if (const auto* sys = std::get_if<CallExpression::SystemCallInfo>(&call.subroutine)) {
+                call.visitExprsNoArgs(visitor);
+                const auto args = call.arguments();
+                for (size_t i = 0; i < args.size(); ++i) {
+                    if (!sys->subroutine->isArgUnevaluated(i))
+                        args[i]->visit(visitor);
+                }
+                return;
+            }
+            visitor.visitDefault(call); // actual arguments at this call site
+            const auto* sub = std::get<const SubroutineSymbol*>(call.subroutine);
+            if (visited.insert(sub).second)
+                sub->getBody().visit(visitor);
+        },
+        [](auto& visitor, const AssignmentExpression& assign) {
+            // A write in a called function does not read its target.
+            if (assign.isCompound())
+                assign.left().visit(visitor);
+            assign.right().visit(visitor);
+        },
+        [](auto& visitor, const VariableDeclStatement& decl) {
+            if (const auto* init = decl.symbol.getInitializer())
+                init->visit(visitor);
+        });
+    expr.visit(reads);
+}
+
 namespace {
 GuardExpr guardOf(GuardExpr::Op op, std::vector<GuardExpr> args = {}) {
     GuardExpr g;
@@ -360,22 +402,17 @@ GuardExpr buildGuardExpr(const slang::ast::Expression& expr) {
 // preventing stack exhaustion on adversarial input.
 static constexpr int kMaxConcatDepth = 64;
 
-static void splitConcatPair(
-    const slang::ast::Expression& lhs,
-    const slang::ast::Expression& rhs,
-    const std::function<void(std::string, std::vector<std::string>)>& emit,
-    int depth = 0)
-{
+static void splitConcatPair(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
+                            const std::function<void(std::string, const slang::ast::Expression&)>& emit,
+                            int depth = 0) {
     if (depth >= kMaxConcatDepth) {
         // Adversarial input: stop recursing. Broadcast the full RHS
         // fanin to every leaf reachable in the LHS via the same
         // local broadcast lambda used by the normal fallback.
-        std::vector<std::string> rhs_signals;
-        collectReferencedSignals(rhs, rhs_signals);
         std::function<void(const slang::ast::Expression&)> broadcast =
             [&](const slang::ast::Expression& sub) {
                 if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                    emit(std::move(base), rhs_signals);
+                    emit(std::move(base), rhs);
                     return;
                 }
                 if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -390,9 +427,7 @@ static void splitConcatPair(
     // Single-target LHS path: NamedValue / ElementSelect /
     // RangeSelect drilled to its base register name.
     if (std::string base = extractLHSBaseName(lhs); !base.empty()) {
-        std::vector<std::string> rhs_signals;
-        collectReferencedSignals(rhs, rhs_signals);
-        emit(std::move(base), std::move(rhs_signals));
+        emit(std::move(base), rhs);
         return;
     }
 
@@ -432,12 +467,10 @@ static void splitConcatPair(
     // Fallback: broadcast the full RHS fanin to every leaf name in
     // the LHS subtree (recursing into nested concats so a 3-level
     // LHS still sees all its leaves named).
-    std::vector<std::string> rhs_signals;
-    collectReferencedSignals(rhs, rhs_signals);
     std::function<void(const slang::ast::Expression&)> broadcast_lhs =
         [&](const slang::ast::Expression& sub) {
             if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                emit(std::move(base), rhs_signals);
+                emit(std::move(base), rhs);
                 return;
             }
             if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -452,11 +485,18 @@ static void splitConcatPair(
     }
 }
 
-void splitAssignmentByLHS(
-    const slang::ast::AssignmentExpression& assign,
-    const std::function<void(std::string, std::vector<std::string>)>& emit)
-{
+void forEachAssignmentRHS(const slang::ast::AssignmentExpression& assign,
+                          const std::function<void(std::string, const slang::ast::Expression&)>& emit) {
     splitConcatPair(assign.left(), assign.right(), emit);
+}
+
+void splitAssignmentByLHS(const slang::ast::AssignmentExpression& assign,
+                          const std::function<void(std::string, std::vector<std::string>)>& emit) {
+    forEachAssignmentRHS(assign, [&](std::string target, const slang::ast::Expression& rhs) {
+        std::vector<std::string> signals;
+        collectReferencedSignals(rhs, signals);
+        emit(std::move(target), std::move(signals));
+    });
 }
 
 std::optional<const slang::ast::Statement*> knownCaseBranch(const slang::ast::CaseStatement& statement,

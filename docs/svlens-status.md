@@ -607,3 +607,7 @@ Bundled-data capture qualifiers can use a direct hierarchical synchronizer
 stage, an identity function or task, or a copy in a provably nonempty loop.
 A primary-input mask can restrict a synchronized enable. An OR bypass,
 first-stage enable or unresolved subroutine remains unqualified.
+
+With an SDC loaded, `Setup_port01` tracks data and control reads by
+elaborated symbol, including through function bodies, hierarchical names
+and interface modports. It reports each unconstrained top input once.

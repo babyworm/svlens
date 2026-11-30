@@ -13,6 +13,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -44,13 +45,14 @@ struct CdcRun {
 CdcRun runCdc(const std::string& name, const std::string& top, const std::string& source, const std::string& sdc = {}) {
     const auto dir = fs::temp_directory_path() / "svlens_cdc_structural_rules";
     fs::create_directories(dir);
-    const auto sv = dir / (name + ".sv");
+    const auto fixture = name + "_" + std::to_string(::getpid());
+    const auto sv = dir / (fixture + ".sv");
     std::ofstream(sv) << source;
     cdccli::CdcCliOptions opts;
     opts.topModule = top;
     opts.quiet = true;
     if (!sdc.empty()) {
-        const auto sdcPath = dir / (name + ".sdc");
+        const auto sdcPath = dir / (fixture + ".sdc");
         std::ofstream(sdcPath) << sdc;
         opts.sdcFile = sdcPath.string();
     }
@@ -58,7 +60,11 @@ CdcRun runCdc(const std::string& name, const std::string& top, const std::string
     std::vector<std::string> args = {"test", "--top", top, sv.string()};
     std::string error;
     REQUIRE(session.compile(args, &error));
-    return CdcRun{cdccli::analyzeCdcCompilation(session.compilation(), opts)};
+    CdcRun run{cdccli::analyzeCdcCompilation(session.compilation(), opts)};
+    fs::remove(sv);
+    if (!opts.sdcFile.empty())
+        fs::remove(opts.sdcFile);
+    return run;
 }
 
 const std::string kSync2 = R"(

@@ -212,6 +212,11 @@ in recognized bundled-data protocols.
   forced high while its destination request is low. The check evaluates the
   one-bit expression bound to `dst_ack_i` of an asynchronous
   `prim_sync_reqack` or `prim_sync_reqack_data` instance.
+- `Ac_fifo01` reports a nonzero XOR update to a recognized asynchronous
+  FIFO's Gray pointer while a local valid/ready transfer is blocked. It
+  checks the initialized pointer and either an unconditional update or a
+  write in the blocked branch. FIFO occupancy and the reachability of
+  full or empty states require a separate protocol check.
 
 These checks cover specific elaborated register updates. Request reachability,
 eventual ACK, and general payload stability require protocol verification.

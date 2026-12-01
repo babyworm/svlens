@@ -17,12 +17,15 @@
 #include <slang/ast/symbols/ParameterSymbols.h>
 #include <slang/ast/symbols/PortSymbols.h>
 #include <slang/ast/types/Type.h>
+#include <slang/ast/EvalContext.h>
 #include <slang/ast/Expression.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
 #include <slang/ast/expressions/ConversionExpression.h>
 #include <slang/ast/expressions/LiteralExpressions.h>
 #include <slang/ast/expressions/MiscExpressions.h>
 #include <slang/ast/expressions/OperatorExpressions.h>
+#include <slang/ast/statements/ConditionalStatements.h>
+#include <slang/ast/statements/MiscStatements.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -30,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -338,52 +342,211 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
     }
 }
 
+const slang::ast::ValueSymbol* fifoSignal(const slang::ast::Expression& expr) {
+    const auto* named = expr.unwrapImplicitConversions().as_if<slang::ast::NamedValueExpression>();
+    return named ? &named->symbol : nullptr;
+}
+
+const slang::ast::Statement& fifoSingleStatement(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    if (const auto* block = stmt.as_if<BlockStatement>(); block && block->blockKind == StatementBlockKind::Sequential)
+        return fifoSingleStatement(block->body);
+    if (const auto* list = stmt.as_if<StatementList>(); list && list->list.size() == 1)
+        return fifoSingleStatement(*list->list.front());
+    return stmt;
+}
+
+const slang::ast::Expression* fifoCondition(const slang::ast::ConditionalStatement& stmt) {
+    if (stmt.conditions.size() != 1 || stmt.conditions.front().pattern)
+        return nullptr;
+    return &stmt.conditions.front().expr->unwrapImplicitConversions();
+}
+
+const slang::ast::AssignmentExpression* fifoNonblockingAssignment(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    const auto* expr = fifoSingleStatement(stmt).as_if<ExpressionStatement>();
+    const auto* assign = expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+    if (!assign || !assign->isNonBlocking() || assign->isCompound() || assign->timingControl)
+        return nullptr;
+    return assign;
+}
+
+bool fifoResetsPointer(const slang::ast::Statement& branch, const slang::ast::VariableSymbol& pointer,
+                       slang::ast::EvalContext& context) {
+    using namespace slang::ast;
+    const auto& stmt = fifoSingleStatement(branch);
+    const auto* list = stmt.as_if<StatementList>();
+    const Statement* single = &stmt;
+    const auto writes = list ? list->list : std::span<const Statement* const>{&single, 1};
+    const Expression* value = nullptr;
+    for (const auto* write : writes) {
+        const auto* assign = fifoNonblockingAssignment(*write);
+        const auto* target = assign ? fifoSignal(assign->left()) : nullptr;
+        if (!target)
+            return false;
+        if (target != &pointer)
+            continue;
+        if (value)
+            return false;
+        value = &assign->right();
+    }
+    const auto initial = value ? value->eval(context) : slang::ConstantValue{};
+    return initial.isInteger() && !initial.hasUnknown();
+}
+
+bool fifoTogglesPointer(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& pointer,
+                        slang::ast::EvalContext& context) {
+    using namespace slang::ast;
+    const auto* update = fifoNonblockingAssignment(stmt);
+    if (!update || fifoSignal(update->left()) != &pointer)
+        return false;
+    const auto* toggle = update->right().unwrapImplicitConversions().as_if<BinaryExpression>();
+    if (!toggle || toggle->op != BinaryOperator::BinaryXor)
+        return false;
+    const Expression* mask = nullptr;
+    if (fifoSignal(toggle->left()) == &pointer)
+        mask = &toggle->right();
+    else if (fifoSignal(toggle->right()) == &pointer)
+        mask = &toggle->left();
+    if (!mask)
+        return false;
+    const auto value = mask->eval(context);
+    return value.isInteger() && !value.hasUnknown() &&
+           bool(value.integer().resize(pointer.getType().getBitWidth()) != slang::SVInt(0));
+}
+
+bool fifoUpdatesWhileBlocked(const slang::ast::InstanceSymbol& fifo, const slang::ast::VariableSymbol& pointer,
+                             const slang::ast::Symbol* clock, const slang::ast::Symbol* reset,
+                             const slang::ast::Symbol* valid, const slang::ast::Symbol* ready) {
+    using namespace slang::ast;
+    if (!clock || !reset || !valid || !ready || valid == ready)
+        return false;
+    for (const auto& member : fifo.body.members()) {
+        const auto* block = member.as_if<ProceduralBlockSymbol>();
+        if (!block || block->procedureKind != ProceduralBlockKind::AlwaysFF)
+            continue;
+        const auto* timed = block->getBody().as_if<TimedStatement>();
+        const auto* events = timed ? timed->timing.as_if<EventListControl>() : nullptr;
+        if (!events || events->events.size() != 2)
+            continue;
+        auto hasEvent = [&](EdgeKind edge, const Symbol* signal) {
+            return std::any_of(events->events.begin(), events->events.end(), [&](const TimingControl* item) {
+                const auto* event = item->as_if<SignalEventControl>();
+                return event && !event->iffCondition && event->edge == edge && fifoSignal(event->expr) == signal;
+            });
+        };
+        if (!hasEvent(EdgeKind::PosEdge, clock) || !hasEvent(EdgeKind::NegEdge, reset))
+            continue;
+
+        const auto* resetIf = fifoSingleStatement(timed->stmt).as_if<ConditionalStatement>();
+        const auto* resetTest = resetIf ? fifoCondition(*resetIf) : nullptr;
+        const auto* inverted = resetTest ? resetTest->as_if<UnaryExpression>() : nullptr;
+        if (!resetIf || !resetIf->ifFalse || !inverted || inverted->op != UnaryOperator::LogicalNot ||
+            fifoSignal(inverted->operand()) != reset)
+            continue;
+
+        EvalContext context(*block);
+        if (!fifoResetsPointer(resetIf->ifTrue, pointer, context))
+            continue;
+        const auto& active = fifoSingleStatement(*resetIf->ifFalse);
+        if (fifoTogglesPointer(active, pointer, context))
+            return true;
+
+        // A direct one-bit conjunction is false whenever a known input is low.
+        // Inspect its else branch only when the entire branch is a single NBA.
+        const auto* transferIf = active.as_if<ConditionalStatement>();
+        const auto* test = transferIf ? fifoCondition(*transferIf) : nullptr;
+        const auto* gate = test ? test->as_if<BinaryExpression>() : nullptr;
+        if (!transferIf || !transferIf->ifFalse || !gate ||
+            (gate->op != BinaryOperator::LogicalAnd && gate->op != BinaryOperator::BinaryAnd))
+            continue;
+        const auto* left = fifoSignal(gate->left());
+        const auto* right = fifoSignal(gate->right());
+        if (((left == valid && right == ready) || (left == ready && right == valid)) &&
+            fifoTogglesPointer(*transferIf->ifFalse, pointer, context))
+            return true;
+    }
+    return false;
+}
+
 void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::string& parentPath,
-                                   std::vector<sv_cdccheck::CrossingReport>& crossings) {
+                                   const sv_cdccheck::ClockDatabase& clocks,
+                                   std::vector<sv_cdccheck::CrossingReport>& crossings, int& sequence) {
+    using namespace slang::ast;
+    using namespace sv_cdccheck;
+    using Direction = ArgumentDirection;
     for (const auto& member : scope.members()) {
-        if (member.kind == slang::ast::SymbolKind::Instance) {
-            const auto& child = member.as<slang::ast::InstanceSymbol>();
+        if (const auto* instance = member.as_if<InstanceSymbol>()) {
+            const auto& child = *instance;
             const std::string path = parentPath + "." + std::string(child.name);
             if (child.getDefinition().name == "prim_fifo_async") {
-                std::unordered_set<std::string> connectedPorts;
-                for (const auto* connection : child.getPortConnections()) {
-                    if (!connection)
-                        continue;
-                    const auto* expression = connection->getExpression();
-                    if (expression && expression->kind != slang::ast::ExpressionKind::EmptyArgument)
-                        connectedPorts.insert(std::string(connection->port.name));
-                }
-                auto hasPort = [&](std::string_view name, slang::ast::ArgumentDirection direction) {
-                    const auto* symbol = child.body.findPort(name);
-                    if (!symbol || symbol->kind != slang::ast::SymbolKind::Port ||
-                        !connectedPorts.contains(std::string(name)))
-                        return false;
-                    const auto& port = symbol->as<slang::ast::PortSymbol>();
-                    return port.direction == direction && port.getType().isIntegral() &&
-                           port.getType().getBitWidth() == 1;
+                auto annotateSide = [&](bool write) {
+                    const auto* clock = write ? "clk_wr_i" : "clk_rd_i";
+                    const auto* otherClock = write ? "clk_rd_i" : "clk_wr_i";
+                    const auto* reset = write ? "rst_wr_ni" : "rst_rd_ni";
+                    const auto* valid = write ? "wvalid_i" : "rvalid_o";
+                    const auto* ready = write ? "wready_o" : "rready_i";
+                    const auto* name = write ? "fifo_wptr_gray_q" : "fifo_rptr_gray_q";
+                    if (!connectedPort(child, clock, Direction::In) || !connectedPort(child, reset, Direction::In) ||
+                        !connectedPort(child, valid, write ? Direction::In : Direction::Out) ||
+                        !connectedPort(child, ready, write ? Direction::Out : Direction::In))
+                        return;
+
+                    const auto source = path + "." + name;
+                    const auto sync = path + (write ? ".sync_wptr." : ".sync_rptr.");
+                    auto* src = clocks.domainForSignal(path + "." + clock);
+                    auto* dst = clocks.domainForSignal(path + "." + otherClock);
+                    const CrossingReport* verified = nullptr;
+                    for (auto& crossing : crossings) {
+                        if (crossing.source_signal != source)
+                            continue;
+                        crossing.fifo_transfer_contract = FifoTransferContract{path, write};
+                        if (!verified && crossing.source_domain == src && crossing.dest_domain == dst &&
+                            crossing.dest_signal.starts_with(sync) &&
+                            (crossing.sync_type == SyncType::TwoFF || crossing.sync_type == SyncType::ThreeFF))
+                            verified = &crossing;
+                    }
+                    if (!verified || !src || !dst || !clocks.isAsynchronous(src, dst))
+                        return;
+                    const auto* symbol = child.body.find(name);
+                    const auto* pointer = symbol ? symbol->as_if<VariableSymbol>() : nullptr;
+                    if (!pointer || !pointer->getType().isIntegral() || pointer->getType().getBitWidth() < 2)
+                        return;
+                    auto portSignal = [&](std::string_view port) {
+                        return child.body.findPort(port)->as<PortSymbol>().internalSymbol;
+                    };
+                    if (!fifoUpdatesWhileBlocked(child, *pointer, portSignal(clock), portSignal(reset),
+                                                 portSignal(valid), portSignal(ready)))
+                        return;
+
+                    CrossingReport finding;
+                    finding.id = "CAUTION-FIFO-" + std::to_string(++sequence);
+                    finding.category = ViolationCategory::Caution;
+                    finding.severity = Severity::Medium;
+                    finding.source_signal = source;
+                    finding.dest_signal = verified->dest_signal;
+                    finding.source_domain = src;
+                    finding.dest_domain = dst;
+                    finding.relationship = "asynchronous";
+                    finding.rule = "Ac_fifo01";
+                    finding.rationale =
+                        std::string(write ? "Write" : "Read") +
+                        " Gray pointer has a nonzero XOR update outside reset even when valid or ready is low.";
+                    finding.recommendation = "Hold the Gray pointer stable unless both local valid and ready are high.";
+                    crossings.push_back(std::move(finding));
                 };
-                using Direction = slang::ast::ArgumentDirection;
-                const bool writePort = hasPort("clk_wr_i", Direction::In) && hasPort("rst_wr_ni", Direction::In) &&
-                                       hasPort("wvalid_i", Direction::In) && hasPort("wready_o", Direction::Out);
-                const bool readPort = hasPort("clk_rd_i", Direction::In) && hasPort("rst_rd_ni", Direction::In) &&
-                                      hasPort("rvalid_o", Direction::Out) && hasPort("rready_i", Direction::In);
-                for (auto& crossing : crossings) {
-                    if (writePort && crossing.source_signal == path + ".fifo_wptr_gray_q")
-                        crossing.fifo_transfer_contract = sv_cdccheck::FifoTransferContract{path, true};
-                    else if (readPort && crossing.source_signal == path + ".fifo_rptr_gray_q")
-                        crossing.fifo_transfer_contract = sv_cdccheck::FifoTransferContract{path, false};
-                }
+                annotateSide(true);
+                annotateSide(false);
             }
-            annotateFifoTransferContracts(child.body, path, crossings);
-        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
-            const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
-            if (!block.isUninstantiated)
-                annotateFifoTransferContracts(block, parentPath + "." + block.getExternalName(), crossings);
-        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
-            const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
-            for (const auto* entry : array.entries)
+            annotateFifoTransferContracts(child.body, path, clocks, crossings, sequence);
+        } else if (const auto* block = member.as_if<GenerateBlockSymbol>()) {
+            if (!block->isUninstantiated)
+                annotateFifoTransferContracts(*block, parentPath + "." + block->getExternalName(), clocks, crossings,
+                                              sequence);
+        } else if (const auto* array = member.as_if<GenerateBlockArraySymbol>()) {
+            for (const auto* entry : array->entries)
                 if (entry && !entry->isUninstantiated)
-                    annotateFifoTransferContracts(*entry, entry->getHierarchicalPath(), crossings);
+                    annotateFifoTransferContracts(*entry, entry->getHierarchicalPath(), clocks, crossings, sequence);
         }
     }
 }
@@ -552,6 +715,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // internal FF graph is opaque to the generic crossing detector. A name
     // and port signature merit CAUTION, not a claim of safe synchronization.
     int reqackSequence = 0;
+    int fifoSequence = 0;
     RegisterByPath registers;
     for (const auto& ff : classifier->getFFNodes()) {
         if (ff->declared_path.empty())
@@ -563,7 +727,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top && top->name == opts.topModule) {
             appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, crossings, reqackSequence);
-            annotateFifoTransferContracts(top->body, std::string(top->name), crossings);
+            annotateFifoTransferContracts(top->body, std::string(top->name), clockDb, crossings, fifoSequence);
         }
     }
 

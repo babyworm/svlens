@@ -3775,5 +3775,20 @@
     "require_clean_control": true
    }
   ]
+ },
+ {
+  "family": "fifo-transfer-contract",
+  "cases": [
+   {
+    "id": "Ac_fifo01_blocked_gray_update",
+    "rule": "Ac_fifo01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ac_fifo01_bad.sv",
+    "control": "spyglass/cdc/ac_fifo01_good.sv",
+    "top": "ac_fifo01_top",
+    "expected_finding": "cdc:CAUTION:Ac_fifo01",
+    "require_clean_control": true
+   }
+  ]
  }
 ]

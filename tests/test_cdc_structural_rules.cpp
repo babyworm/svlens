@@ -268,6 +268,14 @@ module port_ref_driver (input wire clk, input logic live, d, output logic q);
   ref_port u_ref (.live, .out(local_clk));
   always @(posedge local_clk) q <= d;
 endmodule
+module clocking_driver (input wire clk, input logic live, d, output logic q);
+  wire local_clk = clk;
+  clocking cb @(posedge live);
+    output driven = local_clk;
+  endclocking
+  initial cb.driven <= 1'b1;
+  always_ff @(posedge local_clk) q <= d;
+endmodule
 module written (input var logic clk, input logic d, output logic q);
   wire local_clk = clk;
   always @(posedge local_clk) q <= d;
@@ -280,7 +288,7 @@ module pulled (input wire clk, input logic d, output wire q);
   leaf u_leaf (.clk, .d, .q);
 endmodule
 `nounconnected_drive
-module top (input logic live, d, output wire [10:0] q);
+module top (input logic live, d, output wire [11:0] q);
   relay u_force (.clk(), .live, .d, .q(q[0]));
   initial force u_force.u_leaf.clk = live;
   relay u_force_root (.clk(), .live, .d, .q(q[1]));
@@ -295,14 +303,18 @@ module top (input logic live, d, output wire [10:0] q);
   written u_write (.clk(), .d, .q(q[9]));
   initial u_write.clk = live;
   port_ref_driver u_ref_port (.clk(), .live, .d, .q(q[10]));
+  clocking_driver u_clocking (.clk(), .live, .d, .q(q[11]));
 endmodule
 )");
-    CHECK(run.result.ff_nodes.size() == 11);
+    CHECK(run.result.ff_nodes.size() == 12);
     CHECK(run.result.crossings.empty());
 }
 
 TEST_CASE("CDC structural: opaque and cross-root clock writers stay quiet", "[cdc][structural][clock]") {
     const auto run = runCdc("opaque_clock_drivers", "top", R"(
+task automatic force_clock;
+  force top.u_unit.u_side.clk = 1'b1;
+endtask
 module leaf (input wire clk, input logic d, output logic q);
   always_ff @(posedge clk) q <= d;
 endmodule
@@ -318,16 +330,18 @@ module forced_relay (input wire incoming, input logic d, output wire q);
   leaf u_side (.clk(incoming), .d, .q());
   leaf u_sink (.clk(incoming), .d, .q);
 endmodule
-module top (input logic d, output wire [1:0] q);
+module top (input logic d, output wire [2:0] q);
   opaque_relay u_opaque (.incoming(), .d, .q(q[0]));
   forced_relay u_forced (.incoming(), .d, .q(q[1]));
+  forced_relay u_unit (.incoming(), .d, .q(q[2]));
+  initial force_clock();
 endmodule
 module tb;
   initial force top.u_forced.u_side.clk = 1'b1;
 endmodule
 )",
                             {}, {"--top", "tb", "--ignore-unknown-modules"});
-    CHECK(run.result.ff_nodes.size() == 3);
+    CHECK(run.result.ff_nodes.size() == 5);
     CHECK(run.result.crossings.empty());
 }
 

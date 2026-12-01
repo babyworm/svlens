@@ -226,9 +226,23 @@ public:
             visitDefault(block);
     }
 
+    void handle(const CompilationUnitSymbol& unit) {
+        // Unit-scope tasks may reach into any top instance.
+        auto visitor =
+            makeVisitor([](auto&, const InstanceSymbol&) {},
+                        [&](auto&, const HierarchicalValueExpression& ref) { blocked_.insert(&ref.symbol); });
+        unit.visit(visitor);
+    }
+
     void handle(const UninstantiatedDefSymbol& inst) {
         for (const auto* port : inst.getPortConnections())
             blockReferences(*port);
+    }
+
+    void handle(const ClockVarSymbol& clock_var) {
+        if (clock_var.direction != ArgumentDirection::In)
+            if (const auto* expr = clock_var.getInitializer())
+                blockReferences(*expr);
     }
 
     void handle(const PortSymbol& port) {

@@ -3853,5 +3853,20 @@
     "require_clean_control": true
    }
   ]
+ },
+ {
+  "family": "floating-clock-alias",
+  "cases": [
+   {
+    "id": "Clock_info03b_alias_tree",
+    "rule": "Clock_info03b",
+    "family": "clock/reset",
+    "mutant": "spyglass/clock_reset/clock_info03b_alias_mutant.sv",
+    "control": "spyglass/clock_reset/clock_info03b_alias_control.sv",
+    "top": "clock_alias_top",
+    "expected_finding": "cdc:VIOLATION:Clock_info03b",
+    "require_clean_control": true
+   }
+  ]
  }
 ]

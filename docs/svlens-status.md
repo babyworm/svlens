@@ -1,10 +1,10 @@
 # svlens Implementation Status
 
-Updated December 1, 2026
+Updated December 2, 2026
 
-## December 1 verification
+## December 2 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 228
+The default CLI passes 249 public-tool mutant/control comparisons and 231
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -36,6 +36,12 @@ updates that omit ready, omit valid, or advance unconditionally.
 The CDC command reports `Ar_glitch01` at an asynchronous reset sink when
 its decoded reset depends on multiple changing register bits. The
 registered-decode control retains its existing reset classification.
+
+An open input feeding a clock through continuous renames and nested ports
+is traced back to the open port. For supported conditional ACK polarity
+errors, the CDC report includes a caller input valuation. Opt-in SVA can
+check that a request stays asserted until acknowledgment on a verified
+`prim_sync_reqack` crossing.
 
 ## Verification scope
 

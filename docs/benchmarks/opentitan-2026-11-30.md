@@ -264,3 +264,10 @@ The stock CDC report has 368 crossings (eight violations, 344 cautions,
 opt-in firmware clock-mode constraints gives 373 crossings and seven
 violations. Removing a required constraint, selecting scan, choosing the
 opposite clock or closing the gate retains the pointer violation.
+
+### Request-hold assertions and open-clock tracing (December 2)
+
+The default Earlgrey CDC reports retain all 368 stock and 375 period-SDC
+rows. With SVA enabled, the request-hold check adds one assertion on AES
+and six on Earlgrey. All existing assertion IDs are preserved. The two
+targets link 3 and 496 assertions respectively, and the benchmark gates pass.

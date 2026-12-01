@@ -209,8 +209,8 @@ struct FFNode {
     std::optional<FreeRunningUpdate> reset_decode_update;
     ResetDriverExpression reset_decode_load;
     std::string async_reset_load_path;
-    // The direct timing-event signal is a confirmed open child input.
-    bool floating_clock = false;
+    // Confirmed open child input feeding the flop clock through simple wiring.
+    std::string floating_clock_source;
 };
 
 /// Synchronizer type
@@ -302,6 +302,7 @@ struct CrossingReport {
     std::vector<std::string> capture_conditions;                // destination FF control signals, if collected
     std::optional<ReqAckDataContract> reqack_data_contract;     // checked primitive port/parameter signature
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
+    bool reqack_hold_enabled = false;                           // checked EnReqStabA and source port signature
 };
 
 // ─── Clock Database: owns all clock-related objects ───

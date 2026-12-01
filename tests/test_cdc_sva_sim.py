@@ -17,6 +17,8 @@ CASES = (
      "fifo_transfer_sva_tb", "SVLENS_FIFO_SVA_MUTATE", "_fifo_no_step"),
     ("reqack_data_forward_sva_top", "reqack_data_sva.sv", "reqack_data_sva_tb.sv",
      "reqack_data_sva_tb", "SVLENS_REQACK_SVA_MUTATE", "_data_hold_src2dst"),
+    ("reqack_top", "registered_reqack.sv", "registered_reqack_sva_tb.sv",
+     "registered_reqack_sva_tb", "SVLENS_REQACK_HOLD_MUTATE", "_req_hold_until_ack"),
 )
 
 

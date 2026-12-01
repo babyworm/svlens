@@ -164,7 +164,8 @@ unresolved; a selected bit does not establish timing or mode safety.
   styles apply).
 - optional `sva_assertion_ids` -- emitted when more than one assertion is
   written for the crossing; ordered stage-transfer, FIFO Gray encoding,
-  FIFO no-step, req/ack ACK contract, then req/ack-data hold contract when applicable.
+  FIFO no-step, req/ack ACK contract, request hold, then req/ack-data hold
+  contract when applicable.
   Every label appears in the SVA file.
 
 A 2FF/3FF stage-transfer assertion requires equal widths between adjacent
@@ -225,9 +226,10 @@ supported elaborated RTL patterns.
   a matching binary counter's advancing next state. The binary and Gray
   registers must capture compatible values and reset consistently. Full or
   empty reachability and FIFO occupancy require protocol verification.
-- `Clock_info03b` reports a flop clocked directly by a proven open child
-  input. A port default, another driver, or a use that makes the clock net
-  ambiguous prevents that proof.
+- `Clock_info03b` reports a flop clocked by a proven open child input.
+  It follows whole one-bit continuous renames and ordinary nested input
+  bindings. A default, another driver or ambiguous clock wiring prevents
+  that proof.
 - `Ar_glitch01` reports a combinational decode of multiple changing
   register bits that reaches an asynchronous reset pin. It follows supported
   aliases and bit selections, folds constants, and leaves expressions with
@@ -248,9 +250,15 @@ single-bit source/destination FFs, known destination clock, and matching
 asynchronous active-low resets. A directed reset alias must connect the
 primitive's `rst_dst_ni` port to the first synchronization FF. It mirrors the
 primitive's destination-side
-`dst_ack_i |-> dst_req_o` integration contract. It does not assert eventual
-ACK, source request hold, data stability, or CDC safety; those require
-additional caller and parameter assumptions.
+`dst_ack_i |-> dst_req_o` integration contract.
+
+The same crossing can carry a source-side `_req_hold_until_ack` assertion
+when an elaborated `EnReqStabA=1` and appropriately connected source
+clock, reset, request and acknowledgment are established. It samples on
+`clk_src_i` with `rst_src_ni` released and mirrors the primitive's
+`$fell(src_req_i) |-> $fell(src_ack_o)` contract. The existing destination
+ACK assertion stays first in the JSON list. Eventual ACK and CDC safety
+require additional protocol properties.
 
 The `prim_sync_reqack_data` hold property is emitted only for a connected
 two-clock primitive with all ten clock, reset, handshake, and data ports

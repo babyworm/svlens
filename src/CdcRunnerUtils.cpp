@@ -418,6 +418,25 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
     }
 }
 
+void annotateReqAckHoldContract(const slang::ast::InstanceSymbol& child, const std::string& path,
+                                const sv_cdccheck::ClockDomain* src, const sv_cdccheck::ClockDomain* dst,
+                                std::vector<sv_cdccheck::CrossingReport>& crossings) {
+    using Direction = slang::ast::ArgumentDirection;
+    if (parameterValue(child, "EnReqStabA") != 1 || !connectedPort(child, "clk_src_i", Direction::In) ||
+        !connectedPort(child, "rst_src_ni", Direction::In) || !connectedPort(child, "src_req_i", Direction::In) ||
+        !connectedPort(child, "src_ack_o", Direction::Out))
+        return;
+
+    const auto source = path + ".src_req_q";
+    const auto destPrefix = path + ".req_sync.u_sync_1.";
+    for (auto& crossing : crossings) {
+        if (crossing.sync_type == sv_cdccheck::SyncType::Handshake && crossing.source_domain == src &&
+            crossing.dest_domain == dst && crossing.source_signal == source &&
+            crossing.dest_signal.starts_with(destPrefix))
+            crossing.reqack_hold_enabled = true;
+    }
+}
+
 void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string& parentPath,
                               const sv_cdccheck::ClockDatabase& clocks, const RegisterByPath& registers,
                               AckDrivers& ackDrivers, std::vector<sv_cdccheck::CrossingReport>& crossings,
@@ -430,8 +449,11 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
             if (name == "prim_sync_reqack" || name == "prim_sync_reqack_data") {
                 auto* src = clocks.domainForSignal(path + ".clk_src_i");
                 auto* dst = clocks.domainForSignal(path + ".clk_dst_i");
-                if (src && dst && clocks.isAsynchronous(src, dst))
+                if (src && dst && clocks.isAsynchronous(src, dst)) {
+                    if (name == "prim_sync_reqack")
+                        annotateReqAckHoldContract(child, path, src, dst, crossings);
                     appendReqAckCallerFindings(child, path, src, dst, registers, ackDrivers, crossings, sequence);
+                }
             }
             if (name == "prim_sync_reqack_data") {
                 std::unordered_set<std::string> ports;

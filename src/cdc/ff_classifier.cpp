@@ -1,8 +1,10 @@
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ast_utils.h"
+#include "InputDrivers.h"
 
 #include "slang/ast/ASTVisitor.h"
+#include "slang/ast/LSPUtilities.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
@@ -161,80 +163,255 @@ static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
     return info;
 }
 
-using FloatingClockCandidates = std::unordered_map<const slang::ast::ValueSymbol*, std::vector<FFNode*>>;
+namespace {
 
-static bool isOpenClockPort(const slang::ast::ValueSymbol& signal) {
-    using namespace slang::ast;
-    const auto* body = signal.getParentScope()->asSymbol().as_if<InstanceBodySymbol>();
-    const auto* inst = body ? body->parentInstance : nullptr;
-    if (!inst || inst->isTopLevel() || !inst->isModule() || signal.getInitializer() || !signal.getType().isFourState())
-        return false;
-    const auto* net = signal.as_if<NetSymbol>();
-    if (net ? net->netType.netKind != NetType::Wire : signal.kind != SymbolKind::Variable)
-        return false;
+using namespace slang::ast;
 
-    const auto* ref = signal.getFirstPortBackref();
-    if (!ref || ref->getNextBackreference())
-        return false;
-    const auto& port = *ref->port;
-    if (port.direction != ArgumentDirection::In || port.isNullPort || port.internalSymbol != &signal ||
-        port.name != signal.name || port.hasInitializer())
-        return false;
-
-    const auto* parent = inst->getParentScope()->getContainingInstance();
-    if (inst->getDefinition().unconnectedDrive != UnconnectedDrive::None ||
-        (parent && parent->getDefinition().unconnectedDrive != UnconnectedDrive::None))
-        return false;
-    const auto* connection = inst->getPortConnection(port);
-    return connection && !connection->getExpression();
+bool isFourStateBit(const Type& type) {
+    return type.isIntegral() && type.getBitWidth() == 1 && type.isFourState();
 }
 
-static void confirmFloatingClocks(const slang::ast::RootSymbol& root, FloatingClockCandidates& candidates) {
-    using namespace slang::ast;
-    if (candidates.empty())
-        return;
-
-    // Prove isolation by symbol identity. Anything beyond a direct event
-    // read may carry a driver, including a collapsed child port, a switch,
-    // a net alias or a force from another instance.
-    auto check = makeVisitor([&](auto&, const NamedValueExpression& expr) { candidates.erase(&expr.symbol); },
-                             [&](auto&, const HierarchicalValueExpression& expr) { candidates.erase(&expr.symbol); },
-                             [&](auto& self, const SignalEventControl& event) {
-                                 if (!event.expr.unwrapImplicitConversions().template as_if<ValueExpressionBase>())
-                                     event.expr.visit(self);
-                                 if (event.iffCondition)
-                                     event.iffCondition->visit(self);
-                             },
-                             [&](auto& self, const InstanceSymbol& inst) {
-                                 for (const auto* connection : inst.getPortConnections())
-                                     if (connection)
-                                         if (const auto* expr = connection->getExpression())
-                                             expr->visit(self);
-                                 self.visitDefault(inst);
-                             },
-                             [&](auto& self, const UninstantiatedDefSymbol& inst) {
-                                 for (const auto* expr : inst.getPortConnections())
-                                     expr->visit(self);
-                             },
-                             [&](auto& self, const PortSymbol& port) {
-                                 if (!port.internalSymbol && !port.isNullPort)
-                                     if (const auto* expr = port.getInternalExpr())
-                                         expr->visit(self);
-                                 self.visitDefault(port);
-                             },
-                             [&](auto& self, const MultiPortSymbol& port) {
-                                 for (const auto* part : port.ports)
-                                     part->visit(self);
-                             },
-                             [&](auto& self, const GenerateBlockSymbol& block) {
-                                 if (!block.isUninstantiated)
-                                     self.visitDefault(block);
-                             });
-    root.visit(check);
-    for (const auto& [signal, flops] : candidates)
-        for (auto* ff : flops)
-            ff->floating_clock = true;
+const ValueSymbol* localClockBit(const Expression& expr) {
+    const auto* ref = expr.unwrapImplicitConversions().as_if<NamedValueExpression>();
+    return ref && isFourStateBit(*expr.type) && isFourStateBit(ref->symbol.getType()) ? &ref->symbol : nullptr;
 }
+
+// Index the enclosing module's explicit continuous assignments, including
+// generate scopes that can assign a signal declared outside the block.
+struct ClockRenames : ASTVisitor<ClockRenames, false, false> {
+    std::unordered_map<const ValueSymbol*, const AssignmentExpression*> assignments;
+
+    void handle(const InstanceSymbol&) {}
+
+    void handle(const GenerateBlockSymbol& block) {
+        if (!block.isUninstantiated)
+            visitDefault(block);
+    }
+
+    void handle(const ContinuousAssignSymbol& drive) {
+        const auto* assign = drive.getAssignment().as_if<AssignmentExpression>();
+        const auto* target = assign ? localClockBit(assign->left()) : nullptr;
+        if (!target)
+            return;
+        const auto* rename = drive.getDelay() || assign->timingControl ? nullptr : assign;
+        auto [it, inserted] = assignments.try_emplace(target, rename);
+        if (!inserted)
+            it->second = nullptr;
+    }
+};
+
+// InputDrivers follows collapsed net ports within each top instance. Extend
+// that check across roots and for hookups whose port shape is opaque.
+class ClockPortDriverCheck : public ASTVisitor<ClockPortDriverCheck, false, false> {
+public:
+    ClockPortDriverCheck(const RootSymbol& root, const std::vector<connect::InputDrivers>& drivers)
+        : drivers_(drivers), context_(root) {
+        root.visit(*this);
+        std::vector<const ValueSymbol*> pending(blocked_.begin(), blocked_.end());
+        while (!pending.empty()) {
+            const auto* receiver = pending.back();
+            pending.pop_back();
+            if (const auto it = upstream_.find(receiver); it != upstream_.end()) {
+                for (const auto* sender : it->second)
+                    if (blocked_.insert(sender).second)
+                        pending.push_back(sender);
+            }
+        }
+    }
+
+    std::unordered_set<const ValueSymbol*> takeBlocked() { return std::move(blocked_); }
+
+    void handle(const GenerateBlockSymbol& block) {
+        if (!block.isUninstantiated)
+            visitDefault(block);
+    }
+
+    void handle(const UninstantiatedDefSymbol& inst) {
+        for (const auto* port : inst.getPortConnections())
+            blockReferences(*port);
+    }
+
+    void handle(const PortSymbol& port) {
+        if (!port.internalSymbol && !port.isNullPort)
+            if (const auto* expr = port.getInternalExpr())
+                blockReferences(*expr);
+    }
+
+    void handle(const InstanceSymbol& inst) {
+        for (const auto* conn : inst.getPortConnections()) {
+            const auto* expr = conn->getExpression();
+            if (!expr)
+                continue;
+            const auto* port = conn->port.as_if<PortSymbol>();
+            if (!port) {
+                if (const auto* multi = conn->port.as_if<MultiPortSymbol>();
+                    multi && multi->direction != ArgumentDirection::In)
+                    blockReferences(*expr);
+                continue;
+            }
+            const auto* formal = port->internalSymbol ? port->internalSymbol->as_if<NetSymbol>() : nullptr;
+            if (!formal || (port->direction != ArgumentDirection::In && port->direction != ArgumentDirection::Out))
+                continue;
+            const auto* assign = expr->as_if<AssignmentExpression>();
+            const auto& actual = assign ? assign->left() : *expr;
+            const bool input = port->direction == ArgumentDirection::In;
+            LSPUtilities::expandIndirectLSPs(
+                scratch_, actual, context_, [&](const ValueSymbol& symbol, const Expression&, bool written) {
+                    const auto* external = symbol.as_if<NetSymbol>();
+                    if (!written || !external)
+                        return;
+                    const auto* receiver = input ? formal : external;
+                    upstream_[receiver].push_back(input ? external : formal);
+                    if (drivers_.size() > 1 && std::ranges::any_of(drivers_, [&](const auto& drivers) {
+                            return std::ranges::any_of(drivers.writes(*receiver),
+                                                       [&](const auto* write) { return input || write != &actual; });
+                        }))
+                        blocked_.insert(receiver);
+                });
+        }
+        visitDefault(inst);
+    }
+
+private:
+    const std::vector<connect::InputDrivers>& drivers_;
+    EvalContext context_;
+    slang::BumpAllocator scratch_;
+    std::unordered_set<const ValueSymbol*> blocked_;
+    std::unordered_map<const ValueSymbol*, std::vector<const ValueSymbol*>> upstream_;
+
+    void blockReferences(const auto& expr) {
+        auto visitor =
+            makeVisitor([&](auto&, const NamedValueExpression& ref) { blocked_.insert(&ref.symbol); },
+                        [&](auto&, const HierarchicalValueExpression& ref) { blocked_.insert(&ref.symbol); });
+        expr.visit(visitor);
+    }
+};
+
+class OpenClockFinder {
+public:
+    explicit OpenClockFinder(const RootSymbol& root) : root_(root) {}
+
+    const ValueSymbol* find(const ValueSymbol& signal) {
+        std::vector<std::pair<const ValueSymbol*, const Expression*>> pending;
+        const ValueSymbol* origin = nullptr;
+        for (const auto* current = &signal; current;) {
+            auto [entry, inserted] = origins_.try_emplace(current, nullptr);
+            // A null provisional entry also cuts cycles in the rename graph.
+            if (!inserted) {
+                origin = entry->second;
+                break;
+            }
+            const auto hop = upstream(*current);
+            if (!hop)
+                break;
+            pending.emplace_back(current, hop->assignment);
+            if (!hop->previous)
+                origin = current;
+            current = hop->previous;
+        }
+        for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+            if (origin && !hasOnlyExpectedDriver(*it->first, it->second))
+                origin = nullptr;
+            origins_.at(it->first) = origin;
+        }
+        return origin;
+    }
+
+private:
+    struct Hop {
+        const ValueSymbol* previous;
+        const Expression* assignment = nullptr;
+    };
+
+    const RootSymbol& root_;
+    std::unordered_map<const ValueSymbol*, const ValueSymbol*> origins_;
+    std::unordered_map<const InstanceBodySymbol*, ClockRenames> renames_;
+    std::vector<connect::InputDrivers> drivers_;
+    std::unordered_set<const ValueSymbol*> blocked_ports_;
+
+    // Only follow whole, local one-bit names. Expression drivers, changes
+    // of width or state, and output/ref/inout ports end the proof.
+    std::optional<Hop> upstream(const ValueSymbol& signal) {
+        if (!isFourStateBit(signal.getType()))
+            return std::nullopt;
+        const auto* scope = signal.getParentScope();
+        const auto* body = scope ? scope->getContainingInstance() : nullptr;
+        const auto* inst = body ? body->parentInstance : nullptr;
+        if (!inst || !inst->isModule())
+            return std::nullopt;
+        const auto* net = signal.as_if<NetSymbol>();
+        if (net) {
+            const auto kind = net->netType.netKind;
+            if ((kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire) || net->getDelay())
+                return std::nullopt;
+        } else if (signal.kind != SymbolKind::Variable || signal.getInitializer()) {
+            return std::nullopt;
+        }
+
+        if (const auto* ref = signal.getFirstPortBackref()) {
+            const auto& port = *ref->port;
+            if (scope != body || inst->isTopLevel() || ref->getNextBackreference() || signal.getInitializer() ||
+                port.direction != ArgumentDirection::In || port.isNullPort || port.internalSymbol != &signal ||
+                !isFourStateBit(port.getType()))
+                return std::nullopt;
+            const auto* connection = inst->getPortConnection(port);
+            if (!connection)
+                return std::nullopt;
+            const auto* parent = inst->getParentScope()->getContainingInstance();
+            if (const auto* actual = connection->getExpression()) {
+                const auto* previous = localClockBit(*actual);
+                if (previous && parent && previous->getParentScope()->getContainingInstance() == parent)
+                    return Hop{previous};
+            } else if (!port.hasInitializer() && inst->getDefinition().unconnectedDrive == UnconnectedDrive::None &&
+                       (!parent || parent->getDefinition().unconnectedDrive == UnconnectedDrive::None)) {
+                return Hop{nullptr};
+            }
+            return std::nullopt;
+        }
+
+        const auto* rhs = signal.getInitializer();
+        const Expression* site = nullptr;
+        if (!rhs) {
+            auto [index, inserted] = renames_.try_emplace(body);
+            if (inserted)
+                body->visit(index->second);
+            const auto& assignments = index->second.assignments;
+            const auto it = assignments.find(&signal);
+            if (it == assignments.end() || !it->second)
+                return std::nullopt;
+            rhs = &it->second->right();
+            site = &it->second->left();
+        }
+        const auto* previous = localClockBit(*rhs);
+        if (previous && previous->getParentScope()->getContainingInstance() == body)
+            return Hop{previous, site};
+        return std::nullopt;
+    }
+
+    bool hasOnlyExpectedDriver(const ValueSymbol& signal, const Expression* assignment) {
+        // A connected clock never needs a whole-design write scan.
+        if (drivers_.empty()) {
+            for (const auto* top : root_.topInstances)
+                drivers_.emplace_back().collect(*top);
+            blocked_ports_ = ClockPortDriverCheck(root_, drivers_).takeBlocked();
+        }
+        if (blocked_ports_.contains(&signal))
+            return false;
+        bool foundAssignment = false;
+        for (const auto& drivers : drivers_) {
+            if (drivers.mayBackdrive(signal))
+                return false;
+            for (const auto* write : drivers.writes(signal)) {
+                if (write != assignment)
+                    return false;
+                foundAssignment = true;
+            }
+        }
+        return foundAssignment == (assignment != nullptr);
+    }
+};
+
+} // namespace
 
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
@@ -625,18 +802,18 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
 static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
                             const std::string& primitive_name, ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks);
+                            std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks);
 
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks);
+                           std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks);
 
 // Walk an instance and extract FFs from always_ff blocks
 static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
                             const std::string& primitive_name, ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks) {
+                            std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks) {
     std::string inst_path = prefix.empty() ?
         std::string(inst.name) : prefix + "." + std::string(inst.name);
 
@@ -648,7 +825,7 @@ static void processInstance(const slang::ast::InstanceSymbol& inst, const std::s
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks) {
+                           std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
@@ -790,13 +967,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
             }
 
-            const slang::ast::ValueSymbol* open_clock = nullptr;
+            std::string open_clock;
             if (!assigned_vars.empty() && !multi_clock && (events.size() == 1 || !asyncLoadPath.empty()) &&
                 !ClockTreeAnalyzer::isResetName(sens.clock_name)) {
                 const auto event = std::ranges::find(events, sens.clock_path, &EventInfo::signal_path);
                 if (event != events.end() && event->symbol && event->is_scalar &&
-                    (event->is_posedge || event->is_negedge) && isOpenClockPort(*event->symbol))
-                    open_clock = event->symbol;
+                    (event->is_posedge || event->is_negedge)) {
+                    if (const auto* source = floating_clocks.find(*event->symbol))
+                        open_clock = source->getHierarchicalPath();
+                }
             }
 
             if (assigned_vars.empty()) {
@@ -832,8 +1011,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ff->primitive_name = primitive_name;
                     ff->module_path = module_path;
                     ff->location = block.location;
-                    if (open_clock)
-                        floating_clocks[open_clock].push_back(ff.get());
+                    ff->floating_clock_source = open_clock;
 
                     // Look up the slang VariableSymbol for `var_name` in
                     // the enclosing scope so we can record the bit width.
@@ -1044,7 +1222,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 
 void FFClassifier::analyze() {
     auto& root = compilation_.getRoot();
-    FloatingClockCandidates floating_clocks;
+    OpenClockFinder floating_clocks(root);
 
     for (auto& member : root.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
@@ -1054,7 +1232,6 @@ void FFClassifier::analyze() {
                             floating_clocks);
         }
     }
-    confirmFloatingClocks(root, floating_clocks);
 }
 
 const std::vector<std::unique_ptr<FFNode>>& FFClassifier::getFFNodes() const {

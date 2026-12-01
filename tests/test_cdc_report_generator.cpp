@@ -839,7 +839,7 @@ TEST_CASE("CDC ReportGenerator: FIFO Gray and 2FF stage assertions both link to 
           std::string::npos);
 }
 
-TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ assertion",
+TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack links both integration assertions",
           "[cdc][report][sva][handshake]") {
     auto result = makeCdcResult();
     auto sourceReset = std::make_unique<ResetSignal>();
@@ -857,6 +857,7 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     source->domain = result.clock_db.domains[0].get();
     source->reset = sourceResetPtr;
     source->primitive_name = "prim_sync_reqack";
+    source->clock_path = "top.u_reqack.clk_src_i";
     auto* sourcePtr = source.get();
     result.ff_nodes.push_back(std::move(source));
     auto dest = std::make_unique<FFNode>();
@@ -876,6 +877,7 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     crossing.source_domain = sourcePtr->domain;
     crossing.dest_domain = destPtr->domain;
     crossing.sync_type = SyncType::Handshake;
+    crossing.reqack_hold_enabled = true;
     result.crossings.push_back(crossing);
 
     ReportGenerator generator(result, true);
@@ -888,6 +890,10 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     CHECK(sva.find("top.u_reqack.dst_ack_i |-> top.u_reqack.dst_req_o") != std::string::npos);
     CHECK(sva.find("disable iff ((!top.u_reqack.rst_dst_ni) !== '0)") != std::string::npos);
     CHECK(sva.find("@(posedge top.u_reqack.clk_dst_i)") != std::string::npos);
+    CHECK(sva.find("cdc_INFO_HANDSHAKE_req_hold_until_ack: assert property") != std::string::npos);
+    CHECK(sva.find("$fell(top.u_reqack.src_req_i) |-> $fell(top.u_reqack.src_ack_o)") != std::string::npos);
+    CHECK(sva.find("@(posedge top.u_reqack.clk_src_i) disable iff ((!top.u_reqack.rst_src_ni) !== '0)") !=
+          std::string::npos);
     CHECK(slang::syntax::SyntaxTree::fromText(sva)->diagnostics().empty());
 
     const auto jsonPath = fs::temp_directory_path() / "svlens_reqack_assertion.json";
@@ -896,15 +902,27 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     const std::string json((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>());
     fs::remove(jsonPath);
     CHECK(json.find("\"sva_assertion_id\": \"cdc_INFO_HANDSHAKE_ack_requires_req\"") != std::string::npos);
+    CHECK(json.find("\"sva_assertion_ids\": [\"cdc_INFO_HANDSHAKE_ack_requires_req\", "
+                    "\"cdc_INFO_HANDSHAKE_req_hold_until_ack\"]") != std::string::npos);
 
     const auto skippedPath = fs::temp_directory_path() / "svlens_reqack_skipped.sva";
-    auto emitsReqAck = [&]() {
+    auto emitsReqAck = [&](const std::string& suffix = "_ack_requires_req") {
         CHECK(generator.generateSVA(skippedPath));
         std::ifstream skippedFile(skippedPath);
         const std::string skipped((std::istreambuf_iterator<char>(skippedFile)), std::istreambuf_iterator<char>());
         fs::remove(skippedPath);
-        return skipped.find("cdc_INFO_HANDSHAKE_ack_requires_req: assert property") != std::string::npos;
+        return skipped.find("cdc_INFO_HANDSHAKE" + suffix + ": assert property") != std::string::npos;
     };
+    sourcePtr->clock_path = "top.u_reqack.other_clk";
+    CHECK_FALSE(emitsReqAck("_req_hold_until_ack"));
+    CHECK(emitsReqAck());
+    sourcePtr->clock_path = "top.u_reqack.clk_src_i";
+    sourcePtr->domain->edge = Edge::Negedge;
+    CHECK_FALSE(emitsReqAck("_req_hold_until_ack"));
+    sourcePtr->domain->edge = Edge::Posedge;
+    sourceResetPtr->declared_path = "top.u_reqack.other_rst_n";
+    CHECK_FALSE(emitsReqAck("_req_hold_until_ack"));
+    sourceResetPtr->declared_path.clear();
     sourcePtr->primitive_name = "unverified_reqack";
     CHECK_FALSE(emitsReqAck());
     sourcePtr->primitive_name = "prim_sync_reqack";
@@ -919,6 +937,7 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     destResetPtr->is_async = true;
     result.crossings.back().category = ViolationCategory::Violation;
     CHECK_FALSE(emitsReqAck());
+    CHECK_FALSE(emitsReqAck("_req_hold_until_ack"));
     result.crossings.back().category = ViolationCategory::Info;
     sourcePtr->hier_path = "top.u_reqack.dst_ack_q";
     result.crossings.back().source_signal = sourcePtr->hier_path;
@@ -937,6 +956,7 @@ TEST_CASE("CDC ReportGenerator: verified prim_sync_reqack emits ACK-needs-REQ as
     const std::string skippedJson((std::istreambuf_iterator<char>(skippedJsonFile)), std::istreambuf_iterator<char>());
     fs::remove(jsonPath);
     CHECK(skippedJson.find("cdc_INFO_HANDSHAKE_ack_requires_req") == std::string::npos);
+    CHECK(skippedJson.find("cdc_INFO_HANDSHAKE_req_hold_until_ack") == std::string::npos);
 }
 
 TEST_CASE("CDC ReportGenerator: HTML embeds navigable crossing data safely", "[cdc][report][html]") {

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <unistd.h>
 
@@ -42,7 +43,8 @@ struct CdcRun {
     }
 };
 
-CdcRun runCdc(const std::string& name, const std::string& top, const std::string& source, const std::string& sdc = {}) {
+CdcRun runCdc(const std::string& name, const std::string& top, const std::string& source, const std::string& sdc = {},
+              const std::vector<std::string>& extra_args = {}) {
     const auto dir = fs::temp_directory_path() / "svlens_cdc_structural_rules";
     fs::create_directories(dir);
     const auto fixture = name + "_" + std::to_string(::getpid());
@@ -58,6 +60,7 @@ CdcRun runCdc(const std::string& name, const std::string& top, const std::string
     }
     connect::CompilationSession session;
     std::vector<std::string> args = {"test", "--top", top, sv.string()};
+    args.insert(args.end(), extra_args.begin(), extra_args.end());
     std::string error;
     REQUIRE(session.compile(args, &error));
     CdcRun run{cdccli::analyzeCdcCompilation(session.compilation(), opts)};
@@ -165,10 +168,167 @@ module top (input wire clk, input logic d, output logic [4:0] q);
 endmodule
 )");
     CHECK(run.result.ff_nodes.size() == 5);
-    CHECK(run.count("Clock_info03b", Category::Violation) == 1);
-    const auto* finding = run.find("top.u_omitted.clk", "top.u_omitted.q");
-    REQUIRE(finding);
-    CHECK(finding->rule == "Clock_info03b");
+    CHECK(run.count("Clock_info03b") == 2);
+    for (const auto* path : {"top.u_omitted", "top.u_alias"}) {
+        const auto* finding = run.find(std::string(path) + ".clk", std::string(path) + ".q");
+        REQUIRE(finding);
+        CHECK(finding->rule == "Clock_info03b");
+        CHECK(finding->category == Category::Violation);
+    }
+}
+
+TEST_CASE("CDC structural: Clock_info03b traces local renames and nested input ports", "[cdc][structural][clock]") {
+    const std::string design = R"(
+module edge_leaf (input wire timing_i = 1'b1, input logic d, output logic q);
+  always_ff @(posedge timing_i) q <= d;
+endmodule
+module relay (input wire incoming, input logic d, output wire q);
+  edge_leaf u_leaf (.timing_i(incoming), .d, .q);
+endmodule
+module renamed (input wire incoming, input logic d, output logic q);
+  wire local_clk;
+  if (1) begin : gen_rename
+    assign local_clk = incoming;
+  end
+  always_ff @(negedge local_clk) q <= d;
+endmodule
+module combined (input wire incoming, input logic d, output wire q);
+  wire local_clk = incoming;
+  relay u_mid (.incoming(local_clk), .d, .q);
+endmodule
+)";
+    const auto dut = runCdc("open_clock_relays", "top", design + R"(
+module top (input logic d, output wire [2:0] q);
+  renamed u_assign (.incoming(), .d, .q(q[0]));
+  relay u_nested (.incoming(), .d, .q(q[1]));
+  combined u_combined (.d, .q(q[2]));
+endmodule
+)");
+    CHECK(dut.result.ff_nodes.size() == 3);
+    CHECK(dut.result.crossings.size() == 3);
+    CHECK(dut.count("Clock_info03b", Category::Violation) == 3);
+    for (const auto& [source, sink] : {std::pair{"top.u_assign.incoming", "top.u_assign.q"},
+                                       std::pair{"top.u_nested.incoming", "top.u_nested.u_leaf.q"},
+                                       std::pair{"top.u_combined.incoming", "top.u_combined.u_mid.u_leaf.q"}}) {
+        const auto* finding = dut.find(source, sink);
+        CHECK((finding && finding->rule == "Clock_info03b"));
+    }
+
+    const auto driven = runCdc("driven_clock_relays", "top", design + R"(
+module top (input wire clk, input logic d, output wire [2:0] q);
+  renamed u_assign (.incoming(clk), .d, .q(q[0]));
+  relay u_nested (.incoming(1'b0), .d, .q(q[1]));
+  combined u_combined (.incoming(clk), .d, .q(q[2]));
+endmodule
+)");
+    CHECK(driven.result.ff_nodes.size() == 3);
+    CHECK(driven.result.crossings.empty());
+}
+
+TEST_CASE("CDC structural: driver and clock gate controls stay quiet through clock relays",
+          "[cdc][structural][clock]") {
+    const auto run = runCdc("driven_clock_relay_controls", "top", R"(
+module leaf (input wire clk, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module drive (input logic live, output wire out);
+  assign out = live;
+endmodule
+module inout_drive (input logic live, inout wire out);
+  assign out = live;
+endmodule
+module ref_port (input logic live, ref logic out);
+  always @* out = live;
+endmodule
+module relay #(parameter int MODE = 0) (input wire clk, input logic live, d, output wire q);
+  wire local_clk = clk;
+  if (MODE == 1) buf u_buf(local_clk, live);
+  if (MODE == 2) drive u_drive(.live, .out(local_clk));
+  if (MODE == 3) inout_drive u_drive(.live, .out(local_clk));
+  leaf u_leaf (.clk(local_clk), .d, .q);
+endmodule
+module gate (input wire clk, input logic live, d, output wire q);
+  logic enable_latched;
+  always_latch if (!clk) enable_latched = live;
+  wire gated_clk = clk & enable_latched;
+  leaf u_leaf (.clk(gated_clk), .d, .q);
+endmodule
+module ref_driver (input wire clk, input logic d, output logic q);
+  logic local_clk;
+  assign local_clk = clk;
+  task automatic write_clock(ref logic target);
+    target = 1'b0;
+  endtask
+  initial write_clock(local_clk);
+  always @(posedge local_clk) q <= d;
+endmodule
+module port_ref_driver (input wire clk, input logic live, d, output logic q);
+  logic local_clk;
+  assign local_clk = clk;
+  ref_port u_ref (.live, .out(local_clk));
+  always @(posedge local_clk) q <= d;
+endmodule
+module written (input var logic clk, input logic d, output logic q);
+  wire local_clk = clk;
+  always @(posedge local_clk) q <= d;
+endmodule
+module defaults (input logic clk = 1'b1, input logic d, output wire q);
+  leaf u_leaf (.clk, .d, .q);
+endmodule
+`unconnected_drive pull0
+module pulled (input wire clk, input logic d, output wire q);
+  leaf u_leaf (.clk, .d, .q);
+endmodule
+`nounconnected_drive
+module top (input logic live, d, output wire [10:0] q);
+  relay u_force (.clk(), .live, .d, .q(q[0]));
+  initial force u_force.u_leaf.clk = live;
+  relay u_force_root (.clk(), .live, .d, .q(q[1]));
+  initial force u_force_root.clk = live;
+  relay #(1) u_primitive (.clk(), .live, .d, .q(q[2]));
+  relay #(2) u_output (.clk(), .live, .d, .q(q[3]));
+  relay #(3) u_inout (.clk(), .live, .d, .q(q[4]));
+  gate u_gate (.clk(), .live, .d, .q(q[5]));
+  ref_driver u_ref (.clk(), .d, .q(q[6]));
+  defaults u_default (.clk(), .d, .q(q[7]));
+  pulled u_pulled (.clk(), .d, .q(q[8]));
+  written u_write (.clk(), .d, .q(q[9]));
+  initial u_write.clk = live;
+  port_ref_driver u_ref_port (.clk(), .live, .d, .q(q[10]));
+endmodule
+)");
+    CHECK(run.result.ff_nodes.size() == 11);
+    CHECK(run.result.crossings.empty());
+}
+
+TEST_CASE("CDC structural: opaque and cross-root clock writers stay quiet", "[cdc][structural][clock]") {
+    const auto run = runCdc("opaque_clock_drivers", "top", R"(
+module leaf (input wire clk, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module opaque_sink (input wire clk);
+  black_box u_black_box (.p(clk));
+endmodule
+module opaque_relay (input wire incoming, input logic d, output wire q);
+  wire local_clk = incoming;
+  opaque_sink u_opaque (.clk(local_clk));
+  leaf u_sink (.clk(local_clk), .d, .q);
+endmodule
+module forced_relay (input wire incoming, input logic d, output wire q);
+  leaf u_side (.clk(incoming), .d, .q());
+  leaf u_sink (.clk(incoming), .d, .q);
+endmodule
+module top (input logic d, output wire [1:0] q);
+  opaque_relay u_opaque (.incoming(), .d, .q(q[0]));
+  forced_relay u_forced (.incoming(), .d, .q(q[1]));
+endmodule
+module tb;
+  initial force top.u_forced.u_side.clk = 1'b1;
+endmodule
+)",
+                            {}, {"--top", "tb", "--ignore-unknown-modules"});
+    CHECK(run.result.ff_nodes.size() == 3);
+    CHECK(run.result.crossings.empty());
 }
 
 TEST_CASE("CDC structural: logic in a port expression before a synchronizer is Ac_cdc02", "[cdc][structural][glitch]") {

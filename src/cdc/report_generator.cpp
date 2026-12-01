@@ -41,6 +41,8 @@ struct SvaFifoTransferAssertion {
     std::string ready;
 };
 
+enum class ReqAckCheck { AckNeedsReq, HoldReq };
+
 struct SvaReqAckAssertion {
     std::string label;
     std::string clock;
@@ -241,7 +243,8 @@ svaFifoGrayAssertion(const AnalysisResult& result, const CrossingReport& crossin
 static std::optional<SvaFifoTransferAssertion>
 svaFifoTransferAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id);
 static std::optional<SvaReqAckAssertion> svaReqAckAssertion(const AnalysisResult& result,
-                                                            const CrossingReport& crossing, const std::string& safe_id);
+                                                            const CrossingReport& crossing, const std::string& safe_id,
+                                                            ReqAckCheck check);
 static std::optional<SvaReqAckDataAssertion> svaReqAckDataAssertion(const CrossingReport& crossing,
                                                                     const std::string& safe_id);
 
@@ -746,7 +749,9 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 assertionIds.push_back(assertion->label);
             if (auto assertion = svaFifoTransferAssertion(result_, c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
-            if (auto assertion = svaReqAckAssertion(result_, c, svaIds[i]))
+            if (auto assertion = svaReqAckAssertion(result_, c, svaIds[i], ReqAckCheck::AckNeedsReq))
+                assertionIds.push_back(assertion->label);
+            if (auto assertion = svaReqAckAssertion(result_, c, svaIds[i], ReqAckCheck::HoldReq))
                 assertionIds.push_back(assertion->label);
             if (auto assertion = svaReqAckDataAssertion(c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
@@ -1108,9 +1113,12 @@ svaFifoTransferAssertion(const AnalysisResult& result, const CrossingReport& cro
     return assertion;
 }
 
-static std::optional<SvaReqAckAssertion>
-svaReqAckAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id) {
-    if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
+static std::optional<SvaReqAckAssertion> svaReqAckAssertion(const AnalysisResult& result,
+                                                            const CrossingReport& crossing, const std::string& safe_id,
+                                                            ReqAckCheck check) {
+    const bool holdReq = check == ReqAckCheck::HoldReq;
+    if ((holdReq && !crossing.reqack_hold_enabled) ||
+        (crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
         crossing.sync_type != SyncType::Handshake || !crossing.source_domain || !crossing.dest_domain ||
         !crossing.dest_domain->source)
         return std::nullopt;
@@ -1157,12 +1165,18 @@ svaReqAckAssertion(const AnalysisResult& result, const CrossingReport& crossing,
     if (!hasAlias(prefix + ".rst_dst_ni", firstReset) || !hasAlias(firstReset, dest->reset->hier_path))
         return std::nullopt;
 
+    const auto clock = emittedPrefix + (holdReq ? ".clk_src_i" : ".clk_dst_i");
+    const auto reset = emittedPrefix + (holdReq ? ".rst_src_ni" : ".rst_dst_ni");
+    if (holdReq &&
+        (!source->domain->source || source->domain->edge != Edge::Posedge || !source->floating_clock_source.empty() ||
+         source->clock_path != clock || svaResetPath(*source->reset) != reset))
+        return std::nullopt;
+
     SvaReqAckAssertion assertion;
-    assertion.label = "cdc_" + safe_id + "_ack_requires_req";
-    if (!svaExpressionSafe(emittedPrefix + ".clk_dst_i", assertion.clock) ||
-        !svaExpressionSafe(emittedPrefix + ".rst_dst_ni", assertion.reset) ||
-        !svaExpressionSafe(emittedPrefix + ".dst_req_o", assertion.request) ||
-        !svaExpressionSafe(emittedPrefix + ".dst_ack_i", assertion.acknowledgment))
+    assertion.label = "cdc_" + safe_id + (holdReq ? "_req_hold_until_ack" : "_ack_requires_req");
+    if (!svaExpressionSafe(clock, assertion.clock) || !svaExpressionSafe(reset, assertion.reset) ||
+        !svaExpressionSafe(emittedPrefix + (holdReq ? ".src_req_i" : ".dst_req_o"), assertion.request) ||
+        !svaExpressionSafe(emittedPrefix + (holdReq ? ".src_ack_o" : ".dst_ack_i"), assertion.acknowledgment))
         return std::nullopt;
     return assertion;
 }
@@ -1283,7 +1297,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             const auto stageAssertion = svaSyncAssertion(result_, c, id_safe);
             const auto fifoAssertion = svaFifoGrayAssertion(result_, c, id_safe);
             const auto fifoTransferAssertion = svaFifoTransferAssertion(result_, c, id_safe);
-            const auto reqAckAssertion = svaReqAckAssertion(result_, c, id_safe);
+            const auto reqAckAssertion = svaReqAckAssertion(result_, c, id_safe, ReqAckCheck::AckNeedsReq);
+            const auto reqHoldAssertion = svaReqAckAssertion(result_, c, id_safe, ReqAckCheck::HoldReq);
             const auto dataHoldAssertion = svaReqAckDataAssertion(c, id_safe);
             if (stageAssertion) {
                 out << "property p_" << stageAssertion->label << ";\n";
@@ -1328,6 +1343,15 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                     << ";\nendproperty\n";
                 out << reqAckAssertion->label << ": assert property (p_" << reqAckAssertion->label << ");\n";
             }
+            if (reqHoldAssertion) {
+                out << "// Mirrors prim_sync_reqack SyncReqAckHoldReq.\n";
+                out << "property p_" << reqHoldAssertion->label << ";\n";
+                out << "    @(posedge " << reqHoldAssertion->clock << ") disable iff ((!" << reqHoldAssertion->reset
+                    << ") !== '0)\n";
+                out << "        $fell(" << reqHoldAssertion->request << ") |-> $fell("
+                    << reqHoldAssertion->acknowledgment << ");\nendproperty\n";
+                out << reqHoldAssertion->label << ": assert property (p_" << reqHoldAssertion->label << ");\n";
+            }
             if (dataHoldAssertion) {
                 out << "// Mirrors prim_sync_reqack_data's caller hold contract; not a CDC safety proof.\n";
                 out << "property p_" << dataHoldAssertion->label << ";\n";
@@ -1345,7 +1369,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                 out << "endproperty\n";
                 out << dataHoldAssertion->label << ": assert property (p_" << dataHoldAssertion->label << ");\n";
             }
-            if (!stageAssertion && !fifoAssertion && !fifoTransferAssertion && !reqAckAssertion && !dataHoldAssertion) {
+            if (!stageAssertion && !fifoAssertion && !fifoTransferAssertion && !reqAckAssertion && !reqHoldAssertion &&
+                !dataHoldAssertion) {
                 if (c.sync_type != SyncType::None) {
                     if (c.category == ViolationCategory::Info)
                         out << "// Verified " << sync_type

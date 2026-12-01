@@ -845,10 +845,6 @@ TEST_CASE("CdcRunner: unconnected FIFO ready port suppresses only write transfer
 }
 
 TEST_CASE("CdcRunner: req/ack contract assertion ID links SVA and JSON", "[cdc][runner][emit_sva][handshake]") {
-    connect::CompilationSession session;
-    std::vector<std::string> args = {"test", cdcFixture("registered_reqack.sv")};
-    REQUIRE(session.compile(args));
-
     const auto out = fs::temp_directory_path() / "svlens_reqack_sva";
     fs::remove_all(out);
     cdccli::CdcCliOptions opts;
@@ -856,19 +852,46 @@ TEST_CASE("CdcRunner: req/ack contract assertion ID links SVA and JSON", "[cdc][
     opts.outputDir = out.string();
     opts.format = "json";
     opts.svaOutputFile = (out / "cdc_assertions.sva").string();
-    (void)cdccli::runCdcWithCompilation(session.compilation(), opts);
+    bool expectHold = true;
+    bool disabled = false;
+    SECTION("parameter enabled") {}
+    SECTION("parameter disabled") {
+        disabled = true;
+        expectHold = false;
+    }
+    SECTION("source ACK port unconnected") {
+        opts.topModule = "reqack_open_ack_top";
+        expectHold = false;
+    }
+    SECTION("SVA not requested") {
+        opts.svaOutputFile.clear();
+    }
+
+    connect::CompilationSession session;
+    std::vector<std::string> args = {"test", "--top", opts.topModule, cdcFixture("registered_reqack.sv")};
+    if (disabled)
+        args.insert(args.end(), {"-G", "EnReqStabA=0"});
+    REQUIRE(session.compile(args));
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 0);
+    std::ifstream jsonFile(out / "cdc_report.json");
+    REQUIRE(jsonFile.good());
+    const std::string json((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>());
+    CHECK(json.find(opts.topModule + ".u_reqack.src_req_q") != std::string::npos);
+    if (opts.svaOutputFile.empty()) {
+        CHECK_FALSE(fs::exists(out / "cdc_assertions.sva"));
+        CHECK(json.find("sva_assertion_id") == std::string::npos);
+        return;
+    }
 
     std::ifstream svaFile(opts.svaOutputFile);
     REQUIRE(svaFile.good());
     const std::string sva((std::istreambuf_iterator<char>(svaFile)), std::istreambuf_iterator<char>());
-    std::ifstream jsonFile(out / "cdc_report.json");
-    REQUIRE(jsonFile.good());
-    const std::string json((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>());
     CHECK(sva.find("_ack_requires_req: assert property") != std::string::npos);
     CHECK(json.find("_ack_requires_req\"") != std::string::npos);
-    CHECK(json.find("reqack_top.u_reqack.src_req_q") != std::string::npos);
+    CHECK((sva.find("_req_hold_until_ack: assert property") != std::string::npos) == expectHold);
+    CHECK((json.find("_req_hold_until_ack\"") != std::string::npos) == expectHold);
     std::string error;
-    const bool elaborated = cdcSvaElaborates("registered_reqack.sv", "reqack_top", opts.svaOutputFile, error);
+    const bool elaborated = cdcSvaElaborates("registered_reqack.sv", opts.topModule, opts.svaOutputFile, error);
     INFO(error);
     CHECK(elaborated);
 }

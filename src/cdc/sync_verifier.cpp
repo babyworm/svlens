@@ -2168,17 +2168,17 @@ void SyncVerifier::detectSyncConvergence() {
 void SyncVerifier::detectClockSetupIssues() {
     int floating_clock_count = 0;
     for (const auto& ff : ff_nodes_) {
-        if (!ff->floating_clock)
+        if (ff->floating_clock_source.empty())
             continue;
         CrossingReport report;
         report.id = "VIOLATION-OPEN-CLOCK-" + std::to_string(++floating_clock_count);
         report.category = ViolationCategory::Violation;
         report.severity = Severity::High;
-        report.source_signal = ff->clock_path;
+        report.source_signal = ff->floating_clock_source;
         report.dest_signal = ff->hier_path;
         report.dest_domain = ff->domain;
         report.rule = "Clock_info03b";
-        report.rationale = "The child input used as the flop clock is unconnected and has no default or driver.";
+        report.rationale = "The flop clock traces to an unconnected child input with no default or driver.";
         report.recommendation = "Connect the child clock input to the intended clock source.";
         crossings_.push_back(std::move(report));
     }

@@ -33,6 +33,36 @@ The CDC command reports `Ar_glitch01` at an asynchronous reset sink when
 its decoded reset depends on multiple changing register bits. The
 registered-decode control retains its existing reset classification.
 
+## Verification scope
+
+### Checks supported by the current RTL model
+
+- Connectivity and lint cover unconnected or undriven inputs, multiple
+  drivers, widths, signedness, inferred latches, combinational loops, and
+  supported hierarchical, interface and array connections.
+- CDC covers synchronizer presence and depth, logic and fanout around a
+  synchronizer, reconvergence, clock muxes and gates, and supported SDC
+  clock declarations, relationships and primary input-delay coverage.
+- RDC covers structural reset-domain crossings, reset synchronizer
+  topology, unsafe reset deassertion patterns and decoded asynchronous
+  resets with multiple changing inputs.
+- Protocol checks cover specific request, acknowledgment, data-hold and
+  FIFO pointer faults that can be derived from supported local statements.
+  The fault-injection counts describe the checked mutant/control pairs.
+
+### Checks that require additional evidence
+
+- Handshake liveness, general data stability, and loss-free transfer across
+  all legal state sequences require temporal properties and assumptions.
+- Proving FIFO overflow or underflow requires reachability and occupancy
+  analysis across both clock domains.
+- Physical glitch width, reset minimum pulse width, clock skew, jitter and
+  insertion delay require an implementation timing model.
+- Reset sequencing that depends on power modes, firmware or an external
+  environment requires that environment's behavior and ordering constraints.
+- Unresolved aliases, opaque cells and unsupported behavioral expressions
+  can leave individual paths undecided.
+
 ## Summary
 
 The repository has one user-facing executable, `svlens`, with these modes:

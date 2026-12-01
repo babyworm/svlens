@@ -163,6 +163,7 @@ add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
     src/CompilationSession.cpp
     src/ContinuousAssignment.cpp
+    src/InputDrivers.cpp
     src/cdc/filelist_parser.cpp
 )
 target_include_directories(svlens-common-lib PUBLIC src include)
@@ -189,7 +190,6 @@ add_library(svlens-conn-lib OBJECT
     src/DanglingChecker.cpp
     src/OperandWitness.cpp
     src/LocalOperandWitness.cpp
-    src/InputDrivers.cpp
     src/UndrivenChecker.cpp
     src/ProtocolChecker.cpp
     src/SynthesizabilityChecker.cpp

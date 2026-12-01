@@ -211,7 +211,10 @@ supported elaborated RTL patterns.
 - `Ac_handshake_ack_without_req` reports a destination acknowledgment
   forced high while its destination request is low. The check evaluates the
   one-bit expression bound to `dst_ack_i` of an asynchronous
-  `prim_sync_reqack` or `prim_sync_reqack_data` instance.
+  `prim_sync_reqack` or `prim_sync_reqack_data` instance. It follows
+  bounded chains of uniquely driven one-bit continuous assignments and
+  net declaration assignments. Conflicting or delayed drivers leave the
+  acknowledgment value unknown.
 - `Ac_fifo01` reports a nonzero XOR update to a recognized asynchronous
   FIFO's Gray pointer while a local valid/ready transfer is blocked. It
   checks the initialized pointer and either an unconditional update or a

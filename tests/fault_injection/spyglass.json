@@ -3775,6 +3775,16 @@
     "top": "top",
     "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
     "require_clean_control": true
+   },
+   {
+    "id": "ack_without_req_aliased",
+    "rule": "Ac_handshake_ack_without_req",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ack_without_req_aliased_mutant.sv",
+    "control": "spyglass/cdc/ack_without_req_aliased_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
+    "require_clean_control": true
    }
   ]
  },

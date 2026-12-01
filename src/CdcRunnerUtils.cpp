@@ -1,5 +1,7 @@
 #include "CdcRunnerUtils.h"
+#include "ContinuousAssignment.h"
 #include "InlineWaiver.h"
+#include "InputDrivers.h"
 
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/sdc_parser.h"
@@ -14,8 +16,10 @@
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/ast/symbols/InstanceSymbols.h>
+#include <slang/ast/symbols/MemberSymbols.h>
 #include <slang/ast/symbols/ParameterSymbols.h>
 #include <slang/ast/symbols/PortSymbols.h>
+#include <slang/ast/types/NetType.h>
 #include <slang/ast/types/Type.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/Expression.h>
@@ -129,13 +133,76 @@ const slang::ast::ValueSymbol* directBit(const slang::ast::Expression& expr) {
     return nullptr;
 }
 
+class AckDrivers {
+public:
+    explicit AckDrivers(const slang::ast::InstanceSymbol& top) : top_(top) {}
+
+    const slang::ast::Expression* find(const slang::ast::ValueSymbol& signal) {
+        auto [entry, inserted] = bySignal_.try_emplace(&signal, nullptr);
+        if (inserted)
+            entry->second = findUncached(signal);
+        return entry->second;
+    }
+
+private:
+    const slang::ast::InstanceSymbol& top_;
+    std::optional<connect::InputDrivers> drivers_;
+    std::unordered_map<const slang::ast::ValueSymbol*, const slang::ast::Expression*> bySignal_;
+
+    const slang::ast::Expression* findUncached(const slang::ast::ValueSymbol& signal) {
+        using namespace slang::ast;
+        const auto* scope = signal.getParentScope();
+        if (!scope || !signal.getType().isIntegral() || signal.getType().getBitWidth() != 1)
+            return nullptr;
+        for (auto ref = signal.getFirstPortBackref(); ref; ref = ref->getNextBackreference())
+            if (ref->port->direction != ArgumentDirection::Out)
+                return nullptr;
+
+        const auto* net = signal.as_if<NetSymbol>();
+        if (net) {
+            const auto kind = net->netType.netKind;
+            if ((kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire) || net->getDelay())
+                return nullptr;
+        } else if (signal.kind != SymbolKind::Variable || signal.getInitializer()) {
+            return nullptr;
+        }
+
+        const auto* value = net ? net->getInitializer() : nullptr;
+        const Expression* site = nullptr;
+        for (const auto& member : scope->members()) {
+            const auto* drive = member.as_if<ContinuousAssignSymbol>();
+            if (!drive)
+                continue;
+            const auto* assign = svlens::continuousAssignment(member);
+            if (!assign || directBit(assign->left()) != &signal)
+                continue;
+            if (value || drive->getDelay() || assign->timingControl)
+                return nullptr;
+            value = &assign->right();
+            site = &assign->left();
+        }
+        if (!value)
+            return nullptr;
+
+        // Verify the candidate against elaborated writes, including port
+        // drivers, procedural writes and nets driven through backreferences.
+        if (!drivers_)
+            drivers_.emplace().collect(top_);
+        const auto writes = drivers_->writes(signal);
+        if (drivers_->mayBackdrive(signal) || (site ? writes.size() != 1 || writes.front() != site : !writes.empty()))
+            return nullptr;
+        return value;
+    }
+};
+
 // An unknown bit can stand for any value. Only emit a finding when the
 // ACK is forced high with REQ low, whatever the other inputs do.
 std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& request,
-                                      unsigned remaining = 32) {
+                                      AckDrivers& drivers, unsigned& budget) {
     using namespace slang::ast;
-    if (!remaining || !expr.type->isIntegral() || expr.type->getBitWidth() != 1)
+    if (!budget || !expr.type->isIntegral() || expr.type->getBitWidth() != 1)
         return std::nullopt;
+    --budget;
     auto bit = [](const slang::SVInt& value) -> std::optional<bool> {
         return value.hasUnknown() ? std::nullopt : std::optional<bool>{bool(value != slang::SVInt(0))};
     };
@@ -145,10 +212,13 @@ std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const 
         return bit(integer->getValue());
     if (const auto* integer = expr.as_if<UnbasedUnsizedIntegerLiteral>())
         return bit(integer->getValue());
-    if (directBit(expr) == &request)
-        return false;
-
-    auto eval = [&](const Expression& subexpr) { return ackWhenRequestLow(subexpr, request, remaining - 1); };
+    auto eval = [&](const Expression& subexpr) { return ackWhenRequestLow(subexpr, request, drivers, budget); };
+    if (const auto* signal = directBit(expr)) {
+        if (signal == &request)
+            return false;
+        if (const auto* driver = drivers.find(*signal))
+            return eval(*driver);
+    }
     if (const auto* conversion = expr.as_if<ConversionExpression>())
         return eval(conversion->operand());
     if (const auto* unary = expr.as_if<UnaryExpression>()) {
@@ -193,8 +263,8 @@ std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const 
 
 void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const std::string& path,
                                 sv_cdccheck::ClockDomain* src, sv_cdccheck::ClockDomain* dst,
-                                const RegisterByPath& registers, std::vector<sv_cdccheck::CrossingReport>& crossings,
-                                int& sequence) {
+                                const RegisterByPath& registers, AckDrivers& ackDrivers,
+                                std::vector<sv_cdccheck::CrossingReport>& crossings, int& sequence) {
     using namespace slang::ast;
     using namespace sv_cdccheck;
     using Direction = ArgumentDirection;
@@ -226,7 +296,8 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
 
     const auto* output = remoteReq->as_if<AssignmentExpression>();
     const auto* destinationRequest = directBit(output && output->isLValueArg() ? output->left() : *remoteReq);
-    if (destinationRequest && ackWhenRequestLow(*remoteAck, *destinationRequest) == true) {
+    unsigned ackBudget = 256;
+    if (destinationRequest && ackWhenRequestLow(*remoteAck, *destinationRequest, ackDrivers, ackBudget) == true) {
         append(destinationRequest->getHierarchicalPath(), dst, "dst_ack_i", "Ac_handshake_ack_without_req",
                "The destination ACK expression is high when the destination request is low.",
                "Assert the destination acknowledgment only when the destination request is asserted.");
@@ -267,7 +338,8 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
 
 void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string& parentPath,
                               const sv_cdccheck::ClockDatabase& clocks, const RegisterByPath& registers,
-                              std::vector<sv_cdccheck::CrossingReport>& crossings, int& sequence) {
+                              AckDrivers& ackDrivers, std::vector<sv_cdccheck::CrossingReport>& crossings,
+                              int& sequence) {
     for (const auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             const auto& child = member.as<slang::ast::InstanceSymbol>();
@@ -277,7 +349,7 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
                 auto* src = clocks.domainForSignal(path + ".clk_src_i");
                 auto* dst = clocks.domainForSignal(path + ".clk_dst_i");
                 if (src && dst && clocks.isAsynchronous(src, dst))
-                    appendReqAckCallerFindings(child, path, src, dst, registers, crossings, sequence);
+                    appendReqAckCallerFindings(child, path, src, dst, registers, ackDrivers, crossings, sequence);
             }
             if (name == "prim_sync_reqack_data") {
                 std::unordered_set<std::string> ports;
@@ -326,18 +398,18 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
                         append(dstDomain, srcDomain, "dst_ack_i", "src_ack_o");
                 }
             }
-            appendNamedReqackReviews(child.body, path, clocks, registers, crossings, sequence);
+            appendNamedReqackReviews(child.body, path, clocks, registers, ackDrivers, crossings, sequence);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
             if (!block.isUninstantiated)
                 appendNamedReqackReviews(block, parentPath + "." + block.getExternalName(), clocks, registers,
-                                         crossings, sequence);
+                                         ackDrivers, crossings, sequence);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    appendNamedReqackReviews(*entry, entry->getHierarchicalPath(), clocks, registers, crossings,
-                                             sequence);
+                    appendNamedReqackReviews(*entry, entry->getHierarchicalPath(), clocks, registers, ackDrivers,
+                                             crossings, sequence);
         }
     }
 }
@@ -726,7 +798,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     }
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top && top->name == opts.topModule) {
-            appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, crossings, reqackSequence);
+            AckDrivers ackDrivers(*top);
+            appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, ackDrivers, crossings,
+                                     reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), clockDb, crossings, fifoSequence);
         }
     }

@@ -18,7 +18,11 @@
 #include <slang/ast/symbols/PortSymbols.h>
 #include <slang/ast/types/Type.h>
 #include <slang/ast/Expression.h>
+#include <slang/ast/expressions/AssignmentExpressions.h>
+#include <slang/ast/expressions/ConversionExpression.h>
+#include <slang/ast/expressions/LiteralExpressions.h>
 #include <slang/ast/expressions/MiscExpressions.h>
+#include <slang/ast/expressions/OperatorExpressions.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -112,6 +116,77 @@ std::optional<sv_cdccheck::ReqAckDataContract> reqAckDataContract(const slang::a
 
 using RegisterByPath = std::unordered_map<std::string, const sv_cdccheck::FFNode*>;
 
+const slang::ast::ValueSymbol* directBit(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (!expr.type->isIntegral() || expr.type->getBitWidth() != 1)
+        return nullptr;
+    if (expr.kind == ExpressionKind::NamedValue || expr.kind == ExpressionKind::HierarchicalValue)
+        return &expr.as<ValueExpressionBase>().symbol;
+    return nullptr;
+}
+
+// An unknown bit can stand for any value. Only emit a finding when the
+// ACK is forced high with REQ low, whatever the other inputs do.
+std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& request,
+                                      unsigned remaining = 32) {
+    using namespace slang::ast;
+    if (!remaining || !expr.type->isIntegral() || expr.type->getBitWidth() != 1)
+        return std::nullopt;
+    auto bit = [](const slang::SVInt& value) -> std::optional<bool> {
+        return value.hasUnknown() ? std::nullopt : std::optional<bool>{bool(value != slang::SVInt(0))};
+    };
+    if (const auto* constant = expr.getConstant(); constant && constant->isInteger())
+        return bit(constant->integer());
+    if (const auto* integer = expr.as_if<IntegerLiteral>())
+        return bit(integer->getValue());
+    if (const auto* integer = expr.as_if<UnbasedUnsizedIntegerLiteral>())
+        return bit(integer->getValue());
+    if (directBit(expr) == &request)
+        return false;
+
+    auto eval = [&](const Expression& subexpr) { return ackWhenRequestLow(subexpr, request, remaining - 1); };
+    if (const auto* conversion = expr.as_if<ConversionExpression>())
+        return eval(conversion->operand());
+    if (const auto* unary = expr.as_if<UnaryExpression>()) {
+        if (unary->op == UnaryOperator::LogicalNot || unary->op == UnaryOperator::BitwiseNot) {
+            if (const auto value = eval(unary->operand()))
+                return !*value;
+        }
+    } else if (const auto* binary = expr.as_if<BinaryExpression>()) {
+        if (binary->left().type->getBitWidth() != 1 || binary->right().type->getBitWidth() != 1)
+            return std::nullopt;
+        const auto left = eval(binary->left());
+        const auto right = eval(binary->right());
+        switch (binary->op) {
+        case BinaryOperator::BinaryAnd:
+        case BinaryOperator::LogicalAnd:
+            if (left == false || right == false)
+                return false;
+            if (left == true && right == true)
+                return true;
+            break;
+        case BinaryOperator::BinaryOr:
+        case BinaryOperator::LogicalOr:
+            if (left == true || right == true)
+                return true;
+            if (left == false && right == false)
+                return false;
+            break;
+        default:
+            break;
+        }
+    } else if (const auto* select = expr.as_if<ConditionalExpression>();
+               select && select->conditions.size() == 1 && !select->conditions.front().pattern) {
+        if (const auto condition = eval(*select->conditions.front().expr))
+            return eval(*condition ? select->left() : select->right());
+        const auto onTrue = eval(select->left());
+        const auto onFalse = eval(select->right());
+        if (onTrue == onFalse)
+            return onTrue;
+    }
+    return std::nullopt;
+}
+
 void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const std::string& path,
                                 sv_cdccheck::ClockDomain* src, sv_cdccheck::ClockDomain* dst,
                                 const RegisterByPath& registers, std::vector<sv_cdccheck::CrossingReport>& crossings,
@@ -120,39 +195,49 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
     using namespace sv_cdccheck;
     using Direction = ArgumentDirection;
     const auto* req = connectedPort(child, "src_req_i", Direction::In);
-    if (!req || !connectedPort(child, "src_ack_o", Direction::Out) ||
-        !connectedPort(child, "dst_req_o", Direction::Out) || !connectedPort(child, "dst_ack_i", Direction::In) ||
+    const auto* remoteReq = connectedPort(child, "dst_req_o", Direction::Out);
+    const auto* remoteAck = connectedPort(child, "dst_ack_i", Direction::In);
+    if (!req || !remoteReq || !remoteAck || !connectedPort(child, "src_ack_o", Direction::Out) ||
         !connectedPort(child, "clk_src_i", Direction::In) || !connectedPort(child, "clk_dst_i", Direction::In) ||
         !connectedPort(child, "rst_src_ni", Direction::In) || !connectedPort(child, "rst_dst_ni", Direction::In))
         return;
-    const auto* request = req->unwrapImplicitConversions().as_if<NamedValueExpression>();
-    if (!request || !request->symbol.getType().isIntegral() || request->symbol.getType().getBitWidth() != 1)
-        return;
-    const auto requestReg = registers.find(request->symbol.getHierarchicalPath());
-    if (requestReg == registers.end() || !requestReg->second || !requestReg->second->domain ||
-        !requestReg->second->domain->isSameDomain(*src))
-        return;
 
-    auto append = [&](const FFNode& ff, const char* port, const char* rule, const char* rationale,
+    auto append = [&](std::string signal, ClockDomain* from, const char* port, const char* rule, const char* rationale,
                       const char* recommendation) {
         CrossingReport report;
         report.id = "CAUTION-REQACK-" + std::to_string(++sequence);
         report.category = ViolationCategory::Caution;
         report.severity = Severity::Medium;
-        report.source_signal = ff.hier_path;
+        report.source_signal = std::move(signal);
         report.dest_signal = path + "." + port;
-        report.source_domain = src;
+        report.source_domain = from;
         report.dest_domain = dst;
         report.sync_type = SyncType::Handshake;
-        report.relationship = "asynchronous";
+        report.relationship = from == dst ? "same_source" : "asynchronous";
         report.rule = rule;
         report.rationale = rationale;
         report.recommendation = recommendation;
         crossings.push_back(std::move(report));
     };
+
+    const auto* output = remoteReq->as_if<AssignmentExpression>();
+    const auto* destinationRequest = directBit(output && output->isLValueArg() ? output->left() : *remoteReq);
+    if (destinationRequest && ackWhenRequestLow(*remoteAck, *destinationRequest) == true) {
+        append(destinationRequest->getHierarchicalPath(), dst, "dst_ack_i", "Ac_handshake_ack_without_req",
+               "The destination ACK expression is high when the destination request is low.",
+               "Assert the destination acknowledgment only when the destination request is asserted.");
+    }
+
+    const auto* request = directBit(req->unwrapImplicitConversions());
+    if (!request)
+        return;
+    const auto requestReg = registers.find(request->getHierarchicalPath());
+    if (requestReg == registers.end() || !requestReg->second || !requestReg->second->domain ||
+        !requestReg->second->domain->isSameDomain(*src))
+        return;
     if ((requestReg->second->self_clearing || requestReg->second->free_running_update) &&
         parameterValue(child, "EnReqStabA") == 1) {
-        append(*requestReg->second, "src_req_i", "Ac_handshake01",
+        append(requestReg->second->hier_path, src, "src_req_i", "Ac_handshake01",
                "Once asserted, the request register clears on the next source clock edge independently of ACK.",
                "Hold the request asserted until the source-side acknowledgment arrives.");
     }
@@ -169,7 +254,7 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
     if (dataReg != registers.end() && dataReg->second && dataReg->second->domain &&
         dataReg->second->domain->isSameDomain(*src) && dataReg->second->width == contract->width &&
         dataReg->second->free_running_update) {
-        append(*dataReg->second, "data_i", "Ac_handshake02",
+        append(dataReg->second->hier_path, src, "data_i", "Ac_handshake02",
                "The unbuffered payload register changes on every non-reset source edge, including while "
                "a request is waiting for ACK.",
                "Hold the payload stable until the source-side request is acknowledged.");

@@ -18,6 +18,11 @@ pair requires its exact caution on the mutant and zero corresponding
 findings on the control. The models exercise the CDC defect classes described
 in the [Synopsys VC SpyGlass CDC datasheet](https://www.synopsys.com/content/dam/synopsys/verification/datasheets/vc-spyglass-cdc-ds.pdf).
 
+The destination-side request/acknowledgment check also detects an ACK
+expression forced high with REQ low. The tied-clock lint follows
+elaborated aliases and instance bindings to a constant clock source.
+Its fault pair requires `svlens:clock-tied-constant` on the mutant.
+
 ## Summary
 
 The repository has one user-facing executable, `svlens`, with these modes:

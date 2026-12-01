@@ -194,8 +194,8 @@ documentation-only unless a separately qualified assertion applies.
 
 ### Static caller checks for CDC protocols
 
-The CDC report can flag three caller patterns derived from the request hold
-and data stability obligations of bundled-data protocols.
+The CDC report flags specific request, acknowledgment and payload violations
+in recognized bundled-data protocols.
 
 - `Ac_handshake01` reports a directly connected request register that
   clears itself on the next source edge or toggles every cycle. The check
@@ -208,6 +208,10 @@ and data stability obligations of bundled-data protocols.
 - `Ac_datahold01a` reports the same kind of payload when a destination
   register copies it directly under a recognized synchronized enable.
   The crossing keeps its `mux_sync` classification and becomes a caution.
+- `Ac_handshake_ack_without_req` reports a destination acknowledgment
+  forced high while its destination request is low. The check evaluates the
+  one-bit expression bound to `dst_ack_i` of an asynchronous
+  `prim_sync_reqack` or `prim_sync_reqack_data` instance.
 
 These checks cover specific elaborated register updates. Request reachability,
 eventual ACK, and general payload stability require protocol verification.

@@ -29,6 +29,24 @@ endmodule
 
 } // namespace
 
+TEST_CASE("ResetClockLint: static constant clock versus a runtime test-mode clock", "[lint][reset-clock]") {
+    auto rules = rcRules(R"(
+module sampler(input logic clk, d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module top(input logic clk_test, scan_mode_i, d, output logic a, b, c);
+  wire tied_low = 1'b0;
+  wire tied_high = ~tied_low;
+  wire parked_clk = 1'b0;
+  wire selected_clk = scan_mode_i ? clk_test : parked_clk;
+  sampler u_a(tied_low, d, a), u_b(tied_high, d, b), u_c(selected_clk, d, c);
+endmodule
+)",
+                         "top");
+    // One report for the same constant source seen through a wire or inverter.
+    CHECK(rules["svlens:clock-tied-constant"] == 1);
+}
+
 TEST_CASE("ResetClockLint: flop process shape", "[lint][reset-clock]") {
     SECTION("dual-edge clock") {
         auto r = rcRules("module t(input logic clk, d, output logic q);\n"

@@ -114,6 +114,7 @@ struct Root {
     uint32_t bit = 0; // Logic result bit
     int flop = -1;
     bool inverted = false;
+    bool modeDependent = false; // followed a functional arm of a runtime test mux
 };
 
 struct Key {
@@ -1135,17 +1136,23 @@ private:
                 };
                 if (dft(rt) && !dft(rf)) {
                     transparentMux_.insert(recId);
-                    return rf;
+                    Root functional = rf;
+                    functional.modeDependent = true;
+                    return functional;
                 }
                 if (dft(rf) && !dft(rt)) {
                     transparentMux_.insert(recId);
-                    return rt;
+                    Root functional = rt;
+                    functional.modeDependent = true;
+                    return functional;
                 }
                 // Test-mode select: functional mode is test signal == 0,
                 // which picks the false arm unless the select inverts it.
                 if (dftSelect(rec)) {
                     transparentMux_.insert(recId);
-                    return selectInverted(rec) ? rt : rf;
+                    Root functional = selectInverted(rec) ? rt : rf;
+                    functional.modeDependent = true;
+                    return functional;
                 }
             }
             return Root{RootKind::Logic, b, recId, r};
@@ -1752,7 +1759,11 @@ private:
             const std::string pin(f.clock.sym->name);
             if (cr.kind != RootKind::Logic)
                 clockRootKeys_.insert(keyOf(cr));
-            if (cr.kind == RootKind::Flop) {
+            if (cr.kind == RootKind::Const && !cr.modeDependent) {
+                report("clock-tied-constant", keyString(keyOf(cr)), f.scope, pin, f.loc,
+                       fmt::format("clock '{}' traces to constant '{}'; the flop has no recurring sampling edge", pin,
+                                   fullName(cr.node)));
+            } else if (cr.kind == RootKind::Flop) {
                 report("derived-clock", keyString(keyOf(cr)), f.scope, pin, f.loc,
                        fmt::format("clock '{}' is generated internally by {}; derived clocks must be declared and "
                                    "balanced, prefer a clock enable",

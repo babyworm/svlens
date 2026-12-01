@@ -2372,6 +2372,8 @@
     "fixture": "spyglass/clock_reset/clock_info03a_bad.sv",
     "control": "spyglass/clock_reset/clock_info03a_ok.sv",
     "top": "t_clk_const",
+    "expected_finding": "conn:svlens:clock-tied-constant",
+    "require_clean_control": true,
     "sdc": "",
     "mutant": "spyglass/clock_reset/clock_info03a_bad.sv",
     "id": "Clock_info03a",
@@ -3707,6 +3709,31 @@
     "sdc": "spyglass/cdc/async_abc.sdc",
     "top": "top",
     "expected_finding": "cdc:CAUTION:Ac_conv03",
+    "require_clean_control": true
+   }
+  ]
+ },
+ {
+  "family": "reqack-destination-contract",
+  "cases": [
+   {
+    "id": "ack_without_req_mux_idle",
+    "rule": "Ac_handshake_ack_without_req",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ack_without_req_mux_idle_mutant.sv",
+    "control": "spyglass/cdc/ack_without_req_mux_idle_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
+    "require_clean_control": true
+   },
+   {
+    "id": "ack_without_req_gating",
+    "rule": "Ac_handshake_ack_without_req",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ack_without_req_gating_mutant.sv",
+    "control": "spyglass/cdc/ack_without_req_gating_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
     "require_clean_control": true
    }
   ]

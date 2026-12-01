@@ -1162,7 +1162,9 @@
     "id": "Ar_resetcross01",
     "tool_code": "Ar_resetcross01",
     "category": "RDC",
-    "description": "Data path from a flop asynchronously reset by rst_a_n to a flop reset by a different async reset rst_b_n in the same clock domain, with no isolation/qualifier, so asserting rst_a_n alone can corrupt the destination (metastability)."
+    "description": "Data path from a flop asynchronously reset by rst_a_n to a flop reset by a different async reset rst_b_n in the same clock domain, with no isolation/qualifier, so asserting rst_a_n alone can corrupt the destination (metastability).",
+    "expected_finding": "conn:svlens:reset-domain-crossing",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_resetcross01 (non-resettable destination)",
@@ -1178,7 +1180,9 @@
     "id": "Ar_resetcross01 (non-resettable destination)",
     "tool_code": "Ar_resetcross01 (non-resettable destination)",
     "category": "RDC",
-    "description": "A flop reset by rst_a_n drives a flop with no reset, and nothing qualifies the capture, so asserting rst_a_n can corrupt the non-reset destination."
+    "description": "A flop reset by rst_a_n drives a flop with no reset, and nothing qualifies the capture, so asserting rst_a_n can corrupt the non-reset destination.",
+    "expected_finding": "conn:svlens:reset-domain-crossing",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_resetcross01 (reset-ordering exemption / set_reset_order)",
@@ -1210,7 +1214,9 @@
     "id": "Ar_converge01",
     "tool_code": "Ar_converge01",
     "category": "RDC",
-    "description": "Several reset-domain-crossing paths from rst_a_n flops meet in combinational logic (XOR) before reaching one rst_b_n destination flop, so the corruption from each path can combine."
+    "description": "Several reset-domain-crossing paths from rst_a_n flops meet in combinational logic (XOR) before reaching one rst_b_n destination flop, so the corruption from each path can combine.",
+    "expected_finding": "conn:svlens:reset-crossing-converge",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_glitch01",
@@ -1242,7 +1248,9 @@
     "id": "Ar_unsync01",
     "tool_code": "Ar_unsync01",
     "category": "RDC",
-    "description": "A primary asynchronous reset drives flops in clk_a directly, without a reset synchronizer, so reset de-assertion is not synchronized to clk_a."
+    "description": "A primary asynchronous reset drives flops in clk_a directly, without a reset synchronizer, so reset de-assertion is not synchronized to clk_a.",
+    "expected_finding": "conn:svlens:reset-unsynchronized",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_asyncdeassert01",
@@ -1258,7 +1266,9 @@
     "id": "Ar_asyncdeassert01",
     "tool_code": "Ar_asyncdeassert01",
     "category": "RDC",
-    "description": "A reset made by a clk_b flop is used directly as the asynchronous reset of clk_a flops, so its de-assertion is asynchronous to clk_a."
+    "description": "A reset made by a clk_b flop is used directly as the asynchronous reset of clk_a flops, so its de-assertion is asynchronous to clk_a.",
+    "expected_finding": "conn:svlens:reset-clock-domain",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_syncdeassert01",
@@ -1274,7 +1284,9 @@
     "id": "Ar_syncdeassert01",
     "tool_code": "Ar_syncdeassert01",
     "category": "RDC",
-    "description": "A synchronous reset made in clk_b is used directly as the synchronous reset of clk_a flops, with no synchronization, so its de-assertion is asynchronous to clk_a."
+    "description": "A synchronous reset made in clk_b is used directly as the synchronous reset of clk_a flops, with no synchronization, so its de-assertion is asynchronous to clk_a.",
+    "expected_finding": "conn:svlens:reset-clock-domain",
+    "require_clean_control": true
    },
    {
     "rule": "Reset_sync01",
@@ -1306,7 +1318,9 @@
     "id": "Reset_sync (insufficient synchronizer stages)",
     "tool_code": "Reset_sync (insufficient synchronizer stages)",
     "category": "RDC",
-    "description": "The reset synchronizer has only one flop (tied-high D) instead of at least two, so its de-assertion output can go metastable."
+    "description": "The reset synchronizer has only one flop (tied-high D) instead of at least two, so its de-assertion output can go metastable.",
+    "expected_finding": "conn:svlens:reset-sync-stages",
+    "require_clean_control": true
    },
    {
     "rule": "Reset_sync (combinational logic inside synchronizer chain)",
@@ -1322,7 +1336,9 @@
     "id": "Reset_sync (combinational logic inside synchronizer chain)",
     "tool_code": "Reset_sync (combinational logic inside synchronizer chain)",
     "category": "RDC",
-    "description": "There is combinational logic (s1 & ~tm) between the stages of the reset synchronizer, which breaks its metastability protection."
+    "description": "There is combinational logic (s1 & ~tm) between the stages of the reset synchronizer, which breaks its metastability protection.",
+    "expected_finding": "conn:svlens:reset-sync-logic",
+    "require_clean_control": true
    },
    {
     "rule": "Reset_check07 / STARC05-1.3.1.3",
@@ -1370,7 +1386,9 @@
     "id": "Reset_check04 / W448",
     "tool_code": "Reset_check04 / W448",
     "category": "RDC",
-    "description": "The same reset net is used as an asynchronous reset on some flops and as a synchronous reset on others."
+    "description": "The same reset net is used as an asynchronous reset on some flops and as a synchronous reset on others.",
+    "expected_finding": "conn:svlens:reset-sync-async",
+    "require_clean_control": true
    },
    {
     "rule": "W392 / Reset_check10",
@@ -1402,7 +1420,9 @@
     "id": "Reset_check (reset used as data)",
     "tool_code": "Reset_check (reset used as data)",
     "category": "RDC",
-    "description": "An asynchronous reset net also feeds functional data logic (assign y = d & rst_n)."
+    "description": "An asynchronous reset net also feeds functional data logic (assign y = d & rst_n).",
+    "expected_finding": "conn:svlens:reset-as-data",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_sync01",
@@ -1924,7 +1944,9 @@
     "id": "Ac_unsync01",
     "tool_code": "Ac_unsync01",
     "category": "CDC",
-    "description": "Scalar signal crosses from clk_a to clk_b and is captured by a single destination flop with no recognized synchronizer (also covers single-flop synchronizers)."
+    "description": "Scalar signal crosses from clk_a to clk_b and is captured by a single destination flop with no recognized synchronizer (also covers single-flop synchronizers).",
+    "expected_finding": "cdc:VIOLATION:Ac_cdc01",
+    "require_clean_control": true
    },
    {
     "rule": "Ac_unsync02",
@@ -1940,7 +1962,9 @@
     "id": "Ac_unsync02",
     "tool_code": "Ac_unsync02",
     "category": "CDC",
-    "description": "Multi-bit vector crosses asynchronous domains and is captured directly with neither a synchronizer nor a synchronized qualifier/enable."
+    "description": "Multi-bit vector crosses asynchronous domains and is captured directly with neither a synchronizer nor a synchronized qualifier/enable.",
+    "expected_finding": "cdc:VIOLATION:Ac_cdc01",
+    "require_clean_control": true
    },
    {
     "rule": "Ac_unsync01 (logic between sync flops)",
@@ -2068,7 +2092,9 @@
     "id": "Ac_conv03",
     "tool_code": "Ac_conv03",
     "category": "CDC",
-    "description": "Synchronized signals that come from different source domains (clk_a and clk_c) converge in clk_b logic."
+    "description": "Synchronized signals that come from different source domains (clk_a and clk_c) converge in clk_b logic.",
+    "expected_finding": "cdc:CAUTION:Ac_conv03",
+    "require_clean_control": true
    },
    {
     "rule": "Ac_diverge (same source multiply synchronized)",
@@ -2116,7 +2142,9 @@
     "id": "Ac_glitch02",
     "tool_code": "Ac_glitch02",
     "category": "CDC",
-    "description": "Signals from several asynchronous source domains are merged combinationally and drive a single synchronizer."
+    "description": "Signals from several asynchronous source domains are merged combinationally and drive a single synchronizer.",
+    "expected_finding": "cdc:CAUTION:Ac_glitch02",
+    "require_clean_control": true
    },
    {
     "rule": "Ac_glitch03",
@@ -2395,7 +2423,9 @@
     "id": "Clock_info03b",
     "tool_code": "Clock_info03b",
     "category": "clock/reset",
-    "description": "Clock net reaching a flop is undriven/floating (child-instance clock port left unconnected across hierarchy)."
+    "description": "Clock net reaching a flop is undriven/floating (child-instance clock port left unconnected across hierarchy).",
+    "expected_finding": "conn:UNDRIVEN_INPUT",
+    "require_clean_control": true
    },
    {
     "rule": "Clock_info03c",
@@ -2411,7 +2441,9 @@
     "id": "Clock_info03c",
     "tool_code": "Clock_info03c",
     "category": "clock/reset",
-    "description": "Clock signal is used as data (it feeds a flop's D-input logic) as well as clocking flops."
+    "description": "Clock signal is used as data (it feeds a flop's D-input logic) as well as clocking flops.",
+    "expected_finding": "conn:svlens:clock-as-data",
+    "require_clean_control": true
    },
    {
     "rule": "Clock_info05",
@@ -2603,7 +2635,9 @@
     "id": "Ar_unsync01",
     "tool_code": "Ar_unsync01",
     "category": "clock/reset (CDC reset)",
-    "description": "In a multi-clock design, one domain (clk_b) uses the primary asynchronous reset with no synchronizer, while the other domain has one."
+    "description": "In a multi-clock design, one domain (clk_b) uses the primary asynchronous reset with no synchronizer, while the other domain has one.",
+    "expected_finding": "conn:svlens:reset-unsynchronized",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_asyncdeassert01",
@@ -2619,7 +2653,9 @@
     "id": "Ar_asyncdeassert01",
     "tool_code": "Ar_asyncdeassert01",
     "category": "clock/reset (CDC reset)",
-    "description": "The reset de-asserts asynchronously: a synchronizer exists, but its output is ORed (active-low) with the raw reset, so release follows the unsynchronized input."
+    "description": "The reset de-asserts asynchronously: a synchronizer exists, but its output is ORed (active-low) with the raw reset, so release follows the unsynchronized input.",
+    "expected_finding": "conn:svlens:reset-unsynchronized",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_sync (insufficient reset synchronizer depth; name approximate)",
@@ -2779,7 +2815,9 @@
     "id": "Ar_resetcross01",
     "tool_code": "Ar_resetcross01",
     "category": "clock/reset (RDC)",
-    "description": "Reset-domain crossing on the same clock: a flop reset by rst_a_n drives a flop reset by a different async reset, rst_b_n, with no isolation or qualifier."
+    "description": "Reset-domain crossing on the same clock: a flop reset by rst_a_n drives a flop reset by a different async reset, rst_b_n, with no isolation or qualifier.",
+    "expected_finding": "conn:svlens:reset-domain-crossing",
+    "require_clean_control": true
    },
    {
     "rule": "Reset glitch / minimum pulse width (timing-based)",

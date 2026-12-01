@@ -135,7 +135,8 @@ const slang::ast::ValueSymbol* directBit(const slang::ast::Expression& expr) {
 
 class AckDrivers {
 public:
-    explicit AckDrivers(const slang::ast::InstanceSymbol& top) : top_(top) {}
+    AckDrivers(const slang::ast::InstanceSymbol& top, const sv_cdccheck::ClockDatabase& clocks, bool inputWitnesses)
+        : top_(top), clocks_(clocks), inputWitnesses_(inputWitnesses) {}
 
     const slang::ast::Expression* find(const slang::ast::ValueSymbol& signal) {
         auto [entry, inserted] = bySignal_.try_emplace(&signal, nullptr);
@@ -144,9 +145,36 @@ public:
         return entry->second;
     }
 
+    bool isFreeInput(const slang::ast::ValueSymbol& signal) {
+        using namespace slang::ast;
+        if (!inputWitnesses_ || signal.getParentScope() != &top_.body || signal.getInitializer() ||
+            clocks_.net_by_path.contains(signal.getHierarchicalPath()))
+            return false;
+        const auto* ref = signal.getFirstPortBackref();
+        if (!ref || ref->getNextBackreference() || ref->port->direction != ArgumentDirection::In ||
+            ref->port->internalSymbol != &signal || ref->port->hasInitializer())
+            return false;
+        if (const auto* net = signal.as_if<NetSymbol>()) {
+            if (net->netType.netKind != NetType::Wire || net->getDelay())
+                return false;
+        } else if (signal.kind != SymbolKind::Variable) {
+            return false;
+        }
+        const auto& facts = driverInventory();
+        return facts.writes(signal).empty() && !facts.mayBackdrive(signal);
+    }
+
 private:
     const slang::ast::InstanceSymbol& top_;
+    const sv_cdccheck::ClockDatabase& clocks_;
+    bool inputWitnesses_;
     std::optional<connect::InputDrivers> drivers_;
+
+    const connect::InputDrivers& driverInventory() {
+        if (!drivers_)
+            drivers_.emplace().collect(top_);
+        return *drivers_;
+    }
     std::unordered_map<const slang::ast::ValueSymbol*, const slang::ast::Expression*> bySignal_;
 
     const slang::ast::Expression* findUncached(const slang::ast::ValueSymbol& signal) {
@@ -186,23 +214,32 @@ private:
 
         // Verify the candidate against elaborated writes, including port
         // drivers, procedural writes and nets driven through backreferences.
-        if (!drivers_)
-            drivers_.emplace().collect(top_);
-        const auto writes = drivers_->writes(signal);
-        if (drivers_->mayBackdrive(signal) || (site ? writes.size() != 1 || writes.front() != site : !writes.empty()))
+        const auto& facts = driverInventory();
+        const auto writes = facts.writes(signal);
+        if (facts.mayBackdrive(signal) || (site ? writes.size() != 1 || writes.front() != site : !writes.empty()))
             return nullptr;
         return value;
     }
 };
 
-// An unknown bit can stand for any value. Only emit a finding when the
-// ACK is forced high with REQ low, whatever the other inputs do.
-std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& request,
-                                      AckDrivers& drivers, unsigned& budget) {
+// For a conditional inversion, hold all caller inputs fixed while evaluating
+// both REQ levels. Non-primary or unverified values remain unknown.
+struct AckEnvironment {
+    static constexpr size_t maxInputs = 4;
+    const slang::ast::ValueSymbol& request;
+    AckDrivers& drivers;
+    const slang::ast::ValueSymbol* releasedReset = nullptr;
+    std::vector<const slang::ast::ValueSymbol*> inputs;
+    std::optional<unsigned> values;
+    bool requestHigh = false;
+    unsigned budget = 256;
+};
+
+std::optional<bool> evaluateAck(const slang::ast::Expression& expr, AckEnvironment& env) {
     using namespace slang::ast;
-    if (!budget || !expr.type->isIntegral() || expr.type->getBitWidth() != 1)
+    if (!env.budget || !expr.type->isIntegral() || expr.type->getBitWidth() != 1)
         return std::nullopt;
-    --budget;
+    --env.budget;
     auto bit = [](const slang::SVInt& value) -> std::optional<bool> {
         return value.hasUnknown() ? std::nullopt : std::optional<bool>{bool(value != slang::SVInt(0))};
     };
@@ -212,12 +249,21 @@ std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const 
         return bit(integer->getValue());
     if (const auto* integer = expr.as_if<UnbasedUnsizedIntegerLiteral>())
         return bit(integer->getValue());
-    auto eval = [&](const Expression& subexpr) { return ackWhenRequestLow(subexpr, request, drivers, budget); };
+    auto eval = [&](const Expression& subexpr) { return evaluateAck(subexpr, env); };
     if (const auto* signal = directBit(expr)) {
-        if (signal == &request)
-            return false;
-        if (const auto* driver = drivers.find(*signal))
+        if (signal == &env.request)
+            return env.requestHigh;
+        if (signal == env.releasedReset)
+            return true;
+        if (const auto* driver = env.drivers.find(*signal))
             return eval(*driver);
+        if (env.releasedReset && env.drivers.isFreeInput(*signal)) {
+            const auto input = std::find(env.inputs.begin(), env.inputs.end(), signal);
+            if (input != env.inputs.end() && env.values)
+                return bool(*env.values & (1u << (input - env.inputs.begin())));
+            if (input == env.inputs.end() && !env.values && env.inputs.size() <= AckEnvironment::maxInputs)
+                env.inputs.push_back(signal);
+        }
     }
     if (const auto* conversion = expr.as_if<ConversionExpression>())
         return eval(conversion->operand());
@@ -261,6 +307,41 @@ std::optional<bool> ackWhenRequestLow(const slang::ast::Expression& expr, const 
     return std::nullopt;
 }
 
+std::optional<std::string> explainInvalidAck(const slang::ast::Expression& ack, const slang::ast::Expression& dstReset,
+                                             const slang::ast::ValueSymbol& request, AckDrivers& drivers) {
+    AckEnvironment env{request, drivers};
+    auto evaluate = [&](bool high) {
+        env.requestHigh = high;
+        env.budget = 256;
+        return evaluateAck(ack, env);
+    };
+    if (const auto low = evaluate(false)) {
+        if (*low)
+            return "The destination ACK expression is high when the destination request is low.";
+        return std::nullopt;
+    }
+
+    env.releasedReset = directBit(dstReset.unwrapImplicitConversions());
+    if (!env.releasedReset || !drivers.isFreeInput(*env.releasedReset))
+        return std::nullopt;
+    evaluate(false);
+    if (evaluate(true) == true || env.inputs.empty() || env.inputs.size() > AckEnvironment::maxInputs)
+        return std::nullopt;
+    for (unsigned mask = 0; mask < (1u << env.inputs.size()); ++mask) {
+        env.values = mask;
+        if (evaluate(false) != true || evaluate(true) != false)
+            continue;
+        std::string witness;
+        for (size_t i = 0; i < env.inputs.size(); ++i) {
+            if (i)
+                witness += ", ";
+            witness += env.inputs[i]->getHierarchicalPath() + ((mask & (1u << i)) ? "=1" : "=0");
+        }
+        return "With reset released and " + witness + ", ACK is high for a low request and low for a high request.";
+    }
+    return std::nullopt;
+}
+
 void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const std::string& path,
                                 sv_cdccheck::ClockDomain* src, sv_cdccheck::ClockDomain* dst,
                                 const RegisterByPath& registers, AckDrivers& ackDrivers,
@@ -271,12 +352,13 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
     const auto* req = connectedPort(child, "src_req_i", Direction::In);
     const auto* remoteReq = connectedPort(child, "dst_req_o", Direction::Out);
     const auto* remoteAck = connectedPort(child, "dst_ack_i", Direction::In);
+    const auto* dstReset = connectedPort(child, "rst_dst_ni", Direction::In);
     if (!req || !remoteReq || !remoteAck || !connectedPort(child, "src_ack_o", Direction::Out) ||
         !connectedPort(child, "clk_src_i", Direction::In) || !connectedPort(child, "clk_dst_i", Direction::In) ||
-        !connectedPort(child, "rst_src_ni", Direction::In) || !connectedPort(child, "rst_dst_ni", Direction::In))
+        !connectedPort(child, "rst_src_ni", Direction::In) || !dstReset)
         return;
 
-    auto append = [&](std::string signal, ClockDomain* from, const char* port, const char* rule, const char* rationale,
+    auto append = [&](std::string signal, ClockDomain* from, const char* port, const char* rule, std::string rationale,
                       const char* recommendation) {
         CrossingReport report;
         report.id = "CAUTION-REQACK-" + std::to_string(++sequence);
@@ -289,18 +371,18 @@ void appendReqAckCallerFindings(const slang::ast::InstanceSymbol& child, const s
         report.sync_type = SyncType::Handshake;
         report.relationship = from == dst ? "same_source" : "asynchronous";
         report.rule = rule;
-        report.rationale = rationale;
+        report.rationale = std::move(rationale);
         report.recommendation = recommendation;
         crossings.push_back(std::move(report));
     };
 
     const auto* output = remoteReq->as_if<AssignmentExpression>();
     const auto* destinationRequest = directBit(output && output->isLValueArg() ? output->left() : *remoteReq);
-    unsigned ackBudget = 256;
-    if (destinationRequest && ackWhenRequestLow(*remoteAck, *destinationRequest, ackDrivers, ackBudget) == true) {
-        append(destinationRequest->getHierarchicalPath(), dst, "dst_ack_i", "Ac_handshake_ack_without_req",
-               "The destination ACK expression is high when the destination request is low.",
-               "Assert the destination acknowledgment only when the destination request is asserted.");
+    if (destinationRequest) {
+        if (auto rationale = explainInvalidAck(*remoteAck, *dstReset, *destinationRequest, ackDrivers))
+            append(destinationRequest->getHierarchicalPath(), dst, "dst_ack_i", "Ac_handshake_ack_without_req",
+                   std::move(*rationale),
+                   "Assert the destination acknowledgment only when the destination request is asserted.");
     }
 
     const auto* request = directBit(req->unwrapImplicitConversions());
@@ -818,10 +900,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
 
     std::vector<sv_cdccheck::SdcFalsePath> sdcFalsePaths;
     std::vector<sv_cdccheck::SdcMaxDelay> sdcMaxDelays;
+    bool ackInputWitnesses = true;
     if (!opts.sdcFile.empty()) {
         if (opts.verbose)
             std::cout << "  Loading SDC: " << opts.sdcFile << "\n";
         auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        ackInputWitnesses = sdc.case_analysis.empty() && !sdc.skipped_case_analysis;
         if (sdc.skipped_clock_groups)
             std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_clock_groups
                       << " unsupported set_clock_groups command(s); CDC relationships may be incomplete\n";
@@ -937,7 +1021,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     }
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top && top->name == opts.topModule) {
-            AckDrivers ackDrivers(*top);
+            AckDrivers ackDrivers(*top, clockDb, ackInputWitnesses);
             appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, ackDrivers, crossings,
                                      reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), clockDb, crossings, fifoSequence);

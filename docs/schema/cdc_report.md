@@ -214,7 +214,11 @@ supported elaborated RTL patterns.
   `prim_sync_reqack` or `prim_sync_reqack_data` instance. It follows
   bounded chains of uniquely driven one-bit continuous assignments and
   net declaration assignments. Conflicting or delayed drivers leave the
-  acknowledgment value unknown.
+  acknowledgment value unknown. For a conditional polarity error, the
+  report can show a fixed assignment of up to four free primary inputs
+  under which ACK inverts REQ with destination reset released. This
+  witness requires a directly connected primary reset and runs without
+  SDC case analysis.
 - `Ac_fifo01` reports an update to a recognized asynchronous FIFO's Gray
   pointer while the local valid/ready transfer is blocked. Supported updates
   include a nonzero XOR of the pointer and a synchronized Gray encoding of

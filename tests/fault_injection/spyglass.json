@@ -3785,6 +3785,27 @@
     "top": "top",
     "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
     "require_clean_control": true
+   },
+   {
+    "id": "ack_without_req_masked",
+    "rule": "Ac_handshake_ack_without_req",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ack_without_req_masked_mutant.sv",
+    "control": "spyglass/cdc/ack_without_req_masked_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
+    "require_clean_control": true
+   },
+   {
+    "id": "ack_without_req_case_analysis",
+    "rule": "Ac_handshake_ack_without_req",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ack_without_req_masked_mutant.sv",
+    "control": "spyglass/cdc/ack_without_req_masked_mutant.sv",
+    "control_sdc": "spyglass/cdc/ack_without_req_done_parked.sdc",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake_ack_without_req",
+    "require_clean_control": true
    }
   ]
  },

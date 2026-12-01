@@ -1232,7 +1232,9 @@
     "id": "Ar_glitch01",
     "tool_code": "Ar_glitch01",
     "category": "RDC",
-    "description": "An asynchronous reset comes from combinational decode of several flop outputs (counter bits), which can glitch. The fix registers the decoded reset."
+    "description": "An asynchronous reset comes from combinational decode of several flop outputs (counter bits), which can glitch. The fix registers the decoded reset.",
+    "expected_finding": "cdc:CAUTION:Ar_glitch01",
+    "require_clean_control": true
    },
    {
     "rule": "Ar_unsync01",

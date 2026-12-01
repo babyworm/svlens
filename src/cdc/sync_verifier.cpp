@@ -1,9 +1,17 @@
 #include "sv-cdccheck/sync_verifier.h"
 #include "sv-cdccheck/clock_tree.h"
 
+#include "slang/ast/EvalContext.h"
+#include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/expressions/MiscExpressions.h"
+#include "slang/ast/expressions/OperatorExpressions.h"
+#include "slang/ast/expressions/SelectExpressions.h"
+#include "slang/ast/types/Type.h"
+
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
@@ -21,7 +29,8 @@ struct ResolvedFFDriver {
     bool inverted;
 };
 
-AliasPredecessors buildAliasPredecessors(const ClockDatabase& clock_db, bool includeResetInversions = false) {
+AliasPredecessors buildAliasPredecessors(const ClockDatabase& clock_db, bool includeResetInversions = false,
+                                         bool includeResetSelectedAliases = true) {
     AliasPredecessors predecessors;
     for (const auto& [source, destinations] : clock_db.directed_aliases) {
         for (const auto& dest : destinations)
@@ -29,12 +38,16 @@ AliasPredecessors buildAliasPredecessors(const ClockDatabase& clock_db, bool inc
     }
     if (includeResetInversions) {
         for (const auto& [source, destinations] : clock_db.reset_inversions) {
+            if (!includeResetSelectedAliases && source.ends_with(']'))
+                continue;
             for (const auto& dest : destinations)
                 predecessors[dest].emplace_back(source, true);
         }
-        for (const auto& [source, destinations] : clock_db.reset_selected_aliases) {
-            for (const auto& dest : destinations)
-                predecessors[dest].emplace_back(source, false);
+        if (includeResetSelectedAliases) {
+            for (const auto& [source, destinations] : clock_db.reset_selected_aliases) {
+                for (const auto& dest : destinations)
+                    predecessors[dest].emplace_back(source, false);
+            }
         }
     }
     return predecessors;
@@ -117,6 +130,261 @@ findUniqueFFDriver(const std::string& path, const std::unordered_map<std::string
         return std::nullopt;
     return ResolvedFFDriver{driver, *driverInverted};
 }
+
+struct ResetBit {
+    std::string path;
+    unsigned offset;
+    const FFNode* ff = nullptr;
+    std::optional<std::pair<std::string, unsigned>> copied_data;
+};
+
+bool overlap(const ResetBit& lhs, const ResetBit& rhs) {
+    if (lhs.path == rhs.path)
+        return lhs.offset == rhs.offset ||
+               (lhs.ff && lhs.ff->reset_decode_update && lhs.ff->reset_decode_update->lockstep);
+    // A shared data bit sampled on the same clock does not establish two
+    // independently varying values.
+    return lhs.copied_data && lhs.copied_data == rhs.copied_data && lhs.ff->domain == rhs.ff->domain;
+}
+
+// A read-once Boolean expression is sensitive to every remaining leaf after
+// folding constants. Reject overlapping leaves instead of guessing whether
+// repeated or reconvergent terms cancel, absorb, or act independently.
+struct ResetBitSupport {
+    bool constant = false;
+    std::vector<ResetBit> reads;
+};
+using ResetSupport = std::optional<ResetBitSupport>;
+enum class ResetGate { And, Or, Xor };
+
+ResetSupport invert(ResetSupport value) {
+    if (value)
+        value->constant = !value->constant;
+    return value;
+}
+
+ResetSupport combine(ResetGate gate, ResetSupport a, ResetSupport b) {
+    const bool controlling = gate == ResetGate::Or;
+    const auto isControlling = [&](const ResetSupport& value) {
+        return gate != ResetGate::Xor && value && value->reads.empty() && value->constant == controlling;
+    };
+    if (isControlling(a) || isControlling(b))
+        return ResetBitSupport{controlling, {}};
+    if (!a || !b)
+        return std::nullopt;
+    if (!b->reads.empty() && a->reads.empty())
+        std::swap(a, b);
+    if (b->reads.empty()) {
+        if (gate == ResetGate::Xor)
+            return b->constant ? invert(std::move(a)) : std::move(a);
+        return a;
+    }
+    for (const auto& rhs : b->reads) {
+        if (std::any_of(a->reads.begin(), a->reads.end(), [&](const ResetBit& lhs) { return overlap(lhs, rhs); }))
+            return std::nullopt;
+    }
+    a->reads.insert(a->reads.end(), std::make_move_iterator(b->reads.begin()), std::make_move_iterator(b->reads.end()));
+    return a;
+}
+
+std::string resetOperandPath(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (expr.kind == ExpressionKind::NamedValue || expr.kind == ExpressionKind::HierarchicalValue)
+        return expr.as<ValueExpressionBase>().symbol.getHierarchicalPath();
+    if (const auto* member = expr.as_if<MemberAccessExpression>()) {
+        auto base = resetOperandPath(member->value());
+        if (!base.empty())
+            return base + "." + std::string(member->member.name);
+    }
+    return {};
+}
+
+class ResetDecode {
+public:
+    ResetDecode(const ClockDatabase& db, const AliasPredecessors& aliases,
+                const std::unordered_map<std::string, const FFNode*>& flops)
+        : db(db), aliases(aliases), flops(flops) {}
+
+    std::vector<ResetBit> changingBits(const std::string& path) {
+        budget = 4096;
+        auto support = readSignal(path, 0);
+        if (!support)
+            return {};
+        std::erase_if(support->reads, [](const ResetBit& bit) { return !bit.ff; });
+        return std::move(support->reads);
+    }
+
+private:
+    const ClockDatabase& db;
+    const AliasPredecessors& aliases;
+    const std::unordered_map<std::string, const FFNode*>& flops;
+    std::unordered_set<std::string> active;
+    unsigned budget = 0;
+
+    ResetSupport readDriver(const ResetDriverExpression& driver, unsigned offset) {
+        if (!driver.rhs)
+            return std::nullopt;
+        slang::ast::EvalContext context(*driver.owner);
+        return readBit(*driver.rhs, offset, context);
+    }
+
+    ResetSupport readSignal(const std::string& path, unsigned offset) {
+        if (active.size() >= 64 || !active.insert(path).second)
+            return std::nullopt;
+        const auto pop = slang::ScopeGuard([&] { active.erase(path); });
+        const auto ff = flops.find(path);
+        const auto alias = aliases.find(path);
+        const auto expr = db.reset_driver_exprs.find(path);
+        if (ff != flops.end()) {
+            const auto* node = ff->second;
+            if (!node || offset >= static_cast<unsigned>(node->width) || alias != aliases.end() ||
+                expr != db.reset_driver_exprs.end())
+                return std::nullopt;
+            ResetBit bit{path, offset, node, std::nullopt};
+            if (node->reset_decode_update && offset >= node->reset_decode_update->first_changing_bit)
+                return ResetBitSupport{false, {std::move(bit)}};
+            const auto load = readDriver(node->reset_decode_load, offset);
+            if (load && !load->reads.empty()) {
+                if (load->reads.size() == 1)
+                    bit.copied_data.emplace(load->reads.front().path, load->reads.front().offset);
+                return ResetBitSupport{false, {std::move(bit)}};
+            }
+        } else if (expr != db.reset_driver_exprs.end()) {
+            if (alias == aliases.end())
+                return readDriver(expr->second, offset);
+        } else if (alias != aliases.end()) {
+            const auto& sources = alias->second;
+            if (std::all_of(sources.begin(), sources.end(),
+                            [&](const auto& edge) { return edge == sources.front(); })) {
+                const auto& [source, inverted] = sources.front();
+                auto value = readSignal(source, offset);
+                return inverted ? invert(std::move(value)) : std::move(value);
+            }
+        } else if (db.top_input_ports.contains(path)) {
+            return ResetBitSupport{false, {{path, offset, nullptr, std::nullopt}}};
+        }
+        return std::nullopt;
+    }
+
+    ResetSupport reduce(ResetGate gate, const slang::ast::Expression& lhs, slang::ast::EvalContext& context,
+                        const slang::ast::Expression* rhs = nullptr) {
+        const auto width = lhs.type->getBitWidth();
+        if (!width || (rhs && rhs->type->getBitWidth() != width))
+            return std::nullopt;
+        ResetSupport value = ResetBitSupport{gate == ResetGate::And, {}};
+        for (unsigned bit = 0; bit < width && value; ++bit) {
+            auto term = readBit(lhs, bit, context);
+            if (rhs)
+                term = combine(ResetGate::Xor, std::move(term), readBit(*rhs, bit, context));
+            value = combine(gate, std::move(value), std::move(term));
+        }
+        return value;
+    }
+
+    ResetSupport readBit(const slang::ast::Expression& expr, unsigned offset, slang::ast::EvalContext& context) {
+        using namespace slang::ast;
+        if (!budget || !expr.type->isIntegral() || offset >= expr.type->getBitWidth())
+            return std::nullopt;
+        --budget;
+        const auto constant = expr.eval(context);
+        if (constant.isInteger()) {
+            const auto bit = constant.integer()[offset];
+            if (!bit.isUnknown())
+                return ResetBitSupport{bool(bit), {}};
+            return std::nullopt;
+        }
+        if (const auto* conversion = expr.as_if<ConversionExpression>()) {
+            const auto& operand = conversion->operand();
+            if (!operand.type->isIntegral())
+                return std::nullopt;
+            const auto width = operand.type->getBitWidth();
+            if (offset < width)
+                return readBit(operand, offset, context);
+            if (!operand.type->isSigned())
+                return ResetBitSupport{};
+            return std::nullopt;
+        }
+        if (const auto* element = expr.as_if<ElementSelectExpression>()) {
+            const auto& base = element->value();
+            const auto index = element->selector().eval(context);
+            if (expr.type->getBitWidth() != 1 || !base.type->isIntegral() || !base.type->hasFixedRange() ||
+                !index.isInteger())
+                return std::nullopt;
+            const auto point = index.integer().as<int32_t>();
+            const auto range = base.type->getFixedRange();
+            if (point && range.containsPoint(*point))
+                return readBit(base, range.translateIndex(*point), context);
+            return std::nullopt;
+        }
+        if (const auto* range = expr.as_if<RangeSelectExpression>()) {
+            const auto& base = range->value();
+            const auto right = range->right().eval(context);
+            if (range->getSelectionKind() != RangeSelectionKind::Simple || !base.type->isIntegral() ||
+                !base.type->hasFixedRange() || !right.isInteger())
+                return std::nullopt;
+            const auto point = right.integer().as<int32_t>();
+            const auto bounds = base.type->getFixedRange();
+            if (bounds.fullWidth() == base.type->getBitWidth() && point && bounds.containsPoint(*point))
+                return readBit(base, bounds.translateIndex(*point) + offset, context);
+            return std::nullopt;
+        }
+        if (const auto* unary = expr.as_if<UnaryExpression>()) {
+            const auto& operand = unary->operand();
+            using Op = UnaryOperator;
+            switch (unary->op) {
+            case Op::BitwiseNot:
+                return invert(readBit(operand, offset, context));
+            case Op::BitwiseAnd:
+                return reduce(ResetGate::And, operand, context);
+            case Op::BitwiseNand:
+                return invert(reduce(ResetGate::And, operand, context));
+            case Op::BitwiseOr:
+                return reduce(ResetGate::Or, operand, context);
+            case Op::LogicalNot:
+            case Op::BitwiseNor:
+                return invert(reduce(ResetGate::Or, operand, context));
+            case Op::BitwiseXor:
+                return reduce(ResetGate::Xor, operand, context);
+            case Op::BitwiseXnor:
+                return invert(reduce(ResetGate::Xor, operand, context));
+            default:
+                return std::nullopt;
+            }
+        }
+        if (const auto* binary = expr.as_if<BinaryExpression>()) {
+            const auto& lhs = binary->left();
+            const auto& rhs = binary->right();
+            const auto bitwise = [&](ResetGate gate) {
+                return combine(gate, readBit(lhs, offset, context), readBit(rhs, offset, context));
+            };
+            using Op = BinaryOperator;
+            switch (binary->op) {
+            case Op::BinaryAnd:
+                return bitwise(ResetGate::And);
+            case Op::BinaryOr:
+                return bitwise(ResetGate::Or);
+            case Op::BinaryXor:
+                return bitwise(ResetGate::Xor);
+            case Op::BinaryXnor:
+                return invert(bitwise(ResetGate::Xor));
+            case Op::LogicalAnd:
+            case Op::LogicalOr:
+                return combine(binary->op == Op::LogicalAnd ? ResetGate::And : ResetGate::Or,
+                               reduce(ResetGate::Or, lhs, context), reduce(ResetGate::Or, rhs, context));
+            case Op::Equality:
+            case Op::CaseEquality:
+                return invert(reduce(ResetGate::Or, lhs, context, &rhs));
+            case Op::Inequality:
+            case Op::CaseInequality:
+                return reduce(ResetGate::Or, lhs, context, &rhs);
+            default:
+                return std::nullopt;
+            }
+        }
+        const auto path = resetOperandPath(expr);
+        return path.empty() ? std::nullopt : readSignal(path, offset);
+    }
+};
 
 } // namespace
 
@@ -413,6 +681,52 @@ void SyncVerifier::detectResetSyncIssues() {
             crossing_index[pair_key] = crossings_.size();
             crossings_.push_back(std::move(report));
         }
+    }
+
+    if (!clock_db_ || clock_db_->reset_driver_exprs.empty())
+        return;
+    // Ac_cdc06 permits projecting an indexed reset back to its aggregate FF.
+    // Ar_glitch01 needs the exact bit and follows the bound slice instead.
+    const auto bitAliases = buildAliasPredecessors(*clock_db_, true, false);
+    std::unordered_map<std::string, const FFNode*> declaredFlops;
+    for (const auto& ff : ff_nodes_) {
+        if (ff->declared_path.empty())
+            continue;
+        auto [entry, inserted] = declaredFlops.emplace(ff->declared_path, ff.get());
+        if (!inserted)
+            entry->second = nullptr;
+    }
+    ResetDecode decode(*clock_db_, bitAliases, declaredFlops);
+    std::unordered_map<std::string, std::vector<ResetBit>> decodeCache;
+    std::unordered_set<std::string> reportedSinks;
+    for (const auto& ff : ff_nodes_) {
+        const auto& path = ff->async_reset_load_path;
+        if (path.empty() || !ff->domain || ff->declared_path.empty())
+            continue;
+        auto [entry, inserted] = decodeCache.try_emplace(path);
+        if (inserted)
+            entry->second = decode.changingBits(path);
+        const auto& bits = entry->second;
+        if (bits.size() < 2 || !reportedSinks.insert(ff->hier_path).second)
+            continue;
+        CrossingReport report;
+        report.id = "CAUTION-" + std::to_string(++caution_counter_);
+        report.category = ViolationCategory::Caution;
+        report.severity = Severity::High;
+        report.source_signal = path;
+        report.dest_signal = ff->hier_path;
+        report.dest_domain = ff->domain;
+        auto* domain = bits.front().ff->domain;
+        if (std::all_of(bits.begin(), bits.end(), [&](const ResetBit& bit) { return bit.ff->domain == domain; }))
+            report.source_domain = domain;
+        report.rule = "Ar_glitch01";
+        report.recommendation = "[Ar_glitch01] Register the reset decode before it drives an asynchronous reset pin.";
+        const auto describe = [](const ResetBit& bit) {
+            return bit.ff->width == 1 ? bit.path : bit.path + " (bit " + std::to_string(bit.offset) + " from LSB)";
+        };
+        report.rationale = "The asynchronous reset depends combinationally on changing register bits " +
+                           describe(bits[0]) + " and " + describe(bits[1]) + ". Their skew can pulse the reset.";
+        crossings_.push_back(std::move(report));
     }
 }
 

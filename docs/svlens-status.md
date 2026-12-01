@@ -4,7 +4,7 @@ Updated December 1, 2026
 
 ## December 1 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 221
+The default CLI passes 249 public-tool mutant/control comparisons and 224
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -22,6 +22,16 @@ The destination-side request/acknowledgment check also detects an ACK
 expression forced high with REQ low. The tied-clock lint follows
 elaborated aliases and instance bindings to a constant clock source.
 Its fault pair requires `svlens:clock-tied-constant` on the mutant.
+
+The asynchronous FIFO check detects a Gray pointer register that toggles
+when no transfer is accepted. The fixture injects the fault into both the
+read and write pointers. Selected older reset and clock fixtures also
+require the native rule they exercise, with zero matching findings on
+their controls.
+
+The CDC command reports `Ar_glitch01` at an asynchronous reset sink when
+its decoded reset depends on multiple changing register bits. The
+registered-decode control retains its existing reset classification.
 
 ## Summary
 

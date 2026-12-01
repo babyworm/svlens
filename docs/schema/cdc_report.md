@@ -192,10 +192,10 @@ including generated arrays. This checks pointer gating, not FIFO full/empty
 logic, data stability, throughput, or CDC safety. Other FIFO records remain
 documentation-only unless a separately qualified assertion applies.
 
-### Static caller checks for CDC protocols
+### Structural protocol and reset checks
 
-The CDC report flags specific request, acknowledgment and payload violations
-in recognized bundled-data protocols.
+The CDC report flags specific protocol violations and reset hazards in
+supported elaborated RTL patterns.
 
 - `Ac_handshake01` reports a directly connected request register that
   clears itself on the next source edge or toggles every cycle. The check
@@ -217,6 +217,11 @@ in recognized bundled-data protocols.
   checks the initialized pointer and either an unconditional update or a
   write in the blocked branch. FIFO occupancy and the reachability of
   full or empty states require a separate protocol check.
+- `Ar_glitch01` reports a combinational decode of multiple changing
+  register bits that reaches an asynchronous reset pin. It follows supported
+  aliases and bit selections, folds constants, and leaves expressions with
+  reconvergent operands undecided. The caution describes a structural hazard.
+  Pulse width and propagation depend on implementation timing.
 
 These checks cover specific elaborated register updates. Request reachability,
 eventual ACK, and general payload stability require protocol verification.

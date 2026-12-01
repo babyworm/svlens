@@ -11,6 +11,10 @@
 
 namespace slang {
 class SourceManager;
+namespace ast {
+class Expression;
+class Symbol;
+} // namespace ast
 }
 
 namespace sv_cdccheck {
@@ -113,6 +117,16 @@ struct ResetMuxInputs {
 
 struct FFNode;
 
+struct ResetDriverExpression {
+    const slang::ast::Expression* rhs = nullptr;
+    const slang::ast::Symbol* owner = nullptr;
+};
+
+struct FreeRunningUpdate {
+    unsigned first_changing_bit;
+    bool lockstep;
+};
+
 // Boolean structure of a capture condition. The flat capture_conditions
 // list cannot tell a synchronized enable gating a local flop (`v2 & lq`)
 // from one that a local flop bypasses (`v2 | lq`); this tree can.
@@ -191,6 +205,10 @@ struct FFNode {
     bool free_running_update = false;
     // Runtime loads all copy the same whole named value at the register width.
     bool direct_data_load = false;
+    // Narrow RTL evidence for Ar_glitch01. Offsets are relative to the LSB.
+    std::optional<FreeRunningUpdate> reset_decode_update;
+    ResetDriverExpression reset_decode_load;
+    std::string async_reset_load_path;
 };
 
 /// Synchronizer type
@@ -314,6 +332,9 @@ struct ClockDatabase {
     // Recognized two-input mux ports are conditional reset-route candidates,
     // not transparent aliases or evidence of a synchronized reset.
     std::unordered_map<std::string, ResetMuxInputs> reset_mux_inputs;
+    // Whole integral continuous drivers outside the transparent alias graph.
+    // A null RHS marks an unsupported or ambiguous driver.
+    std::unordered_map<std::string, ResetDriverExpression> reset_driver_exprs;
     // Lookup: canonical domain name → ClockDomain
     std::unordered_map<std::string, ClockDomain*> domain_by_name;
 

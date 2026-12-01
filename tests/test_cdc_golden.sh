@@ -159,4 +159,45 @@ check_fixture "69_neg_glitch_free_clock_gates" "neg_glitch_free_clock_gates"
 check_fixture "70_inferred_divided_clock" "inferred_divided_clock"
 check_fixture "71_sdc_missing_create_clock" "sdc_missing_create_clock"
 
+check_reset_decode() {
+    local name="$1"
+    local top="$2"
+    local fixture="$3"
+    shift 3
+    "$BINARY" cdc --top "$top" "$fixture" --format json -o "$OUTDIR/$name" "$@" >/dev/null
+}
+
+check_reset_decode reset_bad rst_glitch tests/fault_injection/spyglass/rdc/ar_glitch01_bad.sv
+check_reset_decode reset_ok rst_glitch tests/fault_injection/spyglass/rdc/ar_glitch01_ok.sv
+check_reset_decode reset_edges reset_decode_glitch tests/cdc/basic/reset_decode_glitch.sv
+check_reset_decode reset_edges_ok reset_decode_glitch tests/cdc/basic/reset_decode_glitch.sv -DREGISTER_RESET_DECODE
+
+python3 - "$OUTDIR" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+top = "reset_decode_glitch"
+expected = {
+    "reset_bad": {("rst_glitch.rst_int_n", "rst_glitch.q")},
+    "reset_ok": set(),
+    "reset_edges": {
+        (f"{top}.u_cmp.rst_ni", f"{top}.u_cmp.q_o"),
+        (f"{top}.clear", f"{top}.reduce_o"),
+        (f"{top}.u_scalar.rst_ni", f"{top}.u_scalar.q_o"),
+    },
+    "reset_edges_ok": set(),
+}
+for name, endpoints in expected.items():
+    report = json.loads((Path(sys.argv[1]) / name / "cdc_report.json").read_text())
+    expected_rows = sorted(("Ar_glitch01", "CAUTION", "high", src, dst) for src, dst in endpoints)
+    actual_rows = sorted(
+        (row["rule"], row["category"], row["severity"], row["source"], row["dest"])
+        for row in report["crossings"]
+    )
+    if actual_rows != expected_rows:
+        sys.exit(f"FAIL: {name} expected {expected_rows}, got {actual_rows}")
+    print(f"PASS: {name} ({len(actual_rows)} exact Ar_glitch01 rows)")
+PY
+
 echo "=== All CDC golden tests passed ==="

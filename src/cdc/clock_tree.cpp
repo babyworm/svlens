@@ -1029,6 +1029,17 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     std::unordered_map<std::string, std::vector<std::string>> resetSelectedAliases;
     std::unordered_map<std::string, std::vector<std::string>> resetIndexedFieldAliases;
     std::unordered_map<std::string, ResetMuxInputs> resetMuxInputs;
+    clock_db_.reset_driver_exprs.clear();
+    std::unordered_set<std::string> resetAssignTargets;
+    auto recordResetDriver = [&](const std::string& target, const slang::ast::Expression* rhs,
+                                 const slang::ast::Symbol& owner, bool transparent = false) {
+        if (target.empty())
+            return;
+        if (!resetAssignTargets.insert(target).second)
+            clock_db_.reset_driver_exprs[target] = {nullptr, &owner};
+        else if (!transparent)
+            clock_db_.reset_driver_exprs.emplace(target, ResetDriverExpression{rhs, &owner});
+    };
     auto addAlias = [&aliases, &root_edges](std::string from, std::string to) {
         if (!from.empty() && !to.empty()) {
             aliases[from].push_back(to);
@@ -1103,11 +1114,17 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                         resetSelectedAliases[inner].push_back(selectedBit->bit);
                     }
                 }
-                if (outer.empty() && !selectedBit && port.direction == slang::ast::ArgumentDirection::In &&
-                    port.getType().getBitWidth() == 1) {
-                    auto invertedSource = oneBitInversionSource(*expr, parent_path);
-                    if (!invertedSource.empty())
-                        resetInversions[std::move(invertedSource)].push_back(inner);
+                if (outer.empty() && port.direction == slang::ast::ArgumentDirection::In &&
+                    port.getType().isIntegral()) {
+                    const std::string inversion = !selectedBit && port.getType().getBitWidth() == 1
+                                                      ? oneBitInversionSource(*expr, parent_path)
+                                                      : std::string{};
+                    if (!inversion.empty())
+                        resetInversions[inversion].push_back(inner);
+                    // Follow tie-offs and bit slices at ports. Keep other
+                    // computed actuals outside the continuous-decode model.
+                    if (inversion.ends_with(']') || inversion.empty())
+                        recordResetDriver(inner, isPureWiring(*expr) || !inversion.empty() ? expr : nullptr, port);
                 }
                 if (auto mux = resetMuxInputs.find(path + ".clk_o");
                     mux != resetMuxInputs.end() && port.direction == slang::ast::ArgumentDirection::In) {
@@ -1193,6 +1210,21 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 const auto& expr = *continuous;
                 auto lhs = directAliasPathFromExpr(expr.left(), path);
                 auto rhs = directAliasPathFromExpr(expr.right(), path);
+                if (expr.left().type->isIntegral()) {
+                    if (!lhs.empty()) {
+                        const auto inversion = oneBitInversionSource(expr.right(), path);
+                        const bool transparent = !rhs.empty() || (!inversion.empty() && !inversion.ends_with(']'));
+                        recordResetDriver(lhs, &expr.right(), member, transparent);
+                    } else {
+                        slang::ast::EvalContext context(member);
+                        slang::ast::LSPUtilities::expandIndirectLSPs(
+                            compilation_, expr.left(), context,
+                            [&](const slang::ast::ValueSymbol& target, const slang::ast::Expression&, bool isLValue) {
+                                if (isLValue)
+                                    recordResetDriver(target.getHierarchicalPath(), nullptr, member);
+                            });
+                    }
+                }
                 if (!modes.empty() && !lhs.empty()) {
                     if (const auto* selected = caseSelectedInput(expr, modes)) {
                         auto input = directAliasPathFromExpr(*selected, path);

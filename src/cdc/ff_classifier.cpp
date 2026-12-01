@@ -35,6 +35,7 @@ struct EventInfo {
     std::string signal_path;
     bool is_posedge = false;
     bool is_negedge = false;
+    bool is_scalar = false;
 };
 
 static std::string eventSignalPath(const slang::ast::Expression& expr) {
@@ -62,6 +63,7 @@ static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
         const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
         info.signal_name = symbol.name;
         info.signal_path = symbol.getHierarchicalPath();
+        info.is_scalar = expr.type->isIntegral() && expr.type->getBitWidth() == 1;
     }
     info.is_posedge = (sec.edge == slang::ast::EdgeKind::PosEdge);
     info.is_negedge = (sec.edge == slang::ast::EdgeKind::NegEdge);
@@ -165,6 +167,7 @@ struct FFAssignInfo {
     GuardExpr path_guard;
     std::string declared_path;
     int lhs_width = 0;
+    bool whole_register = false;
 };
 
 // Setup needs the declaring symbol at each read, including reads inside
@@ -189,6 +192,29 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     return std::any_of(events.begin(), events.end(), [](const EventInfo& ev) {
         return ev.is_posedge || ev.is_negedge;
     });
+}
+
+static std::optional<bool> constantGuard(const GuardExpr& guard) {
+    using Op = GuardExpr::Op;
+    if (guard.op == Op::Zero || guard.op == Op::One)
+        return guard.op == Op::One;
+    if (guard.op == Op::Not) {
+        auto operand = constantGuard(guard.args.front());
+        return operand ? std::optional(!*operand) : std::nullopt;
+    }
+    if (guard.op == Op::And || guard.op == Op::Or) {
+        const bool controlling = guard.op == Op::Or;
+        bool allKnown = true;
+        for (const auto& operand : guard.args) {
+            const auto value = constantGuard(operand);
+            if (value == controlling)
+                return controlling;
+            allKnown &= value.has_value();
+        }
+        if (allKnown)
+            return !controlling;
+    }
+    return std::nullopt;
 }
 
 // Evaluate writes to a one-bit register assuming its current value is high.
@@ -272,62 +298,93 @@ static const slang::ast::Expression* wholeRegisterUpdate(const slang::ast::State
     return lhs && &lhs->symbol == &reg ? &assign->right() : nullptr;
 }
 
-static bool changesEveryCycle(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& reg,
-                              const SensitivityInfo& sensitivity, const std::vector<EventInfo>& events,
-                              const slang::ast::Symbol& owner) {
+struct ResetBranches {
+    const slang::ast::Statement* asserted = nullptr;
+    const slang::ast::Statement* released = nullptr;
+};
+
+static ResetBranches resetBranches(const slang::ast::Statement& stmt, const EventInfo& event) {
+    using namespace slang::ast;
+    const auto* cond = unwrapSingleStatement(stmt).as_if<ConditionalStatement>();
+    if (!cond || cond->conditions.size() != 1 || cond->conditions.front().pattern || event.signal_path.empty())
+        return {};
+    const auto* test = &cond->conditions.front().expr->unwrapImplicitConversions();
+    const auto* inverted = test->as_if<UnaryExpression>();
+    if (inverted &&
+        (inverted->op == UnaryOperator::LogicalNot || (event.is_scalar && inverted->op == UnaryOperator::BitwiseNot))) {
+        test = &inverted->operand();
+    } else {
+        inverted = nullptr;
+    }
+    if (eventSignalPath(*test) != event.signal_path)
+        return {};
+    return (inverted != nullptr) == event.is_negedge ? ResetBranches{&cond->ifTrue, cond->ifFalse}
+                                                     : ResetBranches{cond->ifFalse, &cond->ifTrue};
+}
+
+static std::optional<FreeRunningUpdate> freeRunningUpdate(const slang::ast::Statement& stmt,
+                                                          const slang::ast::VariableSymbol& reg,
+                                                          const SensitivityInfo& sensitivity,
+                                                          const std::vector<EventInfo>& events,
+                                                          const slang::ast::Symbol& owner) {
     using namespace slang::ast;
     const auto* body = &unwrapSingleStatement(stmt);
     EvalContext context(owner);
     if (sensitivity.reset_is_async && events.size() == 2 && !sensitivity.reset_path.empty()) {
-        const auto* cond = body->as_if<ConditionalStatement>();
-        if (!cond || !cond->ifFalse || cond->conditions.size() != 1 || cond->conditions.front().pattern)
-            return false;
-        const auto* resetTest = &cond->conditions.front().expr->unwrapImplicitConversions();
-        if (sensitivity.reset_polarity == ResetSignal::Polarity::ActiveLow) {
-            const auto* inverted = resetTest->as_if<UnaryExpression>();
-            if (!inverted || inverted->op != UnaryOperator::LogicalNot)
-                return false;
-            resetTest = &inverted->operand();
-        }
-        const auto* resetValue = wholeRegisterUpdate(cond->ifTrue, reg);
-        if (eventSignalPath(*resetTest) != sensitivity.reset_path || !resetValue)
-            return false;
+        const auto event = std::find_if(events.begin(), events.end(), [&](const EventInfo& ev) {
+            return ev.signal_path == sensitivity.reset_path && (ev.is_negedge || ev.is_posedge);
+        });
+        const auto branches = event != events.end() ? resetBranches(stmt, *event) : ResetBranches{};
+        if (!branches.asserted || !branches.released)
+            return std::nullopt;
+        const auto* resetValue = wholeRegisterUpdate(*branches.asserted, reg);
+        if (!resetValue)
+            return std::nullopt;
         const auto value = resetValue->eval(context);
         if (!value.isInteger() || value.hasUnknown())
-            return false;
-        body = cond->ifFalse;
+            return std::nullopt;
+        body = branches.released;
     } else if (events.size() != 1 || !sensitivity.reset_name.empty()) {
-        return false;
+        return std::nullopt;
     } else if (reg.getType().isFourState()) {
         const auto* init = reg.getInitializer();
         const auto value = init ? init->eval(context) : slang::ConstantValue{};
         if (!value.isInteger() || value.hasUnknown())
-            return false;
+            return std::nullopt;
     }
 
     const auto* next = wholeRegisterUpdate(*body, reg);
     if (!next)
-        return false;
+        return std::nullopt;
     auto isRegister = [&](const Expression& operand) {
         const auto* rhs = operand.unwrapImplicitConversions().as_if<NamedValueExpression>();
         return rhs && &rhs->symbol == &reg;
     };
     const auto& rhs = next->unwrapImplicitConversions();
-    if (const auto* invert = rhs.as_if<UnaryExpression>())
-        return invert->op == UnaryOperator::BitwiseNot && isRegister(invert->operand());
+    if (const auto* invert = rhs.as_if<UnaryExpression>()) {
+        if (invert->op == UnaryOperator::BitwiseNot && isRegister(invert->operand()))
+            return FreeRunningUpdate{0, true};
+        return std::nullopt;
+    }
     const auto* step = rhs.as_if<BinaryExpression>();
     if (!step || (step->op != BinaryOperator::Add && step->op != BinaryOperator::Subtract))
-        return false;
+        return std::nullopt;
     const Expression* delta = nullptr;
     if (isRegister(step->left()))
         delta = &step->right();
     else if (step->op == BinaryOperator::Add && isRegister(step->right()))
         delta = &step->left();
     if (!delta)
-        return false;
+        return std::nullopt;
     const auto value = delta->eval(context);
-    return value.isInteger() && !value.hasUnknown() &&
-           bool(value.integer().resize(reg.getType().getBitWidth()) != slang::SVInt(0));
+    if (!value.isInteger() || value.hasUnknown())
+        return std::nullopt;
+    const auto stepBits = value.integer().resize(reg.getType().getBitWidth());
+    for (unsigned bit = 0; bit < stepBits.getBitWidth(); ++bit) {
+        if (stepBits[bit] == slang::logic_t(1))
+            return FreeRunningUpdate{bit, false};
+    }
+    return std::nullopt;
 }
 
 // Collect variable names assigned in a statement (the FF registers) with fanin info
@@ -350,8 +407,9 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                forEachAssignmentRHS(assignment, [&vars, &assign_infos, &guards, &path, &memberPath, memberWidth](
-                                                     std::string lhs_name, const slang::ast::Expression& rhs) {
+                const bool whole = lhs.kind == slang::ast::ExpressionKind::NamedValue || directMember;
+                forEachAssignmentRHS(assignment, [&vars, &assign_infos, &guards, &path, &memberPath, memberWidth,
+                                                  whole](std::string lhs_name, const slang::ast::Expression& rhs) {
                     if (std::find(vars.begin(), vars.end(), lhs_name) == vars.end())
                         vars.push_back(lhs_name);
                     FFAssignInfo info;
@@ -362,6 +420,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     info.path_guard.args = path;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
+                    info.whole_register = whole;
                     assign_infos.push_back(std::move(info));
                 });
             }
@@ -642,6 +701,22 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             if (inner_stmt)
                 collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {}, {}, block);
 
+            std::string asyncLoadPath;
+            std::vector<FFAssignInfo> resetLoads;
+            if (events.size() == 2 && !multi_clock) {
+                for (const auto& event : events) {
+                    if (!event.is_scalar || (!event.is_posedge && !event.is_negedge) ||
+                        event.signal_path == sens.clock_path)
+                        continue;
+                    if (const auto* asserted = resetBranches(*inner_stmt, event).asserted) {
+                        std::vector<std::string> resetTargets;
+                        collectAssignedVars(*asserted, resetTargets, resetLoads, {}, {}, block);
+                        asyncLoadPath = event.signal_path;
+                        break;
+                    }
+                }
+            }
+
             if (assigned_vars.empty()) {
                 // Fallback: create a single FF node for the entire block.
                 // The body WAS walked but every LHS extraction produced
@@ -705,6 +780,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     }
 
                     bool directDataLoad = true;
+                    unsigned possibleDecodeLoads = 0;
                     // Populate fanin_signals from all assignments to this variable
                     for (auto& ai : assign_infos) {
                         if (ai.lhs_name == var_name) {
@@ -728,6 +804,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 const auto& value = ai.rhs->unwrapImplicitConversions();
                                 directDataLoad &= value.kind == slang::ast::ExpressionKind::NamedValue &&
                                                   value.type->getBitWidth() == ff->width;
+                                if (constantGuard(ai.path_guard) != false) {
+                                    ++possibleDecodeLoads;
+                                    if (ai.whole_register)
+                                        ff->reset_decode_load = {ai.rhs, &block};
+                                }
                             }
                         }
                     }
@@ -739,9 +820,25 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
                         ff->self_clearing = updateWhenHigh(*inner_stmt, *reg) == HighBitUpdate::Clear;
                     if (reg && referencesSelf(ff->fanin_signals) &&
-                        reg->as<slang::ast::VariableSymbol>().getType().isIntegral())
-                        ff->free_running_update =
-                            changesEveryCycle(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block);
+                        reg->as<slang::ast::VariableSymbol>().getType().isIntegral()) {
+                        ff->reset_decode_update =
+                            freeRunningUpdate(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block);
+                        ff->free_running_update = ff->reset_decode_update.has_value();
+                    }
+                    if (possibleDecodeLoads != 1 || ff->declared_path.empty())
+                        ff->reset_decode_load = {};
+                    if (!asyncLoadPath.empty()) {
+                        slang::ast::EvalContext context(block);
+                        for (const auto& load : resetLoads) {
+                            if (load.lhs_name != var_name || constantGuard(load.path_guard) == false)
+                                continue;
+                            const auto value = load.rhs->eval(context);
+                            if (value.isInteger() && !value.hasUnknown()) {
+                                ff->async_reset_load_path = asyncLoadPath;
+                                break;
+                            }
+                        }
+                    }
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its

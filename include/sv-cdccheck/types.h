@@ -209,6 +209,8 @@ struct FFNode {
     std::optional<FreeRunningUpdate> reset_decode_update;
     ResetDriverExpression reset_decode_load;
     std::string async_reset_load_path;
+    // The direct timing-event signal is a confirmed open child input.
+    bool floating_clock = false;
 };
 
 /// Synchronizer type

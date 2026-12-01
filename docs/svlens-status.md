@@ -4,7 +4,7 @@ Updated December 1, 2026
 
 ## December 1 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 224
+The default CLI passes 249 public-tool mutant/control comparisons and 228
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -28,6 +28,10 @@ when no transfer is accepted. The fixture injects the fault into both the
 read and write pointers. Selected older reset and clock fixtures also
 require the native rule they exercise, with zero matching findings on
 their controls.
+
+The CDC command also detects a confirmed open child clock, acknowledgment
+logic routed through uniquely driven aliases, and binary-to-Gray FIFO
+updates that omit ready, omit valid, or advance unconditionally.
 
 The CDC command reports `Ar_glitch01` at an asynchronous reset sink when
 its decoded reset depends on multiple changing register bits. The

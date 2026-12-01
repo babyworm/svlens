@@ -215,11 +215,15 @@ supported elaborated RTL patterns.
   bounded chains of uniquely driven one-bit continuous assignments and
   net declaration assignments. Conflicting or delayed drivers leave the
   acknowledgment value unknown.
-- `Ac_fifo01` reports a nonzero XOR update to a recognized asynchronous
-  FIFO's Gray pointer while a local valid/ready transfer is blocked. It
-  checks the initialized pointer and either an unconditional update or a
-  write in the blocked branch. FIFO occupancy and the reachability of
-  full or empty states require a separate protocol check.
+- `Ac_fifo01` reports an update to a recognized asynchronous FIFO's Gray
+  pointer while the local valid/ready transfer is blocked. Supported updates
+  include a nonzero XOR of the pointer and a synchronized Gray encoding of
+  a matching binary counter's advancing next state. The binary and Gray
+  registers must capture compatible values and reset consistently. Full or
+  empty reachability and FIFO occupancy require protocol verification.
+- `Clock_info03b` reports a flop clocked directly by a proven open child
+  input. A port default, another driver, or a use that makes the clock net
+  ambiguous prevents that proof.
 - `Ar_glitch01` reports a combinational decode of multiple changing
   register bits that reaches an asynchronous reset pin. It follows supported
   aliases and bit selections, folds constants, and leaves expressions with

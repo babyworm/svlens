@@ -443,8 +443,9 @@ const slang::ast::AssignmentExpression* fifoNonblockingAssignment(const slang::a
     return assign;
 }
 
-bool fifoResetsPointer(const slang::ast::Statement& branch, const slang::ast::VariableSymbol& pointer,
-                       slang::ast::EvalContext& context) {
+std::optional<slang::SVInt> fifoResetValue(const slang::ast::Statement& branch,
+                                           const slang::ast::VariableSymbol& pointer,
+                                           slang::ast::EvalContext& context) {
     using namespace slang::ast;
     const auto& stmt = fifoSingleStatement(branch);
     const auto* list = stmt.as_if<StatementList>();
@@ -455,15 +456,17 @@ bool fifoResetsPointer(const slang::ast::Statement& branch, const slang::ast::Va
         const auto* assign = fifoNonblockingAssignment(*write);
         const auto* target = assign ? fifoSignal(assign->left()) : nullptr;
         if (!target)
-            return false;
+            return std::nullopt;
         if (target != &pointer)
             continue;
         if (value)
-            return false;
+            return std::nullopt;
         value = &assign->right();
     }
     const auto initial = value ? value->eval(context) : slang::ConstantValue{};
-    return initial.isInteger() && !initial.hasUnknown();
+    if (!initial.isInteger() || initial.hasUnknown())
+        return std::nullopt;
+    return initial.integer();
 }
 
 bool fifoTogglesPointer(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& pointer,
@@ -487,12 +490,141 @@ bool fifoTogglesPointer(const slang::ast::Statement& stmt, const slang::ast::Var
            bool(value.integer().resize(pointer.getType().getBitWidth()) != slang::SVInt(0));
 }
 
-bool fifoUpdatesWhileBlocked(const slang::ast::InstanceSymbol& fifo, const slang::ast::VariableSymbol& pointer,
-                             const slang::ast::Symbol* clock, const slang::ast::Symbol* reset,
-                             const slang::ast::Symbol* valid, const slang::ast::Symbol* ready) {
+constexpr unsigned kFifoValidOnly = 1;
+constexpr unsigned kFifoReadyOnly = 2;
+constexpr unsigned kFifoBothLow = 4;
+constexpr unsigned kFifoBlocked = kFifoValidOnly | kFifoReadyOnly | kFifoBothLow;
+
+// Which blocked valid/ready valuations can take the true arm of a direct gate?
+std::optional<unsigned> fifoTrueWhenBlocked(const slang::ast::Expression* condition, const slang::ast::Symbol* valid,
+                                            const slang::ast::Symbol* ready) {
+    using namespace slang::ast;
+    if (!condition)
+        return std::nullopt;
+    const auto* signal = fifoSignal(*condition);
+    if (signal == valid)
+        return kFifoValidOnly;
+    if (signal == ready)
+        return kFifoReadyOnly;
+    const auto* gate = condition->unwrapImplicitConversions().as_if<BinaryExpression>();
+    if (!gate || (gate->op != BinaryOperator::LogicalAnd && gate->op != BinaryOperator::BinaryAnd))
+        return std::nullopt;
+    const auto* left = fifoSignal(gate->left());
+    const auto* right = fifoSignal(gate->right());
+    if ((left == valid && right == ready) || (left == ready && right == valid))
+        return 0;
+    return std::nullopt;
+}
+
+const slang::ast::Expression* fifoContinuousValue(const slang::ast::InstanceSymbol& fifo,
+                                                  const slang::ast::ValueSymbol& signal, uint64_t width) {
+    using namespace slang::ast;
+    // Local variables with a whole-value continuous assignment have a single driver in legal RTL.
+    if (!signal.as_if<VariableSymbol>() || signal.getParentScope() != &fifo.body || !signal.getType().isIntegral() ||
+        signal.getType().getBitWidth() != width)
+        return nullptr;
+    const Expression* value = nullptr;
+    for (const auto& member : fifo.body.members()) {
+        const auto* continuous = member.as_if<ContinuousAssignSymbol>();
+        const auto* assign = continuous ? continuous->getAssignment().as_if<AssignmentExpression>() : nullptr;
+        if (!assign || fifoSignal(assign->left()) != &signal)
+            continue;
+        if (value || continuous->getDelay())
+            return nullptr;
+        value = &assign->right();
+    }
+    return value;
+}
+
+bool fifoIsGrayEncoding(const slang::ast::Expression& value, const slang::ast::ValueSymbol& next, uint64_t width,
+                        slang::ast::EvalContext& context) {
+    using namespace slang::ast;
+    const auto* gray = value.unwrapImplicitConversions().as_if<BinaryExpression>();
+    if (!gray || gray->op != BinaryOperator::BinaryXor || gray->type->getBitWidth() != width)
+        return false;
+    const bool nextOnLeft = fifoSignal(gray->left()) == &next;
+    if (!nextOnLeft && fifoSignal(gray->right()) != &next)
+        return false;
+    const auto& shifted = nextOnLeft ? gray->right() : gray->left();
+    const auto* shift = shifted.unwrapImplicitConversions().as_if<BinaryExpression>();
+    if (!shift || shift->op != BinaryOperator::LogicalShiftRight || shift->type->getBitWidth() != width ||
+        fifoSignal(shift->left()) != &next)
+        return false;
+    const auto amount = shift->right().eval(context);
+    return amount.isInteger() && !amount.hasUnknown() && bool(amount.integer() == slang::SVInt(1));
+}
+
+bool fifoAdvancesBinaryPointer(const slang::ast::InstanceSymbol& fifo, const slang::ast::Statement& branch,
+                               const slang::ast::Statement& reset, const slang::ast::VariableSymbol& pointer,
+                               const slang::SVInt& grayReset, const slang::ast::Symbol* valid,
+                               const slang::ast::Symbol* ready, unsigned blocked, slang::ast::EvalContext& context) {
+    using namespace slang::ast;
+    // Require the binary state and its Gray encoding to capture the same next value on this edge.
+    const auto* list = fifoSingleStatement(branch).as_if<StatementList>();
+    if (!list || list->list.size() != 2)
+        return false;
+    const auto* grayWrite = fifoNonblockingAssignment(*list->list[0]);
+    const auto* binaryWrite = fifoNonblockingAssignment(*list->list[1]);
+    if (!grayWrite || !binaryWrite)
+        return false;
+    if (fifoSignal(binaryWrite->left()) == &pointer)
+        std::swap(grayWrite, binaryWrite);
+    const auto* binaryTarget = fifoSignal(binaryWrite->left());
+    const auto* binary = binaryTarget ? binaryTarget->as_if<VariableSymbol>() : nullptr;
+    const auto width = pointer.getType().getBitWidth();
+    if (fifoSignal(grayWrite->left()) != &pointer || !binary || binary == &pointer ||
+        binary->getParentScope() != &fifo.body || !binary->getType().isIntegral() ||
+        binary->getType().getBitWidth() != width)
+        return false;
+
+    const auto* next = fifoSignal(binaryWrite->right());
+    const auto* nextValue = next ? fifoContinuousValue(fifo, *next, width) : nullptr;
+    if (!nextValue)
+        return false;
+    const auto* grayValue = &grayWrite->right();
+    if (const auto* grayNext = fifoSignal(*grayValue))
+        grayValue = fifoContinuousValue(fifo, *grayNext, width);
+    if (!grayValue || !fifoIsGrayEncoding(*grayValue, *next, width, context))
+        return false;
+
+    if (const auto* select = nextValue->unwrapImplicitConversions().as_if<ConditionalExpression>()) {
+        if (select->conditions.size() != 1 || select->conditions.front().pattern ||
+            fifoSignal(select->right()) != binary)
+            return false;
+        const auto enabled = fifoTrueWhenBlocked(select->conditions.front().expr, valid, ready);
+        if (!enabled || !(blocked & *enabled))
+            return false;
+        nextValue = &select->left();
+    }
+
+    const auto* add = nextValue->unwrapImplicitConversions().as_if<BinaryExpression>();
+    if (!add || add->op != BinaryOperator::Add || add->type->getBitWidth() < width)
+        return false;
+    const Expression* step = nullptr;
+    if (fifoSignal(add->left()) == binary)
+        step = &add->right();
+    else if (fifoSignal(add->right()) == binary)
+        step = &add->left();
+    if (!step)
+        return false;
+    const auto increment = step->eval(context);
+    // Slang can size an addition from the constant operand. Compare modulo the stored width.
+    if (!increment.isInteger() || increment.hasUnknown() || bool(increment.integer().resize(width) == slang::SVInt(0)))
+        return false;
+
+    const auto binaryReset = fifoResetValue(reset, *binary, context);
+    return binaryReset && bool((*binaryReset ^ binaryReset->lshr(1u)) == grayReset);
+}
+
+enum class FifoBlockedUpdate { None, GrayXor, BinaryAdvance };
+
+FifoBlockedUpdate fifoUpdatesWhileBlocked(const slang::ast::InstanceSymbol& fifo,
+                                          const slang::ast::VariableSymbol& pointer, const slang::ast::Symbol* clock,
+                                          const slang::ast::Symbol* reset, const slang::ast::Symbol* valid,
+                                          const slang::ast::Symbol* ready) {
     using namespace slang::ast;
     if (!clock || !reset || !valid || !ready || valid == ready)
-        return false;
+        return FifoBlockedUpdate::None;
     for (const auto& member : fifo.body.members()) {
         const auto* block = member.as_if<ProceduralBlockSymbol>();
         if (!block || block->procedureKind != ProceduralBlockKind::AlwaysFF)
@@ -518,27 +650,30 @@ bool fifoUpdatesWhileBlocked(const slang::ast::InstanceSymbol& fifo, const slang
             continue;
 
         EvalContext context(*block);
-        if (!fifoResetsPointer(resetIf->ifTrue, pointer, context))
+        const auto grayReset = fifoResetValue(resetIf->ifTrue, pointer, context);
+        if (!grayReset)
             continue;
         const auto& active = fifoSingleStatement(*resetIf->ifFalse);
         if (fifoTogglesPointer(active, pointer, context))
-            return true;
-
-        // A direct one-bit conjunction is false whenever a known input is low.
-        // Inspect its else branch only when the entire branch is a single NBA.
-        const auto* transferIf = active.as_if<ConditionalStatement>();
-        const auto* test = transferIf ? fifoCondition(*transferIf) : nullptr;
-        const auto* gate = test ? test->as_if<BinaryExpression>() : nullptr;
-        if (!transferIf || !transferIf->ifFalse || !gate ||
-            (gate->op != BinaryOperator::LogicalAnd && gate->op != BinaryOperator::BinaryAnd))
-            continue;
-        const auto* left = fifoSignal(gate->left());
-        const auto* right = fifoSignal(gate->right());
-        if (((left == valid && right == ready) || (left == ready && right == valid)) &&
-            fifoTogglesPointer(*transferIf->ifFalse, pointer, context))
-            return true;
+            return FifoBlockedUpdate::GrayXor;
+        auto advances = [&](const Statement& arm, unsigned blocked) {
+            return blocked && fifoAdvancesBinaryPointer(fifo, arm, resetIf->ifTrue, pointer, *grayReset, valid, ready,
+                                                        blocked, context);
+        };
+        if (const auto* gate = active.as_if<ConditionalStatement>()) {
+            const auto enabled = fifoTrueWhenBlocked(fifoCondition(*gate), valid, ready);
+            if (!enabled)
+                continue;
+            if (*enabled == 0 && gate->ifFalse && fifoTogglesPointer(*gate->ifFalse, pointer, context))
+                return FifoBlockedUpdate::GrayXor;
+            if (advances(gate->ifTrue, *enabled) ||
+                (gate->ifFalse && advances(*gate->ifFalse, kFifoBlocked & ~*enabled)))
+                return FifoBlockedUpdate::BinaryAdvance;
+        } else if (advances(active, kFifoBlocked)) {
+            return FifoBlockedUpdate::BinaryAdvance;
+        }
     }
-    return false;
+    return FifoBlockedUpdate::None;
 }
 
 void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::string& parentPath,
@@ -587,8 +722,9 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
                     auto portSignal = [&](std::string_view port) {
                         return child.body.findPort(port)->as<PortSymbol>().internalSymbol;
                     };
-                    if (!fifoUpdatesWhileBlocked(child, *pointer, portSignal(clock), portSignal(reset),
-                                                 portSignal(valid), portSignal(ready)))
+                    const auto blockedUpdate = fifoUpdatesWhileBlocked(
+                        child, *pointer, portSignal(clock), portSignal(reset), portSignal(valid), portSignal(ready));
+                    if (blockedUpdate == FifoBlockedUpdate::None)
                         return;
 
                     CrossingReport finding;
@@ -603,7 +739,10 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
                     finding.rule = "Ac_fifo01";
                     finding.rationale =
                         std::string(write ? "Write" : "Read") +
-                        " Gray pointer has a nonzero XOR update outside reset even when valid or ready is low.";
+                        (blockedUpdate == FifoBlockedUpdate::GrayXor
+                             ? " Gray pointer has a nonzero XOR update outside reset even when valid or ready is low."
+                             : " Gray pointer captures the encoding of a nonzero binary pointer advance outside "
+                               "reset even when valid or ready is low.");
                     finding.recommendation = "Hold the Gray pointer stable unless both local valid and ready are high.";
                     crossings.push_back(std::move(finding));
                 };

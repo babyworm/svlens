@@ -2426,7 +2426,7 @@
     "tool_code": "Clock_info03b",
     "category": "clock/reset",
     "description": "Clock net reaching a flop is undriven/floating (child-instance clock port left unconnected across hierarchy).",
-    "expected_finding": "conn:UNDRIVEN_INPUT",
+    "expected_finding": "cdc:VIOLATION:Clock_info03b",
     "require_clean_control": true
    },
    {
@@ -3798,6 +3798,36 @@
     "mutant": "spyglass/cdc/ac_fifo01_bad.sv",
     "control": "spyglass/cdc/ac_fifo01_good.sv",
     "top": "ac_fifo01_top",
+    "expected_finding": "cdc:CAUTION:Ac_fifo01",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_fifo01_binary_drop_ready",
+    "rule": "Ac_fifo01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ac_fifo01_binary_drop_ready.sv",
+    "control": "spyglass/cdc/ac_fifo01_binary_control.sv",
+    "top": "ac_fifo01_binary_top",
+    "expected_finding": "cdc:CAUTION:Ac_fifo01",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_fifo01_binary_drop_valid",
+    "rule": "Ac_fifo01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ac_fifo01_binary_drop_valid.sv",
+    "control": "spyglass/cdc/ac_fifo01_binary_control.sv",
+    "top": "ac_fifo01_binary_top",
+    "expected_finding": "cdc:CAUTION:Ac_fifo01",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_fifo01_binary_ungated",
+    "rule": "Ac_fifo01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/ac_fifo01_binary_ungated.sv",
+    "control": "spyglass/cdc/ac_fifo01_binary_control.sv",
+    "top": "ac_fifo01_binary_top",
     "expected_finding": "cdc:CAUTION:Ac_fifo01",
     "require_clean_control": true
    }

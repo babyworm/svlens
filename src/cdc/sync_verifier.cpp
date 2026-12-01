@@ -893,7 +893,7 @@ void SyncVerifier::analyze() {
     // Phase 12: Detect quasi-static signals [Ac_cdc12]
     detectQuasiStaticSignals();
 
-    // Phase 13: Clock setup issues [Clock_info01, Clock_info03a]
+    // Phase 13: Clock setup issues [Clock_info01, Clock_info03a, Clock_info03b]
     detectClockSetupIssues();
 }
 
@@ -2166,6 +2166,22 @@ void SyncVerifier::detectSyncConvergence() {
 }
 
 void SyncVerifier::detectClockSetupIssues() {
+    int floating_clock_count = 0;
+    for (const auto& ff : ff_nodes_) {
+        if (!ff->floating_clock)
+            continue;
+        CrossingReport report;
+        report.id = "VIOLATION-OPEN-CLOCK-" + std::to_string(++floating_clock_count);
+        report.category = ViolationCategory::Violation;
+        report.severity = Severity::High;
+        report.source_signal = ff->clock_path;
+        report.dest_signal = ff->hier_path;
+        report.dest_domain = ff->domain;
+        report.rule = "Clock_info03b";
+        report.rationale = "The child input used as the flop clock is unconnected and has no default or driver.";
+        report.recommendation = "Connect the child clock input to the intended clock source.";
+        crossings_.push_back(std::move(report));
+    }
     if (!clock_db_)
         return;
     auto firstSink = [&](const ClockSource* source) -> const FFNode* {

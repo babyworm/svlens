@@ -82,6 +82,95 @@ using Category = sv_cdccheck::ViolationCategory;
 
 } // namespace
 
+TEST_CASE("CDC structural: a confirmed open child clock is Clock_info03b", "[cdc][structural][clock]") {
+    const auto run = runCdc("open_child_clock", "top", R"(
+module leaf (input logic clk, rst_n, d, output logic q, r);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) q <= 1'b0; else q <= d;
+  always @(negedge clk) r <= d;
+endmodule
+module top (input logic clk, rst_n, d, output logic [1:0] q, r, output logic local_q);
+  leaf u_open (.clk(), .rst_n, .d, .q(q[0]), .r(r[0]));
+  leaf u_live (.clk, .rst_n, .d, .q(q[1]), .r(r[1]));
+  always_ff @(posedge clk) local_q <= d;
+endmodule
+)");
+    CHECK(run.count("Clock_info03b", Category::Violation) == 2);
+    for (const auto* sink : {"top.u_open.q", "top.u_open.r"}) {
+        const auto* finding = run.find("top.u_open.clk", sink);
+        REQUIRE(finding);
+        CHECK(finding->rule == "Clock_info03b");
+    }
+}
+
+TEST_CASE("CDC structural: an empty hookup alone does not prove a floating clock", "[cdc][structural][clock]") {
+    const auto run = runCdc("open_clock_controls", "top", R"(
+`unconnected_drive pull1
+module pulled_port (input wire clk, d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+`nounconnected_drive
+module default_port (input logic clk = 1'b0, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module pulled_net (input tri0 clk, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module internal_driver (input wire clk, input logic d, clk_i, output logic q);
+  assign clk = clk_i;
+  always_ff @(posedge clk) q <= d;
+endmodule
+module bound_port (input wire clk, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module top (input logic clk, d, output logic [4:0] q);
+  pulled_port u_pulled (.clk(), .d, .q(q[0]));
+  default_port u_default (.clk(), .d, .q(q[1]));
+  pulled_net u_tri (.clk(), .d, .q(q[2]));
+  internal_driver u_internal (.clk(), .d, .clk_i(clk), .q(q[3]));
+  bound_port u_constant (.clk(1'b0), .d, .q(q[4]));
+endmodule
+)");
+    CHECK(run.count("Clock_info03b") == 0);
+    CHECK(run.result.ff_nodes.size() == 5);
+}
+
+TEST_CASE("CDC structural: indirect clock wiring can hide a driver", "[cdc][structural][clock]") {
+    const auto run = runCdc("open_clock_indirect", "top", R"(
+module leaf (input var logic clk, input logic d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module drive_clk (input logic source, output wire q);
+  assign q = source;
+endmodule
+module with_switch (input wire clk, clk_i, input logic d, output logic q);
+  tran u_switch(clk, clk_i);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module with_child_driver (input wire clk, input logic clk_i, d, output logic q);
+  drive_clk u_drive (.source(clk_i), .q(clk));
+  always_ff @(posedge clk) q <= d;
+endmodule
+module with_alias (input wire clk, input logic d, output logic q);
+  wire local_clk = clk;
+  always_ff @(posedge local_clk) q <= d;
+endmodule
+module top (input wire clk, input logic d, output logic [4:0] q);
+  leaf u_omitted (.d, .q(q[0]));
+  leaf u_forced (.clk(), .d, .q(q[1]));
+  initial force u_forced.clk = clk;
+  with_switch u_tran (.clk(), .clk_i(clk), .d, .q(q[2]));
+  with_child_driver u_child (.clk(), .clk_i(clk), .d, .q(q[3]));
+  with_alias u_alias (.clk(), .d, .q(q[4]));
+endmodule
+)");
+    CHECK(run.result.ff_nodes.size() == 5);
+    CHECK(run.count("Clock_info03b", Category::Violation) == 1);
+    const auto* finding = run.find("top.u_omitted.clk", "top.u_omitted.q");
+    REQUIRE(finding);
+    CHECK(finding->rule == "Clock_info03b");
+}
+
 TEST_CASE("CDC structural: logic in a port expression before a synchronizer is Ac_cdc02", "[cdc][structural][glitch]") {
     const auto bad = runCdc("glitch01_bad", "top", kSync2 + R"(
 module top(input logic clk_a, clk_b, rst_n, x, en, output logic z);

@@ -2,6 +2,7 @@
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ast_utils.h"
 
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
@@ -33,6 +34,7 @@ FFClassifier::FFClassifier(slang::ast::Compilation& compilation,
 struct EventInfo {
     std::string signal_name;
     std::string signal_path;
+    const slang::ast::ValueSymbol* symbol = nullptr;
     bool is_posedge = false;
     bool is_negedge = false;
     bool is_scalar = false;
@@ -63,6 +65,7 @@ static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
         const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
         info.signal_name = symbol.name;
         info.signal_path = symbol.getHierarchicalPath();
+        info.symbol = &symbol;
         info.is_scalar = expr.type->isIntegral() && expr.type->getBitWidth() == 1;
     }
     info.is_posedge = (sec.edge == slang::ast::EdgeKind::PosEdge);
@@ -156,6 +159,81 @@ static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
     }
 
     return info;
+}
+
+using FloatingClockCandidates = std::unordered_map<const slang::ast::ValueSymbol*, std::vector<FFNode*>>;
+
+static bool isOpenClockPort(const slang::ast::ValueSymbol& signal) {
+    using namespace slang::ast;
+    const auto* body = signal.getParentScope()->asSymbol().as_if<InstanceBodySymbol>();
+    const auto* inst = body ? body->parentInstance : nullptr;
+    if (!inst || inst->isTopLevel() || !inst->isModule() || signal.getInitializer() || !signal.getType().isFourState())
+        return false;
+    const auto* net = signal.as_if<NetSymbol>();
+    if (net ? net->netType.netKind != NetType::Wire : signal.kind != SymbolKind::Variable)
+        return false;
+
+    const auto* ref = signal.getFirstPortBackref();
+    if (!ref || ref->getNextBackreference())
+        return false;
+    const auto& port = *ref->port;
+    if (port.direction != ArgumentDirection::In || port.isNullPort || port.internalSymbol != &signal ||
+        port.name != signal.name || port.hasInitializer())
+        return false;
+
+    const auto* parent = inst->getParentScope()->getContainingInstance();
+    if (inst->getDefinition().unconnectedDrive != UnconnectedDrive::None ||
+        (parent && parent->getDefinition().unconnectedDrive != UnconnectedDrive::None))
+        return false;
+    const auto* connection = inst->getPortConnection(port);
+    return connection && !connection->getExpression();
+}
+
+static void confirmFloatingClocks(const slang::ast::RootSymbol& root, FloatingClockCandidates& candidates) {
+    using namespace slang::ast;
+    if (candidates.empty())
+        return;
+
+    // Prove isolation by symbol identity. Anything beyond a direct event
+    // read may carry a driver, including a collapsed child port, a switch,
+    // a net alias or a force from another instance.
+    auto check = makeVisitor([&](auto&, const NamedValueExpression& expr) { candidates.erase(&expr.symbol); },
+                             [&](auto&, const HierarchicalValueExpression& expr) { candidates.erase(&expr.symbol); },
+                             [&](auto& self, const SignalEventControl& event) {
+                                 if (!event.expr.unwrapImplicitConversions().template as_if<ValueExpressionBase>())
+                                     event.expr.visit(self);
+                                 if (event.iffCondition)
+                                     event.iffCondition->visit(self);
+                             },
+                             [&](auto& self, const InstanceSymbol& inst) {
+                                 for (const auto* connection : inst.getPortConnections())
+                                     if (connection)
+                                         if (const auto* expr = connection->getExpression())
+                                             expr->visit(self);
+                                 self.visitDefault(inst);
+                             },
+                             [&](auto& self, const UninstantiatedDefSymbol& inst) {
+                                 for (const auto* expr : inst.getPortConnections())
+                                     expr->visit(self);
+                             },
+                             [&](auto& self, const PortSymbol& port) {
+                                 if (!port.internalSymbol && !port.isNullPort)
+                                     if (const auto* expr = port.getInternalExpr())
+                                         expr->visit(self);
+                                 self.visitDefault(port);
+                             },
+                             [&](auto& self, const MultiPortSymbol& port) {
+                                 for (const auto* part : port.ports)
+                                     part->visit(self);
+                             },
+                             [&](auto& self, const GenerateBlockSymbol& block) {
+                                 if (!block.isUninstantiated)
+                                     self.visitDefault(block);
+                             });
+    root.visit(check);
+    for (const auto& [signal, flops] : candidates)
+        for (auto* ff : flops)
+            ff->floating_clock = true;
 }
 
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
@@ -544,38 +622,33 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
 }
 
 // Forward declarations
-static void processInstance(const slang::ast::InstanceSymbol& inst,
-                            const std::string& prefix,
-                            const std::string& primitive_name,
-                            ClockDatabase& clock_db,
-                            std::vector<std::unique_ptr<FFNode>>& ff_nodes,
-                            std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors);
+static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
+                            const std::string& primitive_name, ClockDatabase& clock_db,
+                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
+                            std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks);
 
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors);
+                           std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks);
 
 // Walk an instance and extract FFs from always_ff blocks
-static void processInstance(const slang::ast::InstanceSymbol& inst,
-                            const std::string& prefix,
-                            const std::string& primitive_name,
-                            ClockDatabase& clock_db,
-                            std::vector<std::unique_ptr<FFNode>>& ff_nodes,
-                            std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors) {
+static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
+                            const std::string& primitive_name, ClockDatabase& clock_db,
+                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
+                            std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks) {
     std::string inst_path = prefix.empty() ?
         std::string(inst.name) : prefix + "." + std::string(inst.name);
 
-    processMembers(inst.body, inst_path, inst_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors);
+    processMembers(inst.body, inst_path, inst_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
+                   floating_clocks);
 }
 
 // Walk members of any scope (InstanceBody, GenerateBlock, etc.)
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors) {
+                           std::vector<FFClassificationError>& errors, FloatingClockCandidates& floating_clocks) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
@@ -717,6 +790,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
             }
 
+            const slang::ast::ValueSymbol* open_clock = nullptr;
+            if (!assigned_vars.empty() && !multi_clock && (events.size() == 1 || !asyncLoadPath.empty()) &&
+                !ClockTreeAnalyzer::isResetName(sens.clock_name)) {
+                const auto event = std::ranges::find(events, sens.clock_path, &EventInfo::signal_path);
+                if (event != events.end() && event->symbol && event->is_scalar &&
+                    (event->is_posedge || event->is_negedge) && isOpenClockPort(*event->symbol))
+                    open_clock = event->symbol;
+            }
+
             if (assigned_vars.empty()) {
                 // Fallback: create a single FF node for the entire block.
                 // The body WAS walked but every LHS extraction produced
@@ -750,6 +832,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ff->primitive_name = primitive_name;
                     ff->module_path = module_path;
                     ff->location = block.location;
+                    if (open_clock)
+                        floating_clocks[open_clock].push_back(ff.get());
 
                     // Look up the slang VariableSymbol for `var_name` in
                     // the enclosing scope so we can record the bit width.
@@ -928,8 +1012,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff_nodes.push_back(std::move(ff));
             } else {
                 // Recurse into child instances (non-library cells)
-                processInstance(child_inst,
-                              inst_path, def_name, clock_db, ff_nodes, latch_warnings, errors);
+                processInstance(child_inst, inst_path, def_name, clock_db, ff_nodes, latch_warnings, errors,
+                                floating_clocks);
             }
         }
 
@@ -941,7 +1025,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 std::string gen_path = inst_path;
                 if (!gen_name.empty())
                     gen_path = inst_path + "." + gen_name;
-                processMembers(gen, gen_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors);
+                processMembers(gen, gen_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
+                               floating_clocks);
             }
         }
 
@@ -950,7 +1035,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             for (auto* entry : arr.entries) {
                 if (entry && !entry->isUninstantiated) {
                     processMembers(*entry, entry->getHierarchicalPath(), module_path, primitive_name, clock_db,
-                                   ff_nodes, latch_warnings, errors);
+                                   ff_nodes, latch_warnings, errors, floating_clocks);
                 }
             }
         }
@@ -959,15 +1044,17 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 
 void FFClassifier::analyze() {
     auto& root = compilation_.getRoot();
+    FloatingClockCandidates floating_clocks;
 
     for (auto& member : root.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& inst = member.as<slang::ast::InstanceSymbol>();
             auto& def = inst.getDefinition();
-            processInstance(inst,
-                          "", std::string(def.name), clock_db_, ff_nodes_, latch_warnings_, errors_);
+            processInstance(inst, "", std::string(def.name), clock_db_, ff_nodes_, latch_warnings_, errors_,
+                            floating_clocks);
         }
     }
+    confirmFloatingClocks(root, floating_clocks);
 }
 
 const std::vector<std::unique_ptr<FFNode>>& FFClassifier::getFFNodes() const {

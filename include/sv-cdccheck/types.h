@@ -211,6 +211,8 @@ struct FFNode {
     std::string async_reset_load_path;
     // Confirmed open child input feeding the flop clock through simple wiring.
     std::string floating_clock_source;
+    // A reset-high bit deasserts on the next source edge after going low.
+    bool active_low_self_clearing = false;
 };
 
 /// Synchronizer type

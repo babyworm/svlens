@@ -2011,10 +2011,14 @@ void SyncVerifier::detectFastToSlowPulse() {
         if (src_it == ff_by_path_.end())
             continue;
         const FFNode* src = src_it->second;
-        if (src->width != 1 || !src->fanin_populated || src->fanin_signals.empty())
+        if (src->width != 1 || !src->fanin_populated)
+            continue;
+        // An active-low pulse can load only constants, with its trigger in a guard.
+        const bool active_low_pulse = src->active_low_self_clearing && !ambiguous_ff_paths_.contains(c.source_signal);
+        if (src->fanin_signals.empty() && !active_low_pulse)
             continue;
         // Feedback can hold a level or encode a toggle. A proven self-clear
-        // still produces a one-cycle high, including an explicit "if (p)" clear.
+        // still produces a one-cycle pulse.
         const std::string leaf = leafOf(src->hier_path);
         const bool feedback = src->self_feedback || std::find(src->fanin_signals.begin(), src->fanin_signals.end(),
                                                               leaf) != src->fanin_signals.end();
@@ -2025,7 +2029,7 @@ void SyncVerifier::detectFastToSlowPulse() {
             std::any_of(src->capture_conditions.begin(), src->capture_conditions.end(), [&](const std::string& cond) {
                 return cond != reset_leaf && !ClockTreeAnalyzer::isResetName(cond);
             });
-        if ((feedback || gated) && !src->self_clearing)
+        if ((feedback || gated) && !src->self_clearing && !active_low_pulse)
             continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -2036,8 +2040,11 @@ void SyncVerifier::detectFastToSlowPulse() {
                            " cycle; the synchronizer may miss it. Use a toggle (pulse) synchronizer or a "
                            "req/ack handshake, or stretch the pulse.";
         c.rationale = "SDC periods make the source clock at least twice as fast as the destination clock, and ";
-        c.rationale += src->self_clearing ? "the source FF clears on the next source edge after going high."
-                                          : "the source FF is updated every cycle with no hold condition.";
+        if (active_low_pulse)
+            c.rationale += "the source FF returns high on the next source edge after going low.";
+        else
+            c.rationale += src->self_clearing ? "the source FF clears on the next source edge after going high."
+                                              : "the source FF is updated every cycle with no hold condition.";
     }
 }
 

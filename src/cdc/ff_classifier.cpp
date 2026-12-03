@@ -40,6 +40,7 @@ struct EventInfo {
     bool is_posedge = false;
     bool is_negedge = false;
     bool is_scalar = false;
+    bool has_iff = false;
 };
 
 static std::string eventSignalPath(const slang::ast::Expression& expr) {
@@ -72,6 +73,7 @@ static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
     }
     info.is_posedge = (sec.edge == slang::ast::EdgeKind::PosEdge);
     info.is_negedge = (sec.edge == slang::ast::EdgeKind::NegEdge);
+    info.has_iff = sec.iffCondition != nullptr;
     return info;
 }
 
@@ -591,6 +593,130 @@ static ResetBranches resetBranches(const slang::ast::Statement& stmt, const Even
                                                      : ResetBranches{cond->ifFalse, &cond->ifTrue};
 }
 
+struct BitTest {
+    const slang::ast::ValueSymbol* symbol = nullptr;
+    bool inverted = false;
+};
+
+static BitTest bitTest(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (!expr.type->isIntegral() || expr.type->getBitWidth() != 1)
+        return {};
+    const auto* operand = &expr.unwrapImplicitConversions();
+    const auto* unary = operand->as_if<UnaryExpression>();
+    if (unary && (unary->op == UnaryOperator::LogicalNot || unary->op == UnaryOperator::BitwiseNot))
+        operand = &unary->operand().unwrapImplicitConversions();
+    const auto* named = operand->as_if<NamedValueExpression>();
+    if (!named || (named->symbol.kind != SymbolKind::Variable && named->symbol.kind != SymbolKind::Net))
+        return {};
+    const auto& type = named->symbol.getType();
+    return type.isIntegral() && type.getBitWidth() == 1 ? BitTest{&named->symbol, unary != nullptr} : BitTest{};
+}
+
+static BitTest bitTest(const slang::ast::ConditionalStatement& cond) {
+    if (cond.conditions.size() != 1 || cond.conditions.front().pattern)
+        return {};
+    return bitTest(*cond.conditions.front().expr);
+}
+
+// A simple shared always_ff can write other registers alongside the pulse.
+// Reject multiple potential updates to the pulse or unsupported statements.
+static const slang::ast::Statement* pulseStatement(const slang::ast::Statement* stmt, const slang::ast::Symbol& reg) {
+    using namespace slang::ast;
+    if (!stmt)
+        return nullptr;
+    const auto& body = unwrapSingleStatement(*stmt);
+    const auto* list = body.as_if<StatementList>();
+    if (!list)
+        return &body;
+    const Statement* update = nullptr;
+    for (const auto* child : list->list) {
+        const auto& item = unwrapSingleStatement(*child);
+        const auto* expr = item.as_if<ExpressionStatement>();
+        const auto* assign = expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+        const auto* lhs = assign ? assign->left().as_if<NamedValueExpression>() : nullptr;
+        if (lhs && &lhs->symbol != &reg) {
+            if (const auto* rhs = wholeRegisterUpdate(item, lhs->symbol); rhs && isPureWiring(*rhs))
+                continue;
+        }
+        if (update)
+            return nullptr;
+        update = &item;
+    }
+    return update;
+}
+
+static bool isBitUpdate(const slang::ast::Statement* stmt, const slang::ast::Symbol& reg,
+                        slang::ast::EvalContext& context, bool bit) {
+    const auto* update = pulseStatement(stmt, reg);
+    const auto* rhs = update ? wholeRegisterUpdate(*update, reg) : nullptr;
+    const auto value = rhs ? rhs->eval(context) : slang::ConstantValue{};
+    return value.isInteger() && !value.hasUnknown() && value.integer().getBitWidth() == 1 &&
+           exactlyEqual(value.integer()[0], slang::logic_t(bit));
+}
+
+static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& reg,
+                           const SensitivityInfo& sensitivity, const std::vector<EventInfo>& events,
+                           const slang::ast::Symbol& owner) {
+    using namespace slang::ast;
+    if (!reg.getType().isIntegral() || std::ranges::any_of(events, &EventInfo::has_iff))
+        return false;
+    const auto clock = std::ranges::find(events, sensitivity.clock_path, &EventInfo::signal_path);
+    if (clock == events.end() || !clock->is_scalar || (!clock->is_posedge && !clock->is_negedge))
+        return false;
+    const auto* outer = unwrapSingleStatement(stmt).as_if<ConditionalStatement>();
+    if (!outer)
+        return false;
+    const auto reset = bitTest(*outer);
+    if (!reset.symbol || reset.symbol == &reg || reset.symbol->getHierarchicalPath() == sensitivity.clock_path)
+        return false;
+
+    ResetBranches branches;
+    if (events.size() == 2 && sensitivity.reset_is_async) {
+        const auto event = std::ranges::find(events, reset.symbol, &EventInfo::symbol);
+        if (event == events.end() || event->signal_path != sensitivity.reset_path ||
+            (!event->is_posedge && !event->is_negedge))
+            return false;
+        branches = resetBranches(stmt, *event);
+    } else if (events.size() == 1 && ClockTreeAnalyzer::isResetName(std::string(reset.symbol->name))) {
+        branches = {&outer->ifTrue, outer->ifFalse};
+    }
+
+    EvalContext context(owner);
+    if (!isBitUpdate(branches.asserted, reg, context, true))
+        return false;
+    const auto* update = pulseStatement(branches.released, reg);
+    if (!update)
+        return false;
+    const auto runtimeControl = [&](BitTest test) {
+        return test.symbol && test.symbol != &reg && test.symbol != reset.symbol &&
+               test.symbol->getHierarchicalPath() != sensitivity.clock_path;
+    };
+    if (const auto* cond = update->as_if<ConditionalStatement>()) {
+        const auto test = bitTest(*cond);
+        if (test.symbol != &reg)
+            return false;
+        const auto* low = test.inverted ? &cond->ifTrue : cond->ifFalse;
+        const auto* high = pulseStatement(test.inverted ? cond->ifFalse : &cond->ifTrue, reg);
+        if (!high || !isBitUpdate(low, reg, context, true))
+            return false;
+        if (const auto* rhs = wholeRegisterUpdate(*high, reg))
+            return runtimeControl(bitTest(*rhs));
+        const auto* trigger = high->as_if<ConditionalStatement>();
+        return trigger && runtimeControl(bitTest(*trigger)) && isBitUpdate(&trigger->ifTrue, reg, context, false) &&
+               (!trigger->ifFalse || isBitUpdate(trigger->ifFalse, reg, context, true));
+    }
+
+    const auto* rhs = wholeRegisterUpdate(*update, reg);
+    const auto* binary = rhs ? rhs->unwrapImplicitConversions().as_if<BinaryExpression>() : nullptr;
+    if (!binary || (binary->op != BinaryOperator::BinaryOr && binary->op != BinaryOperator::LogicalOr))
+        return false;
+    const auto left = bitTest(binary->left());
+    const auto right = bitTest(binary->right());
+    return (left.symbol == &reg && left.inverted && runtimeControl(right)) ||
+           (right.symbol == &reg && right.inverted && runtimeControl(left));
+}
+
 static std::optional<FreeRunningUpdate> freeRunningUpdate(const slang::ast::Statement& stmt,
                                                           const slang::ast::VariableSymbol& reg,
                                                           const SensitivityInfo& sensitivity,
@@ -1095,6 +1221,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     if (reg && ff->width == 1 && !ff->load_guards.empty() &&
                         (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
                         ff->self_clearing = updateWhenHigh(*inner_stmt, *reg) == HighBitUpdate::Clear;
+                    if (reg && ff->width == 1 && !multi_clock &&
+                        (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
+                        ff->active_low_self_clearing =
+                            activeLowPulse(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block);
                     if (reg && referencesSelf(ff->fanin_signals) &&
                         reg->as<slang::ast::VariableSymbol>().getType().isIntegral()) {
                         ff->reset_decode_update =

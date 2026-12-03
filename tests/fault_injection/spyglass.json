@@ -3645,6 +3645,39 @@
     "control": "triage/triage-fast-slow-pulse/pulse4.sv",
     "expected_finding": "cdc:CAUTION:Ac_cdc01a",
     "sdc": "triage/triage-fast-slow-pulse/c.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_one_shot",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_one_shot_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_one_shot_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_feedback",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_feedback_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_feedback_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_synchronous_reset",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_synchronous_reset_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_synchronous_reset_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
    }
   ]
  },

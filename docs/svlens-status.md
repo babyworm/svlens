@@ -4,7 +4,7 @@ Updated December 4, 2026
 
 ## December 4 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 234
+The default CLI passes 249 public-tool mutant/control comparisons and 237
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -48,6 +48,13 @@ unbuffered payload through same-width, single-driver continuous aliases.
 The injected faults release the request before ACK and change the payload
 during an ACK wait. A separate control holds the changing payload lane
 with a stronger driver to check that it is excluded from alias tracing.
+
+`Ac_cdc01a` also detects one-cycle active-low pulses from supported
+reset-high registers feeding a two- or three-stage synchronizer. The check
+uses SDC periods for asynchronous clocks with a destination period at
+least twice the source period. In simulation, the destination missed
+the injected conditional and feedback pulses at the tested clock phase.
+Held, toggled, and overridden updates serve as controls.
 
 ## Verification scope
 

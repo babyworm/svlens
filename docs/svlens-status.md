@@ -1,10 +1,10 @@
 # svlens Implementation Status
 
-Updated December 2, 2026
+Updated December 4, 2026
 
-## December 2 verification
+## December 4 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 231
+The default CLI passes 249 public-tool mutant/control comparisons and 234
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -42,6 +42,12 @@ is traced back to the open port. For supported conditional ACK polarity
 errors, the CDC report includes a caller input valuation. Opt-in SVA can
 check that a request stays asserted until acknowledgment on a verified
 `prim_sync_reqack` crossing.
+
+`Ac_handshake01` and `Ac_handshake02` also trace the caller's request and
+unbuffered payload through same-width, single-driver continuous aliases.
+The injected faults release the request before ACK and change the payload
+during an ACK wait. A separate control holds the changing payload lane
+with a stronger driver to check that it is excluded from alias tracing.
 
 ## Verification scope
 

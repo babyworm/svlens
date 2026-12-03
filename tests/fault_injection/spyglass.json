@@ -3734,6 +3734,36 @@
     "top": "top",
     "expected_finding": "cdc:CAUTION:Ac_datahold01a",
     "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake01_request_alias",
+    "rule": "Ac_handshake01",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake01_request_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake01_request_alias_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake01",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_alias",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_alias_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_partial_driver",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_partial_driver_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
    }
   ]
  },

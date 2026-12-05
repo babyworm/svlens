@@ -137,8 +137,9 @@ const slang::ast::ValueSymbol* directBit(const slang::ast::Expression& expr) {
 
 class ReqAckDrivers {
 public:
-    ReqAckDrivers(const slang::ast::InstanceSymbol& top, const sv_cdccheck::ClockDatabase& clocks, bool inputWitnesses)
-        : top_(top), clocks_(clocks), inputWitnesses_(inputWitnesses) {}
+    ReqAckDrivers(const slang::ast::RootSymbol& root, const slang::ast::InstanceSymbol& top,
+                  const sv_cdccheck::ClockDatabase& clocks, bool inputWitnesses)
+        : root_(root), top_(top), clocks_(clocks), inputWitnesses_(inputWitnesses) {}
 
     const slang::ast::Expression* findContinuousDriver(const slang::ast::ValueSymbol& signal) {
         auto [entry, inserted] = bySignal_.try_emplace(&signal, nullptr);
@@ -153,7 +154,7 @@ public:
         while (signal && signal->getType().isIntegral() && signal->getType().getBitWidth() == width &&
                visited.insert(signal).second) {
             if (const auto entry = registers.find(signal->getHierarchicalPath()); entry != registers.end())
-                return entry->second;
+                return entry->second && !driverInventory().mayBackdrive(*signal) ? entry->second : nullptr;
 
             // Only a whole-value rename preserves the source register's update.
             const auto* driver = findContinuousDriver(*signal);
@@ -185,6 +186,7 @@ public:
     }
 
 private:
+    const slang::ast::RootSymbol& root_;
     const slang::ast::InstanceSymbol& top_;
     const sv_cdccheck::ClockDatabase& clocks_;
     bool inputWitnesses_;
@@ -192,7 +194,7 @@ private:
 
     const connect::InputDrivers& driverInventory() {
         if (!drivers_)
-            drivers_.emplace().collect(top_);
+            drivers_.emplace().collect(root_);
         return *drivers_;
     }
     std::unordered_map<const slang::ast::ValueSymbol*, const slang::ast::Expression*> bySignal_;
@@ -1057,9 +1059,10 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         if (!inserted)
             entry->second = nullptr;
     }
-    for (const auto* top : compilation.getRoot().topInstances) {
+    const auto& root = compilation.getRoot();
+    for (const auto* top : root.topInstances) {
         if (top && top->name == opts.topModule) {
-            ReqAckDrivers drivers(*top, clockDb, ackInputWitnesses);
+            ReqAckDrivers drivers(root, *top, clockDb, ackInputWitnesses);
             appendNamedReqackReviews(top->body, std::string(top->name), clockDb, registers, drivers, crossings,
                                      reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), clockDb, crossings, fifoSequence);

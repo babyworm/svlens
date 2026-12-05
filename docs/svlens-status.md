@@ -1,10 +1,10 @@
 # svlens Implementation Status
 
-Updated December 4, 2026
+Updated December 6, 2026
 
-## December 4 verification
+## December 6 verification
 
-The default CLI passes 249 public-tool mutant/control comparisons and 237
+The default CLI passes 249 public-tool mutant/control comparisons and 246
 structural comparisons. Regression coverage includes case-arm captures,
 floating child inputs, generated clocks and drivers, computed interface
 members, guarded data captures, input-delay reach, fast-to-slow one-shots,
@@ -48,13 +48,23 @@ unbuffered payload through same-width, single-driver continuous aliases.
 The injected faults release the request before ACK and change the payload
 during an ACK wait. A separate control holds the changing payload lane
 with a stronger driver to check that it is excluded from alias tracing.
+Clocking outputs and compilation-unit procedural overrides also end the
+single-driver proof. A dynamic-slice fixture exercises driver collection
+through a compilation-unit function.
 
 `Ac_cdc01a` also detects one-cycle active-low pulses from supported
 reset-high registers feeding a two- or three-stage synchronizer. The check
 uses SDC periods for asynchronous clocks with a destination period at
 least twice the source period. In simulation, the destination missed
 the injected conditional and feedback pulses at the tested clock phase.
-Held, toggled, and overridden updates serve as controls.
+In a 20-phase simulation sweep, each injected pulse was missed in 16
+phases and the held controls crossed in all 20. The one-cycle proof
+requires a single writing process and accounts for directly tied event
+and reset controls. A synchronous reset can appear in either branch.
+
+The 15 focused request, payload and active-low pulse pairs each produce
+one caution for the expected rule on the injected variant and zero on
+its control. Release and AddressSanitizer builds pass the full catalogs.
 
 ## Verification scope
 
@@ -77,6 +87,9 @@ Held, toggled, and overridden updates serve as controls.
 
 - Handshake liveness, general data stability, and loss-free transfer across
   all legal state sequences require temporal properties and assumptions.
+- Active-low pulse classification covers direct one-bit controls and
+  local constant drivers. Compound guards, register-driven enables and
+  unreachable competing writes can leave the classification undecided.
 - Proving FIFO overflow or underflow requires reachability and occupancy
   analysis across both clock domains.
 - Physical glitch width, reset minimum pulse width, clock skew, jitter and

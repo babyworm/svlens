@@ -3678,6 +3678,61 @@
     "expected_finding": "cdc:CAUTION:Ac_cdc01a",
     "require_clean_control": true,
     "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_idle_event",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_idle_event_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_idle_event_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_idle_feedback",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_idle_feedback_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_idle_feedback_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_held_reset",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_held_reset_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_held_reset_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_force_override",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_one_shot_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_force_override_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
+   },
+   {
+    "id": "Ac_cdc01a_active_low_release_first",
+    "rule": "Ac_cdc01a",
+    "family": "fast-slow-pulse",
+    "top": "top",
+    "mutant": "spyglass/cdc/Ac_cdc01a_active_low_release_first_mutant.sv",
+    "control": "spyglass/cdc/Ac_cdc01a_active_low_release_first_control.sv",
+    "expected_finding": "cdc:CAUTION:Ac_cdc01a",
+    "require_clean_control": true,
+    "sdc": "spyglass/cdc/Ac_cdc01a_active_low.sdc"
    }
   ]
  },
@@ -3794,6 +3849,46 @@
     "family": "CDC",
     "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
     "control": "spyglass/cdc/Ac_handshake02_payload_partial_driver_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_clocking_output",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_clocking_output_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_unit_force_alias",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_unit_force_alias_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_unit_force_register",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_alias_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_unit_force_register_control.sv",
+    "top": "top",
+    "expected_finding": "cdc:CAUTION:Ac_handshake02",
+    "require_clean_control": true
+   },
+   {
+    "id": "Ac_handshake02_payload_unit_dynamic_slice",
+    "rule": "Ac_handshake02",
+    "family": "CDC",
+    "mutant": "spyglass/cdc/Ac_handshake02_payload_unit_dynamic_slice_mutant.sv",
+    "control": "spyglass/cdc/Ac_handshake02_payload_unit_dynamic_slice_control.sv",
     "top": "top",
     "expected_finding": "cdc:CAUTION:Ac_handshake02",
     "require_clean_control": true

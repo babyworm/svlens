@@ -9,10 +9,19 @@ namespace connect {
 using namespace slang::ast;
 
 void InputDrivers::collect(const InstanceSymbol& top) {
+    collectScope(top);
+}
+
+void InputDrivers::collect(const RootSymbol& root) {
+    collectScope(root);
+}
+
+void InputDrivers::collectScope(const Symbol& scope) {
     writes_.clear();
     backdriven_.clear();
     memberWrites_.clear();
     const InstanceBodySymbol* owner = nullptr;
+    const ProceduralBlockSymbol* process = nullptr;
     // Net ports can collapse electrically. A writer on the receiving end
     // invalidates directional substitution, including through nested ports.
     struct NetPort {
@@ -22,7 +31,10 @@ void InputDrivers::collect(const InstanceSymbol& top) {
         const PortSymbol* formal;
     };
     std::vector<NetPort> netPorts;
-    EvalContext context(top);
+    // The root is itself a scope and has no enclosing scope.
+    const auto* root = scope.as_if<RootSymbol>();
+    EvalContext context(root ? ASTContext(*root, LookupLocation::max)
+                             : ASTContext(*scope.getParentScope(), LookupLocation::after(scope)));
     slang::BumpAllocator scratch;
     auto targets = [&](const Expression& target, auto&& visit) {
         LSPUtilities::expandIndirectLSPs(scratch, target, context,
@@ -33,9 +45,13 @@ void InputDrivers::collect(const InstanceSymbol& top) {
     };
     auto mark = [&](const Expression& target) {
         targets(target, [&](const ValueSymbol& symbol, const Expression& lsp) {
-            auto& sites = writes_[&symbol];
-            if (std::find(sites.begin(), sites.end(), &target) == sites.end())
-                sites.push_back(&target);
+            auto& writes = writes_[&symbol];
+            if (writes.sites.empty())
+                writes.process = process;
+            else if (writes.process != process)
+                writes.process = nullptr;
+            if (std::find(writes.sites.begin(), writes.sites.end(), &target) == writes.sites.end())
+                writes.sites.push_back(&target);
             const auto* body = symbol.getParentScope()->getContainingInstance();
             const auto& type = symbol.getType();
             if (!body || body->getDefinition().definitionKind != DefinitionKind::Interface || !type.isIntegral() ||
@@ -49,10 +65,19 @@ void InputDrivers::collect(const InstanceSymbol& top) {
         });
     };
 
+    auto blockDrive = [&](const Expression& target) {
+        targets(target, [&](const ValueSymbol& symbol, const Expression&) { backdriven_.insert(&symbol); });
+    };
     auto visitor = makeVisitor(
         [&](auto& self, const GenerateBlockSymbol& block) {
             if (!block.isUninstantiated)
                 self.visitDefault(block);
+        },
+        [&](auto& self, const ProceduralBlockSymbol& block) {
+            const auto* enclosing = process;
+            process = &block;
+            self.visitDefault(block);
+            process = enclosing;
         },
         [&](auto& self, const AssignmentExpression& assign) {
             mark(assign.left());
@@ -96,9 +121,22 @@ void InputDrivers::collect(const InstanceSymbol& top) {
         [&](auto& self, const PrimitiveInstanceSymbol& prim) {
             if (prim.primitiveType.primitiveKind == PrimitiveSymbol::BiDiSwitch) {
                 for (const auto* expr : prim.getPortConnections())
-                    targets(*expr, [&](const ValueSymbol& s, const Expression&) { backdriven_.insert(&s); });
+                    blockDrive(*expr);
             }
             self.visitDefault(prim);
+        },
+        [&](auto& self, const ClockVarSymbol& clockVar) {
+            if (clockVar.direction != ArgumentDirection::In)
+                if (const auto* target = clockVar.getInitializer()) {
+                    mark(*target);
+                    blockDrive(*target);
+                }
+            self.visitDefault(clockVar);
+        },
+        [&](auto& self, const ProceduralAssignStatement& stmt) {
+            if (const auto* assign = stmt.assignment.as_if<AssignmentExpression>())
+                blockDrive(assign->left());
+            self.visitDefault(stmt);
         },
         [&](auto& self, const CallExpression& call) {
             if (!call.isSystemCall()) {
@@ -119,7 +157,7 @@ void InputDrivers::collect(const InstanceSymbol& top) {
             for (const auto* net : alias.getNetReferences())
                 mark(*net);
         });
-    top.visit(visitor);
+    scope.visit(visitor);
     std::unordered_map<const ValueSymbol*, std::vector<const ValueSymbol*>> upstream;
     for (const auto& [sender, receiver, binding, formal] : netPorts) {
         upstream[receiver].push_back(sender);
@@ -148,8 +186,13 @@ void InputDrivers::collect(const InstanceSymbol& top) {
 
 std::span<const Expression* const> InputDrivers::writes(const ValueSymbol& symbol) const {
     if (auto it = writes_.find(&symbol); it != writes_.end())
-        return it->second;
+        return it->second.sites;
     return {};
+}
+
+bool InputDrivers::writtenOnlyBy(const ValueSymbol& symbol, const ProceduralBlockSymbol& process) const {
+    const auto it = writes_.find(&symbol);
+    return it != writes_.end() && it->second.process == &process && !mayBackdrive(symbol);
 }
 
 std::vector<bool> InputDrivers::ownedMemberBits(const ValueSymbol& symbol, const InstanceBodySymbol& owner) const {

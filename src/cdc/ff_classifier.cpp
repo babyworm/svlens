@@ -427,6 +427,92 @@ private:
     }
 };
 
+std::optional<bool> knownBit(const Expression& expr, EvalContext& context) {
+    const auto value = expr.eval(context);
+    if (!value.isInteger() || value.hasUnknown() || value.integer().getBitWidth() != 1)
+        return std::nullopt;
+    return exactlyEqual(value.integer()[0], slang::logic_t(true));
+}
+
+class StablePulseControls {
+public:
+    explicit StablePulseControls(const RootSymbol& root) : root_(root) {}
+
+    std::optional<bool> value(const ValueSymbol& signal) {
+        auto [entry, inserted] = values_.try_emplace(&signal);
+        if (inserted)
+            entry->second = findValue(signal);
+        return entry->second;
+    }
+
+    bool isOnlyWriter(const ValueSymbol& signal, const ProceduralBlockSymbol& process) {
+        return drivers().writtenOnlyBy(signal, process);
+    }
+
+private:
+    const RootSymbol& root_;
+    std::optional<connect::InputDrivers> drivers_;
+    std::unordered_map<const ValueSymbol*, std::optional<bool>> values_;
+
+    const connect::InputDrivers& drivers() {
+        if (!drivers_)
+            drivers_.emplace().collect(root_);
+        return *drivers_;
+    }
+
+    std::optional<bool> findValue(const ValueSymbol& signal) {
+        // Limit the proof to a local declaration or its own plain continuous
+        // driver. Ports can introduce drivers outside the declaring scope.
+        if (signal.getFirstPortBackref())
+            return std::nullopt;
+        const auto* initializer = signal.getInitializer();
+        const auto* rhs = initializer;
+        if (const auto* net = signal.as_if<NetSymbol>()) {
+            const auto kind = net->netType.netKind;
+            const auto [strength0, strength1] = net->getDriveStrength();
+            if ((kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire) || net->getDelay() ||
+                strength0 || strength1)
+                return std::nullopt;
+            if (!rhs)
+                rhs = continuousValue(*net);
+        } else {
+            const auto& var = signal.as<VariableSymbol>();
+            if (!var.flags.has(VariableFlags::Const) || var.lifetime != VariableLifetime::Static)
+                return std::nullopt;
+        }
+        if (!rhs)
+            return std::nullopt;
+        EvalContext context(signal);
+        const auto bit = knownBit(*rhs, context);
+        if (!bit || drivers().mayBackdrive(signal) || (initializer && !drivers().writes(signal).empty()))
+            return std::nullopt;
+        return bit;
+    }
+
+    const Expression* continuousValue(const NetSymbol& net) {
+        const auto writes = drivers().writes(net);
+        if (writes.size() != 1 || !writes.front()->as_if<NamedValueExpression>())
+            return nullptr;
+        for (const auto& drive : net.getParentScope()->membersOfType<ContinuousAssignSymbol>()) {
+            const auto* assign = drive.getAssignment().as_if<AssignmentExpression>();
+            if (!assign || &assign->left() != writes.front())
+                continue;
+            const auto [strength0, strength1] = drive.getDriveStrength();
+            if (!drive.getDelay() && !assign->timingControl && !strength0 && !strength1)
+                return &assign->right();
+            break;
+        }
+        return nullptr;
+    }
+};
+
+struct FFSourceChecks {
+    explicit FFSourceChecks(const RootSymbol& root) : floatingClocks(root), stablePulseControls(root) {}
+
+    OpenClockFinder floatingClocks;
+    StablePulseControls stablePulseControls;
+};
+
 } // namespace
 
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
@@ -650,14 +736,12 @@ static bool isBitUpdate(const slang::ast::Statement* stmt, const slang::ast::Sym
                         slang::ast::EvalContext& context, bool bit) {
     const auto* update = pulseStatement(stmt, reg);
     const auto* rhs = update ? wholeRegisterUpdate(*update, reg) : nullptr;
-    const auto value = rhs ? rhs->eval(context) : slang::ConstantValue{};
-    return value.isInteger() && !value.hasUnknown() && value.integer().getBitWidth() == 1 &&
-           exactlyEqual(value.integer()[0], slang::logic_t(bit));
+    return rhs && knownBit(*rhs, context) == bit;
 }
 
 static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::VariableSymbol& reg,
                            const SensitivityInfo& sensitivity, const std::vector<EventInfo>& events,
-                           const slang::ast::Symbol& owner) {
+                           const slang::ast::ProceduralBlockSymbol& owner, StablePulseControls& stableControls) {
     using namespace slang::ast;
     if (!reg.getType().isIntegral() || std::ranges::any_of(events, &EventInfo::has_iff))
         return false;
@@ -671,6 +755,7 @@ static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::
     if (!reset.symbol || reset.symbol == &reg || reset.symbol->getHierarchicalPath() == sensitivity.clock_path)
         return false;
 
+    EvalContext context(owner);
     ResetBranches branches;
     if (events.size() == 2 && sensitivity.reset_is_async) {
         const auto event = std::ranges::find(events, reset.symbol, &EventInfo::symbol);
@@ -680,17 +765,24 @@ static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::
         branches = resetBranches(stmt, *event);
     } else if (events.size() == 1 && ClockTreeAnalyzer::isResetName(std::string(reset.symbol->name))) {
         branches = {&outer->ifTrue, outer->ifFalse};
+        if (!isBitUpdate(branches.asserted, reg, context, true))
+            std::swap(branches.asserted, branches.released);
     }
 
-    EvalContext context(owner);
     if (!isBitUpdate(branches.asserted, reg, context, true))
         return false;
     const auto* update = pulseStatement(branches.released, reg);
     if (!update)
         return false;
-    const auto runtimeControl = [&](BitTest test) {
+    const auto canBe = [&](BitTest test, bool exprValue) {
+        const auto value = stableControls.value(*test.symbol);
+        return !value || (*value != test.inverted) == exprValue;
+    };
+    const bool releaseWhenTrue = branches.released == &outer->ifTrue;
+    const auto canTrigger = [&](BitTest test, bool exprValue) {
         return test.symbol && test.symbol != &reg && test.symbol != reset.symbol &&
-               test.symbol->getHierarchicalPath() != sensitivity.clock_path;
+               test.symbol->getHierarchicalPath() != sensitivity.clock_path && canBe(test, exprValue) &&
+               canBe(reset, releaseWhenTrue) && stableControls.isOnlyWriter(reg, owner);
     };
     if (const auto* cond = update->as_if<ConditionalStatement>()) {
         const auto test = bitTest(*cond);
@@ -701,10 +793,11 @@ static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::
         if (!high || !isBitUpdate(low, reg, context, true))
             return false;
         if (const auto* rhs = wholeRegisterUpdate(*high, reg))
-            return runtimeControl(bitTest(*rhs));
+            return canTrigger(bitTest(*rhs), false);
         const auto* trigger = high->as_if<ConditionalStatement>();
-        return trigger && runtimeControl(bitTest(*trigger)) && isBitUpdate(&trigger->ifTrue, reg, context, false) &&
-               (!trigger->ifFalse || isBitUpdate(trigger->ifFalse, reg, context, true));
+        return trigger && isBitUpdate(&trigger->ifTrue, reg, context, false) &&
+               (!trigger->ifFalse || isBitUpdate(trigger->ifFalse, reg, context, true)) &&
+               canTrigger(bitTest(*trigger), true);
     }
 
     const auto* rhs = wholeRegisterUpdate(*update, reg);
@@ -713,8 +806,8 @@ static bool activeLowPulse(const slang::ast::Statement& stmt, const slang::ast::
         return false;
     const auto left = bitTest(binary->left());
     const auto right = bitTest(binary->right());
-    return (left.symbol == &reg && left.inverted && runtimeControl(right)) ||
-           (right.symbol == &reg && right.inverted && runtimeControl(left));
+    return (left.symbol == &reg && left.inverted && canTrigger(right, false)) ||
+           (right.symbol == &reg && right.inverted && canTrigger(left, false));
 }
 
 static std::optional<FreeRunningUpdate> freeRunningUpdate(const slang::ast::Statement& stmt,
@@ -942,30 +1035,30 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
 static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
                             const std::string& primitive_name, ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks);
+                            std::vector<FFClassificationError>& errors, FFSourceChecks& source_checks);
 
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks);
+                           std::vector<FFClassificationError>& errors, FFSourceChecks& source_checks);
 
 // Walk an instance and extract FFs from always_ff blocks
 static void processInstance(const slang::ast::InstanceSymbol& inst, const std::string& prefix,
                             const std::string& primitive_name, ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                            std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks) {
+                            std::vector<FFClassificationError>& errors, FFSourceChecks& source_checks) {
     std::string inst_path = prefix.empty() ?
         std::string(inst.name) : prefix + "." + std::string(inst.name);
 
     processMembers(inst.body, inst_path, inst_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
-                   floating_clocks);
+                   source_checks);
 }
 
 // Walk members of any scope (InstanceBody, GenerateBlock, etc.)
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
-                           std::vector<FFClassificationError>& errors, OpenClockFinder& floating_clocks) {
+                           std::vector<FFClassificationError>& errors, FFSourceChecks& source_checks) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
@@ -1113,7 +1206,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 const auto event = std::ranges::find(events, sens.clock_path, &EventInfo::signal_path);
                 if (event != events.end() && event->symbol && event->is_scalar &&
                     (event->is_posedge || event->is_negedge)) {
-                    if (const auto* source = floating_clocks.find(*event->symbol))
+                    if (const auto* source = source_checks.floatingClocks.find(*event->symbol))
                         open_clock = source->getHierarchicalPath();
                 }
             }
@@ -1224,7 +1317,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     if (reg && ff->width == 1 && !multi_clock &&
                         (referencesSelf(ff->fanin_signals) || referencesSelf(ff->capture_conditions)))
                         ff->active_low_self_clearing =
-                            activeLowPulse(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block);
+                            activeLowPulse(*inner_stmt, reg->as<slang::ast::VariableSymbol>(), sens, events, block,
+                                           source_checks.stablePulseControls);
                     if (reg && referencesSelf(ff->fanin_signals) &&
                         reg->as<slang::ast::VariableSymbol>().getType().isIntegral()) {
                         ff->reset_decode_update =
@@ -1335,7 +1429,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             } else {
                 // Recurse into child instances (non-library cells)
                 processInstance(child_inst, inst_path, def_name, clock_db, ff_nodes, latch_warnings, errors,
-                                floating_clocks);
+                                source_checks);
             }
         }
 
@@ -1348,7 +1442,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 if (!gen_name.empty())
                     gen_path = inst_path + "." + gen_name;
                 processMembers(gen, gen_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
-                               floating_clocks);
+                               source_checks);
             }
         }
 
@@ -1357,7 +1451,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             for (auto* entry : arr.entries) {
                 if (entry && !entry->isUninstantiated) {
                     processMembers(*entry, entry->getHierarchicalPath(), module_path, primitive_name, clock_db,
-                                   ff_nodes, latch_warnings, errors, floating_clocks);
+                                   ff_nodes, latch_warnings, errors, source_checks);
                 }
             }
         }
@@ -1366,14 +1460,14 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 
 void FFClassifier::analyze() {
     auto& root = compilation_.getRoot();
-    OpenClockFinder floating_clocks(root);
+    FFSourceChecks source_checks(root);
 
     for (auto& member : root.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& inst = member.as<slang::ast::InstanceSymbol>();
             auto& def = inst.getDefinition();
             processInstance(inst, "", std::string(def.name), clock_db_, ff_nodes_, latch_warnings_, errors_,
-                            floating_clocks);
+                            source_checks);
         }
     }
 }

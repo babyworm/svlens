@@ -147,7 +147,7 @@ TEST_CASE("CDC CrossingDetector: SDC false path excludes timing, not synchroniza
     REQUIRE(crossings.size() == 2);
     CHECK(crossings[0].category == ViolationCategory::Violation);
     CHECK(crossings[0].severity == Severity::High);
-    CHECK(crossings[0].waive_reason.empty());
+    CHECK_FALSE(crossings[0].waiver.has_value());
     CHECK(crossings[0].rationale.find("set_false_path") != std::string::npos);
     CHECK(crossings[1].category == ViolationCategory::Violation);
     CHECK(crossings[1].rationale.find("set_false_path") == std::string::npos);
@@ -247,7 +247,7 @@ TEST_CASE("CDC CrossingDetector: exclusive clock groups require CDC mode review"
         REQUIRE(crossings.size() == 1);
         CHECK(crossings[0].category == ViolationCategory::Caution);
         CHECK(crossings[0].severity == Severity::Medium);
-        CHECK(crossings[0].waive_reason.empty());
+        CHECK_FALSE(crossings[0].waiver.has_value());
         CHECK(crossings[0].rationale.find("mode") != std::string::npos);
     }
 }

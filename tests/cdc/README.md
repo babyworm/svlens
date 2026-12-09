@@ -39,12 +39,28 @@ anyway) on every rule.
 | `Ac_cdc06` | FF-generated async reset crossing requiring deassertion review | `19_missing_reset_sync` (1 CAUT), `inverted_reset_alias` (runner CAUT) | `30_neg_ac_cdc06_synced_reset` (1 INFO); conditional/overwritten inversion unit tests stay unresolved |
 | `Ac_cdc11` | source signal crosses to multiple async domains | `20_fanout_mixed_sync` (1 VIOL + 1 CAUT) | `03_two_ff_sync` (1 INFO, single dest) |
 | `Ac_cdc04` | wide-bus crossing without gray code or handshake | `15_bus_cdc_no_gray` (1 CAUT) | `32_neg_ac_cdc04_single_bit` (1 INFO) |
-| `Ac_cdc05` | flop clock driven by combinational expression (raw mux without glitch-free primitive or SDC declaration) | `21_clock_mux` (1 VIOL) | `34_neg_ac_cdc05_safe_mux_cell` (registered safe cell via `--glitch-free-mux-cell`, 0/0/0), `35_neg_ac_cdc05_sdc_clock_mux` (SDC `create_generated_clock`, 0/0/0) |
+| `Ac_cdc05` | flop clock driven by combinational expression (raw mux without glitch-free primitive or SDC declaration), or by a `sel ? a : b` mux inside a child instance | `21_clock_mux` (1 VIOL), `usage/submodule_clock_mux` (CLI test, 1 VIOL) | `34_neg_ac_cdc05_safe_mux_cell` (registered safe cell via `--glitch-free-mux-cell`, 0/0/0; 1 VIOL without the flag, checked by `test_cdc_cli_usage.sh`), `35_neg_ac_cdc05_sdc_clock_mux` (SDC `create_generated_clock`, 0/0/0) |
 
 The `27`-`30` fixtures are minimal mirrors of their positive
 counterparts -- same structural shape, just with the issue removed --
 so a regression that re-introduces a false positive on those patterns
 will fail the golden immediately.
+
+## CLI usage fixtures (`usage/`)
+
+`tests/cdc/usage/` holds small designs used only by `tests/test_cdc_cli_usage.sh`
+(ctest `cdc_cli_usage`), which checks the command-line contract rather than
+golden counts: exit 255 for usage/input/write errors, strict `--sdc`,
+`--clock-yaml`, `--waiver` and `--cdc-config` loading, `-q` output, waiver
+provenance, `--sync-cell` (`sync_cell.sv`), `--glitch-free-mux-cell`
+(`submodule_clock_mux.sv`), and `-v <libfile>` forwarding (`lib_user.sv` +
+`lib_cell.sv`). It also covers `--sync-stages` counting the real chain length
+(`sync_stage_count.sv`: a 4-FF chain and 3/4-stage shift-register syncs),
+parameter-selected clocks that are not Ac_cdc05 muxes
+(`param_clock_select.sv`), a top named like a built-in sync cell that keeps
+its VIOLATION (`top_named_sync.sv`), SDC pins inside generate-for entries
+(`generate_pins.sv`), and the 254 cap on the findings exit code
+(`many_violations.sv`).
 
 ## "No false positive" guards
 

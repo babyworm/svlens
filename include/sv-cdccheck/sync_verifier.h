@@ -21,8 +21,18 @@ public:
     void analyze();
 
     /// Set minimum required synchronizer stages (default: 2).
-    /// A crossing with fewer stages than required is not downgraded to INFO.
+    /// Every recognized flop-chain synchronizer (2-FF/3-FF, and the gray-code,
+    /// async-FIFO pointer, handshake, pulse and Johnson classifications built
+    /// on such a chain) whose counted stages fall short is a VIOLATION (it
+    /// counts toward the exit code). Sync cells and mux-sync data paths have
+    /// no counted chain and are not checked.
     void setRequiredStages(int n) { required_stages_ = n; }
+
+    /// Hierarchical paths of instances of registered synchronizer cells
+    /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
+    /// whose destination FF lies inside one of them, and that no structural
+    /// pattern already explains, is treated as synchronized (SyncType::SyncCell).
+    void setSyncCellInstances(std::vector<std::string> paths) { sync_cell_instances_ = std::move(paths); }
 
 private:
     std::vector<CrossingReport>& crossings_;
@@ -32,6 +42,17 @@ private:
 
     /// Check if dest FF is the start of a 2-FF or 3-FF sync chain
     SyncType detectSyncPattern(const FFNode* dest_ff) const;
+
+    /// Flop stages of the chain that starts at `first`: its own width when it
+    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus every
+    /// same-domain single-source flop that follows it.
+    int countSyncStages(const FFNode* first) const;
+
+    /// `q <= {q[N-2:0], d}` signature: width >= 2 and fanin {own leaf, one other}.
+    static bool isSelfShiftRegister(const FFNode* ff);
+
+    /// True when the crossing has a counted chain shorter than required_stages_.
+    bool missesRequiredStages(const CrossingReport& crossing) const;
 
     /// Find downstream FF connected to given FF in the same domain
     const FFNode* findNextFF(const FFNode* ff) const;
@@ -97,9 +118,20 @@ private:
     /// Post-processing: detect quasi-static signals [Ac_cdc12]
     void detectQuasiStaticSignals();
 
+    /// Final pass: a counted chain shorter than required_stages_ is a
+    /// VIOLATION whatever a later phase re-labelled it as, and its
+    /// recommendation states the shortfall.
+    void enforceRequiredStages();
+
+    /// Registered sync-cell instance containing `signal`, or nullptr.
+    const std::string* enclosingSyncCell(const std::string& signal) const;
+
     int info_counter_ = 0;
     int caution_counter_ = 0;
+    int violation_counter_ = 0;
+    std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
+    std::vector<std::string> sync_cell_instances_;
 
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;

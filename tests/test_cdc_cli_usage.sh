@@ -1,0 +1,353 @@
+#!/bin/bash
+# CLI regressions for the cdc usage review (exit-code contract, strict input
+# handling, waivers, SDC parsing, report content). Run from the repo root.
+set -euo pipefail
+
+BIN="$1"
+if [ ! -x "$BIN" ]; then
+    echo "FAIL: missing binary: $BIN" >&2
+    exit 1
+fi
+
+F=tests/cdc/basic
+U=tests/cdc/usage
+W="$(mktemp -d "${TMPDIR:-/tmp}/svlens_cdc_usage.XXXXXX")"
+trap 'rm -rf "$W"' EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# run <name> <expected-exit> <svlens cdc args...>
+run() {
+    local name="$1" expected="$2"
+    shift 2
+    set +e
+    "$BIN" cdc "$@" >"$W/$name.out" 2>"$W/$name.err"
+    local rc=$?
+    set -e
+    if [ "$rc" -ne "$expected" ]; then
+        echo "--- stdout" >&2; cat "$W/$name.out" >&2
+        echo "--- stderr" >&2; cat "$W/$name.err" >&2
+        fail "$name: expected exit $expected, got $rc"
+    fi
+}
+has() { grep -Fq -- "$3" "$W/$1.$2" || { cat "$W/$1.$2" >&2; fail "$1: $2 lacks '$3'"; }; }
+lacks() { if grep -Fq -- "$3" "$W/$1.$2"; then cat "$W/$1.$2" >&2; fail "$1: $2 must not contain '$3'"; fi; }
+file_has() { grep -Fq -- "$2" "$1" || { cat "$1" >&2; fail "$1 lacks '$2'"; }; }
+file_lacks() { if grep -Fq -- "$2" "$1"; then cat "$1" >&2; fail "$1 must not contain '$2'"; fi; }
+one_error_line() {
+    local lines
+    lines="$(wc -l <"$W/$1.err")"
+    [ "$lines" -eq 1 ] || { cat "$W/$1.err" >&2; fail "$1: expected one stderr line, got $lines"; }
+    has "$1" err "svlens cdc: error: "
+    lacks "$1" err "sv-cdccheck"
+}
+
+MS=(--top missing_sync "$F/02_missing_sync.sv")
+TWO=(--top two_ff_sync "$F/03_two_ff_sync.sv")
+
+# --- root-11 / cdc-17: missing values and typos name the command and option
+run missing_format 255 "${MS[@]}" -o "$W/o" --format
+one_error_line missing_format
+has missing_format err "--format requires a value"
+run missing_stages 255 "${MS[@]}" -o "$W/o" --sync-stages
+has missing_stages err "--sync-stages requires a value"
+run missing_sdc_value 255 "${MS[@]}" --sdc -o "$W/o"
+has missing_sdc_value err "--sdc requires a value"
+run typo 255 "${MS[@]}" -o "$W/o" --chek-protocol
+one_error_line typo
+has typo err "unknown option '--chek-protocol'"
+run bad_format 255 "${MS[@]}" -o "$W/o" --format xml
+one_error_line bad_format
+has bad_format err "invalid --format 'xml'"
+run no_top 255 "$F/02_missing_sync.sv" -o "$W/o"
+one_error_line no_top
+run no_source 255 --top missing_sync "$W/does_not_exist.sv" -o "$W/o"
+has no_source err "svlens cdc: error:"
+run no_args 255
+one_error_line no_args
+has no_args err "svlens cdc: error: no input given (see 'svlens help cdc')"
+
+# --- cdc-09: --sync-stages is validated and a short chain is a VIOLATION
+run stages_abc 255 "${TWO[@]}" -o "$W/o" --sync-stages abc
+has stages_abc err "--sync-stages requires an integer value"
+run stages_3x 255 "${TWO[@]}" -o "$W/o" --sync-stages 3x
+run stages_1 255 "${TWO[@]}" -o "$W/o" --sync-stages 1
+has stages_1 err "--sync-stages must be at least 2"
+run stages_2 0 "${TWO[@]}" -o "$W/s2" --format json --sync-stages 2
+run stages_3 1 "${TWO[@]}" -o "$W/s3" --format json --sync-stages 3
+file_has "$W/s3/cdc_report.json" '"violations": 1'
+file_has "$W/s3/cdc_report.json" "--sync-stages 3"
+file_has "$W/s3/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+# The stage count is the real chain length, not "2 or 3": a 4-FF chain meets
+# --sync-stages 4, and a shift-register sync counts its register width.
+SC="$U/sync_stage_count.sv"
+run four_ff_4 0 --top stage_count_four_ff "$SC" -o "$W/c4" --format json --sync-stages 4
+file_has "$W/c4/cdc_report.json" '"sync_stages": 4'
+run four_ff_5 1 --top stage_count_four_ff "$SC" -o "$W/c5" --format json --sync-stages 5 -q
+has four_ff_5 out "VIOLATION-1 [Ac_cdc01] stage_count_four_ff.a_q"
+file_has "$W/c5/cdc_report.json" "Synchronizer has 4 stages but 5 are required"
+run shift4_3 0 --top stage_count_shift4 "$SC" -o "$W/sh43" --format json --sync-stages 3
+run shift4_4 0 --top stage_count_shift4 "$SC" -o "$W/sh44" --format json --sync-stages 4
+file_has "$W/sh44/cdc_report.json" '"sync_stages": 4'
+run shift3_3 0 --top stage_count_shift3 "$SC" -o "$W/sh33" --format json --sync-stages 3
+run shift3_4 1 --top stage_count_shift3 "$SC" -o "$W/sh34" --format json --sync-stages 4
+file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required"
+# Gray-code / async-FIFO pointer chains are held to the same requirement, and a
+# handshake VIOLATION still says why (the shortfall) next to what was found.
+run gray_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
+has gray_s3 out "VIOLATION-4 [Ac_cdc01] genfor_module_sync."
+file_has "$W/g24/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
+file_has "$W/g24/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
+file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
+file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."
+run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07b" --format json
+
+# --- inp-06: -v is slang's library-file option, not --verbose
+run vlib 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json
+lacks vlib out "Safe glitch-free mux cells"
+run verbose 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json --verbose
+has verbose out "Safe glitch-free mux cells"
+
+# --- cdc-04: explicit input files must exist and parse; nothing is written
+run missing_sdc 255 "${MS[@]}" -o "$W/m1" --sdc "$W/nope.sdc"
+one_error_line missing_sdc
+has missing_sdc err "--sdc '$W/nope.sdc': cannot open file"
+[ ! -e "$W/m1/cdc_report.json" ] || fail "missing_sdc wrote a report"
+run missing_yaml 255 "${MS[@]}" -o "$W/m2" --clock-yaml "$W/nope.yaml"
+has missing_yaml err "--clock-yaml '$W/nope.yaml': cannot open file"
+run missing_waiver 255 "${MS[@]}" -o "$W/m3" --waiver "$W/nope.yaml"
+has missing_waiver err "--waiver '$W/nope.yaml': cannot open file"
+run missing_config 255 "${MS[@]}" -o "$W/m4" --cdc-config "$W/nope.yaml"
+has missing_config err "--cdc-config '$W/nope.yaml': cannot open file"
+
+mkdir -p "$W/a_dir"
+for opt in --sdc --clock-yaml --waiver --cdc-config; do
+    run "dir_${opt#--}" 255 "${MS[@]}" -o "$W/dd" "$opt" "$W/a_dir"
+    one_error_line "dir_${opt#--}"
+    has "dir_${opt#--}" err "$opt '$W/a_dir': not a regular file"
+done
+[ ! -e "$W/dd/cdc_report.json" ] || fail "directory input wrote a report"
+: >"$W/empty_clock.yaml"
+run empty_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/empty_clock.yaml"
+one_error_line empty_clock_yaml
+has empty_clock_yaml err "defines no clock_sources or domain_groups"
+printf '# nothing yet\n' >"$W/comment_clock.yaml"
+run comment_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/comment_clock.yaml"
+has comment_clock_yaml err "defines no clock_sources or domain_groups"
+
+printf 'waivers: [\n' >"$W/broken.yaml"
+run broken_waiver 255 "${MS[@]}" -o "$W/m5" --waiver "$W/broken.yaml"
+has broken_waiver err "invalid YAML"
+printf 'clock_sources:\n  - name: c\n    outputs:\n      - signal: clk_a\n        frequncy: 100MHz\n' >"$W/clk_typo.yaml"
+run clock_yaml_key 255 "${MS[@]}" -o "$W/m6" --clock-yaml "$W/clk_typo.yaml"
+one_error_line clock_yaml_key
+has clock_yaml_key err "frequncy"
+# domain groups may name auto-detected clocks; the declaration beats inference
+printf 'domain_groups:\n  related:\n    - [clk_a, clk_b]\n' >"$W/related.yaml"
+run yaml_related 0 "${MS[@]}" -o "$W/yr" --format json --clock-yaml "$W/related.yaml"
+file_has "$W/yr/cdc_report.json" '"relationship": "same_source"'
+printf 'domain_groups:\n  async:\n    - [clk_a, clk_zz]\n' >"$W/unresolved.yaml"
+run yaml_unresolved 1 "${MS[@]}" -o "$W/yu" --format json --clock-yaml "$W/unresolved.yaml"
+has yaml_unresolved err "domain group clock 'clk_zz' matches no clock in the design"
+printf 'sync_cell: [foo]\n' >"$W/cfg_typo.yaml"
+run config_key 255 "${MS[@]}" -o "$W/m7" --cdc-config "$W/cfg_typo.yaml"
+has config_key err "unknown key 'sync_cell'"
+
+# --- gap-04: single-value options may not repeat
+printf 'create_clock -name clk_a -period 10 [get_ports clk_a]\n' >"$W/a.sdc"
+run dup_sdc 255 "${MS[@]}" -o "$W/d" --sdc "$W/a.sdc" --sdc "$W/a.sdc"
+has dup_sdc err "--sdc was given more than once"
+run dup_waiver 255 "${MS[@]}" -o "$W/d" --waiver "$W/w1.yaml" --waiver "$W/w2.yaml"
+has dup_waiver err "--waiver was given more than once"
+run dup_output 255 "${MS[@]}" -o "$W/d1" --output "$W/d2"
+has dup_output err "--output was given more than once"
+
+# --- cdc-10: output problems are errors (255), never aborts or silent success
+touch "$W/plainfile"
+run out_under_file 255 "${MS[@]}" -o "$W/plainfile/sub"
+one_error_line out_under_file
+has out_under_file err "cannot create output directory"
+run out_is_file 255 "${MS[@]}" -o "$W/plainfile"
+has out_is_file err "cannot create output directory"
+mkdir -p "$W/wf/cdc_report.json"
+run write_fail 255 "${MS[@]}" -o "$W/wf" --format json
+one_error_line write_fail
+has write_fail err "cannot write '$W/wf/cdc_report.json'"
+
+# --- cdc-15: --dump-graph creates its directory; only unsynchronized edges are red
+run dot_sync 0 "${TWO[@]}" -o "$W/g1" --format json --dump-graph "$W/new/dir/sync.dot"
+[ -f "$W/new/dir/sync.dot" ] || fail "dump-graph did not create its directory"
+file_lacks "$W/new/dir/sync.dot" "color=red"
+file_has "$W/new/dir/sync.dot" "sync: two_ff"
+run dot_unsync 1 "${MS[@]}" -o "$W/g2" --format json --dump-graph "$W/g2/unsync.dot"
+file_has "$W/g2/unsync.dot" "color=red"
+
+# --- cdc-08: -q lists exit-relevant findings plus one summary line
+run quiet 1 "${MS[@]}" -o "$W/q" --format json -q
+[ "$(wc -l <"$W/quiet.out")" -eq 2 ] || { cat "$W/quiet.out" >&2; fail "quiet: expected 2 lines"; }
+grep -Eq '^VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missing_sync\.' "$W/quiet.out" ||
+    { cat "$W/quiet.out" >&2; fail "quiet: violation line shape"; }
+has quiet out "svlens cdc: 1 violation(s), 0 caution(s)"
+run quiet_strict 1 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/qs" --format json -q --strict
+grep -Eq '^CAUTION-[0-9]+ \[Ac_cdc' "$W/quiet_strict.out" || { cat "$W/quiet_strict.out" >&2; fail "quiet --strict lists CAUTION"; }
+run normal 1 "${MS[@]}" -o "$W/n" --format json
+has normal out "=== CDC Summary ==="
+has normal out "=== CDC Findings ==="
+grep -Eq '^  VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missing_sync\.' "$W/normal.out" ||
+    { cat "$W/normal.out" >&2; fail "normal: lists the violation like -q"; }
+run normal_clean 0 "${TWO[@]}" -o "$W/n2" --format json
+lacks normal_clean out "=== CDC Findings ==="
+
+# --- 254 cap: more findings than fit in an exit code saturate below 255 (error)
+run many 254 --top many_violations "$U/many_violations.sv" -o "$W/many" --format json -q
+has many out "svlens cdc: 300 violation(s)"
+
+# --- cdc-16 / int-14 / inp-06: help text
+run help 0 --help
+has help out "cdc_report.html"
+has help out "255"
+has help out "relative paths resolve from the filelist's directory"
+lacks help out "-v, --verbose"
+
+# --- gap-03 / rs-12: the template never replaces the --waiver file, and an
+# unedited template cannot waive anything
+run tmpl 1 "${MS[@]}" -o "$W/wt"
+file_has "$W/wt/cdc_waiver_template.yaml" 'reason: ""'
+run tmpl_unedited 255 "${MS[@]}" -o "$W/wt" --waiver "$W/wt/cdc_waiver_template.yaml"
+has tmpl_unedited err "empty 'reason'"
+sed -i 's/reason: ""/reason: "reviewed: quasi-static"/' "$W/wt/cdc_waiver_template.yaml"
+run tmpl_reviewed 0 "${MS[@]}" -o "$W/wt" --waiver "$W/wt/cdc_waiver_template.yaml"
+has tmpl_reviewed err "not writing the waiver template over the --waiver file"
+file_has "$W/wt/cdc_waiver_template.yaml" "reviewed: quasi-static"
+run tmpl_caution 1 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/wc" --format waiver --strict
+file_has "$W/wc/cdc_waiver_template.yaml" "CAUTION-"
+
+# --- cdc-05 / cdc-06 / cdc-07 / rs-03 / rs-13 / rs-21: waiver semantics and provenance
+cat >"$W/waivers.yaml" <<'EOF'
+waivers:
+  - id: W-OK            # trailing comments are plain YAML
+    pattern: "missing_?ync.*"
+    reason: "quasi-static config" # reviewed
+    owner: "cdc-team"
+  - id: W-UNUSED
+    crossing: "no.such.src -> no.such.dst"
+    reason: "stale entry"
+EOF
+run waived 0 "${MS[@]}" -o "$W/wv" --waiver "$W/waivers.yaml"
+has waived err "waiver W-UNUSED matched no crossing"
+lacks waived err "W-OK"
+file_has "$W/wv/cdc_report.json" '"unused_waivers": [{"waiver_id": "W-UNUSED"'
+file_has "$W/wv/cdc_report.json" '"waiver": {"id": "W-OK", "source": "waiver_file"'
+file_has "$W/wv/cdc_report.json" '"reason": "quasi-static config", "owner": "cdc-team"'
+file_has "$W/wv/cdc_report.json" '"original_id": "VIOLATION-1", "original_category": "VIOLATION"'
+file_lacks "$W/wv/cdc_report.md" "### VIOLATION-1"
+file_has "$W/wv/cdc_report.md" "### WAIVED-1"
+file_has "$W/wv/cdc_report.md" "Waived by: W-OK: quasi-static config (cdc-team)"
+file_has "$W/wv/cdc_report.md" "## Unused Waivers"
+
+cat >"$W/shadow.yaml" <<'EOF'
+waivers:
+  - id: W-BROAD
+    pattern: "missing_sync.*"
+    reason: "broad"
+  - id: W-EXACT
+    crossing: "missing_sync.q_a -> missing_sync.q_b"
+    reason: "exact reviewed"
+EOF
+run waiver_shadowed 0 "${MS[@]}" -o "$W/ws" --format json --waiver "$W/shadow.yaml"
+lacks waiver_shadowed err "matched no crossing"
+file_has "$W/ws/cdc_report.json" '"unused_waivers": []'
+file_has "$W/ws/cdc_report.json" '"waiver": {"id": "W-BROAD"'
+# A conn waiver file says what it is (in 'svlens all' a plain --waiver reaches both analyses)
+run conn_waiver 255 "${MS[@]}" -o "$W/cw" --waiver tests/test_waivers.yaml
+one_error_line conn_waiver
+has conn_waiver err "this looks like a conn waiver file -- in 'svlens all' pass it as --conn-waiver"
+
+printf 'waivers:\n  - id: W-PREFIX\n    pattern: "missing_sync."\n    reason: "no glob means exact"\n' >"$W/prefix.yaml"
+run waiver_exact 1 "${MS[@]}" -o "$W/wp" --format json --waiver "$W/prefix.yaml"
+has waiver_exact err "waiver W-PREFIX matched no crossing"
+printf 'waivers:\n  - crossing: "a -> b"\n    reason: "no id"\n' >"$W/noid.yaml"
+run waiver_noid 255 "${MS[@]}" -o "$W/wn" --waiver "$W/noid.yaml"
+has waiver_noid err "waiver entry #1 has no 'id'"
+
+# --- cdc-11 / gap-06 / cdc-18: SDC Tcl forms and diagnostics
+{
+    printf '\xEF\xBB\xBF'
+    printf 'create_clock -period 10 [get_ports clk_a]; create_clock -period 7 \\\n'
+    printf '    [get_ports clk_b]\n'
+    printf 'set_clock_groups -asynchronous -group {clk_a} -group {clk_b} ;# async pair\n'
+    printf 'set_input_delay 1 -clock clk_a [get_ports data_in]\n'
+    printf 'set_input_delay 2 -clock clk_a [get_ports rst_n]\n'
+    printf 'create_clock -name typo_clk -period 5 [get_ports clk_typo]\n'
+} >"$W/tcl.sdc"
+run sdc_tcl 1 "${MS[@]}" -o "$W/sdc" --format json --sdc "$W/tcl.sdc"
+has sdc_tcl err "$W/tcl.sdc:4: unsupported SDC command 'set_input_delay' ignored (2 occurrences)"
+has sdc_tcl err "$W/tcl.sdc:6: create_clock 'typo_clk': get_ports 'clk_typo' matches no port, pin, or net"
+lacks sdc_tcl err "set_clock_groups"
+file_has "$W/sdc/cdc_report.json" '"relationship": "asynchronous"'
+file_lacks "$W/sdc/cdc_report.json" '"name": "", '
+# create_clock without -name is named after its source port (SDC semantics)
+printf 'create_clock -period 10 [get_ports clk_a]\ncreate_clock -period 7 [get_ports clk_b]\n' >"$W/noname.sdc"
+printf 'set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n' >>"$W/noname.sdc"
+run sdc_noname 1 "${MS[@]}" -o "$W/sdc2" --format json --sdc "$W/noname.sdc"
+lacks sdc_noname err "SDC clock relationship group"
+file_has "$W/sdc2/cdc_report.json" '{"name": "clk_b", "source": "clk_b"'
+file_lacks "$W/sdc2/cdc_report.json" '"name": "", '
+
+# SDC pins inside generate-for entries resolve; a wrong index or name is still named
+GP=(--top generate_pins_top "$U/generate_pins.sv")
+printf 'create_clock -name ca -period 10 [get_pins g_cg[0]/u_cg/clk_o]\ncreate_clock -name cb -period 5 [get_pins g_cg[1].u_cg/clk_o]\n' >"$W/gen_ok.sdc"
+run sdc_gen_ok 0 "${GP[@]}" -o "$W/sg1" --format json --sdc "$W/gen_ok.sdc"
+lacks sdc_gen_ok err "matches no port"
+printf 'create_clock -name cc -period 5 [get_pins g_cg[5]/u_cg/clk_o]\ncreate_clock -name cd -period 5 [get_pins g_cg[0]/u_xx/clk_o]\n' >"$W/gen_bad.sdc"
+run sdc_gen_bad 0 "${GP[@]}" -o "$W/sg2" --format json --sdc "$W/gen_bad.sdc"
+has sdc_gen_bad err "$W/gen_bad.sdc:1: create_clock 'cc': get_pins 'g_cg[5]/u_cg/clk_o' matches no port"
+has sdc_gen_bad err "$W/gen_bad.sdc:2: create_clock 'cd': get_pins 'g_cg[0]/u_xx/clk_o' matches no port"
+
+# --- rs-05 (emission): relationship is never empty; gated crossings say so
+run clkmux 1 --top clock_mux "$F/21_clock_mux.sv" -o "$W/r21" --format json
+file_lacks "$W/r21/cdc_report.json" '"relationship": ""'
+file_has "$W/r21/cdc_report.json" '"relationship": "not_applicable"'
+run reset_sync 0 --top missing_reset_sync "$F/19_missing_reset_sync.sv" -o "$W/r19" --format json
+file_lacks "$W/r19/cdc_report.json" '"relationship": ""'
+run gated 0 --top gated_clock_low_sev "$F/51_gated_clock_low_sev.sv" --sdc "$F/51_gated_clock_low_sev.sdc" \
+    -o "$W/r51" --format json
+file_has "$W/r51/cdc_report.json" '"relationship": "gated"'
+
+# --- cdc-19: Markdown names the recognized synchronizer
+run md_sync 0 "${TWO[@]}" -o "$W/md" --format md
+file_has "$W/md/cdc_report.md" "Synchronizer: two_ff (recognized, 2 stages)"
+
+# --- cdc-14: --glitch-free-mux-cell is what clears a submodule clock mux
+run submux 1 --top submodule_clock_mux "$U/submodule_clock_mux.sv" -o "$W/sm" --format json
+file_has "$W/sm/cdc_report.json" '"rule": "Ac_cdc05"'
+run submux_safe 0 --top submodule_clock_mux "$U/submodule_clock_mux.sv" -o "$W/sm2" --format json \
+    --glitch-free-mux-cell raw_clk_mux
+run fixture34_noflag 1 --top neg_ac_cdc05_safe_mux_cell "$F/34_neg_ac_cdc05_safe_mux_cell.sv" -o "$W/f34" \
+    --format json
+run fixture34_flag 0 --top neg_ac_cdc05_safe_mux_cell "$F/34_neg_ac_cdc05_safe_mux_cell.sv" -o "$W/f34" \
+    --format json --glitch-free-mux-cell my_clkmux_cell
+
+# A parameter-selected clock is a static choice, not a glitching mux
+run param_clk_child 0 --top param_clock_select_child "$U/param_clock_select.sv" -o "$W/pc1" --format json
+file_lacks "$W/pc1/cdc_report.json" "Ac_cdc05"
+run param_clk_local 0 --top param_clock_select_local "$U/param_clock_select.sv" -o "$W/pc2" --format json
+file_lacks "$W/pc2/cdc_report.json" "Ac_cdc05"
+
+# --- cdc-01: --sync-cell and cdc-config sync_cells are honoured
+run synccell_none 1 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc0" --format json
+run synccell_flag 0 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc1" --format json --sync-cell my_sync_cell
+file_has "$W/sc1/cdc_report.json" '"sync_type": "sync_cell"'
+printf 'sync_cells:\n  - my_sync_cell\n' >"$W/cfg.yaml"
+run synccell_config 0 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc2" --format json --cdc-config "$W/cfg.yaml"
+file_has "$W/sc2/cdc_report.json" '"sync_type": "sync_cell"'
+# The top itself is never a trusted sync cell, even when it is named 'sync'
+run top_named_sync 1 --top sync "$U/top_named_sync.sv" -o "$W/tns" --format json -q
+has top_named_sync out "VIOLATION-1 [Ac_cdc01] sync.a_q (clk_a) -> sync.q (clk_b)"
+file_lacks "$W/tns/cdc_report.json" '"sync_type": "sync_cell"'
+
+echo "PASS: cdc cli usage"

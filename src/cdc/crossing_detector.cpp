@@ -245,6 +245,9 @@ void CrossingDetector::analyze() {
             report.id = "INFO-" + std::to_string(++info_counter_);
             report.rule = "Ac_cdc01";
             report.recommendation = "[Ac_cdc01] Gated-clock crossing — verify clock gating is safe";
+            // The gating, not the underlying divided/same-source relation,
+            // is what decided the category, so report it as such.
+            report.relationship = "gated";
             report.rationale =
                 "A gated clock is involved, so this crossing is downgraded to informational review.";
         } else {

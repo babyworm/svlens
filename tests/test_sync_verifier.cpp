@@ -109,7 +109,7 @@ TEST_CASE("SyncVerifier: 3-FF sync detected as ThreeFF", "[sync]") {
     CHECK(found_three);
 }
 
-TEST_CASE("SyncVerifier: 2-FF with required_stages 3 is CAUTION", "[sync]") {
+TEST_CASE("SyncVerifier: 2-FF with required_stages 3 is VIOLATION", "[sync]") {
     auto compilation = compileSV(R"(
         module two_ff_caution (
             input  logic clk_a, clk_b, rst_n, d
@@ -153,14 +153,16 @@ TEST_CASE("SyncVerifier: 2-FF with required_stages 3 is CAUTION", "[sync]") {
     verifier.setRequiredStages(3);
     verifier.analyze();
 
-    bool found_caution = false;
+    // A recognized chain shorter than --sync-stages is a VIOLATION so the
+    // requirement affects the exit code without --strict.
+    bool found_short_chain = false;
     for (auto& c : crossings) {
         if (c.sync_type == SyncType::TwoFF) {
-            found_caution = true;
-            CHECK(c.category == ViolationCategory::Caution);
+            found_short_chain = true;
+            CHECK(c.category == ViolationCategory::Violation);
         }
     }
-    CHECK(found_caution);
+    CHECK(found_short_chain);
 }
 
 TEST_CASE("SyncVerifier: no sync remains VIOLATION after verify", "[sync]") {

@@ -151,7 +151,8 @@ enum class SyncType {
     AsyncFIFO,
     MuxSync,
     PulseSync,
-    JohnsonCounter
+    JohnsonCounter,
+    SyncCell        // capture inside a registered (--sync-cell) synchronizer instance
 };
 
 /// Check if a value is a power of 2 (and non-zero)
@@ -198,6 +199,20 @@ struct FifoTransferContract {
     bool write_pointer = true;
 };
 
+/// Waiver that suppressed a crossing (or, in AnalysisResult::unused_waivers,
+/// a file waiver that matched nothing in this run).
+struct WaiverRecord {
+    std::string id;       // waiver id from the YAML file; empty for inline waivers
+    std::string crossing; // "src -> dst" glob pair, when the waiver names a crossing
+    std::string pattern;  // glob matched against either endpoint
+    std::string reason;
+    std::string owner;
+    std::string date;
+    bool inline_comment = false;            // `// svlens: waive ...` source comment
+    std::string original_id;                // crossing id before it was waived
+    ViolationCategory original_category = ViolationCategory::Violation;
+};
+
 struct CrossingReport {
     std::string id;             // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
@@ -208,6 +223,10 @@ struct CrossingReport {
     ClockDomain* dest_domain = nullptr;
     std::vector<std::string> path;
     SyncType sync_type = SyncType::None;
+    // Flop stages counted on the recognized synchronizer chain (a self-shift
+    // register counts its width). Empty when no chain was counted: sync
+    // cells, mux-sync data paths, unsynchronized crossings.
+    std::optional<int> sync_stages;
     std::string recommendation;
     std::string rule;  // SpyGlass-compatible rule ID, e.g. "Ac_cdc01"
     std::string relationship;   // asynchronous, divided, same_source, logically_exclusive, etc.
@@ -217,7 +236,7 @@ struct CrossingReport {
     std::optional<double> sdc_max_delay_constraint_ns; // declared bound, never measured path delay
     bool sdc_max_delay_datapath_only = false;
     bool sdc_max_delay_ambiguous = false;
-    std::string waive_reason;                                   // reserved for explicit waiver provenance
+    std::optional<WaiverRecord> waiver;                         // set only when category == Waived
     std::vector<std::string> capture_conditions;                // destination FF control signals, if collected
     std::optional<ReqAckDataContract> reqack_data_contract;     // checked primitive port/parameter signature
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
@@ -273,6 +292,7 @@ struct AnalysisResult {
     std::vector<std::unique_ptr<FFNode>> ff_nodes;
     std::vector<FFEdge> edges;
     std::vector<CrossingReport> crossings;
+    std::vector<WaiverRecord> unused_waivers; // file waivers that matched no crossing
     const slang::SourceManager* sourceManager = nullptr;
 
     [[nodiscard]] int violation_count() const;

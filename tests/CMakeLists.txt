@@ -174,3 +174,11 @@ add_test(NAME conn_cli_contract
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_cli.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: cdc ---
+# Usage-review regressions: Catch2 unit cases plus CLI exit-code/IO checks.
+target_sources(svlens-tests PRIVATE test_cdc_usage_parsers.cpp test_cdc_usage_analysis.cpp test_cdc_usage_reports.cpp)
+add_test(NAME cdc_cli_usage
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_cli_usage.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

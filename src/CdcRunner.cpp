@@ -3,7 +3,66 @@
 #include "CommonCli.h"
 #include "CdcRunnerUtils.h"
 
+#include <slang/driver/Driver.h>
+
 #include <iostream>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <unordered_set>
+
+namespace {
+
+// Options that take a value. All of them except the repeatable cell lists
+// may appear only once: a second --sdc or --waiver used to replace the first
+// silently, which made the gate depend on argument order.
+const std::unordered_set<std::string>& cdcValueOptions() {
+    static const std::unordered_set<std::string> kOptions = {
+        "-o",           "--output",     "--top",        "--format",    "--sdc",
+        "--clock-yaml", "--waiver",     "--dump-graph", "--sync-stages", "--sync-cell",
+        "--glitch-free-mux-cell", "--cdc-config", "--emit-sva"};
+    return kOptions;
+}
+
+const std::unordered_set<std::string>& repeatableCdcOptions() {
+    static const std::unordered_set<std::string> kOptions = {"--sync-cell", "--glitch-free-mux-cell"};
+    return kOptions;
+}
+
+// First command-line problem slang's driver would report for the arguments
+// cdc forwards to it (unknown option, missing value), without the "<program>:"
+// prefix. Filelists are expanded by CompilationSession, so -f/-F pairs are
+// skipped here.
+std::optional<std::string> slangArgumentError(const std::vector<std::string>& compilationArgs) {
+    slang::driver::Driver driver;
+    driver.addStandardArgs();
+    std::vector<std::string_view> args;
+    for (size_t i = 1; i < compilationArgs.size(); ++i) {
+        if ((compilationArgs[i] == "-f" || compilationArgs[i] == "-F") && i + 1 < compilationArgs.size()) {
+            ++i;
+            continue;
+        }
+        args.push_back(compilationArgs[i]);
+    }
+    constexpr std::string_view program = "svlens cdc";
+    driver.cmdLine.setProgramName(program);
+    slang::CommandLine::ParseOptions options;
+    options.ignoreProgramName = true;
+    if (driver.cmdLine.parse(std::span<const std::string_view>(args), options))
+        return std::nullopt;
+    const auto errors = driver.cmdLine.getErrors();
+    if (errors.empty())
+        return std::string("invalid command line");
+    std::string message = errors.front();
+    if (message.starts_with(std::string(program) + ": "))
+        message.erase(0, program.size() + 2);
+    if (message.starts_with("unknown command line argument"))
+        message = "unknown option" + message.substr(std::string_view("unknown command line argument").size()) +
+                  " (see 'svlens help cdc')";
+    return message;
+}
+
+} // namespace
 
 void cdccli::printCdcUsage() {
     const std::string usage =
@@ -14,7 +73,7 @@ void cdccli::printCdcUsage() {
         "  <SV_FILES...>           SystemVerilog source files\n"
         "  --top <module>          Top-level module name\n\n"
         "Common:\n"
-        "  -o, --output <dir>      Output directory (default: ./cdc_reports/)\n"
+        "  -o, --output <dir>      Output directory, created if missing (default: ./cdc_reports/)\n"
         "  --version               Show version\n"
         "  -h, --help              Show this help\n"
         "  " +
@@ -23,40 +82,55 @@ void cdccli::printCdcUsage() {
         "Outputs:\n"
         "  md      -> cdc_report.md\n"
         "  json    -> cdc_report.json\n"
+        "  html    -> cdc_report.html\n"
         "  sdc     -> cdc_constraints.sdc (review-only, no active constraints)\n"
-        "  waiver  -> cdc_waiver_template.yaml\n"
-        "  dot     -> file from --dump-graph\n\n"
+        "  waiver  -> cdc_waiver_template.yaml (never written over the --waiver file)\n"
+        "  dot     -> file from --dump-graph\n"
+        "  all     -> every file above except dot (default)\n\n"
         "Filelist:\n"
-        "  -f <filelist>           Read source files and options from filelist\n"
-        "  -F <filelist>           Same as -f, but paths relative to filelist location\n\n"
+        "  -f <filelist>           Read source files and options from filelist;\n"
+        "                          relative paths resolve from the filelist's directory\n"
+        "  -F <filelist>           Same as -f\n\n"
         "Options:\n"
         "  --format <fmt>          md|json|html|sdc|waiver|all (default: all)\n"
-        "  --dump-graph <file>     Export DOT graph to file\n"
+        "  --dump-graph <file>     Export DOT graph to file (unsynchronized crossings in red)\n"
         "  --sdc <file>            SDC file with clock definitions\n"
         "  --clock-yaml <file>     Clock specification YAML file\n"
-        "  --waiver <file>         Waiver YAML file\n"
-        "  --sync-stages <n>       Required synchronizer stages (default: 2)\n"
+        "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
+        "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
+        "  --sync-stages <n>       Required synchronizer stages, at least 2 (default: 2).\n"
+        "                          A recognized flop chain (2FF/3FF, gray code, FIFO pointer,\n"
+        "                          handshake, pulse) with fewer counted stages is a VIOLATION;\n"
+        "                          sync cells and mux-sync data paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
         "  --ignore-gated          Skip gated-clock crossings (Severity::Low) from report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
         "  --no-check-clock-mux    Disable Ac_cdc05 clock-mux glitch detection\n"
-        "  --sync-cell <name>      Treat instances of <name> as opaque safe synchronizers (repeatable)\n"
+        "  --sync-cell <name>      Trust instances of module <name> as synchronizers (repeatable);\n"
+        "                          crossings captured inside them are INFO (sync_type sync_cell)\n"
         "  --glitch-free-mux-cell <name>\n"
-        "                          Treat instances of <name> as glitch-free clock muxes (repeatable)\n"
+        "                          Trust instances of module <name> as glitch-free clock muxes\n"
+        "                          (repeatable); other clock muxes, including 'sel ? a : b'\n"
+        "                          inside submodules, are Ac_cdc05 VIOLATIONs\n"
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
         "                          stage-transfer asserts for verified 2FF/3FF chains)\n"
-        "  -v, --verbose           Detailed output\n"
-        "  -q, --quiet             Only violations and summary\n\n"
+        "  --verbose               Detailed progress output\n"
+        "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
+        "                          --strict) plus a one-line summary\n\n"
+        "  Input files given with --sdc, --clock-yaml, --waiver, or --cdc-config must exist\n"
+        "  and parse; otherwise the run stops with exit code 255. -v <file> is forwarded to\n"
+        "  slang as a library file.\n\n"
         "Examples:\n"
         "  svlens cdc --top soc_top rtl/top.sv --format json\n"
         "  svlens cdc --top soc_top rtl/*.sv --sdc syn/clocks.sdc\n"
         "  svlens cdc --top soc_top rtl/*.sv --clock-yaml clock_domains.yaml --strict -q\n\n"
         "Exit Codes:\n"
-        "  Returns the number of VIOLATION crossings, capped at 255.\n"
-        "  With --strict, CAUTION crossings are added to the exit code total.\n\n"
+        "  0      No VIOLATION crossings (and no CAUTION crossings with --strict)\n"
+        "  1-254  Number of VIOLATION crossings, plus CAUTION crossings with --strict; capped at 254\n"
+        "  255    Usage, input file, compile, or report write error\n\n"
         "Limitations:\n"
         "  Clock periods add fast-to-slow data-stability review hints; they do not prove safe timing.\n"
         "  " +
@@ -72,43 +146,94 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                                            std::vector<std::string>& compilationArgs) {
     CdcCliOptions opts;
     compilationArgs.push_back(argv[0]);
+    std::unordered_set<std::string> seen;
+    auto fail = [&](const std::string& message) {
+        if (opts.parseError.empty())
+            opts.parseError = message;
+    };
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
-        commoncli::BasicCliState basic{
-            .outputDir = opts.outputDir,
-            .showHelp = opts.showHelp,
-            .showVersion = opts.showVersion
-        };
-        if (commoncli::consumeBasicCliArg(arg, i, argc, argv, basic)) {
-            opts.outputDir = basic.outputDir;
-            opts.showHelp = basic.showHelp;
-            opts.showVersion = basic.showVersion;
-            continue;
-        }
-        if (arg == "--top" && i + 1 < argc) {
-            opts.topModule = argv[++i];
-            compilationArgs.push_back("--top");
-            compilationArgs.push_back(opts.topModule);
-        }
-        else if (arg == "--format" && i + 1 < argc)
-            opts.format = argv[++i];
-        else if (arg == "--sdc" && i + 1 < argc)
-            opts.sdcFile = argv[++i];
-        else if (arg == "--clock-yaml" && i + 1 < argc)
-            opts.clockYamlFile = argv[++i];
-        else if (arg == "--waiver" && i + 1 < argc)
-            opts.waiverFile = argv[++i];
-        else if (arg == "--dump-graph" && i + 1 < argc)
-            opts.dumpGraphFile = argv[++i];
-        else if (arg == "--sync-stages" && i + 1 < argc) {
-            try {
-                opts.syncStages = std::stoi(argv[++i]);
-            } catch (...) {
-                opts.parseError = "--sync-stages requires an integer value";
+        std::optional<std::string> inlineValue;
+        if (arg.starts_with("--")) {
+            if (const auto eq = arg.find('='); eq != std::string::npos && cdcValueOptions().contains(arg.substr(0, eq))) {
+                inlineValue = arg.substr(eq + 1);
+                arg.erase(eq);
             }
         }
-        else if (arg == "--strict")
+
+        if (arg == "-h" || arg == "--help") {
+            opts.showHelp = true;
+            continue;
+        }
+        if (arg == "--version") {
+            opts.showVersion = true;
+            continue;
+        }
+
+        if (cdcValueOptions().contains(arg)) {
+            const std::string name = arg == "-o" ? "--output" : arg;
+            std::string value;
+            if (inlineValue) {
+                value = *inlineValue;
+            } else if (i + 1 < argc &&
+                       (name == "--sync-stages" || std::string_view(argv[i + 1]).size() < 2 ||
+                        argv[i + 1][0] != '-')) {
+                value = argv[++i];
+            } else {
+                fail(arg + " requires a value");
+                continue;
+            }
+            if (value.empty()) {
+                fail(arg + " requires a non-empty value");
+                continue;
+            }
+            if (!repeatableCdcOptions().contains(name) && !seen.insert(name).second) {
+                fail(name + " was given more than once; pass a single value");
+                continue;
+            }
+
+            if (name == "--output") {
+                opts.outputDir = value;
+            } else if (name == "--top") {
+                opts.topModule = value;
+                compilationArgs.push_back("--top");
+                compilationArgs.push_back(value);
+            } else if (name == "--format") {
+                opts.format = value;
+            } else if (name == "--sdc") {
+                opts.sdcFile = value;
+            } else if (name == "--clock-yaml") {
+                opts.clockYamlFile = value;
+            } else if (name == "--waiver") {
+                opts.waiverFile = value;
+            } else if (name == "--dump-graph") {
+                opts.dumpGraphFile = value;
+            } else if (name == "--sync-stages") {
+                size_t parsed = 0;
+                int stages = 0;
+                try {
+                    stages = std::stoi(value, &parsed);
+                } catch (...) {
+                    parsed = 0;
+                }
+                if (parsed == 0 || parsed != value.size())
+                    fail("--sync-stages requires an integer value");
+                else
+                    opts.syncStages = stages;
+            } else if (name == "--sync-cell") {
+                opts.userSyncCells.push_back(value);
+            } else if (name == "--glitch-free-mux-cell") {
+                opts.userGlitchFreeMuxCells.push_back(value);
+            } else if (name == "--cdc-config") {
+                opts.cdcConfigFile = value;
+            } else if (name == "--emit-sva") {
+                opts.svaOutputFile = value;
+            }
+            continue;
+        }
+
+        if (arg == "--strict")
             opts.strict = true;
         else if (arg == "--ignore-gated")
             opts.ignoreGated = true;
@@ -118,20 +243,12 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             opts.checkClockMux = false;
         else if (arg == "--check-clock-mux")
             opts.checkClockMux = true;
-        else if (arg == "--sync-cell" && i + 1 < argc)
-            opts.userSyncCells.emplace_back(argv[++i]);
-        else if (arg == "--glitch-free-mux-cell" && i + 1 < argc)
-            opts.userGlitchFreeMuxCells.emplace_back(argv[++i]);
-        else if (arg == "--cdc-config" && i + 1 < argc)
-            opts.cdcConfigFile = argv[++i];
-        else if (arg == "--emit-sva" && i + 1 < argc)
-            opts.svaOutputFile = argv[++i];
         else if (arg == "-q" || arg == "--quiet")
             opts.quiet = true;
-        else if (arg == "-v" || arg == "--verbose")
+        else if (arg == "--verbose")
             opts.verbose = true;
         else
-            compilationArgs.push_back(argv[i]);
+            compilationArgs.push_back(argv[i]); // slang option or source file (-v <lib> included)
     }
 
     (void)opts.autoClocks; // no-op flag: auto-detection is always on
@@ -139,18 +256,10 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
 }
 
 bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
-    if (!opts.parseError.empty()) {
-        std::cerr << "svlens cdc: error: " << opts.parseError << "\n";
+    if (!checkCdcOptionValues(opts))
         return false;
-    }
     if (opts.topModule.empty()) {
-        std::cerr << "svlens cdc: error: --top <module> is required\n";
-        printCdcUsage();
-        return false;
-    }
-    if (opts.format != "md" && opts.format != "json" && opts.format != "html" && opts.format != "sdc" &&
-        opts.format != "waiver" && opts.format != "all") {
-        std::cerr << "svlens cdc: error: invalid format '" << opts.format << "'. Use md|json|html|sdc|waiver|all\n";
+        std::cerr << "svlens cdc: error: --top <module> is required (see 'svlens help cdc')\n";
         return false;
     }
     return true;
@@ -158,19 +267,19 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
 
 int cdccli::runCdcWithCompilation(slang::ast::Compilation& compilation,
                                   const CdcCliOptions& opts) {
-    auto result = analyzeCdcCompilation(compilation, opts);
-    emitCdcReports(opts, result);
-    printCdcSummary(opts, result);
-    int exit_count = result.violation_count();
-    if (opts.strict)
-        exit_count += result.caution_count();
-    return std::min(exit_count, 255);
+    if (!checkCdcOptionValues(opts))
+        return commoncli::kToolErrorExit;
+    CdcInputs inputs;
+    if (!loadCdcInputs(opts, inputs))
+        return commoncli::kToolErrorExit;
+    return runCdcWithInputs(compilation, opts, inputs);
 }
 
 int runCdcMain(int argc, char** argv) {
     if (argc < 2) {
+        std::cerr << "svlens cdc: error: no input given (see 'svlens help cdc')\n";
         cdccli::printCdcUsage();
-        return 1;
+        return commoncli::kToolErrorExit;
     }
 
     std::vector<std::string> compilationArgs;
@@ -185,14 +294,24 @@ int runCdcMain(int argc, char** argv) {
         return 0;
     }
     if (!cdccli::validateCdcOptions(opts))
-        return 1;
+        return commoncli::kToolErrorExit;
+    if (auto error = slangArgumentError(compilationArgs)) {
+        std::cerr << "svlens cdc: error: " << *error << "\n";
+        return commoncli::kToolErrorExit;
+    }
 
+    // Input files are checked before the (possibly long) compile.
+    cdccli::CdcInputs inputs;
+    if (!cdccli::loadCdcInputs(opts, inputs))
+        return commoncli::kToolErrorExit;
+
+    compilationArgs.front() = "svlens cdc";
     connect::CompilationSession session;
     std::string error;
     if (!session.compile(compilationArgs, &error)) {
         std::cerr << "svlens cdc: error: " << error << "\n";
-        return 1;
+        return commoncli::kToolErrorExit;
     }
 
-    return cdccli::runCdcWithCompilation(session.compilation(), opts);
+    return cdccli::runCdcWithInputs(session.compilation(), opts, inputs);
 }

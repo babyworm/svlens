@@ -16,6 +16,7 @@ BINARY="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 BUILD_DIR="$(cd "$2" && pwd)"
 ROOT_DIR="$(pwd)"
 unset SVLENS_DOCS_REF  # archive links must default to v<project version>
+unset DESTDIR          # each cmake --install below picks its own staging form
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -102,6 +103,53 @@ case "$(uname -s)" in
             fail "readelf not found; cannot check the install RPATH"
         fi ;;
 esac
+
+# --- PKG-R1: relative --prefix / DESTDIR forms get the same rewritten docs
+# file(INSTALL) takes a relative destination against the directory
+# cmake --install runs in and prepends DESTDIR as a string. The link rewrite
+# must find the docs there: it used to rewrite nothing for a relative root
+# and failed the install for DESTDIR plus a relative --prefix.
+REL_CASE=0
+rel_install() {  # <label> <DESTDIR, may be empty> <prefix>; runs from a fresh directory
+    local label="$1" destdir="$2" prefix="$3" cwd root docdir
+    REL_CASE=$((REL_CASE + 1))
+    cwd="$TMP/relcase$REL_CASE"
+    mkdir -p "$cwd"
+    if ! (cd "$cwd" && DESTDIR="$destdir" cmake --install "$BUILD_DIR" --prefix "$prefix" \
+            >"$cwd.log" 2>&1); then
+        cat "$cwd.log" >&2
+        fail "cmake --install with $label failed"
+        return 0
+    fi
+    root="$cwd"
+    case "$destdir" in /*) root="$destdir" ;; esac
+    docdir="$(find "$root" -type d -path '*/share/doc/svlens')"
+    if [ -z "$docdir" ] || [ "$(printf '%s\n' "$docdir" | wc -l)" -ne 1 ]; then
+        fail "cmake --install with $label: want one share/doc/svlens under $root, got '$docdir'"
+        return 0
+    fi
+    check_doc_links "$docdir" || fail "cmake --install with $label left links to files that are not installed"
+}
+rel_install "a relative DESTDIR" stage /usr/local
+rel_install "a relative --prefix" "" rel/pfx
+rel_install "a relative DESTDIR and --prefix" stage rel/pfx
+rel_install "an absolute DESTDIR and a relative --prefix" "$TMP/abs-destdir" rel/pfx
+
+# The script itself resolves a relative DOC_ROOT against the current
+# directory, and refuses a DOC_ROOT without Markdown instead of exiting 0.
+REWRITE_CWD="$TMP/rewrite-direct"
+mkdir -p "$REWRITE_CWD/docs" "$REWRITE_CWD/empty"
+cp docs/install.md "$REWRITE_CWD/docs/"
+rewrite_links() {  # <DOC_ROOT relative to $REWRITE_CWD>
+    (cd "$REWRITE_CWD" && cmake -DDOC_ROOT="$1" -DREPO_PREFIX=docs -DSOURCE_ROOT="$ROOT_DIR" \
+        -DBASE_URL="${REPO_BLOB}v${VERSION}" -P "$ROOT_DIR/packaging/rewrite-doc-links.cmake" \
+        >/dev/null 2>&1)
+}
+rewrite_links docs || fail "rewrite-doc-links.cmake failed for a relative DOC_ROOT"
+check_doc_links "$REWRITE_CWD/docs" || fail "rewrite-doc-links.cmake rewrote nothing for a relative DOC_ROOT"
+if rewrite_links empty; then
+    fail "rewrite-doc-links.cmake exited 0 for a DOC_ROOT with no .md files"
+fi
 
 # --- inst-11 / rs-15 / inst-12: package-release.sh output dir, contents, links
 # A stub binary keeps this independent of how the test build links fmt /

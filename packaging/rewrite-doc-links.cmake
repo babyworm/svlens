@@ -1,6 +1,6 @@
 # Point relative Markdown links that leave a shipped doc tree at GitHub.
 #
-# Usage:
+# Usage (relative directories are taken against the current directory):
 #   cmake -DDOC_ROOT=<dir> -DSOURCE_ROOT=<repo checkout> \
 #         [-DREPO_PREFIX=<repo subdir that DOC_ROOT mirrors>] \
 #         -DBASE_URL=https://github.com/babyworm/svlens/blob/vX.Y.Z \
@@ -22,6 +22,11 @@ foreach(_var DOC_ROOT SOURCE_ROOT BASE_URL)
         message(FATAL_ERROR "rewrite-doc-links: -D${_var}=... is required")
     endif()
 endforeach()
+# file(GLOB_RECURSE ... RELATIVE) matches nothing for a relative DOC_ROOT, so
+# resolve both roots against the working directory (CMAKE_CURRENT_SOURCE_DIR
+# in -P mode) before globbing.
+get_filename_component(DOC_ROOT "${DOC_ROOT}" ABSOLUTE)
+get_filename_component(SOURCE_ROOT "${SOURCE_ROOT}" ABSOLUTE)
 if(NOT IS_DIRECTORY "${DOC_ROOT}")
     message(FATAL_ERROR "rewrite-doc-links: DOC_ROOT is not a directory: ${DOC_ROOT}")
 endif()
@@ -30,6 +35,11 @@ if(NOT DEFINED REPO_PREFIX)
 endif()
 
 file(GLOB_RECURSE _md_files LIST_DIRECTORIES false RELATIVE "${DOC_ROOT}" "${DOC_ROOT}/*.md")
+# Every caller ships Markdown; finding none means a wrong DOC_ROOT, and
+# exiting 0 would leave the shipped links unchecked.
+if(NOT _md_files)
+    message(FATAL_ERROR "rewrite-doc-links: no .md files under DOC_ROOT: ${DOC_ROOT}")
+endif()
 foreach(_rel IN LISTS _md_files)
     set(_md "${DOC_ROOT}/${_rel}")
     get_filename_component(_rel_dir "${_rel}" DIRECTORY)

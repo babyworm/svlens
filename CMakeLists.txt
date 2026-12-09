@@ -271,14 +271,25 @@ install(FILES ${_svlens_schema_docs} DESTINATION ${CMAKE_INSTALL_DOCDIR}/schema)
 install(FILES scripts/report_convert.py
     DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
 if(IS_ABSOLUTE "${CMAKE_INSTALL_DOCDIR}")
-    set(_svlens_doc_root "\$ENV{DESTDIR}${CMAKE_INSTALL_DOCDIR}")
+    set(_svlens_doc_dest "${CMAKE_INSTALL_DOCDIR}")
 else()
-    set(_svlens_doc_root "\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DOCDIR}")
+    set(_svlens_doc_dest "\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DOCDIR}")
 endif()
+# Find the docs where file(INSTALL) put them: a relative destination (e.g.
+# --prefix rel/pfx) is first made absolute against the install script's
+# CMAKE_CURRENT_BINARY_DIR (the directory cmake --install runs in), then
+# DESTDIR is prepended as a plain string; a relative DESTDIR is again taken
+# against that directory.
 install(CODE "
+    set(_svlens_doc_root \"${_svlens_doc_dest}\")
+    if(NOT IS_ABSOLUTE \"\${_svlens_doc_root}\")
+        set(_svlens_doc_root \"\${CMAKE_CURRENT_BINARY_DIR}/\${_svlens_doc_root}\")
+    endif()
+    get_filename_component(_svlens_doc_root \"\$ENV{DESTDIR}\${_svlens_doc_root}\" ABSOLUTE
+        BASE_DIR \"\${CMAKE_CURRENT_BINARY_DIR}\")
     execute_process(
         COMMAND \"${CMAKE_COMMAND}\"
-            \"-DDOC_ROOT=${_svlens_doc_root}\"
+            \"-DDOC_ROOT=\${_svlens_doc_root}\"
             \"-DREPO_PREFIX=docs\"
             \"-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}\"
             \"-DBASE_URL=https://github.com/babyworm/svlens/blob/v${PROJECT_VERSION}\"

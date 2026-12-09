@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include <slang/ast/ASTContext.h>
+#include <slang/ast/ASTVisitor.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/Expression.h>
 #include <slang/ast/Statement.h>
@@ -158,6 +159,32 @@ bool mayOverlap(const std::string& x, const std::string& y) {
     return rx->first <= ry->second && ry->first <= rx->second;
 }
 
+// The index range of a one-dimension constant selector ("[7:0]", "[3]");
+// nullopt for "[?]" or a nested select ("[3][2]" covers part of [3] only).
+std::optional<std::pair<int64_t, int64_t>> wholeDimRange(const std::string& sel) {
+    if (sel.find(']') + 1 != sel.size())
+        return std::nullopt;
+    return firstDimRange(sel);
+}
+
+// Whether the selectors together cover every index of [lo, hi].
+bool partsCover(const std::vector<std::string>& selectors, int64_t lo, int64_t hi) {
+    std::vector<std::pair<int64_t, int64_t>> ranges;
+    for (auto& sel : selectors)
+        if (auto r = wholeDimRange(sel))
+            ranges.push_back(*r);
+    std::sort(ranges.begin(), ranges.end());
+    int64_t next = lo; // first index not covered yet
+    for (auto& [first, last] : ranges) {
+        if (first > next)
+            break;
+        next = std::max(next, last + 1);
+        if (next > hi)
+            return true;
+    }
+    return false;
+}
+
 bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Symbol*>& symbols) {
     switch (expr.kind) {
         case ast::ExpressionKind::NamedValue: {
@@ -194,7 +221,10 @@ TransformGraph TransformExtractor::extract() {
     unnamedBlockNames_.clear();
     pendingLoopVars_.clear();
     inlineStack_.clear();
-    inlineReturn_ = nullptr;
+    inlineFrame_ = nullptr;
+    inlineFirstNode_ = 0;
+    inlineCalls_ = 0;
+    subroutineWrites_.clear();
     inoutSlices_.clear();
 
     const ast::InstanceSymbol* topInst = nullptr;
@@ -856,8 +886,8 @@ void TransformExtractor::execStatement(const ast::Statement& stmt, const std::st
         }
         case SK::Return: {
             auto& ret = stmt.as<ast::ReturnStatement>();
-            if (inlineReturn_ && ret.expr) {
-                assignTarget(*inlineReturn_, decomposeExpr(*ret.expr, instPath),
+            if (inlineFrame_ && inlineFrame_->ret && ret.expr) {
+                assignTarget(*inlineFrame_->ret, decomposeExpr(*ret.expr, instPath),
                              ret.expr->type->getBitWidth(), sourceLoc(*ret.expr), true);
                 return;
             }
@@ -998,27 +1028,106 @@ ValueRef TransformExtractor::readSignal(const ValueRef& ref, const ast::Expressi
         return ref;
     const ProcTarget* whole = readState(ref);
     std::vector<ValueRef> parts;
+    std::vector<std::string> partSelectors;
     const std::string prefix = ref.hier_path + "[";
     for (auto it = proc_->state.lower_bound(prefix);
          it != proc_->state.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it)
         if (it->second.blocking &&
-            (partSel.empty() || mayOverlap(partSel, it->second.target.selector)))
+            (partSel.empty() || mayOverlap(partSel, it->second.target.selector))) {
             parts.push_back(it->second.value);
-    if (!whole)
-        proc_->externalReads.insert(ref.hier_path); // reads the value from before the block
+            partSelectors.push_back(it->second.target.selector);
+        }
+    if (whole && parts.empty())
+        return whole->value;
+
+    // Part writes that cover every bit read (rev[i] = x[7-i] for each i)
+    // leave nothing of the value from before the block to read.
+    bool covered = false;
+    if (!whole && !parts.empty()) {
+        std::optional<std::pair<int64_t, int64_t>> span;
+        if (!partSel.empty()) {
+            span = wholeDimRange(partSel);
+        } else if (read.type->hasFixedRange()) {
+            const auto range = read.type->getFixedRange();
+            span = std::make_pair(int64_t(range.lower()), int64_t(range.upper()));
+        }
+        covered = span && partsCover(partSelectors, span->first, span->second);
+    }
+    if (covered && parts.size() == 1)
+        return parts.front();
     if (parts.empty())
-        return whole ? whole->value : ref;
+        return oldValue(ref, read);
 
     // Parts written after the last whole write (m = '0; m[i] = ...; y = m)
     // override bits of the whole value: the read sees all of them.
     TransformNode merge;
     merge.op_kind = TransformNode::Concat;
     merge.op_detail = "part_merge";
-    merge.inputs.push_back(whole ? whole->value : ref);
+    if (whole)
+        merge.inputs.push_back(whole->value);
+    else if (!covered)
+        merge.inputs.push_back(oldValue(ref, read));
     merge.inputs.insert(merge.inputs.end(), parts.begin(), parts.end());
     merge.bit_width = read.type->getBitWidth();
     merge.source_loc = sourceLoc(read);
     return emitTemp(std::move(merge));
+}
+
+ValueRef TransformExtractor::oldValue(const ValueRef& ref, const ast::Expression& read) {
+    InlineFrame* frame = inlineFrame_;
+    if (!frame || ref.hier_path.compare(0, frame->localPrefix.size(), frame->localPrefix) != 0) {
+        proc_->externalReads.insert(ref.hier_path); // reads the value from before the block
+        return ref;
+    }
+    // A variable of the function being inlined that this call has not
+    // written yet: what it holds is not a signal of the design. Its event
+    // is recorded only if the call's value depends on it (linkStaleReads).
+    for (auto& [id, path] : frame->staleValues)
+        if (path == ref.hier_path)
+            return graph_.nodes[id].output;
+    TransformNode node;
+    node.op_kind = TransformNode::UnknownOp;
+    node.op_detail = "unsupported:function_call";
+    node.bit_width = read.type->getBitWidth();
+    node.source_loc = frame->loc;
+    node.approximate = true;
+    ValueRef value = emitTemp(std::move(node));
+    frame->staleValues.emplace(static_cast<uint32_t>(graph_.nodes.size() - 1), ref.hier_path);
+    return value;
+}
+
+void TransformExtractor::linkStaleReads(const InlineFrame& frame, const ValueRef& result,
+                                        size_t firstNode) {
+    if (frame.staleValues.empty())
+        return;
+    // The call's nodes all drive temporaries: walk back from its value.
+    std::unordered_map<std::string, uint32_t> byOutput;
+    for (size_t i = firstNode; i < graph_.nodes.size(); ++i)
+        byOutput.emplace(graph_.nodes[i].output.hier_path, static_cast<uint32_t>(i));
+    std::unordered_set<std::string> seen;
+    std::vector<std::string> work{result.hier_path};
+    std::set<uint32_t> reached; // stale nodes, in read order
+    while (!work.empty()) {
+        const std::string sig = std::move(work.back());
+        work.pop_back();
+        auto it = byOutput.find(sig);
+        if (it == byOutput.end() || !seen.insert(sig).second)
+            continue;
+        const auto& node = graph_.nodes[it->second];
+        if (frame.staleValues.count(it->second) && node.unsupported_event < 0)
+            reached.insert(it->second);
+        for (const auto& input : node.inputs)
+            work.push_back(input.hier_path);
+    }
+    if (reached.empty())
+        return; // stale values the call does not return: nothing is approximate
+    const int32_t evt = static_cast<int32_t>(recordUnsupported(
+        "function_call",
+        "function " + frame.name + " inlined approximately: it reads " +
+            frame.staleValues.at(*reached.begin()) + " before writing it",
+        frame.loc));
+    for (uint32_t id : reached)
+        graph_.nodes[id].unsupported_event = evt;
 }
 
 ValueRef TransformExtractor::holdValue(const ProcTarget& entry) const {
@@ -1384,16 +1493,38 @@ void TransformExtractor::execUnsupported(const ast::Statement& stmt, const std::
     const uint32_t evt = recordUnsupported(kind, detail, loc);
     std::vector<TargetInfo> targets;
     collectTargets(stmt, instPath, targets);
+    // The construct may or may not change a target: its value becomes an
+    // unknown function of what it held before.
+    writeUnknown(targets, evt, loc, {});
+}
+
+void TransformExtractor::writeUnknown(const std::vector<TargetInfo>& targets, uint32_t event,
+                                      const std::string& loc,
+                                      const std::vector<ValueRef>& inputs) {
     for (auto& t : targets) {
-        // The construct may or may not change the target: its value becomes
-        // an unknown function of what it held before.
+        if (!proc_) {
+            TransformNode node;
+            node.op_kind = TransformNode::UnknownOp;
+            node.op_detail = "unsupported:" + graph_.unsupported_events[event].kind;
+            node.output = t.ref;
+            node.inputs = inputs;
+            node.bit_width = t.width;
+            node.source_loc = loc;
+            node.approximate = true;
+            node.unsupported_event = static_cast<int32_t>(event);
+            emit(std::move(node));
+            continue;
+        }
         ValueRef prev = t.ref;
         bool blocking = !proc_->sequential;
         if (auto it = proc_->state.find(t.ref.canonical()); it != proc_->state.end()) {
             prev = it->second.value;
             blocking = it->second.blocking;
         }
-        assignTarget(t.ref, unknownValue(evt, t.width, loc, {prev}), t.width, loc, blocking);
+        std::vector<ValueRef> in{prev};
+        in.insert(in.end(), inputs.begin(), inputs.end());
+        assignTarget(t.ref, unknownValue(event, t.width, loc, std::move(in)), t.width, loc,
+                     blocking);
     }
 }
 
@@ -1405,45 +1536,23 @@ void TransformExtractor::execSubroutineCall(const ast::CallExpression& call,
     const std::string loc = sourceLoc(stmt.sourceRange.start());
 
     // Output and inout arguments are bound as assignments to the actual.
+    // Input arguments are evaluated even when the call writes nothing: a
+    // call inside one may write signals itself.
     std::vector<ValueRef> inputs;
-    std::vector<TargetInfo> targets;
-    for (auto* arg : call.arguments()) {
-        if (arg->kind == ast::ExpressionKind::Assignment)
-            collectLhsTargets(arg->as<ast::AssignmentExpression>().left(), instPath, targets);
-        else
+    for (auto* arg : call.arguments())
+        if (arg->kind != ast::ExpressionKind::Assignment)
             inputs.push_back(decomposeExpr(*arg, instPath));
-    }
-    // Signals outside the subroutine that its body assigns.
-    const auto& sub = *std::get<0>(call.subroutine);
-    const std::string localPrefix = symbolPath(sub, instPath) + ".";
-    std::vector<TargetInfo> bodyTargets;
-    collectTargets(sub.getBody(), instPath, bodyTargets);
-    for (auto& t : bodyTargets) {
-        if (t.ref.hier_path.compare(0, localPrefix.size(), localPrefix) == 0)
-            continue;
-        if (std::none_of(targets.begin(), targets.end(), [&](const TargetInfo& x) {
-                return x.ref.hier_path == t.ref.hier_path;
-            }))
-            targets.push_back(t);
-    }
+    std::vector<TargetInfo> targets;
+    collectCallWrites(call, instPath, targets);
+    if (targets.empty())
+        return; // $display-only and other calls without data side effects
 
     const uint32_t evt = recordUnsupported(
         task ? "task_call" : "function_call",
         std::string(task ? "task " : "function ") + name +
             " called as a statement is not inlined; the signals it writes are approximate",
         loc);
-    for (auto& t : targets) {
-        ValueRef prev = t.ref;
-        bool blocking = !proc_->sequential;
-        if (auto it = proc_->state.find(t.ref.canonical()); it != proc_->state.end()) {
-            prev = it->second.value;
-            blocking = it->second.blocking;
-        }
-        std::vector<ValueRef> in{prev};
-        in.insert(in.end(), inputs.begin(), inputs.end());
-        assignTarget(t.ref, unknownValue(evt, t.width, loc, std::move(in)), t.width, loc,
-                     blocking);
-    }
+    writeUnknown(targets, evt, loc, inputs);
 }
 
 namespace {
@@ -1535,10 +1644,18 @@ std::string TransformExtractor::inlineBlocker(const ast::CallExpression& call,
         return "it is a task";
     if (sub.flags.has(ast::MethodFlags::DPIImport))
         return "it is a DPI import";
+    if (call.thisClass())
+        return "it is a class method";
+    if (std::string where = foreignDeclaration(sub); !where.empty())
+        return where;
     if (std::find(inlineStack_.begin(), inlineStack_.end(), &sub) != inlineStack_.end())
         return "it is recursive";
     if (inlineStack_.size() >= 64)
         return "calls are nested more than 64 deep";
+    if (!inlineStack_.empty() &&
+        graph_.nodes.size() - inlineFirstNode_ + inlineCalls_ >= kInlineBudget)
+        return "inlining budget exceeded (" + std::to_string(kInlineBudget) +
+               " nodes and calls for one outermost call)";
     const ast::Statement& body = sub.getBody();
     if (body.bad())
         return "its body has errors";
@@ -1552,12 +1669,50 @@ std::string TransformExtractor::inlineBlocker(const ast::CallExpression& call,
     collectReturns(body, returns);
     if (returns.size() > 1 || (returns.size() == 1 && returns.front() != lastStatement(body)))
         return "it returns before its last statement";
-    const std::string localPrefix = symbolPath(sub, instPath) + ".";
-    std::vector<TargetInfo> targets;
-    collectTargets(body, instPath, targets);
-    for (auto& t : targets)
-        if (t.ref.hier_path.compare(0, localPrefix.size(), localPrefix) != 0)
-            return "it assigns " + t.ref.hier_path + ", which is declared outside it";
+    if (const auto& writes = subroutineWrites(sub, instPath); !writes.empty()) {
+        const TargetInfo& w = writes.front();
+        if (w.writer == sub.name)
+            return "it assigns " + w.ref.hier_path + ", which is declared outside it";
+        return "its call of " + w.writer + " assigns " + w.ref.hier_path +
+               ", which is declared outside it";
+    }
+    return {};
+}
+
+std::string TransformExtractor::foreignDeclaration(const ast::SubroutineSymbol& sub) const {
+    const ast::Symbol* callerBody = nullptr;
+    for (const ast::Scope* s = evalScope_; s; s = s->asSymbol().getParentScope()) {
+        if (s->asSymbol().kind == ast::SymbolKind::InstanceBody) {
+            callerBody = &s->asSymbol();
+            break;
+        }
+    }
+    for (const ast::Scope* s = sub.getParentScope(); s; s = s->asSymbol().getParentScope()) {
+        const ast::Symbol& scope = s->asSymbol();
+        switch (scope.kind) {
+            case ast::SymbolKind::InstanceBody: {
+                if (&scope == callerBody)
+                    return {};
+                // Its names would resolve against the caller's instance path.
+                const auto& def = scope.as<ast::InstanceBodySymbol>().getDefinition();
+                const char* kind = def.definitionKind == ast::DefinitionKind::Interface ? "interface"
+                                   : def.definitionKind == ast::DefinitionKind::Program
+                                       ? "program"
+                                       : "module";
+                return std::string("it is declared in ") + kind + " " + std::string(def.name) +
+                       ", outside the calling instance";
+            }
+            case ast::SymbolKind::Package:
+            case ast::SymbolKind::CompilationUnit:
+            case ast::SymbolKind::Root:
+                return {};
+            case ast::SymbolKind::ClassType:
+            case ast::SymbolKind::GenericClassDef:
+                return "it is a class method";
+            default:
+                break;
+        }
+    }
     return {};
 }
 
@@ -1578,16 +1733,39 @@ std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpres
 
     // The body runs like a combinational block on the argument values. It
     // starts from the caller's state, so a signal the caller assigned with
-    // '=' reads as that value inside the function too.
+    // '=' reads as that value inside the function too. A calling function's
+    // own variables are out of its reach: they are not copied.
     ProcContext ctx;
-    if (proc_)
-        ctx.state = proc_->state;
+    if (proc_) {
+        for (auto& [key, entry] : proc_->state)
+            if (!inlineFrame_ ||
+                key.compare(0, inlineFrame_->localPrefix.size(), inlineFrame_->localPrefix) != 0)
+                ctx.state.emplace_hint(ctx.state.end(), key, entry);
+    }
     ProcContext* const caller = proc_;
     proc_ = &ctx;
     const ast::Expression* savedCompound = compoundLhs_;
     compoundLhs_ = nullptr;
-    const ValueRef* savedReturn = inlineReturn_;
+    if (inlineStack_.empty()) { // an outermost call: a fresh budget
+        inlineFirstNode_ = graph_.nodes.size();
+        inlineCalls_ = 0;
+    }
+    ++inlineCalls_;
     inlineStack_.push_back(&sub);
+
+    ValueRef ret;
+    if (sub.returnValVar) {
+        ret.hier_path = symbolPath(*sub.returnValVar, instPath);
+        ret.base_name = std::string(sub.returnValVar->name);
+    }
+    InlineFrame frame;
+    frame.ret = sub.returnValVar ? &ret : nullptr;
+    frame.localPrefix = symbolPath(sub, instPath) + ".";
+    frame.name = name;
+    frame.loc = loc;
+    InlineFrame* const savedFrame = inlineFrame_;
+    inlineFrame_ = &frame;
+    const size_t firstNode = graph_.nodes.size();
 
     auto formals = sub.getArguments();
     for (size_t i = 0; i < formals.size(); ++i) {
@@ -1596,12 +1774,6 @@ std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpres
         formal.base_name = std::string(formals[i]->name);
         assignTarget(formal, actuals[i], formals[i]->getType().getBitWidth(), loc, true);
     }
-    ValueRef ret;
-    if (sub.returnValVar) {
-        ret.hier_path = symbolPath(*sub.returnValVar, instPath);
-        ret.base_name = std::string(sub.returnValVar->name);
-    }
-    inlineReturn_ = sub.returnValVar ? &ret : nullptr;
     execStatement(sub.getBody(), instPath);
 
     bool assigned = false;
@@ -1610,34 +1782,27 @@ std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpres
         for (auto& [key, _] : ctx.state)
             assigned = assigned || key == ret.hier_path || key.compare(0, prefix.size(), prefix) == 0;
     }
+    // A return value built in parts that do not cover it reads the rest
+    // before writing it: an unknown value (oldValue).
     ValueRef result = assigned ? readSignal(ret, call) : ValueRef{};
+    if (assigned)
+        linkStaleReads(frame, result, firstNode);
 
+    inlineFrame_ = savedFrame;
     inlineStack_.pop_back();
-    inlineReturn_ = savedReturn;
     compoundLhs_ = savedCompound;
     proc_ = caller;
 
-    // Reads of the caller's signals are the caller's reads; a local read
-    // before it is written holds a value from an earlier call.
-    const std::string localPrefix = symbolPath(sub, instPath) + ".";
-    std::string staleLocal;
-    for (auto& path : ctx.externalReads) {
-        if (path.compare(0, localPrefix.size(), localPrefix) == 0) {
-            if (staleLocal.empty())
-                staleLocal = path;
-        } else if (proc_) {
-            proc_->externalReads.insert(path);
-        }
-    }
-    if (assigned && staleLocal.empty())
+    // Reads of the caller's signals are the caller's reads. The function's
+    // own variables never reach ctx.externalReads (see oldValue).
+    if (proc_)
+        proc_->externalReads.insert(ctx.externalReads.begin(), ctx.externalReads.end());
+    if (assigned)
         return result;
     const uint32_t evt = recordUnsupported(
-        "function_call",
-        "function " + name + " inlined approximately: " +
-            (assigned ? "it reads " + staleLocal + " before writing it"
-                      : std::string("no return value is assigned")),
+        "function_call", "function " + name + " inlined approximately: no return value is assigned",
         loc);
-    return unknownValue(evt, width, loc, assigned ? std::vector<ValueRef>{result} : actuals);
+    return unknownValue(evt, width, loc, actuals);
 }
 
 void TransformExtractor::commitProcedure(const ProcContext& ctx) {
@@ -1863,6 +2028,71 @@ void TransformExtractor::collectLhsTargets(const ast::Expression& lhs, const std
         default:
             return;
     }
+}
+
+void TransformExtractor::collectCallWrites(const ast::CallExpression& call,
+                                           const std::string& instPath,
+                                           std::vector<TargetInfo>& out) const {
+    // Output and inout arguments are bound as assignments to the actual.
+    for (auto* arg : call.arguments())
+        if (arg->kind == ast::ExpressionKind::Assignment)
+            collectLhsTargets(arg->as<ast::AssignmentExpression>().left(), instPath, out);
+    if (call.isSystemCall())
+        return;
+    for (auto& t : subroutineWrites(*std::get<0>(call.subroutine), instPath))
+        if (std::none_of(out.begin(), out.end(),
+                         [&](const TargetInfo& x) { return x.ref.hier_path == t.ref.hier_path; }))
+            out.push_back(t);
+}
+
+const std::vector<TransformExtractor::TargetInfo>&
+TransformExtractor::subroutineWrites(const ast::SubroutineSymbol& sub,
+                                     const std::string& instPath) const {
+    auto [it, fresh] = subroutineWrites_.try_emplace({&sub, instPath});
+    if (fresh) {
+        std::vector<const ast::SubroutineSymbol*> seen;
+        collectSubroutineWrites(sub, instPath, it->second, seen);
+    }
+    return it->second;
+}
+
+void TransformExtractor::collectSubroutineWrites(
+    const ast::SubroutineSymbol& sub, const std::string& instPath, std::vector<TargetInfo>& out,
+    std::vector<const ast::SubroutineSymbol*>& seen) const {
+    if (std::find(seen.begin(), seen.end(), &sub) != seen.end())
+        return;
+    seen.push_back(&sub);
+
+    // Every assignment in the body, including the output-argument bindings
+    // of the calls it makes. A for loop's header assigns its loop variables,
+    // which are unrolled, not written (execForLoop).
+    std::vector<TargetInfo> found;
+    std::vector<const ast::SubroutineSymbol*> callees;
+    auto visitor = ast::makeVisitor(
+        [&](auto& self, const ast::AssignmentExpression& assign) {
+            collectLhsTargets(assign.left(), instPath, found);
+            self.visitDefault(assign);
+        },
+        [&](auto& self, const ast::CallExpression& call) {
+            if (!call.isSystemCall())
+                callees.push_back(std::get<0>(call.subroutine));
+            self.visitDefault(call);
+        },
+        [&](auto& self, const ast::ForLoopStatement& loop) { loop.body.visit(self); });
+    sub.getBody().visit(visitor);
+
+    const std::string localPrefix = symbolPath(sub, instPath) + ".";
+    for (auto& t : found) {
+        if (t.ref.hier_path.compare(0, localPrefix.size(), localPrefix) == 0)
+            continue;
+        if (std::any_of(out.begin(), out.end(),
+                        [&](const TargetInfo& x) { return x.ref.hier_path == t.ref.hier_path; }))
+            continue;
+        t.writer = std::string(sub.name);
+        out.push_back(std::move(t));
+    }
+    for (auto* callee : callees)
+        collectSubroutineWrites(*callee, instPath, out, seen);
 }
 
 // ---------------------------------------------------------------------------
@@ -2269,14 +2499,9 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                     return *inlined;
             }
             TransformNode node;
-            std::vector<TargetInfo> outArgs;
-            for (auto* arg : call.arguments()) {
-                if (arg->kind == ast::ExpressionKind::Assignment)
-                    collectLhsTargets(arg->as<ast::AssignmentExpression>().left(), instPath,
-                                      outArgs);
-                else
+            for (auto* arg : call.arguments())
+                if (arg->kind != ast::ExpressionKind::Assignment)
                     node.inputs.push_back(decomposeExpr(*arg, instPath));
-            }
             node.bit_width = expr.type->getBitWidth();
             node.source_loc = sourceLoc(expr);
             if (call.isSystemCall() && (name == "$signed" || name == "$unsigned")) {
@@ -2297,15 +2522,11 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             node.unsupported_event = static_cast<int32_t>(evt);
             const std::vector<ValueRef> argValues = node.inputs;
             ValueRef result = emitTemp(std::move(node));
-            // Output arguments are written by the call too.
-            if (proc_) {
-                for (auto& t : outArgs) {
-                    std::vector<ValueRef> in{t.ref};
-                    in.insert(in.end(), argValues.begin(), argValues.end());
-                    assignTarget(t.ref, unknownValue(evt, t.width, loc, std::move(in)), t.width,
-                                 loc, !proc_->sequential);
-                }
-            }
+            // Output arguments, and signals the function (or one it calls)
+            // assigns outside itself, are written by the call too.
+            std::vector<TargetInfo> writes;
+            collectCallWrites(call, instPath, writes);
+            writeUnknown(writes, evt, loc, argValues);
             return result;
         }
 

@@ -2,8 +2,9 @@
 # Exact-number regression tests for metrics cone extraction: hierarchical
 # root names, inline always_ff next state, instance port links, generate
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
-# truncation and unsupported-construct reporting, function inlining, lane
-# independence, FF-to-FF paths and inout concatenations. The last section
+# truncation and unsupported-construct reporting, function inlining (scope,
+# nested writes, part-built return values, budget), lane independence,
+# FF-to-FF paths and inout concatenations. The last section
 # sweeps every fixture: no root may be approximate without an unsupported[]
 # entry naming it. Fixtures live under tests/sv/metrics/ and document the
 # numbers asserted here.
@@ -341,6 +342,12 @@ expect("y1", source_inputs=1)
 expect("z", source_inputs=2)
 PY
 
+run rbcover 0 "$M/part_readback.sv" parts_cover
+check rbcover "part writes that cover a signal hide its old value" <<'PY'
+expect("y", raw_node_count=5, logic_depth_est=1, source_inputs=2, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
 # ============================================================
 # ME-3: a case of distinct constant items is one N-input mux
 # ============================================================
@@ -526,7 +533,8 @@ PY
 
 run fstale 0 "$M/subroutine_calls.sv" func_stale
 check fstale "static local read before written is approximate" <<'PY'
-expect("y", approximate=True)
+# The stale acc.total is an unknown value of the event, not a primary input.
+expect("y", approximate=True, source_inputs=1)
 assert examples("function_call") == [
     "function acc inlined approximately: it reads acc.total before writing it at "
     "tests/sv/metrics/subroutine_calls.sv:47; affects roots: output:y"], r["unsupported"]
@@ -539,6 +547,91 @@ expect("z", approximate=False)
 u = unsup("unpacked_member")
 assert len(u) == 1 and u[0]["count"] == 4 and u[0]["roots"] == ["output:y"], r["unsupported"]
 assert u[0]["source_locs"] == ["tests/sv/metrics/unpacked_member.sv:%d" % n for n in (14, 15, 16)], u
+PY
+
+# ============================================================
+# Calls write what their nested calls write; calls that write nothing
+# are not events; part-built return values; where a function lives
+# ============================================================
+run wnest 0 "$M/subroutine_writes.sv" task_nested
+check wnest "a task's nested task call writes are approximate" <<'PY'
+expect("y", approximate=True, source_inputs=0)
+assert examples("task_call") == [
+    "task outer called as a statement is not inlined; the signals it writes are approximate "
+    "at tests/sv/metrics/subroutine_writes.sv:28; affects roots: output:y"], r["unsupported"]
+PY
+
+run wside 0 "$M/subroutine_writes.sv" func_side
+check wside "a function whose nested call writes a signal is not inlined" <<'PY'
+expect("y", approximate=True)
+expect("z", approximate=True)
+assert examples("function_call") == [
+    "function f is not inlined: its call of setx assigns x, which is declared outside it at "
+    "tests/sv/metrics/subroutine_writes.sv:41; affects roots: output:y, output:z"], r["unsupported"]
+PY
+
+run wnone 0 "$M/subroutine_writes.sv" call_no_write
+check wnone "calls that write no signal record no event" <<'PY'
+expect("y", raw_node_count=1, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+assert r["summary"]["unsupported_count"] == 0, r["summary"]
+PY
+
+run wparts 0 "$M/subroutine_writes.sv" func_parts
+check wparts "a return value built by covering part selects is exact" <<'PY'
+expect("y", raw_node_count=4, source_inputs=1, approximate=False)
+expect("z", raw_node_count=10, source_inputs=1, approximate=False)
+expect("w", source_inputs=1, approximate=True)
+assert examples("function_call") == [
+    "function lo inlined approximately: it reads lo.lo before writing it at "
+    "tests/sv/metrics/subroutine_writes.sv:78; affects roots: output:w"], r["unsupported"]
+PY
+
+run wunused 0 "$M/subroutine_writes.sv" func_unused_stale
+check wunused "a stale variable the return value does not use is not an event" <<'PY'
+expect("y", raw_node_count=1, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run sifc 0 "$M/subroutine_scope.sv" ifc_fn_two --emit-raw-graph
+check sifc "an interface function is not inlined into the caller" <<'PY'
+expect("y0", source_inputs=0, approximate=True)
+expect("y1", source_inputs=0, approximate=True)
+assert examples("function_call") == [
+    "function masked is not inlined: it is declared in interface bus2_if, outside the calling "
+    "instance at tests/sv/metrics/subroutine_scope.sv:23; affects roots: output:" + y
+    for y in ("y0", "y1")], r["unsupported"]
+names = {s for n in r["raw_graph"]["nodes"] for s in [n["output"]] + n["inputs"]}
+invented = sorted(s for s in names if s.split("[")[0] in ("u0.data", "u0.valid", "u1.data", "u1.valid"))
+assert not invented, invented
+PY
+
+run spkg 0 "$M/subroutine_scope.sv" pkg_fn_user
+check spkg "a package function is inlined" <<'PY'
+expect("y", raw_node_count=2, logic_depth_est=1, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run sgen 0 "$M/subroutine_scope.sv" gen_fn_user
+check sgen "a function of the caller's generate block is inlined" <<'PY'
+expect("y", raw_node_count=2, logic_depth_est=1, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run ibudget 0 "$M/inline_budget.sv" inline_budget
+check ibudget "inlining stops at the budget of one outermost call" <<'PY'
+expect("y", source_inputs=1, approximate=True)
+u = unsup("function_call")
+assert len(u) == 1 and u[0]["roots"] == ["output:y"], r["unsupported"]
+assert all(" is not inlined: inlining budget exceeded (65536 nodes and calls for one "
+           "outermost call) at tests/sv/metrics/inline_budget.sv:" in e for e in u[0]["examples"]), u
+assert 60000 > root("y")["raw_node_count"] > 10000, root("y")["raw_node_count"]
+PY
+
+run ismall 0 "$M/inline_budget.sv" inline_small
+check ismall "nested calls under the budget are inlined in full" <<'PY'
+expect("y", raw_node_count=65, logic_depth_est=64, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
 PY
 
 # ============================================================
@@ -700,7 +793,8 @@ grep -q "unrolled up to --max-for-unroll" "$OUTDIR/help.txt" ||
 for phrase in "inout" "sensitivity list" "--max-depth N counts" "unnamedblk" "(default: 65536)" \
               "a case of distinct constant items is" "logic_depth_est and gate_cost_proxy are the same" \
               "kind depth_limit" "Function calls are inlined" "serial chain built with generate" \
-              "sum of the" "Every approximate root is named"; do
+              "sum of the" "Every approximate root is named" "(not in an interface)" \
+              "inlines at most 65536 nodes" "called as a statement that writes no signal"; do
     grep -q -- "$phrase" "$OUTDIR/help.txt" ||
         fail "metrics help Limitations do not mention '$phrase'"
 done

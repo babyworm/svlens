@@ -16,8 +16,13 @@ namespace svlens {
 /// compile() expands -f/-F filelists itself (see sv_cdccheck::FilelistParser
 /// for the grammar and the path rule), hands the result to slang's Driver and
 /// elaborates. On failure it returns false with a one-line, self-explanatory
-/// message; the details (slang's located diagnostics, svlens hints) have then
+/// message for the caller to print as "svlens <mode>: error: <message>"; the
+/// details (other slang errors, located diagnostics, svlens hints) have then
 /// already been written to stderr and are also available from diagnostics().
+/// Every line slang starts with "error:" or "warning:" is printed with the
+/// "svlens <mode>: " prefix, the mode coming from args[0] ("svlens conn",
+/// "svlens metrics", ...; legacy names map to their mode, others to "svlens").
+/// A value option written "<option>=" with nothing after '=' is an error.
 class CompilationSession {
 public:
     CompilationSession() = default;
@@ -37,9 +42,9 @@ public:
     /// options were processed successfully.
     const std::vector<std::string>& sourceFiles() const { return sourceFiles_; }
 
-    /// Text that the last failed compile() printed to stderr in addition to
-    /// slang's own command-line and file-loading errors: rendered compile
-    /// diagnostics, the count of warnings not shown, and hints.
+    /// Text that the last compile() printed to stderr, except the failure
+    /// message it returned: slang's command-line and file-loading messages,
+    /// rendered compile diagnostics, the count of warnings not shown, and hints.
     const std::string& diagnostics() const { return diagnostics_; }
 
     const slang::ast::InstanceSymbol* findTopInstance(std::string_view topName) const;
@@ -55,6 +60,7 @@ private:
     std::vector<std::string> sourceFiles_;
     std::vector<std::string> hints_;
     std::string diagnostics_;
+    std::string mode_ = "svlens"; // "svlens <mode>", the prefix of every error line
 };
 
 } // namespace svlens

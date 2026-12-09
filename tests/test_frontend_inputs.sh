@@ -209,4 +209,43 @@ expect_error "unknown option on the command line" "unknown command line argument
 grep -qF -- "--cmd-ignore" "$WORK/err" && fail "command-line typo blamed on the filelist (--cmd-ignore hint)"
 echo "PASS: -I path hint and filelist-only --cmd-ignore hint"
 
+# --- '<option>=' with nothing after '=' never swallows the next source -------
+E="$WORK/empty_joined"
+mkdir -p "$E"
+cd "$E" || fail "cd $E"
+printf 'module bad(;\n' > bad.sv
+printf 'module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n' > w.sv
+for line in '-U= bad.sv w.sv' '--suppress-warnings= bad.sv w.sv' '--timescale= w.sv'; do
+    option="${line%%=*}"
+    printf '%s\n' "$line" > e.f
+    for mode in conn cdc metrics; do
+        run "$mode" "$WORK/out_ej_$mode" -f e.f --top w
+        [ "$RC" -eq 255 ] || fail "$mode filelist '$line': expected exit 255, got $RC"
+        expect_error "$mode filelist '$line'" "svlens $mode: error: option '$option' in e.f:1 is missing its value"
+    done
+done
+run conn "$WORK/out_ej_cli" -U= bad.sv w.sv --top w
+[ "$RC" -eq 255 ] || fail "command-line -U=: expected exit 255, got $RC"
+expect_error "command-line -U=" "svlens conn: error: option '-U' is missing its value"
+echo "PASS: '<option>=' without a value is an error naming the filelist line"
+
+# --- slang's own errors read 'svlens <mode>: error:' on a single line ---------
+for mode in conn cdc metrics; do
+    run "$mode" "$WORK/out_nf_$mode" w.sv nothere.sv --top w
+    [ "$RC" -eq 255 ] || fail "$mode missing source: expected exit 255, got $RC"
+    expect_error "$mode missing source" "svlens $mode: error: 'nothere.sv': No such file or directory"
+    [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$mode missing source: expected one stderr line"
+done
+for mode in conn metrics; do
+    run "$mode" "$WORK/out_uo_$mode" w.sv --top w --no-such-flag
+    expect_error "$mode unknown option" "svlens $mode: error: unknown command line argument '--no-such-flag'"
+    [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$mode unknown option: expected one stderr line"
+done
+run metrics "$WORK/out_top_m" w.sv --top nosuch
+expect_error "metrics unknown --top" "svlens metrics: error: 'nosuch' is not a valid top-level module"
+if grep -qE '^(error|warning):|^svlens: ' "$WORK/err"; then
+    fail "metrics unknown --top: a line lacks the 'svlens metrics:' prefix"
+fi
+echo "PASS: slang errors carry the svlens mode prefix"
+
 echo "All frontend input tests passed"

@@ -65,7 +65,12 @@ has bad_format err "invalid --format 'xml'"
 run no_top 255 "$F/02_missing_sync.sv" -o "$W/o"
 one_error_line no_top
 run no_source 255 --top missing_sync "$W/does_not_exist.sv" -o "$W/o"
-has no_source err "svlens cdc: error:"
+one_error_line no_source
+has no_source err "svlens cdc: error: '$W/does_not_exist.sv': No such file or directory"
+# slang's own warnings are printed once, with the svlens prefix.
+run nodir_warning 0 "${TWO[@]}" -o "$W/nodir" -I "$W/no_such_dir" -q
+has nodir_warning err "svlens cdc: warning: include directory '$W/no_such_dir'"
+[ "$(grep -c "include directory" "$W/nodir_warning.err")" -eq 1 ] || { cat "$W/nodir_warning.err" >&2; fail "nodir_warning: warning printed more than once"; }
 run no_args 255
 one_error_line no_args
 has no_args err "svlens cdc: error: no input given (see 'svlens help cdc')"

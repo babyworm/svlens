@@ -133,7 +133,7 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                                           std::vector<std::string>& compilationArgs) {
     MetricsCliOptions opts;
     compilationArgs.clear();
-    compilationArgs.push_back("slang");
+    compilationArgs.push_back("svlens metrics"); // CompilationSession names the mode in errors
 
     // Options that take exactly one value, by canonical name. Each may be
     // given once; the alias -o maps to --output.

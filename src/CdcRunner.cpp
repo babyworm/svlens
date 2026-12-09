@@ -4,6 +4,7 @@
 #include "CdcRunnerUtils.h"
 
 #include <slang/driver/Driver.h>
+#include <slang/util/OS.h>
 
 #include <iostream>
 #include <optional>
@@ -48,7 +49,16 @@ std::optional<std::string> slangArgumentError(const std::vector<std::string>& co
     driver.cmdLine.setProgramName(program);
     slang::CommandLine::ParseOptions options;
     options.ignoreProgramName = true;
-    if (driver.cmdLine.parse(std::span<const std::string_view>(args), options))
+    bool parsed = false;
+    {
+        // Option callbacks print warnings ("include directory 'x': No such
+        // file or directory"); CompilationSession prints them once, prefixed.
+        auto quiet = slang::OS::captureOutput();
+        parsed = driver.cmdLine.parse(std::span<const std::string_view>(args), options);
+    }
+    slang::OS::capturedStdout.clear();
+    slang::OS::capturedStderr.clear();
+    if (parsed)
         return std::nullopt;
     const auto errors = driver.cmdLine.getErrors();
     if (errors.empty())

@@ -317,7 +317,7 @@ TEST_CASE("Metrics CLI: --format all is an alias of both, and -q is accepted") {
     CHECK(opts.quiet);
     CHECK(metrics::wantsJsonReport(opts));
     CHECK(metrics::wantsMarkdownReport(opts));
-    CHECK(compilationArgs == std::vector<std::string>{"slang", "--top", "t", "x.sv"});
+    CHECK(compilationArgs == std::vector<std::string>{"svlens metrics", "--top", "t", "x.sv"});
 
     opts.format = "both";
     CHECK(metrics::wantsJsonReport(opts));

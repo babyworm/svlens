@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sv_cdccheck {
@@ -43,7 +44,8 @@ struct FilelistResult {
 /// Understood directives: +incdir+, -I, +define+ (each '+'-separated macro is
 /// its own define), -D, --std, -y, -v, +libext+, -Y and nested -f/-F. Any other
 /// token starting with '-' or '+' is kept as a pass-through option. An option
-/// whose value is missing or empty ("--std=", -D "") is an error.
+/// whose value is missing or empty ("--std=", -D "", "--timescale=", "-U=") is
+/// an error.
 ///
 /// Path rule: every relative path inside a filelist (sources, include and
 /// library paths, nested -f/-F targets) resolves from the directory of the
@@ -62,6 +64,12 @@ public:
     /// Parse from string content (for testing); relative paths resolve from @p base_dir.
     static FilelistResult parseString(const std::string& content,
                                       const std::filesystem::path& base_dir = ".");
+
+    /// True when @p name ("--timescale", "-U", "-I", "-f", ...) is an option
+    /// that takes a value. slang reads "<name>=" with nothing after the '=' as
+    /// "the value is the next argument", so callers treat that form as an
+    /// option without a value instead of passing it on.
+    static bool takesValue(std::string_view name);
 };
 
 } // namespace sv_cdccheck

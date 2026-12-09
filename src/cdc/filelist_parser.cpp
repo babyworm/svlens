@@ -44,6 +44,12 @@ const std::unordered_set<std::string_view> kValueOptions = {
 const std::unordered_set<std::string_view> kPathValueOptions = {
     "--isystem", "-C", "--libmap", "--suppress-warnings", "--suppress-macro-warnings"};
 
+// Value options the filelist reader handles itself (and -f/-F, which svlens
+// expands before slang sees the arguments).
+const std::unordered_set<std::string_view> kHandledValueOptions = {
+    "-I", "--include-directory", "-D", "--define-macro", "--std", "-y", "--libdir",
+    "-v", "--libfile", "-Y", "--libext", "-f", "-F"};
+
 bool isSpace(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
 }
@@ -399,6 +405,10 @@ public:
                     option.remove_suffix(joined->size());
                     if (option.ends_with('='))
                         option.remove_suffix(1);
+                    // "-I=" / "-D=": a short option followed by a bare '='
+                    // is the "--std=" mistake, not a value named "=".
+                    if (t == std::string(option) + "=")
+                        joined->clear();
                     value = std::move(joined);
                 } else if (i + 1 < tokens.size()) {
                     value = tokens[++i].text;
@@ -496,6 +506,13 @@ public:
                 const std::string_view name = eq == std::string::npos
                                                   ? std::string_view(t)
                                                   : std::string_view(t).substr(0, eq);
+                // slang would take the next token as the value of "<option>=",
+                // silently dropping a source file from the build.
+                if (eq != std::string::npos && eq + 1 == t.size() && FilelistParser::takesValue(name)) {
+                    result_.error = "option '" + std::string(name) + "' in " + location +
+                                    " is missing its value";
+                    return false;
+                }
                 if (eq != std::string::npos && kPathValueOptions.contains(name)) {
                     result_.extra_args.push_back(
                         std::string(name) + "=" +
@@ -571,6 +588,11 @@ FilelistResult FilelistParser::parse(const fs::path& filelist_path) {
     Parser parser(result);
     parser.parseFile(filelist_path, filelist_path.string(), "", filelist_path.string(), {}, 0);
     return result;
+}
+
+bool FilelistParser::takesValue(std::string_view name) {
+    return kValueOptions.contains(name) || kPathValueOptions.contains(name) ||
+           kHandledValueOptions.contains(name);
 }
 
 FilelistResult FilelistParser::parseString(const std::string& content,

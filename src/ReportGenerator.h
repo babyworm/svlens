@@ -1,6 +1,7 @@
 #pragma once
 #include "AnalysisResult.h"
 #include "ConnectionGraph.h"
+#include "GraphDiff.h"
 #include "Issue.h"
 #include <optional>
 #include <ostream>
@@ -19,6 +20,13 @@ struct ReportData {
     std::vector<Issue> waived;
     std::optional<AnalysisResult> analysis; // populated when AnalysisEngine is run
     const slang::SourceManager* sourceManager = nullptr;
+
+    // --diff result, written to connect_report.json under "diff".
+    struct Diff {
+        std::string baselinePath;
+        DiffResult result;
+    };
+    std::optional<Diff> diff;
 
     int errorCount() const {
         int n = 0;

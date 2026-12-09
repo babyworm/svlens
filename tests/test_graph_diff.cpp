@@ -156,3 +156,114 @@ TEST_CASE("GraphDiff: handles large number of connections") {
     CHECK(diff.added[0].source == "a.o_new");
     CHECK(diff.added[0].dest == "b.i_new");
 }
+
+// --- conn usage review (conn-02, rs-11): issues are part of the diff and a
+// bad baseline is an error instead of an empty diff.
+
+static DiffIssue diffIssue(const std::string& type, const std::string& port, const std::string& detail) {
+    DiffIssue issue;
+    issue.type = type;
+    issue.severity = "ERROR";
+    issue.port = port;
+    issue.detail = detail;
+    return issue;
+}
+
+TEST_CASE("GraphDiff: new issues are regressions, resolved issues are not", "[diff][conn-02]") {
+    DiffInput baseline, current;
+    baseline.connections.push_back({"t.u_a.o", "t.u_b.i", "OK"});
+    current.connections = baseline.connections;
+    baseline.issues.push_back(diffIssue("UNDRIVEN_INPUT", "t.u_b.i_cfg", "no driver"));
+    current.issues.push_back(diffIssue("DANGLING_OUTPUT", "t.u_a.o_dbg", "not connected"));
+
+    auto diff = computeDiff(baseline, current);
+    CHECK(diff.added.empty());
+    CHECK(diff.removed.empty());
+    CHECK(diff.changed.empty());
+    REQUIRE(diff.issuesAdded.size() == 1);
+    CHECK(diff.issuesAdded[0].port == "t.u_a.o_dbg");
+    REQUIRE(diff.issuesResolved.size() == 1);
+    CHECK(diff.issuesResolved[0].port == "t.u_b.i_cfg");
+    CHECK_FALSE(diff.empty());
+    CHECK(diff.regressionCount() == 1);
+}
+
+TEST_CASE("GraphDiff: a reworded issue on the same port is not resolved-plus-new", "[diff][conn-02]") {
+    DiffInput baseline, current;
+    baseline.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 16 bits"));
+    baseline.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 8 bits"));
+    current.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 8 bits"));
+    current.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "64 bits -> 16 bits"));
+
+    auto diff = computeDiff(baseline, current);
+    CHECK(diff.issuesAdded.empty());
+    CHECK(diff.issuesResolved.empty());
+    CHECK(diff.empty());
+
+    // A second copy of the same finding is still one new issue.
+    current.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 8 bits"));
+    CHECK(computeDiff(baseline, current).issuesAdded.size() == 1);
+}
+
+TEST_CASE("GraphDiff: regressionCount counts connection changes and new issues", "[diff][conn-02]") {
+    auto diff = computeDiff(makeBaseline(), makeCurrent()); // 1 added, 1 removed, 1 changed
+    CHECK(diff.regressionCount() == 3);
+}
+
+TEST_CASE("GraphDiff: loadDiffInputFromJson reads issues and their endpoints", "[diff][conn-02]") {
+    FileCleanup guard{"test_diff_issues.json"};
+    {
+        std::ofstream f(guard.path);
+        f << R"({"connections": [],
+  "issues": [
+    {"type": "WIDTH_MISMATCH", "severity": "ERROR", "port": "t.u_a.o",
+     "source": {"instance": "t.u_a", "port": "o", "width": 32},
+     "dest": {"instance": "t.u_b", "port": "i", "width": 16},
+     "detail": "32 bits -> 16 bits", "file": "rtl/a.sv", "line": 7},
+    {"type": "CONVENTION", "severity": "INFO", "rule_id": "USR-001", "port": "rtl/a.sv:3", "detail": "x"}
+  ]})";
+    }
+    auto input = loadDiffInputFromJson(guard.path);
+    REQUIRE(input.issues.size() == 2);
+    CHECK(input.issues[0].source == "t.u_a.o");
+    CHECK(input.issues[0].dest == "t.u_b.i");
+    CHECK(input.issues[0].line == 7);
+    CHECK(input.issues[0].file == "rtl/a.sv");
+    CHECK(input.issues[1].ruleId == "USR-001");
+    CHECK(input.issues[1].key() == "CONVENTION|USR-001|rtl/a.sv:3||");
+}
+
+TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect_report", "[diff][rs-11]") {
+    auto loadError = [](const std::string& name, const std::string& body) {
+        FileCleanup guard{name};
+        {
+            std::ofstream f(guard.path);
+            f << body;
+        }
+        try {
+            loadDiffInputFromJson(guard.path);
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+
+    auto notJson = loadError("test_diff_not_json.json", "{\"connections\": [\n");
+    CHECK(notJson.find("test_diff_not_json.json") != std::string::npos);
+    CHECK(notJson.find("not valid JSON") != std::string::npos);
+
+    // A CDC report or any other JSON object without `connections`.
+    auto otherReport = loadError("test_diff_other.json", R"({"version": "1.0", "crossings": []})");
+    CHECK(otherReport.find("not a connect_report.json") != std::string::npos);
+
+    auto badIssue = loadError("test_diff_bad_issue.json", R"({"connections": [], "issues": [{"port": "x"}]})");
+    CHECK(badIssue.find("without a 'type'") != std::string::npos);
+
+    auto missing = std::string();
+    try {
+        loadDiffInputFromJson("nonexistent_file.json");
+    } catch (const std::runtime_error& e) {
+        missing = e.what();
+    }
+    CHECK(missing == "diff baseline 'nonexistent_file.json' cannot be opened");
+}

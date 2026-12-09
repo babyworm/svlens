@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# svlens conn command-line contract: usage/input/write errors exit 255 with
+# "svlens conn: error: ..." before any report is written, finding counts
+# follow --fail-on / --fail-on-diff, and --diff / waivers land in the JSON.
+set -euo pipefail
+
+SVLENS="$1"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+SV=tests/sv/mixed_issues.sv # mixed_top: 2 ERROR + 1 WARN, 3 connections
+TOP=mixed_top
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# run <args...>: run `svlens conn`, keep stdout/stderr, set RC.
+run() {
+    set +e
+    "$SVLENS" conn "$@" >"$T/out" 2>"$T/err"
+    RC=$?
+    set -e
+}
+
+# expect_error <label> <stderr text after "svlens conn: error: "> <args...>
+# The run must stop before analysis: exit 255 and nothing written to -o.
+expect_error() {
+    local label="$1" needle="$2"
+    shift 2
+    rm -rf "$T/never"
+    run "$@" -o "$T/never"
+    [ "$RC" -eq 255 ] || fail "$label: exit $RC, want 255 (stderr: $(cat "$T/err"))"
+    grep -qF "svlens conn: error: $needle" "$T/err" || fail "$label: stderr lacks '$needle': $(cat "$T/err")"
+    [ ! -e "$T/never" ] || fail "$label: output directory was created"
+    if grep -q "Reports written" "$T/out"; then fail "$label: claimed reports were written"; fi
+}
+
+json() { # json <file> <python expression over r>
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+value = eval(sys.argv[2], {"r": r})
+if value is not True:
+    sys.exit(f"assertion failed: {sys.argv[2]} -> {value!r}")
+PY
+}
+
+# --- usage errors (conn-01) -------------------------------------------------
+expect_error "missing --format value" "--format requires a value" "$SV" --top $TOP --format
+expect_error "option taken as value" "--waiver requires a value" "$SV" --top $TOP --waiver --format json
+expect_error "non-integer depth" "--depth requires an integer >= -1, got 'abc'" "$SV" --top $TOP --depth abc
+expect_error "duplicate format" \
+    "--format given more than once (in 'svlens all', use either --format or --conn-format, not both)" \
+    "$SV" --top $TOP --format json --format md
+# An empty value (an unset "$VAR") is a missing value, not "option off".
+for opt in --expect --waiver --diff --user-rules --convention --depth --trace --format --fail-on; do
+    expect_error "empty $opt" "$opt requires a value (got an empty string)" "$SV" --top $TOP "$opt" ""
+done
+expect_error "empty --top" "--top requires a value (got an empty string)" "$SV" --top ""
+expect_error "empty -o" "-o/--output requires a value (got an empty string)" "$SV" --top $TOP -o ""
+expect_error "duplicate waiver" "--waiver given more than once" "$SV" --top $TOP --waiver a.yaml --waiver b.yaml
+expect_error "invalid format" "invalid --format 'xml'" "$SV" --top $TOP --format xml
+expect_error "invalid fail-on" "invalid --fail-on 'bogus'" "$SV" --top $TOP --fail-on bogus
+expect_error "fail-on-diff without diff" "--fail-on-diff requires --diff" "$SV" --top $TOP --fail-on-diff
+expect_error "missing top" "--top <module> is required" "$SV"
+rm -rf "$T/never"
+run "$SV" --top $TOP --format json --format md -o
+[ "$RC" -eq 255 ] || fail "trailing -o: exit $RC"
+grep -qF "svlens conn: error: --format given more than once" "$T/err" || fail "trailing -o: first error not reported"
+
+run "$SV" --depth abc --help
+[ "$RC" -eq 0 ] || fail "--help with a bad option: exit $RC, want 0"
+
+# --- input files are validated before analysis (conn-09, conn-03) -----------
+printf 'waivers:\n  - patern: "*"\n' >"$T/typo_waiver.yaml"
+printf 'waivers: [\n' >"$T/broken_waiver.yaml"
+printf 'expectd:\n  - from: "*.a"\n    to: "*.b"\n' >"$T/typo_expect.yaml"
+printf 'inptu_prefix: in_\n' >"$T/typo_convention.yaml"
+printf 'max_line_length: wide\n' >"$T/badtype_convention.yaml"
+printf 'checkers:\n  - id: U1\n    description: d\n    target: port\n    pattern: ".*"\n    severty: error\n' \
+    >"$T/typo_rules.yaml"
+printf '{"connections": [\n' >"$T/not_json.json"
+printf '{"version": "1.0", "crossings": []}\n' >"$T/not_report.json"
+
+expect_error "missing waiver" "waiver file '$T/nope.yaml': cannot be opened" "$SV" --top $TOP --waiver "$T/nope.yaml"
+expect_error "waiver typo" "waiver file '$T/typo_waiver.yaml': waiver #1 has unknown key 'patern'" \
+    "$SV" --top $TOP --waiver "$T/typo_waiver.yaml"
+expect_error "waiver parse error" "waiver file '$T/broken_waiver.yaml': YAML parse error" \
+    "$SV" --top $TOP --waiver "$T/broken_waiver.yaml"
+expect_error "missing expect" "expect file '$T/nope.yaml': cannot be opened" "$SV" --top $TOP --expect "$T/nope.yaml"
+printf 'expected:\nforbidden:\n' >"$T/norules_expect.yaml"
+expect_error "expect without rules" \
+    "expect file '$T/norules_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' are empty" \
+    "$SV" --top $TOP --expect "$T/norules_expect.yaml"
+printf 'waivers:\n  - id: W1\n    crossing: "clk_a -> clk_b"\n    reason: synchronised\n' >"$T/cdc_waiver.yaml"
+expect_error "CDC waiver given to conn" "waiver file '$T/cdc_waiver.yaml': waiver #1 has unknown key 'crossing'" \
+    "$SV" --top $TOP --waiver "$T/cdc_waiver.yaml"
+grep -qF -- "--cdc-waiver" "$T/err" || fail "CDC waiver given to conn: no --cdc-waiver hint: $(cat "$T/err")"
+printf 'waivers:\n  - pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason:\n' >"$T/nullreason_waiver.yaml"
+run "$SV" --top $TOP --format json -o "$T/nullreason" --waiver "$T/nullreason_waiver.yaml"
+[ "$RC" -eq 2 ] || fail "null waiver reason: exit $RC, want 2 ($(cat "$T/err"))"
+expect_error "expect typo" "expect file '$T/typo_expect.yaml': unknown top-level key 'expectd'" \
+    "$SV" --top $TOP --expect "$T/typo_expect.yaml"
+expect_error "missing convention" "convention file '$T/nope.yaml': cannot be opened" \
+    "$SV" --top $TOP --convention "$T/nope.yaml"
+expect_error "convention typo" "convention file '$T/typo_convention.yaml': unknown key 'inptu_prefix'" \
+    "$SV" --top $TOP --convention "$T/typo_convention.yaml"
+expect_error "convention wrong type" \
+    "convention file '$T/badtype_convention.yaml': key 'max_line_length' must be an integer, got 'wide'" \
+    "$SV" --top $TOP --convention "$T/badtype_convention.yaml"
+printf 'clock_pattern: "(("\n' >"$T/badregex_convention.yaml"
+expect_error "convention invalid regex" \
+    "convention file '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
+    "$SV" --top $TOP --convention "$T/badregex_convention.yaml" --fail-on warn
+expect_error "missing user rules" "user rules file '$T/nope.yaml': cannot be opened" \
+    "$SV" --top $TOP --user-rules "$T/nope.yaml"
+expect_error "user rules typo" "user rules file '$T/typo_rules.yaml': checker #1: unknown key 'severty'" \
+    "$SV" --top $TOP --user-rules "$T/typo_rules.yaml"
+expect_error "missing baseline" "diff baseline '$T/nope.json' cannot be opened" "$SV" --top $TOP --diff "$T/nope.json"
+expect_error "baseline not JSON" "diff baseline '$T/not_json.json' is not valid JSON" \
+    "$SV" --top $TOP --diff "$T/not_json.json"
+expect_error "baseline not a connect report" \
+    "diff baseline '$T/not_report.json' is not a connect_report.json (no 'connections' array)" \
+    "$SV" --top $TOP --diff "$T/not_report.json"
+
+run tests/sv/no_such_file.sv --top $TOP --format json -o "$T/never"
+[ "$RC" -eq 255 ] || fail "missing source file: exit $RC, want 255"
+run "$SV" --top no_such_top --format json -o "$T/never"
+[ "$RC" -eq 255 ] || fail "unknown top: exit $RC, want 255"
+grep -q "svlens conn: error:" "$T/err" || fail "unknown top: no svlens conn error line"
+
+# --- report write failures (conn-02, conn-08) -------------------------------
+touch "$T/a_file"
+run "$SV" --top $TOP --format json -o "$T/a_file"
+[ "$RC" -eq 255 ] || fail "-o names a file: exit $RC, want 255"
+grep -qF "svlens conn: error: -o/--output '$T/a_file' exists and is not a directory" "$T/err" ||
+    fail "-o names a file: $(cat "$T/err")"
+[ ! -s "$T/a_file" ] || fail "-o names a file: the file was overwritten"
+# A parent that is a file only fails when the directory is created.
+run "$SV" --top $TOP --format all -o "$T/a_file/sub"
+[ "$RC" -eq 255 ] || fail "unwritable -o: exit $RC, want 255"
+[ "$(grep -c "svlens conn: error: cannot create output directory '$T/a_file/sub'" "$T/err")" -eq 1 ] ||
+    fail "unwritable -o: want exactly one error: $(cat "$T/err")"
+if grep -q "Reports written" "$T/out"; then fail "unwritable -o: claimed reports were written"; fi
+
+# --- exit codes and --fail-on (conn-07, rs-11) -----------------------------
+run "$SV" --top $TOP --format json -o "$T/base"
+[ "$RC" -eq 3 ] || fail "default exit $RC, want 3"
+grep -qF "Reports written to: $T/base" "$T/out" || fail "missing 'Reports written' line"
+cp "$T/base/connect_report.json" "$T/baseline.json"
+for case in "error 2" "warn 3" "info 3" "none 0"; do
+    set -- $case
+    run "$SV" --top $TOP --format json -o "$T/failon" --fail-on "$1"
+    [ "$RC" -eq "$2" ] || fail "--fail-on $1: exit $RC, want $2"
+done
+
+# --- quiet mode (gap-08) -----------------------------------------------------
+run "$SV" --top $TOP --format all -o "$T/quiet" -q
+[ "$RC" -eq 3 ] || fail "-q exit $RC, want 3"
+[ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q printed more than one line: $(cat "$T/out")"
+grep -qx "svlens conn: $TOP: Connections: 3  Errors: 2  Warnings: 1  Info: 0  Waived: 0" "$T/out" ||
+    fail "-q summary line: $(cat "$T/out")"
+for f in connect_report.json connect_report.md connection_matrix.csv connectivity.dot connect_report.html; do
+    [ -s "$T/quiet/$f" ] || fail "-q did not write $f"
+done
+
+# --- waived issues keep provenance in JSON (rs-21, conn-13) -----------------
+printf 'waivers:\n  - id: W1\n    pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason: debug only\n' \
+    >"$T/waiver.yaml"
+run "$SV" --top $TOP --format json -o "$T/waived" --waiver "$T/waiver.yaml"
+[ "$RC" -eq 2 ] || fail "waived run: exit $RC, want 2"
+json "$T/waived/connect_report.json" 'r["summary"]["waived"] == 1 and len(r["issues"]) == 2'
+json "$T/waived/connect_report.json" '[w["type"] for w in r["waived_issues"]] == ["DANGLING_OUTPUT"]'
+json "$T/waived/connect_report.json" \
+    'r["waived_issues"][0]["waived"] is True and r["waived_issues"][0]["waiver"]["kind"] == "yaml"'
+json "$T/waived/connect_report.json" \
+    'r["waived_issues"][0]["waiver"]["reason"] == "debug only" and r["waived_issues"][0]["waiver"]["id"] == "W1"'
+
+# --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
+# Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one
+# connection (-> added), change one status (-> changed), add an issue that
+# no longer exists (-> resolved).
+python3 - "$T/baseline.json" "$T/edited.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["issues"] = [i for i in r["issues"] if i["type"] != "DANGLING_OUTPUT"]
+r["issues"].append({"type": "WIDTH_MISMATCH", "severity": "ERROR", "port": "mixed_top.u_old.o_x", "detail": "gone"})
+r["connections"].pop()
+r["connections"][0]["status"] = "OK" if r["connections"][0]["status"] != "OK" else "WIDTH_MISMATCH"
+json.dump(r, open(sys.argv[2], "w"))
+PY
+run "$SV" --top $TOP --format json -o "$T/diff" --diff "$T/edited.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 3 ] || fail "--fail-on-diff exit $RC, want 3 (1 added + 1 changed + 1 new issue)"
+grep -qF "=== Connectivity Diff vs $T/edited.json ===" "$T/out" || fail "diff not printed"
+grep -qF "+ NEW:      WARN DANGLING_OUTPUT mixed_top.u_prod.o_debug" "$T/out" || fail "new issue not printed"
+json "$T/diff/connect_report.json" 'r["diff"]["baseline"].endswith("edited.json")'
+json "$T/diff/connect_report.json" 'r["diff"]["counts"] == {"connections_added": 1, "connections_removed": 0,
+    "connections_changed": 1, "issues_added": 1, "issues_resolved": 1}'
+json "$T/diff/connect_report.json" '[i["type"] for i in r["diff"]["issues_added"]] == ["DANGLING_OUTPUT"]'
+json "$T/diff/connect_report.json" '[i["port"] for i in r["diff"]["issues_resolved"]] == ["mixed_top.u_old.o_x"]'
+
+run "$SV" --top $TOP --format json -o "$T/diff2" --diff "$T/edited.json" --fail-on none
+[ "$RC" -eq 0 ] || fail "--diff without --fail-on-diff: exit $RC, want 0"
+
+run "$SV" --top $TOP --format json -o "$T/same" --diff "$T/baseline.json" --fail-on-diff
+[ "$RC" -eq 3 ] || fail "unchanged diff: exit $RC, want 3 (issues only)"
+grep -qF "Diff: no connectivity or issue changes" "$T/out" || fail "empty diff not reported"
+
+# The baseline may live in -o: it is read before this run overwrites it.
+mkdir -p "$T/inplace"
+cp "$T/edited.json" "$T/inplace/connect_report.json"
+run "$SV" --top $TOP --format json -o "$T/inplace" --diff "$T/inplace/connect_report.json" --fail-on none \
+    --fail-on-diff
+[ "$RC" -eq 3 ] || fail "in-place baseline: exit $RC, want 3"
+json "$T/inplace/connect_report.json" 'r["diff"]["counts"]["issues_resolved"] == 1'
+
+# Source-text findings are located by file:line. Inserting a line above them,
+# or running from another directory, moves that locator but is no regression.
+SVLENS_ABS="$(cd "$(dirname "$SVLENS")" && pwd)/$(basename "$SVLENS")"
+LOWRISC="$PWD/examples/styles/lowrisc.yaml"
+run_in() { # run_in <dir> <args...>: run `svlens conn` from <dir>
+    local dir="$1"
+    shift
+    set +e
+    (cd "$dir" && "$SVLENS_ABS" conn "$@") >"$T/out" 2>"$T/err"
+    RC=$?
+    set -e
+}
+mkdir -p "$T/src/sub"
+cp tests/sv/lowrisc_style_violations.sv "$T/src/a.sv"
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o base -q
+[ "$RC" -gt 20 ] && [ "$RC" -lt 255 ] || fail "lowRISC baseline: exit $RC ($(cat "$T/err"))"
+{ echo "// one inserted line"; cat "$T/src/a.sv"; } >"$T/src/shifted.sv"
+mv "$T/src/shifted.sv" "$T/src/a.sv"
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o next -q \
+    --diff base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "inserted line: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "inserted line: $(cat "$T/out")"
+run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --format json -o ../other -q \
+    --diff ../base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+
+# --- the convention file decides which style rules run (conn-06) -----------
+cat >"$T/legacy.sv" <<'SV'
+module leg (input logic i_clk, output logic o_q);
+  always @(posedge i_clk) o_q <= 1'b0;
+endmodule
+module legtop (input logic i_clk, output logic o_q);
+  enum logic {X, Y} anon;
+  for (genvar g = 0; g < 1; g++) begin
+  end
+  leg u_leg (.*);
+endmodule
+SV
+printf 'input_prefix: ""\noutput_prefix: ""\ninstance_prefix: ""\nreg_output_suffix: ""\n' >"$T/conv_off.yaml"
+printf 'input_prefix: i_\noutput_prefix: o_\n' >"$T/conv_prefix.yaml"
+for conv in "--convention $T/conv_off.yaml" "--convention $T/conv_prefix.yaml" "--check-convention"; do
+    run "$T/legacy.sv" --top legtop $conv --format json -o "$T/style"
+    [ "$RC" -eq 0 ] || fail "$conv: lowRISC-only rules ran (exit $RC): $(grep detail "$T/style/connect_report.json")"
+done
+run "$T/legacy.sv" --top legtop --convention "$LOWRISC" --format json -o "$T/style"
+for needle in "legacy \`always\` block" "anonymous enum" "lacks an explicit \`: name\` label" "wildcard port connection"; do
+    grep -qF -- "$needle" "$T/style/connect_report.json" || fail "lowrisc.yaml: no '$needle' finding"
+done
+
+# -q still writes the diff to JSON and prints its totals on the one line.
+run "$SV" --top $TOP --format json -o "$T/qdiff" --diff "$T/edited.json" -q
+[ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q --diff printed more than one line"
+grep -qF "Diff: connections +1 -0 ~1, issues +1 -1" "$T/out" || fail "-q diff totals: $(cat "$T/out")"
+
+# --- --trace with no match says so (gap-10) ----------------------------------
+run "$SV" --top $TOP --format table --trace 'nomatch*'
+[ "$RC" -eq 3 ] || fail "--trace no match changed the exit code: $RC"
+grep -qF "svlens conn: warning: --trace pattern 'nomatch*' matched no ports" "$T/err" || fail "no trace warning"
+grep -qF "(pattern matched no ports)" "$T/out" || fail "no trace no-match line"
+run "$SV" --top $TOP --format table --trace '*.o_valid'
+if grep -q "matched no ports" "$T/out" "$T/err"; then fail "--trace with a match reported no match"; fi
+grep -qF "mixed_top.u_cons.i_valid" "$T/out" || fail "--trace fan-out missing"
+
+# --- slang pass-through options still work -----------------------------------
+run "$SV" --top $TOP --format table -DUNUSED_DEFINE=1 -I tests/sv
+[ "$RC" -eq 3 ] || fail "slang pass-through: exit $RC, want 3 ($(cat "$T/err"))"
+
+# --- no legacy tool name in user-facing output (conn-15) ---------------------
+run "$SV" --top $TOP --format all -o "$T/names"
+if grep -qi "sv-conncheck" "$T/out" "$T/err" "$T/names/connect_report.html" "$T/names/connect_report.md"; then
+    fail "legacy name sv-conncheck in output"
+fi
+grep -qF "=== svlens conn: $TOP ===" "$T/out" || fail "table header"
+grep -qF '"u_prod" -> "u_cons"' "$T/names/connectivity.dot" || fail "DOT IDs are not quoted"
+
+run --help
+[ "$RC" -eq 0 ] || fail "--help exit $RC"
+if grep -qi "sv-conncheck" "$T/out"; then fail "legacy name in help"; fi
+for needle in "--fail-on <level>" "--fail-on-diff" "-q, --quiet" "Exit Codes:" "1-254" "255     Error" \
+    "Default checks" "Optional checks" "svlens help all" "Docs:" "SV interface/modport ports" "waived_issues" \
+    "EXPECT_FORBIDDEN, SYNTH_RISK" "// svlens: waive <TYPE> path=" "require_sized_literals"; do
+    grep -qF -- "$needle" "$T/out" || fail "help lacks '$needle'"
+done
+
+echo "conn CLI contract: OK"

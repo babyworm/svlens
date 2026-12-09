@@ -168,3 +168,9 @@ add_test(NAME frontend_inputs
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_frontend_inputs.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: conn ---
+add_test(NAME conn_cli_contract
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_cli.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

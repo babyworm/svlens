@@ -13,52 +13,59 @@ namespace connect {
 
 namespace {
 
-std::optional<std::string> getString(const YAML::Node& node, const char* key) {
-    if (node && node[key]) {
-        try {
-            return node[key].as<std::string>();
-        } catch (const YAML::Exception&) {
-            return std::nullopt;
-        }
-    }
-    return std::nullopt;
+[[noreturn]] void badConvention(const std::string& path, const std::string& why) {
+    throw std::runtime_error(fmt::format("convention file '{}': {}", path, why));
 }
 
-// Per-field YAML extraction. Previously the whole extraction block was
-// wrapped in a single try/catch; a single bad scalar
-// (`max_line_length: nope`) aborted the rest of the parse, silently
-// disabling later valid keys depending on user key order.  This helper
-// catches conversion errors per-field so a typo in one field no longer
-// skips later valid ones.
-template <typename T> void tryAssign(const YAML::Node& node, const char* key, T& dst, const std::string& yamlPath) {
-    if (!node[key])
-        return;
+// String-valued key: a scalar, or null (`key:` with no value) meaning "".
+std::string stringValue(const YAML::Node& node, const std::string& key, const std::string& path) {
+    if (node.IsNull())
+        return {};
+    if (!node.IsScalar())
+        badConvention(path, fmt::format("key '{}' must be a string", key));
+    return node.as<std::string>();
+}
+
+template <typename T>
+T typedValue(const YAML::Node& node, const std::string& key, const char* typeName, const std::string& path) {
+    if (!node.IsScalar())
+        badConvention(path, fmt::format("key '{}' must be {}", key, typeName));
     try {
-        dst = node[key].as<T>();
-    } catch (const YAML::Exception& e) {
-        fmt::print(stderr,
-                   "Warning: convention file '{}' has malformed scalar "
-                   "for '{}': {} -- keeping default value\n",
-                   yamlPath, key, e.what());
+        return node.as<T>();
+    } catch (const YAML::Exception&) {
+        badConvention(path, fmt::format("key '{}' must be {}, got '{}'", key, typeName, node.as<std::string>()));
     }
 }
 
-// Fresh review R2 MAJOR: collapse the triplicated input/output/instance
-// nested-prefix YAML guard blocks into a single helper.  Replicating
-// the parent-shape guard plus inner conversion catch per direction
-// made the next paste a fourth time inevitable.
-void tryAssignNestedPrefix(const YAML::Node& root, const char* parent, const char* child, std::string& dst) {
-    try {
-        auto p = root[parent];
-        if (!p || !p.IsMap())
-            return;
-        auto c = p[child];
-        if (!c || !c.IsScalar())
-            return;
-        try {
-            dst = c.as<std::string>();
-        } catch (const YAML::Exception&) {}
-    } catch (const YAML::Exception&) {}
+// Nested legacy form `input: { prefix: i_ }`.
+std::string nestedPrefix(const YAML::Node& node, const std::string& key, const std::string& path) {
+    if (!node.IsMap())
+        badConvention(path, fmt::format("key '{}' must be a mapping with a 'prefix' entry", key));
+    std::string prefix;
+    for (const auto& child : node) {
+        const auto childKey = child.first.as<std::string>();
+        if (childKey != "prefix")
+            badConvention(path, fmt::format("unknown key '{}.{}' (allowed: {}.prefix)", key, childKey, key));
+        prefix = stringValue(child.second, key + ".prefix", path);
+    }
+    return prefix;
+}
+
+std::vector<std::string> splitCsv(const std::string& s) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start < s.size()) {
+        size_t end = s.find(',', start);
+        if (end == std::string::npos)
+            end = s.size();
+        size_t b = start, e = end;
+        while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+        if (b < e)
+            out.emplace_back(s, b, e - b);
+        start = end + 1;
+    }
+    return out;
 }
 
 // Fresh review R1 + R2 MINOR: ReDoS heuristic regex moved out of the
@@ -78,118 +85,202 @@ const std::optional<std::regex>& altQuantRegex() {
     return re;
 }
 
+// Round 39 review (R4 H1): defensive ReDoS cap. Patterns longer than 256
+// chars or with the canonical catastrophic-backtracking signature --
+// alternation inside a group that itself has a quantifier outside, e.g.
+// `(a+|b+)+`, `(.*|x)+` -- are rejected; an adversarial convention.yaml
+// could otherwise stall the run. Plain repetitions such as `(_[a-z]+)*`
+// appear in routine clock/reset patterns and are accepted.
+bool looksLikeRedos(const std::string& pattern) {
+    if (pattern.size() > 256)
+        return true;
+    const auto& altQuant = altQuantRegex();
+    if (altQuant && std::regex_search(pattern, *altQuant))
+        return true;
+    // Three+ consecutive quantifier characters (`+++`, `***`) are never
+    // well-formed ECMAScript and serve as a cheap syntactic canary.
+    int run = 0;
+    for (char c : pattern) {
+        if (c == '+' || c == '*') {
+            if (++run >= 3)
+                return true;
+        } else {
+            run = 0;
+        }
+    }
+    return false;
+}
+
+// A pattern the checker cannot use would otherwise become an INFO finding
+// that --fail-on warn hides, silently disabling the rule: reject it here.
+void validatePattern(const std::string& path, const char* key, const std::string& pattern) {
+    if (pattern.empty())
+        return;
+    if (looksLikeRedos(pattern))
+        badConvention(path, fmt::format("key '{}' regex is rejected: longer than 256 characters or a "
+                                        "nested-quantifier (ReDoS) pattern such as (a|b+)+",
+                                        key));
+    try {
+        std::regex compiled(pattern);
+    } catch (const std::regex_error& e) {
+        badConvention(path, fmt::format("key '{}' has an invalid regex '{}': {}", key, pattern, e.what()));
+    }
+}
+
+// Observations whose scopePath is a source file, not an instance path:
+// they come from the source-text and syntax scanners and have no port.
+bool isFileScoped(StyleObservation::Kind kind) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+        case K::LineTooLong:
+        case K::HardTab:
+        case K::TrailingWhitespace:
+        case K::MultipleModulesPerFile:
+        case K::FileNameMismatch:
+        case K::BareIntegerLiteral:
+        case K::WildcardPortConnection:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Whether the convention rules ask for this style observation to be
+// reported. The extractor and scanners record observations regardless of
+// the rules file; every kind maps to the key that enables it, so a custom
+// or prefix-only file controls exactly which style rules run.
+bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+        case K::LegacyAlwaysBlock:      return rules.prohibitLegacyAlways;
+        case K::AnonymousEnum:          return rules.prohibitAnonymousEnums;
+        case K::UnnamedGenerateBlock:   return rules.requireNamedGenerateBlocks;
+        case K::ParameterNameViolation: return !rules.parameterCasePattern.empty();
+        case K::TypedefSuffixViolation: return !rules.typedefSuffixPattern.empty();
+        case K::ResetPolarityBad:       return rules.enforceResetStyle;
+        case K::MissingDSuffix:         return !rules.combInputSuffix.empty();
+        case K::WildcardPortConnection: return rules.prohibitWildcardPortConnections;
+        case K::BareIntegerLiteral:     return rules.requireSizedLiterals;
+        case K::MissingQSuffix:         return !rules.regOutputSuffix.empty();
+        case K::BannedStateType:        return rules.prohibitTwoStateTypes;
+        case K::MissingCaseDefault:     return rules.requireCaseDefault;
+        case K::MissingUniqueCase:      return rules.requireUniqueCase;
+        case K::LineTooLong:            return rules.maxLineLength > 0;
+        case K::HardTab:                return rules.prohibitHardTabs;
+        case K::TrailingWhitespace:     return rules.prohibitTrailingWhitespace;
+        case K::MultipleModulesPerFile: return rules.prohibitMultipleModulesPerFile;
+        case K::FileNameMismatch:       return rules.enforceFileModuleMatch;
+    }
+    return false;
+}
+
 } // namespace
 
 ConventionRules loadConventionRules(const std::string& yamlPath) {
-    // Round 39 review: yaml-cpp throws on malformed/adversarial YAML
-    // (deep nesting, anchor cycles, EOF mid-document).  Wrap the
-    // load so a hostile convention file no longer aborts the whole
-    // conn run; we surface the parse error as a runtime_error the
-    // caller can catch and report.
+    // yaml-cpp throws on malformed/adversarial YAML (deep nesting, anchor
+    // cycles, EOF mid-document); surface it as a runtime_error naming the
+    // file so the caller reports it instead of aborting.
     YAML::Node root;
     try {
         root = YAML::LoadFile(yamlPath);
+    } catch (const YAML::BadFile&) {
+        badConvention(yamlPath, "cannot be opened");
     } catch (const YAML::Exception& e) {
-        throw std::runtime_error(fmt::format("invalid convention file '{}': YAML parse error: {}", yamlPath, e.what()));
+        badConvention(yamlPath, std::string("YAML parse error: ") + e.what());
     }
-    if (!root || !root.IsMap()) {
-        throw std::runtime_error(fmt::format(
-            "invalid convention file '{}': expected a YAML mapping at the root", yamlPath));
-    }
+    if (!root || !root.IsMap())
+        badConvention(yamlPath, "expected a YAML mapping at the root");
 
     ConventionRules rules;
+    // A typo must fail loudly: an ignored key silently changes which
+    // rules run, and every convention INFO counts toward the exit code.
+    try {
+        for (const auto& entry : root) {
+            const auto key = entry.first.as<std::string>();
+            const auto& value = entry.second;
+            auto str = [&] { return stringValue(value, key, yamlPath); };
+            auto flag = [&] { return typedValue<bool>(value, key, "true or false", yamlPath); };
 
-    // Replaced the previous single outer try/catch with per-field
-    // tryAssign helpers. The old behavior aborted on the first
-    // YAML::BadConversion, silently dropping any later valid keys
-    // (e.g. `max_line_length: nope` would disable `prohibit_hard_tabs:
-    // true` if the bool came after the int in the user's YAML). Now
-    // each field independently catches its own conversion error and
-    // the remaining fields still apply.
-
-    // Round 36+: input_prefix has alternate keys (camelCase, nested).
-    // The string-typed primary path uses tryAssign for consistency;
-    // the alternate paths remain raw because they're already guarded
-    // by node existence checks and string conversion of YAML scalars
-    // is not a typical failure mode (it accepts any scalar repr).
-    if (auto value = getString(root, "input_prefix"); value)
-        rules.inputPrefix = *value;
-    else if (auto value = getString(root, "inputPrefix"); value)
-        rules.inputPrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "input", "prefix", rules.inputPrefix);
-
-    if (auto value = getString(root, "output_prefix"); value)
-        rules.outputPrefix = *value;
-    else if (auto value = getString(root, "outputPrefix"); value)
-        rules.outputPrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "output", "prefix", rules.outputPrefix);
-
-    if (auto value = getString(root, "instance_prefix"); value)
-        rules.instancePrefix = *value;
-    else if (auto value = getString(root, "instancePrefix"); value)
-        rules.instancePrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "instance", "prefix", rules.instancePrefix);
-
-    // Round 36 lowRISC-style fields. All optional; missing keys leave
-    // the field empty/false, which disables the corresponding check.
-    if (auto value = getString(root, "clock_pattern"); value)
-        rules.clockPattern = *value;
-    if (auto value = getString(root, "reset_pattern"); value)
-        rules.resetPattern = *value;
-    if (auto value = getString(root, "active_low_suffix"); value)
-        rules.activeLowSuffix = *value;
-    tryAssign(root, "lowercase_port_names", rules.lowercasePortNames, yamlPath);
-    if (auto value = getString(root, "parameter_case_pattern"); value)
-        rules.parameterCasePattern = *value;
-    if (auto value = getString(root, "typedef_suffix_pattern"); value)
-        rules.typedefSuffixPattern = *value;
-
-    // Round 37 lowRISC suffix mode + digit-tail rejection. Each
-    // suffix field accepts a comma-separated list of alternates
-    // ("_o,_po,_no") so differential-pair (`_p`/`_n`) and other
-    // compound markers can be enumerated. Single-string entries
-    // are equivalent to a 1-element list.
-    auto split_csv = [](const std::string& s) {
-        std::vector<std::string> out;
-        size_t start = 0;
-        while (start < s.size()) {
-            size_t end = s.find(',', start);
-            if (end == std::string::npos)
-                end = s.size();
-            // Trim whitespace
-            size_t b = start, e = end;
-            while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-            while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-            if (b < e)
-                out.emplace_back(s, b, e - b);
-            start = end + 1;
+            if (key == "input_prefix" || key == "inputPrefix")
+                rules.inputPrefix = str();
+            else if (key == "output_prefix" || key == "outputPrefix")
+                rules.outputPrefix = str();
+            else if (key == "instance_prefix" || key == "instancePrefix")
+                rules.instancePrefix = str();
+            else if (key == "input")
+                rules.inputPrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "output")
+                rules.outputPrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "instance")
+                rules.instancePrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "clock_pattern")
+                rules.clockPattern = str();
+            else if (key == "reset_pattern")
+                rules.resetPattern = str();
+            else if (key == "active_low_suffix")
+                rules.activeLowSuffix = str();
+            else if (key == "lowercase_port_names")
+                rules.lowercasePortNames = flag();
+            else if (key == "parameter_case_pattern")
+                rules.parameterCasePattern = str();
+            else if (key == "typedef_suffix_pattern")
+                rules.typedefSuffixPattern = str();
+            // Suffix fields accept a comma-separated list of alternates
+            // ("_o,_po,_no") for differential-pair and compound markers.
+            else if (key == "input_suffix")
+                rules.inputSuffixes = splitCsv(str());
+            else if (key == "output_suffix")
+                rules.outputSuffixes = splitCsv(str());
+            else if (key == "inout_suffix")
+                rules.inoutSuffixes = splitCsv(str());
+            else if (key == "reg_output_suffix" || key == "comb_input_suffix") {
+                const std::string supported = key == "reg_output_suffix" ? "_q" : "_d";
+                const auto suffix = str();
+                if (!suffix.empty() && suffix != supported)
+                    badConvention(yamlPath, fmt::format("key '{}' supports only \"{}\" or \"\" (got \"{}\")", key,
+                                                        supported, suffix));
+                (key == "reg_output_suffix" ? rules.regOutputSuffix : rules.combInputSuffix) = suffix;
+            } else if (key == "require_sized_literals")
+                rules.requireSizedLiterals = flag();
+            else if (key == "prohibit_legacy_always")
+                rules.prohibitLegacyAlways = flag();
+            else if (key == "prohibit_anonymous_enums")
+                rules.prohibitAnonymousEnums = flag();
+            else if (key == "prohibit_two_state_types")
+                rules.prohibitTwoStateTypes = flag();
+            else if (key == "require_named_generate_blocks")
+                rules.requireNamedGenerateBlocks = flag();
+            else if (key == "enforce_reset_style")
+                rules.enforceResetStyle = flag();
+            else if (key == "require_unique_case")
+                rules.requireUniqueCase = flag();
+            else if (key == "require_case_default")
+                rules.requireCaseDefault = flag();
+            else if (key == "prohibit_wildcard_port_connections")
+                rules.prohibitWildcardPortConnections = flag();
+            else if (key == "reject_digit_only_suffix")
+                rules.rejectDigitOnlySuffix = flag();
+            else if (key == "max_line_length")
+                rules.maxLineLength = typedValue<int>(value, key, "an integer", yamlPath);
+            else if (key == "prohibit_hard_tabs")
+                rules.prohibitHardTabs = flag();
+            else if (key == "prohibit_trailing_whitespace")
+                rules.prohibitTrailingWhitespace = flag();
+            else if (key == "prohibit_multiple_modules_per_file")
+                rules.prohibitMultipleModulesPerFile = flag();
+            else if (key == "enforce_file_module_match")
+                rules.enforceFileModuleMatch = flag();
+            else
+                badConvention(yamlPath, fmt::format("unknown key '{}' (see 'svlens help conn' for the convention keys)",
+                                                    key));
         }
-        return out;
-    };
-    if (auto value = getString(root, "input_suffix"); value)
-        rules.inputSuffixes = split_csv(*value);
-    if (auto value = getString(root, "output_suffix"); value)
-        rules.outputSuffixes = split_csv(*value);
-    if (auto value = getString(root, "inout_suffix"); value)
-        rules.inoutSuffixes = split_csv(*value);
-    if (auto value = getString(root, "reg_output_suffix"); value)
-        rules.regOutputSuffix = *value;
-    if (auto value = getString(root, "comb_input_suffix"); value)
-        rules.combInputSuffix = *value;
-    tryAssign(root, "reject_digit_only_suffix", rules.rejectDigitOnlySuffix, yamlPath);
-
-    // US-39E source-text style checks.
-    tryAssign(root, "max_line_length", rules.maxLineLength, yamlPath);
-    tryAssign(root, "prohibit_hard_tabs", rules.prohibitHardTabs, yamlPath);
-    tryAssign(root, "prohibit_trailing_whitespace", rules.prohibitTrailingWhitespace, yamlPath);
-
-    // US-39F file/module naming checks.
-    tryAssign(root, "prohibit_multiple_modules_per_file", rules.prohibitMultipleModulesPerFile, yamlPath);
-    tryAssign(root, "enforce_file_module_match", rules.enforceFileModuleMatch, yamlPath);
-
+    } catch (const YAML::Exception& e) {
+        badConvention(yamlPath, std::string("malformed value: ") + e.what());
+    }
+    validatePattern(yamlPath, "clock_pattern", rules.clockPattern);
+    validatePattern(yamlPath, "reset_pattern", rules.resetPattern);
+    validatePattern(yamlPath, "parameter_case_pattern", rules.parameterCasePattern);
+    validatePattern(yamlPath, "typedef_suffix_pattern", rules.typedefSuffixPattern);
     return rules;
 }
 
@@ -198,53 +289,19 @@ ConventionChecker::ConventionChecker(const ConventionRules& rules) : rules_(rule
 std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
 
-    // Round 36 lowRISC-style: pre-compile regexes once and cache.
-    // Invalid patterns are silently ignored (the check is skipped) so
-    // a malformed YAML never aborts conn analysis.  A diagnostic is
-    // emitted as exactly one CONVENTION INFO entry per pattern thanks
-    // to the `attempted` flag on the cache.
-    //
-    // Round 39 review (R4 H1): defensive ReDoS cap.  Regex patterns
-    // longer than 256 chars or containing nested-quantifier markers
-    // are rejected.  These are the canonical signature of
-    // catastrophic-backtracking patterns; an adversarial
-    // convention.yaml could otherwise stall the entire run on a
-    // pattern like `(a+)+$`.
-    auto looksLikeRedos = [](const std::string& p) {
-        // Round 39 review (R4 H1): defensive ReDoS heuristic.  We
-        // target only the canonical catastrophic-backtracking
-        // patterns — alternation inside a group that itself has a
-        // quantifier outside, e.g. `(a+|b+)+`, `(.*|x)+`, `(a|a)*`.
-        // Plain repetitions like `(_[a-z]+)*` are NOT ReDoS-prone
-        // when the inner class does not include the literal sep,
-        // and they appear in routine reset/clock patterns; flagging
-        // them would break valid configs.
-        const auto& altQuant = altQuantRegex();
-        if (altQuant && std::regex_search(p, *altQuant))
-            return true;
-        // Three+ consecutive quantifier characters (`+++`, `***`)
-        // are never well-formed ECMAScript and serve as a cheap
-        // syntactic ReDoS canary independent of the regex engine.
-        int run = 0;
-        for (char c : p) {
-            if (c == '+' || c == '*') {
-                if (++run >= 3)
-                    return true;
-            } else {
-                run = 0;
-            }
-        }
-        return false;
-    };
-
-    auto tryCompileCached = [&issues, &looksLikeRedos](const std::string& pattern, const char* label,
-                                                       CachedRegex& cache) -> const std::regex* {
+    // Round 36 lowRISC-style: pre-compile regexes once and cache. An
+    // invalid pattern skips its check and is reported as exactly one
+    // CONVENTION INFO entry thanks to the `attempted` flag on the cache.
+    // Rules loaded from YAML were already validated by
+    // loadConventionRules; this guard covers rules built in code.
+    auto tryCompileCached = [&issues](const std::string& pattern, const char* label,
+                                      CachedRegex& cache) -> const std::regex* {
         if (pattern.empty())
             return nullptr;
         if (cache.attempted)
             return cache.re ? &*cache.re : nullptr;
         cache.attempted = true;
-        if (pattern.size() > 256 || looksLikeRedos(pattern)) {
+        if (looksLikeRedos(pattern)) {
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
@@ -469,7 +526,17 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
-            issue.port = port; // Use first port of this instance as reference
+            // Anchor on the instance itself ("<parent>.<inst>"), not on an
+            // arbitrary port of it; the parent scope is where it is named.
+            issue.port.instancePath = dotPos != std::string::npos ? path.substr(0, dotPos) : std::string{};
+            issue.port.portName = instName;
+            issue.port.direction = port.direction;
+            for (const auto& inst : graph.instances) {
+                if (inst.scopePath == issue.port.instancePath && inst.name == instName) {
+                    issue.port.location = inst.location;
+                    break;
+                }
+            }
             issue.detail = fmt::format(
                 "instance '{}' does not follow naming convention (expected prefix '{}')",
                 instName, rules_.instancePrefix);
@@ -526,21 +593,31 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
         }
     }
 
-    // Round 38: surface ConnectionExtractor-collected style
-    // observations (legacy always block, anonymous enum, unnamed
-    // generate block, parameter / typedef name violations). Each
-    // observation already carries the message body in `detail`.
+    // Round 38: surface ConnectionExtractor / scanner style observations.
+    // Each style rule runs only when the convention YAML enables it (see
+    // styleRuleEnabled), and the `_q` rule is reported once per register
+    // (the extractor sees every assignment, e.g. the reset and the update
+    // branch of the same always_ff).
+    using Kind = StyleObservation::Kind;
+    std::set<std::pair<std::string, std::string>> seenRegisters;
     for (const auto& obs : graph.styleObservations) {
+        if (!styleRuleEnabled(obs.kind, rules_))
+            continue;
+        if (obs.kind == Kind::MissingQSuffix && !seenRegisters.emplace(obs.scopePath, obs.name).second)
+            continue;
+
         Issue issue;
         issue.type = Issue::Type::CONVENTION;
         issue.severity = Issue::Severity::INFO;
-        // Synthesize a port-info shell carrying the scope path so the
-        // existing JSON renderer surfaces a stable location.
-        PortInfo p;
-        p.instancePath = obs.scopePath;
-        p.portName = obs.name.empty() ? std::string("<no-name>") : obs.name;
-        p.location = obs.location;
-        issue.port = std::move(p);
+        issue.port.location = obs.location;
+        if (isFileScoped(obs.kind)) {
+            // Source-text findings have a file and line but no port; their
+            // report locator is `file:line` (see Issue::subject).
+            issue.file = obs.scopePath;
+        } else {
+            issue.port.instancePath = obs.scopePath;
+            issue.port.portName = obs.name.empty() ? std::string("<no-name>") : obs.name;
+        }
         issue.detail = obs.detail;
         // Propagate line/column so JSON consumers get structured
         // fields instead of having to regex-parse detail.

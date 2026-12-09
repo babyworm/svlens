@@ -12,9 +12,14 @@
 
 #include <slang/ast/Compilation.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <slang/util/Bag.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <string>
+#include <vector>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -29,13 +34,81 @@ fs::path writeTemp(const std::string& content, const std::string& suffix) {
     return path;
 }
 
-std::unique_ptr<slang::ast::Compilation> compileSV(const std::string& source) {
+// `top` must outlive the compilation (slang keeps a string_view): pass a literal.
+std::unique_ptr<slang::ast::Compilation> compileSV(const std::string& source, const char* top = nullptr) {
     auto tree = slang::syntax::SyntaxTree::fromText(source);
-    auto compilation = std::make_unique<slang::ast::Compilation>();
+    slang::Bag options;
+    if (top) {
+        slang::ast::CompilationOptions compilationOptions;
+        compilationOptions.topModules.emplace(top);
+        options.set(compilationOptions);
+    }
+    auto compilation = std::make_unique<slang::ast::Compilation>(options);
     compilation->addSyntaxTree(tree);
     compilation->getRoot();
     return compilation;
 }
+
+// Clock tree -> FFs -> edges -> crossings -> synchronizer verification with
+// `requiredStages`, as svlens cdc runs it.
+struct StagePipeline {
+    std::unique_ptr<slang::ast::Compilation> compilation;
+    ClockDatabase db;
+    std::unique_ptr<FFClassifier> classifier;
+    std::vector<FFEdge> edges;
+    std::vector<CrossingReport> crossings;
+
+    StagePipeline(const std::string& source, const char* top, int requiredStages)
+        : compilation(compileSV(source, top)) {
+        ClockTreeAnalyzer analyzer(*compilation, db);
+        analyzer.analyze();
+        classifier = std::make_unique<FFClassifier>(*compilation, db);
+        classifier->analyze();
+        ConnectivityBuilder connectivity(*compilation, classifier->getFFNodes());
+        connectivity.analyze();
+        edges = connectivity.getEdges();
+        CrossingDetector detector(edges, db);
+        detector.analyze();
+        crossings = detector.getCrossings();
+        SyncVerifier verifier(crossings, classifier->getFFNodes(), edges, &db);
+        verifier.setRequiredStages(requiredStages);
+        verifier.analyze();
+    }
+};
+
+// One design per string: slang also elaborates modules no top instantiates,
+// and their flops would show up as extra crossings.
+constexpr const char* kFourFF = R"(
+    module four_ff_unit(input logic clk_a, clk_b, d, output logic q);
+        logic a_q, s1, s2, s3, s4;
+        always_ff @(posedge clk_a) a_q <= d;
+        always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s4 <= s3; end
+        assign q = s4;
+    endmodule
+)";
+
+constexpr const char* kShiftSync = R"(
+    module shift_sync_unit #(parameter int STAGES = 3)(input logic clk_i, serial_i, output logic serial_o);
+        logic [STAGES-1:0] reg_q;
+        always_ff @(posedge clk_i) reg_q <= {reg_q[STAGES-2:0], serial_i};
+        assign serial_o = reg_q[STAGES-1];
+    endmodule
+    module shift_top_unit(input logic clk_a, clk_b, d, output logic q);
+        logic a_q;
+        always_ff @(posedge clk_a) a_q <= d;
+        shift_sync_unit #(.STAGES(4)) u_s(.clk_i(clk_b), .serial_i(a_q), .serial_o(q));
+    endmodule
+)";
+
+constexpr const char* kHandshake = R"(
+    module handshake_unit(input logic src_clk, dst_clk, req_in, ack_in);
+        logic req_src_q, req_sync_ff1, req_sync_ff2, ack_dst_q, ack_sync_ff1, ack_sync_ff2;
+        always_ff @(posedge src_clk) req_src_q <= req_in;
+        always_ff @(posedge dst_clk) begin req_sync_ff1 <= req_src_q; req_sync_ff2 <= req_sync_ff1; end
+        always_ff @(posedge dst_clk) ack_dst_q <= ack_in ^ req_sync_ff2;
+        always_ff @(posedge src_clk) begin ack_sync_ff1 <= ack_dst_q; ack_sync_ff2 <= ack_sync_ff1; end
+    endmodule
+)";
 
 } // namespace
 
@@ -104,4 +177,58 @@ TEST_CASE("CDC usage: capture inside a registered sync cell is a sync_cell INFO"
     auto other = classify({"sync_cell_unit.u_syn"});
     REQUIRE(other.size() == 1);
     CHECK(other[0].category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC usage: --sync-stages compares the real chain length", "[cdc][sync][stages][usage]") {
+    // detectSyncPattern stops at three flops and reports any self-shift
+    // register as two; the requirement must use the counted length instead.
+    for (int required = 2; required <= 5; ++required) {
+        StagePipeline chain(kFourFF, "four_ff_unit", required);
+        REQUIRE(chain.crossings.size() == 1);
+        const auto& c = chain.crossings[0];
+        CHECK(c.sync_type == SyncType::ThreeFF);
+        CHECK(c.sync_stages == std::optional<int>{4});
+        if (required <= 4) {
+            CHECK(c.category == ViolationCategory::Info);
+            CHECK(c.id == "INFO-1");
+        } else {
+            CHECK(c.category == ViolationCategory::Violation);
+            CHECK(c.id == "VIOLATION-1");
+            CHECK(c.rule == "Ac_cdc01");
+            CHECK(c.recommendation.find("Synchronizer has 4 stages but 5 are required") != std::string::npos);
+        }
+
+        StagePipeline shift(kShiftSync, "shift_top_unit", required);
+        REQUIRE(shift.crossings.size() == 1);
+        CHECK(shift.crossings[0].sync_stages == std::optional<int>{4});
+        CHECK(shift.crossings[0].category ==
+              (required <= 4 ? ViolationCategory::Info : ViolationCategory::Violation));
+    }
+}
+
+TEST_CASE("CDC usage: a short handshake chain is a VIOLATION that says why", "[cdc][sync][stages][usage]") {
+    StagePipeline ok(kHandshake, "handshake_unit", 2);
+    REQUIRE(ok.crossings.size() == 2);
+    for (const auto& c : ok.crossings) {
+        CHECK(c.sync_type == SyncType::Handshake);
+        CHECK(c.category == ViolationCategory::Info);
+    }
+
+    // The handshake phase runs after the stage check and used to replace the
+    // recommendation, leaving a VIOLATION that only said "Handshake
+    // synchronizer detected.".
+    StagePipeline strict(kHandshake, "handshake_unit", 3);
+    REQUIRE(strict.crossings.size() == 2);
+    std::vector<std::string> ids;
+    for (const auto& c : strict.crossings) {
+        CHECK(c.sync_type == SyncType::Handshake);
+        CHECK(c.sync_stages == std::optional<int>{2});
+        CHECK(c.category == ViolationCategory::Violation);
+        CHECK(c.rule == "Ac_cdc01");
+        CHECK(c.recommendation.starts_with("[Ac_cdc01] Synchronizer has 2 stages but 3 are required"));
+        CHECK(c.recommendation.find("Handshake synchronizer detected.") != std::string::npos);
+        ids.push_back(c.id);
+    }
+    std::sort(ids.begin(), ids.end());
+    CHECK(ids == std::vector<std::string>{"VIOLATION-1", "VIOLATION-2"});
 }

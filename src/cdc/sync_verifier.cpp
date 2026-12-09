@@ -217,24 +217,33 @@ SyncType SyncVerifier::detectSyncPattern(const FFNode* dest_ff) const {
     // most of those by reclassifying to MuxSync; the structural
     // guard added here at least prevents the 1-bit and >2-fanin
     // cases from masquerading as TwoFF.
-    if (dest_ff->width >= 2 && dest_ff->fanin_signals.size() == 2) {
-        std::string dest_leaf = dest_ff->hier_path;
-        auto dot_pos = dest_leaf.rfind('.');
-        if (dot_pos != std::string::npos)
-            dest_leaf = dest_leaf.substr(dot_pos + 1);
-
-        bool self_shift = false;
-        for (auto& sig : dest_ff->fanin_signals) {
-            if (sig == dest_leaf) {
-                self_shift = true;
-                break;
-            }
-        }
-        if (self_shift)
-            return SyncType::TwoFF;
-    }
+    if (isSelfShiftRegister(dest_ff))
+        return SyncType::TwoFF;
 
     return SyncType::None;
+}
+
+bool SyncVerifier::isSelfShiftRegister(const FFNode* ff) {
+    if (!ff || ff->width < 2 || ff->fanin_signals.size() != 2)
+        return false;
+    std::string leaf = ff->hier_path;
+    if (const auto dot = leaf.rfind('.'); dot != std::string::npos)
+        leaf = leaf.substr(dot + 1);
+    return std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), leaf) != ff->fanin_signals.end();
+}
+
+int SyncVerifier::countSyncStages(const FFNode* first) const {
+    // detectSyncPattern stops looking after the third flop; a requirement
+    // needs the real length. The visited set stops at a flop ring.
+    int stages = isSelfShiftRegister(first) ? static_cast<int>(first->width) : 1;
+    std::unordered_set<const FFNode*> seen{first};
+    for (const FFNode* next = findNextFF(first); next && seen.insert(next).second; next = findNextFF(next))
+        ++stages;
+    return stages;
+}
+
+bool SyncVerifier::missesRequiredStages(const CrossingReport& crossing) const {
+    return crossing.sync_type != SyncType::None && crossing.sync_stages && *crossing.sync_stages < required_stages_;
 }
 
 const FFEdge* SyncVerifier::findEdge(const std::string& source_signal,
@@ -378,6 +387,7 @@ void SyncVerifier::detectResetSyncIssues() {
             c.severity = Severity::High;
             c.id = "CAUTION-" + std::to_string(++caution_counter_);
             c.sync_type = SyncType::None;
+            c.sync_stages.reset();
             c.rule = "Ac_cdc06";
             c.recommendation = recommendation;
             c.rationale = rationale;
@@ -418,7 +428,9 @@ void SyncVerifier::analyze() {
 
     // IDs assigned here continue after the detector's VIOLATION-N numbering.
     violation_counter_ = 0;
+    detector_ids_.clear();
     for (const auto& crossing : crossings_) {
+        detector_ids_.push_back(crossing.id);
         constexpr std::string_view prefix = "VIOLATION-";
         if (!crossing.id.starts_with(prefix))
             continue;
@@ -443,6 +455,9 @@ void SyncVerifier::analyze() {
         }
 
         crossing.sync_type = detectSyncPattern(dest_ff);
+        crossing.sync_stages.reset();
+        if (crossing.sync_type != SyncType::None)
+            crossing.sync_stages = countSyncStages(dest_ff);
 
         // A registered synchronizer cell is trusted as an opaque synchronizer
         // when no structural pattern already explains the capture.
@@ -455,29 +470,16 @@ void SyncVerifier::analyze() {
             }
         }
 
-        // Update category based on sync detection
+        // A recognized synchronizer is INFO. A chain short of --sync-stages
+        // keeps its current id for now: later phases may re-label it (gray
+        // code, handshake, mux sync, ...), and enforceRequiredStages()
+        // decides its final category once they have run.
         if (crossing.sync_type != SyncType::None) {
-            // Determine if the sync chain meets the required stages
-            int stages = 0;
-            if (crossing.sync_type == SyncType::TwoFF) stages = 2;
-            else if (crossing.sync_type == SyncType::ThreeFF) stages = 3;
-            else stages = required_stages_; // other types always qualify
-
-            if (stages >= required_stages_) {
-                crossing.category = ViolationCategory::Info;
-                crossing.severity = Severity::Info;
-                crossing.recommendation.clear();
+            crossing.category = ViolationCategory::Info;
+            crossing.severity = Severity::Info;
+            crossing.recommendation.clear();
+            if (!missesRequiredStages(crossing))
                 crossing.id = "INFO-" + std::to_string(++info_counter_);
-            } else {
-                crossing.category = ViolationCategory::Violation;
-                crossing.severity = Severity::High;
-                if (!crossing.id.starts_with("VIOLATION-"))
-                    crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
-                crossing.recommendation = "[Ac_cdc01] Synchronizer has " + std::to_string(stages) +
-                                          " stages but " + std::to_string(required_stages_) +
-                                          " are required (--sync-stages " + std::to_string(required_stages_) +
-                                          "); add stages or relax the requirement.";
-            }
         }
     }
 
@@ -593,21 +595,44 @@ void SyncVerifier::analyze() {
 }
 
 void SyncVerifier::enforceRequiredStages() {
-    for (auto& crossing : crossings_) {
-        int stages = 0;
-        if (crossing.sync_type == SyncType::TwoFF) stages = 2;
-        else if (crossing.sync_type == SyncType::ThreeFF) stages = 3;
-        if (stages == 0 || stages >= required_stages_ || crossing.category == ViolationCategory::Violation ||
-            crossing.category == ViolationCategory::Waived)
+    std::unordered_set<std::string> ids_in_use;
+    for (const auto& crossing : crossings_)
+        ids_in_use.insert(crossing.id);
+    for (size_t i = 0; i < crossings_.size(); ++i) {
+        auto& crossing = crossings_[i];
+        if (crossing.category == ViolationCategory::Waived)
             continue;
+        if (!missesRequiredStages(crossing)) {
+            // Phase 1 deferred this id; a later phase (mux sync) dropped the
+            // chain count, so it is an ordinary recognized synchronizer.
+            if (crossing.category == ViolationCategory::Info && crossing.sync_type != SyncType::None &&
+                !crossing.id.starts_with("INFO-"))
+                crossing.id = "INFO-" + std::to_string(++info_counter_);
+            continue;
+        }
         crossing.category = ViolationCategory::Violation;
         crossing.severity = Severity::High;
-        crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
-        const std::string shortfall = "[Ac_cdc01] Synchronizer has " + std::to_string(stages) + " stages but " +
-                                      std::to_string(required_stages_) + " are required (--sync-stages " +
-                                      std::to_string(required_stages_) + ").";
-        crossing.recommendation =
-            crossing.recommendation.empty() ? shortfall : shortfall + " " + crossing.recommendation;
+        if (!crossing.id.starts_with("VIOLATION-")) {
+            // Give back the detector's VIOLATION-n when a later phase
+            // renumbered the crossing, so the report has no numbering gaps.
+            const bool reuse = i < detector_ids_.size() && detector_ids_[i].starts_with("VIOLATION-") &&
+                               !ids_in_use.contains(detector_ids_[i]);
+            crossing.id = reuse ? detector_ids_[i] : "VIOLATION-" + std::to_string(++violation_counter_);
+            ids_in_use.insert(crossing.id);
+        }
+        // The shortfall is a synchronizer (Ac_cdc01) finding whatever review
+        // hint a later phase tagged the crossing with. Later phases also
+        // overwrite the recommendation with their own text ("Handshake
+        // synchronizer detected."), so the reason for the VIOLATION goes
+        // first and that hint follows it.
+        crossing.rule = "Ac_cdc01";
+        const std::string shortfall = "[Ac_cdc01] Synchronizer has " + std::to_string(*crossing.sync_stages) +
+                                      " stages but " + std::to_string(required_stages_) +
+                                      " are required (--sync-stages " + std::to_string(required_stages_) +
+                                      "); add stages or relax the requirement.";
+        if (crossing.recommendation.find(shortfall) == std::string::npos)
+            crossing.recommendation =
+                crossing.recommendation.empty() ? shortfall : shortfall + " " + crossing.recommendation;
     }
 }
 
@@ -912,7 +937,10 @@ void SyncVerifier::detectMuxSyncPattern() {
         }
 
         if (has_synced_fanin) {
+            // The data is held stable and captured once; the stage
+            // requirement applies to the select's own crossing.
             c.sync_type = SyncType::MuxSync;
+            c.sync_stages.reset();
             c.recommendation = "MUX synchronizer detected: select controlled by synced signal.";
         }
     }

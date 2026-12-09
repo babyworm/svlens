@@ -77,6 +77,31 @@ run stages_2 0 "${TWO[@]}" -o "$W/s2" --format json --sync-stages 2
 run stages_3 1 "${TWO[@]}" -o "$W/s3" --format json --sync-stages 3
 file_has "$W/s3/cdc_report.json" '"violations": 1'
 file_has "$W/s3/cdc_report.json" "--sync-stages 3"
+file_has "$W/s3/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+# The stage count is the real chain length, not "2 or 3": a 4-FF chain meets
+# --sync-stages 4, and a shift-register sync counts its register width.
+SC="$U/sync_stage_count.sv"
+run four_ff_4 0 --top stage_count_four_ff "$SC" -o "$W/c4" --format json --sync-stages 4
+file_has "$W/c4/cdc_report.json" '"sync_stages": 4'
+run four_ff_5 1 --top stage_count_four_ff "$SC" -o "$W/c5" --format json --sync-stages 5 -q
+has four_ff_5 out "VIOLATION-1 [Ac_cdc01] stage_count_four_ff.a_q"
+file_has "$W/c5/cdc_report.json" "Synchronizer has 4 stages but 5 are required"
+run shift4_3 0 --top stage_count_shift4 "$SC" -o "$W/sh43" --format json --sync-stages 3
+run shift4_4 0 --top stage_count_shift4 "$SC" -o "$W/sh44" --format json --sync-stages 4
+file_has "$W/sh44/cdc_report.json" '"sync_stages": 4'
+run shift3_3 0 --top stage_count_shift3 "$SC" -o "$W/sh33" --format json --sync-stages 3
+run shift3_4 1 --top stage_count_shift3 "$SC" -o "$W/sh34" --format json --sync-stages 4
+file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required"
+# Gray-code / async-FIFO pointer chains are held to the same requirement, and a
+# handshake VIOLATION still says why (the shortfall) next to what was found.
+run gray_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
+has gray_s3 out "VIOLATION-4 [Ac_cdc01] genfor_module_sync."
+file_has "$W/g24/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
+file_has "$W/g24/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
+file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
+file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."
+run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07b" --format json
 
 # --- inp-06: -v is slang's library-file option, not --verbose
 run vlib 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json
@@ -241,7 +266,7 @@ file_has "$W/r51/cdc_report.json" '"relationship": "gated"'
 
 # --- cdc-19: Markdown names the recognized synchronizer
 run md_sync 0 "${TWO[@]}" -o "$W/md" --format md
-file_has "$W/md/cdc_report.md" "Synchronizer: two_ff (recognized)"
+file_has "$W/md/cdc_report.md" "Synchronizer: two_ff (recognized, 2 stages)"
 
 # --- cdc-14: --glitch-free-mux-cell is what clears a submodule clock mux
 run submux 1 --top submodule_clock_mux "$U/submodule_clock_mux.sv" -o "$W/sm" --format json

@@ -223,6 +223,10 @@ struct CrossingReport {
     ClockDomain* dest_domain = nullptr;
     std::vector<std::string> path;
     SyncType sync_type = SyncType::None;
+    // Flop stages counted on the recognized synchronizer chain (a self-shift
+    // register counts its width). Empty when no chain was counted: sync
+    // cells, mux-sync data paths, unsynchronized crossings.
+    std::optional<int> sync_stages;
     std::string recommendation;
     std::string rule;  // SpyGlass-compatible rule ID, e.g. "Ac_cdc01"
     std::string relationship;   // asynchronous, divided, same_source, logically_exclusive, etc.

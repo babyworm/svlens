@@ -567,10 +567,14 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             }
             out << "\n";
         }
-        out << "- Synchronizer: "
-            << (c.sync_type == SyncType::None ? std::string("none recognized")
-                                               : std::string(syncTypeToString(c.sync_type)) + " (recognized)")
-            << "\n";
+        out << "- Synchronizer: ";
+        if (c.sync_type == SyncType::None)
+            out << "none recognized";
+        else if (c.sync_stages)
+            out << syncTypeToString(c.sync_type) << " (recognized, " << *c.sync_stages << " stages)";
+        else
+            out << syncTypeToString(c.sync_type) << " (recognized)";
+        out << "\n";
         if (!c.recommendation.empty())
             out << "- Fix: " << mdEscape(c.recommendation) << "\n";
         out << "- Relationship: " << mdEscape(relationshipFor(c)) << "\n";
@@ -808,6 +812,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << ", \"category\": \"" << categoryToString(c.category) << "\"";
         out << ", \"severity\": \"" << severityToString(c.severity) << "\"";
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
+        if (c.sync_stages)
+            out << ", \"sync_stages\": " << *c.sync_stages;
         writeSourceLocation("source", c.source_signal);
         writeSourceLocation("dest", c.dest_signal);
 

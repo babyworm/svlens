@@ -232,7 +232,70 @@ target_link_libraries(svlens-metrics-lib PUBLIC svlens-common-lib slang::slang $
 add_executable(svlens src/svlens_main.cpp)
 target_link_libraries(svlens PRIVATE svlens-common-lib svlens-conn-lib svlens-cdc-lib svlens-metrics-lib ${FMT_TARGET})
 
-install(TARGETS svlens RUNTIME DESTINATION bin)
+include(GNUInstallDirs)
+
+# `cmake --install` RPATH: let <prefix>/bin/svlens find shared runtimes
+# installed into the same prefix (<prefix>/lib) and in any non-system
+# directory it was linked against, e.g. a shared yaml-cpp built into
+# $HOME/.local. CMake strips the build-tree RPATH on install otherwise.
+# The release archive is unaffected: scripts/package-release.sh packages the
+# build-tree binary, whose CMAKE_BUILD_RPATH points at the archive's own lib/.
+if(APPLE)
+    set(_svlens_install_rpath "@loader_path/../lib")
+else()
+    set(_svlens_install_rpath "$ORIGIN/../lib")
+endif()
+if(NOT DEFINED CMAKE_INSTALL_RPATH)
+    set_property(TARGET svlens PROPERTY INSTALL_RPATH "${_svlens_install_rpath}")
+endif()
+if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+    set_property(TARGET svlens PROPERTY INSTALL_RPATH_USE_LINK_PATH ON)
+endif()
+
+install(TARGETS svlens RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# User docs go to <prefix>/share/doc/svlens (schemas under schema/), the
+# SARIF / PR-summary converter to <prefix>/share/svlens. Links to repository
+# files that are not installed are rewritten to the tagged GitHub copy.
+install(FILES
+    LICENSE
+    docs/install.md
+    docs/cli-help.md
+    docs/waiver-baselines.md
+    docs/report-integration.md
+    docs/user-rules.md
+    DESTINATION ${CMAKE_INSTALL_DOCDIR})
+file(GLOB _svlens_schema_docs CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/schema/*.md")
+install(FILES ${_svlens_schema_docs} DESTINATION ${CMAKE_INSTALL_DOCDIR}/schema)
+install(FILES scripts/report_convert.py
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
+if(IS_ABSOLUTE "${CMAKE_INSTALL_DOCDIR}")
+    set(_svlens_doc_dest "${CMAKE_INSTALL_DOCDIR}")
+else()
+    set(_svlens_doc_dest "\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DOCDIR}")
+endif()
+# Find the docs where file(INSTALL) put them: a relative destination (e.g.
+# --prefix rel/pfx) is first made absolute against the install script's
+# CMAKE_CURRENT_BINARY_DIR (the directory cmake --install runs in), then
+# DESTDIR is prepended as a plain string; a relative DESTDIR is again taken
+# against that directory.
+install(CODE "
+    set(_svlens_doc_root \"${_svlens_doc_dest}\")
+    if(NOT IS_ABSOLUTE \"\${_svlens_doc_root}\")
+        set(_svlens_doc_root \"\${CMAKE_CURRENT_BINARY_DIR}/\${_svlens_doc_root}\")
+    endif()
+    get_filename_component(_svlens_doc_root \"\$ENV{DESTDIR}\${_svlens_doc_root}\" ABSOLUTE
+        BASE_DIR \"\${CMAKE_CURRENT_BINARY_DIR}\")
+    execute_process(
+        COMMAND \"${CMAKE_COMMAND}\"
+            \"-DDOC_ROOT=\${_svlens_doc_root}\"
+            \"-DREPO_PREFIX=docs\"
+            \"-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}\"
+            \"-DBASE_URL=https://github.com/babyworm/svlens/blob/v${PROJECT_VERSION}\"
+            -P \"${CMAKE_CURRENT_SOURCE_DIR}/packaging/rewrite-doc-links.cmake\"
+        COMMAND_ERROR_IS_FATAL ANY)
+")
 
 target_compile_definitions(svlens PRIVATE SVLENS_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(svlens-conn-lib PRIVATE SVLENS_VERSION="${PROJECT_VERSION}")

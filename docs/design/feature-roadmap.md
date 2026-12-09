@@ -407,24 +407,27 @@ the C++ analyzer or expose in-process pybind11 objects.
 that exposes the analysis modes as functions is the highest-leverage
 adoption move.
 
-**Surface**:
+**Surface** (shipped, CLI-backed):
 
 ```python
 import svlens
 
-result = svlens.conn(["rtl/top.sv"], top="my_top",
-                     check_protocol=True, format="json")
-# result["edges"], result["issues"], etc.
+report = svlens.conn(["rtl/top.sv"], top="my_top",
+                     extra_args=["--check-protocol"])
+# report["connections"], report["issues"], report.exit_code
 
 cdc = svlens.cdc(filelist="rtl/filelist.f", top="soc_top",
-                 sdc="syn/clocks.sdc")
+                 extra_args=["--sdc", "syn/clocks.sdc"])
 
 metrics = svlens.metrics(filelist="rtl/filelist.f", top="soc_top",
-                         topk=5)
+                         extra_args=["--topk", "5"])
 ```
 
-Each function returns the same JSON dict the CLI emits to disk, so users
-can introspect without re-parsing files.
+Each function returns an `svlens.Report`: the same JSON dict the CLI writes
+to disk, plus `.exit_code`, `.stderr` and `.output_dir`, so users can
+introspect without re-parsing files. Exit 255 raises `SvlensError`. A
+keyword form (`check_protocol=`, `sdc=`, `topk=`) remains a possible future
+surface for the pybind11 bindings.
 
 **Files to add**:
 

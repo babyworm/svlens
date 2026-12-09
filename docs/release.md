@@ -21,6 +21,16 @@ From a built tree:
 ./scripts/package-release.sh build-offline svlens-local dist
 ```
 
+Usage: `scripts/package-release.sh <build-dir> <artifact-name> [output-dir]`.
+
+- `<build-dir>` and `[output-dir]` (default `dist`) are used as given when
+  absolute and resolved against the current directory when relative. The
+  output directory is created if missing.
+- `<artifact-name>` must be a plain file name.
+- `SVLENS_DOCS_REF` sets the git ref used for links to files the archive
+  does not ship (default `v<project version>`; the release workflow passes
+  the tag).
+
 This creates:
 
 - `dist/svlens-local/` staging directory
@@ -37,12 +47,19 @@ are rewritten to `@loader_path/lib/` and the copied executable is ad-hoc signed.
 - `svlens` binary
 - matching `fmt` / `yaml-cpp` runtimes and their license notices under `lib/`, resolved relative to the binary
 - `LICENSE`
-- `README.md`
+- `README.md`, prefixed with a prebuilt-archive note
 - `docs/install.md`
 - `docs/cli-help.md`
+- `docs/waiver-baselines.md`
+- `docs/report-integration.md`
+- `docs/user-rules.md`
 - `docs/schema/*.md`
 - `docs/releases/*.md`
 - `docs/benchmarks/*.md`
+- `scripts/report_convert.py`
+
+Links in the bundled Markdown to repository files the archive does not ship
+are rewritten to GitHub at `SVLENS_DOCS_REF`.
 
 ## 2. CI release archive exercise
 
@@ -53,6 +70,8 @@ The release workflow:
 3. builds `svlens`
 4. runs `scripts/package-release.sh`
 5. uploads the generated archives as workflow artifacts
+6. renders the Homebrew formula and attaches it to the GitHub release (see
+   below)
 
 This is the Phase 3 “documented and exercised” release path.
 
@@ -60,20 +79,23 @@ This is the Phase 3 “documented and exercised” release path.
 
 ### Current status
 
-**Deferred with rationale.**
+Formula template: `packaging/homebrew/svlens.rb` (`url` / `sha256` are
+`@SVLENS_VERSION@` / `@SVLENS_SOURCE_SHA256@` placeholders). For every `v*`
+tag the release-artifacts workflow job `homebrew-formula` downloads the
+GitHub source tarball, runs `packaging/homebrew/render-formula.sh`, prints
+the `sha256` line, and attaches the rendered `svlens.rb` to the GitHub
+release. The public tap `babyworm/homebrew-svlens` is not published yet;
+users install the rendered formula through a local tap (see
+[`install.md`](install.md#7-homebrew-formula) and
+`packaging/homebrew/README.md`).
 
-Why deferred:
+### Validation path
 
-- a stable tagged release URL + SHA256 workflow must exist first
-- bottle strategy is premature until macOS/Linux release artifacts settle
-- Phase 3 focuses first on a reliable archive path and OS smoke coverage
-
-### Validation path once enabled
-
-1. create a tap formula pointing at a tagged archive
-2. validate formula syntax on macOS CI
-3. install via `brew install <tap>/svlens`
-4. verify `svlens --help`, `svlens conn --help`, and a small contract bundle
+1. render the formula for the tag
+2. `brew install --build-from-source` it from a local tap
+3. `brew test` checks `svlens --version`, a small `svlens conn` JSON run and
+   the installed docs; `tests/test_packaging.sh` runs the same checks in
+   ctest
 
 ## 4. Phase 3 exit interpretation
 

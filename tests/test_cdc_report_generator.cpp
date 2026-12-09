@@ -675,10 +675,14 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
                                       std::istreambuf_iterator<char>());
     fs::remove(thirdEnabledPath);
     CHECK(thirdEnabledSva.find("cdc_INFO_2_2ff: assert property") != std::string::npos);
-    CHECK(thirdEnabledSva.find("cdc_INFO_3_3ff: assert property") == std::string::npos);
     // The enabled third stage ends the assertion; the first two stages still
-    // transfer every clock, so they keep their check.
-    CHECK(thirdEnabledSva.find("cdc_INFO_3_2ff: assert property") != std::string::npos);
+    // transfer every clock, so they keep their check. The id keeps the
+    // chain's three stages (it was cdc_INFO_3_2ff, contradicting three_ff)
+    // and the comment says which stages are checked.
+    CHECK(thirdEnabledSva.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
+    CHECK(thirdEnabledSva.find("_2ff: assert property (p_cdc_INFO_3") == std::string::npos);
+    CHECK(thirdEnabledSva.find("// Checks stages 1-2 of this 3-stage chain: stage 3 cannot be stated") !=
+          std::string::npos);
     CHECK(thirdEnabledSva.find("top.sync3.q2 == $past(top.sync3.q1)") != std::string::npos);
     CHECK(thirdEnabledSva.find("top.sync3.q3 == $past") == std::string::npos);
     third3->capture_conditions.clear();
@@ -735,15 +739,22 @@ TEST_CASE("CDC ReportGenerator: an n_ff assertion covers the chain up to its fir
 
     stages[3]->capture_conditions.push_back("en");
     const auto guarded = emit("svlens_nff_enabled_tail.sva");
-    CHECK(guarded.find("cdc_INFO_1_3ff: assert property") != std::string::npos);
+    // The id names the chain's 4 stages (sync_stages); it was cdc_INFO_1_3ff,
+    // which a consumer reading the suffix took for a 3-stage chain.
+    CHECK(guarded.find("cdc_INFO_1_4ff: assert property") != std::string::npos);
+    CHECK(guarded.find("cdc_INFO_1_3ff") == std::string::npos);
+    CHECK(guarded.find("// Checks stages 1-3 of this 4-stage chain: stage 4 cannot be stated as a plain transfer") !=
+          std::string::npos);
     CHECK(guarded.find("top.en4.s2 == $past(top.en4.s1) && top.en4.p1 == $past(top.en4.s2)") != std::string::npos);
     CHECK(guarded.find("top.en4.p2 == $past") == std::string::npos);
     CHECK(guarded.find("Verified n_ff synchronizer; no safe generic assertion") == std::string::npos);
+    CHECK(guarded.find("//       N is the chain's sync_stages.") != std::string::npos);
 
     stages[3]->capture_conditions.clear();
     const auto plain = emit("svlens_nff_plain.sva");
     CHECK(plain.find("cdc_INFO_1_4ff: assert property") != std::string::npos);
     CHECK(plain.find("top.en4.p2 == $past(top.en4.p1)") != std::string::npos);
+    CHECK(plain.find("// Checks stages") == std::string::npos);
 
     // Fewer than two plain stages is no assertion at all.
     stages[1]->capture_conditions.push_back("en");

@@ -1,6 +1,7 @@
 """Optional Verilator execution checks for generated CDC assertions."""
 
 import json
+import re
 import resource
 import shutil
 import subprocess
@@ -54,6 +55,15 @@ def main() -> None:
                                              if "sva_assertion_id" in crossing else [])]
             if not any(label.endswith(suffix) for label in ids):
                 raise RuntimeError(f"{top} did not link a {suffix} assertion")
+            # A flop-chain id's _<N>ff names the chain's sync_stages, never
+            # the (possibly shorter) prefix the assertion checks.
+            for crossing in report["crossings"]:
+                stages = crossing.get("sync_stages")
+                labels = crossing.get("sva_assertion_ids", [crossing.get("sva_assertion_id", "")])
+                for label in labels:
+                    match = re.fullmatch(r"cdc_\w+?_(\d+)ff", label or "")
+                    if match and stages is not None and int(match.group(1)) != stages:
+                        raise RuntimeError(f"{top}: {label} contradicts sync_stages {stages}")
 
             for mutated in (False, True):
                 obj_dir = case_dir / ("mutated" if mutated else "normal")

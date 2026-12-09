@@ -33,7 +33,7 @@ const char* riskSymbol(RiskItem::Level level) {
 void TableReportGenerator::generate(const ReportData& data, std::ostream& out) const {
     int totalConnections = static_cast<int>(data.graph.connections.size());
 
-    out << fmt::format("=== sv-conncheck: {} ===\n\n", data.topModule);
+    out << fmt::format("=== svlens conn: {} ===\n\n", data.topModule);
 
     out << fmt::format("Connections: {}  Errors: {}  Warnings: {}  Info: {}  Waived: {}\n\n",
         totalConnections,
@@ -55,7 +55,7 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
             out << fmt::format("{:<8} {:<18} {:<40} {}\n",
                 Issue::severityToString(issue.severity),
                 Issue::typeToString(issue.type),
-                issue.port.fullPath(),
+                issue.subject(),
                 issue.detail);
         }
     }
@@ -105,7 +105,7 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
             out << fmt::format("  {} {:<8s} {}: {}\n",
                                riskSymbol(risk.level),
                                RiskItem::levelToString(risk.level),
-                               risk.issue.port.fullPath(),
+                               risk.issue.subject(),
                                risk.reason);
         }
     }

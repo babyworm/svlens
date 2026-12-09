@@ -550,25 +550,6 @@ bool prepareOutputDir(const std::string& dir, std::string& error) {
     return true;
 }
 
-bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline) {
-    if (opts.failOnRegression && opts.baselineFile.empty()) {
-        printMetricsError("--fail-on-regression requires --baseline <metrics_report.json>");
-        return false;
-    }
-    if (opts.baselineFile.empty())
-        return true;
-    std::string error;
-    if (!loadBaselineReport(opts.baselineFile, baseline, error)) {
-        printMetricsError(fmt::format("--baseline '{}': {}", opts.baselineFile, error));
-        return false;
-    }
-    if (auto why = baselineComparabilityError(baseline, opts.roots); !why.empty()) {
-        printMetricsError(fmt::format("--baseline '{}' {}", opts.baselineFile, why));
-        return false;
-    }
-    return true;
-}
-
 void printRunSummary(const MetricsCliOptions& opts,
                      size_t rootCount,
                      size_t listedCount,
@@ -790,6 +771,31 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
 }
 
 } // anonymous namespace
+
+bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline) {
+    if (opts.failOnRegression && opts.baselineFile.empty()) {
+        printMetricsError("--fail-on-regression requires --baseline <metrics_report.json>");
+        return false;
+    }
+    if (opts.baselineFile.empty())
+        return true;
+    std::string error;
+    if (!loadBaselineReport(opts.baselineFile, baseline, error)) {
+        printMetricsError(fmt::format("--baseline '{}': {}", opts.baselineFile, error));
+        return false;
+    }
+    if (auto why = baselineComparabilityError(baseline, opts.roots); !why.empty()) {
+        printMetricsError(fmt::format("--baseline '{}' {}", opts.baselineFile, why));
+        return false;
+    }
+    return true;
+}
+
+int runMetricsWithCompilation(slang::ast::Compilation& compilation,
+                              const MetricsCliOptions& opts,
+                              const BaselineReport* baseline) {
+    return runMetricsAnalysis(compilation, opts, baseline);
+}
 
 int runMetricsWithCompilation(slang::ast::Compilation& compilation,
                               const MetricsCliOptions& opts) {

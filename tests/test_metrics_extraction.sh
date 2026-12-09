@@ -2,8 +2,11 @@
 # Exact-number regression tests for metrics cone extraction: hierarchical
 # root names, inline always_ff next state, instance port links, generate
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
-# truncation and unsupported-construct reporting. Fixtures live under
-# tests/sv/metrics/ and document the numbers asserted here.
+# truncation and unsupported-construct reporting, function inlining, lane
+# independence, FF-to-FF paths and inout concatenations. The last section
+# sweeps every fixture: no root may be approximate without an unsupported[]
+# entry naming it. Fixtures live under tests/sv/metrics/ and document the
+# numbers asserted here.
 set -euo pipefail
 
 SVLENS_BINARY="$1"
@@ -46,6 +49,10 @@ def expect(rid, kind="output", **want):
     assert not bad, f"{kind}:{rid} (got, want): {bad}"
 def unsup(kind):
     return [u for u in r["unsupported"] if u["kind"] == kind]
+def examples(kind):
+    hits = unsup(kind)
+    assert len(hits) == 1, f"{kind}: {r['unsupported']}"
+    return hits[0]["examples"]
 keys = [(x["root_kind"], x["root_id"]) for x in r["roots"]]
 assert len(keys) == len(set(keys)), f"duplicate (root_kind, root_id): {keys}"
 assert all("__unknown" not in x["root_id"] for x in r["roots"]), keys
@@ -172,6 +179,13 @@ assert "--max-for-unroll 3" in too[0]["examples"][0], too
 assert [u["kind"] for u in r["unsupported"]] == ["for_loop_too_large"], r["unsupported"]
 PY
 
+run floop1 0 "$M/for_loop.sv" for_loop --max-for-unroll 1
+check floop1 "for_loop_too_large wording is singular for one iteration" <<'PY'
+assert examples("for_loop_too_large") == [
+    "for loop runs more than 1 iteration (--max-for-unroll 1); body analyzed once at "
+    "tests/sv/metrics/for_loop.sv:8; affects roots: output:data_out"], r["unsupported"]
+PY
+
 run fbounds 0 "$M/for_loop_bounds.sv" for_loop_bounds
 check fbounds "2000-iteration loop over the default limit" <<'PY'
 expect("y_small", raw_node_count=9, logic_depth_est=4, approximate=False)
@@ -224,6 +238,12 @@ check dcut "--max-depth truncation marks cones approximate" <<'PY'
 for rid in ("y1", "y2"):
     expect(rid, raw_node_count=7, logic_depth_est=2, source_inputs=3, approximate=True)
 assert r["summary"]["approximate_cones"] == 2, r["summary"]
+# The cut is an unsupported[] entry at u's adder, naming both roots (ME-7).
+assert examples("depth_limit") == [
+    "cone cut at --max-depth 2 logic levels at tests/sv/metrics/depth_operand_order.sv:18; "
+    "affects roots: output:y1, output:y2"], r["unsupported"]
+assert unsup("depth_limit")[0]["roots"] == ["output:y1", "output:y2"], r["unsupported"]
+assert unsup("depth_limit")[0]["source_locs"] == ["tests/sv/metrics/depth_operand_order.sv:18"]
 PY
 
 # ============================================================
@@ -417,6 +437,15 @@ PY
 run acc299 0 "$M/acc_chain.sv" acc_chain --max-depth 299
 check acc299 "300-adder chain is cut at --max-depth 299" <<'PY'
 expect("cnt", logic_depth_est=299, approximate=True)
+assert examples("depth_limit") == [
+    "cone cut at --max-depth 299 logic levels at tests/sv/metrics/acc_chain.sv:14; "
+    "affects roots: output:cnt"], r["unsupported"]
+PY
+
+run accdef 0 "$M/acc_chain.sv" acc_chain
+check accdef "default --max-depth does not cut a 300-iteration loop" <<'PY'
+expect("cnt", raw_node_count=901, logic_depth_est=300, source_inputs=1, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
 PY
 
 # ============================================================
@@ -448,6 +477,71 @@ assert ("ff_d", "r") not in keys, keys
 PY
 
 # ============================================================
+# ME-6: functions are inlined; other calls name their roots
+# ============================================================
+run finl 0 "$M/subroutine_calls.sv" func_inline
+check finl "simple function is inlined exactly" <<'PY'
+expect("y", raw_node_count=2, logic_depth_est=1, gate_cost_proxy=40, source_inputs=2,
+       approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run fcall 0 "$M/function_call.sv" function_call
+check fcall "function_call.sv cones are exact" <<'PY'
+# add_sat: two zero-extensions, add, two selects, mux, assign
+expect("y", raw_node_count=7, logic_depth_est=2, source_inputs=2, approximate=False)
+expect("z", raw_node_count=2, logic_depth_est=1, source_inputs=3, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run fnest 0 "$M/nested_function_call.sv" nested_function_call
+check fnest "nested calls are inlined" <<'PY'
+expect("y", raw_node_count=4, logic_depth_est=3, source_inputs=2, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run fearly 0 "$M/subroutine_calls.sv" func_early
+check fearly "function with an early return is a function_call event" <<'PY'
+expect("y", approximate=True)
+assert examples("function_call") == [
+    "function pick is not inlined: it returns before its last statement at "
+    "tests/sv/metrics/subroutine_calls.sv:27; affects roots: output:y"], r["unsupported"]
+PY
+
+run ftask 0 "$M/subroutine_calls.sv" task_out
+check ftask "task output argument is a task_call event" <<'PY'
+expect("y", raw_node_count=2, source_inputs=2, approximate=True)
+assert examples("task_call") == [
+    "task add_t called as a statement is not inlined; the signals it writes are approximate "
+    "at tests/sv/metrics/subroutine_calls.sv:34; affects roots: output:y"], r["unsupported"]
+PY
+
+run fsys 0 "$M/subroutine_calls.sv" sys_count
+check fsys "system function is a function_call event" <<'PY'
+expect("y", approximate=True)
+assert examples("function_call") == [
+    "system function $countones is not modeled at tests/sv/metrics/subroutine_calls.sv:38; "
+    "affects roots: output:y"], r["unsupported"]
+PY
+
+run fstale 0 "$M/subroutine_calls.sv" func_stale
+check fstale "static local read before written is approximate" <<'PY'
+expect("y", approximate=True)
+assert examples("function_call") == [
+    "function acc inlined approximately: it reads acc.total before writing it at "
+    "tests/sv/metrics/subroutine_calls.sv:47; affects roots: output:y"], r["unsupported"]
+PY
+
+run umem 0 "$M/unpacked_member.sv" unpacked_member
+check umem "unpacked struct members name the roots they make approximate" <<'PY'
+expect("y", approximate=True)
+expect("z", approximate=False)
+u = unsup("unpacked_member")
+assert len(u) == 1 and u[0]["count"] == 4 and u[0]["roots"] == ["output:y"], r["unsupported"]
+assert u[0]["source_locs"] == ["tests/sv/metrics/unpacked_member.sv:%d" % n for n in (14, 15, 16)], u
+PY
+
+# ============================================================
 # Lanes collapse only when no lane reads another lane's result
 # ============================================================
 run lchain 0 "$M/lane_chains.sv" gen_chain
@@ -472,13 +566,141 @@ expect("y", raw_node_count=28, normalized_transform_count=7, repeated_lane_group
 assert "binary:mul:8:2" in [g["signature"] for g in r["normalization"]["groups"]], r["normalization"]
 PY
 
+# ============================================================
+# analysis.repeated_lane_groups sums the roots' groups
+# ============================================================
+run lsum 0 "$M/inout_concat.sv" io_cat_top
+check lsum "lane groups of different roots are not merged" <<'PY'
+# pa and pb have the same three group shapes; merged by signature they
+# were counted as fewer groups than the roots report.
+expect("pa", repeated_lane_group_count=3)
+expect("pb", repeated_lane_group_count=3)
+assert r["analysis"]["repeated_lane_groups"] == 6, r["analysis"]
+PY
+
+# ============================================================
+# FF-to-FF paths include register-to-register connections
+# ============================================================
+run ffdir 0 "$M/ff_direct.sv" ff_direct
+check ffdir "direct and blocking register copies are ff paths" <<'PY'
+got = [(p["source_ff"], p["dest_ff"], p["sync_type"], p["has_comb_logic"], p["comb_signal_count"],
+        p["path"], p["provenance_level"]) for p in r["ff_paths"]]
+assert got == [("q1", "q2", "direct", False, 0, ["q1"], "provenance_backed"),
+               ("q1", "q4", "combinational", True, 1, ["q1"], "provenance_backed"),
+               ("q2", "q3", "direct", False, 0, ["q2"], "provenance_backed")], got
+assert r["analysis"]["ff_to_ff_paths"] == 3, r["analysis"]
+PY
+
+run ffdir_out 0 "$M/ff_direct.sv" ff_direct --roots outputs
+check ffdir_out "ff paths do not depend on --roots" <<'PY'
+assert [(p["source_ff"], p["dest_ff"]) for p in r["ff_paths"]] == [
+    ("q1", "q2"), ("q1", "q4"), ("q2", "q3")], r["ff_paths"]
+PY
+
+# ============================================================
+# ME-5: an inout concatenation is linked slice by slice
+# ============================================================
+run iocat 0 "$M/inout_concat.sv" io_cat_top --emit-cones --emit-raw-graph
+check iocat "pa and pb cones stay apart" <<'PY'
+expect("pa", raw_node_count=18, logic_depth_est=1, source_inputs=2, approximate=False)
+expect("pb", raw_node_count=18, logic_depth_est=1, source_inputs=2, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+g = {n["id"]: n for n in r["raw_graph"]["nodes"]}
+for c in r["cone_detail"]:
+    other = "pb" if c["root_id"] == "pa" else "pa"
+    touched = {s for n in c["nodes"] for s in [g[n["id"]]["output"]] + g[n["id"]]["inputs"]}
+    assert not any(s.startswith(other) for s in touched), (c["root_id"], sorted(touched))
+PY
+
+run iosplit 0 "$M/inout_concat.sv" io_cat_split
+check iosplit "a slice that cannot be linked is an inout_concat event" <<'PY'
+expect("pa", approximate=True)
+expect("pb", approximate=True)
+assert examples("inout_concat") == [
+    "inout port u.l.p is connected to part of inout net u.p, which is joined from a "
+    "concatenation, that cannot be linked slice by slice; linked as a whole signal at "
+    "tests/sv/metrics/inout_concat.sv:31; affects roots: output:pa, output:pb"], r["unsupported"]
+PY
+
+# ============================================================
+# metrics-12: the Markdown report lists each example with location and roots
+# ============================================================
+run mdunsup 0 "$M/unpacked_member.sv" unpacked_member --format all
+sed -n '/^## Unsupported Constructs/,/^## /p' "$OUTDIR/mdunsup/metrics_report.md" \
+    >"$OUTDIR/mdunsup.section"
+cat >"$OUTDIR/mdunsup.want" <<'MD'
+## Unsupported Constructs
+
+Approximate roots are lower bounds. Up to 3 examples per kind, each with its location and the roots it affects:
+
+- **unpacked_member**: 4 occurrences
+  - member s.a of an unpacked struct or union is a separate signal, not linked to whole-variable reads and writes at tests/sv/metrics/unpacked_member.sv:14; affects roots: output:y
+  - member s.b of an unpacked struct or union is a separate signal, not linked to whole-variable reads and writes at tests/sv/metrics/unpacked_member.sv:15; affects roots: output:y
+  - member s.a of an unpacked struct or union is a separate signal, not linked to whole-variable reads and writes at tests/sv/metrics/unpacked_member.sv:16; affects roots: output:y
+  - ... 1 more
+
+MD
+diff -u "$OUTDIR/mdunsup.want" "$OUTDIR/mdunsup.section" ||
+    fail "markdown Unsupported Constructs section"
+echo "PASS: markdown Unsupported Constructs lists examples with file:line and roots"
+
+run mdone 0 "$M/unsupported_construct.sv" unsupported_construct --format md
+grep -qx -- "- \*\*procedural_block\*\*: 1 occurrence" "$OUTDIR/mdone/metrics_report.md" ||
+    fail "markdown occurrence count is not singular for 1"
+grep -qx -- "  - unsupported procedural block kind: always_latch at tests/sv/metrics/unsupported_construct.sv:13; affects roots: output:q" \
+    "$OUTDIR/mdone/metrics_report.md" || fail "markdown always_latch example"
+echo "PASS: markdown single occurrence"
+
+# ============================================================
+# metrics-23: no code path emits the CDC-hint provenance level
+# ============================================================
+if grep -q "hint_only" "$SVLENS_BINARY"; then
+    fail "the svlens binary still contains the dead 'hint_only' provenance level"
+fi
+echo "PASS: no hint_only provenance level in the binary"
+
+# ============================================================
+# Every approximate root has a cause in unsupported[] (sweep)
+# ============================================================
+# Each module of each fixture that elaborates as a top is analyzed; a root
+# that is approximate must be named in some unsupported[] entry's roots,
+# and analysis.repeated_lane_groups must be the sum over the roots.
+swept=0
+for sv in "$M"/*.sv; do
+    for top in $(sed -n 's/^[[:space:]]*module[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$sv"); do
+        name="sweep_$(basename "$sv" .sv)_$top"
+        if ! "$SVLENS_BINARY" metrics "$sv" --top "$top" -o "$OUTDIR/$name" \
+            >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err"; then
+            continue # not a top on its own (e.g. interface ports)
+        fi
+        python3 - "$OUTDIR/$name/metrics_report.json" "$sv" "$top" <<'PY' || fail "sweep: $sv $top"
+import json, sys
+r = json.load(open(sys.argv[1]))
+named = {x for u in r["unsupported"] for x in u["roots"]}
+for u in r["unsupported"]:
+    assert u["count"] >= 1 and isinstance(u["source_locs"], list), u
+bad = [f'{x["root_kind"]}:{x["root_id"]}' for x in r["roots"]
+       if x["approximate"] and f'{x["root_kind"]}:{x["root_id"]}' not in named]
+assert not bad, f"{sys.argv[2]} {sys.argv[3]}: approximate without an unsupported[] cause: {bad}"
+total = sum(x["repeated_lane_group_count"] for x in r["roots"])
+assert r["analysis"]["repeated_lane_groups"] == total, (r["analysis"], total)
+PY
+        swept=$((swept + 1))
+    done
+done
+[ "$swept" -ge 80 ] || fail "sweep analyzed only $swept tops"
+echo "PASS: every approximate root has an unsupported[] cause ($swept tops)"
+
 "$SVLENS_BINARY" metrics --help >"$OUTDIR/help.txt" 2>&1 || true
 if grep -qi "cdc hint\|hint_only" "$OUTDIR/help.txt"; then
     fail "metrics help still claims CDC hint data"
 fi
 grep -q "unrolled up to --max-for-unroll" "$OUTDIR/help.txt" ||
     fail "metrics help Limitations do not describe for-loop unrolling"
-for phrase in "inout" "sensitivity list" "--max-depth N counts" "unnamedblk"; do
+for phrase in "inout" "sensitivity list" "--max-depth N counts" "unnamedblk" "(default: 65536)" \
+              "a case of distinct constant items is" "logic_depth_est and gate_cost_proxy are the same" \
+              "kind depth_limit" "Function calls are inlined" "serial chain built with generate" \
+              "sum of the" "Every approximate root is named"; do
     grep -q -- "$phrase" "$OUTDIR/help.txt" ||
         fail "metrics help Limitations do not mention '$phrase'"
 done

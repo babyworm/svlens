@@ -19,7 +19,9 @@
 
 namespace slang::ast {
 class AssignmentExpression;
+class CallExpression;
 class EvalContext;
+class SubroutineSymbol;
 } // namespace slang::ast
 
 namespace metrics {
@@ -39,6 +41,12 @@ namespace metrics {
 // registers get their next-state expression as the ff_d cone, rooted at
 // the register name. A level-sensitive list that misses a signal the block
 // reads makes the block approximate.
+//
+// A call of a function with only input arguments, no early return and no
+// writes outside itself is inlined: its body runs like procedural code on
+// the argument values, so the cone holds the function's logic. Other calls
+// (and task calls) become approximate nodes linked to an unsupported event.
+// Every approximate node or reference is linked to an unsupported event.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -91,6 +99,20 @@ private:
     void execForLoop(const slang::ast::ForLoopStatement& loop, const std::string& instPath);
     void execUnsupported(const slang::ast::Statement& stmt, const std::string& instPath,
                          const std::string& kind, const std::string& detail);
+    // A task (or function) called as a statement: the signals it writes
+    // (output arguments, and signals outside it that its body assigns) get
+    // an unknown value of their old value and the input arguments.
+    void execSubroutineCall(const slang::ast::CallExpression& call,
+                            const slang::ast::Statement& stmt, const std::string& instPath);
+
+    // Why a call of `sub` cannot be inlined, or empty when it can.
+    std::string inlineBlocker(const slang::ast::CallExpression& call,
+                              const slang::ast::SubroutineSymbol& sub,
+                              const std::string& instPath) const;
+    // The value of an inlined function call; nullopt (and `why`) when the
+    // function cannot be inlined, before anything is emitted.
+    std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call,
+                                           const std::string& instPath, std::string& why);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
     ValueRef holdValue(const ProcTarget& entry) const;
@@ -112,6 +134,18 @@ private:
                         std::vector<TargetInfo>& out) const;
     void collectLhsTargets(const slang::ast::Expression& lhs, const std::string& instPath,
                            std::vector<TargetInfo>& out) const;
+
+    // Inout ports connected to a concatenation are linked per slice; a net
+    // joined that way remembers its slices so a submodule inout it is passed
+    // to whole is linked per slice as well. Returns false when the
+    // connection is not of that kind.
+    bool linkInoutBySlices(const slang::ast::Expression& actual, const ValueRef& inner,
+                           const slang::ast::Type& innerType, const std::string& parentPath,
+                           const std::string& loc);
+    // The signal (and constant selector) a port actual names, when it is a
+    // plain name or a select of one.
+    std::optional<ValueRef> simpleNamedRef(const slang::ast::Expression& expr,
+                                           const std::string& instPath);
 
     // Expressions
     ValueRef decomposeExpr(const slang::ast::Expression& expr, const std::string& instPath);
@@ -153,6 +187,12 @@ private:
     const slang::ast::Scope* evalScope_ = nullptr;    // scope for constant evaluation
     int32_t currentEvent_ = -1;                       // nodes emitted now are approximate
     std::set<const slang::ast::Symbol*> pendingLoopVars_;
+    // Functions being inlined (innermost last) and where the innermost
+    // one's 'return' stores its value.
+    std::vector<const slang::ast::SubroutineSymbol*> inlineStack_;
+    const ValueRef* inlineReturn_ = nullptr;
+    // Inout nets linked per slice: hier path -> "[hi:lo]" selectors.
+    std::map<std::string, std::vector<std::string>> inoutSlices_;
 
     // Source file name -> path relative to the working directory.
     mutable std::map<std::string, std::string> relativeFileNames_;

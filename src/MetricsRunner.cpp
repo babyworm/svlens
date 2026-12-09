@@ -20,8 +20,10 @@
 #include <fstream>
 #include <map>
 #include <numeric>
+#include <set>
 #include <string>
-#include <unordered_set>
+#include <system_error>
+#include <unordered_map>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -46,7 +48,7 @@ struct FfPathResult {
     std::string sync_type = "unknown";
     std::vector<std::string> path;
     bool approximate = false;
-    std::string provenance_level = "hint_only";
+    std::string provenance_level; // partial_slice | provenance_backed
 };
 
 std::string jsonBool(bool v) { return v ? "true" : "false"; }
@@ -97,6 +99,31 @@ bool closeReport(std::ofstream& ofs, const fs::path& file, std::string& error) {
     return true;
 }
 
+// Unsupported events by kind: the count, the first kMaxExamples details
+// (each naming its location and affected roots), and every location and
+// affected root of the kind.
+constexpr size_t kMaxExamples = 3;
+struct UnsupAgg {
+    uint32_t count = 0;
+    std::vector<std::string> examples;
+    std::set<std::string> sourceLocs;
+    std::set<std::string> roots;
+};
+
+std::map<std::string, UnsupAgg> aggregateUnsupported(const TransformGraph& graph) {
+    std::map<std::string, UnsupAgg> agg;
+    for (auto& evt : graph.unsupported_events) {
+        auto& a = agg[evt.kind];
+        a.count++;
+        if (a.examples.size() < kMaxExamples && !evt.detail.empty())
+            a.examples.push_back(evt.detail);
+        if (!evt.source_loc.empty())
+            a.sourceLocs.insert(evt.source_loc);
+        a.roots.insert(evt.roots.begin(), evt.roots.end());
+    }
+    return agg;
+}
+
 bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string& error) {
     const auto& results = ctx.results;
     const auto& ffPaths = ctx.ffPaths;
@@ -112,12 +139,12 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     int ffdCount = 0;
     uint32_t totalRaw = 0;
     uint32_t totalNorm = 0;
-    uint32_t totalLaneGroups = 0;
+    uint32_t totalLaneGroups = 0; // per-root groups, summed: lanes of different roots stay apart
     uint32_t approxCones = 0;
     uint32_t maxOutputCone = 0;
     uint32_t maxFfdCone = 0;
 
-    // Merge normalization groups across all cones
+    // normalization.groups summarizes the group shapes by signature
     std::map<std::string, NormalizationGroup> mergedGroups;
 
     for (auto& r : results) {
@@ -132,6 +159,7 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
         }
         totalRaw += r.cone.raw_node_count;
         totalNorm += r.norm.normalized_count;
+        totalLaneGroups += static_cast<uint32_t>(r.norm.groups.size());
         if (r.cone.approximate) ++approxCones;
 
         for (auto& g : r.norm.groups) {
@@ -143,17 +171,8 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
                 mg.representative_width = g.representative_width;
         }
     }
-    totalLaneGroups = static_cast<uint32_t>(mergedGroups.size());
 
-    // Aggregate unsupported events by kind, keeping up to 3 examples
-    struct UnsupAgg { uint32_t count = 0; std::vector<std::string> examples; };
-    std::map<std::string, UnsupAgg> unsupportedAgg;
-    for (auto& evt : graph.unsupported_events) {
-        auto& agg = unsupportedAgg[evt.kind];
-        agg.count++;
-        if (agg.examples.size() < 3 && !evt.detail.empty())
-            agg.examples.push_back(evt.detail);
-    }
+    const auto unsupportedAgg = aggregateUnsupported(graph);
 
     ofs << "{\n";
     ofs << "  \"version\": \"1.1\",\n";
@@ -263,17 +282,20 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     {
         size_t ui = 0;
         for (auto& [kind, agg] : unsupportedAgg) {
+            auto list = [&](const char* key, const auto& items) {
+                ofs << ",\n      \"" << key << "\": [";
+                size_t n = 0;
+                for (auto& item : items)
+                    ofs << (n++ ? ", " : "") << jsonStr(item);
+                ofs << "]";
+            };
             ofs << "    {\n";
             ofs << "      \"kind\": " << jsonStr(kind) << ",\n";
             ofs << "      \"count\": " << agg.count;
-            if (!agg.examples.empty()) {
-                ofs << ",\n      \"examples\": [";
-                for (size_t ei = 0; ei < agg.examples.size(); ++ei) {
-                    ofs << jsonStr(agg.examples[ei]);
-                    if (ei + 1 < agg.examples.size()) ofs << ", ";
-                }
-                ofs << "]";
-            }
+            if (!agg.examples.empty())
+                list("examples", agg.examples);
+            list("source_locs", agg.sourceLocs);
+            list("roots", agg.roots);
             ofs << "\n    }";
             if (ui + 1 < unsupportedAgg.size()) ofs << ",";
             ofs << "\n";
@@ -476,13 +498,19 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
         ofs << "\n";
     }
 
-    // Unsupported
+    // Unsupported: per kind, the examples with location and affected roots
     if (!graph.unsupported_events.empty()) {
         ofs << "## Unsupported Constructs\n\n";
-        std::map<std::string, uint32_t> counts;
-        for (auto& evt : graph.unsupported_events) counts[evt.kind]++;
-        for (auto& [kind, count] : counts)
-            ofs << "- **" << kind << "**: " << count << " occurrences\n";
+        ofs << "Approximate roots are lower bounds. Up to " << kMaxExamples
+            << " examples per kind, each with its location and the roots it affects:\n\n";
+        for (auto& [kind, agg] : aggregateUnsupported(graph)) {
+            ofs << "- **" << kind << "**: " << agg.count
+                << (agg.count == 1 ? " occurrence" : " occurrences") << "\n";
+            for (auto& ex : agg.examples)
+                ofs << "  - " << ex << "\n";
+            if (agg.count > agg.examples.size())
+                ofs << "  - ... " << agg.count - agg.examples.size() << " more\n";
+        }
         ofs << "\n";
     }
 
@@ -626,94 +654,94 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
     TransformExtractor extractor(compilation, opts.topModule, opts.maxForUnroll);
     TransformGraph graph = extractor.extract();
 
-    // Step 2: Analyze cones for each root
+    // Step 2: Analyze and normalize the cone of each selected root, and of
+    // every register's ff_d root (FF-to-FF paths need them all).
     ConeAnalyzer coneAnalyzer(graph, opts.maxDepth);
 
     std::vector<RootResult> results;
+    std::vector<RootResult> ffdForPathsOnly; // ff_d roots that --roots leaves out
     for (auto& root : graph.roots) {
-        // Filter based on --roots option
-        bool isOutput = (root.kind == ValueRef::Port);
-        bool isFfD = (root.kind == ValueRef::FfDSink);
-
-        if (opts.roots == "outputs" && !isOutput) continue;
-        if (opts.roots == "ffd" && !isFfD) continue;
-
-        ConeSummary cone = coneAnalyzer.analyzeCone(root);
-
-        // Step 3: Normalize
-        NormalizationResult norm = normalizeCone(
-            graph, cone.cone_nodes, opts.normalizeBitLanes, opts.laneMinWidth);
+        const bool isOutput = (root.kind == ValueRef::Port);
+        const bool isFfD = (root.kind == ValueRef::FfDSink);
+        const bool selected = opts.roots == "all" || (opts.roots == "outputs" && isOutput) ||
+                              (opts.roots == "ffd" && isFfD);
+        if (!selected && !isFfD)
+            continue;
 
         RootResult rr;
         rr.root_id = root.base_name;
         rr.root_kind = isOutput ? "output" : "ff_d";
-        rr.cone = std::move(cone);
-        rr.norm = std::move(norm);
-        results.push_back(std::move(rr));
+        rr.cone = coneAnalyzer.analyzeCone(root);
+        rr.norm = normalizeCone(graph, rr.cone.cone_nodes, opts.normalizeBitLanes,
+                                opts.laneMinWidth);
+        (selected ? results : ffdForPathsOnly).push_back(std::move(rr));
     }
 
-    // Sort results for deterministic output. Stable, so roots that share a
-    // kind and id keep extraction order and pair up with the baseline.
+    // Sort results for deterministic output: root_kind, then root_id.
     std::stable_sort(results.begin(), results.end(),
                      [](const RootResult& a, const RootResult& b) {
                          if (a.root_kind != b.root_kind) return a.root_kind < b.root_kind;
                          return a.root_id < b.root_id;
                      });
 
-    // Step 4: Build FF-to-FF paths
-    // For each pair of FFs, check if dest FF's D-side cone reaches source FF's Q
+    // Step 3: a cone cut by --max-depth is approximate; say where and which
+    // roots, like any other cause of an approximate cone.
+    {
+        std::map<std::string, std::vector<std::string>> cutRoots; // cut location -> roots
+        for (const auto* list : {&results, &ffdForPathsOnly})
+            for (auto& r : *list)
+                if (r.cone.depth_limited)
+                    cutRoots[graph.nodes[static_cast<size_t>(r.cone.depth_cut_node)].source_loc]
+                        .push_back(r.root_kind + ":" + r.root_id);
+        for (auto& [loc, roots] : cutRoots) {
+            UnsupportedEvent evt;
+            evt.kind = "depth_limit";
+            evt.source_loc = loc;
+            evt.detail = fmt::format("cone cut at --max-depth {} logic levels", opts.maxDepth);
+            evt.roots = roots;
+            finishUnsupportedDetail(evt);
+            graph.unsupported_events.push_back(std::move(evt));
+        }
+    }
+
+    // Step 4: FF-to-FF paths. A register's ff_d cone reaches the Q outputs
+    // of the registers that feed it, including its D root itself when it
+    // is another register's Q (q2 <= q1). Registers are matched by the Q
+    // signal's hierarchical path.
     std::vector<FfPathResult> ffPaths;
     {
-        // Build a set of FF Q names for quick lookup
-        std::unordered_map<std::string, std::string> ffQNames; // q_canonical -> ff name
+        std::unordered_map<std::string, const RootResult*> ffdCone; // register -> its cone
+        for (const auto* list : {&results, &ffdForPathsOnly})
+            for (auto& r : *list)
+                if (r.root_kind == "ff_d")
+                    ffdCone.emplace(r.root_id, &r);
+        std::unordered_map<std::string, std::string> ffByQ; // Q hier_path -> register
         for (auto& ff : graph.flip_flops)
-            ffQNames[ff.q_ref.canonical()] = ff.name;
-
-        // For each FF, check its D-side cone for references to other FF Qs
-        ConeAnalyzer ffConeAnalyzer(graph, opts.maxDepth);
-        std::unordered_map<std::string, ConeSummary> dConeCache;
+            ffByQ.emplace(ff.q_ref.hier_path, ff.name);
 
         for (auto& destFf : graph.flip_flops) {
-            ValueRef dRoot;
-            dRoot.hier_path = destFf.d_ref.canonical();
-            dRoot.base_name = destFf.d_ref.base_name;
-            dRoot.kind = ValueRef::FfDSink;
-
-            auto cacheKey = dRoot.canonical();
-            auto [cacheIt, inserted] = dConeCache.try_emplace(cacheKey);
-            if (inserted)
-                cacheIt->second = ffConeAnalyzer.analyzeCone(dRoot);
-            auto& dCone = cacheIt->second;
-
-            // Normalize once per D-side cone
-            auto normResult = normalizeCone(graph, dCone.cone_nodes,
-                                            opts.normalizeBitLanes,
-                                            opts.laneMinWidth);
-
-            // Check which signals in the cone are FF Q outputs
-            std::unordered_set<std::string> visitedSignals;
-            for (auto nodeId : dCone.cone_nodes) {
-                auto& node = graph.nodes[nodeId];
-                for (auto& input : node.inputs) {
-                    auto qIt = ffQNames.find(input.canonical());
-                    if (qIt != ffQNames.end() &&
-                        visitedSignals.insert(qIt->first).second) {
-                        FfPathResult fp;
-                        fp.source_ff = qIt->second;
-                        fp.dest_ff = destFf.name;
-                        fp.has_comb_logic = (dCone.raw_node_count > 1);
-                        fp.comb_signal_count = dCone.raw_node_count;
-                        fp.normalized_comb_count = normResult.normalized_count;
-                        fp.path = dCone.signal_chain;
-                        fp.sync_type = fp.has_comb_logic ? "combinational" : "direct";
-                        fp.approximate = dCone.approximate;
-                        if (dCone.approximate)
-                            fp.sync_type = "unknown";
-                        fp.provenance_level = dCone.approximate
-                            ? "partial_slice" : "provenance_backed";
-                        ffPaths.push_back(std::move(fp));
-                    }
-                }
+            auto coneIt = ffdCone.find(destFf.name);
+            if (coneIt == ffdCone.end())
+                continue;
+            const ConeSummary& dCone = coneIt->second->cone;
+            for (auto& q : dCone.source_ffs) {
+                auto src = ffByQ.find(q);
+                if (src == ffByQ.end())
+                    continue;
+                FfPathResult fp;
+                fp.source_ff = src->second;
+                fp.dest_ff = destFf.name;
+                // Wiring (renames, selects, concatenations) is not logic.
+                fp.has_comb_logic = dCone.logic_depth_est > 0;
+                fp.comb_signal_count = dCone.raw_node_count;
+                fp.normalized_comb_count = coneIt->second->norm.normalized_count;
+                fp.path = dCone.signal_chain;
+                fp.approximate = dCone.approximate;
+                fp.sync_type = dCone.approximate     ? "unknown"
+                               : fp.has_comb_logic   ? "combinational"
+                                                     : "direct";
+                fp.provenance_level = dCone.approximate ? "partial_slice" : "provenance_backed";
+                ffPaths.push_back(std::move(fp));
             }
         }
 

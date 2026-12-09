@@ -123,6 +123,8 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     std::unordered_set<std::string> inputs;
     std::unordered_set<std::string> ffs;
     std::set<uint32_t> events;
+    if (root.unsupported_event >= 0)
+        events.insert(static_cast<uint32_t>(root.unsupported_event));
     uint32_t approxNodes = 0;
     bool approxRef = root.approximate;
 
@@ -153,8 +155,10 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
             if (sig.kind == ValueRef::Const || sig.hier_path == "__const")
                 continue;
             if (ffQNames_.count(sig.hier_path)) {
-                if (ffs.insert(sig.hier_path).second)
+                if (ffs.insert(sig.hier_path).second) {
                     summary.signal_chain.push_back(sig.hier_path);
+                    summary.source_ffs.push_back(sig.hier_path);
+                }
                 continue;
             }
             if (item.seq == 0 && root.kind == ValueRef::Port)
@@ -175,6 +179,8 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                 continue;
             }
             if (at > maxDepth_) {
+                if (!summary.depth_limited)
+                    summary.depth_cut_node = static_cast<int32_t>(id);
                 summary.depth_limited = true;
                 continue;
             }
@@ -185,9 +191,13 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                 ++approxNodes;
             if (node.unsupported_event >= 0)
                 events.insert(static_cast<uint32_t>(node.unsupported_event));
+            if (node.output.unsupported_event >= 0)
+                events.insert(static_cast<uint32_t>(node.output.unsupported_event));
             for (const auto& input : node.inputs) {
                 if (input.approximate)
                     approxRef = true;
+                if (input.unsupported_event >= 0)
+                    events.insert(static_cast<uint32_t>(input.unsupported_event));
                 auto [it, fresh] = distance.try_emplace(input.canonical(), at);
                 if (fresh || at < it->second) {
                     it->second = at;
@@ -273,10 +283,16 @@ void annotateUnsupportedRoots(TransformGraph& graph) {
     if (graph.unsupported_events.empty())
         return;
 
-    const bool anyLinkedNode =
+    // Events are reached through the nodes and references linked to them.
+    const auto linked = [](const ValueRef& v) { return v.unsupported_event >= 0; };
+    const bool anyLinked =
         std::any_of(graph.nodes.begin(), graph.nodes.end(),
-                    [](const TransformNode& n) { return n.unsupported_event >= 0; });
-    if (anyLinkedNode) {
+                    [&](const TransformNode& n) {
+                        return n.unsupported_event >= 0 || linked(n.output) ||
+                               std::any_of(n.inputs.begin(), n.inputs.end(), linked);
+                    }) ||
+        std::any_of(graph.roots.begin(), graph.roots.end(), linked);
+    if (anyLinked) {
         ConeAnalyzer analyzer(graph, std::numeric_limits<int>::max());
         for (const auto& root : graph.roots) {
             const std::string id =
@@ -286,23 +302,26 @@ void annotateUnsupportedRoots(TransformGraph& graph) {
         }
     }
 
+    for (auto& evt : graph.unsupported_events)
+        finishUnsupportedDetail(evt);
+}
+
+void finishUnsupportedDetail(UnsupportedEvent& evt) {
     constexpr size_t kMaxListedRoots = 10;
-    for (auto& evt : graph.unsupported_events) {
-        std::sort(evt.roots.begin(), evt.roots.end());
-        evt.roots.erase(std::unique(evt.roots.begin(), evt.roots.end()), evt.roots.end());
-        if (!evt.source_loc.empty())
-            evt.detail += " at " + evt.source_loc;
-        if (evt.roots.empty())
-            continue;
-        evt.detail += "; affects roots: ";
-        for (size_t i = 0; i < evt.roots.size() && i < kMaxListedRoots; ++i) {
-            if (i)
-                evt.detail += ", ";
-            evt.detail += evt.roots[i];
-        }
-        if (evt.roots.size() > kMaxListedRoots)
-            evt.detail += ", ... (" + std::to_string(evt.roots.size() - kMaxListedRoots) + " more)";
+    std::sort(evt.roots.begin(), evt.roots.end());
+    evt.roots.erase(std::unique(evt.roots.begin(), evt.roots.end()), evt.roots.end());
+    if (!evt.source_loc.empty())
+        evt.detail += " at " + evt.source_loc;
+    if (evt.roots.empty())
+        return;
+    evt.detail += "; affects roots: ";
+    for (size_t i = 0; i < evt.roots.size() && i < kMaxListedRoots; ++i) {
+        if (i)
+            evt.detail += ", ";
+        evt.detail += evt.roots[i];
     }
+    if (evt.roots.size() > kMaxListedRoots)
+        evt.detail += ", ... (" + std::to_string(evt.roots.size() - kMaxListedRoots) + " more)";
 }
 
 } // namespace metrics

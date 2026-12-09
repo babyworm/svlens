@@ -218,7 +218,7 @@ TEST_CASE("Exit code cap: std::min caps at 255", "[exitcode]") {
 
 // ─── Task 3: --sync-stages and --strict ───
 
-TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][stages]") {
+TEST_CASE("SyncVerifier: required_stages=3 makes a 2-FF chain a VIOLATION", "[sync][stages]") {
     auto compilation = compileSV(R"(
         module sync_2ff(
             input  logic clk_a, clk_b, rst_n, d
@@ -256,7 +256,8 @@ TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][
         CHECK(found_info);
     }
 
-    // With required_stages=3, 2-FF should be CAUTION
+    // With required_stages=3, a 2-FF chain misses the requirement: VIOLATION
+    // (it used to be a CAUTION, which left the exit code at 0 without --strict).
     {
         auto comp2 = compileSV(R"(
             module sync_2ff_v2(
@@ -285,16 +286,16 @@ TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][
         FullPipeline pipeline;
         pipeline.run(*comp2, 3);
 
-        bool found_caution = false;
+        bool found_short_chain = false;
         for (auto& c : pipeline.crossings) {
             if (c.sync_type == SyncType::TwoFF) {
-                CHECK(c.category == ViolationCategory::Caution);
+                CHECK(c.category == ViolationCategory::Violation);
                 CHECK(c.recommendation.find("2 stages") != std::string::npos);
-                CHECK(c.recommendation.find("3 required") != std::string::npos);
-                found_caution = true;
+                CHECK(c.recommendation.find("3 are required") != std::string::npos);
+                found_short_chain = true;
             }
         }
-        CHECK(found_caution);
+        CHECK(found_short_chain);
     }
 }
 

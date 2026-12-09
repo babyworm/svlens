@@ -533,13 +533,12 @@ TEST_CASE("CdcRunner: fixed mux select follows only its elaborated reset input",
     }
 }
 
-TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION",
+TEST_CASE("CdcRunner: --sync-stages=3 turns a 2-FF chain into a VIOLATION",
           "[cdc][runner][sync_stages]") {
-    // Round 15 US-E01: a 2-FF synchronizer fixture (03_two_ff_sync)
-    // classifies as INFO at the default --sync-stages=2. Bumping
-    // the requirement to 3 stages makes that 2-FF chain
-    // structurally insufficient -- it is downgraded to CAUTION.
-    // Locks the CLI flag so a future refactor doesn't drop it.
+    // A 2-FF synchronizer fixture (03_two_ff_sync) is INFO at the default
+    // --sync-stages=2. Requiring 3 stages makes that chain insufficient; it
+    // is a VIOLATION and sets the exit code (it used to be a CAUTION, so
+    // the requirement was invisible without --strict).
     connect::CompilationSession session;
     std::vector<std::string> args = {"test", cdcFixture("03_two_ff_sync.sv")};
     REQUIRE(session.compile(args));
@@ -554,8 +553,6 @@ TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION
     int rc_def = cdccli::runCdcWithCompilation(session.compilation(), opts_def);
     CHECK(rc_def == 0);
 
-    // 3-stage requirement -> 2-FF is short; classification becomes
-    // CAUTION (caution count > 0, exit code stays 0 unless --strict).
     const auto out3 = fs::temp_directory_path() / "svlens_stages_3";
     fs::remove_all(out3);
     cdccli::CdcCliOptions opts3;
@@ -563,25 +560,16 @@ TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION
     opts3.format = "json";
     opts3.syncStages = 3;
     int rc3 = cdccli::runCdcWithCompilation(session.compilation(), opts3);
-    CHECK(rc3 == 0);  // CAUTION alone doesn't change exit code
+    CHECK(rc3 == 1);
 
-    // Read JSON and verify the caution count climbed under stages=3.
-    // Match `"cautions"` followed by any whitespace and then `1` so
-    // a future change to the JSON serializer's spacing does not
-    // silently break this assertion.
     std::ifstream f3((out3 / "cdc_report.json").string());
     REQUIRE(f3.good());
     std::string body((std::istreambuf_iterator<char>(f3)),
                      std::istreambuf_iterator<char>());
-    auto key_pos = body.find("\"cautions\"");
-    REQUIRE(key_pos != std::string::npos);
-    auto colon = body.find(':', key_pos);
-    REQUIRE(colon != std::string::npos);
-    size_t i = colon + 1;
-    while (i < body.size() && std::isspace(static_cast<unsigned char>(body[i])))
-        ++i;
-    CHECK(i < body.size());
-    CHECK(body[i] == '1');
+    CHECK(body.find("\"violations\": 1") != std::string::npos);
+    CHECK(body.find("\"cautions\": 0") != std::string::npos);
+    CHECK(body.find("\"sync_type\": \"two_ff\"") != std::string::npos);
+    CHECK(body.find("--sync-stages 3") != std::string::npos);
 }
 
 TEST_CASE("CdcRunner: --ignore-gated suppresses Low-severity gated entries",

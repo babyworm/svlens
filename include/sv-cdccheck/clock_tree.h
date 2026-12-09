@@ -33,10 +33,11 @@ public:
     /// Optionally load SDC constraints before analysis
     void loadSdc(const SdcConstraints& sdc);
 
-    /// Configure the safe-cell registry used by the Ac_cdc05 detector.
-    /// Each set is matched against the slang Definition.name of the
-    /// instance driving a clock signal. The default (empty) sets cause
-    /// every comb-driven clock to be flagged.
+    /// Configure the glitch-free clock mux registry used by the Ac_cdc05
+    /// detector. Each name is matched against the slang Definition.name of
+    /// the instance driving a clock signal; an empty set causes every
+    /// comb-driven clock (local assign or child-instance output) to be
+    /// flagged. Synchronizer cells (--sync-cell) are handled by SyncVerifier.
     void setSafeMuxCells(const std::unordered_set<std::string>& names) {
         safe_mux_cells_ = names;
     }
@@ -47,6 +48,11 @@ public:
     /// Run full clock tree analysis
     void analyze();
     size_t skippedSdcRelationshipGroups() const { return skipped_sdc_relationship_groups_; }
+
+    /// Line-tagged warnings for SDC create_clock / create_generated_clock
+    /// source objects that name no port, pin, or net of the elaborated design
+    /// (typically a typo that leaves the declared clock without members).
+    std::vector<SdcDiagnostic> checkSdcTargets() const;
 
     /// Walk continuous assigns in every instance and mark any clock
     /// source whose origin signal is driven by a combinational mux /

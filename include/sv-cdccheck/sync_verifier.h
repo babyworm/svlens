@@ -21,8 +21,15 @@ public:
     void analyze();
 
     /// Set minimum required synchronizer stages (default: 2).
-    /// A crossing with fewer stages than required is not downgraded to INFO.
+    /// A recognized 2-FF/3-FF chain with fewer stages than required is a
+    /// VIOLATION (it counts toward the exit code).
     void setRequiredStages(int n) { required_stages_ = n; }
+
+    /// Hierarchical paths of instances of registered synchronizer cells
+    /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
+    /// whose destination FF lies inside one of them, and that no structural
+    /// pattern already explains, is treated as synchronized (SyncType::SyncCell).
+    void setSyncCellInstances(std::vector<std::string> paths) { sync_cell_instances_ = std::move(paths); }
 
 private:
     std::vector<CrossingReport>& crossings_;
@@ -97,9 +104,18 @@ private:
     /// Post-processing: detect quasi-static signals [Ac_cdc12]
     void detectQuasiStaticSignals();
 
+    /// Final pass: a TwoFF/ThreeFF chain shorter than required_stages_ is a
+    /// VIOLATION even if a later heuristic re-labelled it as a CAUTION.
+    void enforceRequiredStages();
+
+    /// Registered sync-cell instance containing `signal`, or nullptr.
+    const std::string* enclosingSyncCell(const std::string& signal) const;
+
     int info_counter_ = 0;
     int caution_counter_ = 0;
+    int violation_counter_ = 0;
     int required_stages_ = 2;
+    std::vector<std::string> sync_cell_instances_;
 
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;

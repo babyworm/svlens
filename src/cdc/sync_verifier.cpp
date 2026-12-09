@@ -6,6 +6,8 @@
 #include <unordered_set>
 #include <cstdint>
 #include <cctype>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace sv_cdccheck {
@@ -414,8 +416,25 @@ void SyncVerifier::analyze() {
         }
     }
 
+    // IDs assigned here continue after the detector's VIOLATION-N numbering.
+    violation_counter_ = 0;
+    for (const auto& crossing : crossings_) {
+        constexpr std::string_view prefix = "VIOLATION-";
+        if (!crossing.id.starts_with(prefix))
+            continue;
+        const std::string digits = crossing.id.substr(prefix.size());
+        if (!digits.empty() && std::all_of(digits.begin(), digits.end(),
+                                           [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+            violation_counter_ = std::max(violation_counter_, std::stoi(digits));
+    }
+
     // Phase 1: Detect sync patterns (existing)
     for (auto& crossing : crossings_) {
+        // Ac_cdc05 records describe a flop's clock, not a data transfer; a
+        // downstream flop chain must not turn them into a "synchronized" INFO.
+        if (crossing.rule == "Ac_cdc05")
+            continue;
+
         // Find the dest FF node for this crossing via hash index
         const FFNode* dest_ff = nullptr;
         auto it = ff_by_path_.find(crossing.dest_signal);
@@ -424,6 +443,17 @@ void SyncVerifier::analyze() {
         }
 
         crossing.sync_type = detectSyncPattern(dest_ff);
+
+        // A registered synchronizer cell is trusted as an opaque synchronizer
+        // when no structural pattern already explains the capture.
+        if (crossing.sync_type == SyncType::None && dest_ff &&
+            (crossing.category == ViolationCategory::Violation || crossing.category == ViolationCategory::Caution)) {
+            if (const auto* cell = enclosingSyncCell(crossing.dest_signal)) {
+                crossing.sync_type = SyncType::SyncCell;
+                crossing.rationale = "Destination is captured inside registered synchronizer cell instance " +
+                                     *cell + "; the cell is trusted as an opaque synchronizer.";
+            }
+        }
 
         // Update category based on sync detection
         if (crossing.sync_type != SyncType::None) {
@@ -439,12 +469,14 @@ void SyncVerifier::analyze() {
                 crossing.recommendation.clear();
                 crossing.id = "INFO-" + std::to_string(++info_counter_);
             } else {
-                crossing.category = ViolationCategory::Caution;
-                crossing.severity = Severity::Medium;
-                crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
-                crossing.recommendation = "Synchronizer has " +
-                    std::to_string(stages) + " stages but " +
-                    std::to_string(required_stages_) + " required.";
+                crossing.category = ViolationCategory::Violation;
+                crossing.severity = Severity::High;
+                if (!crossing.id.starts_with("VIOLATION-"))
+                    crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
+                crossing.recommendation = "[Ac_cdc01] Synchronizer has " + std::to_string(stages) +
+                                          " stages but " + std::to_string(required_stages_) +
+                                          " are required (--sync-stages " + std::to_string(required_stages_) +
+                                          "); add stages or relax the requirement.";
             }
         }
     }
@@ -554,6 +586,37 @@ void SyncVerifier::analyze() {
 
     // Phase 12: Detect quasi-static signals [Ac_cdc12]
     detectQuasiStaticSignals();
+
+    // Phase 13: --sync-stages is a requirement, so a short chain stays a
+    // VIOLATION whatever review hint a later phase attached to it.
+    enforceRequiredStages();
+}
+
+void SyncVerifier::enforceRequiredStages() {
+    for (auto& crossing : crossings_) {
+        int stages = 0;
+        if (crossing.sync_type == SyncType::TwoFF) stages = 2;
+        else if (crossing.sync_type == SyncType::ThreeFF) stages = 3;
+        if (stages == 0 || stages >= required_stages_ || crossing.category == ViolationCategory::Violation ||
+            crossing.category == ViolationCategory::Waived)
+            continue;
+        crossing.category = ViolationCategory::Violation;
+        crossing.severity = Severity::High;
+        crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
+        const std::string shortfall = "[Ac_cdc01] Synchronizer has " + std::to_string(stages) + " stages but " +
+                                      std::to_string(required_stages_) + " are required (--sync-stages " +
+                                      std::to_string(required_stages_) + ").";
+        crossing.recommendation =
+            crossing.recommendation.empty() ? shortfall : shortfall + " " + crossing.recommendation;
+    }
+}
+
+const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {
+    for (const auto& path : sync_cell_instances_) {
+        if (signal == path || (signal.size() > path.size() && signal.starts_with(path) && signal[path.size()] == '.'))
+            return &path;
+    }
+    return nullptr;
 }
 
 // ─── Advanced synchronizer pattern detection ───

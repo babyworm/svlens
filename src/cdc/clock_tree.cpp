@@ -3,6 +3,7 @@
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
+#include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
@@ -37,6 +38,10 @@ void ClockTreeAnalyzer::loadSdc(const SdcConstraints& sdc) {
     sdc_ = sdc;
 }
 
+// Defined with the PLL / ICG detectors below.
+static bool isPLLName(const std::string& name);
+static bool isICGName(const std::string& name);
+
 // ── Ac_cdc05: comb-driven clock detector ──
 
 namespace {
@@ -49,6 +54,76 @@ bool isCombDriverExpr(const slang::ast::Expression& expr) {
     return current->kind == EK::ConditionalOp ||
            current->kind == EK::BinaryOp ||
            current->kind == EK::UnaryOp;
+}
+
+// `sel ? a : b` (through implicit conversions): the clock-mux shape that the
+// child-instance check looks for. Gates and inverters inside cells (ICG
+// wrappers, prim_clock_inv, ...) are left to the gated-clock handling.
+bool isClockMuxExpr(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    const auto* current = &expr;
+    while (current->kind == EK::Conversion)
+        current = &current->as<slang::ast::ConversionExpression>().operand();
+    return current->kind == EK::ConditionalOp;
+}
+
+// Symbol on the receiving side of an output port connection (`.o(net)`).
+const slang::ast::Symbol* outputConnectionSymbol(const slang::ast::PortConnection& conn) {
+    const auto* expr = conn.getExpression();
+    if (!expr)
+        return nullptr;
+    if (expr->kind == slang::ast::ExpressionKind::Assignment)
+        expr = &expr->as<slang::ast::AssignmentExpression>().left();
+    if (expr->kind != slang::ast::ExpressionKind::NamedValue)
+        return nullptr;
+    return &expr->as<slang::ast::NamedValueExpression>().symbol;
+}
+
+// True when `child` drives its output `port` from a combinational clock mux
+// (continuous assign or net initializer), directly or through a nested
+// instance output. Registered glitch-free mux cells are trusted, as are
+// recognized clock gates and PLLs, which have their own clock modelling.
+bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child,
+                                    const slang::ast::PortSymbol& port,
+                                    const std::unordered_set<std::string>& safe_mux_cells,
+                                    int depth) {
+    if (depth > 32)
+        return false;
+    const std::string def_name(child.getDefinition().name);
+    if (safe_mux_cells.count(def_name) || isICGName(def_name) || isPLLName(def_name))
+        return false;
+    const slang::ast::Symbol* internal = port.internalSymbol;
+    if (!internal)
+        return false;
+    for (const auto& member : child.body.members()) {
+        if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
+            const auto& assignRaw = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
+            if (assignRaw.kind != slang::ast::ExpressionKind::Assignment)
+                continue;
+            const auto& assign = assignRaw.as<slang::ast::AssignmentExpression>();
+            if (assign.left().kind == slang::ast::ExpressionKind::NamedValue &&
+                &assign.left().as<slang::ast::NamedValueExpression>().symbol == internal &&
+                isClockMuxExpr(assign.right()))
+                return true;
+        } else if (member.kind == slang::ast::SymbolKind::Net && &member == internal) {
+            const auto* init = member.as<slang::ast::NetSymbol>().getInitializer();
+            if (init && isClockMuxExpr(*init))
+                return true;
+        } else if (member.kind == slang::ast::SymbolKind::Instance) {
+            const auto& grandchild = member.as<slang::ast::InstanceSymbol>();
+            for (const auto* conn : grandchild.getPortConnections()) {
+                if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
+                    continue;
+                const auto& inner = conn->port.as<slang::ast::PortSymbol>();
+                if (inner.direction != slang::ast::ArgumentDirection::Out)
+                    continue;
+                if (outputConnectionSymbol(*conn) == internal &&
+                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells, depth + 1))
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 void scanInstanceForUnsafeClockDrivers(
@@ -103,6 +178,22 @@ void scanInstanceForUnsafeClockDrivers(
         }
     }
 
+    auto markUnsafe = [&](const std::string& wire) {
+        for (auto& src : clock_db.sources) {
+            if (src->origin_signal != wire && src->name != wire) continue;
+            // Skip SDC-declared clocks: a user that wrote
+            // create_generated_clock for this signal asserts it is a
+            // properly modelled clock and the synthesis flow will
+            // honour it. Same for Primary (top-port) clocks -- if a
+            // continuous assign drives a top port that's a degenerate
+            // case outside this rule's scope.
+            if (src->type == ClockSource::Type::Generated ||
+                src->type == ClockSource::Type::Primary)
+                continue;
+            src->is_unsafe_comb_clock = true;
+        }
+    };
+
     // Walk continuous assigns: `assign <clock_lhs> = <comb_rhs>;`.
     for (auto& member : inst.body.members()) {
         if (member.kind != slang::ast::SymbolKind::ContinuousAssign) continue;
@@ -116,18 +207,26 @@ void scanInstanceForUnsafeClockDrivers(
         if (!clock_signals.count(lhs)) continue;
         if (safe_driven_wires.count(lhs)) continue;
         if (!isCombDriverExpr(assign.right())) continue;
-        for (auto& src : clock_db.sources) {
-            if (src->origin_signal != lhs && src->name != lhs) continue;
-            // Skip SDC-declared clocks: a user that wrote
-            // create_generated_clock for this signal asserts it is a
-            // properly modelled clock and the synthesis flow will
-            // honour it. Same for Primary (top-port) clocks -- if a
-            // continuous assign drives a top port that's a degenerate
-            // case outside this rule's scope.
-            if (src->type == ClockSource::Type::Generated ||
-                src->type == ClockSource::Type::Primary)
-                continue;
-            src->is_unsafe_comb_clock = true;
+        markUnsafe(lhs);
+    }
+
+    // A clock net driven by the output of a child instance whose own body
+    // muxes clocks with `sel ? a : b` is just as glitch-prone as a local
+    // assign. Registered glitch-free mux cells (--glitch-free-mux-cell /
+    // --cdc-config) are the trusted exception.
+    for (auto& member : inst.body.members()) {
+        if (member.kind != slang::ast::SymbolKind::Instance) continue;
+        auto& child = member.as<slang::ast::InstanceSymbol>();
+        for (auto* conn : child.getPortConnections()) {
+            if (!conn || conn->port.kind != slang::ast::SymbolKind::Port) continue;
+            auto& port_sym = conn->port.as<slang::ast::PortSymbol>();
+            if (port_sym.direction != slang::ast::ArgumentDirection::Out) continue;
+            const auto* driven = outputConnectionSymbol(*conn);
+            if (!driven) continue;
+            const std::string wire(driven->name);
+            if (!clock_signals.count(wire) || safe_driven_wires.count(wire)) continue;
+            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells, 0))
+                markUnsafe(wire);
         }
     }
 
@@ -149,6 +248,63 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
         if (!inst) continue;
         scanInstanceForUnsafeClockDrivers(*inst, clock_db_, safe_mux_cells_);
     }
+}
+
+std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
+    std::vector<SdcDiagnostic> diagnostics;
+    if (!sdc_)
+        return diagnostics;
+
+    // Resolve "u_a/u_b/pin" (or a top-level "port") against every top
+    // instance. A trailing bit select ("clk[0]") is looked up by its base name.
+    auto exists = [&](const std::string& target) {
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (true) {
+            const auto slash = target.find('/', start);
+            parts.push_back(target.substr(start, slash == std::string::npos ? std::string::npos : slash - start));
+            if (slash == std::string::npos)
+                break;
+            start = slash + 1;
+        }
+        if (auto bracket = parts.back().find('['); bracket != std::string::npos && bracket > 0)
+            parts.back().erase(bracket);
+        for (const auto* top : compilation_.getRoot().topInstances) {
+            if (!top)
+                continue;
+            const slang::ast::Scope* scope = &top->body;
+            for (size_t i = 0; i < parts.size() && scope; ++i) {
+                const auto* symbol = scope->find(parts[i]);
+                if (!symbol)
+                    break;
+                if (i + 1 == parts.size())
+                    return true;
+                if (symbol->kind == slang::ast::SymbolKind::Instance)
+                    scope = &symbol->as<slang::ast::InstanceSymbol>().body;
+                else if (symbol->kind == slang::ast::SymbolKind::GenerateBlock)
+                    scope = &symbol->as<slang::ast::GenerateBlockSymbol>();
+                else
+                    scope = nullptr;
+            }
+        }
+        return false;
+    };
+    auto check = [&](const char* command, const std::string& name, const std::string& kind,
+                     const std::string& target, size_t line) {
+        // Wildcards and unparsed selectors are outside the static subset; the
+        // parser keeps them verbatim, so only plain object names are checked.
+        if (target.empty() || kind.empty() || target.front() == '[' ||
+            target.find_first_of("*?{} \t$") != std::string::npos)
+            return;
+        if (!exists(target))
+            diagnostics.push_back({line, std::string(command) + " '" + name + "': get_" + kind + " '" + target +
+                                             "' matches no port, pin, or net in the design"});
+    };
+    for (const auto& clock : sdc_->clocks)
+        check("create_clock", clock.name, clock.target_kind, clock.target, clock.line);
+    for (const auto& clock : sdc_->generated_clocks)
+        check("create_generated_clock", clock.name, clock.target_kind, clock.target, clock.line);
+    return diagnostics;
 }
 
 void ClockTreeAnalyzer::analyze() {

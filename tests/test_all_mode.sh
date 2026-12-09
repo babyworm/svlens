@@ -279,11 +279,19 @@ run out_file 255 all "${MS[@]}" -o "$W/plain"
 all_error out_file "cannot create output directory (-o) '$W/plain': Not a directory"
 run out_under_file 255 all "${MS[@]}" -o "$W/plain/sub"
 all_error out_under_file "cannot create output directory (-o) '$W/plain/sub': Not a directory"
-mkdir -p "$W/cdcfile" && touch "$W/cdcfile/cdc"
-run out_cdc_file 255 all "${MS[@]}" -o "$W/cdcfile"
-all_error out_cdc_file "cannot create output directory (-o) '$W/cdcfile/cdc': Not a directory"
-absent "$W/cdcfile/conn"
-absent "$W/cdcfile/svlens_summary.json"
+# CC-R3: a file named with a trailing slash is the same error, not "File exists".
+run out_file_slash 255 all "${MS[@]}" -o "$W/plain/"
+all_error out_file_slash "cannot create output directory (-o) '$W/plain/': Not a directory"
+# CC-R1: a file at <root>/<analysis> stops the run before any analysis writes,
+# for metrics (checked last) as for conn and cdc.
+for sub in conn cdc metrics; do
+    mkdir -p "$W/${sub}file" && touch "$W/${sub}file/$sub"
+    run "out_${sub}_file" 255 all "${MS[@]}" -o "$W/${sub}file"
+    all_error "out_${sub}_file" "cannot create output directory (-o) '$W/${sub}file/$sub': Not a directory"
+    for other in conn cdc metrics svlens_summary.json; do
+        [ "$other" = "$sub" ] || absent "$W/${sub}file/$other"
+    done
+done
 for mode in conn cdc; do
     run "out_$mode" 255 "$mode" "${MS[@]}" -o "$W/plain"
     has "out_$mode" err "svlens $mode: error: cannot create output directory (-o) '$W/plain': Not a directory"

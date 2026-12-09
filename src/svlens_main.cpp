@@ -547,11 +547,19 @@ int runAllMode(const std::vector<std::string>& args) {
                                          ", so json is the only value accepted here");
         return kToolErrorExit;
     }
+    // The root before the analyses: a file there must be named as the root,
+    // not as the conn directory under it.
+    if (const auto conflict = commoncli::outputDirectoryConflict(root.string()); !conflict.empty()) {
+        printError("svlens all", conflict);
+        return kToolErrorExit;
+    }
+    // conn and cdc check their own directory with their options; metrics
+    // would find a file at <root>/metrics only after conn and cdc had written.
     if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }) ||
         !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }))
         return kToolErrorExit;
-    if (const auto conflict = commoncli::outputDirectoryConflict(root.string()); !conflict.empty()) {
+    if (const auto conflict = commoncli::outputDirectoryConflict(metricsOpts.outputDir); !conflict.empty()) {
         printError("svlens all", conflict);
         return kToolErrorExit;
     }

@@ -32,8 +32,9 @@ bool consumeBasicCliArg(std::string_view arg, BasicCliState& state);
 std::string duplicateOptionError(std::string_view option); // "<option> given more than once"
 // "cannot create output directory (-o) '<dir>': <reason>"
 std::string outputDirectoryError(std::string_view dir, std::string_view reason);
-// outputDirectoryError when `dir` exists but is not a directory, else "".
-// Checked with the options, so the run stops before it reads or writes.
+// outputDirectoryError when `dir` cannot be a directory (it is a file, a
+// parent is a file, or the path cannot be looked up), else "". Checked with
+// the options, so the run stops before it reads or writes.
 std::string outputDirectoryConflict(const std::string& dir);
 // Creates `dir` and its parents: "" on success, else outputDirectoryError.
 std::string createOutputDirectory(const std::string& dir);

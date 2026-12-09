@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -206,18 +207,35 @@ TEST_CASE("CommonCli: one wording for repeated options and output directories", 
     CHECK(commoncli::outputDirectoryError("out", "Not a directory") ==
           "cannot create output directory (-o) 'out': Not a directory");
 
-    const auto dir = std::filesystem::temp_directory_path() / "svlens_common_cli_outdir";
+    // pid-suffixed: concurrent ctest runs on one host must not share it.
+    const auto dir =
+        std::filesystem::temp_directory_path() / ("svlens_common_cli_outdir_" + std::to_string(::getpid()));
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "file") << "x";
+    const auto notADirectory = [](const std::string& path) {
+        return "cannot create output directory (-o) '" + path + "': Not a directory";
+    };
     CHECK(commoncli::outputDirectoryConflict((dir / "missing").string()).empty());
+    CHECK(commoncli::outputDirectoryConflict((dir / "missing" / "sub").string()).empty());
     CHECK(commoncli::outputDirectoryConflict(dir.string()).empty());
-    CHECK(commoncli::outputDirectoryConflict((dir / "file").string()) ==
-          "cannot create output directory (-o) '" + (dir / "file").string() + "': Not a directory");
+    CHECK(commoncli::outputDirectoryConflict(dir.string() + "/").empty());
+    CHECK(commoncli::outputDirectoryConflict((dir / "file").string()) == notADirectory((dir / "file").string()));
     CHECK(commoncli::createOutputDirectory((dir / "a" / "b").string()).empty());
     CHECK(std::filesystem::is_directory(dir / "a" / "b"));
     CHECK(commoncli::createOutputDirectory((dir / "file" / "sub").string()) ==
-          "cannot create output directory (-o) '" + (dir / "file" / "sub").string() + "': Not a directory");
+          notADirectory((dir / "file" / "sub").string()));
+
+    // CC-R3: a parent that is a file, or a file named with a trailing slash,
+    // is a conflict found with the options, with one reason in both helpers
+    // (create_directories alone says "File exists" for "file/").
+    for (const auto& path : {(dir / "file" / "sub").string(), (dir / "file" / "sub" / "deeper").string(),
+                             (dir / "file").string() + "/"}) {
+        CAPTURE(path);
+        CHECK(commoncli::outputDirectoryConflict(path) == notADirectory(path));
+        CHECK(commoncli::createOutputDirectory(path) == notADirectory(path));
+    }
+    CHECK(std::filesystem::is_regular_file(dir / "file"));
     std::filesystem::remove_all(dir);
 }
 

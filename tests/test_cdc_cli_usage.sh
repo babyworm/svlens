@@ -283,6 +283,10 @@ has out_under_file err "svlens cdc: error: cannot create output directory (-o) '
 run out_is_file 255 "${MS[@]}" -o "$W/plainfile"
 one_error_line out_is_file
 has out_is_file err "svlens cdc: error: cannot create output directory (-o) '$W/plainfile': Not a directory"
+# CC-R3: with a trailing slash the reason is the same, not "File exists".
+run out_file_slash 255 "${MS[@]}" -o "$W/plainfile/"
+one_error_line out_file_slash
+has out_file_slash err "svlens cdc: error: cannot create output directory (-o) '$W/plainfile/': Not a directory"
 mkdir -p "$W/wf/cdc_report.json"
 run write_fail 255 "${MS[@]}" -o "$W/wf" --format json
 one_error_line write_fail

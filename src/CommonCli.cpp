@@ -31,13 +31,24 @@ std::string outputDirectoryError(std::string_view dir, std::string_view reason) 
 }
 
 std::string outputDirectoryConflict(const std::string& dir) {
+    // status() keeps the error it met, where exists() reports ENOTDIR as "not
+    // found": a parent that is a file ("file/sub") or a file named with a
+    // trailing slash ("file/"). Every error but "no such file" means the
+    // directory cannot be created.
     std::error_code ec;
-    if (std::filesystem::exists(dir, ec) && !std::filesystem::is_directory(dir, ec))
+    const auto status = std::filesystem::status(dir, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+        return outputDirectoryError(dir, ec.message());
+    if (std::filesystem::exists(status) && !std::filesystem::is_directory(status))
         return outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
     return {};
 }
 
 std::string createOutputDirectory(const std::string& dir) {
+    // The option check's reason first: create_directories("file/") would say
+    // "File exists".
+    if (auto conflict = outputDirectoryConflict(dir); !conflict.empty())
+        return conflict;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec)

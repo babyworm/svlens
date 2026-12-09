@@ -145,12 +145,18 @@ run "$SV" --top $TOP --format json -o "$T/a_file"
 grep -qF "svlens conn: error: cannot create output directory (-o) '$T/a_file': Not a directory" "$T/err" ||
     fail "-o names a file: $(cat "$T/err")"
 [ ! -s "$T/a_file" ] || fail "-o names a file: the file was overwritten"
-# A parent that is a file only fails when the directory is created.
-run "$SV" --top $TOP --format all -o "$T/a_file/sub"
-[ "$RC" -eq 255 ] || fail "unwritable -o: exit $RC, want 255"
-[ "$(grep -c "svlens conn: error: cannot create output directory (-o) '$T/a_file/sub': Not a directory" "$T/err")" -eq 1 ] ||
-    fail "unwritable -o: want exactly one error: $(cat "$T/err")"
-if grep -q "Reports written" "$T/out"; then fail "unwritable -o: claimed reports were written"; fi
+# CC-R3: a parent that is a file, or a file named with a trailing slash, is
+# caught with the options too: one reason ("Not a directory", never "File
+# exists"), one error line, and no analysis output.
+for out in "$T/a_file/sub" "$T/a_file/"; do
+    run "$SV" --top $TOP --format all -o "$out"
+    [ "$RC" -eq 255 ] || fail "-o '$out': exit $RC, want 255"
+    [ "$(wc -l <"$T/err")" -eq 1 ] || fail "-o '$out': want exactly one error line: $(cat "$T/err")"
+    grep -qxF "svlens conn: error: cannot create output directory (-o) '$out': Not a directory" "$T/err" ||
+        fail "-o '$out': $(cat "$T/err")"
+    [ ! -s "$T/out" ] || fail "-o '$out': the analysis ran before the error: $(head -5 "$T/out")"
+done
+[ ! -s "$T/a_file" ] || fail "-o under a file: the file was overwritten"
 
 # --- exit codes and --fail-on (conn-07, rs-11) -----------------------------
 run "$SV" --top $TOP --format json -o "$T/base"

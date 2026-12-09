@@ -51,10 +51,18 @@ check_fixture() {
         done < "$flags_file"
     fi
 
+    # Optional "expected_sva_ids": [...] also emits SVA, see below.
+    local sva="$out/cdc_assertions.sva"
+    local -a sva_args=()
+    if grep -q '"expected_sva_ids"' "$golden"; then
+        sva_args=(--emit-sva "$sva")
+    fi
+
     set +e
     "$BINARY" cdc --top "$top" "$sv" \
         ${sdc_args[@]+"${sdc_args[@]}"} \
         ${extra_flags[@]+"${extra_flags[@]}"} \
+        ${sva_args[@]+"${sva_args[@]}"} \
         --format json -o "$out" >/dev/null 2>&1
     local exit_code=$?
     set -e
@@ -113,6 +121,32 @@ check_fixture() {
             echo "FAIL: ${name} expected sync_stages '${expected_stages}', got '${actual_stages}'"
             exit 1
         fi
+    fi
+
+    # Optional "expected_sva_ids": [...] lists every crossing's single
+    # sva_assertion_id in report order (the run adds --emit-sva), and
+    # "expected_sva_text": [...] lines that must appear in the SVA file.
+    # Values hold no double quotes.
+    if [ ${#sva_args[@]} -gt 0 ]; then
+        local expected_ids
+        local actual_ids
+        expected_ids="$(grep -o '"expected_sva_ids":[[:space:]]*\[[^]]*\]' "$golden" |
+            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' | tr '\n' ' ' || true)"
+        actual_ids="$(grep -o '"sva_assertion_id": "[^"]*"' "$out/cdc_report.json" |
+            sed 's/.*: "//; s/"$//' | tr '\n' ' ' || true)"
+        if [ "$actual_ids" != "$expected_ids" ]; then
+            echo "FAIL: ${name} expected sva_assertion_id(s) '${expected_ids}', got '${actual_ids}'"
+            exit 1
+        fi
+        local text
+        while IFS= read -r text; do
+            [ -z "$text" ] && continue
+            if ! grep -qF -- "$text" "$sva"; then
+                echo "FAIL: ${name} SVA lacks '${text}'"
+                exit 1
+            fi
+        done < <(grep -o '"expected_sva_text":[[:space:]]*\[[^]]*\]' "$golden" |
+            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' || true)
     fi
 
     echo "PASS: ${name}"
@@ -174,5 +208,6 @@ check_fixture "53_neg_unused_module_flops" "unused_module_flops"
 check_fixture "54_shift_sync_tail_flop" "shift_sync_tail_flop"
 check_fixture "55_neg_deserializer_stage_count" "neg_deserializer_stage_count"
 check_fixture "56_neg_enabled_reg_after_sync" "neg_enabled_reg_after_sync"
+check_fixture "57_sync_clear_tail_sva" "sync_clear_tail_sva"
 
 echo "=== All CDC golden tests passed ==="

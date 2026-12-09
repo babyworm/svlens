@@ -47,10 +47,10 @@ namespace metrics {
 // declared in the calling instance, a package or the compilation unit, is
 // inlined: its body runs like procedural code on the argument values, so
 // the cone holds the function's logic. Inlining stops once one outermost
-// call has produced kInlineBudget nodes and calls. Other calls (and task
-// calls) become approximate nodes linked to an unsupported event, and so do
-// the signals they write. Every approximate node or reference is linked to
-// an unsupported event.
+// call has produced kInlineBudget nodes and calls, or the whole design
+// kInlineRunBudget. Other calls (and task calls) become approximate nodes
+// linked to an unsupported event, and so do the signals they write. Every
+// approximate node or reference is linked to an unsupported event.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -62,6 +62,10 @@ public:
     // Nodes emitted plus calls inlined for one outermost inlined call; a
     // nested call past it is not inlined (function_call event).
     static constexpr size_t kInlineBudget = 65536;
+    // The same count summed over every outermost call of the design; once
+    // it is reached no call is inlined (inline_budget event). Each node
+    // costs about 1 KB, so this caps inlining near 600 MB.
+    static constexpr size_t kInlineRunBudget = 8 * kInlineBudget;
 
 private:
     // The value a procedural block has computed so far for one target.
@@ -122,10 +126,12 @@ private:
     // method. Empty when it is declared in the instance being visited (or
     // a generate block of it), a package or the compilation unit.
     std::string foreignDeclaration(const slang::ast::SubroutineSymbol& sub) const;
-    // The value of an inlined function call; nullopt (and `why`) when the
-    // function cannot be inlined, before anything is emitted.
+    // The value of an inlined function call; nullopt (with `why` and the
+    // event `kind`: function_call, or inline_budget once kInlineRunBudget is
+    // used up) when the function is not inlined, before anything is emitted.
     std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call,
-                                           const std::string& instPath, std::string& why);
+                                           const std::string& instPath, std::string& why,
+                                           std::string& kind);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
     ValueRef holdValue(const ProcTarget& entry);
@@ -256,6 +262,9 @@ private:
     InlineFrame* inlineFrame_ = nullptr;
     size_t inlineFirstNode_ = 0;
     size_t inlineCalls_ = 0;
+    // Nodes and calls of the outermost calls finished so far (see
+    // kInlineRunBudget).
+    size_t inlineRunUsed_ = 0;
     // Inout nets linked per slice: hier path -> "[hi:lo]" selectors.
     std::map<std::string, std::vector<std::string>> inoutSlices_;
 

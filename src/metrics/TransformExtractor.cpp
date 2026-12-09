@@ -224,6 +224,7 @@ TransformGraph TransformExtractor::extract() {
     inlineFrame_ = nullptr;
     inlineFirstNode_ = 0;
     inlineCalls_ = 0;
+    inlineRunUsed_ = 0;
     subroutineWrites_.clear();
     inoutSlices_.clear();
 
@@ -1731,11 +1732,23 @@ std::string TransformExtractor::foreignDeclaration(const ast::SubroutineSymbol& 
 
 std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpression& call,
                                                            const std::string& instPath,
-                                                           std::string& why) {
+                                                           std::string& why, std::string& kind) {
     const auto& sub = *std::get<0>(call.subroutine);
+    kind = "function_call";
     why = inlineBlocker(call, sub, instPath);
     if (!why.empty())
         return std::nullopt;
+    // The whole design shares one budget too: an exponential function
+    // called from many places would otherwise cost kInlineBudget per call
+    // site (about 80 MB each).
+    const size_t used =
+        inlineStack_.empty() ? 0 : graph_.nodes.size() - inlineFirstNode_ + inlineCalls_;
+    if (inlineRunUsed_ + used >= kInlineRunBudget) {
+        kind = "inline_budget";
+        why = "inlining budget exceeded (" + std::to_string(kInlineRunBudget) +
+              " nodes and calls for the whole design)";
+        return std::nullopt;
+    }
 
     const std::string name(call.getSubroutineName());
     const std::string loc = sourceLoc(call);
@@ -1803,6 +1816,8 @@ std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpres
 
     inlineFrame_ = savedFrame;
     inlineStack_.pop_back();
+    if (inlineStack_.empty()) // the outermost call is done: charge the design
+        inlineRunUsed_ += graph_.nodes.size() - inlineFirstNode_ + inlineCalls_;
     compoundLhs_ = savedCompound;
     proc_ = caller;
 
@@ -2507,8 +2522,9 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             auto& call = expr.as<ast::CallExpression>();
             const std::string name(call.getSubroutineName());
             std::string why;
+            std::string kind = "function_call";
             if (!call.isSystemCall()) {
-                if (auto inlined = inlineFunction(call, instPath, why))
+                if (auto inlined = inlineFunction(call, instPath, why, kind))
                     return *inlined;
             }
             TransformNode node;
@@ -2525,7 +2541,7 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             }
             const std::string loc = node.source_loc;
             const uint32_t evt = recordUnsupported(
-                "function_call",
+                kind,
                 call.isSystemCall() ? "system function " + name + " is not modeled"
                                     : "function " + name + " is not inlined: " + why,
                 loc);

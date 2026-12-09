@@ -339,3 +339,56 @@ TEST_CASE("ExpectChecker: glob edge cases", "[expect]") {
         CHECK(forbiddenCount == 1);
     }
 }
+
+// --- conn usage review (conn-05): a mistyped expect spec is an error, not
+// a spec that silently checks nothing.
+
+namespace {
+std::string expectError(const std::string& body) {
+    YamlCleanup guard{"test_expect_strict.yaml"};
+    {
+        std::ofstream f(guard.path);
+        f << body;
+    }
+    try {
+        loadExpectSpec(guard.path);
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+} // namespace
+
+TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[expect][conn-05]") {
+    auto typoRoot = expectError("expectd:\n  - from: \"*.a\"\n    to: \"*.b\"\n");
+    CHECK(typoRoot.find("expect file 'test_expect_strict.yaml'") != std::string::npos);
+    CHECK(typoRoot.find("unknown top-level key 'expectd'") != std::string::npos);
+
+    CHECK(expectError("expected:\n  from: a\n").find("'expected' must be a list") != std::string::npos);
+    CHECK(expectError("forbidden:\n  - from: \"*.a\"\n    too: \"*.b\"\n").find("unknown key 'too'") !=
+          std::string::npos);
+    CHECK(expectError("expected:\n  - from: \"*.a\"\n").find("is missing 'to'") != std::string::npos);
+    CHECK(expectError("expected:\n  - from: \"\"\n    to: x\n").find("non-empty string") != std::string::npos);
+    CHECK(expectError("# nothing here\n").find("expected a mapping") != std::string::npos);
+    CHECK(expectError("expected: [\n").find("YAML parse error") != std::string::npos);
+
+    std::string missing;
+    try {
+        loadExpectSpec("no_such_expect.yaml");
+    } catch (const std::runtime_error& e) {
+        missing = e.what();
+    }
+    CHECK(missing == "expect file 'no_such_expect.yaml': cannot be opened");
+}
+
+TEST_CASE("ExpectChecker: an empty section is allowed next to a populated one", "[expect][conn-05]") {
+    YamlCleanup guard{"test_expect_empty_section.yaml"};
+    {
+        std::ofstream f(guard.path);
+        f << "expected:\nforbidden:\n  - from: \"*.u_mem.*\"\n    to: \"*.u_cpu.*\"\n";
+    }
+    auto spec = loadExpectSpec(guard.path);
+    CHECK(spec.expected.empty());
+    REQUIRE(spec.forbidden.size() == 1);
+    CHECK(spec.forbidden[0].from == "*.u_mem.*");
+}

@@ -84,6 +84,21 @@ check_fixture() {
         exit 1
     fi
 
+    # Optional "expected_sync_types": [...] lists every crossing's sync_type
+    # in report order, so a label change is a deliberate golden update.
+    local expected_types
+    local actual_types
+    expected_types="$(grep -o '"expected_sync_types":[[:space:]]*\[[^]]*\]' "$golden" |
+        grep -o '"[a-z_]*"' | tail -n +2 | tr -d '"' | tr '\n' ' ' || true)"
+    if [ -n "$expected_types" ]; then
+        actual_types="$(grep -o '"sync_type": "[a-z_]*"' "$out/cdc_report.json" |
+            sed 's/.*: "//; s/"$//' | tr '\n' ' ' || true)"
+        if [ "$actual_types" != "$expected_types" ]; then
+            echo "FAIL: ${name} expected sync_type(s) '${expected_types}', got '${actual_types}'"
+            exit 1
+        fi
+    fi
+
     echo "PASS: ${name}"
 }
 

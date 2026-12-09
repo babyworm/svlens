@@ -65,7 +65,12 @@ has bad_format err "invalid --format 'xml'"
 run no_top 255 "$F/02_missing_sync.sv" -o "$W/o"
 one_error_line no_top
 run no_source 255 --top missing_sync "$W/does_not_exist.sv" -o "$W/o"
-has no_source err "svlens cdc: error:"
+one_error_line no_source
+has no_source err "svlens cdc: error: '$W/does_not_exist.sv': No such file or directory"
+# slang's own warnings are printed once, with the svlens prefix.
+run nodir_warning 0 "${TWO[@]}" -o "$W/nodir" -I "$W/no_such_dir" -q
+has nodir_warning err "svlens cdc: warning: include directory '$W/no_such_dir'"
+[ "$(grep -c "include directory" "$W/nodir_warning.err")" -eq 1 ] || { cat "$W/nodir_warning.err" >&2; fail "nodir_warning: warning printed more than once"; }
 run no_args 255
 one_error_line no_args
 has no_args err "svlens cdc: error: no input given (see 'svlens help cdc')"
@@ -98,13 +103,63 @@ file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required
 # Gray-code / async-FIFO pointer chains are held to the same requirement, and a
 # handshake VIOLATION still says why (the shortfall) next to what was found.
 run gray_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
-has gray_s3 out "VIOLATION-4 [Ac_cdc01] genfor_module_sync."
+# These pointer crossings are Ac_cdc04 without --sync-stages and keep that rule.
+has gray_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
 file_has "$W/g24/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
 file_has "$W/g24/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."
 run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07b" --format json
+# A crossing already flagged Ac_cdc02 (comb before sync), Ac_cdc03
+# (reconvergence) or Ac_cdc04 (wide bus) keeps that rule when a stage
+# shortfall makes it a VIOLATION; the shortfall leads its recommendation.
+for spec in "05_comb_before_sync 1 Ac_cdc02" "12_multi_crossing_mixed 3 Ac_cdc03" "15_bus_cdc_no_gray 1 Ac_cdc04" \
+            "16_comb_between_domains 2 Ac_cdc02" "39_macro_gated_sync 1 Ac_cdc04"; do
+    read -r fixture code rule <<<"$spec"
+    extra=()
+    [ "$fixture" = 39_macro_gated_sync ] && extra=(-I "$F/inc" -D SYNC_BACKEND_2FF)
+    run "keep_$fixture" "$code" --top "${fixture#*_}" "$F/$fixture.sv" ${extra[@]+"${extra[@]}"} \
+        -o "$W/k_$fixture" --format json --sync-stages 3 -q
+    has "keep_$fixture" out "VIOLATION-1 [$rule]"
+    file_has "$W/k_$fixture/cdc_report.json" \
+        "\"rule\": \"$rule\", \"recommendation\": \"[Ac_cdc01] Synchronizer has 2 stages but 3 are required"
+    file_lacks "$W/k_$fixture/cdc_report.json" "\"rule\": \"Ac_cdc01\", \"recommendation\": \"[Ac_cdc01] Synchronizer"
+done
+# sync_type follows the counted stages: n_ff for 4+, three_ff for exactly 3,
+# and a 4-stage chain gets a 4-stage SVA assertion.
+run nff_label 0 --top stage_count_four_ff "$SC" -o "$W/nff" --format json --emit-sva "$W/nff/four.sva"
+file_has "$W/nff/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+file_has "$W/nff/four.sva" "cdc_INFO_1_4ff: assert property"
+file_lacks "$W/nff/four.sva" "_3ff"
+run shift4_label 0 --top stage_count_shift4 "$SC" -o "$W/sh4l" --format json
+file_has "$W/sh4l/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+run shift3_label 0 --top stage_count_shift3 "$SC" -o "$W/sh3l" --format json
+file_has "$W/sh3l/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+# An enabled register after the chain ends the assertion, not the chain's
+# whole check: the three plain stages before it are still asserted.
+run nff_enabled_tail 0 --top stage_count_enabled_tail "$U/sync_enabled_tail.sv" -o "$W/net" --format json \
+    --emit-sva "$W/net/a.sva"
+file_has "$W/net/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+file_has "$W/net/cdc_report.json" '"sva_assertion_id": "cdc_INFO_1_3ff"'
+file_has "$W/net/a.sva" "cdc_INFO_1_3ff: assert property"
+file_has "$W/net/a.sva" "stage_count_enabled_tail.p1 == \$past(stage_count_enabled_tail.s2))"
+file_lacks "$W/net/a.sva" "no safe generic assertion"
+# The Ac_cdc12 hint for a quasi-static source repeats the stage count and the
+# assertion; with --sync-stages 5 only the crossing itself is a VIOLATION.
+QS="$U/sync_quasi_static.sv"
+run quasi_static_stages 0 --top stage_count_quasi_static "$QS" -o "$W/qs" --format json --emit-sva "$W/qs/a.sva"
+file_has "$W/qs/cdc_report.json" '"rule": "Ac_cdc12"'
+[ "$(grep -c '"sync_type": "n_ff", "sync_stages": 4' "$W/qs/cdc_report.json")" -eq 2 ] ||
+    { cat "$W/qs/cdc_report.json" >&2; fail "quasi_static_stages: both records need n_ff with 4 stages"; }
+file_has "$W/qs/a.sva" "cdc_INFO_2_4ff: assert property"
+run quasi_static_s5 1 --top stage_count_quasi_static "$QS" -o "$W/qs5" --format json --sync-stages 5 -q
+# Fixture 50's 2-FF pointer sync feeds 1-bit observer flops; they are not
+# stages, so the chain is two_ff and --sync-stages 3 holds it to that.
+run fifo50_s3 1 --top multi_pattern_async_fifo "$F/50_multi_pattern_async_fifo.sv" -o "$W/f50" --format json \
+    --sync-stages 3 -q
+file_has "$W/f50/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+file_has "$W/f50/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 
 # --- inp-06: -v is slang's library-file option, not --verbose
 run vlib 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json
@@ -138,6 +193,55 @@ has empty_clock_yaml err "defines no clock_sources or domain_groups"
 printf '# nothing yet\n' >"$W/comment_clock.yaml"
 run comment_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/comment_clock.yaml"
 has comment_clock_yaml err "defines no clock_sources or domain_groups"
+# An empty or comment-only --waiver is an error, like --clock-yaml; an empty
+# --sdc or --cdc-config only warns (the run uses inferred clocks / built-in
+# cells). None of them loads silently.
+: >"$W/empty.in"
+printf '\xef\xbb\xbf# to do\n\n   \n' >"$W/comment.in"
+for empty in /dev/null "$W/empty.in" "$W/comment.in"; do
+    run empty_waiver 255 "${TWO[@]}" -o "$W/ew" --waiver "$empty"
+    one_error_line empty_waiver
+    has empty_waiver err "--waiver '$empty': the file is empty or holds only comments (an empty YAML document); expected a top-level 'waivers:' list"
+    [ ! -e "$W/ew/cdc_report.md" ] || fail "empty --waiver wrote a report"
+    run empty_sdc 0 "${TWO[@]}" -o "$W/es" --sdc "$empty" -q
+    has empty_sdc err "svlens cdc: warning: --sdc '$empty': the file is empty or holds only comments (no SDC command); no SDC constraints are applied"
+    run empty_config 0 "${TWO[@]}" -o "$W/ecf" --cdc-config "$empty" -q
+    has empty_config err "svlens cdc: warning: --cdc-config '$empty': the file is empty or holds only comments (an empty YAML document)"
+done
+# An empty YAML document ('---', '...', '~', 'null') is no different: an
+# error for --waiver (as for conn's --waiver and --clock-yaml), a warning for
+# --cdc-config.
+for doc in '---' '...' '~' 'null' '--- # later'; do
+    printf '%s\n' "$doc" >"$W/null_doc.yaml"
+    run null_doc_waiver 255 "${MS[@]}" -o "$W/nd" --waiver "$W/null_doc.yaml"
+    one_error_line null_doc_waiver
+    has null_doc_waiver err "(an empty YAML document); expected a top-level 'waivers:' list"
+    run null_doc_config 1 "${MS[@]}" -o "$W/ndc" --cdc-config "$W/null_doc.yaml" -q
+    has null_doc_config err "svlens cdc: warning: --cdc-config '$W/null_doc.yaml': the file is empty or holds only comments (an empty YAML document)"
+done
+[ ! -e "$W/nd/cdc_report.md" ] || fail "empty-document --waiver wrote a report"
+printf 'waivers: []\n' >"$W/no_waivers.yaml"
+run no_waivers 0 "${TWO[@]}" -o "$W/nw" --waiver "$W/no_waivers.yaml"
+lacks no_waivers err "--waiver"
+printf 'create_clock -name a -period 10 [get_ports clk_a]\n' >"$W/one_clock.sdc"
+run one_clock_sdc 0 "${TWO[@]}" -o "$W/oc" --sdc "$W/one_clock.sdc" -q
+lacks one_clock_sdc err "empty or holds only comments"
+# Inputs from a pipe or process substitution can be read only once; they load
+# exactly like the same file, with no empty-file message.
+printf 'waivers:\n  - id: W1\n    crossing: "missing_sync.q_a -> missing_sync.q_b"\n    reason: reviewed\n' >"$W/real_waiver.yaml"
+printf 'sync_cells: [some_sync_cell]\n' >"$W/real_config.yaml"
+run pipe_waiver 0 "${MS[@]}" -o "$W/pw" --format json --waiver <(cat "$W/real_waiver.yaml") -q
+has pipe_waiver out "1 waived"
+lacks pipe_waiver err "--waiver"
+cat "$W/real_waiver.yaml" | run stdin_waiver 0 "${MS[@]}" -o "$W/sw" --waiver /dev/stdin -q
+has stdin_waiver out "1 waived"
+run pipe_sdc 1 "${MS[@]}" -o "$W/ps" --format json -q --sdc <(cat "$F/false_path_missing_sync.sdc")
+lacks pipe_sdc err "--sdc"
+file_has "$W/ps/cdc_report.json" '"sdc_false_path": true'
+run pipe_config 1 "${MS[@]}" -o "$W/pc" --cdc-config <(cat "$W/real_config.yaml") -q
+lacks pipe_config err "--cdc-config"
+run pipe_empty_waiver 255 "${MS[@]}" -o "$W/pew" --waiver <(printf '# nothing\n')
+has pipe_empty_waiver err "(an empty YAML document)"
 
 printf 'waivers: [\n' >"$W/broken.yaml"
 run broken_waiver 255 "${MS[@]}" -o "$W/m5" --waiver "$W/broken.yaml"

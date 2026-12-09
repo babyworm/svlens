@@ -2,8 +2,10 @@
 
 #include "CommonCli.h"
 #include "CdcRunnerUtils.h"
+#include "sv-cdccheck/filelist_parser.h"
 
 #include <slang/driver/Driver.h>
+#include <slang/util/OS.h>
 
 #include <iostream>
 #include <optional>
@@ -42,13 +44,26 @@ std::optional<std::string> slangArgumentError(const std::vector<std::string>& co
             ++i;
             continue;
         }
+        // slang words a trailing "-U=" as "no value provided for argument
+        // '-U='"; report it as CompilationSession does for conn and metrics.
+        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(compilationArgs[i]); !bare.empty())
+            return "option '" + std::string(bare) + "' is missing its value";
         args.push_back(compilationArgs[i]);
     }
     constexpr std::string_view program = "svlens cdc";
     driver.cmdLine.setProgramName(program);
     slang::CommandLine::ParseOptions options;
     options.ignoreProgramName = true;
-    if (driver.cmdLine.parse(std::span<const std::string_view>(args), options))
+    bool parsed = false;
+    {
+        // Option callbacks print warnings ("include directory 'x': No such
+        // file or directory"); CompilationSession prints them once, prefixed.
+        auto quiet = slang::OS::captureOutput();
+        parsed = driver.cmdLine.parse(std::span<const std::string_view>(args), options);
+    }
+    slang::OS::capturedStdout.clear();
+    slang::OS::capturedStderr.clear();
+    if (parsed)
         return std::nullopt;
     const auto errors = driver.cmdLine.getErrors();
     if (errors.empty())
@@ -99,9 +114,11 @@ void cdccli::printCdcUsage() {
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
         "  --sync-stages <n>       Required synchronizer stages, at least 2 (default: 2).\n"
-        "                          A recognized flop chain (2FF/3FF, gray code, FIFO pointer,\n"
-        "                          handshake, pulse) with fewer counted stages is a VIOLATION;\n"
-        "                          sync cells and mux-sync data paths are not counted\n"
+        "                          A recognized flop chain (two_ff/three_ff/n_ff, gray code,\n"
+        "                          FIFO pointer, handshake, pulse) with fewer counted stages\n"
+        "                          (sync_stages) is a VIOLATION; it keeps a more specific rule\n"
+        "                          (e.g. Ac_cdc02) if it has one. Sync cells and mux-sync data\n"
+        "                          paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
         "  --ignore-gated          Skip gated-clock crossings (Severity::Low) from report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
@@ -116,13 +133,15 @@ void cdccli::printCdcUsage() {
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
-        "                          stage-transfer asserts for verified 2FF/3FF chains)\n"
+        "                          stage-transfer asserts for verified flop chains)\n"
         "  --verbose               Detailed progress output\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
         "  Input files given with --sdc, --clock-yaml, --waiver, or --cdc-config must exist\n"
-        "  and parse; otherwise the run stops with exit code 255. -v <file> is forwarded to\n"
-        "  slang as a library file.\n\n"
+        "  and parse; otherwise the run stops with exit code 255. An empty or comment-only\n"
+        "  file (e.g. /dev/null) is also an error for --clock-yaml and --waiver (write\n"
+        "  'waivers: []' to waive nothing); for --sdc and --cdc-config it is a warning and\n"
+        "  the run continues without them. -v <file> is forwarded to slang as a library file.\n\n"
         "Examples:\n"
         "  svlens cdc --top soc_top rtl/top.sv --format json\n"
         "  svlens cdc --top soc_top rtl/*.sv --sdc syn/clocks.sdc\n"

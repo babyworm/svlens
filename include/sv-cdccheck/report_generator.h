@@ -27,7 +27,7 @@ public:
 
     /// Emit SystemVerilog Assertions (SVA) for each crossing in the report.
     /// VIOLATION crossings produce a `cover property` when the source path is
-    /// safe. Recognized 2FF/3FF chains with unambiguous stage paths produce
+    /// safe. Recognized flop chains (two_ff/three_ff/n_ff) with unambiguous stage paths produce
     /// assertions checking stage-to-stage sampled transfer. Verified
     /// prim_fifo_async Gray pointers can also emit a source-clock encoding
     /// assertion. A verified prim_sync_reqack request path can emit the

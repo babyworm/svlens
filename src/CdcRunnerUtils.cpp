@@ -228,12 +228,15 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
 
 // Load a CDC YAML config: top-level `sync_cells: [...]` and
 // `glitch_free_mux_cells: [...]` lists of module (definition) names. Both
-// keys are optional; anything else is an error naming the key.
+// keys are optional; anything else is an error naming the key. `empty` is
+// set for an empty document (0 bytes, comments only, '---'), which loads.
 bool loadCdcConfigFile(const std::string& path,
                       std::unordered_set<std::string>& mux_out,
                       std::unordered_set<std::string>& sync_out,
-                      std::string& error)
+                      std::string& error,
+                      bool& empty)
 {
+    empty = false;
     std::ifstream file(path);
     if (!file.is_open()) {
         error = "cannot open file";
@@ -248,8 +251,10 @@ bool loadCdcConfigFile(const std::string& path,
         error = "invalid YAML at line " + std::to_string(ex.mark.line + 1) + ": " + ex.msg;
         return false;
     }
-    if (!root || root.IsNull())
+    if (!root || root.IsNull()) {
+        empty = true;
         return true;
+    }
     if (!root.IsMap()) {
         error = "expected a mapping with 'sync_cells' and/or 'glitch_free_mux_cells' lists";
         return false;
@@ -355,6 +360,14 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
     return false;
 }
 
+// The parser reports every command it reads: as a constraint, a skip count,
+// or a warning. Nothing at all means the file held no command.
+bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
+    return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() &&
+           sdc.false_paths.empty() && sdc.max_delays.empty() && sdc.warnings.empty() &&
+           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0;
+}
+
 } // namespace
 
 bool checkCdcOptionValues(const CdcCliOptions& opts) {
@@ -387,12 +400,21 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
         !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
         return false;
 
+    // Emptiness is judged from what the loader read, never by opening the
+    // path again: a pipe or process substitution can be read only once.
     if (!opts.cdcConfigFile.empty()) {
         std::string error;
-        if (!loadCdcConfigFile(opts.cdcConfigFile, inputs.safeMuxCells, inputs.safeSyncCells, error)) {
+        bool empty = false;
+        if (!loadCdcConfigFile(opts.cdcConfigFile, inputs.safeMuxCells, inputs.safeSyncCells, error, empty)) {
             std::cerr << "svlens cdc: error: --cdc-config '" << opts.cdcConfigFile << "': " << error << "\n";
             return false;
         }
+        // Only adds to the built-in cell lists, so an empty file changes
+        // nothing; warn rather than stop.
+        if (empty)
+            std::cerr << "svlens cdc: warning: --cdc-config '" << opts.cdcConfigFile
+                      << "': the file is empty or holds only comments (an empty YAML document); only the "
+                         "built-in and command-line cell lists apply\n";
     }
 
     if (!opts.sdcFile.empty()) {
@@ -401,6 +423,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
             std::cerr << "svlens cdc: error: --sdc '" << opts.sdcFile << "': " << sdc.error << "\n";
             return false;
         }
+        // Without SDC, clocks are inferred from the design as usual.
+        if (holdsNoSdcCommand(sdc))
+            std::cerr << "svlens cdc: warning: --sdc '" << opts.sdcFile
+                      << "': the file is empty or holds only comments (no SDC command); no SDC constraints "
+                         "are applied\n";
         inputs.sdc = std::move(sdc);
     }
 
@@ -413,6 +440,8 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
         inputs.clockYaml = std::move(parser);
     }
 
+    // Like --clock-yaml (and conn's --waiver), the loader rejects an empty
+    // document: a gating input must not silently become "no waivers".
     if (!opts.waiverFile.empty() && !inputs.waivers.loadFile(opts.waiverFile)) {
         std::cerr << "svlens cdc: error: --waiver '" << opts.waiverFile << "': " << inputs.waivers.error() << "\n";
         return false;

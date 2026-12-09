@@ -370,7 +370,7 @@ TEST_CASE("CompilationSession: --cmd-ignore hint only for options that came from
     // The rejected option is on the command line, not in the filelist.
     CompilationSession cli;
     CHECK_FALSE(cli.compile({"svlens conn", "-f", timescale.string(), "--top", "w", "--bogus"}, &error));
-    CHECK(error == "invalid compiler option (slang's error is shown above)");
+    CHECK(error == "unknown command line argument '--bogus'");
     CHECK_FALSE(contains(cli.diagnostics(), "--cmd-ignore"));
 
     // slang's "did you mean '--timescale'?" does not blame the filelist either.
@@ -397,4 +397,73 @@ TEST_CASE("CompilationSession: unquoted filelist paths with spaces compile", "[c
     REQUIRE(session.compile({"svlens conn", "-f", filelist.string(), "--top", "space_top"}, &error));
     REQUIRE(session.sourceFiles().size() == 2);
     CHECK(fs::equivalent(session.sourceFiles()[1], dir.path / "sp ace" / "uart.sv"));
+}
+
+TEST_CASE("CompilationSession: '<option>=' with no value is an error, not a swallowed source",
+          "[compilation][fe-6]") {
+    // slang takes the next argument as the value of "-U=", so "-U= bad.sv w.sv"
+    // used to drop bad.sv from the build and exit 0.
+    SessionScratch dir("svlens_session_empty_joined");
+    dir.write("bad.sv", "module bad(;\n");
+    auto good = dir.write("w.sv", "module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
+    auto filelist = dir.write("e.f", "-U= bad.sv w.sv\n");
+    std::string error;
+
+    CompilationSession fromFilelist;
+    CHECK_FALSE(fromFilelist.compile({"svlens conn", "-f", filelist.string(), "--top", "w"}, &error));
+    CHECK(error == "option '-U' in " + filelist.string() + ":1 is missing its value");
+
+    CompilationSession fromCommandLine;
+    CHECK_FALSE(fromCommandLine.compile({"svlens conn", "--timescale=", good.string(), "--top", "w"}, &error));
+    CHECK(error == "option '--timescale' is missing its value");
+
+    CompilationSession defineWithEmptyValue;
+    CHECK(defineWithEmptyValue.compile({"svlens conn", "-DFOO=", good.string(), "--top", "w"}, &error));
+}
+
+TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode prefix",
+          "[compilation][fe-8]") {
+    SessionScratch dir("svlens_session_slang_prefix");
+    auto good = dir.write("w.sv", "module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
+    auto missing = (dir.path / "missing.sv").string();
+    std::string error;
+
+    // One problem is one line: slang's error is the message the caller prints
+    // as "svlens cdc: error: ...", with no generic second line.
+    CompilationSession oneMissing;
+    CHECK_FALSE(oneMissing.compile({"svlens cdc", missing}, &error));
+    CHECK(error == "'" + missing + "': No such file or directory");
+    CHECK(oneMissing.diagnostics().empty());
+
+    CompilationSession unknownOption;
+    CHECK_FALSE(unknownOption.compile({"svlens metrics", good.string(), "--no-check-widht"}, &error));
+    CHECK(error == "unknown command line argument '--no-check-widht'");
+
+    // Earlier errors are printed with the prefix; the last one is the message.
+    CompilationSession twoMissing;
+    CHECK_FALSE(twoMissing.compile({"svlens metrics", missing + "1", missing + "2"}, &error));
+    CHECK(error == "'" + missing + "2': No such file or directory");
+    CHECK(twoMissing.diagnostics() == "svlens metrics: error: '" + missing + "1': No such file or directory\n");
+
+    // Diagnostics without a source location; a legacy argv0 maps to its mode.
+    CompilationSession badTop;
+    CHECK_FALSE(badTop.compile({"svlens-metrics", good.string(), "--top", "nosuch"}, &error));
+    CHECK(contains(badTop.diagnostics(), "svlens metrics: error: 'nosuch' is not a valid top-level module"));
+    CHECK(contains(error, "top module 'nosuch' not found"));
+
+    CompilationSession warning;
+    CHECK(warning.compile({"svlens conn", good.string(), "--top", "w", "-I", (dir.path / "nodir").string()},
+                          &error));
+    CHECK(contains(warning.diagnostics(), "svlens conn: warning: include directory '"));
+    CHECK_FALSE(contains(warning.diagnostics(), "\nwarning:"));
+    CHECK_FALSE(warning.diagnostics().starts_with("warning:"));
+
+    // With a hint to show after slang's error, the error stays above it and
+    // the message is the summary.
+    auto vendor = dir.write("vendor.f", "-sverilog\nw.sv\n");
+    CompilationSession fromFilelist;
+    CHECK_FALSE(fromFilelist.compile({"svlens conn", "-f", vendor.string(), "--top", "w"}, &error));
+    CHECK(error == "invalid compiler option (slang's error is shown above)");
+    CHECK(fromFilelist.diagnostics().starts_with(
+        "svlens conn: error: unknown command line argument '-sverilog'\nhint: '-sverilog' comes from a filelist"));
 }

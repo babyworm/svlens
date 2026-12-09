@@ -8,6 +8,7 @@
 #include <slang/diagnostics/DiagnosticClient.h>
 #include <slang/diagnostics/Diagnostics.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
+#include <slang/util/OS.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -103,6 +104,12 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
             continue;
         }
 
+        // slang reads "--timescale=" as "the value is the next argument", which
+        // would silently turn the next source file into the option's value.
+        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(arg); !bare.empty()) {
+            expansion.error = "option '" + std::string(bare) + "' is missing its value";
+            return expansion;
+        }
         expansion.args.push_back(arg);
     }
 
@@ -144,20 +151,69 @@ private:
     size_t heldBackWarnings_ = 0;
 };
 
-// slang prefixes command-line errors with the program name ("<name>: <msg>").
-// Naming the mode, plus ": error", makes them read like every other svlens
-// error ("svlens conn: error: unknown command line argument '-sverilog'").
-std::string slangProgramName(std::string_view argv0) {
-    std::string name(argv0);
-    if (name == "sv-conncheck")
-        name = "svlens conn";
-    else if (name == "sv-cdccheck")
-        name = "svlens cdc";
-    else if (name == "svlens-metrics")
-        name = "svlens metrics";
-    else if (!name.starts_with("svlens"))
-        name = "svlens";
-    return name + ": error";
+/// The "svlens <mode>" name that starts every error line of the run.
+std::string svlensModeName(std::string_view argv0) {
+    if (argv0 == "sv-conncheck")
+        return "svlens conn";
+    if (argv0 == "sv-cdccheck")
+        return "svlens cdc";
+    if (argv0 == "svlens-metrics")
+        return "svlens metrics";
+    return argv0.starts_with("svlens") ? std::string(argv0) : std::string("svlens");
+}
+
+/// Returns @p line with the "svlens <mode>: " prefix when slang started it
+/// with "error:" or "warning:" (its command-line and file-loading messages,
+/// and diagnostics without a source location). Leading terminal color codes
+/// stay in front of the severity word.
+std::string withModePrefix(std::string_view line, std::string_view mode) {
+    size_t start = 0;
+    while (line.substr(start).starts_with("\x1b[")) {
+        const auto end = line.find('m', start);
+        if (end == std::string_view::npos)
+            break;
+        start = end + 1;
+    }
+    const auto rest = line.substr(start);
+    if (!rest.starts_with("error:") && !rest.starts_with("warning:"))
+        return std::string(line);
+    return std::string(mode) + ": " + std::string(line);
+}
+
+std::string withModePrefixes(std::string_view text, std::string_view mode) {
+    std::string out;
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        out += withModePrefix(text.substr(0, end), mode);
+        if (end == std::string_view::npos)
+            break;
+        out += '\n';
+        text.remove_prefix(end + 1);
+    }
+    return out;
+}
+
+/// What slang printed while one driver step ran.
+struct SlangOutput {
+    bool ok = false;
+    std::string out;
+    std::string err;
+};
+
+/// Runs a driver step with slang's console output captured, so its messages
+/// can be given the svlens prefix (and folded into the one-line error).
+template <typename Step>
+SlangOutput captureSlang(Step&& step) {
+    SlangOutput result;
+    {
+        auto guard = slang::OS::captureOutput();
+        result.ok = step();
+    }
+    result.out = std::move(slang::OS::capturedStdout);
+    result.err = std::move(slang::OS::capturedStderr);
+    slang::OS::capturedStdout.clear();
+    slang::OS::capturedStderr.clear();
+    return result;
 }
 
 /// Returns the first filelist-forwarded option that one of slang's command-line
@@ -248,7 +304,9 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
             invalidTop = true;
     }
 
-    std::string report = text->getString();
+    // Located diagnostics start with "file:line:col:"; the few without a
+    // location ("'x' is not a valid top-level module") get the mode prefix.
+    std::string report = withModePrefixes(text->getString(), mode_);
     if (filter->heldBackWarnings() > 0) {
         report += "note: " + std::to_string(filter->heldBackWarnings()) +
                   " warning(s) not shown; svlens prints only errors when compilation fails\n";
@@ -310,15 +368,44 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
         return failWithHints(expansion.error);
     expandedArgs_ = std::move(expansion.args);
 
-    const std::string programName =
-        slangProgramName(expandedArgs_.empty() ? std::string_view("svlens") : expandedArgs_.front());
+    mode_ = svlensModeName(expandedArgs_.empty() ? std::string_view("svlens") : expandedArgs_.front());
+    // slang prefixes command-line errors with the program name ("<name>: <msg>");
+    // "<mode>: error" makes them read like every other svlens error.
+    const std::string programName = mode_ + ": error";
     std::vector<const char*> argv;
     argv.reserve(expandedArgs_.size() + 1);
     argv.push_back(programName.c_str());
     for (size_t i = 1; i < expandedArgs_.size(); ++i)
         argv.push_back(expandedArgs_[i].c_str());
 
-    if (!driver_->parseCommandLine(static_cast<int>(argv.size()), argv.data())) {
+    // Passes on what slang printed during a driver step, with the svlens
+    // prefix on its error and warning lines. When the step failed, slang's
+    // last error becomes the message the caller prints, so one problem is one
+    // line; with hints to show after the errors, @p summary is the message.
+    auto relay = [&](SlangOutput output, std::string_view summary) {
+        if (!output.out.empty()) {
+            std::fputs(output.out.c_str(), stdout);
+            std::fflush(stdout);
+        }
+        std::string text = withModePrefixes(output.err, mode_);
+        std::string message(summary);
+        if (!output.ok && hints_.empty()) {
+            while (!text.empty() && text.back() == '\n')
+                text.pop_back();
+            const auto newline = text.rfind('\n');
+            const size_t lastLine = newline == std::string::npos ? 0 : newline + 1;
+            const std::string errorPrefix = mode_ + ": error: ";
+            if (std::string_view(text).substr(lastLine).starts_with(errorPrefix)) {
+                message = text.substr(lastLine + errorPrefix.size());
+                text.erase(lastLine);
+            }
+        }
+        emit(std::move(text));
+        return message;
+    };
+
+    auto parsed = captureSlang([&] { return driver_->parseCommandLine(static_cast<int>(argv.size()), argv.data()); });
+    if (!parsed.ok) {
         const auto rejected =
             rejectedFilelistOption(driver_->cmdLine.getErrors(), expansion.forwardedOptions);
         if (!rejected.empty()) {
@@ -328,18 +415,24 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
                 "put --cmd-ignore <option>,<number of values> before -f (for example "
                 "--cmd-ignore -sverilog,0)");
         }
-        return failWithHints("invalid compiler option (slang's error is shown above)");
+        return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"));
     }
+    relay(std::move(parsed), {});
 
-    if (!driver_->processOptions())
-        return failWithHints(
-            "could not load the input files or apply the compiler options (see the errors above)");
+    auto processed = captureSlang([&] { return driver_->processOptions(); });
+    if (!processed.ok)
+        return failWithHints(relay(std::move(processed), "could not load the input files or apply the "
+                                                         "compiler options (see the errors above)"));
+    relay(std::move(processed), {});
 
     for (const auto& path : driver_->sourceLoader.getFilePaths())
         sourceFiles_.push_back(path.string());
 
-    if (!driver_->parseAllSources())
-        return failWithHints("could not load or parse the source files (see the errors above)");
+    auto loaded = captureSlang([&] { return driver_->parseAllSources(); });
+    if (!loaded.ok)
+        return failWithHints(
+            relay(std::move(loaded), "could not load or parse the source files (see the errors above)"));
+    relay(std::move(loaded), {});
 
     compilation_ = driver_->createCompilation();
     if (!compilation_)

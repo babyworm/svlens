@@ -676,6 +676,11 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     fs::remove(thirdEnabledPath);
     CHECK(thirdEnabledSva.find("cdc_INFO_2_2ff: assert property") != std::string::npos);
     CHECK(thirdEnabledSva.find("cdc_INFO_3_3ff: assert property") == std::string::npos);
+    // The enabled third stage ends the assertion; the first two stages still
+    // transfer every clock, so they keep their check.
+    CHECK(thirdEnabledSva.find("cdc_INFO_3_2ff: assert property") != std::string::npos);
+    CHECK(thirdEnabledSva.find("top.sync3.q2 == $past(top.sync3.q1)") != std::string::npos);
+    CHECK(thirdEnabledSva.find("top.sync3.q3 == $past") == std::string::npos);
     third3->capture_conditions.clear();
 
     first2->declared_path.clear();
@@ -686,6 +691,65 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     fs::remove(skippedPath);
     CHECK(skipped.find("cdc_INFO_2_2ff: assert property") == std::string::npos);
     CHECK(skipped.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: an n_ff assertion covers the chain up to its first enabled stage",
+          "[cdc][report][sva][assert]") {
+    // A sync -> pipeline -> enabled-register chain counts 4 stages (n_ff).
+    // Requiring every counted stage to be guard-free dropped the assertion
+    // that three_ff used to give its first three stages.
+    auto result = makeCdcResult();
+    auto* destDomain = result.clock_db.domains[1].get();
+    std::vector<FFNode*> stages;
+    for (const char* leaf : {"s1", "s2", "p1", "p2"}) {
+        auto node = std::make_unique<FFNode>();
+        node->hier_path = std::string("top.en4.") + leaf;
+        node->clock_path = "top.en4.clk_b";
+        node->declared_path = node->hier_path;
+        node->domain = destDomain;
+        stages.push_back(node.get());
+        result.ff_nodes.push_back(std::move(node));
+    }
+    for (size_t i = 1; i < stages.size(); ++i)
+        result.edges.push_back({stages[i - 1], stages[i], {}, SyncType::None, false});
+    CrossingReport crossing;
+    crossing.id = "INFO-1";
+    crossing.category = ViolationCategory::Info;
+    crossing.source_signal = "top.en4.a_q";
+    crossing.dest_signal = "top.en4.s1";
+    crossing.source_domain = result.clock_db.domains[0].get();
+    crossing.dest_domain = destDomain;
+    crossing.sync_type = SyncType::NFF;
+    crossing.sync_stages = 4;
+    result.crossings.push_back(std::move(crossing));
+
+    ReportGenerator generator(result, true);
+    auto emit = [&](const char* name) {
+        const auto path = fs::temp_directory_path() / name;
+        REQUIRE(generator.generateSVA(path));
+        std::ifstream file(path);
+        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        fs::remove(path);
+        return text;
+    };
+
+    stages[3]->capture_conditions.push_back("en");
+    const auto guarded = emit("svlens_nff_enabled_tail.sva");
+    CHECK(guarded.find("cdc_INFO_1_3ff: assert property") != std::string::npos);
+    CHECK(guarded.find("top.en4.s2 == $past(top.en4.s1) && top.en4.p1 == $past(top.en4.s2)") != std::string::npos);
+    CHECK(guarded.find("top.en4.p2 == $past") == std::string::npos);
+    CHECK(guarded.find("Verified n_ff synchronizer; no safe generic assertion") == std::string::npos);
+
+    stages[3]->capture_conditions.clear();
+    const auto plain = emit("svlens_nff_plain.sva");
+    CHECK(plain.find("cdc_INFO_1_4ff: assert property") != std::string::npos);
+    CHECK(plain.find("top.en4.p2 == $past(top.en4.p1)") != std::string::npos);
+
+    // Fewer than two plain stages is no assertion at all.
+    stages[1]->capture_conditions.push_back("en");
+    const auto none = emit("svlens_nff_enabled_second.sva");
+    CHECK(none.find("cdc_INFO_1_") == std::string::npos);
+    CHECK(none.find("Verified n_ff synchronizer; no safe generic assertion") != std::string::npos);
 }
 
 TEST_CASE("CDC ReportGenerator: verified prim_fifo_async pointer gets a linked Gray assertion",

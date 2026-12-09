@@ -58,8 +58,14 @@ bool WaiverManager::parseYaml(const std::string& content) {
         error_ = "invalid YAML at line " + std::to_string(ex.mark.line + 1) + ": " + ex.msg;
         return false;
     }
-    if (!root || root.IsNull())
-        return true; // empty document: no waivers
+    // An empty document (a 0-byte file, comments, '---', '~') is almost always
+    // the wrong path; a gating input must not silently waive nothing. The
+    // check is on the parsed text, so a pipe read once loads normally.
+    if (!root || root.IsNull()) {
+        error_ = "the file is empty or holds only comments (an empty YAML document); expected a top-level "
+                 "'waivers:' list (write 'waivers: []' to waive nothing)";
+        return false;
+    }
     if (!root.IsMap()) {
         error_ = "expected a top-level 'waivers:' list";
         return false;

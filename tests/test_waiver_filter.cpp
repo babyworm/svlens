@@ -1,9 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include "WaiverFilter.h"
 
-#include <cstdio>
+#include <atomic>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <system_error>
+#include <unistd.h>
 
 using namespace connect;
 using slang::ast::ArgumentDirection;
@@ -64,12 +67,29 @@ TEST_CASE("WaiverFilter: type mismatch does not waive") {
 // provenance on every waived issue.
 
 namespace {
+namespace fs = std::filesystem;
+
+// ctest runs every TEST_CASE as its own process, in parallel and in the same
+// working directory, so a fixed file name lets one case overwrite or delete
+// another case's waiver file. Each file gets a directory of its own.
 struct WaiverFile {
+    fs::path dir;
     std::string path;
-    WaiverFile(std::string name, const std::string& body) : path(std::move(name)) {
+    WaiverFile(const std::string& name, const std::string& body) {
+        static std::atomic<unsigned> counter{0};
+        dir = fs::temp_directory_path() / ("svlens_waiver_" + std::to_string(::getpid()) + "_" +
+                                           std::to_string(++counter));
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        path = (dir / name).string();
         std::ofstream(path) << body;
     }
-    ~WaiverFile() { std::remove(path.c_str()); }
+    WaiverFile(const WaiverFile&) = delete;
+    WaiverFile& operator=(const WaiverFile&) = delete;
+    ~WaiverFile() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
 };
 
 std::string waiverError(const std::string& body, const std::set<std::string>& userRuleIds = {}) {

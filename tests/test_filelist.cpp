@@ -662,3 +662,38 @@ TEST_CASE("Filelist parser: an empty option value is reported as missing", "[fil
         CHECK(result.error == "option '" + option + "' in <filelist>:1 is missing its value");
     }
 }
+
+TEST_CASE("Filelist parser: '<option>=' with nothing after '=' is a missing value, not the next token",
+          "[filelist][fe-6]") {
+    // slang reads "-U=" as "the value is the next argument": "-U= bad.sv w.sv"
+    // used to undefine a macro named bad.sv and drop that source silently.
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"-U= bad.sv w.sv\n", "-U"},
+        {"--suppress-warnings= bad.sv w.sv\n", "--suppress-warnings"},
+        {"--timescale= w.sv\n", "--timescale"},
+        {"--top= w.sv\n", "--top"},
+        {"-y= w.sv\n", "-y"},
+        {"-v= w.sv\n", "-v"},
+        {"-I= w.sv\n", "-I"},
+        {"-D= w.sv\n", "-D"},
+        {"-Y= w.sv\n", "-Y"},
+    };
+    for (const auto& [content, option] : cases) {
+        INFO(content);
+        auto result = FilelistParser::parseString(content);
+        CHECK(result.error == "option '" + option + "' in <filelist>:1 is missing its value");
+        CHECK(result.source_files.empty());
+    }
+
+    // A value that ends in '=' is still a value.
+    auto define = FilelistParser::parseString("-DFOO= --timescale=1ns/1ps w.sv\n");
+    CHECK(define.ok());
+    CHECK(define.defines == std::vector<std::string>{"FOO="});
+    CHECK(define.extra_args == std::vector<std::string>{"--timescale=1ns/1ps"});
+    CHECK(define.source_files.size() == 1);
+
+    CHECK(FilelistParser::takesValue("--timescale"));
+    CHECK(FilelistParser::takesValue("-f"));
+    CHECK_FALSE(FilelistParser::takesValue("--ignore-unknown-modules"));
+    CHECK_FALSE(FilelistParser::takesValue("-DFOO"));
+}

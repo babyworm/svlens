@@ -279,6 +279,7 @@ static const char* syncTypeToString(SyncType st) {
         case SyncType::PulseSync: return "pulse_sync";
         case SyncType::JohnsonCounter: return "johnson_counter";
         case SyncType::SyncCell:  return "sync_cell";
+        case SyncType::NFF:       return "n_ff";
     }
     return "unknown";
 }
@@ -1045,12 +1046,18 @@ static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& 
 static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& result, const CrossingReport& crossing,
                                                         const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
-        (crossing.sync_type != SyncType::TwoFF && crossing.sync_type != SyncType::ThreeFF) || !crossing.dest_domain ||
-        !crossing.dest_domain->source)
+        !isFlopChainSync(crossing.sync_type) || !crossing.dest_domain || !crossing.dest_domain->source)
         return std::nullopt;
 
+    // two_ff and three_ff have that many stages; an n_ff chain has sync_stages.
+    size_t stageCount = 2;
+    if (crossing.sync_type == SyncType::ThreeFF)
+        stageCount = 3;
+    else if (crossing.sync_type == SyncType::NFF)
+        stageCount = static_cast<size_t>(std::max(crossing.sync_stages.value_or(0), 0));
+    if (stageCount < 2)
+        return std::nullopt;
     SvaSyncAssertion assertion;
-    assertion.label = "cdc_" + safe_id + (crossing.sync_type == SyncType::TwoFF ? "_2ff" : "_3ff");
 
     const FFNode* first = nullptr;
     for (const auto& ff : result.ff_nodes) {
@@ -1076,18 +1083,6 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return next;
     };
 
-    const FFNode* second = nextStage(first);
-    if (!second)
-        return std::nullopt;
-    std::vector<const FFNode*> stages{first, second};
-    if (crossing.sync_type == SyncType::ThreeFF) {
-        const FFNode* third = nextStage(second);
-        if (!third || third == first)
-            return std::nullopt;
-        stages.push_back(third);
-    }
-
-    std::vector<std::string> resetConditions;
     auto hasNonResetGuard = [](const FFNode& stage) {
         auto leafName = [](std::string_view path) {
             const auto dot = path.rfind('.');
@@ -1105,27 +1100,38 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         }
         return false;
     };
-    for (size_t i = 1; i < stages.size(); ++i) {
-        if (stages[i - 1]->declared_path.empty() || stages[i]->declared_path.empty() || stages[i]->width <= 0 ||
-            stages[i - 1]->width != stages[i]->width || hasNonResetGuard(*stages[i]))
-            return std::nullopt;
-        std::string prior;
-        std::string current;
-        if (!svaExpressionSafe(svaSignalPath(*stages[i - 1]), prior) ||
-            !svaExpressionSafe(svaSignalPath(*stages[i]), current))
-            return std::nullopt;
-        assertion.stage_pairs.emplace_back(std::move(prior), std::move(current));
-
-        if (stages[i]->reset) {
-            std::string reset;
-            if (!svaExpressionSafe(svaResetPath(*stages[i]->reset), reset))
-                return std::nullopt;
-            const std::string active =
-                stages[i]->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
+    // The assertion covers the counted chain up to the first stage it cannot
+    // state as a plain transfer: an enable or other non-reset guard, a width
+    // change, a fan-out, an unnamed or unsafe path, or a loop back (a
+    // self-shift register's own edge, a flop ring). The stages before it
+    // still transfer every clock, so a chain whose count took in a later
+    // functional register keeps its check; fewer than two stages is none.
+    std::vector<std::string> resetConditions;
+    const FFNode* prior = first;
+    std::vector<const FFNode*> stages{first};
+    while (stages.size() < stageCount) {
+        const FFNode* next = nextStage(prior);
+        if (!next || std::find(stages.begin(), stages.end(), next) != stages.end() || next->declared_path.empty() ||
+            next->width <= 0 || prior->width != next->width || hasNonResetGuard(*next))
+            break;
+        std::string priorExpr;
+        std::string nextExpr;
+        std::string reset;
+        if (!svaExpressionSafe(svaSignalPath(*prior), priorExpr) || !svaExpressionSafe(svaSignalPath(*next), nextExpr) ||
+            (next->reset && !svaExpressionSafe(svaResetPath(*next->reset), reset)))
+            break;
+        assertion.stage_pairs.emplace_back(std::move(priorExpr), std::move(nextExpr));
+        if (next->reset) {
+            const std::string active = next->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
             if (std::find(resetConditions.begin(), resetConditions.end(), active) == resetConditions.end())
                 resetConditions.push_back(active);
         }
+        stages.push_back(next);
+        prior = next;
     }
+    if (stages.size() < 2)
+        return std::nullopt;
+    assertion.label = "cdc_" + safe_id + "_" + std::to_string(stages.size()) + "ff";
     for (size_t i = 0; i < resetConditions.size(); ++i) {
         if (i)
             assertion.disable_condition += " || ";
@@ -1315,7 +1321,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     if (!top_module.empty())
         out << "// Top:        " << top_module << "\n";
     out << "// Crossings:  " << result_.crossings.size() << "\n";
-    out << "// Note: 2FF/3FF assertions check sampled stage transfer only.\n";
+    out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only,\n";
+    out << "//       over the first N stages up to an enabled, resized or fanned-out one.\n";
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";

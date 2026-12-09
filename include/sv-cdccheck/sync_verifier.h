@@ -21,11 +21,13 @@ public:
     void analyze();
 
     /// Set minimum required synchronizer stages (default: 2).
-    /// Every recognized flop-chain synchronizer (2-FF/3-FF, and the gray-code,
-    /// async-FIFO pointer, handshake, pulse and Johnson classifications built
-    /// on such a chain) whose counted stages fall short is a VIOLATION (it
-    /// counts toward the exit code). Sync cells and mux-sync data paths have
-    /// no counted chain and are not checked.
+    /// Every recognized flop-chain synchronizer (two_ff/three_ff/n_ff, and the
+    /// gray-code, async-FIFO pointer, handshake, pulse and Johnson
+    /// classifications built on such a chain) whose counted stages fall short
+    /// is a VIOLATION (it counts toward the exit code). It keeps a rule a
+    /// phase already gave it (Ac_cdc02, Ac_cdc03, Ac_cdc04, ...); the shortfall
+    /// is stated in its recommendation. Sync cells and mux-sync data paths
+    /// have no counted chain and are not checked.
     void setRequiredStages(int n) { required_stages_ = n; }
 
     /// Hierarchical paths of instances of registered synchronizer cells
@@ -40,12 +42,16 @@ private:
     const std::vector<FFEdge>& edges_;
     const ClockDatabase* clock_db_ = nullptr;
 
-    /// Check if dest FF is the start of a 2-FF or 3-FF sync chain
+    /// Check if dest FF is the start of a flop sync chain (TwoFF when the
+    /// chain has two flops or is a self-shift register, ThreeFF for three or
+    /// more); analyze() then labels it by countSyncStages().
     SyncType detectSyncPattern(const FFNode* dest_ff) const;
 
     /// Flop stages of the chain that starts at `first`: its own width when it
-    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus every
-    /// same-domain single-source flop that follows it.
+    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus the
+    /// same-domain single-source flops that follow it. After the second
+    /// stage the chain ends where a stage also drives another flop or the
+    /// next flop has a different width.
     int countSyncStages(const FFNode* first) const;
 
     /// `q <= {q[N-2:0], d}` signature: width >= 2 and fanin {own leaf, one other}.
@@ -120,7 +126,8 @@ private:
 
     /// Final pass: a counted chain shorter than required_stages_ is a
     /// VIOLATION whatever a later phase re-labelled it as, and its
-    /// recommendation states the shortfall.
+    /// recommendation states the shortfall. Its rule stays as a phase set it
+    /// (Ac_cdc01 only when none did).
     void enforceRequiredStages();
 
     /// Registered sync-cell instance containing `signal`, or nullptr.

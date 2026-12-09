@@ -54,7 +54,13 @@ golden counts: exit 255 for usage/input/write errors, strict `--sdc`,
 `--clock-yaml`, `--waiver` and `--cdc-config` loading, `-q` output, waiver
 provenance, `--sync-cell` (`sync_cell.sv`), `--glitch-free-mux-cell`
 (`submodule_clock_mux.sv`), and `-v <libfile>` forwarding (`lib_user.sv` +
-`lib_cell.sv`).
+`lib_cell.sv`). It also covers `--sync-stages` counting the real chain length
+(`sync_stage_count.sv`: a 4-FF chain and 3/4-stage shift-register syncs),
+parameter-selected clocks that are not Ac_cdc05 muxes
+(`param_clock_select.sv`), a top named like a built-in sync cell that keeps
+its VIOLATION (`top_named_sync.sv`), SDC pins inside generate-for entries
+(`generate_pins.sv`), and the 254 cap on the findings exit code
+(`many_violations.sv`).
 
 ## "No false positive" guards
 

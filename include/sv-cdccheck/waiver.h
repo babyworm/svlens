@@ -56,6 +56,11 @@ public:
     std::optional<size_t> findWaiverIndex(const std::string& source_signal,
                                           const std::string& dest_signal) const;
 
+    /// Indices into getWaivers() of every matching entry, in file order. The
+    /// first one is the waiver that applies; the rest are shadowed by it.
+    std::vector<size_t> findWaiverIndices(const std::string& source_signal,
+                                          const std::string& dest_signal) const;
+
     const std::vector<WaiverEntry>& getWaivers() const { return waivers_; }
 
     /// Glob match shared with conn waivers ('*' and '?'; no glob = exact)

@@ -9,6 +9,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <string>
+#include <vector>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -143,4 +146,46 @@ TEST_CASE("CDC usage: clock YAML rejects unknown keys and wrong types by name", 
                                         "      - signal: clk\n"
                                         "        frequency: fast\n"));
     CHECK(badFrequency.error().find("frequency") != std::string::npos);
+}
+
+TEST_CASE("CDC usage: every waiver that matches a crossing is reported, in file order", "[cdc][waiver][usage]") {
+    // A broad pattern listed first shadows an exact entry; the exact entry
+    // still matches and must not be reported as unused.
+    WaiverManager mgr;
+    REQUIRE(mgr.loadString("waivers:\n"
+                           "  - id: W-BROAD\n    pattern: \"top.*\"\n    reason: broad\n"
+                           "  - id: W-OTHER\n    pattern: \"other.*\"\n    reason: other\n"
+                           "  - id: W-EXACT\n    crossing: \"top.a -> top.b\"\n    reason: exact\n"));
+    CHECK(mgr.findWaiverIndices("top.a", "top.b") == std::vector<size_t>{0, 2});
+    CHECK(mgr.findWaiverIndex("top.a", "top.b") == std::optional<size_t>{0});
+    CHECK(mgr.findWaiverIndices("top.c", "top.d") == std::vector<size_t>{0});
+    CHECK(mgr.findWaiverIndices("x.a", "x.b").empty());
+}
+
+TEST_CASE("CDC usage: a conn waiver file is named as such", "[cdc][waiver][usage]") {
+    WaiverManager mgr;
+    CHECK_FALSE(mgr.loadString("waivers:\n  - pattern: \"*.o_debug*\"\n    type: DANGLING_OUTPUT\n"
+                               "    reason: debug\n"));
+    CHECK(mgr.error().find("unknown key") != std::string::npos);
+    CHECK(mgr.error().find("--conn-waiver") != std::string::npos);
+}
+
+TEST_CASE("CDC usage: clock YAML with no definitions is rejected from a file too", "[cdc][clock_yaml][usage]") {
+    // loadFile used to accept an empty or comment-only file that loadString
+    // rejects, so --clock-yaml silently did nothing.
+    for (const std::string content : {std::string(), std::string("# clocks go here\n"),
+                                      std::string("clock_sources:\ndomain_groups:\n")}) {
+        auto path = writeTemp(content, ".yaml");
+        ClockYamlParser fromFile;
+        CHECK_FALSE(fromFile.loadFile(path.string()));
+        fs::remove(path);
+        CHECK(fromFile.error() == "defines no clock_sources or domain_groups");
+        ClockYamlParser fromString;
+        CHECK_FALSE(fromString.loadString(content));
+        CHECK(fromString.error() == fromFile.error());
+    }
+    auto path = writeTemp("domain_groups:\n  async:\n    - [clk_a, clk_b]\n", ".yaml");
+    ClockYamlParser groups;
+    CHECK(groups.loadFile(path.string()));
+    fs::remove(path);
 }

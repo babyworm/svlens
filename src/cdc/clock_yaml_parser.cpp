@@ -68,13 +68,22 @@ bool ClockYamlParser::loadFile(const std::string& path) {
     }
     std::stringstream content;
     content << file.rdbuf();
-    return parseYaml(content.str());
+    return parseYaml(content.str()) && requireDefinitions();
 }
 
 bool ClockYamlParser::loadString(const std::string& yaml_content) {
     config_ = ClockYamlConfig{};
     error_.clear();
-    return parseYaml(yaml_content) && (!config_.clock_sources.empty() || !config_.domain_groups.empty());
+    return parseYaml(yaml_content) && requireDefinitions();
+}
+
+bool ClockYamlParser::requireDefinitions() {
+    // An empty or comment-only file is almost always the wrong file; loading
+    // it as "no clock intent" would hide that.
+    if (!config_.clock_sources.empty() || !config_.domain_groups.empty())
+        return true;
+    error_ = "defines no clock_sources or domain_groups";
+    return false;
 }
 
 bool ClockYamlParser::parseYaml(const std::string& content) {

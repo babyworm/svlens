@@ -101,6 +101,10 @@ bool WaiverManager::parseYaml(const std::string& content) {
             else {
                 error_ = entryLabel(index, entry.id) + ": unknown key '" + key +
                          "' (expected id, crossing, pattern, reason, owner, date)";
+                // conn waiver entries carry 'type' / 'source'; in 'svlens all'
+                // a plain --waiver reaches both analyses.
+                if (key == "type" || key == "source")
+                    error_ += "; this looks like a conn waiver file -- in 'svlens all' pass it as --conn-waiver";
                 return false;
             }
             if (field.second.IsNull()) {
@@ -152,16 +156,23 @@ std::optional<WaiverEntry> WaiverManager::findWaiver(
 
 std::optional<size_t> WaiverManager::findWaiverIndex(const std::string& source_signal,
                                                      const std::string& dest_signal) const {
+    const auto matches = findWaiverIndices(source_signal, dest_signal);
+    if (matches.empty())
+        return std::nullopt;
+    return matches.front();
+}
+
+std::vector<size_t> WaiverManager::findWaiverIndices(const std::string& source_signal,
+                                                     const std::string& dest_signal) const {
+    std::vector<size_t> matches;
     for (size_t i = 0; i < waivers_.size(); ++i) {
         const auto& w = waivers_[i];
-        if (!w.crossing.empty() && matchCrossing(w.crossing, source_signal, dest_signal))
-            return i;
         // A pattern matches either endpoint of the crossing.
-        if (!w.pattern.empty() &&
-            (matchPattern(w.pattern, source_signal) || matchPattern(w.pattern, dest_signal)))
-            return i;
+        if ((!w.crossing.empty() && matchCrossing(w.crossing, source_signal, dest_signal)) ||
+            (!w.pattern.empty() && (matchPattern(w.pattern, source_signal) || matchPattern(w.pattern, dest_signal))))
+            matches.push_back(i);
     }
-    return std::nullopt;
+    return matches;
 }
 
 bool WaiverManager::matchCrossing(const std::string& crossing,

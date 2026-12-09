@@ -52,7 +52,8 @@ struct ClockYamlConfig {
 class ClockYamlParser {
 public:
     /// Parse from file path; returns false (see error()) when the file cannot
-    /// be read or does not match the format above.
+    /// be read, does not match the format above, or defines neither clock
+    /// sources nor domain groups.
     bool loadFile(const std::string& path);
 
     /// Parse from string; returns false on a format error or when the
@@ -78,6 +79,7 @@ private:
     std::string error_;
 
     bool parseYaml(const std::string& content);
+    bool requireDefinitions();
 };
 
 } // namespace sv_cdccheck

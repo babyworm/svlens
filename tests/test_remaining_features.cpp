@@ -7,6 +7,7 @@
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/crossing_detector.h"
+#include "CommonCli.h"
 
 #include <fstream>
 #include <filesystem>
@@ -192,7 +193,7 @@ TEST_CASE("JSON report contains sync_type field", "[report][json]") {
     CHECK(content.find("\"sync_type\": \"two_ff\"") != std::string::npos);
 }
 
-// ─── Task 2: Exit code cap at 255 ───
+// ─── Task 2: Exit code cap at 254 ───
 
 TEST_CASE("AnalysisResult: violation_count works correctly", "[report][exitcode]") {
     AnalysisResult result;
@@ -207,13 +208,17 @@ TEST_CASE("AnalysisResult: violation_count works correctly", "[report][exitcode]
     CHECK(result.violation_count() == 3);
 }
 
-TEST_CASE("Exit code cap: std::min caps at 255", "[exitcode]") {
-    // Verify the logic that main.cpp uses
-    CHECK(std::min(0, 255) == 0);
-    CHECK(std::min(100, 255) == 100);
-    CHECK(std::min(255, 255) == 255);
-    CHECK(std::min(256, 255) == 255);
-    CHECK(std::min(1000, 255) == 255);
+TEST_CASE("Exit code cap: finding counts saturate at 254, below the tool-error code", "[exitcode]") {
+    // svlens cdc returns commoncli::findingsExit(violations [+ cautions with
+    // --strict]); 255 is reserved for usage, input, compile and write errors,
+    // so a large finding count must never reach it.
+    CHECK(commoncli::kToolErrorExit == 255);
+    CHECK(commoncli::kMaxFindingsExit == 254);
+    CHECK(commoncli::findingsExit(0) == 0);
+    CHECK(commoncli::findingsExit(100) == 100);
+    CHECK(commoncli::findingsExit(254) == 254);
+    CHECK(commoncli::findingsExit(255) == 254);
+    CHECK(commoncli::findingsExit(300) == 254);
 }
 
 // ─── Task 3: --sync-stages and --strict ───

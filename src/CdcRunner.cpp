@@ -277,6 +277,7 @@ int cdccli::runCdcWithCompilation(slang::ast::Compilation& compilation,
 
 int runCdcMain(int argc, char** argv) {
     if (argc < 2) {
+        std::cerr << "svlens cdc: error: no input given (see 'svlens help cdc')\n";
         cdccli::printCdcUsage();
         return commoncli::kToolErrorExit;
     }

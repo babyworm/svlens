@@ -345,6 +345,16 @@ void printFindingLine(const sv_cdccheck::CrossingReport& c) {
     std::cout << "\n";
 }
 
+// ifstream opens a directory on Linux and then reads nothing, so without
+// this check a directory given as an input file loads like an empty file.
+bool rejectDirectoryInput(const char* option, const std::string& path) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_directory(path, ec))
+        return true;
+    std::cerr << "svlens cdc: error: " << option << " '" << path << "': not a regular file (it is a directory)\n";
+    return false;
+}
+
 } // namespace
 
 bool checkCdcOptionValues(const CdcCliOptions& opts) {
@@ -372,6 +382,10 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
         inputs.safeMuxCells.insert(name);
     for (const auto& name : opts.userSyncCells)
         inputs.safeSyncCells.insert(name);
+
+    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) || !rejectDirectoryInput("--sdc", opts.sdcFile) ||
+        !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
+        return false;
 
     if (!opts.cdcConfigFile.empty()) {
         std::string error;
@@ -615,9 +629,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     int waivedSequence = 0;
     for (auto& c : crossings) {
         std::optional<sv_cdccheck::WaiverRecord> record;
-        if (const auto index = inputs.waivers.findWaiverIndex(c.source_signal, c.dest_signal)) {
-            waiverUsed[*index] = true;
-            const auto& w = waivers[*index];
+        // The first matching entry is the one recorded; every other entry
+        // that matches is still in use (shadowed, not stale).
+        if (const auto matches = inputs.waivers.findWaiverIndices(c.source_signal, c.dest_signal); !matches.empty()) {
+            for (const auto index : matches)
+                waiverUsed[index] = true;
+            const auto& w = waivers[matches.front()];
             record = sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner, w.date};
         } else if (const auto it = ffLocations.find(c.dest_signal); it != ffLocations.end() &&
                    inlineWaiver.matches(compilation.getSourceManager(), it->second, {c.rule}, c.dest_signal, true)) {
@@ -704,19 +721,31 @@ bool emitCdcReports(const CdcCliOptions& opts,
 
 void printCdcSummary(const CdcCliOptions& opts,
                      const sv_cdccheck::AnalysisResult& result) {
+    // Every mode lists the findings that set the exit code: VIOLATIONs, plus
+    // CAUTIONs with --strict.
+    std::vector<const sv_cdccheck::CrossingReport*> gating;
+    for (const auto& c : result.crossings) {
+        if (c.category == sv_cdccheck::ViolationCategory::Violation ||
+            (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution))
+            gating.push_back(&c);
+    }
+
     if (opts.quiet) {
-        // One line per finding that sets the exit code, then one summary line.
-        for (const auto& c : result.crossings) {
-            if (c.category == sv_cdccheck::ViolationCategory::Violation ||
-                (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution))
-                printFindingLine(c);
-        }
+        for (const auto* c : gating)
+            printFindingLine(*c);
         std::cout << "svlens cdc: " << result.violation_count() << " violation(s), " << result.caution_count()
                   << " caution(s), " << result.convention_count() << " convention(s), " << result.info_count()
                   << " info, " << result.waived_count() << " waived\n";
         return;
     }
 
+    if (!gating.empty()) {
+        std::cout << "\n  === CDC Findings ===\n";
+        for (const auto* c : gating) {
+            std::cout << "  ";
+            printFindingLine(*c);
+        }
+    }
     std::cout << "\n  === CDC Summary ===\n";
     std::cout << "  VIOLATION:  " << result.violation_count() << "\n";
     std::cout << "  CAUTION:    " << result.caution_count() << "\n";

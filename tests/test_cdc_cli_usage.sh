@@ -66,6 +66,9 @@ run no_top 255 "$F/02_missing_sync.sv" -o "$W/o"
 one_error_line no_top
 run no_source 255 --top missing_sync "$W/does_not_exist.sv" -o "$W/o"
 has no_source err "svlens cdc: error:"
+run no_args 255
+one_error_line no_args
+has no_args err "svlens cdc: error: no input given (see 'svlens help cdc')"
 
 # --- cdc-09: --sync-stages is validated and a short chain is a VIOLATION
 run stages_abc 255 "${TWO[@]}" -o "$W/o" --sync-stages abc
@@ -120,6 +123,21 @@ run missing_waiver 255 "${MS[@]}" -o "$W/m3" --waiver "$W/nope.yaml"
 has missing_waiver err "--waiver '$W/nope.yaml': cannot open file"
 run missing_config 255 "${MS[@]}" -o "$W/m4" --cdc-config "$W/nope.yaml"
 has missing_config err "--cdc-config '$W/nope.yaml': cannot open file"
+
+mkdir -p "$W/a_dir"
+for opt in --sdc --clock-yaml --waiver --cdc-config; do
+    run "dir_${opt#--}" 255 "${MS[@]}" -o "$W/dd" "$opt" "$W/a_dir"
+    one_error_line "dir_${opt#--}"
+    has "dir_${opt#--}" err "$opt '$W/a_dir': not a regular file"
+done
+[ ! -e "$W/dd/cdc_report.json" ] || fail "directory input wrote a report"
+: >"$W/empty_clock.yaml"
+run empty_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/empty_clock.yaml"
+one_error_line empty_clock_yaml
+has empty_clock_yaml err "defines no clock_sources or domain_groups"
+printf '# nothing yet\n' >"$W/comment_clock.yaml"
+run comment_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/comment_clock.yaml"
+has comment_clock_yaml err "defines no clock_sources or domain_groups"
 
 printf 'waivers: [\n' >"$W/broken.yaml"
 run broken_waiver 255 "${MS[@]}" -o "$W/m5" --waiver "$W/broken.yaml"
@@ -178,7 +196,15 @@ run quiet_strict 1 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/qs" -
 grep -Eq '^CAUTION-[0-9]+ \[Ac_cdc' "$W/quiet_strict.out" || { cat "$W/quiet_strict.out" >&2; fail "quiet --strict lists CAUTION"; }
 run normal 1 "${MS[@]}" -o "$W/n" --format json
 has normal out "=== CDC Summary ==="
-lacks normal out "VIOLATION-1 ["
+has normal out "=== CDC Findings ==="
+grep -Eq '^  VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missing_sync\.' "$W/normal.out" ||
+    { cat "$W/normal.out" >&2; fail "normal: lists the violation like -q"; }
+run normal_clean 0 "${TWO[@]}" -o "$W/n2" --format json
+lacks normal_clean out "=== CDC Findings ==="
+
+# --- 254 cap: more findings than fit in an exit code saturate below 255 (error)
+run many 254 --top many_violations "$U/many_violations.sv" -o "$W/many" --format json -q
+has many out "svlens cdc: 300 violation(s)"
 
 # --- cdc-16 / int-14 / inp-06: help text
 run help 0 --help
@@ -222,6 +248,24 @@ file_lacks "$W/wv/cdc_report.md" "### VIOLATION-1"
 file_has "$W/wv/cdc_report.md" "### WAIVED-1"
 file_has "$W/wv/cdc_report.md" "Waived by: W-OK: quasi-static config (cdc-team)"
 file_has "$W/wv/cdc_report.md" "## Unused Waivers"
+
+cat >"$W/shadow.yaml" <<'EOF'
+waivers:
+  - id: W-BROAD
+    pattern: "missing_sync.*"
+    reason: "broad"
+  - id: W-EXACT
+    crossing: "missing_sync.q_a -> missing_sync.q_b"
+    reason: "exact reviewed"
+EOF
+run waiver_shadowed 0 "${MS[@]}" -o "$W/ws" --format json --waiver "$W/shadow.yaml"
+lacks waiver_shadowed err "matched no crossing"
+file_has "$W/ws/cdc_report.json" '"unused_waivers": []'
+file_has "$W/ws/cdc_report.json" '"waiver": {"id": "W-BROAD"'
+# A conn waiver file says what it is (in 'svlens all' a plain --waiver reaches both analyses)
+run conn_waiver 255 "${MS[@]}" -o "$W/cw" --waiver tests/test_waivers.yaml
+one_error_line conn_waiver
+has conn_waiver err "this looks like a conn waiver file -- in 'svlens all' pass it as --conn-waiver"
 
 printf 'waivers:\n  - id: W-PREFIX\n    pattern: "missing_sync."\n    reason: "no glob means exact"\n' >"$W/prefix.yaml"
 run waiver_exact 1 "${MS[@]}" -o "$W/wp" --format json --waiver "$W/prefix.yaml"

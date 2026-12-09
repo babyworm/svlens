@@ -154,5 +154,6 @@ check_fixture "49_gen_label_digit_medial" "gen_label_digit_medial"
 check_fixture "50_multi_pattern_async_fifo" "multi_pattern_async_fifo"
 check_fixture "51_gated_clock_low_sev" "gated_clock_low_sev"
 check_fixture "52_neg_gen_label_digit_medial_same_domain" "neg_gen_label_digit_medial_same_domain"
+check_fixture "53_neg_unused_module_flops" "unused_module_flops"
 
 echo "=== All CDC golden tests passed ==="

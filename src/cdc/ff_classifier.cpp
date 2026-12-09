@@ -623,15 +623,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 }
 
 void FFClassifier::analyze() {
-    auto& root = compilation_.getRoot();
-
-    for (auto& member : root.members()) {
-        if (member.kind == slang::ast::SymbolKind::Instance) {
-            auto& inst = member.as<slang::ast::InstanceSymbol>();
-            auto& def = inst.getDefinition();
-            processInstance(inst,
-                          "", std::string(def.name), clock_db_, ff_nodes_, latch_warnings_, errors_);
-        }
+    // Only the elaborated hierarchy: root.members() also holds the
+    // placeholder instances slang builds for modules nothing instantiates
+    // (under --top, the other modules of the same file), whose flops are
+    // not in the design.
+    for (const auto* inst : compilation_.getRoot().topInstances) {
+        if (!inst)
+            continue;
+        processInstance(*inst, "", std::string(inst->getDefinition().name), clock_db_, ff_nodes_, latch_warnings_,
+                        errors_);
     }
 }
 

@@ -77,8 +77,8 @@ struct StagePipeline {
     }
 };
 
-// One design per string: slang also elaborates modules no top instantiates,
-// and their flops would show up as extra crossings.
+// One design per string keeps each case readable; modules outside the --top
+// hierarchy are not analyzed (see the "outside --top" test below).
 constexpr const char* kFourFF = R"(
     module four_ff_unit(input logic clk_a, clk_b, d, output logic q);
         logic a_q, s1, s2, s3, s4;
@@ -457,4 +457,38 @@ TEST_CASE("CDC usage: SDC targets inside generate-for entries resolve", "[cdc][s
     // Lines 1-3 exist; 4-6 name a missing entry, instance, or element; line 7
     // uses a symbolic index that cannot be checked statically.
     CHECK(lines == std::vector<size_t>{4, 5, 6});
+}
+
+TEST_CASE("CDC usage: modules outside the --top hierarchy are not analyzed", "[cdc][top][usage]") {
+    // slang also elaborates every module nothing instantiates, as a
+    // placeholder instance next to the top. Its flops showed up with
+    // empty-prefix paths ('.a_q -> .b_q', a VIOLATION), its clock port
+    // became a design clock, and its crossing made the real synchronizer an
+    // Ac_cdc03 reconvergence CAUTION.
+    constexpr const char* kTopAndSpare = R"(
+        module scoped_top(input logic clk_a, clk_b, d, output logic q);
+            logic a_q, s1, s2;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+            assign q = s2;
+        endmodule
+        module scoped_spare(input logic clk_a, clk_b, clk_x, d, output logic q);
+            logic a_q, b_q, x_q;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) b_q <= a_q;
+            always_ff @(posedge clk_x) x_q <= b_q;
+            assign q = x_q;
+        endmodule
+    )";
+    StagePipeline scoped(kTopAndSpare, "scoped_top", 2);
+    REQUIRE(scoped.classifier->getFFNodes().size() == 3);
+    for (const auto& ff : scoped.classifier->getFFNodes())
+        CHECK(ff->hier_path.starts_with("scoped_top."));
+    CHECK(std::none_of(scoped.db.sources.begin(), scoped.db.sources.end(),
+                       [](const auto& source) { return source->name == "clk_x"; }));
+    REQUIRE(scoped.crossings.size() == 1);
+    CHECK(scoped.crossings[0].source_signal == "scoped_top.a_q");
+    CHECK(scoped.crossings[0].sync_type == SyncType::TwoFF);
+    CHECK(scoped.crossings[0].category == ViolationCategory::Info);
+    CHECK(scoped.crossings[0].rule == "Ac_cdc01");
 }

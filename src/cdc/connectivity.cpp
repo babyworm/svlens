@@ -849,14 +849,12 @@ static void processInstanceEdges(
 void ConnectivityBuilder::findFFtoFFEdges(
     const std::unordered_map<std::string, FFNode*>& output_map)
 {
-    auto& root = compilation_.getRoot();
     std::unordered_map<std::string, FFNode*> empty_wire_map;
 
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        std::string inst_path(inst.name);
-        processInstanceEdges(inst, inst_path, output_map, empty_wire_map, edges_);
+    // The elaborated tops only, as in FFClassifier::analyze().
+    for (const auto* inst : compilation_.getRoot().topInstances) {
+        if (!inst) continue;
+        processInstanceEdges(*inst, std::string(inst->name), output_map, empty_wire_map, edges_);
     }
 }
 

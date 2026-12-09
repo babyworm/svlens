@@ -162,3 +162,9 @@ add_test(NAME user_rules
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: frontend ---
+add_test(NAME frontend_inputs
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_frontend_inputs.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

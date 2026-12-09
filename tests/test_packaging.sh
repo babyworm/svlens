@@ -234,6 +234,16 @@ if [ -f "$TMP/brewtest/args" ]; then
         || fail "formula test expects doc/$(cat "$TMP/brewtest/doc") after cmake --install"
 fi
 
+# --- inst-10 / inst-15: Docker image claims match the workflow; bind-mount ownership
+DOCKER_PLATFORMS="$(sed -n -E 's/^ *platforms: *//p' .github/workflows/docker.yml)"
+[ "$DOCKER_PLATFORMS" = "linux/amd64" ] \
+    || fail "docker.yml must publish exactly linux/amd64 (as the Dockerfile header says), got '$DOCKER_PLATFORMS'"
+grep -q 'a linux/amd64 image only' Dockerfile \
+    || fail "Dockerfile header does not state the published architecture"
+grep -q -- '--user "$(id -u):$(id -g)"' Dockerfile \
+    || fail "Dockerfile run example does not pass --user to keep reports user-owned"
+grep -q '/usr/local/share/doc/svlens' Dockerfile || fail "Docker runtime image does not ship the user docs"
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

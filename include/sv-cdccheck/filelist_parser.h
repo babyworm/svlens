@@ -36,15 +36,20 @@ struct FilelistResult {
 /// backslash escapes '"', '\', '$' and spaces). '//', '#' and '/* */' start a
 /// comment only at the beginning of a token. $VAR, ${VAR} and $(VAR) expand
 /// from the environment; an undefined variable is an error. A leading UTF-8 BOM
-/// and CRLF line endings are accepted.
+/// and CRLF line endings are accepted. For one-path-per-line filelists that do
+/// not quote spaces, a line of blank-separated paths whose pieces do not all
+/// exist, but which names an existing file as a whole, is read as that one path.
 ///
 /// Understood directives: +incdir+, -I, +define+ (each '+'-separated macro is
 /// its own define), -D, --std, -y, -v, +libext+, -Y and nested -f/-F. Any other
-/// token starting with '-' or '+' is kept as a pass-through option.
+/// token starting with '-' or '+' is kept as a pass-through option. An option
+/// whose value is missing or empty ("--std=", -D "") is an error.
 ///
 /// Path rule: every relative path inside a filelist (sources, include and
 /// library paths, nested -f/-F targets) resolves from the directory of the
 /// filelist that contains it, for -f and -F alike and at every nesting level.
+/// A path that is missing there but exists from the current directory adds a
+/// hint explaining the rule. The current directory may have been deleted.
 class FilelistParser {
 public:
     /// Maximum nesting depth of -f/-F inside filelists.

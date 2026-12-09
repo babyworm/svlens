@@ -1,5 +1,6 @@
 #include "sv-cdccheck/filelist_parser.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -18,6 +19,9 @@ namespace {
 struct Token {
     std::string text;
     size_t line = 0;
+    /// The blanks (spaces/tabs) between this token and the previous one when
+    /// both are on the same line with nothing else between them.
+    std::optional<std::string> glue;
 };
 
 // slang options (see slang's Driver::addStandardArgs) whose value is the next
@@ -73,16 +77,6 @@ std::vector<std::string_view> splitList(std::string_view text, char sep) {
     return parts;
 }
 
-std::string resolveList(const fs::path& base_dir, std::string_view list) {
-    std::string joined;
-    for (auto part : splitList(list, ',')) {
-        if (!joined.empty())
-            joined += ',';
-        joined += resolvePath(base_dir, part);
-    }
-    return joined;
-}
-
 bool looksLikeGlob(std::string_view path) {
     return path.find_first_of("*?") != std::string_view::npos ||
            path.find("...") != std::string_view::npos;
@@ -91,6 +85,29 @@ bool looksLikeGlob(std::string_view path) {
 bool pathExists(const fs::path& p) {
     std::error_code ec;
     return fs::exists(p, ec);
+}
+
+bool isFile(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_regular_file(p, ec);
+}
+
+/// True when the relative @p path names something (a regular file when
+/// @p fileOnly) from the current directory. False when the current directory
+/// cannot be determined, for example because it was deleted.
+bool existsFromCwd(std::string_view path, bool fileOnly) {
+    if (path.empty() || !fs::path(std::string(path)).is_relative())
+        return false;
+    std::error_code ec;
+    const auto cwd = fs::current_path(ec);
+    if (ec)
+        return false;
+    const auto target = cwd / std::string(path);
+    return fileOnly ? isFile(target) : pathExists(target);
+}
+
+bool isPlainPath(std::string_view token) {
+    return !token.empty() && !token.starts_with("-") && !token.starts_with("+");
 }
 
 /// Matches token @p t against option @p name. Sets @p joined when the value is
@@ -129,20 +146,32 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
     bool inToken = false;
     bool inQuotes = false;
     size_t tokenLine = 0;
+    size_t tokenStart = 0;
     size_t quoteLine = 0;
+    size_t prevEnd = std::string_view::npos; // just past the previous token
+    size_t prevLine = 0;
 
-    auto begin = [&] {
+    auto begin = [&](size_t pos) {
         if (!inToken) {
             inToken = true;
             tokenLine = line;
+            tokenStart = pos;
         }
     };
-    auto flush = [&] {
-        if (inToken) {
-            tokens.push_back({std::move(current), tokenLine});
-            current.clear();
-            inToken = false;
+    auto flush = [&](size_t pos) {
+        if (!inToken)
+            return;
+        Token token{std::move(current), tokenLine, std::nullopt};
+        if (prevEnd != std::string_view::npos && prevLine == tokenLine && tokenStart > prevEnd) {
+            const auto gap = text.substr(prevEnd, tokenStart - prevEnd);
+            if (gap.find_first_not_of(" \t") == std::string_view::npos)
+                token.glue = std::string(gap);
         }
+        tokens.push_back(std::move(token));
+        current.clear();
+        inToken = false;
+        prevEnd = pos;
+        prevLine = line;
     };
 
     for (size_t i = 0; i < text.size(); ++i) {
@@ -151,7 +180,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
 
         if (!inQuotes) {
             if (isSpace(c)) {
-                flush();
+                flush(i);
                 if (c == '\n')
                     ++line;
                 continue;
@@ -177,7 +206,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
         }
 
         if (c == '"') {
-            begin();
+            begin(i);
             inQuotes = !inQuotes;
             if (inQuotes)
                 quoteLine = line;
@@ -186,7 +215,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
 
         if (c == '\\' && (next == '"' || next == '\\' || next == '$' ||
                           (!inQuotes && (next == ' ' || next == '\t')))) {
-            begin();
+            begin(i);
             current += next;
             ++i;
             continue;
@@ -217,7 +246,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
                             std::to_string(line);
                     return false;
                 }
-                begin();
+                begin(i);
                 current += value;
                 i = last;
                 continue;
@@ -226,7 +255,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
 
         if (c == '\n')
             ++line;
-        begin();
+        begin(i);
         current += c;
     }
 
@@ -234,7 +263,7 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
         error = "unterminated double quote in " + where + ":" + std::to_string(quoteLine);
         return false;
     }
-    flush();
+    flush(text.size());
     return true;
 }
 
@@ -254,11 +283,20 @@ class Parser {
 public:
     explicit Parser(FilelistResult& result) : result_(result) {}
 
-    /// Reads one filelist. @p shown is the name used in messages,
-    /// @p referencedFrom is "parent.f:line" for nested filelists.
+    /// Reads one filelist. @p shown is the name used in messages. For nested
+    /// filelists @p referencedFrom is "parent.f:line", @p token is the path as
+    /// written there and @p containingDir is the parent filelist's directory.
     bool parseFile(const fs::path& path, const std::string& shown,
-                   const std::string& referencedFrom, const std::string& token, int depth) {
-        const auto absPath = fs::absolute(path).lexically_normal();
+                   const std::string& referencedFrom, const std::string& token,
+                   const fs::path& containingDir, int depth) {
+        std::error_code ec;
+        fs::path absPath;
+        if (!path.empty()) {
+            absPath = fs::absolute(path, ec);
+            if (!ec)
+                absPath = absPath.lexically_normal();
+        }
+
         auto openError = [&](std::string_view reason) {
             std::string message = "cannot open filelist '" + shown + "'";
             if (!referencedFrom.empty())
@@ -267,17 +305,19 @@ public:
             message += ": ";
             message += reason;
             result_.error = std::move(message);
-            if (!referencedFrom.empty() && fs::path(token).is_relative() &&
-                pathExists(fs::current_path() / token)) {
+            if (!referencedFrom.empty() && existsFromCwd(token, true)) {
                 result_.hints.push_back(
                     "'" + token + "' exists relative to the current directory, but svlens resolves "
                     "-f/-F paths inside a filelist from the directory of the filelist that "
-                    "contains them (" + displayPath(absPath.parent_path()) + ")");
+                    "contains them (" + displayPath(containingDir) + ")");
             }
             return false;
         };
 
-        std::error_code ec;
+        if (path.empty())
+            return openError("the path is empty");
+        if (ec)
+            return openError("cannot resolve it from the current directory (" + ec.message() + ")");
         if (!fs::exists(absPath, ec))
             return openError("no such file");
         if (fs::is_directory(absPath, ec))
@@ -313,6 +353,36 @@ public:
             return false;
 
         size_t cwdOnlyPaths = 0;
+        bool splitHintGiven = false;
+
+        // Resolves a path from this filelist's directory. A relative path
+        // that is missing there but exists from the current directory gets a
+        // hint about the path rule (the first one in full, the rest counted).
+        auto resolveHere = [&](std::string_view path, const std::string& location) {
+            auto resolved = resolvePath(baseDir, path);
+            if (!looksLikeGlob(path) && !pathExists(resolved) && existsFromCwd(path, false) &&
+                cwdOnlyPaths++ == 0) {
+                result_.hints.push_back(
+                    "'" + std::string(path) + "' (" + location + ") was resolved to '" + resolved +
+                    "', which does not exist, but it does exist relative to the current "
+                    "directory. svlens resolves relative paths inside a filelist from the "
+                    "directory of that filelist (" + displayPath(baseDir) +
+                    "); write the path relative to it, or use an absolute or $VARIABLE path");
+            }
+            return resolved;
+        };
+        auto resolveListHere = [&](std::string_view list, const std::string& location) {
+            std::vector<std::string> resolved;
+            for (auto part : splitList(list, ','))
+                resolved.push_back(resolveHere(part, location));
+            return resolved;
+        };
+        auto joinList = [](const std::vector<std::string>& parts) {
+            std::string joined;
+            for (const auto& part : parts)
+                joined += (joined.empty() ? "" : ",") + part;
+            return joined;
+        };
 
         for (size_t i = 0; i < tokens.size(); ++i) {
             const std::string& t = tokens[i].text;
@@ -320,24 +390,32 @@ public:
                 continue;
             const std::string location = where + ":" + std::to_string(tokens[i].line);
 
-            // Returns the joined value or consumes the next token as the value.
-            auto valueOf = [&](std::string_view option,
-                               std::optional<std::string>& joined) -> std::optional<std::string> {
-                if (joined)
-                    return joined;
-                if (i + 1 >= tokens.size()) {
+            // Returns the joined value or consumes the next token as the
+            // value. An empty value ("--std=", -D "") counts as missing.
+            auto valueOf = [&](std::optional<std::string>& joined) -> std::optional<std::string> {
+                std::string_view option = t;
+                std::optional<std::string> value;
+                if (joined) {
+                    option.remove_suffix(joined->size());
+                    if (option.ends_with('='))
+                        option.remove_suffix(1);
+                    value = std::move(joined);
+                } else if (i + 1 < tokens.size()) {
+                    value = tokens[++i].text;
+                }
+                if (!value || value->empty()) {
                     result_.error = "option '" + std::string(option) + "' in " + location +
                                     " is missing its value";
                     return std::nullopt;
                 }
-                return tokens[++i].text;
+                return value;
             };
 
             std::optional<std::string> joined;
 
             if (t.starts_with("+incdir+")) {
                 for (auto dir : splitList(std::string_view(t).substr(8), '+'))
-                    result_.include_dirs.push_back(resolvePath(baseDir, dir));
+                    result_.include_dirs.push_back(resolveHere(dir, location));
                 continue;
             }
             if (t.starts_with("+define+")) {
@@ -352,54 +430,54 @@ public:
             }
             if (matchOption(t, "-I", true, joined) ||
                 matchOption(t, "--include-directory", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                for (auto dir : splitList(*value, ','))
-                    result_.include_dirs.push_back(resolvePath(baseDir, dir));
+                for (auto& dir : resolveListHere(*value, location))
+                    result_.include_dirs.push_back(std::move(dir));
                 continue;
             }
             if (matchOption(t, "-D", true, joined) ||
                 matchOption(t, "--define-macro", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                if (!value->empty())
-                    result_.defines.push_back(*value);
+                result_.defines.push_back(std::move(*value));
                 continue;
             }
             if (matchOption(t, "--std", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                result_.language_version = *value;
+                result_.language_version = std::move(*value);
                 continue;
             }
             if (matchOption(t, "-y", false, joined) || matchOption(t, "--libdir", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                for (auto dir : splitList(*value, ','))
-                    result_.library_dirs.push_back(resolvePath(baseDir, dir));
+                for (auto& dir : resolveListHere(*value, location))
+                    result_.library_dirs.push_back(std::move(dir));
                 continue;
             }
             if (matchOption(t, "-v", false, joined) || matchOption(t, "--libfile", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                for (auto file : splitList(*value, ','))
-                    result_.library_files.push_back(resolvePath(baseDir, file));
+                for (auto& file : resolveListHere(*value, location))
+                    result_.library_files.push_back(std::move(file));
                 continue;
             }
             if (matchOption(t, "-Y", true, joined) || matchOption(t, "--libext", false, joined)) {
-                auto value = valueOf(t, joined);
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
-                result_.lib_extensions.push_back(*value);
+                result_.lib_extensions.push_back(std::move(*value));
                 continue;
             }
             if (t == "-f" || t == "-F") {
-                auto value = valueOf(t, joined);
+                joined.reset();
+                auto value = valueOf(joined);
                 if (!value)
                     return false;
                 if (depth + 1 > FilelistParser::MAX_RECURSION) {
@@ -409,7 +487,7 @@ public:
                     return false;
                 }
                 const fs::path nested = resolvePath(baseDir, *value);
-                if (!parseFile(nested, displayPath(nested), location, *value, depth + 1))
+                if (!parseFile(nested, displayPath(nested), location, *value, baseDir, depth + 1))
                     return false;
                 continue;
             }
@@ -421,35 +499,58 @@ public:
                 if (eq != std::string::npos && kPathValueOptions.contains(name)) {
                     result_.extra_args.push_back(
                         std::string(name) + "=" +
-                        resolveList(baseDir, std::string_view(t).substr(eq + 1)));
+                        joinList(resolveListHere(std::string_view(t).substr(eq + 1), location)));
                     continue;
                 }
                 result_.extra_args.push_back(t);
                 if (eq == std::string::npos &&
                     (kValueOptions.contains(name) || kPathValueOptions.contains(name))) {
-                    auto value = valueOf(t, joined);
+                    joined.reset();
+                    auto value = valueOf(joined);
                     if (!value)
                         return false;
                     result_.extra_args.push_back(kPathValueOptions.contains(name)
-                                                     ? resolveList(baseDir, *value)
-                                                     : *value);
+                                                     ? joinList(resolveListHere(*value, location))
+                                                     : std::move(*value));
                 }
                 continue;
             }
 
-            auto resolved = resolvePath(baseDir, t);
-            if (fs::path(t).is_relative() && !looksLikeGlob(t) && !pathExists(resolved) &&
-                pathExists(fs::current_path() / t)) {
-                if (cwdOnlyPaths++ == 0) {
+            // Older filelists hold one path per line and do not quote spaces.
+            // When the blank-separated pieces of such a line do not all exist
+            // but the whole line names a file, the line is that one path.
+            size_t lineEnd = i + 1;
+            while (lineEnd < tokens.size() && tokens[lineEnd].glue)
+                ++lineEnd;
+            const auto first = tokens.begin() + static_cast<std::ptrdiff_t>(i);
+            const auto last = tokens.begin() + static_cast<std::ptrdiff_t>(lineEnd);
+            const bool plainLine =
+                !tokens[i].glue && lineEnd - i > 1 &&
+                std::all_of(first, last, [](const Token& token) { return isPlainPath(token.text); });
+            if (plainLine && !std::all_of(first, last, [&](const Token& token) {
+                    return looksLikeGlob(token.text) ||
+                           pathExists(resolvePath(baseDir, token.text));
+                })) {
+                std::string whole = t;
+                for (size_t k = i + 1; k < lineEnd; ++k)
+                    whole += *tokens[k].glue + tokens[k].text;
+                if (isFile(resolvePath(baseDir, whole)) || existsFromCwd(whole, true)) {
+                    result_.source_files.push_back(resolveHere(whole, location));
+                    i = lineEnd - 1;
+                    continue;
+                }
+                if (!splitHintGiven) {
+                    splitHintGiven = true;
                     result_.hints.push_back(
-                        "'" + t + "' (" + location + ") was resolved to '" + resolved +
-                        "', which does not exist, but it does exist relative to the current "
-                        "directory. svlens resolves relative paths inside a filelist from the "
-                        "directory of that filelist (" + displayPath(baseDir) +
-                        "); write the path relative to it, or use an absolute or $VARIABLE path");
+                        "'" + whole + "' (" + location + ") was read as " +
+                        std::to_string(lineEnd - i) +
+                        " paths because blanks separate filelist entries; if it is one path "
+                        "that contains spaces, quote it (\"" + whole +
+                        "\") or write each space as '\\ '");
                 }
             }
-            result_.source_files.push_back(std::move(resolved));
+
+            result_.source_files.push_back(resolveHere(t, location));
         }
         if (cwdOnlyPaths > 1) {
             result_.hints.push_back(std::to_string(cwdOnlyPaths - 1) + " more path(s) in " + where +
@@ -468,7 +569,7 @@ private:
 FilelistResult FilelistParser::parse(const fs::path& filelist_path) {
     FilelistResult result;
     Parser parser(result);
-    parser.parseFile(filelist_path, filelist_path.string(), "", filelist_path.string(), 0);
+    parser.parseFile(filelist_path, filelist_path.string(), "", filelist_path.string(), {}, 0);
     return result;
 }
 
@@ -476,7 +577,9 @@ FilelistResult FilelistParser::parseString(const std::string& content,
                                             const fs::path& base_dir) {
     FilelistResult result;
     Parser parser(result);
-    parser.parseContent(content, fs::absolute(base_dir), "<filelist>", 0);
+    std::error_code ec;
+    const auto dir = fs::absolute(base_dir, ec);
+    parser.parseContent(content, ec ? base_dir : dir, "<filelist>", 0);
     return result;
 }
 

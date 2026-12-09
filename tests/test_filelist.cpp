@@ -483,3 +483,182 @@ TEST_CASE("Filelist parser: hint when a path only exists relative to the current
     CHECK(result.hints[0].find("'rtl/top/soc_top.sv' (rtl/filelist.f:1)") != std::string::npos);
     CHECK(result.hints[0].find("relative to the current directory") != std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups for the frontend lane: unquoted spaces, a deleted current
+// directory, hints for nested filelists and option paths, empty option values
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Filelist parser: an unquoted line with spaces is one path when that file exists",
+          "[filelist]") {
+    // v0.3.7 read one path per line, so filelists with unquoted spaces exist.
+    const std::string koreanDir = "\xEC\x84\xA4\xEA\xB3\x84 dir";      // "설계 dir"
+    const std::string koreanFile = "\xEB\x8F\x99\xEA\xB8\xB0.sv";      // "동기.sv"
+    ScratchDir dir("filelist_space_paths");
+    fs::create_directories(dir.path / "sp ace");
+    fs::create_directories(dir.path / koreanDir);
+    std::ofstream(dir.path / "sp ace" / "uart.sv") << "module uart; endmodule\n";
+    std::ofstream(dir.path / koreanDir / koreanFile) << "module sync; endmodule\n";
+    std::ofstream(dir.path / "a.sv") << "module a; endmodule\n";
+    std::ofstream(dir.path / "b.sv") << "module b; endmodule\n";
+    std::ofstream(dir.path / "list.f") << "sp ace/uart.sv\n"
+                                       << koreanDir << "/" << koreanFile << "\n"
+                                       << "  sp ace/uart.sv   # indented, with a comment\n"
+                                          "a.sv b.sv\n";
+
+    auto result = FilelistParser::parse(dir.path / "list.f");
+    REQUIRE(result.ok());
+    const std::vector<std::string> expected = {
+        under(dir.path, "sp ace/uart.sv"), under(dir.path, koreanDir + "/" + koreanFile),
+        under(dir.path, "sp ace/uart.sv"), under(dir.path, "a.sv"), under(dir.path, "b.sv")};
+    CHECK(result.source_files == expected);
+    CHECK(result.hints.empty());
+}
+
+TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at quoting",
+          "[filelist]") {
+    ScratchDir dir("filelist_space_missing");
+    std::ofstream(dir.path / "list.f") << "no such/uart.sv\nother dir/x.sv\n";
+
+    auto result = FilelistParser::parse(dir.path / "list.f");
+    REQUIRE(result.ok());
+    const std::vector<std::string> expected = {under(dir.path, "no"), under(dir.path, "such/uart.sv"),
+                                               under(dir.path, "other"), under(dir.path, "dir/x.sv")};
+    CHECK(result.source_files == expected);
+    REQUIRE(result.hints.size() == 1); // once per filelist
+    CHECK(result.hints[0].find("'no such/uart.sv' (" + (dir.path / "list.f").string() +
+                               ":1) was read as 2 paths") != std::string::npos);
+    CHECK(result.hints[0].find("quote it (\"no such/uart.sv\")") != std::string::npos);
+
+    // A line that also holds an option is never joined.
+    fs::create_directories(dir.path / "lib.sv sp");
+    std::ofstream(dir.path / "lib.sv sp" / "ace.sv") << "module x; endmodule\n";
+    auto mixed = FilelistParser::parseString("-v lib.sv sp/ace.sv\n", dir.path);
+    REQUIRE(mixed.ok());
+    CHECK(mixed.library_files.size() == 1);
+    CHECK(mixed.source_files.size() == 1);
+}
+
+TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole",
+          "[filelist]") {
+    ScratchDir dir("filelist_space_cwd");
+    fs::create_directories(dir.path / "rtl" / "sp ace");
+    std::ofstream(dir.path / "rtl" / "sp ace" / "uart.sv") << "module uart; endmodule\n";
+    std::ofstream(dir.path / "rtl" / "filelist.f") << "rtl/sp ace/uart.sv\n";
+
+    CwdGuard guard(dir.path);
+    auto result = FilelistParser::parse("rtl/filelist.f");
+    REQUIRE(result.ok());
+    REQUIRE(result.source_files.size() == 1);
+    CHECK(result.source_files[0] == under(dir.path, "rtl/rtl/sp ace/uart.sv"));
+    REQUIRE(result.hints.size() == 1);
+    CHECK(result.hints[0].find("'rtl/sp ace/uart.sv' (rtl/filelist.f:1)") != std::string::npos);
+}
+
+TEST_CASE("Filelist parser: a deleted current directory does not throw", "[filelist]") {
+    ScratchDir dir("filelist_deleted_cwd");
+    std::ofstream(dir.path / "w.sv") << "module w; endmodule\n";
+    std::ofstream(dir.path / "list.f") << "w.sv\nmissing.sv\n-I missing_inc\n";
+    std::ofstream(dir.path / "nested.f") << "w.sv\n-f missing_nested.f\n";
+    const auto doomed = dir.path / "doomed";
+    fs::create_directories(doomed);
+
+    CwdGuard guard(doomed);
+    fs::remove(doomed);
+
+    FilelistResult result;
+    REQUIRE_NOTHROW(result = FilelistParser::parse(dir.path / "list.f"));
+    REQUIRE(result.ok());
+    const std::vector<std::string> expected = {under(dir.path, "w.sv"), under(dir.path, "missing.sv")};
+    CHECK(result.source_files == expected);
+    CHECK(result.hints.empty());
+
+    REQUIRE_NOTHROW(result = FilelistParser::parse(dir.path / "nested.f"));
+    CHECK(result.error.find("cannot open filelist") != std::string::npos);
+    CHECK(result.error.find("no such file") != std::string::npos);
+
+    REQUIRE_NOTHROW(result = FilelistParser::parse("relative.f"));
+    CHECK(result.error.find("cannot open filelist 'relative.f': cannot resolve it from the current "
+                            "directory") != std::string::npos);
+}
+
+TEST_CASE("Filelist parser: an empty filelist path is an error, not a crash", "[filelist]") {
+    FilelistResult result;
+    REQUIRE_NOTHROW(result = FilelistParser::parse(""));
+    CHECK(result.error == "cannot open filelist '': the path is empty");
+}
+
+TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's directory",
+          "[filelist]") {
+    ScratchDir dir("filelist_nested_hint");
+    fs::create_directories(dir.path / "rtl" / "sub");
+    fs::create_directories(dir.path / "other");
+    std::ofstream(dir.path / "rtl" / "sub" / "sub_cwd.f") << "x.sv\n";
+    std::ofstream(dir.path / "rtl" / "nested_cwd.f") << "-f rtl/sub/sub_cwd.f\n";
+    std::ofstream(dir.path / "rtl" / "dot.f") << "-f .\n";
+    std::ofstream(dir.path / "rtl" / "other.f") << "-f other\n";
+    std::ofstream(dir.path / "rtl" / "empty.f") << "-f \"\"\n";
+
+    CwdGuard guard(dir.path);
+    auto nested = FilelistParser::parse("rtl/nested_cwd.f");
+    CHECK_FALSE(nested.ok());
+    REQUIRE(nested.hints.size() == 1);
+    CHECK(nested.hints[0].find("'rtl/sub/sub_cwd.f' exists relative to the current directory") !=
+          std::string::npos);
+    CHECK(nested.hints[0].find("contains them (rtl)") != std::string::npos);
+
+    // "-f ." names a directory; the path rule is not the problem.
+    auto dot = FilelistParser::parse("rtl/dot.f");
+    CHECK(dot.error.find("is a directory") != std::string::npos);
+    CHECK(dot.hints.empty());
+
+    // "other" exists from the current directory, but only as a directory.
+    auto other = FilelistParser::parse("rtl/other.f");
+    CHECK(other.error.find("no such file") != std::string::npos);
+    CHECK(other.hints.empty());
+
+    auto empty = FilelistParser::parse("rtl/empty.f");
+    CHECK(empty.error == "option '-f' in rtl/empty.f:1 is missing its value");
+    CHECK(empty.hints.empty());
+}
+
+TEST_CASE("Filelist parser: hint for include and library paths that only exist from the current "
+          "directory",
+          "[filelist]") {
+    ScratchDir dir("filelist_cwd_hint_options");
+    fs::create_directories(dir.path / "rtl" / "include");
+    fs::create_directories(dir.path / "rtl" / "libdir");
+    fs::create_directories(dir.path / "rtl" / "lib");
+    std::ofstream(dir.path / "rtl" / "lib" / "cells.v") << "module cell; endmodule\n";
+    std::ofstream(dir.path / "rtl" / "filelist.f") << "-I rtl/include\n"
+                                                      "+incdir+rtl/include\n"
+                                                      "-v rtl/lib/cells.v\n"
+                                                      "-y rtl/libdir\n";
+
+    CwdGuard guard(dir.path);
+    auto result = FilelistParser::parse("rtl/filelist.f");
+    REQUIRE(result.ok());
+    CHECK(result.include_dirs.front() == under(dir.path, "rtl/rtl/include"));
+    REQUIRE(result.hints.size() == 2);
+    CHECK(result.hints[0].find("'rtl/include' (rtl/filelist.f:1) was resolved to '" +
+                               under(dir.path, "rtl/rtl/include") + "'") != std::string::npos);
+    CHECK(result.hints[0].find("directory of that filelist (rtl)") != std::string::npos);
+    CHECK(result.hints[1] ==
+          "3 more path(s) in rtl/filelist.f exist only relative to the current directory");
+}
+
+TEST_CASE("Filelist parser: an empty option value is reported as missing", "[filelist]") {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"--std= w.sv\n", "--std"},
+        {"--define-macro= w.sv\n", "--define-macro"},
+        {"--include-directory=\n", "--include-directory"},
+        {"--libdir=\n", "--libdir"},
+        {"-D \"\"\n", "-D"},
+        {"--timescale \"\"\n", "--timescale"},
+    };
+    for (const auto& [content, option] : cases) {
+        INFO(content);
+        auto result = FilelistParser::parseString(content);
+        CHECK(result.error == "option '" + option + "' in <filelist>:1 is missing its value");
+    }
+}

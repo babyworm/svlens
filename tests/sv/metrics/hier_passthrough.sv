@@ -30,3 +30,18 @@ module hier_passthrough (
 );
     hier_pass6 u (.i(x), .o(y));
 endmodule
+
+// An instance array: slang slices the connections per element, and each
+// element is linked like a single instance named u[<index>].
+// Expected, top hier_inst_array: output y raw 10 (2 x {input slice, port
+// link in, not, assign, port link out}), depth 1, source_inputs 1 (x).
+module hier_inst_array (
+    input  logic [15:0] x,
+    output logic [15:0] y
+);
+    hier_inv u[1:0] (.i(x), .o(y));
+endmodule
+
+module hier_inv (input logic [7:0] i, output logic [7:0] o);
+    assign o = ~i;
+endmodule

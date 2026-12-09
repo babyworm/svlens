@@ -125,6 +125,15 @@ expect("y", raw_node_count=13, logic_depth_est=0, gate_cost_proxy=0, source_inpu
        approximate=False)
 PY
 
+run harr 0 "$M/hier_passthrough.sv" hier_inst_array --emit-raw-graph
+check harr "instance array elements are linked per element" <<'PY'
+expect("y", raw_node_count=10, logic_depth_est=1, source_inputs=1, approximate=False)
+links = sorted((n["detail"], n["output"]) for n in r["raw_graph"]["nodes"]
+               if n["detail"] in ("port_in", "port_out"))
+assert links == [("port_in", "u[0].i"), ("port_in", "u[1].i"),
+                 ("port_out", "y[15:8]"), ("port_out", "y[7:0]")], links
+PY
+
 run hcone 0 "$M/hierarchy_cone.sv" hierarchy_cone
 check hcone "submodule logic is in the parent output cone" <<'PY'
 expect("result", raw_node_count=7, logic_depth_est=2, source_inputs=2, approximate=False)

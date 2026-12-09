@@ -207,7 +207,12 @@ void TransformExtractor::visitScope(const ast::Scope& scope, const std::string& 
                 processProceduralBlock(member.as<ast::ProceduralBlockSymbol>(), instPath);
                 break;
             case ast::SymbolKind::Instance:
-                visitInstance(member.as<ast::InstanceSymbol>(), instPath);
+                visitInstance(member.as<ast::InstanceSymbol>(), instPath,
+                              symbolPath(member, instPath));
+                break;
+            case ast::SymbolKind::InstanceArray:
+                visitInstanceArray(member.as<ast::InstanceArraySymbol>(), instPath,
+                                   symbolPath(member, instPath));
                 break;
             case ast::SymbolKind::GenerateBlock: {
                 auto& block = member.as<ast::GenerateBlockSymbol>();
@@ -231,9 +236,26 @@ void TransformExtractor::visitScope(const ast::Scope& scope, const std::string& 
     evalScope_ = savedScope;
 }
 
+void TransformExtractor::visitInstanceArray(const ast::InstanceArraySymbol& array,
+                                            const std::string& parentPath,
+                                            const std::string& arrayPath) {
+    // Elements are stored from the lower index of the declared range up;
+    // each is named like a generate-array entry: u[0], u[1][2].
+    int32_t index = array.range.lower();
+    for (auto* elem : array.elements) {
+        const std::string elemPath = arrayPath + "[" + std::to_string(index++) + "]";
+        if (!elem)
+            continue;
+        if (elem->kind == ast::SymbolKind::Instance)
+            visitInstance(elem->as<ast::InstanceSymbol>(), parentPath, elemPath);
+        else if (elem->kind == ast::SymbolKind::InstanceArray)
+            visitInstanceArray(elem->as<ast::InstanceArraySymbol>(), parentPath, elemPath);
+    }
+}
+
 void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
-                                       const std::string& parentPath) {
-    const std::string childPath = symbolPath(inst, parentPath);
+                                       const std::string& parentPath,
+                                       const std::string& childPath) {
 
     // Port connections join the parent's cones to the child's: an input
     // port is driven by its actual expression, an output port drives its

@@ -61,7 +61,10 @@ private:
     };
 
     void visitScope(const slang::ast::Scope& scope, const std::string& instPath);
-    void visitInstance(const slang::ast::InstanceSymbol& inst, const std::string& parentPath);
+    void visitInstance(const slang::ast::InstanceSymbol& inst, const std::string& parentPath,
+                       const std::string& childPath);
+    void visitInstanceArray(const slang::ast::InstanceArraySymbol& array,
+                            const std::string& parentPath, const std::string& arrayPath);
 
     void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& sym,
                                  const std::string& instPath);

@@ -95,10 +95,17 @@ def _binary(binary: PathArg | None) -> str:
 
 
 def _source_args(files: Sequence[PathArg] | PathArg | None) -> list[str]:
-    # A lone path is one file, not a sequence of one-character file names.
+    # An empty string is no file at all, so the files/filelist check catches
+    # it; any other lone path is one file, not a sequence of one-character
+    # file names.
+    if isinstance(files, (str, bytes)) and not files:
+        return []
     if isinstance(files, (str, bytes, os.PathLike)):
         files = [files]
-    return [os.fsdecode(path) for path in files or ()]
+    sources = [os.fsdecode(path) for path in files or ()]
+    if "" in sources:
+        raise ValueError("files must not contain an empty path")
+    return sources
 
 
 def _check_extra_args(mode: str, extra_args: Sequence[str]) -> list[str]:
@@ -124,6 +131,32 @@ def _failure(mode: str, process: subprocess.CompletedProcess,
                        command=command)
 
 
+def _report_paths(mode: str, root: Path) -> dict[str, Path]:
+    if mode == "all":
+        return {"summary": root / "svlens_summary.json",
+                "conn": root / "conn" / "connect_report.json",
+                "cdc": root / "cdc" / "cdc_report.json",
+                "metrics": root / "metrics" / "metrics_report.json"}
+    return {mode: root / _REPORT_NAMES[mode]}
+
+
+def _remove_previous_reports(mode: str, reports: dict[str, Path]) -> None:
+    """Delete reports an earlier run left in output_dir.
+
+    Otherwise a run that fails without writing a report (for example an svlens
+    that still exits 1 on an elaboration error) would hand back the earlier
+    run's report as if it were this run's result.
+    """
+    for path in reports.values():
+        if path.is_file() or path.is_symlink():
+            try:
+                path.unlink()
+            except OSError as error:
+                raise SvlensError(f"svlens {mode}: cannot remove the previous report "
+                                  f"{path} from output_dir: {error.strerror or error}"
+                                  ) from error
+
+
 def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
          filelist: PathArg | None, top: str, binary: PathArg | None,
          extra_args: Sequence[str], timeout: float | None,
@@ -140,6 +173,9 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
                  if output_dir is None else contextlib.nullcontext(os.fspath(output_dir)))
     with directory as location:
         root = Path(location)
+        reports = _report_paths(mode, root)
+        if output_dir is not None:
+            _remove_previous_reports(mode, reports)
         command = [executable, mode, "--top", top, "-o", str(root)]
         if mode == "all":
             command += ["--conn-format", "json", "--cdc-format", "json"]
@@ -161,20 +197,19 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
             raise _failure(mode, process, command,
                            f"failed (exit {TOOL_ERROR_EXIT})")
 
-        if mode == "all":
-            reports = {"summary": root / "svlens_summary.json",
-                       "conn": root / "conn" / "connect_report.json",
-                       "cdc": root / "cdc" / "cdc_report.json",
-                       "metrics": root / "metrics" / "metrics_report.json"}
-        else:
-            reports = {mode: root / _REPORT_NAMES[mode]}
         missing = [str(path) for path in reports.values() if not path.is_file()]
         if missing:
             raise _failure(mode, process, command,
                            f"exited {process.returncode} without writing "
                            f"{', '.join(missing)}")
-        data = {name: json.loads(path.read_text(encoding="utf-8"))
-                for name, path in reports.items()}
+        data = {}
+        for name, path in reports.items():
+            try:
+                data[name] = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise _failure(mode, process, command,
+                               f"exited {process.returncode} with an unreadable "
+                               f"report {path} ({error})") from error
 
     kept = root if output_dir is not None else None
     if mode == "all":

@@ -12,9 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 import svlens
 
-# Stand-in for the svlens executable: writes the report named by FAKE_REPORT
-# into the -o directory (unless FAKE_REPORT is empty), echoes FAKE_STDERR,
-# records its argv in FAKE_ARGV, and exits with FAKE_EXIT.
+# Stand-in for the svlens executable: writes FAKE_CONTENT (default
+# {"summary": {}}) to each comma-separated report path in FAKE_REPORT under
+# the -o directory, echoes FAKE_STDERR, records its argv in FAKE_ARGV, and
+# exits with FAKE_EXIT.
 FAKE_SVLENS = textwrap.dedent(f"""\
     #!{sys.executable}
     import json, os, sys
@@ -23,11 +24,14 @@ FAKE_SVLENS = textwrap.dedent(f"""\
     Path(os.environ["FAKE_ARGV"]).write_text(json.dumps(args))
     out = Path(args[args.index("-o") + 1])
     out.mkdir(parents=True, exist_ok=True)
-    if os.environ.get("FAKE_REPORT"):
-        (out / os.environ["FAKE_REPORT"]).write_text('{{"summary": {{}}}}')
+    for name in filter(None, os.environ.get("FAKE_REPORT", "").split(",")):
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        (out / name).write_text(os.environ.get("FAKE_CONTENT", '{{"summary": {{}}}}'))
     sys.stderr.write(os.environ.get("FAKE_STDERR", ""))
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
     """)
+ALL_REPORTS = ("svlens_summary.json,conn/connect_report.json,"
+               "cdc/cdc_report.json,metrics/metrics_report.json")
 
 
 class ApiTests(unittest.TestCase):
@@ -120,9 +124,9 @@ class ExitCodeContractTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def fake(self, exit_code, report="", stderr=""):
+    def fake(self, exit_code, report="", stderr="", content='{"summary": {}}'):
         os.environ.update(FAKE_EXIT=str(exit_code), FAKE_REPORT=report,
-                          FAKE_STDERR=stderr)
+                          FAKE_STDERR=stderr, FAKE_CONTENT=content)
 
     def test_exit_255_raises_with_svlens_diagnostics(self):
         diagnostic = "rtl/bad.sv:2:16: error: expected expression\n"
@@ -159,6 +163,51 @@ class ExitCodeContractTests(unittest.TestCase):
         self.fake(0)
         with self.assertRaisesRegex(svlens.SvlensError, "exited 0 without writing"):
             svlens.cdc(["a.sv"], top="top", binary=self.binary)
+
+    def test_failed_run_never_returns_an_earlier_report_from_output_dir(self):
+        # Released svlens binaries exit 1 (not 255) on an elaboration error
+        # and write no report; the previous run's report must not stand in.
+        output = Path(self.work.name) / "reports"
+        self.fake(1, report="connect_report.json")
+        self.assertEqual(svlens.conn(["good.sv"], top="top", binary=self.binary,
+                                     output_dir=output).exit_code, 1)
+        (output / "notes.txt").write_text("kept")
+        self.fake(1, stderr="Error: elaboration reported 1 error(s)\n")
+        with self.assertRaises(svlens.SvlensError) as caught:
+            svlens.conn(["bad.sv"], top="top", binary=self.binary, output_dir=output)
+        self.assertRegex(str(caught.exception),
+                         r"exited 1 without writing \S*connect_report\.json")
+        self.assertIn("elaboration reported 1 error(s)", str(caught.exception))
+        self.assertFalse((output / "connect_report.json").exists())
+        self.assertEqual((output / "notes.txt").read_text(), "kept")
+
+    def test_all_modes_failure_never_returns_earlier_reports_from_output_dir(self):
+        output = Path(self.work.name) / "reports"
+        self.fake(0, report=ALL_REPORTS)
+        svlens.all_modes(["good.sv"], top="top", binary=self.binary, output_dir=output)
+        self.fake(1, report="svlens_summary.json")
+        with self.assertRaises(svlens.SvlensError) as caught:
+            svlens.all_modes(["bad.sv"], top="top", binary=self.binary, output_dir=output)
+        first_line = str(caught.exception).splitlines()[0]
+        for name in ("connect_report.json", "cdc_report.json", "metrics_report.json"):
+            self.assertIn(name, first_line)
+        self.assertNotIn("svlens_summary.json", first_line)
+
+    def test_unreadable_report_is_an_error(self):
+        self.fake(0, report="cdc_report.json", content="{")
+        with self.assertRaisesRegex(svlens.SvlensError,
+                                    "unreadable report .*cdc_report.json"):
+            svlens.cdc(["a.sv"], top="top", binary=self.binary)
+
+    def test_empty_files_argument_is_rejected_before_running(self):
+        self.fake(0, report="connect_report.json")
+        for files in ("", b"", []):
+            with self.subTest(files=files), self.assertRaisesRegex(
+                    ValueError, "exactly one of files or filelist"):
+                svlens.conn(files, top="top", binary=self.binary)
+        with self.assertRaisesRegex(ValueError, "empty path"):
+            svlens.conn(["a.sv", ""], top="top", binary=self.binary)
+        self.assertFalse(self.argv.exists())
 
     def test_filelist_is_passed_with_capital_f(self):
         self.fake(0, report="connect_report.json")

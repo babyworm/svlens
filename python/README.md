@@ -61,7 +61,9 @@ All four functions take the same arguments:
   `Path`. Relative paths resolve against the current working directory.
 - `filelist`: a filelist, passed to svlens as `-F <filelist>`. Paths inside
   the filelist resolve relative to the filelist's own directory, not the
-  current directory. Pass exactly one of `files` and `filelist`.
+  current directory. Pass exactly one of `files` and `filelist`; an empty
+  `files` (`[]` or `""`) counts as not passed, and an empty path inside the
+  list raises `ValueError`.
 - `top` (required): the elaboration top module.
 - `binary`: the svlens executable (see the lookup order above).
 - `extra_args`: more CLI arguments, as a list of strings, such as
@@ -75,7 +77,13 @@ All four functions take the same arguments:
 - `timeout`: seconds before the run is stopped and `SvlensError` is raised.
   The default `None` waits indefinitely.
 - `output_dir`: directory where svlens writes its reports (`-o`). It is
-  created if needed and kept after the call. Without it, svlens writes to a
+  created if needed and kept after the call. Before each run, the JSON
+  reports the call reads are deleted from it (`connect_report.json`,
+  `cdc_report.json`, or `metrics_report.json`; for `all_modes()`,
+  `svlens_summary.json` and the JSON report in each of `conn/`, `cdc/`, and
+  `metrics/`). A failed run therefore raises `SvlensError` instead of
+  returning a report left over from an earlier run. Other files in the
+  directory are not touched. Without `output_dir`, svlens writes to a
   temporary directory that is deleted before the call returns. In that case
   `all_modes()` sets every path in `summary["outputs"]` and
   `summary["reports"]` to `None` instead of returning dangling paths.
@@ -102,6 +110,6 @@ check `report.exit_code` the same way they check the CLI exit status.
 `svlens.SvlensError` is raised when svlens fails (exit 255: usage error,
 unreadable input, compilation or elaboration error, or report write failure),
 is killed, times out, cannot be found, or exits without writing the expected
-report. The message includes svlens's error output, including compiler
+report (or writes one that is not valid JSON). The message includes svlens's error output, including compiler
 diagnostics. The exception also has `returncode`, `stderr`, and `command`
 attributes. `svlens.TOOL_ERROR_EXIT` is 255.

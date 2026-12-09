@@ -7,6 +7,16 @@
 
 namespace commoncli {
 
+// Exit-code contract shared by every mode (see `svlens help <mode>`).
+// Finding counts (conn active issues, cdc violations) saturate below the
+// error code so CI can always tell "N findings" from "svlens failed".
+inline constexpr int kToolErrorExit = 255;   // usage, input, compile, or I/O error
+inline constexpr int kMaxFindingsExit = 254; // cap for count-based exit codes
+
+inline int findingsExit(size_t count) {
+    return count > static_cast<size_t>(kMaxFindingsExit) ? kMaxFindingsExit : static_cast<int>(count);
+}
+
 struct BasicCliState {
     std::string outputDir;
     bool showHelp = false;

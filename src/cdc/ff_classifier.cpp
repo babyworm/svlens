@@ -19,8 +19,13 @@
 #include "slang/ast/Statement.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/SemanticFacts.h"
+#include "slang/ast/ASTVisitor.h"
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <optional>
+#include <set>
 
 namespace sv_cdccheck {
 
@@ -150,6 +155,56 @@ static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
     return info;
 }
 
+// Bit intervals [first, second) of one variable, sorted, disjoint and merged.
+using BitIntervals = std::vector<std::pair<int64_t, int64_t>>;
+
+// Upper bound of a write to the whole variable, whatever its width.
+constexpr int64_t kAllBits = std::numeric_limits<int64_t>::max();
+
+static BitIntervals uniteBits(BitIntervals bits, const BitIntervals& more) {
+    bits.insert(bits.end(), more.begin(), more.end());
+    std::sort(bits.begin(), bits.end());
+    BitIntervals merged;
+    for (const auto& interval : bits) {
+        if (!merged.empty() && interval.first <= merged.back().second)
+            merged.back().second = std::max(merged.back().second, interval.second);
+        else
+            merged.push_back(interval);
+    }
+    return merged;
+}
+
+static BitIntervals intersectBits(const BitIntervals& a, const BitIntervals& b) {
+    BitIntervals common;
+    for (size_t i = 0, j = 0; i < a.size() && j < b.size();) {
+        const int64_t low = std::max(a[i].first, b[j].first);
+        const int64_t high = std::min(a[i].second, b[j].second);
+        if (low < high)
+            common.emplace_back(low, high);
+        if (a[i].second < b[j].second)
+            ++i;
+        else
+            ++j;
+    }
+    return common;
+}
+
+static bool coversAllBits(const BitIntervals& bits, int64_t width) {
+    return std::any_of(bits.begin(), bits.end(),
+                       [width](const auto& interval) { return interval.first <= 0 && interval.second >= width; });
+}
+
+// The bits a write to `target` sets, when it writes the whole variable (any
+// width) or a constant part of it; empty for a dynamic index.
+static BitIntervals targetBits(const slang::ast::Expression& target) {
+    if (target.kind == slang::ast::ExpressionKind::NamedValue ||
+        target.kind == slang::ast::ExpressionKind::MemberAccess)
+        return {{0, kAllBits}};
+    if (const auto span = constantBitSpan(target))
+        return {{span->lsb, span->lsb + span->width}};
+    return {};
+}
+
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
     std::string lhs_name;
@@ -157,6 +212,10 @@ struct FFAssignInfo {
     std::vector<std::string> guard_signals;
     std::string declared_path;
     int lhs_width = 0;
+    // Bits [first, second) of the variable this write copies unchanged from
+    // one signal (copiesUnchanged); kAllBits for a whole variable. nullopt
+    // when the write computes, resizes or moves bits.
+    std::optional<std::pair<int64_t, int64_t>> copied_bits;
 };
 
 static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
@@ -183,8 +242,10 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentByLHS(assignment, [&vars, &assign_infos, &guards, &memberPath, memberWidth](
-                                                     std::string lhs_name, std::vector<std::string> rhs_signals) {
+                splitAssignmentTargets(assignment, [&vars, &assign_infos, &guards, &memberPath, memberWidth](
+                                                       std::string lhs_name, std::vector<std::string> rhs_signals,
+                                                       const slang::ast::Expression& target,
+                                                       const slang::ast::Expression* rhs) {
                     if (std::find(vars.begin(), vars.end(), lhs_name) == vars.end())
                         vars.push_back(lhs_name);
                     FFAssignInfo info;
@@ -193,6 +254,11 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     info.guard_signals = guards;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
+                    if (rhs && copiesUnchanged(target, *rhs)) {
+                        const auto bits = targetBits(target);
+                        if (!bits.empty())
+                            info.copied_bits = bits.front();
+                    }
                     assign_infos.push_back(std::move(info));
                 });
             }
@@ -227,6 +293,283 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
         }
         default: break;
     }
+}
+
+// The asynchronous reset of an always block, from its sensitivity list.
+struct AsyncReset {
+    std::string path;            // eventSignalPath of the reset event
+    bool asserted_level = false; // its value while asserted: 0 for negedge
+};
+
+// A 0 or 1 constant, through conversions.
+static std::optional<bool> constantBit(const slang::ast::Expression& expr) {
+    if (const auto* value = expr.getConstant(); value && value->isInteger()) {
+        const auto bit = value->integer().as<uint64_t>();
+        return bit && *bit <= 1 ? std::optional<bool>(*bit == 1) : std::nullopt;
+    }
+    if (expr.kind == slang::ast::ExpressionKind::Conversion)
+        return constantBit(expr.as<slang::ast::ConversionExpression>().operand());
+    return std::nullopt;
+}
+
+// The value of `cond` while `reset` is asserted, when `cond` tests that
+// reset alone (`!rst_n`, `~rst_n`, `rst`, `rst_n == 1'b0`, ...).
+static std::optional<bool> valueWhileReset(const slang::ast::Expression& cond, const AsyncReset& reset) {
+    using EK = slang::ast::ExpressionKind;
+    switch (cond.kind) {
+        case EK::NamedValue:
+        case EK::HierarchicalValue:
+        case EK::MemberAccess:
+            if (cond.type && cond.type->getBitWidth() == 1 && eventSignalPath(cond) == reset.path)
+                return reset.asserted_level;
+            return std::nullopt;
+        case EK::Conversion: {
+            // Zero extension keeps a 1-bit value; sign extension does not.
+            const auto& operand = cond.as<slang::ast::ConversionExpression>().operand();
+            if (!operand.type || operand.type->isSigned())
+                return std::nullopt;
+            return valueWhileReset(operand, reset);
+        }
+        case EK::UnaryOp: {
+            const auto& unary = cond.as<slang::ast::UnaryExpression>();
+            const bool inverts = unary.op == slang::ast::UnaryOperator::LogicalNot ||
+                                 (unary.op == slang::ast::UnaryOperator::BitwiseNot && cond.type &&
+                                  cond.type->getBitWidth() == 1);
+            const auto value = inverts ? valueWhileReset(unary.operand(), reset) : std::nullopt;
+            return value ? std::optional<bool>(!*value) : std::nullopt;
+        }
+        case EK::BinaryOp: {
+            using BO = slang::ast::BinaryOperator;
+            const auto& binary = cond.as<slang::ast::BinaryExpression>();
+            const bool equal = binary.op == BO::Equality || binary.op == BO::CaseEquality;
+            if (!equal && binary.op != BO::Inequality && binary.op != BO::CaseInequality)
+                return std::nullopt;
+            auto value = valueWhileReset(binary.left(), reset);
+            auto constant = constantBit(binary.right());
+            if (!value || !constant) {
+                value = valueWhileReset(binary.right(), reset);
+                constant = constantBit(binary.left());
+            }
+            if (!value || !constant)
+                return std::nullopt;
+            return (*value == *constant) == equal;
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+// The bits of `var` that every pass through `stmt` writes. A bit some pass
+// leaves alone holds its value: it has an enable in front of its D input. A
+// write through a dynamic index sets no bit for sure. While the asynchronous
+// reset is asserted the block runs only its reset branch, so a test of that
+// reset counts only the other branch: a flop left out of a shared reset
+// branch holds while the reset is asserted and nowhere else, as a flop reset
+// to a constant does.
+static BitIntervals bitsWrittenOnEveryPass(const slang::ast::Statement& stmt, const std::string& var,
+                                           const AsyncReset* reset) {
+    using SK = slang::ast::StatementKind;
+    switch (stmt.kind) {
+        case SK::ExpressionStatement: {
+            const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+            if (expr.kind != slang::ast::ExpressionKind::Assignment)
+                return {};
+            BitIntervals written;
+            splitAssignmentTargets(expr.as<slang::ast::AssignmentExpression>(),
+                                   [&](std::string lhs_name, std::vector<std::string>,
+                                       const slang::ast::Expression& target, const slang::ast::Expression*) {
+                                       if (lhs_name == var)
+                                           written = uniteBits(std::move(written), targetBits(target));
+                                   });
+            return written;
+        }
+        case SK::Timed:
+            return bitsWrittenOnEveryPass(stmt.as<slang::ast::TimedStatement>().stmt, var, reset);
+        case SK::Block:
+            return bitsWrittenOnEveryPass(stmt.as<slang::ast::BlockStatement>().body, var, reset);
+        case SK::List: {
+            BitIntervals written;
+            for (const auto* child : stmt.as<slang::ast::StatementList>().list)
+                if (child)
+                    written = uniteBits(std::move(written), bitsWrittenOnEveryPass(*child, var, reset));
+            return written;
+        }
+        case SK::Conditional: {
+            const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            if (reset && cond.conditions.size() == 1 && !cond.conditions[0].pattern) {
+                if (const auto inReset = valueWhileReset(*cond.conditions[0].expr, *reset)) {
+                    const slang::ast::Statement* running = *inReset ? cond.ifFalse : &cond.ifTrue;
+                    return running ? bitsWrittenOnEveryPass(*running, var, reset) : BitIntervals{};
+                }
+            }
+            if (!cond.ifFalse)
+                return {};
+            return intersectBits(bitsWrittenOnEveryPass(cond.ifTrue, var, reset),
+                                 bitsWrittenOnEveryPass(*cond.ifFalse, var, reset));
+        }
+        default:
+            return {};
+    }
+}
+
+namespace {
+
+// Bit indices of one register read by a set of expressions. `whole` marks a
+// read that is not one constant bit or a constant slice.
+struct RegisterReads {
+    std::set<int64_t> bits;
+    bool whole = false;
+};
+
+// Reads of one self-shift register inside its module, split into the reads
+// of its own writes (the shift) and every other read (its consumers). Port
+// connections of child instances count; the children's bodies do not.
+class ShiftRegisterReads : public slang::ast::ASTVisitor<ShiftRegisterReads, true, true> {
+public:
+    explicit ShiftRegisterReads(const slang::ast::ValueSymbol& reg) : reg_(reg) {}
+
+    RegisterReads own;
+    RegisterReads other;
+    bool shift_shaped = true; // every own write is a constant, a plain copy, or a concat of copies and slices
+
+    void handle(const slang::ast::AssignmentExpression& assign) {
+        if (!writes(assign.left())) {
+            visitDefault(assign);
+            return;
+        }
+        const auto& rhs = assign.right();
+        std::vector<std::string> signals;
+        collectReferencedSignals(rhs, signals);
+        if (!signals.empty() && !isShiftOperand(rhs)) {
+            if (rhs.kind != slang::ast::ExpressionKind::Concatenation) {
+                shift_shaped = false;
+            } else {
+                for (const auto* operand : rhs.as<slang::ast::ConcatenationExpression>().operands())
+                    shift_shaped &= operand && isShiftOperand(*operand);
+            }
+        }
+        current_ = &own;
+        rhs.visit(*this);
+        current_ = &other;
+    }
+    void handle(const slang::ast::ElementSelectExpression& select) {
+        if (!isRegister(select.value())) {
+            visitDefault(select);
+            return;
+        }
+        const auto* index = select.selector().getConstant();
+        const auto bit = index && *index && index->isInteger() ? index->integer().as<int64_t>() : std::nullopt;
+        if (bit)
+            current_->bits.insert(*bit);
+        else
+            current_->whole = true;
+        select.selector().visit(*this);
+    }
+    void handle(const slang::ast::RangeSelectExpression& select) {
+        if (!isRegister(select.value())) {
+            visitDefault(select);
+            return;
+        }
+        const auto* left = select.left().getConstant();
+        const auto* right = select.right().getConstant();
+        const auto l = left && *left && left->isInteger() ? left->integer().as<int64_t>() : std::nullopt;
+        const auto r = right && *right && right->isInteger() ? right->integer().as<int64_t>() : std::nullopt;
+        if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple || !l || !r) {
+            current_->whole = true;
+            return;
+        }
+        for (auto b = std::min(*l, *r); b <= std::max(*l, *r); ++b)
+            current_->bits.insert(b);
+    }
+    void handle(const slang::ast::NamedValueExpression& named) {
+        if (&named.symbol == &reg_)
+            current_->whole = true;
+    }
+    void handle(const slang::ast::InstanceSymbol& inst) { inst.visitExprs(*this); }
+    // A register that is itself a port is read outside this module, where
+    // this scan cannot see which bits are used.
+    void handle(const slang::ast::PortSymbol& port) {
+        if (port.internalSymbol == &reg_)
+            other.whole = true;
+        visitDefault(port);
+    }
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        if (!block.isUninstantiated)
+            visitDefault(block);
+    }
+
+private:
+    bool isRegister(const slang::ast::Expression& expr) const {
+        return expr.kind == slang::ast::ExpressionKind::NamedValue &&
+               &expr.as<slang::ast::NamedValueExpression>().symbol == &reg_;
+    }
+    bool writes(const slang::ast::Expression& lhs) const {
+        using EK = slang::ast::ExpressionKind;
+        switch (lhs.kind) {
+            case EK::NamedValue:
+                return isRegister(lhs);
+            case EK::ElementSelect:
+                return writes(lhs.as<slang::ast::ElementSelectExpression>().value());
+            case EK::RangeSelect:
+                return writes(lhs.as<slang::ast::RangeSelectExpression>().value());
+            case EK::Concatenation: {
+                const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
+                return std::any_of(operands.begin(), operands.end(),
+                                   [&](const slang::ast::Expression* operand) { return operand && writes(*operand); });
+            }
+            default:
+                return false;
+        }
+    }
+    // A plain copy, or a constant slice of a plain value (`q[N-2:0]`).
+    static bool isShiftOperand(const slang::ast::Expression& expr) {
+        if (isPlainCopy(expr))
+            return true;
+        if (expr.kind != slang::ast::ExpressionKind::RangeSelect)
+            return false;
+        const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+        return select.getSelectionKind() == slang::ast::RangeSelectionKind::Simple && select.left().getConstant() &&
+               select.right().getConstant() && isPlainCopy(select.value());
+    }
+
+    const slang::ast::ValueSymbol& reg_;
+    RegisterReads* current_ = &other;
+};
+
+} // namespace
+
+// A self-shift register is a synchronizer, one stage per element of its
+// (outer) packed range, only when it moves its elements one place without
+// logic and nothing but the element shifted out last leaves it: its own
+// writes read the other N-1 elements, and every other read in its module
+// reads that last one. Returns N, or 0 for a deserializer read in parallel,
+// an LFSR, q <= q ^ d, or anything not read by constant index.
+static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const slang::ast::Scope& scope) {
+    const auto& type = reg.getType();
+    if (!type.isIntegral() || !type.hasFixedRange())
+        return 0;
+    const slang::ast::Scope* body = &scope;
+    while (body && body->asSymbol().kind != slang::ast::SymbolKind::InstanceBody)
+        body = body->asSymbol().getParentScope();
+    if (!body)
+        return 0;
+    ShiftRegisterReads reads(reg);
+    body->asSymbol().as<slang::ast::InstanceBodySymbol>().visit(reads);
+    const auto range = type.getFixedRange();
+    if (range.width() < 2 || !reads.shift_shaped || reads.own.whole || reads.other.whole ||
+        reads.own.bits.size() + 1 != static_cast<size_t>(range.width()))
+        return 0;
+    std::optional<int64_t> tail;
+    int missing = 0;
+    for (int64_t element = range.lower(); element <= range.upper(); ++element) {
+        if (!reads.own.bits.contains(element)) {
+            tail = element;
+            ++missing;
+        }
+    }
+    const bool tailOnly = std::all_of(reads.other.bits.begin(), reads.other.bits.end(),
+                                      [&](int64_t element) { return element == tail; });
+    return missing == 1 && tailOnly ? static_cast<int>(range.width()) : 0;
 }
 
 // Forward declarations
@@ -416,6 +759,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 clock_db.resets.push_back(std::move(reset));
             }
 
+            std::optional<AsyncReset> asyncReset;
+            if (sens.reset_is_async && !sens.reset_path.empty())
+                asyncReset = AsyncReset{sens.reset_path, sens.reset_polarity == ResetSignal::Polarity::ActiveHigh};
+
             // Collect variables assigned in this always_ff → these are FFs
             // Also collect per-variable fanin signals (RHS references)
             std::vector<std::string> assigned_vars;
@@ -461,10 +808,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // the enclosing scope so we can record the bit width.
                     // Width feeds the wide-bus-CDC rule (Ac_cdc04) in
                     // sync_verifier.
+                    const slang::ast::VariableSymbol* varSymbol = nullptr;
                     for (auto& sm : scope.members()) {
                         if (sm.kind != slang::ast::SymbolKind::Variable) continue;
                         if (std::string(sm.name) != var_name) continue;
                         auto& var = sm.as<slang::ast::VariableSymbol>();
+                        varSymbol = &var;
                         ff->location = var.location;
                         ff->declared_path = var.getHierarchicalPath();
                         auto& type = var.getType();
@@ -484,8 +833,13 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     }
 
                     // Populate fanin_signals from all assignments to this variable
+                    bool copiesOnly = true;
+                    BitIntervals copied;
                     for (auto& ai : assign_infos) {
                         if (ai.lhs_name == var_name) {
+                            copiesOnly &= ai.rhs_signals.empty() || ai.copied_bits.has_value();
+                            if (ai.copied_bits)
+                                copied = uniteBits(std::move(copied), {*ai.copied_bits});
                             for (auto& rhs : ai.rhs_signals) {
                                 if (std::find(ff->fanin_signals.begin(),
                                               ff->fanin_signals.end(),
@@ -507,6 +861,23 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // filtered) -- distinct from "fanin not collected
                     // because we didn't walk the body".
                     ff->fanin_populated = true;
+
+                    // Synchronizer stage shape: every bit written every clock
+                    // outside an asynchronous reset, each write a copy or a
+                    // constant, and every bit copied by some write (a bit only
+                    // ever set to a constant is a tie-off, not a stage): a
+                    // plain copy (plain_capture), or a shift-register
+                    // synchronizer (the SyncVerifier::isSelfShiftRegister
+                    // fanin {self, input}).
+                    const bool everyClock =
+                        inner_stmt && coversAllBits(bitsWrittenOnEveryPass(*inner_stmt, var_name,
+                                                                           asyncReset ? &*asyncReset : nullptr),
+                                                    ff->width);
+                    ff->plain_capture = everyClock && copiesOnly && coversAllBits(copied, ff->width);
+                    if (everyClock && varSymbol && ff->width >= 2 && ff->fanin_signals.size() == 2 &&
+                        std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), var_name) !=
+                            ff->fanin_signals.end())
+                        ff->shift_stages = shiftSynchronizerStages(*varSymbol, scope);
 
                     ff_nodes.push_back(std::move(ff));
                 }
@@ -586,6 +957,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->primitive_name = def_name;
                 ff->module_path = child_path;
                 ff->location = child_inst.location;
+                ff->plain_capture = true; // a flip-flop cell: D to Q, no logic svlens can see
                 ff_nodes.push_back(std::move(ff));
             } else {
                 // Recurse into child instances (non-library cells)
@@ -623,15 +995,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 }
 
 void FFClassifier::analyze() {
-    auto& root = compilation_.getRoot();
-
-    for (auto& member : root.members()) {
-        if (member.kind == slang::ast::SymbolKind::Instance) {
-            auto& inst = member.as<slang::ast::InstanceSymbol>();
-            auto& def = inst.getDefinition();
-            processInstance(inst,
-                          "", std::string(def.name), clock_db_, ff_nodes_, latch_warnings_, errors_);
-        }
+    // Only the elaborated hierarchy: root.members() also holds the
+    // placeholder instances slang builds for modules nothing instantiates
+    // (under --top, the other modules of the same file), whose flops are
+    // not in the design.
+    for (const auto* inst : compilation_.getRoot().topInstances) {
+        if (!inst)
+            continue;
+        processInstance(*inst, "", std::string(inst->getDefinition().name), clock_db_, ff_nodes_, latch_warnings_,
+                        errors_);
     }
 }
 

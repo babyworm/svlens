@@ -139,6 +139,24 @@ struct FFNode {
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
     std::string declared_path; // AST variable path for emitted signal references
+    // True when every bit of the flop is written on every clock, each write
+    // that reads a signal copies it unchanged (a whole value or one fixed
+    // bit of one, or bits from the same positions of an equally wide value,
+    // as in `q[1] <= d[1]`), and every bit is copied by some write. A reset
+    // or clear to a constant is allowed, and so is a flop left out of the
+    // branch of its block's asynchronous reset: it holds only while that
+    // reset is asserted. An enable (a pass that holds a bit), logic on the
+    // data (~q, q + 1, a ternary), moved bits or a bit tied to a constant
+    // leave it false. Library flip-flop cells are plain. Only such a flop
+    // can extend a synchronizer chain past its first two stages.
+    bool plain_capture = false;
+    // Stages of a self-shift register synchronizer (`q <= {q[N-2:0], d}`,
+    // per-element `q[i] <= q[i-1]`, or the reverse direction): N when it
+    // shifts on every clock and its module reads only the element shifted
+    // out last, as in pulp's sync.sv. 0 for any other flop, including a
+    // deserializer read in parallel, an enabled shift, or feedback through
+    // logic (q <= q ^ d). Each stage is width / N bits wide.
+    int shift_stages = 0;
 };
 
 /// Synchronizer type

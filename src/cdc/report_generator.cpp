@@ -18,11 +18,12 @@
 namespace sv_cdccheck {
 
 struct SvaSyncAssertion {
-    std::string label;
+    std::string label; // cdc_<id>_<N>ff, N = the chain's stage count (sync_stages)
     std::string clock;
     std::string disable_condition;
     // first stage sampled on the prior clock, then the receiving stage
     std::vector<std::pair<std::string, std::string>> stage_pairs;
+    size_t chain_stages = 0; // N; stage_pairs.size() + 1 stages are asserted
 };
 
 struct SvaFifoGrayAssertion {
@@ -1049,12 +1050,12 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         !isFlopChainSync(crossing.sync_type) || !crossing.dest_domain || !crossing.dest_domain->source)
         return std::nullopt;
 
-    // two_ff and three_ff have that many stages; an n_ff chain has sync_stages.
-    size_t stageCount = 2;
-    if (crossing.sync_type == SyncType::ThreeFF)
-        stageCount = 3;
-    else if (crossing.sync_type == SyncType::NFF)
-        stageCount = static_cast<size_t>(std::max(crossing.sync_stages.value_or(0), 0));
+    // The chain's counted length: sync_stages, or the length a two_ff or
+    // three_ff label implies when no count was recorded.
+    const int defaultStages = crossing.sync_type == SyncType::TwoFF     ? 2
+                              : crossing.sync_type == SyncType::ThreeFF ? 3
+                                                                        : 0;
+    const size_t stageCount = static_cast<size_t>(std::max(crossing.sync_stages.value_or(defaultStages), 0));
     if (stageCount < 2)
         return std::nullopt;
     SvaSyncAssertion assertion;
@@ -1101,11 +1102,13 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return false;
     };
     // The assertion covers the counted chain up to the first stage it cannot
-    // state as a plain transfer: an enable or other non-reset guard, a width
-    // change, a fan-out, an unnamed or unsafe path, or a loop back (a
-    // self-shift register's own edge, a flop ring). The stages before it
-    // still transfer every clock, so a chain whose count took in a later
-    // functional register keeps its check; fewer than two stages is none.
+    // state as a plain transfer: a guard other than its recognized reset (an
+    // enable, a synchronous reset), a width change, a fan-out, an unnamed or
+    // unsafe path, or a loop back (a self-shift register's own edge, a ring).
+    // The stages before it still transfer every clock, so they keep their
+    // check; fewer than two stages is none. The label always names the
+    // chain's length, so the id suffix never contradicts sync_stages;
+    // generateSVA() says in a comment when fewer stages are asserted.
     std::vector<std::string> resetConditions;
     const FFNode* prior = first;
     std::vector<const FFNode*> stages{first};
@@ -1131,7 +1134,8 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
     }
     if (stages.size() < 2)
         return std::nullopt;
-    assertion.label = "cdc_" + safe_id + "_" + std::to_string(stages.size()) + "ff";
+    assertion.chain_stages = stageCount;
+    assertion.label = "cdc_" + safe_id + "_" + std::to_string(stageCount) + "ff";
     for (size_t i = 0; i < resetConditions.size(); ++i) {
         if (i)
             assertion.disable_condition += " || ";
@@ -1321,8 +1325,10 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     if (!top_module.empty())
         out << "// Top:        " << top_module << "\n";
     out << "// Crossings:  " << result_.crossings.size() << "\n";
-    out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only,\n";
-    out << "//       over the first N stages up to an enabled, resized or fanned-out one.\n";
+    out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only;\n";
+    out << "//       N is the chain's sync_stages. Where a stage cannot be stated as a\n";
+    out << "//       plain transfer, the stages before it are checked, as the comment\n";
+    out << "//       above that assertion says.\n";
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";
@@ -1402,6 +1408,12 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             const auto reqAckAssertion = svaReqAckAssertion(result_, c, id_safe);
             const auto dataHoldAssertion = svaReqAckDataAssertion(c, id_safe);
             if (stageAssertion) {
+                const size_t asserted = stageAssertion->stage_pairs.size() + 1;
+                if (asserted < stageAssertion->chain_stages)
+                    out << "// Checks stages 1-" << asserted << " of this " << stageAssertion->chain_stages
+                        << "-stage chain: stage " << asserted + 1
+                        << " cannot be stated as a plain transfer (an enable or synchronous reset, a width "
+                           "change, fan-out or an unnamed path).\n";
                 out << "property p_" << stageAssertion->label << ";\n";
                 out << "    @(posedge " << stageAssertion->clock << ")";
                 if (!stageAssertion->disable_condition.empty())

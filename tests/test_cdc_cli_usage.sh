@@ -136,11 +136,11 @@ run shift4_label 0 --top stage_count_shift4 "$SC" -o "$W/sh4l" --format json
 file_has "$W/sh4l/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
 run shift3_label 0 --top stage_count_shift3 "$SC" -o "$W/sh3l" --format json
 file_has "$W/sh3l/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
-# An enabled register after the chain ends the assertion, not the chain's
-# whole check: the three plain stages before it are still asserted.
+# An enabled register after the chain is not a stage: the chain is the three
+# plain flops before it, and the assertion covers all three.
 run nff_enabled_tail 0 --top stage_count_enabled_tail "$U/sync_enabled_tail.sv" -o "$W/net" --format json \
     --emit-sva "$W/net/a.sva"
-file_has "$W/net/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+file_has "$W/net/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
 file_has "$W/net/cdc_report.json" '"sva_assertion_id": "cdc_INFO_1_3ff"'
 file_has "$W/net/a.sva" "cdc_INFO_1_3ff: assert property"
 file_has "$W/net/a.sva" "stage_count_enabled_tail.p1 == \$past(stage_count_enabled_tail.s2))"

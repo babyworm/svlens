@@ -10,6 +10,7 @@
 #include "slang/ast/types/Type.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace sv_cdccheck {
 
@@ -171,10 +172,13 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
 // preventing stack exhaustion on adversarial input.
 static constexpr int kMaxConcatDepth = 64;
 
+using TargetEmit = std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression&,
+                                        const slang::ast::Expression*)>;
+
 static void splitConcatPair(
     const slang::ast::Expression& lhs,
     const slang::ast::Expression& rhs,
-    const std::function<void(std::string, std::vector<std::string>)>& emit,
+    const TargetEmit& emit,
     int depth = 0)
 {
     if (depth >= kMaxConcatDepth) {
@@ -186,7 +190,7 @@ static void splitConcatPair(
         std::function<void(const slang::ast::Expression&)> broadcast =
             [&](const slang::ast::Expression& sub) {
                 if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                    emit(std::move(base), rhs_signals);
+                    emit(std::move(base), rhs_signals, sub, nullptr);
                     return;
                 }
                 if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -203,7 +207,7 @@ static void splitConcatPair(
     if (std::string base = extractLHSBaseName(lhs); !base.empty()) {
         std::vector<std::string> rhs_signals;
         collectReferencedSignals(rhs, rhs_signals);
-        emit(std::move(base), std::move(rhs_signals));
+        emit(std::move(base), std::move(rhs_signals), lhs, &rhs);
         return;
     }
 
@@ -248,7 +252,7 @@ static void splitConcatPair(
     std::function<void(const slang::ast::Expression&)> broadcast_lhs =
         [&](const slang::ast::Expression& sub) {
             if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                emit(std::move(base), rhs_signals);
+                emit(std::move(base), rhs_signals, sub, nullptr);
                 return;
             }
             if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -263,11 +267,107 @@ static void splitConcatPair(
     }
 }
 
+void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, const TargetEmit& emit) {
+    splitConcatPair(assign.left(), assign.right(), emit);
+}
+
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit)
 {
-    splitConcatPair(assign.left(), assign.right(), emit);
+    splitConcatPair(assign.left(), assign.right(),
+                    [&emit](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression&,
+                            const slang::ast::Expression*) { emit(std::move(lhs_name), std::move(rhs_signals)); });
+}
+
+bool isPlainCopy(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    switch (expr.kind) {
+        case EK::NamedValue:
+        case EK::HierarchicalValue:
+            return true;
+        case EK::MemberAccess:
+            return isPlainCopy(expr.as<slang::ast::MemberAccessExpression>().value());
+        case EK::ElementSelect: {
+            const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+            const auto* index = select.selector().getConstant();
+            return index && *index && isPlainCopy(select.value());
+        }
+        case EK::Conversion: {
+            const auto& conversion = expr.as<slang::ast::ConversionExpression>();
+            return expr.type && conversion.operand().type &&
+                   expr.type->getBitWidth() == conversion.operand().type->getBitWidth() &&
+                   isPlainCopy(conversion.operand());
+        }
+        default:
+            return false;
+    }
+}
+
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    auto constantIndex = [](const slang::ast::Expression& index) -> std::optional<int32_t> {
+        const auto* value = index.getConstant();
+        if (!value || !value->isInteger())
+            return std::nullopt;
+        return value->integer().as<int32_t>();
+    };
+    switch (expr.kind) {
+        case EK::NamedValue:
+        case EK::HierarchicalValue:
+        case EK::MemberAccess: {
+            if (!isPlainCopy(expr) || !expr.type || !expr.type->isIntegral())
+                return std::nullopt;
+            const int64_t width = expr.type->getBitWidth();
+            return BitSpan{0, width, width};
+        }
+        case EK::ElementSelect:
+        case EK::RangeSelect: {
+            const auto& value = expr.kind == EK::ElementSelect ? expr.as<slang::ast::ElementSelectExpression>().value()
+                                                               : expr.as<slang::ast::RangeSelectExpression>().value();
+            const auto outer = constantBitSpan(value);
+            if (!outer || !value.type || !value.type->hasFixedRange())
+                return std::nullopt;
+            const auto range = value.type->getFixedRange();
+            const int64_t elementWidth = outer->width / static_cast<int64_t>(range.width());
+            if (elementWidth <= 0)
+                return std::nullopt;
+            std::optional<int32_t> left;
+            std::optional<int32_t> right;
+            if (expr.kind == EK::ElementSelect) {
+                left = right = constantIndex(expr.as<slang::ast::ElementSelectExpression>().selector());
+            } else {
+                const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+                if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple)
+                    return std::nullopt;
+                left = constantIndex(select.left());
+                right = constantIndex(select.right());
+            }
+            if (!left || !right || !range.containsPoint(*left) || !range.containsPoint(*right))
+                return std::nullopt;
+            const int64_t low = std::min(range.translateIndex(*left), range.translateIndex(*right));
+            const int64_t count = std::abs(static_cast<int64_t>(*left) - *right) + 1;
+            return BitSpan{outer->lsb + low * elementWidth, count * elementWidth, outer->total};
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::NamedValue || target.kind == EK::MemberAccess)
+        return isPlainCopy(rhs);
+    const slang::ast::Expression* source = &rhs;
+    while (source->kind == EK::Conversion) {
+        const auto& operand = source->as<slang::ast::ConversionExpression>().operand();
+        if (!source->type || !operand.type || source->type->getBitWidth() != operand.type->getBitWidth())
+            return false;
+        source = &operand;
+    }
+    const auto written = constantBitSpan(target);
+    const auto read = constantBitSpan(*source);
+    return written && read && *written == *read;
 }
 
 void collectAssignments(const slang::ast::Statement& stmt,

@@ -47,11 +47,14 @@ private:
     /// more); analyze() then labels it by countSyncStages().
     SyncType detectSyncPattern(const FFNode* dest_ff) const;
 
-    /// Flop stages of the chain that starts at `first`: its own width when it
-    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus the
-    /// same-domain single-source flops that follow it. After the second
-    /// stage the chain ends where a stage also drives another flop or the
-    /// next flop has a different width.
+    /// Flop stages of the chain that starts at `first`: its shift_stages when
+    /// it is a shift-register synchronizer (`q <= {q[N-2:0], d}`, read only
+    /// at its last element), else 1, plus the same-domain single-source flops
+    /// that follow it. After the second stage the chain ends where a stage
+    /// also drives another flop or the next flop is not a plain capture of
+    /// the stage's width (an enable, logic, a resize); after a shift-register
+    /// synchronizer that width is one element. Any other self-shift register
+    /// (a deserializer, q <= q ^ d) counts 2 and ends the chain.
     int countSyncStages(const FFNode* first) const;
 
     /// `q <= {q[N-2:0], d}` signature: width >= 2 and fanin {own leaf, one other}.

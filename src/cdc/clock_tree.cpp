@@ -504,12 +504,13 @@ void ClockTreeAnalyzer::propagateGeneratedPeriods() {
 }
 
 void ClockTreeAnalyzer::autoDetectClockPorts() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance)
+    // Elaborated tops only: root.members() also holds slang's placeholder
+    // instances of modules nothing instantiates (under --top, the other
+    // modules of the same file); their ports are not design clocks.
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (!top)
             continue;
-
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
+        const auto& inst = *top;
         for (auto& port_member : inst.body.members()) {
             if (port_member.kind != slang::ast::SymbolKind::Port)
                 continue;
@@ -1081,11 +1082,9 @@ void ClockTreeAnalyzer::propagateFromRoot() {
         top_nets[src->origin_signal] = net_ptr;
     }
 
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind == slang::ast::SymbolKind::Instance) {
-            propagateInstance(member.as<slang::ast::InstanceSymbol>(), top_nets);
-        }
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            propagateInstance(*top, top_nets);
     }
 }
 
@@ -1350,11 +1349,9 @@ static bool isPLLName(const std::string& name) {
 }
 
 void ClockTreeAnalyzer::detectPLLOutputs() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectPLLOutputsInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectPLLOutputsInInstance(*top, std::string(top->name));
     }
 }
 
@@ -1469,11 +1466,9 @@ void ClockTreeAnalyzer::detectClockDividers() {
     // then trips Ac_cdc09 "clock as data" cautions).
     collectUsedClockNames();
 
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectClockDividersInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectClockDividersInInstance(*top, std::string(top->name));
     }
 }
 
@@ -1733,11 +1728,9 @@ static bool isICGName(const std::string& name) {
 }
 
 void ClockTreeAnalyzer::detectClockGates() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectClockGatesInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectClockGatesInInstance(*top, std::string(top->name));
     }
 }
 

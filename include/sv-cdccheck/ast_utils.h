@@ -4,7 +4,9 @@
 #include "slang/ast/Statement.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,5 +47,42 @@ void collectAssignments(const slang::ast::Statement& stmt,
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit);
+
+/// splitAssignmentByLHS that also passes, for each target, the LHS
+/// expression naming it (the variable, member, bit or slice written) and the
+/// RHS expression feeding it alone: the RHS or its positional slice, and
+/// nullptr when one RHS is broadcast over several targets.
+void splitAssignmentTargets(
+    const slang::ast::AssignmentExpression& assign,
+    const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
+                             const slang::ast::Expression* rhs)>& emit);
+
+/// True when @p expr copies one signal unchanged: a variable, net or struct
+/// member reference, or one constant-index bit of it, through
+/// width-preserving conversions only. Any operator, slice or dynamic index
+/// is logic and gives false.
+bool isPlainCopy(const slang::ast::Expression& expr);
+
+/// Bits [lsb, lsb + width) of a `total`-bit packed value, counted from its
+/// least significant bit.
+struct BitSpan {
+    int64_t lsb = 0;
+    int64_t width = 0;
+    int64_t total = 0;
+    bool operator==(const BitSpan&) const = default;
+};
+
+/// The bits @p expr names in its variable: all of a packed variable, net or
+/// struct member reference, or the part a constant-index bit, element or
+/// simple constant slice of one selects (selects may nest). nullopt for a
+/// dynamic index, an indexed part-select, an operator or an unpacked type.
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr);
+
+/// True when writing @p rhs to @p target copies one signal unchanged: a
+/// whole variable or member fed by a plain copy (isPlainCopy), or bits of a
+/// variable fed by the bits at the same positions of an equally wide value
+/// (`q[1] <= d[1]`, `q[3:2] <= d[3:2]`). A bit swap, a shift or a resize is
+/// not a copy.
+bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs);
 
 } // namespace sv_cdccheck

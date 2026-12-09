@@ -1066,10 +1066,12 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
     pipeline.run(*compiled.compilation);
 
     REQUIRE(!pipeline.crossings.empty());
-    bool anyTwoFF = false;
+    // No flop-chain label at all: a stage count past two would relabel a
+    // misread chain three_ff or n_ff, which a TwoFF-only check misses.
+    bool anyFlopChain = false;
     for (const auto& c : pipeline.crossings)
-        if (c.sync_type == SyncType::TwoFF) anyTwoFF = true;
-    CHECK_FALSE(anyTwoFF);
+        if (isFlopChainSync(c.sync_type)) anyFlopChain = true;
+    CHECK_FALSE(anyFlopChain);
 }
 
 TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync",
@@ -1721,7 +1723,7 @@ TEST_CASE("CDC SyncVerifier: multi-fanin dest blocks TwoFF",
     REQUIRE(!pipeline.crossings.empty());
     bool foundQaTwoFF = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type != SyncType::TwoFF) continue;
+        if (!isFlopChainSync(c.sync_type)) continue; // two_ff, three_ff or n_ff
         if (c.source_signal.find("q_a") != std::string::npos)
             foundQaTwoFF = true;
     }
@@ -1759,7 +1761,7 @@ TEST_CASE("CDC SyncVerifier: 1-bit XOR self-feedback is NOT a TwoFF chain",
     REQUIRE(!pipeline.crossings.empty());
     bool foundFalseTwoFF = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::TwoFF &&
+        if (isFlopChainSync(c.sync_type) && // two_ff, three_ff or n_ff
             c.source_signal.find("q_a") != std::string::npos)
             foundFalseTwoFF = true;
     }

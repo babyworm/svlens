@@ -243,3 +243,11 @@ add_test(NAME metrics_extraction
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_extraction.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: cdc-sync ---
+# Flop-chain SVA ids against sync_stages on the SVA fixtures; the Verilator
+# simulation in the same script stays optional (make test-sva-sim).
+add_test(NAME cdc_sva_labels
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_sva_sim.py --labels-only
+            --svlens $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

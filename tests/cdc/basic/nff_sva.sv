@@ -1,7 +1,8 @@
 // n_ff stage-transfer assertion: a 3-FF synchronizer, a pipeline flop and an
-// enabled register. svlens counts five stages (sync_type n_ff) and asserts the
-// transfer over s1 -> s2 -> s3 -> p1 (cdc_<id>_4ff); the enable on p2 ends the
-// assertion there. SVLENS_NFF_SVA_MUTATE breaks the s2 -> s3 transfer.
+// enabled register. The enable on p2 ends the chain, so svlens counts four
+// stages (sync_type n_ff, sync_stages 4) and asserts the transfer over
+// s1 -> s2 -> s3 -> p1 (cdc_<id>_4ff). SVLENS_NFF_SVA_MUTATE breaks the
+// s2 -> s3 transfer.
 
 module nff_sva_top (
     input logic clk_a,

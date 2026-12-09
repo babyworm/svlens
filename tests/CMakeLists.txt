@@ -162,3 +162,13 @@ add_test(NAME user_rules
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: packaging ---
+# Installs the build tree and runs scripts/package-release.sh; RUN_SERIAL
+# because install_smoke reconfigures the same build dir via `make install`.
+add_test(NAME packaging
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.sh
+            $<TARGET_FILE:svlens>
+            ${CMAKE_BINARY_DIR}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(packaging PROPERTIES RUN_SERIAL TRUE)

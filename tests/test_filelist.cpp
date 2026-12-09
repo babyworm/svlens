@@ -518,6 +518,9 @@ TEST_CASE("Filelist parser: an unquoted line with spaces is one path when that f
 TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at quoting",
           "[filelist]") {
     ScratchDir dir("filelist_space_missing");
+    // "no such" exists, so the line names a path with spaces whose file is
+    // missing; the hint explains why it was read as two paths.
+    fs::create_directories(dir.path / "no such");
     std::ofstream(dir.path / "list.f") << "no such/uart.sv\nother dir/x.sv\n";
 
     auto result = FilelistParser::parse(dir.path / "list.f");
@@ -537,6 +540,30 @@ TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at 
     REQUIRE(mixed.ok());
     CHECK(mixed.library_files.size() == 1);
     CHECK(mixed.source_files.size() == 1);
+}
+
+TEST_CASE("Filelist parser: two ordinary paths with one missing get no quoting hint", "[filelist]") {
+    // The hint used to fire for any split line with a missing piece, so a
+    // plain typo ("a.sv missing.sv") came with "quote it" advice as noise.
+    ScratchDir dir("filelist_space_nohint");
+    fs::create_directories(dir.path / "rtl");
+    std::ofstream(dir.path / "a.sv") << "module a; endmodule\n";
+    std::ofstream(dir.path / "rtl" / "b.sv") << "module b; endmodule\n";
+    std::ofstream(dir.path / "list.f") << "a.sv missing.sv\nrtl/b.sv rtl/gone.sv\nno such/uart.sv\n";
+
+    auto result = FilelistParser::parse(dir.path / "list.f");
+    REQUIRE(result.ok());
+    const std::vector<std::string> expected = {under(dir.path, "a.sv"),     under(dir.path, "missing.sv"),
+                                               under(dir.path, "rtl/b.sv"), under(dir.path, "rtl/gone.sv"),
+                                               under(dir.path, "no"),       under(dir.path, "such/uart.sv")};
+    CHECK(result.source_files == expected);
+    CHECK(result.hints.empty());
+
+    // A joined line that names a directory is still worth the hint.
+    fs::create_directories(dir.path / "a.sv missing.sv");
+    result = FilelistParser::parse(dir.path / "list.f");
+    REQUIRE(result.hints.size() == 1);
+    CHECK(result.hints[0].find("quote it (\"a.sv missing.sv\")") != std::string::npos);
 }
 
 TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole",

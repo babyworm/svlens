@@ -181,9 +181,19 @@ cd "$WORK/uni" || fail "cd $WORK/uni"
 run cdc "$WORK/out_uni" -f 목록.f --top missing_sync
 expect_ok "cdc -f Korean-named filelist with an unquoted space path"
 [ -f "$WORK/out_uni/cdc_report.json" ] || fail "Korean-named filelist: no CDC report was written"
-printf 'no such/cpu.sv\n' > "$WORK/uni/missing_space.f"
+# The quoting hint is given only when the joined line names something: here
+# the directory "sp dir" exists, so "sp dir/cpu.sv" is a path with a typo.
+mkdir -p "$WORK/uni/sp dir"
+printf 'sp dir/cpu.sv\n' > "$WORK/uni/missing_space.f"
 run conn "$WORK/out_uni_missing" -f missing_space.f --top missing_sync
-expect_error "missing unquoted space path" "quote it (\"no such/cpu.sv\")"
+expect_error "missing unquoted space path" "quote it (\"sp dir/cpu.sv\")"
+# Two ordinary paths with one missing: the missing file is the error, and
+# no "path with spaces" hint is added (it was noise).
+printf 'module w; endmodule\n' > "$WORK/uni/w.sv"
+printf 'w.sv nothere.sv\n' > "$WORK/uni/two_plain.f"
+run conn "$WORK/out_uni_two" -f two_plain.f --top w
+expect_error "two paths, one missing" "nothere.sv': No such file or directory"
+if grep -qF "quote it" "$WORK/err"; then fail "two paths, one missing: quoting hint given"; fi
 echo "PASS: unquoted one-per-line paths with spaces keep working"
 
 # --- a deleted current directory ends in a normal error, not an abort ------

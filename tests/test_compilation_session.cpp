@@ -167,8 +167,9 @@ TEST_CASE("CompilationSession: expands filelist library dirs and libexts into ar
 }
 
 // ---------------------------------------------------------------------------
-// Usage review regressions: filelist directives and unreadable inputs
-// (root-01, inp-01, inp-04, conn-04, conn-10, cdc-03, int-01)
+// Usage review regressions: filelist directives, unreadable inputs and the
+// rendering of compile diagnostics (root-01, root-02, inp-01, inp-03, inp-04,
+// conn-04, conn-10, cdc-02, cdc-03, metrics-14, int-01, int-02)
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -298,4 +299,62 @@ TEST_CASE("CompilationSession: hint when filelist paths only exist relative to t
     CHECK(contains(error, "could not load the input files"));
     CHECK(contains(session.diagnostics(), "hint: 'rtl/top.sv' (rtl/filelist.f:1)"));
     CHECK(contains(session.diagnostics(), "relative to the current directory"));
+}
+
+TEST_CASE("CompilationSession: syntax errors are shown with file, line and source", "[compilation]") {
+    SessionScratch dir("svlens_session_syntax");
+    auto bad = dir.write("syntax_err.sv", "module syn_err(input logic a, output logic b);\n"
+                                          "  assign b = a +;\n"
+                                          "endmodule\n");
+
+    CompilationSession session;
+    std::string error;
+    CHECK_FALSE(session.compile({"test", bad.string(), "--top", "syn_err"}, &error));
+    CHECK(error == "compilation failed with 1 error(s); see the diagnostics above");
+    CHECK(contains(session.diagnostics(), "syntax_err.sv:2:17: error: expected expression"));
+    CHECK(contains(session.diagnostics(), "  assign b = a +;"));
+}
+
+TEST_CASE("CompilationSession: an unknown --top names the module", "[compilation]") {
+    CompilationSession session;
+    std::string error;
+    CHECK_FALSE(session.compile({"test",
+                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string(),
+                                 "--top", "no_such_top"},
+                                &error));
+    CHECK(contains(error, "top module 'no_such_top' not found"));
+    CHECK(contains(session.diagnostics(), "'no_such_top'"));
+}
+
+TEST_CASE("CompilationSession: unknown modules point to --ignore-unknown-modules", "[compilation]") {
+    SessionScratch dir("svlens_session_unknown_module");
+    auto design = dir.write("undef_mod.sv", "module top_u(input logic a, output logic b);\n"
+                                            "  vendor_ip u0(.a(a), .b(b));\n"
+                                            "endmodule\n");
+
+    CompilationSession session;
+    std::string error;
+    CHECK_FALSE(session.compile({"test", design.string(), "--top", "top_u"}, &error));
+    CHECK(contains(session.diagnostics(), "error: unknown module 'vendor_ip'"));
+    CHECK(contains(session.diagnostics(), "hint: "));
+    CHECK(contains(session.diagnostics(), "--ignore-unknown-modules"));
+
+    CompilationSession blackBox;
+    CHECK(blackBox.compile({"test", design.string(), "--top", "top_u", "--ignore-unknown-modules"},
+                           &error));
+}
+
+TEST_CASE("CompilationSession: warnings are counted, not printed, when compilation fails",
+          "[compilation]") {
+    // An unknown --top leaves the real top uninstantiated, which slang also
+    // reports as a warning; only the error is rendered.
+    CompilationSession session;
+    std::string error;
+    CHECK_FALSE(session.compile({"test",
+                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string(),
+                                 "--top", "no_such_top"},
+                                &error));
+    CHECK(contains(session.diagnostics(), "error: "));
+    CHECK_FALSE(contains(session.diagnostics(), "warning:"));
+    CHECK(contains(session.diagnostics(), "note: 1 warning(s) not shown"));
 }

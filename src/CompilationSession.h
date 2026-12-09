@@ -16,8 +16,8 @@ namespace svlens {
 /// compile() expands -f/-F filelists itself (see sv_cdccheck::FilelistParser
 /// for the grammar and the path rule), hands the result to slang's Driver and
 /// elaborates. On failure it returns false with a one-line, self-explanatory
-/// message; details (slang's errors, svlens hints) have then already been
-/// written to stderr.
+/// message; the details (slang's located diagnostics, svlens hints) have then
+/// already been written to stderr and are also available from diagnostics().
 class CompilationSession {
 public:
     CompilationSession() = default;
@@ -38,7 +38,8 @@ public:
     const std::vector<std::string>& sourceFiles() const { return sourceFiles_; }
 
     /// Text that the last failed compile() printed to stderr in addition to
-    /// slang's own command-line and file-loading errors (hints).
+    /// slang's own command-line and file-loading errors: rendered compile
+    /// diagnostics, the count of warnings not shown, and hints.
     const std::string& diagnostics() const { return diagnostics_; }
 
     const slang::ast::InstanceSymbol* findTopInstance(std::string_view topName) const;
@@ -46,6 +47,7 @@ public:
 private:
     static bool fail(std::string_view message, std::string* errorMessage);
     void emit(std::string text);
+    std::string reportCompilationErrors(size_t errorCount);
 
     std::unique_ptr<slang::driver::Driver> driver_;
     std::unique_ptr<slang::ast::Compilation> compilation_;

@@ -3,7 +3,11 @@
 #include "sv-cdccheck/filelist_parser.h"
 
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
+#include <slang/diagnostics/CompilationDiags.h>
+#include <slang/diagnostics/DeclarationsDiags.h>
+#include <slang/diagnostics/DiagnosticClient.h>
 #include <slang/diagnostics/Diagnostics.h>
+#include <slang/diagnostics/TextDiagnosticClient.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -100,6 +104,41 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
     return expansion;
 }
 
+/// Passes errors (with their notes) on to slang's text client and counts the
+/// warnings it holds back, so a failed run shows what broke without the noise.
+class ErrorsOnlyClient : public slang::DiagnosticClient {
+public:
+    explicit ErrorsOnlyClient(std::shared_ptr<slang::TextDiagnosticClient> text) :
+        text_(std::move(text)) {}
+
+    void report(const slang::ReportedDiagnostic& diagnostic) override {
+        switch (diagnostic.severity) {
+            case slang::DiagnosticSeverity::Error:
+            case slang::DiagnosticSeverity::Fatal:
+                showNotes_ = true;
+                text_->report(diagnostic);
+                break;
+            case slang::DiagnosticSeverity::Note:
+                if (showNotes_)
+                    text_->report(diagnostic);
+                break;
+            case slang::DiagnosticSeverity::Warning:
+                showNotes_ = false;
+                ++heldBackWarnings_;
+                break;
+            default:
+                break;
+        }
+    }
+
+    [[nodiscard]] size_t heldBackWarnings() const { return heldBackWarnings_; }
+
+private:
+    std::shared_ptr<slang::TextDiagnosticClient> text_;
+    bool showNotes_ = false;
+    size_t heldBackWarnings_ = 0;
+};
+
 // slang prefixes command-line errors with the program name ("<name>: <msg>").
 // Naming the mode, plus ": error", makes them read like every other svlens
 // error ("svlens conn: error: unknown command line argument '-sverilog'").
@@ -114,6 +153,29 @@ std::string slangProgramName(std::string_view argv0) {
     else if (!name.starts_with("svlens"))
         name = "svlens";
     return name + ": error";
+}
+
+std::vector<std::string> requestedTops(const std::vector<std::string>& args) {
+    std::vector<std::string> tops;
+    auto addList = [&](std::string_view list) {
+        size_t start = 0;
+        while (start <= list.size()) {
+            auto end = list.find(',', start);
+            if (end == std::string_view::npos)
+                end = list.size();
+            if (end > start)
+                tops.emplace_back(list.substr(start, end - start));
+            start = end + 1;
+        }
+    };
+    for (size_t i = 1; i < args.size(); ++i) {
+        std::string_view arg = args[i];
+        if (arg == "--top" && i + 1 < args.size())
+            addList(args[++i]);
+        else if (arg.starts_with("--top="))
+            addList(arg.substr(6));
+    }
+    return tops;
 }
 
 } // namespace
@@ -132,6 +194,63 @@ void CompilationSession::emit(std::string text) {
     std::fputs(text.c_str(), stderr);
     std::fflush(stderr);
     diagnostics_ += text;
+}
+
+std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
+    auto& engine = driver_->diagEngine;
+    auto text = driver_->textDiagClient;
+    auto filter = std::make_shared<ErrorsOnlyClient>(text);
+    text->clear();
+    engine.clearClients();
+    engine.addClient(filter);
+
+    bool unknownModule = false;
+    bool invalidTop = false;
+    for (const auto& diagnostic : compilation_->getAllDiagnostics()) {
+        engine.issue(diagnostic);
+        if (!diagnostic.isError())
+            continue;
+        if (diagnostic.code == slang::diag::UnknownModule ||
+            diagnostic.code == slang::diag::UnknownInterface)
+            unknownModule = true;
+        if (diagnostic.code == slang::diag::InvalidTopModule)
+            invalidTop = true;
+    }
+
+    std::string report = text->getString();
+    if (filter->heldBackWarnings() > 0) {
+        report += "note: " + std::to_string(filter->heldBackWarnings()) +
+                  " warning(s) not shown; svlens prints only errors when compilation fails\n";
+    }
+    emit(std::move(report));
+
+    if (unknownModule) {
+        hints_.push_back(
+            "an unknown module or interface usually means its source file is missing from the "
+            "input; to treat such instances as black boxes (e.g. vendor IP without RTL), add the "
+            "slang pass-through flag --ignore-unknown-modules");
+    }
+
+    std::vector<std::string> missingTops;
+    if (invalidTop) {
+        for (const auto& name : requestedTops(expandedArgs_)) {
+            if (!findTopInstance(name))
+                missingTops.push_back(name);
+        }
+    }
+
+    const std::string summary = std::to_string(errorCount) + " error(s); see the diagnostics above";
+    if (missingTops.size() == 1)
+        return "top module '" + missingTops.front() +
+               "' not found in the compiled sources (compilation reported " + summary + ")";
+    if (!missingTops.empty()) {
+        std::string names;
+        for (const auto& name : missingTops)
+            names += (names.empty() ? "'" : ", '") + name + "'";
+        return "top modules " + names + " not found in the compiled sources (compilation reported " +
+               summary + ")";
+    }
+    return "compilation failed with " + summary;
 }
 
 bool CompilationSession::compile(const std::vector<std::string>& args,
@@ -199,8 +318,9 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
             ++errors;
     }
     if (errors) {
+        auto message = reportCompilationErrors(errors);
         compilation_.reset();
-        return failWithHints("elaboration reported " + std::to_string(errors) + " error(s)");
+        return failWithHints(std::move(message));
     }
 
     if (errorMessage)

@@ -199,3 +199,20 @@ add_test(NAME metrics_baseline
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_baseline.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: integrations ---
+# VS Code extension tests use node:test (Node 18+) and a fake vscode module;
+# they are registered only when a suitable node is available.
+find_program(SVLENS_NODE_EXECUTABLE node)
+if(SVLENS_NODE_EXECUTABLE)
+    execute_process(COMMAND ${SVLENS_NODE_EXECUTABLE} --version
+                    OUTPUT_VARIABLE _svlens_node_version
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    string(REGEX REPLACE "^v([0-9]+).*$" "\\1" _svlens_node_major "${_svlens_node_version}")
+    if(_svlens_node_major MATCHES "^[0-9]+$" AND _svlens_node_major GREATER_EQUAL 18)
+        add_test(NAME vscode_extension
+            COMMAND ${SVLENS_NODE_EXECUTABLE} --test vscode/test/report.test.js
+                    vscode/test/extension.test.js
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endif()
+endif()

@@ -302,6 +302,20 @@ TEST_CASE("ConventionChecker: empty YAML body produces default-initialized rules
 
 }
 
+TEST_CASE("ConventionChecker: invalid or ReDoS-prone regex keys are load errors", "[convention][conn-09]") {
+    // These used to load and become one INFO finding that --fail-on warn
+    // hides, which silently disabled the rule.
+    for (const std::string key : {"clock_pattern", "reset_pattern", "parameter_case_pattern", "typedef_suffix_pattern"}) {
+        auto error = loadError("conv_bad_regex", key + ": \"((\"\n");
+        INFO(error);
+        CHECK(error.find("key '" + key + "' has an invalid regex '(('") != std::string::npos);
+    }
+    auto redos = loadError("conv_redos", "reset_pattern: \"(a|b+)+$\"\n");
+    CHECK(redos.find("key 'reset_pattern' regex is rejected") != std::string::npos);
+    auto tooLong = loadError("conv_long_regex", "clock_pattern: \"" + std::string(300, 'a') + "\"\n");
+    CHECK(tooLong.find("key 'clock_pattern' regex is rejected") != std::string::npos);
+}
+
 TEST_CASE("ConventionChecker: unknown keys are errors naming the key", "[convention][conn-09]") {
     // A typo such as `inptu_prefix` used to fall back to the default
     // prefix silently, so the file did not do what its author meant.

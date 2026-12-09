@@ -91,6 +91,10 @@ expect_error "convention typo" "convention file '$T/typo_convention.yaml': unkno
 expect_error "convention wrong type" \
     "convention file '$T/badtype_convention.yaml': key 'max_line_length' must be an integer, got 'wide'" \
     "$SV" --top $TOP --convention "$T/badtype_convention.yaml"
+printf 'clock_pattern: "(("\n' >"$T/badregex_convention.yaml"
+expect_error "convention invalid regex" \
+    "convention file '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
+    "$SV" --top $TOP --convention "$T/badregex_convention.yaml" --fail-on warn
 expect_error "missing user rules" "user rules file '$T/nope.yaml': cannot be opened" \
     "$SV" --top $TOP --user-rules "$T/nope.yaml"
 expect_error "user rules typo" "user rules file '$T/typo_rules.yaml': checker #1: unknown key 'severty'" \

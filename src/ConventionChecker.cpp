@@ -85,6 +85,48 @@ const std::optional<std::regex>& altQuantRegex() {
     return re;
 }
 
+// Round 39 review (R4 H1): defensive ReDoS cap. Patterns longer than 256
+// chars or with the canonical catastrophic-backtracking signature --
+// alternation inside a group that itself has a quantifier outside, e.g.
+// `(a+|b+)+`, `(.*|x)+` -- are rejected; an adversarial convention.yaml
+// could otherwise stall the run. Plain repetitions such as `(_[a-z]+)*`
+// appear in routine clock/reset patterns and are accepted.
+bool looksLikeRedos(const std::string& pattern) {
+    if (pattern.size() > 256)
+        return true;
+    const auto& altQuant = altQuantRegex();
+    if (altQuant && std::regex_search(pattern, *altQuant))
+        return true;
+    // Three+ consecutive quantifier characters (`+++`, `***`) are never
+    // well-formed ECMAScript and serve as a cheap syntactic canary.
+    int run = 0;
+    for (char c : pattern) {
+        if (c == '+' || c == '*') {
+            if (++run >= 3)
+                return true;
+        } else {
+            run = 0;
+        }
+    }
+    return false;
+}
+
+// A pattern the checker cannot use would otherwise become an INFO finding
+// that --fail-on warn hides, silently disabling the rule: reject it here.
+void validatePattern(const std::string& path, const char* key, const std::string& pattern) {
+    if (pattern.empty())
+        return;
+    if (looksLikeRedos(pattern))
+        badConvention(path, fmt::format("key '{}' regex is rejected: longer than 256 characters or a "
+                                        "nested-quantifier (ReDoS) pattern such as (a|b+)+",
+                                        key));
+    try {
+        std::regex compiled(pattern);
+    } catch (const std::regex_error& e) {
+        badConvention(path, fmt::format("key '{}' has an invalid regex '{}': {}", key, pattern, e.what()));
+    }
+}
+
 // Observations whose scopePath is a source file, not an instance path:
 // they come from the source-text and syntax scanners and have no port.
 bool isFileScoped(StyleObservation::Kind kind) {
@@ -235,6 +277,10 @@ ConventionRules loadConventionRules(const std::string& yamlPath) {
     } catch (const YAML::Exception& e) {
         badConvention(yamlPath, std::string("malformed value: ") + e.what());
     }
+    validatePattern(yamlPath, "clock_pattern", rules.clockPattern);
+    validatePattern(yamlPath, "reset_pattern", rules.resetPattern);
+    validatePattern(yamlPath, "parameter_case_pattern", rules.parameterCasePattern);
+    validatePattern(yamlPath, "typedef_suffix_pattern", rules.typedefSuffixPattern);
     return rules;
 }
 
@@ -243,53 +289,19 @@ ConventionChecker::ConventionChecker(const ConventionRules& rules) : rules_(rule
 std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
 
-    // Round 36 lowRISC-style: pre-compile regexes once and cache.
-    // Invalid patterns are silently ignored (the check is skipped) so
-    // a malformed YAML never aborts conn analysis.  A diagnostic is
-    // emitted as exactly one CONVENTION INFO entry per pattern thanks
-    // to the `attempted` flag on the cache.
-    //
-    // Round 39 review (R4 H1): defensive ReDoS cap.  Regex patterns
-    // longer than 256 chars or containing nested-quantifier markers
-    // are rejected.  These are the canonical signature of
-    // catastrophic-backtracking patterns; an adversarial
-    // convention.yaml could otherwise stall the entire run on a
-    // pattern like `(a+)+$`.
-    auto looksLikeRedos = [](const std::string& p) {
-        // Round 39 review (R4 H1): defensive ReDoS heuristic.  We
-        // target only the canonical catastrophic-backtracking
-        // patterns — alternation inside a group that itself has a
-        // quantifier outside, e.g. `(a+|b+)+`, `(.*|x)+`, `(a|a)*`.
-        // Plain repetitions like `(_[a-z]+)*` are NOT ReDoS-prone
-        // when the inner class does not include the literal sep,
-        // and they appear in routine reset/clock patterns; flagging
-        // them would break valid configs.
-        const auto& altQuant = altQuantRegex();
-        if (altQuant && std::regex_search(p, *altQuant))
-            return true;
-        // Three+ consecutive quantifier characters (`+++`, `***`)
-        // are never well-formed ECMAScript and serve as a cheap
-        // syntactic ReDoS canary independent of the regex engine.
-        int run = 0;
-        for (char c : p) {
-            if (c == '+' || c == '*') {
-                if (++run >= 3)
-                    return true;
-            } else {
-                run = 0;
-            }
-        }
-        return false;
-    };
-
-    auto tryCompileCached = [&issues, &looksLikeRedos](const std::string& pattern, const char* label,
-                                                       CachedRegex& cache) -> const std::regex* {
+    // Round 36 lowRISC-style: pre-compile regexes once and cache. An
+    // invalid pattern skips its check and is reported as exactly one
+    // CONVENTION INFO entry thanks to the `attempted` flag on the cache.
+    // Rules loaded from YAML were already validated by
+    // loadConventionRules; this guard covers rules built in code.
+    auto tryCompileCached = [&issues](const std::string& pattern, const char* label,
+                                      CachedRegex& cache) -> const std::regex* {
         if (pattern.empty())
             return nullptr;
         if (cache.attempted)
             return cache.re ? &*cache.re : nullptr;
         cache.attempted = true;
-        if (pattern.size() > 256 || looksLikeRedos(pattern)) {
+        if (looksLikeRedos(pattern)) {
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;

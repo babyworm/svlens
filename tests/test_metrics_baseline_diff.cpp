@@ -4,9 +4,14 @@
 #include "metrics/BaselineDiff.h"
 
 #include <atomic>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -137,6 +142,43 @@ TEST_CASE("Metrics baseline: a complete report loads, skipping unrelated members
     CHECK(l.report.roots[0].logic_depth_est == 4);
     CHECK(l.report.roots[1].normalized_transform_count == 2);
     CHECK(metrics::baselineComparabilityError(l.report, "all").empty());
+}
+
+TEST_CASE("Metrics baseline: a pipe is read like a file but a device is rejected") {
+    // `--baseline <(git show main:metrics_report.json)` hands over a FIFO.
+    auto fifo = fs::temp_directory_path() /
+                ("svlens_baseline_fifo_" + std::to_string(::getpid()));
+    fs::remove(fifo);
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    const pid_t writer = ::fork();
+    REQUIRE(writer >= 0);
+    if (writer == 0) {
+        ::alarm(30); // never outlive a reader that gave up
+        const int fd = ::open(fifo.c_str(), O_WRONLY);
+        const size_t len = std::strlen(kValidReport);
+        size_t off = 0;
+        while (fd >= 0 && off < len) {
+            const ssize_t n = ::write(fd, kValidReport + off, len - off);
+            if (n <= 0) break;
+            off += static_cast<size_t>(n);
+        }
+        ::_exit(fd >= 0 && off == len ? 0 : 1);
+    }
+    BaselineReport report;
+    std::string error;
+    const bool ok = metrics::loadBaselineReport(fifo.string(), report, error);
+    if (!ok)
+        ::kill(writer, SIGKILL); // still blocked opening the FIFO
+    int status = 0;
+    ::waitpid(writer, &status, 0);
+    fs::remove(fifo);
+    INFO(error);
+    CHECK(ok);
+    CHECK(report.roots.size() == 2);
+    CHECK(WIFEXITED(status));
+
+    CHECK_FALSE(metrics::loadBaselineReport("/dev/null", report, error));
+    CHECK(error.find("character device") != std::string::npos);
 }
 
 TEST_CASE("Metrics baseline: escaped root ids decode to the names the extractor uses") {

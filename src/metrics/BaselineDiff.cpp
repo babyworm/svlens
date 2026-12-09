@@ -324,8 +324,16 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         error = "is a directory, not a metrics_report.json file";
         return false;
     }
-    if (!fs::is_regular_file(st)) {
-        error = "is not a regular file";
+    // A pipe is accepted: `--baseline <(git show main:metrics_report.json)` and
+    // `--baseline /dev/stdin` hand over a FIFO, and the JSON and report checks
+    // below reject bad content. Devices and sockets are never report files
+    // (reading /dev/zero would not end). The file is read exactly once.
+    if (!fs::is_regular_file(st) && !fs::is_fifo(st)) {
+        const char* kind = fs::is_character_file(st) ? "a character device"
+                           : fs::is_block_file(st)   ? "a block device"
+                           : fs::is_socket(st)       ? "a socket"
+                                                     : "a special file";
+        error = std::string("is ") + kind + ", not a metrics_report.json file or pipe";
         return false;
     }
 

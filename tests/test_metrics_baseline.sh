@@ -75,7 +75,8 @@ for case in "missing:$OUTDIR/nope.json:does not exist" \
             "corrupt:$OUTDIR/corrupt.json:not valid JSON" \
             "cdc_like:$OUTDIR/cdc_like.json:not a metrics report" \
             "truncated:$OUTDIR/truncated.json:not valid JSON" \
-            "dir:$OUTDIR/a_dir:directory"; do
+            "dir:$OUTDIR/a_dir:directory" \
+            "device:/dev/null:character device"; do
     IFS=: read -r name path reason <<<"$case"
     run "bad_$name" "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/bad_$name" \
         --baseline "$path" --fail-on-regression
@@ -86,6 +87,17 @@ for case in "missing:$OUTDIR/nope.json:does not exist" \
     [ ! -e "$OUTDIR/bad_$name" ] || fail "bad_$name: output directory was created"
 done
 echo "PASS: unusable --baseline exits 255 without analysis"
+
+# A pipe holding bad content is rejected like a bad file.
+run pipe_bad "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_bad" \
+    --baseline <(echo 'this is not json') --fail-on-regression
+expect_exit pipe_bad 255
+grep -q "^svlens metrics: error: --baseline '/dev/fd/[0-9]*': not valid JSON" "$OUTDIR/pipe_bad.err" ||
+    fail "pipe_bad: $(cat "$OUTDIR/pipe_bad.err")"
+run pipe_empty "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_empty" --baseline <(true)
+expect_exit pipe_empty 255
+grep -q "empty" "$OUTDIR/pipe_empty.err" || fail "pipe_empty: $(cat "$OUTDIR/pipe_empty.err")"
+echo "PASS: unusable pipe baseline exits 255"
 
 run noflag "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/noflag" --fail-on-regression
 expect_exit noflag 255
@@ -183,6 +195,22 @@ run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "
 expect_exit report_only 0
 grep -q "^Baseline comparison: 1 regressions" "$OUTDIR/report_only.out" || fail "report-only stdout"
 echo "PASS: regression without --fail-on-regression exits 0"
+
+# A pipe is a usable baseline: CI often feeds the previous report straight from
+# git, e.g. --baseline <(git show origin/main:reports/metrics_report.json).
+run pipe_same "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/pipe_same" --baseline <(cat "$BASE") --fail-on-regression
+expect_exit pipe_same 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements, raw delta +0 vs /dev/fd/[0-9]* (4 matched, 0 new, 0 removed roots)" \
+    "$OUTDIR/pipe_same.out" || fail "pipe_same stdout: $(cat "$OUTDIR/pipe_same.out") $(cat "$OUTDIR/pipe_same.err")"
+run pipe_grow "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_grow" --baseline <(cat "$BASE") --fail-on-regression
+expect_exit pipe_grow 2
+grep -q "regression: output z: raw +2" "$OUTDIR/pipe_grow.out" || fail "pipe_grow stdout"
+cat "$BASE" | run stdin_grow "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stdin_grow" \
+    --baseline /dev/stdin --fail-on-regression
+expect_exit stdin_grow 2
+grep -q "^Baseline comparison: 1 regressions.* vs /dev/stdin " "$OUTDIR/stdin_grow.out" ||
+    fail "stdin_grow stdout: $(cat "$OUTDIR/stdin_grow.out") $(cat "$OUTDIR/stdin_grow.err")"
+echo "PASS: a pipe or /dev/stdin baseline is compared like a file"
 
 # --topk on the current run does not hide regressions outside the listed roots
 run topk_cur "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/topk_cur2" --topk 1 --baseline "$BASE" --fail-on-regression

@@ -28,8 +28,8 @@ struct BaselineReport {
 };
 
 // Reads `path` and checks that it is a complete metrics report. Returns false
-// and a one-line reason in `error` when the file is missing, not a regular
-// file, empty, not valid JSON, or not a metrics report.
+// and a one-line reason in `error` when the file is missing, neither a regular
+// file nor a pipe (FIFO), empty, not valid JSON, or not a metrics report.
 bool loadBaselineReport(const std::string& path, BaselineReport& out, std::string& error);
 
 // Returns a one-line reason why `baseline` cannot be compared with a run that

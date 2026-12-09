@@ -358,3 +358,43 @@ TEST_CASE("CompilationSession: warnings are counted, not printed, when compilati
     CHECK_FALSE(contains(session.diagnostics(), "warning:"));
     CHECK(contains(session.diagnostics(), "note: 1 warning(s) not shown"));
 }
+
+TEST_CASE("CompilationSession: --cmd-ignore hint only for options that came from a filelist",
+          "[compilation]") {
+    SessionScratch dir("svlens_session_cmd_ignore_hint");
+    dir.write("w.sv", "module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
+    auto timescale = dir.write("ts.f", "--timescale 1ns/1ps\nw.sv\n");
+    auto vendor = dir.write("vendor.f", "-sverilog --timescale 1ns/1ps\nw.sv\n");
+    std::string error;
+
+    // The rejected option is on the command line, not in the filelist.
+    CompilationSession cli;
+    CHECK_FALSE(cli.compile({"svlens conn", "-f", timescale.string(), "--top", "w", "--bogus"}, &error));
+    CHECK(error == "invalid compiler option (slang's error is shown above)");
+    CHECK_FALSE(contains(cli.diagnostics(), "--cmd-ignore"));
+
+    // slang's "did you mean '--timescale'?" does not blame the filelist either.
+    CompilationSession typo;
+    CHECK_FALSE(typo.compile({"svlens conn", "-f", timescale.string(), "--timescal"}, &error));
+    CHECK_FALSE(contains(typo.diagnostics(), "--cmd-ignore"));
+
+    CompilationSession fromFilelist;
+    CHECK_FALSE(fromFilelist.compile({"svlens conn", "-f", vendor.string(), "--top", "w"}, &error));
+    CHECK(contains(fromFilelist.diagnostics(), "hint: '-sverilog' comes from a filelist"));
+    CHECK(contains(fromFilelist.diagnostics(), "--cmd-ignore"));
+}
+
+TEST_CASE("CompilationSession: unquoted filelist paths with spaces compile", "[compilation]") {
+    SessionScratch dir("svlens_session_space_path");
+    dir.write("sp ace/uart.sv", "module uart(input logic a, output logic b);\n"
+                                "  assign b = a;\nendmodule\n");
+    dir.write("top.sv", "module space_top(input logic a, output logic b);\n"
+                        "  uart u(.a(a), .b(b));\nendmodule\n");
+    auto filelist = dir.write("list.f", "top.sv\nsp ace/uart.sv\n");
+
+    CompilationSession session;
+    std::string error;
+    REQUIRE(session.compile({"svlens conn", "-f", filelist.string(), "--top", "space_top"}, &error));
+    REQUIRE(session.sourceFiles().size() == 2);
+    CHECK(fs::equivalent(session.sourceFiles()[1], dir.path / "sp ace" / "uart.sv"));
+}

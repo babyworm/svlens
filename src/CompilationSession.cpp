@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <span>
 #include <stdexcept>
 
 namespace svlens {
@@ -21,7 +22,8 @@ struct FilelistExpansion {
     std::vector<std::string> args;
     std::vector<std::string> hints;
     std::string error;
-    bool forwardedFilelistOptions = false;
+    /// Option tokens that filelists passed through to slang unchanged.
+    std::vector<std::string> forwardedOptions;
 };
 
 std::vector<std::string> languageVersions(const std::vector<std::string>& args) {
@@ -93,7 +95,10 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
                 expansion.error = std::move(fl.error);
                 return expansion;
             }
-            expansion.forwardedFilelistOptions |= !fl.extra_args.empty();
+            for (const auto& extra : fl.extra_args) {
+                if (extra.starts_with("-") || extra.starts_with("+"))
+                    expansion.forwardedOptions.push_back(extra);
+            }
             appendFilelist(fl, languages, expansion.args);
             continue;
         }
@@ -153,6 +158,32 @@ std::string slangProgramName(std::string_view argv0) {
     else if (!name.starts_with("svlens"))
         name = "svlens";
     return name + ": error";
+}
+
+/// Returns the first filelist-forwarded option that one of slang's command-line
+/// errors names (slang quotes the offending argument: "unknown command line
+/// argument '-sverilog'"), or an empty string when the errors are about other
+/// arguments, for example a typo on the svlens command line.
+std::string rejectedFilelistOption(std::span<const std::string> errors,
+                                   const std::vector<std::string>& forwarded) {
+    for (std::string_view error : errors) {
+        // The suggestion in "..., did you mean '--top'?" is not the culprit.
+        if (auto suggestion = error.find(", did you mean"); suggestion != std::string_view::npos)
+            error = error.substr(0, suggestion);
+        for (size_t open = error.find('\''); open != std::string_view::npos;) {
+            const size_t close = error.find('\'', open + 1);
+            if (close == std::string_view::npos)
+                break;
+            const auto quoted = error.substr(open + 1, close - open - 1);
+            for (const auto& option : forwarded) {
+                const std::string_view name = std::string_view(option).substr(0, option.find('='));
+                if (quoted == option || quoted == name)
+                    return option;
+            }
+            open = error.find('\'', close + 1);
+        }
+    }
+    return {};
 }
 
 std::vector<std::string> requestedTops(const std::vector<std::string>& args) {
@@ -288,11 +319,14 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
         argv.push_back(expandedArgs_[i].c_str());
 
     if (!driver_->parseCommandLine(static_cast<int>(argv.size()), argv.data())) {
-        if (expansion.forwardedFilelistOptions) {
+        const auto rejected =
+            rejectedFilelistOption(driver_->cmdLine.getErrors(), expansion.forwardedOptions);
+        if (!rejected.empty()) {
             hints_.push_back(
-                "filelist options that svlens does not handle itself are passed to slang "
-                "unchanged; to skip a simulator-only option, put --cmd-ignore "
-                "<option>,<number of values> before -f (for example --cmd-ignore -sverilog,0)");
+                "'" + rejected + "' comes from a filelist: filelist options that svlens does not "
+                "handle itself are passed to slang unchanged; to skip a simulator-only option, "
+                "put --cmd-ignore <option>,<number of values> before -f (for example "
+                "--cmd-ignore -sverilog,0)");
         }
         return failWithHints("invalid compiler option (slang's error is shown above)");
     }

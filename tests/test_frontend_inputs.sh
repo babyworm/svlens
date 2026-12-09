@@ -163,4 +163,50 @@ grep -qF "error:" "$WORK/err" && fail "--ignore-unknown-modules still reports an
 [ -d "$WORK/out_blackbox" ] || fail "--ignore-unknown-modules: no report was written"
 echo "PASS: compile diagnostics are rendered with location and hints in every mode"
 
+# --- unquoted paths with spaces, one per line (worked in v0.3.7) -------------
+mkdir -p "$P/rtl/sp ace" "$WORK/uni/설계 dir"
+cat > "$P/rtl/sp ace/cpu.sv" <<'EOF'
+module cpu(input logic clk, input logic [7:0] d, output logic [7:0] q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+EOF
+printf -- '-I include\n-D SYNTHESIS\npkg/soc_pkg.sv\ntop/soc_top.sv\nsp ace/cpu.sv\n' > "$P/rtl/fl_space.f"
+cd "$P" || fail "cd $P"
+run conn "$WORK/out_space" -f rtl/fl_space.f --top soc_top
+expect_ok "conn -f filelist with an unquoted path containing a space"
+printf 'module missing_sync(input logic a, output logic b);\n  assign b = a;\nendmodule\n' \
+    > "$WORK/uni/설계 dir/동기.sv"
+printf '설계 dir/동기.sv\n' > "$WORK/uni/목록.f"
+cd "$WORK/uni" || fail "cd $WORK/uni"
+run cdc "$WORK/out_uni" -f 목록.f --top missing_sync
+expect_ok "cdc -f Korean-named filelist with an unquoted space path"
+[ -f "$WORK/out_uni/cdc_report.json" ] || fail "Korean-named filelist: no CDC report was written"
+printf 'no such/cpu.sv\n' > "$WORK/uni/missing_space.f"
+run conn "$WORK/out_uni_missing" -f missing_space.f --top missing_sync
+expect_error "missing unquoted space path" "quote it (\"no such/cpu.sv\")"
+echo "PASS: unquoted one-per-line paths with spaces keep working"
+
+# --- a deleted current directory ends in a normal error, not an abort ------
+printf 'w.sv\nmissing.sv\n' > "$WORK/gone.f"
+mkdir -p "$WORK/gone/d"
+cd "$WORK/gone/d" || fail "cd $WORK/gone/d"
+rmdir "$WORK/gone/d"
+"$SVLENS" conn -f "$WORK/gone.f" --top w -o "$WORK/out_gone" > /dev/null 2> "$WORK/err"
+RC=$?
+[ "$RC" -ne 134 ] || fail "deleted current directory: svlens aborted"
+expect_error "deleted current directory" "missing.sv': No such file or directory"
+cd "$WORK" || fail "cd $WORK"
+echo "PASS: a deleted current directory does not crash the filelist reader"
+
+# --- the path-rule hint covers -I and the --cmd-ignore hint is targeted -----
+cd "$P" || fail "cd $P"
+printf -- '-I rtl/include\n-D SYNTHESIS\npkg/soc_pkg.sv top/soc_top.sv sub/cpu.sv\n' > "$P/rtl/fl_badinc.f"
+run conn "$WORK/out_badinc" -f rtl/fl_badinc.f --top soc_top
+expect_error "-I path relative to the current directory" "hint: 'rtl/include' (rtl/fl_badinc.f:1)"
+printf -- '--timescale 1ns/1ps\n-I include -D SYNTHESIS\npkg/soc_pkg.sv top/soc_top.sv sub/cpu.sv\n' > "$P/rtl/fl_ts.f"
+run conn "$WORK/out_bogus" -f rtl/fl_ts.f --top soc_top --bogus
+expect_error "unknown option on the command line" "unknown command line argument '--bogus'"
+grep -qF -- "--cmd-ignore" "$WORK/err" && fail "command-line typo blamed on the filelist (--cmd-ignore hint)"
+echo "PASS: -I path hint and filelist-only --cmd-ignore hint"
+
 echo "All frontend input tests passed"

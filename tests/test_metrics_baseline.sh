@@ -1,0 +1,221 @@
+#!/bin/bash
+# Baseline comparison and --fail-on-regression contract for svlens metrics.
+#   exit 0   no regression (or no --fail-on-regression)
+#   exit 2   regression with --fail-on-regression
+#   exit 255 unusable --baseline (nothing analyzed or written)
+set -euo pipefail
+
+SVLENS_BINARY="$1"
+if [ ! -x "$SVLENS_BINARY" ]; then
+    echo "FAIL: missing binary: $SVLENS_BINARY" >&2
+    exit 1
+fi
+
+OUTDIR="$(mktemp -d)"
+trap 'rm -rf "$OUTDIR"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# run <name> <args...>: runs svlens metrics, keeps stdout/stderr/exit in $OUTDIR/<name>.*
+run() {
+    local name="$1"; shift
+    set +e
+    "$SVLENS_BINARY" metrics "$@" >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err"
+    echo $? >"$OUTDIR/$name.exit"
+    set -e
+}
+exit_of() { cat "$OUTDIR/$1.exit"; }
+expect_exit() {
+    local got
+    got="$(exit_of "$1")"
+    [ "$got" -eq "$2" ] || { cat "$OUTDIR/$1.err" >&2; fail "$1: expected exit $2, got $got"; }
+}
+
+# Fixtures: one module 'rg' in several revisions.
+write_rg() {
+    local file="$1" y="$2" z="$3" extra_ports="$4" extra_logic="$5"
+    cat >"$file" <<SV
+module rg (
+    input  logic       clk,
+    input  logic [7:0] a, b, c, d,
+    output logic [7:0] y,
+    ${z:+output logic [7:0] z,}
+    ${extra_ports}
+    output logic [7:0] q
+);
+    assign y = ${y};
+    ${z:+assign z = ${z};}
+    ${extra_logic}
+    always_ff @(posedge clk) q <= a ^ b;
+endmodule
+SV
+}
+write_rg "$OUTDIR/v1.sv"      "(a + b) + (c + d)" "a & b"            "" ""
+write_rg "$OUTDIR/grow.sv"    "(a + b) + (c + d)" "(a & b) | (c ^ d)" "" ""
+write_rg "$OUTDIR/depth.sv"   "((a + b) + c) + d" "a & b"            "" ""
+write_rg "$OUTDIR/newroot.sv" "(a + b) + (c + d)" "a & b" \
+    "output logic [7:0] w," "assign w = a * b + c;"
+write_rg "$OUTDIR/newwire.sv" "(a + b) + (c + d)" "a & b" \
+    "output logic [7:0] q2," "always_ff @(posedge clk) q2 <= q;"
+write_rg "$OUTDIR/shrink.sv"  "a + b"             ""                 "" ""
+
+"$SVLENS_BINARY" metrics "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/base" >/dev/null
+BASE="$OUTDIR/base/metrics_report.json"
+
+# ============================================================
+# Unusable baselines are errors (exit 255), before any report is written
+# ============================================================
+: >"$OUTDIR/empty.json"
+echo 'this is not json' >"$OUTDIR/corrupt.json"
+echo '{"summary": {}, "crossings": []}' >"$OUTDIR/cdc_like.json"
+head -c 200 "$BASE" >"$OUTDIR/truncated.json"
+mkdir "$OUTDIR/a_dir"
+for case in "missing:$OUTDIR/nope.json:does not exist" \
+            "empty:$OUTDIR/empty.json:empty" \
+            "corrupt:$OUTDIR/corrupt.json:not valid JSON" \
+            "cdc_like:$OUTDIR/cdc_like.json:not a metrics report" \
+            "truncated:$OUTDIR/truncated.json:not valid JSON" \
+            "dir:$OUTDIR/a_dir:directory" \
+            "device:/dev/null:character device"; do
+    IFS=: read -r name path reason <<<"$case"
+    run "bad_$name" "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/bad_$name" \
+        --baseline "$path" --fail-on-regression
+    expect_exit "bad_$name" 255
+    grep -q "^svlens metrics: error: --baseline '$path'" "$OUTDIR/bad_$name.err" ||
+        fail "bad_$name: stderr does not name the baseline: $(cat "$OUTDIR/bad_$name.err")"
+    grep -q "$reason" "$OUTDIR/bad_$name.err" || fail "bad_$name: stderr lacks '$reason'"
+    [ ! -e "$OUTDIR/bad_$name" ] || fail "bad_$name: output directory was created"
+done
+echo "PASS: unusable --baseline exits 255 without analysis"
+
+# A pipe holding bad content is rejected like a bad file.
+run pipe_bad "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_bad" \
+    --baseline <(echo 'this is not json') --fail-on-regression
+expect_exit pipe_bad 255
+grep -q "^svlens metrics: error: --baseline '/dev/fd/[0-9]*': not valid JSON" "$OUTDIR/pipe_bad.err" ||
+    fail "pipe_bad: $(cat "$OUTDIR/pipe_bad.err")"
+run pipe_empty "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_empty" --baseline <(true)
+expect_exit pipe_empty 255
+grep -q "empty" "$OUTDIR/pipe_empty.err" || fail "pipe_empty: $(cat "$OUTDIR/pipe_empty.err")"
+echo "PASS: unusable pipe baseline exits 255"
+
+run noflag "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/noflag" --fail-on-regression
+expect_exit noflag 255
+grep -q "fail-on-regression requires --baseline" "$OUTDIR/noflag.err" || fail "noflag message"
+echo "PASS: --fail-on-regression without --baseline exits 255"
+
+# A baseline written with --topk lists only some roots; comparing against it
+# would make every other root look new.
+"$SVLENS_BINARY" metrics "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/base_topk" --topk 1 >/dev/null
+run topk_base "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/topk_cur" \
+    --baseline "$OUTDIR/base_topk/metrics_report.json"
+expect_exit topk_base 255
+grep -q -- "--topk 1" "$OUTDIR/topk_base.err" || fail "topk baseline message: $(cat "$OUTDIR/topk_base.err")"
+echo "PASS: --topk baseline rejected"
+
+run roots_mismatch "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/rm" --roots outputs --baseline "$BASE"
+expect_exit roots_mismatch 255
+grep -q -- "--roots all" "$OUTDIR/roots_mismatch.err" || fail "roots mismatch message"
+echo "PASS: --roots mismatch rejected"
+
+# all mode goes through the same baseline check.
+set +e
+"$SVLENS_BINARY" all "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/all_bad" \
+    --metrics-baseline "$OUTDIR/nope.json" --metrics-fail-on-regression >/dev/null 2>"$OUTDIR/all_bad.err"
+E=$?
+set -e
+[ "$E" -eq 255 ] || fail "all mode with a missing --metrics-baseline should exit 255, got $E"
+grep -q "svlens metrics: error: --baseline" "$OUTDIR/all_bad.err" || fail "all mode baseline message"
+echo "PASS: all mode rejects a missing metrics baseline"
+
+# ============================================================
+# Regression rule
+# ============================================================
+# identical design: exit 0, stdout still reports the comparison
+run same "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/same" --baseline "$BASE" --fail-on-regression
+expect_exit same 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements, raw delta +0 vs $BASE (4 matched, 0 new, 0 removed roots)" \
+    "$OUTDIR/same.out" || fail "identical run stdout: $(cat "$OUTDIR/same.out")"
+echo "PASS: identical design reports the baseline and exits 0"
+
+# matched root grows in raw count
+run grow "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/grow" --baseline "$BASE" --fail-on-regression
+expect_exit grow 2
+grep -q "regression: output z: raw +2" "$OUTDIR/grow.out" || fail "grow stdout: $(cat "$OUTDIR/grow.out")"
+grep -q "^svlens metrics: 1 root(s) regressed" "$OUTDIR/grow.err" || fail "grow stderr"
+echo "PASS: raw growth of a matched root exits 2"
+
+# same raw count, one level deeper
+run depth "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/depth" --baseline "$BASE" --fail-on-regression
+expect_exit depth 2
+python3 - "$OUTDIR/depth/metrics_report.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["baseline_diff"]
+y = next(r for r in d["root_diffs"] if r["root_id"] == "y")
+assert y["raw_delta"] == 0 and y["depth_delta"] == 1, y
+assert y["regression"] is True and y["improvement"] is False, y
+assert d["regressions"] == 1 and d["matched_roots"] == 4, d
+PY
+echo "PASS: depth growth of a matched root exits 2"
+
+# new output with logic: the baseline cannot vouch for it
+run newroot "$OUTDIR/newroot.sv" --top rg -o "$OUTDIR/newroot" --baseline "$BASE" --fail-on-regression
+expect_exit newroot 2
+python3 - "$OUTDIR/newroot/metrics_report.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["baseline_diff"]
+w = next(r for r in d["root_diffs"] if r["root_id"] == "w")
+assert w["is_new"] and w["regression"], w
+assert w["raw_delta"] > 0 and w["depth_delta"] > 0, w
+assert d["new_roots"] == 1 and d["regressions"] == 1, d
+PY
+echo "PASS: new root with logic exits 2"
+
+# new roots without logic do not regress
+run newwire "$OUTDIR/newwire.sv" --top rg -o "$OUTDIR/newwire" --baseline "$BASE" --fail-on-regression
+expect_exit newwire 0
+grep -q "0 regressions" "$OUTDIR/newwire.out" || fail "newwire stdout"
+echo "PASS: new zero-complexity roots exit 0"
+
+# shrinking and removed roots are improvements
+run shrink "$OUTDIR/shrink.sv" --top rg -o "$OUTDIR/shrink" --baseline "$BASE" --fail-on-regression
+expect_exit shrink 0
+python3 - "$OUTDIR/shrink/metrics_report.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["baseline_diff"]
+z = next(r for r in d["root_diffs"] if r["root_id"] == "z")
+assert z["is_removed"] and z["improvement"], z
+assert d["removed_roots"] == 1 and d["improvements"] == 2 and d["regressions"] == 0, d
+assert d["baseline"].endswith("base/metrics_report.json"), d
+PY
+echo "PASS: shrinking and removed roots are improvements"
+
+# without --fail-on-regression a regression is reported but exits 0
+run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "$BASE"
+expect_exit report_only 0
+grep -q "^Baseline comparison: 1 regressions" "$OUTDIR/report_only.out" || fail "report-only stdout"
+echo "PASS: regression without --fail-on-regression exits 0"
+
+# A pipe is a usable baseline: CI often feeds the previous report straight from
+# git, e.g. --baseline <(git show origin/main:reports/metrics_report.json).
+run pipe_same "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/pipe_same" --baseline <(cat "$BASE") --fail-on-regression
+expect_exit pipe_same 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements, raw delta +0 vs /dev/fd/[0-9]* (4 matched, 0 new, 0 removed roots)" \
+    "$OUTDIR/pipe_same.out" || fail "pipe_same stdout: $(cat "$OUTDIR/pipe_same.out") $(cat "$OUTDIR/pipe_same.err")"
+run pipe_grow "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/pipe_grow" --baseline <(cat "$BASE") --fail-on-regression
+expect_exit pipe_grow 2
+grep -q "regression: output z: raw +2" "$OUTDIR/pipe_grow.out" || fail "pipe_grow stdout"
+cat "$BASE" | run stdin_grow "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stdin_grow" \
+    --baseline /dev/stdin --fail-on-regression
+expect_exit stdin_grow 2
+grep -q "^Baseline comparison: 1 regressions.* vs /dev/stdin " "$OUTDIR/stdin_grow.out" ||
+    fail "stdin_grow stdout: $(cat "$OUTDIR/stdin_grow.out") $(cat "$OUTDIR/stdin_grow.err")"
+echo "PASS: a pipe or /dev/stdin baseline is compared like a file"
+
+# --topk on the current run does not hide regressions outside the listed roots
+run topk_cur "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/topk_cur2" --topk 1 --baseline "$BASE" --fail-on-regression
+expect_exit topk_cur 2
+echo "PASS: --topk on the current run still gates every root"
+
+echo ""
+echo "PASS: metrics baseline tests"

@@ -61,15 +61,17 @@ set -e
 echo "PASS: non-numeric --max-depth"
 
 # ============================================================
-# Test 6: --baseline with nonexistent file => no crash, no baseline_diff
+# Test 6: --baseline with nonexistent file => error 255, nothing written
 # ============================================================
+set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv --top simple_cone -o "$OUTDIR/e6" \
-  --baseline /nonexistent/path/report.json >/dev/null 2>&1
-python3 -c "
-import json
-r = json.load(open('$OUTDIR/e6/metrics_report.json'))
-assert 'baseline_diff' not in r, 'baseline_diff should be absent for missing baseline file'
-" || { echo "FAIL: missing baseline file should not crash" >&2; exit 1; }
+  --baseline /nonexistent/path/report.json >/dev/null 2>"$OUTDIR/e6.err"
+E=$?
+set -e
+[ "$E" -eq 255 ] || { echo "FAIL: missing baseline file should exit 255, got $E" >&2; exit 1; }
+grep -q "svlens metrics: error: --baseline '/nonexistent/path/report.json'" "$OUTDIR/e6.err" ||
+  { echo "FAIL: missing baseline message: $(cat "$OUTDIR/e6.err")" >&2; exit 1; }
+[ ! -e "$OUTDIR/e6" ] || { echo "FAIL: missing baseline should not write a report" >&2; exit 1; }
 echo "PASS: missing baseline file"
 
 # ============================================================
@@ -167,11 +169,39 @@ usage_case unknown_option "failed to parse command line" --no-such-option
 echo "PASS: usage errors exit 255 before analysis"
 
 # ============================================================
-# Test 12: help documents the exit codes and outputs
+# Test 12: output directory problems exit 255 without "Report:" lines
+# ============================================================
+out_case() {
+    local label="$1" token="$2"; shift 2
+    set +e
+    "$SVLENS_BINARY" metrics "$SC" --top simple_cone "$@" \
+        >"$OUTDIR/w_$label.out" 2>"$OUTDIR/w_$label.err"
+    local e=$?
+    set -e
+    [ "$e" -eq 255 ] || { echo "FAIL: $label: expected exit 255, got $e" >&2; exit 1; }
+    grep -q "^svlens metrics: error: .*$token" "$OUTDIR/w_$label.err" ||
+        { echo "FAIL: $label: stderr lacks '$token': $(cat "$OUTDIR/w_$label.err")" >&2; exit 1; }
+    ! grep -q "terminate called" "$OUTDIR/w_$label.err" ||
+        { echo "FAIL: $label: uncaught exception" >&2; exit 1; }
+    ! grep -q "^Report:" "$OUTDIR/w_$label.out" ||
+        { echo "FAIL: $label: printed a Report: line" >&2; exit 1; }
+}
+touch "$OUTDIR/a_file"
+out_case out_is_file "exists and is not a directory" -o "$OUTDIR/a_file"
+out_case out_under_file "cannot create output directory" -o "$OUTDIR/a_file/sub"
+# Report targets that are directories cannot be opened, even by root.
+mkdir -p "$OUTDIR/json_blocked/metrics_report.json"
+out_case json_blocked "cannot write report '.*metrics_report.json'" -o "$OUTDIR/json_blocked" --format all
+mkdir -p "$OUTDIR/md_blocked/metrics_report.md"
+out_case md_blocked "cannot write report '.*metrics_report.md'" -o "$OUTDIR/md_blocked" --format all
+echo "PASS: output directory errors exit 255"
+
+# ============================================================
+# Test 13: help documents the exit codes and outputs
 # ============================================================
 HELP="$("$SVLENS_BINARY" help metrics)"
 for token in "  2    A root regressed" "  255  Error:" "metrics_report.md" "-q, --quiet" \
-             "--format json|md|all"; do
+             "--format json|md|all" "A new root regresses"; do
     grep -Fq -- "$token" <<<"$HELP" || { echo "FAIL: metrics help lacks '$token'" >&2; exit 1; }
 done
 ! grep -Eq "^  1  " <<<"$HELP" || { echo "FAIL: metrics help still lists exit 1" >&2; exit 1; }
@@ -180,4 +210,4 @@ done
 echo "PASS: metrics help exit codes and outputs"
 
 echo ""
-echo "PASS: all 12 error/edge case tests"
+echo "PASS: all 13 error/edge case tests"

@@ -1,0 +1,285 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "MetricsCli.h"
+#include "metrics/BaselineDiff.h"
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+using metrics::BaselineReport;
+using metrics::RootMetrics;
+
+namespace {
+
+fs::path writeTemp(const std::string& content) {
+    static std::atomic<int> counter{0};
+    auto path = fs::temp_directory_path() /
+                ("svlens_baseline_" + std::to_string(::getpid()) + "_" +
+                 std::to_string(counter++) + ".json");
+    std::ofstream(path, std::ios::binary) << content;
+    return path;
+}
+
+struct Loaded {
+    bool ok = false;
+    std::string error;
+    BaselineReport report;
+};
+
+Loaded load(const std::string& content) {
+    Loaded l;
+    auto path = writeTemp(content);
+    l.ok = metrics::loadBaselineReport(path.string(), l.report, l.error);
+    fs::remove(path);
+    return l;
+}
+
+const char* kValidReport = R"({
+  "version": "1.1",
+  "tool_version": "0.4.0",
+  "top": "t",
+  "options": {"roots": "all", "topk": 0},
+  "summary": {"cones_analyzed": 2, "roots_listed": 2, "roots_truncated": false},
+  "roots": [
+    {"root_id": "y", "root_kind": "output", "raw_node_count": 6, "logic_depth_est": 4,
+     "normalized_transform_count": 4},
+    {"root_id": "z", "root_kind": "output", "raw_node_count": 2, "logic_depth_est": 2,
+     "normalized_transform_count": 2}
+  ],
+  "raw_graph": {"nodes": [{"id": 0, "inputs": ["a", "b"], "detail": "x\"y"}]}
+})";
+
+RootMetrics root(const std::string& id, const std::string& kind, uint32_t raw, uint32_t depth,
+                 uint32_t norm = 0) {
+    return RootMetrics{id, kind, raw, depth, norm};
+}
+
+BaselineReport baselineOf(std::vector<RootMetrics> roots) {
+    BaselineReport b;
+    b.path = "base.json";
+    b.roots = std::move(roots);
+    b.cones_analyzed = b.roots.size();
+    return b;
+}
+
+const metrics::RootDiff& diffFor(const metrics::BaselineDiffResult& r, const std::string& id,
+                                 const std::string& kind = "output") {
+    for (auto& d : r.root_diffs)
+        if (d.root_id == id && d.root_kind == kind) return d;
+    FAIL("no diff for " << kind << "/" << id);
+    return r.root_diffs.front();
+}
+
+} // namespace
+
+TEST_CASE("Metrics baseline: unusable files are rejected with a reason") {
+    BaselineReport report;
+    std::string error;
+
+    CHECK_FALSE(metrics::loadBaselineReport("/nonexistent/svlens/metrics_report.json", report, error));
+    CHECK(error.find("does not exist") != std::string::npos);
+
+    CHECK_FALSE(metrics::loadBaselineReport(fs::temp_directory_path().string(), report, error));
+    CHECK(error.find("directory") != std::string::npos);
+
+    auto empty = load("  \n\t ");
+    CHECK_FALSE(empty.ok);
+    CHECK(empty.error.find("empty") != std::string::npos);
+}
+
+TEST_CASE("Metrics baseline: malformed JSON is not valid JSON") {
+    for (const char* text : {"this is not json", "{\"version\": \"1.1\",}", "{\"a\": 01}",
+                             "{\"a\": \"unterminated}", "{\"a\": 1} trailing", "{\"a\": \"\\x\"}",
+                             "{\"a\": tru}", "{\"a\": [1, 2}", "{\"a\": \"\\ud800\"}"}) {
+        INFO(text);
+        auto l = load(text);
+        CHECK_FALSE(l.ok);
+        CHECK(l.error.find("not valid JSON") != std::string::npos);
+        CHECK(l.error.find("line 1") != std::string::npos);
+    }
+}
+
+TEST_CASE("Metrics baseline: valid JSON that is not a metrics report is rejected") {
+    for (const char* text : {"[1, 2]", "{\"summary\": {}, \"crossings\": []}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": {}}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\"}]}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+                             "\"root_kind\": \"output\", \"raw_node_count\": -1, \"logic_depth_est\": 0, "
+                             "\"normalized_transform_count\": 0}]}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+                             "\"root_kind\": \"output\", \"raw_node_count\": 1.5, \"logic_depth_est\": 0, "
+                             "\"normalized_transform_count\": 0}]}"}) {
+        INFO(text);
+        auto l = load(text);
+        CHECK_FALSE(l.ok);
+        CHECK(l.error.find("not a metrics report") != std::string::npos);
+    }
+    auto future = load("{\"version\": \"2.0\", \"summary\": {}, \"roots\": []}");
+    CHECK_FALSE(future.ok);
+    CHECK(future.error.find("version") != std::string::npos);
+}
+
+TEST_CASE("Metrics baseline: a complete report loads, skipping unrelated members") {
+    auto l = load(std::string("\xEF\xBB\xBF") + kValidReport);
+    REQUIRE(l.ok);
+    CHECK(l.report.root_selection == "all");
+    CHECK(l.report.topk == 0);
+    CHECK_FALSE(l.report.roots_truncated);
+    CHECK(l.report.cones_analyzed == 2);
+    REQUIRE(l.report.roots.size() == 2);
+    CHECK(l.report.roots[0].root_id == "y");
+    CHECK(l.report.roots[0].raw_node_count == 6);
+    CHECK(l.report.roots[0].logic_depth_est == 4);
+    CHECK(l.report.roots[1].normalized_transform_count == 2);
+    CHECK(metrics::baselineComparabilityError(l.report, "all").empty());
+}
+
+TEST_CASE("Metrics baseline: escaped root ids decode to the names the extractor uses") {
+    auto l = load(R"({"version": "1.1", "summary": {}, "roots": [
+        {"root_id": "a\u003cb\"c\\d\/e", "root_kind": "output", "raw_node_count": 1,
+         "logic_depth_est": 1, "normalized_transform_count": 1},
+        {"root_id": "\ud83d\ude00\u00e9", "root_kind": "ff_d", "raw_node_count": 0,
+         "logic_depth_est": 0, "normalized_transform_count": 0}]})");
+    REQUIRE(l.ok);
+    CHECK(l.report.roots[0].root_id == "a<b\"c\\d/e");
+    CHECK(l.report.roots[1].root_id == "\xF0\x9F\x98\x80\xC3\xA9");
+    CHECK(l.report.root_selection.empty()); // reports before options.roots stay comparable
+    CHECK(metrics::baselineComparabilityError(l.report, "outputs").empty());
+}
+
+TEST_CASE("Metrics baseline: --topk and --roots mismatches make a baseline incomparable") {
+    auto flagged = load(R"({"version": "1.1", "options": {"roots": "all", "topk": 1},
+        "summary": {"cones_analyzed": 2, "roots_truncated": true}, "roots": [
+        {"root_id": "y", "root_kind": "output", "raw_node_count": 6, "logic_depth_est": 4,
+         "normalized_transform_count": 4}]})");
+    REQUIRE(flagged.ok);
+    CHECK(flagged.report.roots_truncated);
+    auto why = metrics::baselineComparabilityError(flagged.report, "all");
+    CHECK(why.find("--topk 1") != std::string::npos);
+    CHECK(why.find("1 of 2") != std::string::npos);
+
+    // No roots_truncated flag, but fewer roots than the summary counted.
+    auto counted = load(R"({"version": "1.1", "summary": {"cones_analyzed": 3}, "roots": [
+        {"root_id": "y", "root_kind": "output", "raw_node_count": 6, "logic_depth_est": 4,
+         "normalized_transform_count": 4}]})");
+    REQUIRE(counted.ok);
+    CHECK(counted.report.roots_truncated);
+    CHECK_FALSE(metrics::baselineComparabilityError(counted.report, "all").empty());
+
+    auto outputsOnly = load(R"({"version": "1.1", "options": {"roots": "outputs", "topk": 0},
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(outputsOnly.ok);
+    CHECK(metrics::baselineComparabilityError(outputsOnly.report, "outputs").empty());
+    CHECK(metrics::baselineComparabilityError(outputsOnly.report, "all").find("--roots outputs") !=
+          std::string::npos);
+}
+
+TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {
+    auto base = baselineOf({root("y", "output", 6, 4, 4), root("z", "output", 2, 2, 2),
+                            root("d", "output", 3, 2, 3), root("n", "output", 5, 3, 5)});
+    auto r = metrics::computeBaselineDiff(base, {root("y", "output", 8, 4, 5),   // raw grows
+                                                 root("z", "output", 2, 3, 2),   // depth grows
+                                                 root("d", "output", 2, 3, 2),   // raw shrinks, depth grows
+                                                 root("n", "output", 5, 3, 4)}); // norm only
+    CHECK(r.has_baseline);
+    CHECK(r.baseline_path == "base.json");
+    CHECK(r.matched_roots == 4);
+    CHECK(r.regressions == 3);
+    CHECK(r.improvements == 0);
+    CHECK(diffFor(r, "y").regression);
+    CHECK(diffFor(r, "z").regression);
+    CHECK(diffFor(r, "z").depth_delta == 1);
+    CHECK(diffFor(r, "d").regression);
+    CHECK_FALSE(diffFor(r, "d").improvement);
+    CHECK_FALSE(diffFor(r, "n").regression);
+    CHECK_FALSE(diffFor(r, "n").improvement);
+    CHECK(r.total_raw_delta == 1);
+}
+
+TEST_CASE("Metrics baseline diff: new roots with logic regress, removed roots improve") {
+    auto base = baselineOf({root("y", "output", 6, 4, 4), root("gone", "output", 3, 2, 3)});
+    auto r = metrics::computeBaselineDiff(base, {root("y", "output", 5, 4, 4),
+                                                 root("w", "output", 3, 3, 3),
+                                                 root("q2", "output", 0, 0, 0)});
+    CHECK(r.matched_roots == 1);
+    CHECK(r.new_roots == 2);
+    CHECK(r.removed_roots == 1);
+    CHECK(r.regressions == 1);
+    CHECK(r.improvements == 2); // y shrank, gone was removed
+
+    auto& w = diffFor(r, "w");
+    CHECK(w.is_new);
+    CHECK(w.regression);
+    CHECK(w.raw_delta == 3);
+    CHECK(w.depth_delta == 3);
+
+    auto& q2 = diffFor(r, "q2");
+    CHECK(q2.is_new);
+    CHECK_FALSE(q2.regression);
+
+    auto& gone = diffFor(r, "gone");
+    CHECK(gone.is_removed);
+    CHECK(gone.improvement);
+    CHECK(gone.raw_delta == -3);
+    CHECK(diffFor(r, "y").improvement);
+}
+
+TEST_CASE("Metrics baseline diff: roots match on kind and id, repeated keys pair in order") {
+    auto base = baselineOf({root("q", "ff_d", 2, 2), root("x", "output", 1, 1),
+                            root("x", "output", 4, 2)});
+    auto r = metrics::computeBaselineDiff(base, {root("q", "output", 2, 2),
+                                                 root("x", "output", 1, 1),
+                                                 root("x", "output", 4, 2)});
+    CHECK(r.matched_roots == 2);
+    CHECK(r.regressions == 1); // output/q is new with logic
+    CHECK(diffFor(r, "q", "output").is_new);
+    CHECK(diffFor(r, "q", "ff_d").is_removed);
+    for (auto& d : r.root_diffs)
+        if (d.root_id == "x") CHECK(d.raw_delta == 0);
+}
+
+TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
+    auto parse = [](std::vector<const char*> args) {
+        args.insert(args.begin(), "svlens-metrics");
+        std::vector<std::string> compilationArgs;
+        return metrics::parseMetricsArgs(static_cast<int>(args.size()), args.data(),
+                                         compilationArgs);
+    };
+
+    CHECK(parse({"--topk", "3"}).topK == 3);
+    CHECK(parse({"--topk", "3"}).parseError.empty());
+    for (auto bad : {"10abc", "1.5", "0", "-2", "", "99999999999"}) {
+        INFO(bad);
+        CHECK_FALSE(parse({"--topk", bad}).parseError.empty());
+        CHECK_FALSE(parse({"--max-depth", bad}).parseError.empty());
+    }
+    CHECK(parse({"--topk"}).parseError == "--topk requires a value");
+    CHECK(parse({"--baseline", "--fail-on-regression"}).parseError.find("requires a value") !=
+          std::string::npos);
+    CHECK(parse({"--topk", "1", "--topk", "2"}).parseError.find("more than once") !=
+          std::string::npos);
+    CHECK(parse({"-o", "a", "--output", "b"}).parseError.find("--output was given more than once") !=
+          std::string::npos);
+}
+
+TEST_CASE("Metrics CLI: --format all is an alias of both, and -q is accepted") {
+    std::vector<std::string> compilationArgs;
+    const char* argv[] = {"svlens-metrics", "--format", "all", "-q", "--top", "t", "x.sv"};
+    auto opts = metrics::parseMetricsArgs(7, argv, compilationArgs);
+    CHECK(opts.parseError.empty());
+    CHECK(opts.quiet);
+    CHECK(metrics::wantsJsonReport(opts));
+    CHECK(metrics::wantsMarkdownReport(opts));
+    CHECK(compilationArgs == std::vector<std::string>{"slang", "--top", "t", "x.sv"});
+
+    opts.format = "both";
+    CHECK(metrics::wantsJsonReport(opts));
+    CHECK(metrics::wantsMarkdownReport(opts));
+    opts.format = "md";
+    CHECK_FALSE(metrics::wantsJsonReport(opts));
+}

@@ -2,36 +2,73 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace metrics {
 
+// Per-root numbers that the baseline comparison looks at. Roots are matched
+// on (root_kind, root_id); repeated keys are paired in report order.
+struct RootMetrics {
+    std::string root_id;
+    std::string root_kind;
+    uint32_t raw_node_count = 0;
+    uint32_t logic_depth_est = 0;
+    uint32_t normalized_transform_count = 0;
+};
+
+// A previous metrics_report.json, validated and reduced to what the diff needs.
+struct BaselineReport {
+    std::string path;
+    std::string root_selection;     // options.roots; empty for reports that predate it
+    int64_t topk = 0;               // options.topk; 0 = every root was listed
+    bool roots_truncated = false;   // summary.roots_truncated, or fewer roots than cones_analyzed
+    uint64_t cones_analyzed = 0;    // summary.cones_analyzed (whole design)
+    std::vector<RootMetrics> roots;
+};
+
+// Reads `path` and checks that it is a complete metrics report. Returns false
+// and a one-line reason in `error` when the file is missing, not a regular
+// file, empty, not valid JSON, or not a metrics report.
+bool loadBaselineReport(const std::string& path, BaselineReport& out, std::string& error);
+
+// Returns a one-line reason why `baseline` cannot be compared with a run that
+// uses `--roots rootSelection`, or an empty string when it can. A baseline
+// written with --topk lists only some roots, so every other root would look new.
+std::string baselineComparabilityError(const BaselineReport& baseline,
+                                       std::string_view rootSelection);
+
 struct RootDiff {
     std::string root_id;
     std::string root_kind;
-    int32_t raw_delta = 0;       // positive = regression
-    int32_t depth_delta = 0;
+    int32_t raw_delta = 0;       // positive = more transforms
+    int32_t depth_delta = 0;     // positive = deeper logic
     int32_t norm_delta = 0;
     bool is_new = false;         // root didn't exist in baseline
     bool is_removed = false;     // root no longer exists
+    bool regression = false;     // counts toward --fail-on-regression
+    bool improvement = false;
 };
 
+// Regression rule (keep in sync with `svlens help metrics`):
+//   matched root: regression when raw_delta > 0 or depth_delta > 0,
+//                 otherwise improvement when raw_delta < 0 or depth_delta < 0;
+//   new root:     regression when its raw transform count is > 0;
+//   removed root: improvement.
 struct BaselineDiffResult {
     bool has_baseline = false;
+    std::string baseline_path;
     int32_t total_raw_delta = 0;
     int32_t total_norm_delta = 0;
-    uint32_t regressions = 0;    // roots with increased complexity
-    uint32_t improvements = 0;   // roots with decreased complexity
+    uint32_t matched_roots = 0;
+    uint32_t regressions = 0;
+    uint32_t improvements = 0;
     uint32_t new_roots = 0;
     uint32_t removed_roots = 0;
-    std::vector<RootDiff> root_diffs;
+    std::vector<RootDiff> root_diffs;   // current roots in order, then removed roots
 };
 
-// Load baseline report and compute diff against current results.
-// baselineFile: path to previous metrics_report.json
-// currentRoots: [{root_id, root_kind, raw_node_count, logic_depth_est, normalized_count}]
-BaselineDiffResult computeBaselineDiff(
-    const std::string& baselineFile,
-    const std::vector<std::tuple<std::string, std::string, uint32_t, uint32_t, uint32_t>>& currentRoots);
+BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
+                                       const std::vector<RootMetrics>& currentRoots);
 
 } // namespace metrics

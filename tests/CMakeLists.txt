@@ -162,3 +162,20 @@ add_test(NAME user_rules
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: metrics-cli ---
+# Baseline parser/diff and metrics option parsing. Built from the two
+# sources it needs so it stays light next to svlens-tests.
+add_executable(svlens-metrics-unit-tests
+    test_metrics_baseline_diff.cpp
+    ${CMAKE_SOURCE_DIR}/src/metrics/BaselineDiff.cpp
+    ${CMAKE_SOURCE_DIR}/src/CommonCli.cpp)
+target_include_directories(svlens-metrics-unit-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(svlens-metrics-unit-tests PRIVATE SVLENS_VERSION="${PROJECT_VERSION}")
+target_link_libraries(svlens-metrics-unit-tests PRIVATE ${FMT_TARGET} Catch2::Catch2WithMain)
+catch_discover_tests(svlens-metrics-unit-tests)
+
+add_test(NAME metrics_baseline
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_baseline.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

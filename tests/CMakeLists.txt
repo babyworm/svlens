@@ -235,3 +235,11 @@ add_test(NAME all_mode
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_all_mode.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: metrics-extractor ---
+# Exact-number cone extraction checks (hierarchical roots, inline always_ff,
+# port links, loops, muxes, depth, normalization, unsupported reporting).
+add_test(NAME metrics_extraction
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_extraction.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

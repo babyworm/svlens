@@ -9,34 +9,54 @@ namespace sv_cdccheck {
 /// Result of parsing a Verilog/EDA filelist (.f file)
 struct FilelistResult {
     std::vector<std::string> source_files;
-    std::vector<std::string> include_dirs;    // from +incdir+
-    std::vector<std::string> defines;         // from +define+
-    std::vector<std::string> library_dirs;    // from -y
-    std::vector<std::string> library_files;   // from -v
-    std::vector<std::string> lib_extensions;  // from +libext+
+    std::vector<std::string> include_dirs;    // from +incdir+, -I, --include-directory
+    std::vector<std::string> defines;         // from +define+, -D, --define-macro
+    std::vector<std::string> library_dirs;    // from -y, --libdir
+    std::vector<std::string> library_files;   // from -v, --libfile
+    std::vector<std::string> lib_extensions;  // from +libext+, -Y, --libext
+    std::string language_version;             // from --std (the last one wins)
+    /// Any other option token (and its value, when slang expects one), in
+    /// filelist order. These are forwarded to slang unchanged, so slang reports
+    /// options it does not know.
+    std::vector<std::string> extra_args;
+    /// Advice for the user (for example a path that only exists relative to
+    /// the current directory). Worth printing when compilation then fails.
+    std::vector<std::string> hints;
+    /// First hard error (unreadable filelist, undefined environment variable,
+    /// option without a value, nesting too deep). The lists above are partial
+    /// when this is set.
+    std::string error;
+
+    [[nodiscard]] bool ok() const { return error.empty(); }
 };
 
 /// Parser for Verilog/EDA filelist files (.f format).
-/// Supports source files, +incdir+, +define+, -f/-F recursive includes,
-/// -y library dirs, -v library files, and +libext+ extensions.
+///
+/// Grammar: whitespace-separated tokens (several per line, double quotes group,
+/// backslash escapes '"', '\', '$' and spaces). '//', '#' and '/* */' start a
+/// comment only at the beginning of a token. $VAR, ${VAR} and $(VAR) expand
+/// from the environment; an undefined variable is an error. A leading UTF-8 BOM
+/// and CRLF line endings are accepted.
+///
+/// Understood directives: +incdir+, -I, +define+ (each '+'-separated macro is
+/// its own define), -D, --std, -y, -v, +libext+, -Y and nested -f/-F. Any other
+/// token starting with '-' or '+' is kept as a pass-through option.
+///
+/// Path rule: every relative path inside a filelist (sources, include and
+/// library paths, nested -f/-F targets) resolves from the directory of the
+/// filelist that contains it, for -f and -F alike and at every nesting level.
 class FilelistParser {
 public:
-    /// Parse a filelist file, resolving relative paths from its directory
+    /// Maximum nesting depth of -f/-F inside filelists.
+    static constexpr int MAX_RECURSION = 10;
+
+    /// Parse a filelist file. A relative @p filelist_path is taken from the
+    /// current directory; paths inside it resolve from its own directory.
     static FilelistResult parse(const std::filesystem::path& filelist_path);
 
-    /// Parse from string content (for testing)
+    /// Parse from string content (for testing); relative paths resolve from @p base_dir.
     static FilelistResult parseString(const std::string& content,
                                       const std::filesystem::path& base_dir = ".");
-
-private:
-    static void parseLine(const std::string& line,
-                          const std::filesystem::path& base_dir,
-                          FilelistResult& result,
-                          int depth = 0);
-
-    static std::string trimWhitespace(const std::string& s);
-
-    static constexpr int MAX_RECURSION = 10;
 };
 
 } // namespace sv_cdccheck

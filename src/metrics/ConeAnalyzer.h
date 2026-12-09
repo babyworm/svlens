@@ -13,6 +13,9 @@ namespace metrics {
 struct ConeSummary {
     ValueRef root;
     uint32_t raw_node_count = 0;
+    // Longest chain of logic operations (operators, muxes, compares, calls)
+    // from any cone source to the root. Wiring (assign/port aliases,
+    // slices, concatenations, replications, casts) adds no depth.
     uint32_t logic_depth_est = 0;
     uint32_t max_fanout = 0;
     uint64_t gate_cost_proxy = 0;
@@ -22,35 +25,44 @@ struct ConeSummary {
     uint32_t approximate_node_count = 0;
     uint32_t source_ff_count = 0;
     uint32_t source_input_count = 0;
+    // True when the metrics are lower bounds: the cone holds an approximate
+    // node or reference, reaches an unsupported construct, or was cut by
+    // --max-depth.
     bool approximate = false;
+    bool depth_limited = false;
 
-    // Nodes belonging to this cone (indices into TransformGraph::nodes)
+    // Nodes belonging to this cone (indices into TransformGraph::nodes),
+    // nearest to the root first.
     std::vector<uint32_t> cone_nodes;
 
-    // Intermediate signal names encountered during traversal (ordered)
+    // Source signals (primary inputs and register outputs) feeding the
+    // cone, in discovery order.
     std::vector<std::string> signal_chain;
+
+    // Indices into TransformGraph::unsupported_events reached by the cone.
+    std::vector<uint32_t> unsupported_events;
 };
 
 class ConeAnalyzer {
 public:
+    // maxDepth bounds how many transform nodes the backward traversal
+    // follows from the root; a cone cut by it is marked approximate.
     ConeAnalyzer(const TransformGraph& graph, int maxDepth);
 
     ConeSummary analyzeCone(const ValueRef& root);
 
 private:
-    void traverse(const std::string& signalKey, int depth,
-                  std::vector<uint32_t>& coneNodes,
-                  std::unordered_set<uint32_t>& coneNodeSet,
-                  std::unordered_map<std::string, bool>& visited,
-                  int& maxDepthReached,
-                  uint32_t& sourceInputs, uint32_t& sourceFfs,
-                  uint32_t& approxCount,
-                  std::vector<std::string>& signalChain);
+    // Nodes in the whole graph that read `ref`'s signal; 0 for constants.
+    uint32_t fanoutOf(const ValueRef& ref) const;
 
     const TransformGraph& graph_;
     int maxDepth_;
     std::unordered_set<std::string> ffQNames_;
-    std::unordered_map<std::string, uint32_t> consumersByValue_;
+    std::unordered_map<std::string, uint32_t> consumersByValue_; // by hier_path
 };
+
+// Records, on every unsupported event, the roots whose full cone reaches it,
+// and folds the location and those roots into the event detail.
+void annotateUnsupportedRoots(TransformGraph& graph);
 
 } // namespace metrics

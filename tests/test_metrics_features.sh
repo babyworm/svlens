@@ -135,8 +135,9 @@ python3 -c "
 import json
 r = json.load(open('$OUTDIR/forlim/metrics_report.json'))
 kinds = [u['kind'] for u in r['unsupported']]
-# for_loop.sv may be seen as dynamic bounds or too_large depending on slang evaluation
-assert any(k.startswith('for_loop') for k in kinds), f'expected for_loop_* in unsupported, got {kinds}'
+# for_loop.sv runs 4 iterations: over a cap of 2 it is too large, not dynamic
+assert kinds == ['for_loop_too_large'], f'expected for_loop_too_large, got {kinds}'
+assert r['roots'][0]['approximate'] is True, r['roots']
 " || { echo "FAIL: --max-for-unroll cap" >&2; exit 1; }
 echo "PASS: --max-for-unroll cap"
 
@@ -149,7 +150,7 @@ import json
 r = json.load(open('$OUTDIR/ffp/metrics_report.json'))
 assert len(r['ff_paths']) >= 1, 'ff_paths should have entries'
 fp = r['ff_paths'][0]
-assert fp['provenance_level'] in ('hint_only', 'partial_slice', 'provenance_backed'), f'bad provenance: {fp}'
+assert fp['provenance_level'] in ('partial_slice', 'provenance_backed'), f'bad provenance: {fp}'
 assert fp['sync_type'] in ('combinational', 'direct', 'unknown'), f'bad sync_type: {fp}'
 assert isinstance(fp['path'], list), 'path should be a list'
 " || { echo "FAIL: ff_paths schema" >&2; exit 1; }
@@ -162,10 +163,11 @@ echo "PASS: ff_paths provenance/sync_type"
 python3 -c "
 import json
 r = json.load(open('$OUTDIR/hier/metrics_report.json'))
-# hierarchy_cone has sub_adder with assign sum=a+b, plus top assign result=added^0xFF
-# Should have nodes from submodule
-assert r['analysis']['raw_transform_count'] > 0 or len(r['roots']) > 0, 'hierarchy should produce analysis'
-assert r['summary']['outputs_analyzed'] >= 1, 'should have at least 1 output root'
+# hierarchy_cone has sub_adder with assign sum=a+b, plus top assign result=added^0xFF.
+# The result cone crosses the instance ports back to the primary inputs x and y.
+root = r['roots'][0]
+assert root['root_id'] == 'result' and root['raw_node_count'] == 7, root
+assert root['source_inputs'] == 2 and root['approximate'] is False, root
 " || { echo "FAIL: hierarchy traversal" >&2; exit 1; }
 echo "PASS: hierarchy traversal"
 
@@ -176,10 +178,10 @@ echo "PASS: hierarchy traversal"
 python3 -c "
 import json
 r = json.load(open('$OUTDIR/gen/metrics_report.json'))
-# generate_lanes has 4 lanes of XOR, should extract multiple nodes
-total = sum(1 for n in r.get('raw_graph', {}).get('nodes', []))
-# Even without --emit-raw-graph, analysis should show some transform count
-assert r['summary']['outputs_analyzed'] >= 1, 'should have output root'
+# generate_lanes has 4 lanes of XOR; each lane reads the parent's data_in/mask
+root = r['roots'][0]
+assert root['root_id'] == 'data_out' and root['raw_node_count'] == 16, root
+assert root['source_inputs'] == 2 and root['repeated_lane_group_count'] == 4, root
 " || { echo "FAIL: generate-for" >&2; exit 1; }
 echo "PASS: generate-for"
 
@@ -193,7 +195,9 @@ r = json.load(open('$OUTDIR/casem/metrics_report.json'))
 assert len(r['roots']) >= 1, 'should have roots'
 root = r['roots'][0]
 assert root['approximate'] == False, f'case_mux root should not be approximate, got {root}'
-assert root['raw_node_count'] > 0, 'case_mux should have transform nodes'
+# 3 compares + 3 muxes + assign; sel is one of the 4 inputs
+assert root['raw_node_count'] == 7 and root['gate_cost_proxy'] == 81, root
+assert root['source_inputs'] == 4, root
 " || { echo "FAIL: case non-approximate" >&2; exit 1; }
 echo "PASS: case non-approximate"
 
@@ -407,9 +411,10 @@ assert top["summary"]["roots_listed"] == 2 and top["summary"]["roots_truncated"]
 assert full["summary"]["roots_listed"] == 4 and full["summary"]["roots_truncated"] is False, full["summary"]
 assert top["options"] == {"roots": "all", "topk": 2}, top["options"]
 assert full["options"] == {"roots": "all", "topk": 0}, full["options"]
-# three roots tie at raw 3; ties break by root_kind, then root_id
-assert [r["root_id"] for r in top["roots"]] == ["s1_d", "s2_d"], top["roots"]
-assert [c["root_id"] for c in top["cone_detail"]] == ["s1_d", "s2_d"], top["cone_detail"]
+# the three ff_d roots, named after their registers, tie at raw 2; ties
+# break by root_kind, then root_id
+assert [r["root_id"] for r in top["roots"]] == ["data_out", "s1_q"], top["roots"]
+assert [c["root_id"] for c in top["cone_detail"]] == ["data_out", "s1_q"], top["cone_detail"]
 PY
 grep -q "^Metrics analysis complete: 4 roots analyzed, .*reports list the top 2 (--topk 2)" \
     "$OUTDIR/deep_top2.out" || { echo "FAIL: --topk stdout: $(cat "$OUTDIR/deep_top2.out")" >&2; exit 1; }

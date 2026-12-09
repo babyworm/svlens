@@ -226,3 +226,11 @@ add_test(NAME packaging
             ${CMAKE_BINARY_DIR}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(packaging PROPERTIES RUN_SERIAL TRUE)
+
+# --- lane: metrics-extractor ---
+# Exact-number cone extraction checks (hierarchical roots, inline always_ff,
+# port links, loops, muxes, depth, normalization, unsupported reporting).
+add_test(NAME metrics_extraction
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_extraction.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

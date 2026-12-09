@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -60,6 +61,13 @@ struct TransformNode {
     bool approximate = false;
     uint32_t bit_width = 0;
 
+    // Index into TransformGraph::unsupported_events when this node only
+    // exists because a construct could not be decomposed (an unsupported
+    // statement or expression, or a for loop that was not unrolled);
+    // -1 otherwise. Cones that contain such a node are approximate and the
+    // event lists their roots.
+    int32_t unsupported_event = -1;
+
     // Canonical signature for normalization (excludes source_loc)
     std::string signature() const {
         std::string sig = opKindStr();
@@ -98,16 +106,21 @@ struct TransformNode {
 
 // Records an unsupported or approximate construct encountered
 struct UnsupportedEvent {
-    std::string kind;        // e.g. "always_ff", "function_call"
-    std::string source_loc;
+    std::string kind;        // e.g. "procedural_block", "for_loop_too_large"
+    std::string source_loc;  // "file:line" of the construct
+    // Human-readable description. Once the roots are known, the extractor
+    // appends the location and the affected roots ("... at f.sv:12;
+    // affects roots: output:y"), because report writers print only this.
     std::string detail;
+    // Roots whose cone reaches this construct, as "<root_kind>:<root_id>".
+    std::vector<std::string> roots;
 };
 
-// Describes a detected flip-flop
+// Describes a detected flip-flop (one per register variable)
 struct FFInfo {
-    std::string name;       // FF variable name
+    std::string name;       // hierarchical register name, e.g. "u0.q"
     ValueRef q_ref;         // Q output reference
-    ValueRef d_ref;         // D-side input reference
+    ValueRef d_ref;         // where the next-state (D-side) value lives
 };
 
 // The provenance-preserving transformation graph
@@ -118,7 +131,10 @@ struct TransformGraph {
     // std::map for deterministic iteration and O(log N) prefix lookup.
     std::map<std::string, std::vector<uint32_t>> drivers_by_value;
 
-    // Root signals (output ports, FF D-side sinks)
+    // Root signals (output ports, FF D-side sinks). A root's base_name is
+    // its report root_id: the port name for outputs, the hierarchical
+    // register name for ff_d roots. hier_path/selector say where the
+    // cone starts.
     std::vector<ValueRef> roots;
 
     // Detected flip-flops
@@ -133,6 +149,41 @@ struct TransformGraph {
         drivers_by_value[key].push_back(node.id);
         nodes.push_back(std::move(node));
         return nodes.back().id;
+    }
+
+    // Nodes that can drive `ref`, sorted by id:
+    //  - a whole signal ("y") is driven by its own drivers and by those of
+    //    every part select ("y[7:0]", "y[15:8]");
+    //  - a part select ("y[7:0]") is driven by the drivers of that exact part
+    //    and of the whole signal. When no driver writes that exact part (the
+    //    signal was written under other selects), every part driver is kept,
+    //    so the cone over-approximates rather than losing a dependency.
+    std::vector<uint32_t> driversOf(const ValueRef& ref) const {
+        std::vector<uint32_t> out;
+        auto add = [&](const std::vector<uint32_t>& ids) {
+            out.insert(out.end(), ids.begin(), ids.end());
+        };
+        auto addParts = [&] {
+            const std::string prefix = ref.hier_path + "[";
+            for (auto it = drivers_by_value.lower_bound(prefix);
+                 it != drivers_by_value.end() && it->first.compare(0, prefix.size(), prefix) == 0;
+                 ++it)
+                add(it->second);
+        };
+        const auto exact = drivers_by_value.find(ref.canonical());
+        if (exact != drivers_by_value.end())
+            add(exact->second);
+        if (ref.selector.empty()) {
+            addParts();
+        } else {
+            if (auto it = drivers_by_value.find(ref.hier_path); it != drivers_by_value.end())
+                add(it->second);
+            if (exact == drivers_by_value.end())
+                addParts();
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
     }
 };
 

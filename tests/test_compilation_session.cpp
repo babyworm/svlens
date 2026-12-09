@@ -5,6 +5,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <system_error>
+#include <unistd.h>
 
 using namespace connect;
 
@@ -161,4 +164,138 @@ TEST_CASE("CompilationSession: expands filelist library dirs and libexts into ar
     CHECK(hasLibext);
 
     fs::remove_all(root);
+}
+
+// ---------------------------------------------------------------------------
+// Usage review regressions: filelist directives and unreadable inputs
+// (root-01, inp-01, inp-04, conn-04, conn-10, cdc-03, int-01)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct SessionScratch {
+    fs::path path;
+    explicit SessionScratch(const std::string& name) :
+        path(fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()))) {
+        fs::remove_all(path);
+        fs::create_directories(path);
+    }
+    ~SessionScratch() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    fs::path write(const std::string& rel, const std::string& text) const {
+        auto file = path / rel;
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << text;
+        return file;
+    }
+};
+
+bool contains(const std::string& haystack, const std::string& needle) {
+    return haystack.find(needle) != std::string::npos;
+}
+
+} // namespace
+
+TEST_CASE("CompilationSession: filelist with -I, -D and --std lines compiles", "[compilation]") {
+    SessionScratch dir("svlens_session_readme_filelist");
+    dir.write("rtl/include/soc_defs.svh", "`define SOC_W 8\n");
+    auto top = dir.write("rtl/top/soc_top.sv",
+                         "`include \"soc_defs.svh\"\n"
+                         "`ifndef SYNTHESIS\n"
+                         "  `error_synthesis_not_defined\n"
+                         "`endif\n"
+                         "module soc_top(output logic [`SOC_W-1:0] q);\n"
+                         "  assign q = '0;\n"
+                         "endmodule\n");
+    auto filelist = dir.write("rtl/filelist.f",
+                              "-I include\n"
+                              "-D SYNTHESIS\n"
+                              "--std 1800-2017\n"
+                              "top/soc_top.sv\n");
+
+    CompilationSession session;
+    std::string error;
+    REQUIRE(session.compile({"test", "-f", filelist.string(), "--top", "soc_top"}, &error));
+    CHECK(error.empty());
+    CHECK(session.findTopInstance("soc_top") != nullptr);
+
+    // Real sources only: option values such as "1800-2017" or the include
+    // directory must not be reported as loaded files.
+    REQUIRE(session.sourceFiles().size() == 1);
+    CHECK(fs::equivalent(session.sourceFiles().front(), top));
+}
+
+TEST_CASE("CompilationSession: two filelists with the same --std work together", "[compilation]") {
+    SessionScratch dir("svlens_session_two_std");
+    dir.write("a.sv", "module a_top; endmodule\n");
+    auto first = dir.write("a.f", "--std 1800-2017\na.sv\n");
+    auto second = dir.write("b.f", "--std=1800-2017\n");
+
+    CompilationSession session;
+    std::string error;
+    CHECK(session.compile({"test", "--std", "1800-2017", "-f", first.string(), "-F", second.string()},
+                          &error));
+    CHECK(error.empty());
+}
+
+TEST_CASE("CompilationSession: filelist -v entries stay library files", "[compilation]") {
+    SessionScratch dir("svlens_session_libfile");
+    dir.write("top.sv", "module lib_top(input logic a, output logic b);\n"
+                        "  lib_buf u_buf(.a(a), .b(b));\nendmodule\n");
+    auto cells = dir.write("lib/cells.v", "module lib_buf(input a, output b); assign b = a; endmodule\n"
+                                          "module unused_cell; endmodule\n");
+    auto filelist = dir.write("design.f", "top.sv\n-v lib/cells.v\n");
+
+    CompilationSession session;
+    std::string error;
+    REQUIRE(session.compile({"test", "-f", filelist.string()}, &error));
+
+    // A library file is not a primary source, so its unused modules do not
+    // become extra top-level instances.
+    CHECK(session.findTopInstance("lib_top") != nullptr);
+    CHECK(session.findTopInstance("unused_cell") == nullptr);
+    const auto& expanded = session.expandedArgs();
+    bool hasLibFile = false;
+    for (size_t i = 0; i + 1 < expanded.size(); ++i)
+        hasLibFile |= expanded[i] == "-v" && fs::equivalent(expanded[i + 1], cells);
+    CHECK(hasLibFile);
+
+    // Both files were loaded, so both are reported as sources.
+    REQUIRE(session.sourceFiles().size() == 2);
+    CHECK(fs::equivalent(session.sourceFiles()[0], dir.path / "top.sv"));
+    CHECK(fs::equivalent(session.sourceFiles()[1], cells));
+}
+
+TEST_CASE("CompilationSession: missing filelist fails and names the path", "[compilation]") {
+    // A misspelled extra filelist used to be ignored silently.
+    CompilationSession session;
+    std::string error;
+    CHECK_FALSE(session.compile({"test", "-f", "/nonexistent/defines.f",
+                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string()},
+                                &error));
+    CHECK(error == "cannot open filelist '/nonexistent/defines.f': no such file");
+    CHECK_FALSE(session.hasCompilation());
+}
+
+TEST_CASE("CompilationSession: hint when filelist paths only exist relative to the current directory",
+          "[compilation]") {
+    SessionScratch dir("svlens_session_cwd_hint");
+    dir.write("rtl/top.sv", "module hint_top; endmodule\n");
+    dir.write("rtl/filelist.f", "rtl/top.sv\n");
+    const auto saved = fs::current_path();
+    fs::current_path(dir.path);
+
+    CompilationSession session;
+    std::string error;
+    const bool ok = session.compile({"test", "-f", "rtl/filelist.f"}, &error);
+    fs::current_path(saved);
+
+    CHECK_FALSE(ok);
+    CHECK(contains(error, "could not load the input files"));
+    CHECK(contains(session.diagnostics(), "hint: 'rtl/top.sv' (rtl/filelist.f:1)"));
+    CHECK(contains(session.diagnostics(), "relative to the current directory"));
 }

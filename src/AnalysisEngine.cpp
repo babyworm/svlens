@@ -32,6 +32,10 @@ std::vector<ModuleHealth> AnalysisEngine::computeModuleHealth(const ReportData& 
 
     // Accumulate issue counts per module.
     for (const auto& issue : data.active) {
+        // Source-text findings (line length, bare literals, file naming)
+        // belong to a file, not an instance; do not invent a module row.
+        if (issue.port.instancePath.empty())
+            continue;
         auto it = modules.find(issue.port.instancePath);
         if (it == modules.end()) {
             // Port's instance may not be in allPorts (shouldn't happen, but be safe).

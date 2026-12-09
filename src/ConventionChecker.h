@@ -36,13 +36,18 @@ struct ConventionRules {
     std::vector<std::string> outputSuffixes;
     std::vector<std::string> inoutSuffixes;
 
-    // Round 37: registered-output `_q` and combinational-input `_d`
-    // suffix (lowRISC convention). When set, ports/internal signals
-    // ending with the digit-tail (`q2`, `q3`, ...) are also accepted
-    // as pipeline stages. Currently checked only when the value is
-    // non-empty; empty disables.
-    std::string regOutputSuffix;   // e.g. "_q"
-    std::string combInputSuffix;   // e.g. "_d"
+    // Registered-output `_q` and combinational-input `_d` suffixes
+    // (lowRISC convention). `reg_output_suffix: "_q"` enables the
+    // always_ff rule "non-blocking LHS must end in `_q` / `_q<n>`"
+    // (reported once per register); `comb_input_suffix: "_d"` enables
+    // the "`<base>_q` register needs a `<base>_d` driver" rule. Empty
+    // (the default) disables each rule. Only "_q" / "_d" are supported.
+    std::string regOutputSuffix;   // "" or "_q"
+    std::string combInputSuffix;   // "" or "_d"
+
+    // lowRISC: integer literals need an explicit width (`8'd2`, not `2`;
+    // bare 0 and 1 are allowed). Off by default.
+    bool requireSizedLiterals = false;
 
     // Round 37: lowRISC prohibits signals ending with `_<digit>`
     // (e.g., `foo_1`, `bar_2`) -- such names hint at copy-paste
@@ -62,6 +67,8 @@ struct ConventionRules {
     bool enforceFileModuleMatch = false;
 };
 
+// Strict loader. Throws std::runtime_error naming the file and key for a
+// missing or malformed file, an unknown key, or a value of the wrong type.
 ConventionRules loadConventionRules(const std::string& yamlPath);
 
 class ConventionChecker : public IChecker {

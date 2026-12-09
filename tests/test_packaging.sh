@@ -182,6 +182,58 @@ run_setup --prefix "$FAKE" --offline
 run_setup --prefix "$FAKE" --offline --slang-tag v10.1
 [ "$SETUP_RC" -eq 1 ] || fail "setup-deps.sh accepted slang 10.0.0 for --slang-tag v10.1 (exit $SETUP_RC)"
 
+# --- inst-05 / inst-06: Homebrew formula template, rendering, and its test block
+FORMULA="$ROOT_DIR/packaging/homebrew/svlens.rb"
+if grep -qE 'sha256 "0{64}"' "$FORMULA"; then
+    fail "formula template still carries an all-zero sha256"
+fi
+grep -q 'refs/tags/v@SVLENS_VERSION@.tar.gz' "$FORMULA" || fail "formula url does not use the @SVLENS_VERSION@ tag placeholder"
+printf 'not really a tarball\n' > "$TMP/source.tar.gz"
+"$ROOT_DIR/packaging/homebrew/render-formula.sh" "$VERSION" "$TMP/source.tar.gz" "$TMP/svlens.rb" >/dev/null
+WANT_SHA="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP/source.tar.gz")"
+grep -qF "sha256 \"$WANT_SHA\"" "$TMP/svlens.rb" || fail "rendered formula sha256 is not the tarball's"
+grep -qF "refs/tags/v$VERSION.tar.gz" "$TMP/svlens.rb" || fail "rendered formula url is not v$VERSION"
+if grep -qE '@SVLENS_|template notes' "$TMP/svlens.rb"; then
+    fail "rendered formula still has template placeholders or notes"
+fi
+
+# Run the formula's `test do` commands against the built CLI.
+mkdir -p "$TMP/brewtest"
+python3 -I - "$FORMULA" "$TMP/brewtest" <<'PY' || fail "formula test block parse"
+import re
+import sys
+import textwrap
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text()
+out = Path(sys.argv[2])
+block = text[text.index("  test do"):]
+sv = re.search(r'\(testpath/"top\.sv"\)\.write <<~SV\n(.*?\n)\s*SV\n', block, re.S).group(1)
+(out / "top.sv").write_text(textwrap.dedent(sv))
+assert 'assert_match "svlens #{version}", shell_output("#{bin}/svlens --version")' in block
+args = re.search(r'system bin/"svlens", (.*)\n', block).group(1)
+(out / "args").write_text("\n".join(re.findall(r'"([^"]*)"', args)) + "\n")
+m = re.search(r'assert_match "((?:[^"\\]|\\.)*)", \(testpath/"([^"]+)"\)\.read', block)
+(out / "expect").write_text(m.group(1).replace('\\"', '"'))
+(out / "report").write_text(m.group(2))
+doc = re.search(r'assert_path_exists doc/"([^"]+)"', block).group(1)
+(out / "doc").write_text(doc)
+PY
+if [ -f "$TMP/brewtest/args" ]; then
+    [ "$("$BINARY" --version)" = "svlens $VERSION" ] || fail "svlens --version is not 'svlens $VERSION' as the formula expects"
+    BREW_ARGS=()
+    while IFS= read -r arg; do BREW_ARGS+=("$arg"); done < "$TMP/brewtest/args"
+    if ! (cd "$TMP/brewtest" && "$BINARY" "${BREW_ARGS[@]}" >/dev/null 2>&1); then
+        fail "formula test command failed: svlens ${BREW_ARGS[*]}"
+    fi
+    REPORT="$TMP/brewtest/$(cat "$TMP/brewtest/report")"
+    [ -f "$REPORT" ] || fail "formula test expects $REPORT, which svlens did not write"
+    [ -f "$REPORT" ] && { grep -qF "$(cat "$TMP/brewtest/expect")" "$REPORT" \
+        || fail "formula test expects '$(cat "$TMP/brewtest/expect")' in $REPORT"; }
+    [ -f "$PREFIX/share/doc/svlens/$(cat "$TMP/brewtest/doc")" ] \
+        || fail "formula test expects doc/$(cat "$TMP/brewtest/doc") after cmake --install"
+fi
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

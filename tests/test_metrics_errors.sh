@@ -165,7 +165,7 @@ usage_case output_twice "--output was given more than once" --output "$OUTDIR/ot
 usage_case format_bad "--format must be one of: json, md, all" --format xml
 usage_case roots_bad "--roots must be one of" --roots everything
 usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
-usage_case unknown_option "failed to parse command line" --no-such-option
+usage_case unknown_option "unknown command line argument '--no-such-option'" --no-such-option
 echo "PASS: usage errors exit 255 before analysis"
 
 # ============================================================

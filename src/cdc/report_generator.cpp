@@ -279,6 +279,7 @@ static const char* syncTypeToString(SyncType st) {
         case SyncType::PulseSync: return "pulse_sync";
         case SyncType::JohnsonCounter: return "johnson_counter";
         case SyncType::SyncCell:  return "sync_cell";
+        case SyncType::NFF:       return "n_ff";
     }
     return "unknown";
 }
@@ -1045,12 +1046,19 @@ static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& 
 static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& result, const CrossingReport& crossing,
                                                         const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
-        (crossing.sync_type != SyncType::TwoFF && crossing.sync_type != SyncType::ThreeFF) || !crossing.dest_domain ||
-        !crossing.dest_domain->source)
+        !isFlopChainSync(crossing.sync_type) || !crossing.dest_domain || !crossing.dest_domain->source)
         return std::nullopt;
 
+    // two_ff and three_ff have that many stages; an n_ff chain has sync_stages.
+    size_t stageCount = 2;
+    if (crossing.sync_type == SyncType::ThreeFF)
+        stageCount = 3;
+    else if (crossing.sync_type == SyncType::NFF)
+        stageCount = static_cast<size_t>(std::max(crossing.sync_stages.value_or(0), 0));
+    if (stageCount < 2)
+        return std::nullopt;
     SvaSyncAssertion assertion;
-    assertion.label = "cdc_" + safe_id + (crossing.sync_type == SyncType::TwoFF ? "_2ff" : "_3ff");
+    assertion.label = "cdc_" + safe_id + "_" + std::to_string(stageCount) + "ff";
 
     const FFNode* first = nullptr;
     for (const auto& ff : result.ff_nodes) {
@@ -1076,15 +1084,14 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return next;
     };
 
-    const FFNode* second = nextStage(first);
-    if (!second)
-        return std::nullopt;
-    std::vector<const FFNode*> stages{first, second};
-    if (crossing.sync_type == SyncType::ThreeFF) {
-        const FFNode* third = nextStage(second);
-        if (!third || third == first)
+    // A chain that loops back (a self-shift register's own edge, a flop ring)
+    // has no separate flop per stage to name in the assertion.
+    std::vector<const FFNode*> stages{first};
+    while (stages.size() < stageCount) {
+        const FFNode* next = nextStage(stages.back());
+        if (!next || std::find(stages.begin(), stages.end(), next) != stages.end())
             return std::nullopt;
-        stages.push_back(third);
+        stages.push_back(next);
     }
 
     std::vector<std::string> resetConditions;
@@ -1315,7 +1322,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     if (!top_module.empty())
         out << "// Top:        " << top_module << "\n";
     out << "// Crossings:  " << result_.crossings.size() << "\n";
-    out << "// Note: 2FF/3FF assertions check sampled stage transfer only.\n";
+    out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only.\n";
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";

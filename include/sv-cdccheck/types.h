@@ -144,16 +144,28 @@ struct FFNode {
 /// Synchronizer type
 enum class SyncType {
     None,
-    TwoFF,
-    ThreeFF,
+    TwoFF,          // plain flop chain of exactly 2 counted stages
+    ThreeFF,        // plain flop chain of exactly 3 counted stages
     GrayCode,
     Handshake,
     AsyncFIFO,
     MuxSync,
     PulseSync,
     JohnsonCounter,
-    SyncCell        // capture inside a registered (--sync-cell) synchronizer instance
+    SyncCell,       // capture inside a registered (--sync-cell) synchronizer instance
+    NFF             // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
 };
+
+/// A plain flop-chain synchronizer (two_ff, three_ff or n_ff), as opposed to
+/// the gray-code, handshake, ... classifications built on such a chain.
+[[nodiscard]] inline bool isFlopChainSync(SyncType type) {
+    return type == SyncType::TwoFF || type == SyncType::ThreeFF || type == SyncType::NFF;
+}
+
+/// The flop-chain SyncType for a chain of @p stages counted stages.
+[[nodiscard]] inline SyncType flopChainSyncType(int stages) {
+    return stages <= 2 ? SyncType::TwoFF : stages == 3 ? SyncType::ThreeFF : SyncType::NFF;
+}
 
 /// Check if a value is a power of 2 (and non-zero)
 [[nodiscard]] inline bool isPowerOf2(uint64_t val) {

@@ -103,13 +103,39 @@ file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required
 # Gray-code / async-FIFO pointer chains are held to the same requirement, and a
 # handshake VIOLATION still says why (the shortfall) next to what was found.
 run gray_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
-has gray_s3 out "VIOLATION-4 [Ac_cdc01] genfor_module_sync."
+# These pointer crossings are Ac_cdc04 without --sync-stages and keep that rule.
+has gray_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
 file_has "$W/g24/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
 file_has "$W/g24/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."
 run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07b" --format json
+# A crossing already flagged Ac_cdc02 (comb before sync), Ac_cdc03
+# (reconvergence) or Ac_cdc04 (wide bus) keeps that rule when a stage
+# shortfall makes it a VIOLATION; the shortfall leads its recommendation.
+for spec in "05_comb_before_sync 1 Ac_cdc02" "12_multi_crossing_mixed 3 Ac_cdc03" "15_bus_cdc_no_gray 1 Ac_cdc04" \
+            "16_comb_between_domains 2 Ac_cdc02" "39_macro_gated_sync 1 Ac_cdc04"; do
+    read -r fixture code rule <<<"$spec"
+    extra=()
+    [ "$fixture" = 39_macro_gated_sync ] && extra=(-I "$F/inc" -D SYNC_BACKEND_2FF)
+    run "keep_$fixture" "$code" --top "${fixture#*_}" "$F/$fixture.sv" ${extra[@]+"${extra[@]}"} \
+        -o "$W/k_$fixture" --format json --sync-stages 3 -q
+    has "keep_$fixture" out "VIOLATION-1 [$rule]"
+    file_has "$W/k_$fixture/cdc_report.json" \
+        "\"rule\": \"$rule\", \"recommendation\": \"[Ac_cdc01] Synchronizer has 2 stages but 3 are required"
+    file_lacks "$W/k_$fixture/cdc_report.json" "\"rule\": \"Ac_cdc01\", \"recommendation\": \"[Ac_cdc01] Synchronizer"
+done
+# sync_type follows the counted stages: n_ff for 4+, three_ff for exactly 3,
+# and a 4-stage chain gets a 4-stage SVA assertion.
+run nff_label 0 --top stage_count_four_ff "$SC" -o "$W/nff" --format json --emit-sva "$W/nff/four.sva"
+file_has "$W/nff/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+file_has "$W/nff/four.sva" "cdc_INFO_1_4ff: assert property"
+file_lacks "$W/nff/four.sva" "_3ff"
+run shift4_label 0 --top stage_count_shift4 "$SC" -o "$W/sh4l" --format json
+file_has "$W/sh4l/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
+run shift3_label 0 --top stage_count_shift3 "$SC" -o "$W/sh3l" --format json
+file_has "$W/sh3l/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
 
 # --- inp-06: -v is slang's library-file option, not --verbose
 run vlib 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json

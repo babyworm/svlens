@@ -454,10 +454,14 @@ void SyncVerifier::analyze() {
             dest_ff = it->second;
         }
 
+        // The label follows the counted chain: detectSyncPattern only looks
+        // three flops deep and calls every self-shift register two_ff.
         crossing.sync_type = detectSyncPattern(dest_ff);
         crossing.sync_stages.reset();
-        if (crossing.sync_type != SyncType::None)
+        if (crossing.sync_type != SyncType::None) {
             crossing.sync_stages = countSyncStages(dest_ff);
+            crossing.sync_type = flopChainSyncType(*crossing.sync_stages);
+        }
 
         // A registered synchronizer cell is trusted as an opaque synchronizer
         // when no structural pattern already explains the capture.
@@ -540,7 +544,7 @@ void SyncVerifier::analyze() {
                lower.find("pop") != std::string::npos;
     };
     for (auto& c : crossings_) {
-        if (c.sync_type != SyncType::TwoFF && c.sync_type != SyncType::ThreeFF)
+        if (!isFlopChainSync(c.sync_type))
             continue;
         if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
             continue;
@@ -620,12 +624,16 @@ void SyncVerifier::enforceRequiredStages() {
             crossing.id = reuse ? detector_ids_[i] : "VIOLATION-" + std::to_string(++violation_counter_);
             ids_in_use.insert(crossing.id);
         }
-        // The shortfall is a synchronizer (Ac_cdc01) finding whatever review
-        // hint a later phase tagged the crossing with. Later phases also
+        // A crossing that a phase already tagged with a more specific rule
+        // (Ac_cdc02 comb-before-sync, Ac_cdc03 reconvergence, Ac_cdc04 wide
+        // bus, ...) keeps it, so rule-keyed waivers and report consumers see
+        // the same rule with or without --sync-stages; the shortfall is an
+        // Ac_cdc01 finding stated in the recommendation. Later phases also
         // overwrite the recommendation with their own text ("Handshake
         // synchronizer detected."), so the reason for the VIOLATION goes
         // first and that hint follows it.
-        crossing.rule = "Ac_cdc01";
+        if (crossing.rule.empty())
+            crossing.rule = "Ac_cdc01";
         const std::string shortfall = "[Ac_cdc01] Synchronizer has " + std::to_string(*crossing.sync_stages) +
                                       " stages but " + std::to_string(required_stages_) +
                                       " are required (--sync-stages " + std::to_string(required_stages_) +
@@ -673,7 +681,7 @@ void SyncVerifier::detectGrayCodePattern() {
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
-        if (c.sync_type != SyncType::TwoFF && c.sync_type != SyncType::ThreeFF) continue;
+        if (!isFlopChainSync(c.sync_type)) continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -732,7 +740,7 @@ void SyncVerifier::detectHandshakePattern() {
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
-        if (c.sync_type != SyncType::TwoFF && c.sync_type != SyncType::ThreeFF) continue;
+        if (!isFlopChainSync(c.sync_type)) continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -781,8 +789,7 @@ void SyncVerifier::detectPulseSyncPattern() {
     // For each crossing with 2-FF sync, check if the sync chain output
     // feeds into a XOR/XNOR with a delayed version (detected via fanin_signals).
     for (auto& crossing : crossings_) {
-        if (crossing.sync_type != SyncType::TwoFF &&
-            crossing.sync_type != SyncType::ThreeFF)
+        if (!isFlopChainSync(crossing.sync_type))
             continue;
 
         // Find the dest FF (first sync stage) via hash index
@@ -899,7 +906,7 @@ void SyncVerifier::detectMuxSyncPattern() {
     // Key: "source_leaf|dest_domain_name"
     std::unordered_set<std::string> synced_sources;
     for (auto& c : crossings_) {
-        if (c.sync_type == SyncType::TwoFF || c.sync_type == SyncType::ThreeFF) {
+        if (isFlopChainSync(c.sync_type)) {
             if (c.dest_domain) {
                 std::string src_leaf = c.source_signal;
                 auto dot = src_leaf.rfind('.');
@@ -913,7 +920,7 @@ void SyncVerifier::detectMuxSyncPattern() {
 
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
-        if (c.sync_type != SyncType::TwoFF && c.sync_type != SyncType::ThreeFF)
+        if (!isFlopChainSync(c.sync_type))
             continue;
         if (!c.dest_domain) continue;
 
@@ -948,8 +955,7 @@ void SyncVerifier::detectMuxSyncPattern() {
 
 void SyncVerifier::detectFanoutBeforeSync() {
     for (auto& crossing : crossings_) {
-        if (crossing.sync_type != SyncType::TwoFF &&
-            crossing.sync_type != SyncType::ThreeFF)
+        if (!isFlopChainSync(crossing.sync_type))
             continue;
 
         // Find the first sync FF via hash index
@@ -1079,8 +1085,7 @@ void SyncVerifier::detectJohnsonCounter() {
         auto& c = crossings_[i];
         if (c.sync_type != SyncType::AsyncFIFO &&
             c.sync_type != SyncType::GrayCode &&
-            c.sync_type != SyncType::TwoFF &&
-            c.sync_type != SyncType::ThreeFF)
+            !isFlopChainSync(c.sync_type))
             continue;
 
         std::string prefix = extractPrefix(c.source_signal);

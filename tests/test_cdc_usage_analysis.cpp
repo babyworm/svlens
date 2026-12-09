@@ -19,6 +19,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <unistd.h>
 
@@ -186,7 +187,8 @@ TEST_CASE("CDC usage: --sync-stages compares the real chain length", "[cdc][sync
         StagePipeline chain(kFourFF, "four_ff_unit", required);
         REQUIRE(chain.crossings.size() == 1);
         const auto& c = chain.crossings[0];
-        CHECK(c.sync_type == SyncType::ThreeFF);
+        // The label follows the count (it was three_ff for this 4-FF chain).
+        CHECK(c.sync_type == SyncType::NFF);
         CHECK(c.sync_stages == std::optional<int>{4});
         if (required <= 4) {
             CHECK(c.category == ViolationCategory::Info);
@@ -200,6 +202,7 @@ TEST_CASE("CDC usage: --sync-stages compares the real chain length", "[cdc][sync
 
         StagePipeline shift(kShiftSync, "shift_top_unit", required);
         REQUIRE(shift.crossings.size() == 1);
+        CHECK(shift.crossings[0].sync_type == SyncType::NFF); // was two_ff for STAGES=4
         CHECK(shift.crossings[0].sync_stages == std::optional<int>{4});
         CHECK(shift.crossings[0].category ==
               (required <= 4 ? ViolationCategory::Info : ViolationCategory::Violation));
@@ -231,6 +234,70 @@ TEST_CASE("CDC usage: a short handshake chain is a VIOLATION that says why", "[c
     }
     std::sort(ids.begin(), ids.end());
     CHECK(ids == std::vector<std::string>{"VIOLATION-1", "VIOLATION-2"});
+}
+
+TEST_CASE("CDC usage: a stage shortfall keeps the crossing's more specific rule",
+          "[cdc][sync][stages][usage]") {
+    // --sync-stages used to rewrite Ac_cdc02/Ac_cdc04 to Ac_cdc01, so a
+    // rule-keyed waiver or SARIF consumer saw a different rule per setting.
+    constexpr const char* kCombBeforeSync = R"(
+        module comb_unit(input logic clk_a, clk_b, d, en);
+            logic q_a, g, s1, s2;
+            always_ff @(posedge clk_a) q_a <= d;
+            assign g = q_a & en;
+            always_ff @(posedge clk_b) begin s1 <= g; s2 <= s1; end
+        endmodule
+    )";
+    constexpr const char* kWideBus = R"(
+        module bus_unit(input logic clk_a, clk_b, input logic [3:0] d);
+            logic [3:0] data_a, s1, s2;
+            always_ff @(posedge clk_a) data_a <= d;
+            always_ff @(posedge clk_b) begin s1 <= data_a; s2 <= s1; end
+        endmodule
+    )";
+    for (const auto& [source, top, rule] :
+         {std::tuple{kCombBeforeSync, "comb_unit", "Ac_cdc02"}, std::tuple{kWideBus, "bus_unit", "Ac_cdc04"}}) {
+        INFO(top);
+        StagePipeline relaxed(source, top, 2);
+        REQUIRE(relaxed.crossings.size() == 1);
+        CHECK(relaxed.crossings[0].category == ViolationCategory::Caution);
+        CHECK(relaxed.crossings[0].rule == rule);
+
+        StagePipeline strict(source, top, 3);
+        REQUIRE(strict.crossings.size() == 1);
+        const auto& c = strict.crossings[0];
+        CHECK(c.category == ViolationCategory::Violation);
+        CHECK(c.id == "VIOLATION-1");
+        CHECK(c.rule == rule);
+        CHECK(c.recommendation.starts_with("[Ac_cdc01] Synchronizer has 2 stages but 3 are required"));
+        CHECK(c.recommendation.find(std::string("[") + rule) != std::string::npos);
+    }
+}
+
+TEST_CASE("CDC usage: sync_type names the counted chain length", "[cdc][sync][stages][usage]") {
+    constexpr const char* kShiftSync3 = R"(
+        module shift3_sync #(parameter int STAGES = 2)(input logic clk_i, serial_i, output logic serial_o);
+            logic [STAGES-1:0] reg_q;
+            always_ff @(posedge clk_i) reg_q <= {reg_q[STAGES-2:0], serial_i};
+            assign serial_o = reg_q[STAGES-1];
+        endmodule
+        module shift3_top(input logic clk_a, clk_b, d, output logic q);
+            logic a_q;
+            always_ff @(posedge clk_a) a_q <= d;
+            shift3_sync #(.STAGES(3)) u_s(.clk_i(clk_b), .serial_i(a_q), .serial_o(q));
+        endmodule
+    )";
+    StagePipeline shift3(kShiftSync3, "shift3_top", 2);
+    REQUIRE(shift3.crossings.size() == 1);
+    CHECK(shift3.crossings[0].sync_type == SyncType::ThreeFF);
+    CHECK(shift3.crossings[0].sync_stages == std::optional<int>{3});
+
+    CHECK(flopChainSyncType(2) == SyncType::TwoFF);
+    CHECK(flopChainSyncType(3) == SyncType::ThreeFF);
+    CHECK(flopChainSyncType(7) == SyncType::NFF);
+    CHECK(isFlopChainSync(SyncType::NFF));
+    CHECK_FALSE(isFlopChainSync(SyncType::GrayCode));
+    CHECK(std::string(ReportGenerator::syncTypeName(SyncType::NFF)) == "n_ff");
 }
 
 TEST_CASE("CDC usage: a parameter-selected clock is not an Ac_cdc05 mux", "[cdc][clock_mux][usage]") {

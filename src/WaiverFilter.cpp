@@ -11,7 +11,7 @@ namespace connect {
 namespace {
 
 [[noreturn]] void badWaiver(const std::string& path, const std::string& why) {
-    throw std::runtime_error(fmt::format("waiver file '{}': {}", path, why));
+    throw std::runtime_error(fmt::format("--waiver '{}': {}", path, why));
 }
 
 } // namespace
@@ -21,7 +21,7 @@ WaiverFilter::WaiverFilter(const std::string& yamlPath, const std::set<std::stri
     try {
         root = YAML::LoadFile(yamlPath);
     } catch (const YAML::BadFile&) {
-        badWaiver(yamlPath, "cannot be opened");
+        badWaiver(yamlPath, "cannot open file");
     } catch (const YAML::Exception& e) {
         badWaiver(yamlPath, std::string("YAML parse error: ") + e.what());
     }

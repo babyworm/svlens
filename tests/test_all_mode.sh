@@ -162,12 +162,20 @@ run in_badbase 255 all "${F13[@]}" -o "$W/in" --metrics-baseline "$W/badbase.jso
 all_error in_badbase "--metrics-baseline '$W/badbase.json'"
 run in_nobase 255 all "${F13[@]}" -o "$W/in" --metrics-fail-on-regression
 all_error in_nobase "--metrics-fail-on-regression requires --metrics-baseline"
+# conn input files are named by the option typed, in the form cdc and
+# metrics use: "<option> '<path>': cannot open file".
 run in_diff 255 all "${F13[@]}" -o "$W/in" --conn-diff /nonexistent/d.json
-all_error in_diff "/nonexistent/d.json"
+all_error in_diff "--conn-diff '/nonexistent/d.json': cannot open file"
 run in_expect 255 all "${F13[@]}" -o "$W/in" --conn-expect /nonexistent/e.yaml
-all_error in_expect "/nonexistent/e.yaml"
+all_error in_expect "--conn-expect '/nonexistent/e.yaml': cannot open file"
 run in_cwaiver 255 all "${F13[@]}" -o "$W/in" --conn-waiver /nonexistent/w.yaml
-all_error in_cwaiver "/nonexistent/w.yaml"
+all_error in_cwaiver "--conn-waiver '/nonexistent/w.yaml': cannot open file"
+run in_conv 255 all "${F13[@]}" -o "$W/in" --conn-convention /nonexistent/c.yaml
+all_error in_conv "--conn-convention '/nonexistent/c.yaml': cannot open file"
+run in_rules 255 all "${F13[@]}" -o "$W/in" --conn-user-rules /nonexistent/r.yaml
+all_error in_rules "--conn-user-rules '/nonexistent/r.yaml': cannot open file"
+run in_sdc_all 255 all "${F13[@]}" -o "$W/in" --cdc-sdc /nonexistent/c.sdc
+all_error in_sdc_all "--cdc-sdc '/nonexistent/c.sdc': cannot open file"
 run in_dwaiver 255 all "${F13[@]}" -o "$W/in" --cdc-waiver /nonexistent/w.yaml
 all_error in_dwaiver "--cdc-waiver '/nonexistent/w.yaml'"
 run in_clock 255 all "${F13[@]}" -o "$W/in" --cdc-clock-yaml /nonexistent/c.yaml
@@ -256,6 +264,67 @@ run two_tops 255 all "${MS[@]}" --top cpu -o "$W/nt"
 all_error two_tops "--top given more than once"
 absent "$W/nt"
 
+# --- AM-R4: a repeated option is "<option> given more than once", named as typed
+run two_outputs 255 all "${MS[@]}" -o "$W/nt" --output "$W/nt2"
+all_error two_outputs "--output given more than once"
+run two_formats 255 all "${MS[@]}" -o "$W/nt" --cdc-format=json --cdc-format json
+all_error two_formats "--cdc-format given more than once"
+absent "$W/nt"
+absent "$W/nt2"
+
+# --- output directory errors read the same in every mode, and stop the run
+# before anything is written (cdc checks its directory with the options too).
+touch "$W/plain"
+run out_file 255 all "${MS[@]}" -o "$W/plain"
+all_error out_file "cannot create output directory (-o) '$W/plain': Not a directory"
+run out_under_file 255 all "${MS[@]}" -o "$W/plain/sub"
+all_error out_under_file "cannot create output directory (-o) '$W/plain/sub': Not a directory"
+# CC-R3: a file named with a trailing slash is the same error, not "File exists".
+run out_file_slash 255 all "${MS[@]}" -o "$W/plain/"
+all_error out_file_slash "cannot create output directory (-o) '$W/plain/': Not a directory"
+# CC-R1: a file at <root>/<analysis> stops the run before any analysis writes,
+# for metrics (checked last) as for conn and cdc.
+for sub in conn cdc metrics; do
+    mkdir -p "$W/${sub}file" && touch "$W/${sub}file/$sub"
+    run "out_${sub}_file" 255 all "${MS[@]}" -o "$W/${sub}file"
+    all_error "out_${sub}_file" "cannot create output directory (-o) '$W/${sub}file/$sub': Not a directory"
+    for other in conn cdc metrics svlens_summary.json; do
+        [ "$other" = "$sub" ] || absent "$W/${sub}file/$other"
+    done
+done
+for mode in conn cdc; do
+    run "out_$mode" 255 "$mode" "${MS[@]}" -o "$W/plain"
+    has "out_$mode" err "svlens $mode: error: cannot create output directory (-o) '$W/plain': Not a directory"
+done
+
+# --- a help request wins over a missing --top or a bad option in every mode
+for opt in --conn-help --cdc-help --metrics-help --help -h; do
+    run "help$opt" 0 all "$MS_SV" "$opt"
+    has "help$opt" out "svlens all v"
+    run "help_bad$opt" 0 all "$MS_SV" --conn-bogus --top a --top b "$opt"
+    has "help_bad$opt" out "svlens all v"
+done
+# CC-R5: then --version, before any error, as in conn, cdc and metrics.
+VERSION="$("$BIN" --version)"
+VERSION="${VERSION#svlens }"
+for args in "--version --top" "--top --version" "--version --conn-format" "--metrics-version --top a --top b" \
+    "--cdc-version --conn-bogus"; do
+    name="version_bad_${args// /_}"
+    # shellcheck disable=SC2086 # split the option list on purpose
+    run "$name" 0 all "$MS_SV" $args
+    [ "$(cat "$W/$name.out")" = "svlens all $VERSION" ] || fail "$name: stdout is not the version: $(cat "$W/$name.out")"
+    [ ! -s "$W/$name.err" ] || fail "$name: stderr is not empty: $(cat "$W/$name.err")"
+done
+for mode in conn cdc metrics; do
+    run "version_$mode" 0 "$mode" --version --top
+    [ "$(cat "$W/version_$mode.out")" = "svlens $mode $VERSION" ] || fail "version_$mode: $(cat "$W/version_$mode.out")"
+done
+
+run help_conn_bad 0 conn --bogus --top --help
+has help_conn_bad out "svlens conn v"
+run help_cdc_top 0 cdc --top --help
+has help_cdc_top out "svlens cdc v"
+
 # --- inp-10 / all-13: source_files are the files slang loaded, not option values
 mkdir -p "$W/fl/inc"
 printf '+incdir+inc\n+define+SYNTHESIS\n+libext+.sv\n%s\n' "$REPO/$MS_SV" >"$W/fl/files.f"
@@ -324,5 +393,21 @@ rc=$?
 set -e
 [ "$rc" -eq 255 ] || { cat "$W/gone.err" >&2; fail "deleted cwd: exit $rc, want 255"; }
 grep -q "^svlens conn: error: " "$W/gone.err" || { cat "$W/gone.err" >&2; fail "deleted cwd: message"; }
+# It says what is wrong (it used to be slang's "filesystem error: cannot
+# get current path"), in every mode, and help still works there.
+for mode in conn cdc metrics all; do
+    mkdir -p "$W/gone_$mode"
+    set +e
+    (cd "$W/gone_$mode" && rmdir "$W/gone_$mode" &&
+        "$BIN" "$mode" "$REPO/$MS_SV" --top missing_sync -o "$W/gone_out_$mode" >/dev/null 2>"$W/gone_$mode.err")
+    rc=$?
+    set -e
+    [ "$rc" -eq 255 ] || { cat "$W/gone_$mode.err" >&2; fail "deleted cwd ($mode): exit $rc, want 255"; }
+    grep -qx "svlens $mode: error: current directory is not accessible: No such file or directory" \
+        "$W/gone_$mode.err" || { cat "$W/gone_$mode.err" >&2; fail "deleted cwd ($mode): message"; }
+    absent "$W/gone_out_$mode"
+done
+mkdir -p "$W/gone_help"
+(cd "$W/gone_help" && rmdir "$W/gone_help" && "$BIN" conn --help >/dev/null) || fail "deleted cwd: --help failed"
 
 echo "all mode CLI contract: OK"

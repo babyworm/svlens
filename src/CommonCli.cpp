@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -19,6 +20,42 @@ bool consumeBasicCliArg(std::string_view arg, BasicCliState& state) {
         return true;
     }
     return false;
+}
+
+std::string duplicateOptionError(std::string_view option) {
+    return std::string(option) + " given more than once";
+}
+
+std::string outputDirectoryError(std::string_view dir, std::string_view reason) {
+    return "cannot create output directory (-o) '" + std::string(dir) + "': " + std::string(reason);
+}
+
+std::string outputDirectoryConflict(const std::string& dir) {
+    // status() keeps the error it met, where exists() reports ENOTDIR as "not
+    // found": a parent that is a file ("file/sub") or a file named with a
+    // trailing slash ("file/"). Every error but "no such file" means the
+    // directory cannot be created.
+    std::error_code ec;
+    const auto status = std::filesystem::status(dir, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+        return outputDirectoryError(dir, ec.message());
+    if (std::filesystem::exists(status) && !std::filesystem::is_directory(status))
+        return outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
+    return {};
+}
+
+std::string createOutputDirectory(const std::string& dir) {
+    // The option check's reason first: create_directories("file/") would say
+    // "File exists".
+    if (auto conflict = outputDirectoryConflict(dir); !conflict.empty())
+        return conflict;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec)
+        return outputDirectoryError(dir, ec.message());
+    if (!std::filesystem::is_directory(dir, ec))
+        return outputDirectoryError(dir, (ec ? ec : std::make_error_code(std::errc::not_a_directory)).message());
+    return {};
 }
 
 std::string usageLine(std::string_view mode) {
@@ -149,7 +186,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
     std::set<std::string> given; // single-value options seen so far, by canonical name
     auto once = [&](const std::string& key, const std::string& spelling) {
         if (!given.insert(key).second)
-            fail(spelling + " given more than once");
+            fail(duplicateOptionError(spelling));
     };
 
     // Keeps scanning after an error so that --help anywhere still shows help.
@@ -203,7 +240,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             continue;
         }
         if (name == "-o" || name == "--output") {
-            once("--output", "-o/--output");
+            once("--output", name);
             if (auto value = takeValue(name)) {
                 if (value->empty())
                     fail(name + " requires a value (got an empty string)");
@@ -222,6 +259,13 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
         if (owner) {
             const auto& mode = modes[*owner];
             const std::string stripped = "--" + name.substr(mode.name.size() + 3);
+            // --conn-help (--cdc-version, ...) is the same request as --help
+            // (--version): the help then wins over a missing --top or a bad option.
+            if (stripped == "--help" || stripped == "--version") {
+                noValue(name);
+                (stripped == "--help" ? out.showHelp : out.showVersion) = true;
+                continue;
+            }
             if (stripped == "--top") {
                 fail("'" + name + "' is not an 'svlens all' option: give --top once, unprefixed; every analysis uses it");
                 continue;

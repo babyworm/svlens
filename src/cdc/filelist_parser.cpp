@@ -116,6 +116,20 @@ bool isPlainPath(std::string_view token) {
     return !token.empty() && !token.starts_with("-") && !token.starts_with("+");
 }
 
+/// True when a filelist line that was split at its blanks names something as
+/// a whole: the joined line itself, or a directory on its way that spans the
+/// first blank (@p whole's first piece is @p firstLength characters long).
+/// "my dir/typo.sv" does when "my dir" exists; "a.sv missing.sv" does not.
+bool joinedPathExists(const fs::path& baseDir, const std::string& whole, size_t firstLength) {
+    for (size_t end = whole.find('/', firstLength);; end = whole.find('/', end + 1)) {
+        const auto prefix = whole.substr(0, end);
+        if (pathExists(resolvePath(baseDir, prefix)) || existsFromCwd(prefix, false))
+            return true;
+        if (end == std::string::npos)
+            return false;
+    }
+}
+
 /// Matches token @p t against option @p name. Sets @p joined when the value is
 /// part of the token ("-Idir", "--std=x"); leaves it empty when the value is
 /// the next token.
@@ -556,7 +570,9 @@ public:
                     i = lineEnd - 1;
                     continue;
                 }
-                if (!splitHintGiven) {
+                // Only a line that names something when joined is worth the
+                // hint; two ordinary paths with one missing are not.
+                if (!splitHintGiven && joinedPathExists(baseDir, whole, t.size())) {
                     splitHintGiven = true;
                     result_.hints.push_back(
                         "'" + whole + "' (" + location + ") was read as " +

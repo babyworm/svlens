@@ -462,8 +462,10 @@ bool prepareCdcOutputs(const CdcCliOptions& opts) {
         }
         return true;
     };
-    if (!ensureDirectory(fs::path(opts.outputDir), "output directory (-o)"))
+    if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
+        std::cerr << "svlens cdc: error: " << error << "\n";
         return false;
+    }
     if (!opts.dumpGraphFile.empty() &&
         !ensureDirectory(fs::path(opts.dumpGraphFile).parent_path(), "--dump-graph directory"))
         return false;

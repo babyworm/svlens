@@ -2,6 +2,7 @@
 
 #include "CheckerRunner.h"
 #include "ClockResetAnalyzer.h"
+#include "CommonCli.h"
 #include "ConnectionExtractor.h"
 #include "CsvReport.h"
 #include "DanglingChecker.h"
@@ -112,11 +113,8 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
 namespace {
 
 bool ensureOutputDirectory(const std::string& outputDir) {
-    std::error_code ec;
-    fs::create_directories(outputDir, ec);
-    if (ec || !fs::is_directory(outputDir, ec)) {
-        printConnError(fmt::format("cannot create output directory '{}': {}", outputDir,
-                                   ec ? ec.message() : "path exists and is not a directory"));
+    if (const auto error = commoncli::createOutputDirectory(outputDir); !error.empty()) {
+        printConnError(error);
         return false;
     }
     return true;

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <span>
 #include <stdexcept>
 
@@ -351,6 +352,13 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     hints_.clear();
     diagnostics_.clear();
     driver_->addStandardArgs();
+
+    // slang resolves every input against the current directory and throws
+    // when that is gone (a run from a deleted directory); report it instead.
+    std::error_code cwdError;
+    (void)std::filesystem::current_path(cwdError);
+    if (cwdError)
+        return fail("current directory is not accessible: " + cwdError.message(), errorMessage);
 
     // Hints only matter when the run fails; print them after the detailed
     // errors and before the caller's one-line summary.

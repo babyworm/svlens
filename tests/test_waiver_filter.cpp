@@ -110,7 +110,7 @@ TEST_CASE("WaiverFilter: missing or malformed waiver files are errors naming the
     } catch (const std::runtime_error& e) {
         missing = e.what();
     }
-    CHECK(missing == "waiver file 'no_such_waivers.yaml': cannot be opened");
+    CHECK(missing == "--waiver 'no_such_waivers.yaml': cannot open file");
 
     CHECK(waiverError("waivers: [\n").find("YAML parse error") != std::string::npos);
     CHECK(waiverError("waiver:\n  - pattern: \"*\"\n").find("'waivers:'") != std::string::npos);

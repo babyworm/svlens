@@ -467,3 +467,27 @@ TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode
     CHECK(fromFilelist.diagnostics().starts_with(
         "svlens conn: error: unknown command line argument '-sverilog'\nhint: '-sverilog' comes from a filelist"));
 }
+
+TEST_CASE("CompilationSession: a deleted current directory is a plain error, not a slang exception",
+          "[compilation]") {
+    // slang resolves paths against the current directory and threw
+    // "filesystem error: cannot get current path" (in v0.3.7 an abort),
+    // even with every input given as an absolute path.
+    SessionScratch dir("svlens_session_deleted_cwd");
+    const auto source = dir.write("w.sv", "module w; endmodule\n");
+    const auto gone = dir.path / "gone";
+    fs::create_directories(gone);
+    const auto saved = fs::current_path();
+    fs::current_path(gone);
+    fs::remove(gone);
+
+    CompilationSession session;
+    std::string error;
+    bool ok = true;
+    CHECK_NOTHROW(ok = session.compile({"svlens conn", source.string(), "--top", "w"}, &error));
+    fs::current_path(saved);
+
+    CHECK_FALSE(ok);
+    CHECK(error == "current directory is not accessible: No such file or directory");
+    CHECK_FALSE(session.hasCompilation());
+}

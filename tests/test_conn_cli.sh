@@ -51,15 +51,16 @@ PY
 expect_error "missing --format value" "--format requires a value" "$SV" --top $TOP --format
 expect_error "option taken as value" "--waiver requires a value" "$SV" --top $TOP --waiver --format json
 expect_error "non-integer depth" "--depth requires an integer >= -1, got 'abc'" "$SV" --top $TOP --depth abc
-expect_error "duplicate format" \
-    "--format given more than once (in 'svlens all', use either --format or --conn-format, not both)" \
-    "$SV" --top $TOP --format json --format md
+# AM-R4: one wording in every mode, with no stale hint about 'svlens all'.
+expect_error "duplicate format" "--format given more than once" "$SV" --top $TOP --format json --format md
+if grep -qF "svlens all" "$T/err"; then fail "duplicate format: hint about svlens all: $(cat "$T/err")"; fi
+expect_error "duplicate -o" "--output given more than once" "$SV" --top $TOP -o a --output b
 # An empty value (an unset "$VAR") is a missing value, not "option off".
 for opt in --expect --waiver --diff --user-rules --convention --depth --trace --format --fail-on; do
     expect_error "empty $opt" "$opt requires a value (got an empty string)" "$SV" --top $TOP "$opt" ""
 done
 expect_error "empty --top" "--top requires a value (got an empty string)" "$SV" --top ""
-expect_error "empty -o" "-o/--output requires a value (got an empty string)" "$SV" --top $TOP -o ""
+expect_error "empty -o" "-o requires a value (got an empty string)" "$SV" --top $TOP -o ""
 expect_error "duplicate waiver" "--waiver given more than once" "$SV" --top $TOP --waiver a.yaml --waiver b.yaml
 expect_error "invalid format" "invalid --format 'xml'" "$SV" --top $TOP --format xml
 expect_error "invalid fail-on" "invalid --fail-on 'bogus'" "$SV" --top $TOP --fail-on bogus
@@ -72,6 +73,12 @@ grep -qF "svlens conn: error: --format given more than once" "$T/err" || fail "t
 
 run "$SV" --depth abc --help
 [ "$RC" -eq 0 ] || fail "--help with a bad option: exit $RC, want 0"
+# --help wins over every other problem, wherever it is.
+for args in "--help --bogus" "--bogus --help" "--top --help" "--format --help" "--top a --top b --help"; do
+    run $args
+    [ "$RC" -eq 0 ] || fail "'$args': exit $RC, want 0 ($(cat "$T/err"))"
+    grep -qF "svlens conn v" "$T/out" || fail "'$args': no help printed"
+done
 
 # --- input files are validated before analysis (conn-09, conn-03) -----------
 printf 'waivers:\n  - patern: "*"\n' >"$T/typo_waiver.yaml"
@@ -84,45 +91,45 @@ printf 'checkers:\n  - id: U1\n    description: d\n    target: port\n    pattern
 printf '{"connections": [\n' >"$T/not_json.json"
 printf '{"version": "1.0", "crossings": []}\n' >"$T/not_report.json"
 
-expect_error "missing waiver" "waiver file '$T/nope.yaml': cannot be opened" "$SV" --top $TOP --waiver "$T/nope.yaml"
-expect_error "waiver typo" "waiver file '$T/typo_waiver.yaml': waiver #1 has unknown key 'patern'" \
+expect_error "missing waiver" "--waiver '$T/nope.yaml': cannot open file" "$SV" --top $TOP --waiver "$T/nope.yaml"
+expect_error "waiver typo" "--waiver '$T/typo_waiver.yaml': waiver #1 has unknown key 'patern'" \
     "$SV" --top $TOP --waiver "$T/typo_waiver.yaml"
-expect_error "waiver parse error" "waiver file '$T/broken_waiver.yaml': YAML parse error" \
+expect_error "waiver parse error" "--waiver '$T/broken_waiver.yaml': YAML parse error" \
     "$SV" --top $TOP --waiver "$T/broken_waiver.yaml"
-expect_error "missing expect" "expect file '$T/nope.yaml': cannot be opened" "$SV" --top $TOP --expect "$T/nope.yaml"
+expect_error "missing expect" "--expect '$T/nope.yaml': cannot open file" "$SV" --top $TOP --expect "$T/nope.yaml"
 printf 'expected:\nforbidden:\n' >"$T/norules_expect.yaml"
 expect_error "expect without rules" \
-    "expect file '$T/norules_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' are empty" \
+    "--expect '$T/norules_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' are empty" \
     "$SV" --top $TOP --expect "$T/norules_expect.yaml"
 printf 'waivers:\n  - id: W1\n    crossing: "clk_a -> clk_b"\n    reason: synchronised\n' >"$T/cdc_waiver.yaml"
-expect_error "CDC waiver given to conn" "waiver file '$T/cdc_waiver.yaml': waiver #1 has unknown key 'crossing'" \
+expect_error "CDC waiver given to conn" "--waiver '$T/cdc_waiver.yaml': waiver #1 has unknown key 'crossing'" \
     "$SV" --top $TOP --waiver "$T/cdc_waiver.yaml"
 grep -qF -- "--cdc-waiver" "$T/err" || fail "CDC waiver given to conn: no --cdc-waiver hint: $(cat "$T/err")"
 printf 'waivers:\n  - pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason:\n' >"$T/nullreason_waiver.yaml"
 run "$SV" --top $TOP --format json -o "$T/nullreason" --waiver "$T/nullreason_waiver.yaml"
 [ "$RC" -eq 2 ] || fail "null waiver reason: exit $RC, want 2 ($(cat "$T/err"))"
-expect_error "expect typo" "expect file '$T/typo_expect.yaml': unknown top-level key 'expectd'" \
+expect_error "expect typo" "--expect '$T/typo_expect.yaml': unknown top-level key 'expectd'" \
     "$SV" --top $TOP --expect "$T/typo_expect.yaml"
-expect_error "missing convention" "convention file '$T/nope.yaml': cannot be opened" \
+expect_error "missing convention" "--convention '$T/nope.yaml': cannot open file" \
     "$SV" --top $TOP --convention "$T/nope.yaml"
-expect_error "convention typo" "convention file '$T/typo_convention.yaml': unknown key 'inptu_prefix'" \
+expect_error "convention typo" "--convention '$T/typo_convention.yaml': unknown key 'inptu_prefix'" \
     "$SV" --top $TOP --convention "$T/typo_convention.yaml"
 expect_error "convention wrong type" \
-    "convention file '$T/badtype_convention.yaml': key 'max_line_length' must be an integer, got 'wide'" \
+    "--convention '$T/badtype_convention.yaml': key 'max_line_length' must be an integer, got 'wide'" \
     "$SV" --top $TOP --convention "$T/badtype_convention.yaml"
 printf 'clock_pattern: "(("\n' >"$T/badregex_convention.yaml"
 expect_error "convention invalid regex" \
-    "convention file '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
+    "--convention '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
     "$SV" --top $TOP --convention "$T/badregex_convention.yaml" --fail-on warn
-expect_error "missing user rules" "user rules file '$T/nope.yaml': cannot be opened" \
+expect_error "missing user rules" "--user-rules '$T/nope.yaml': cannot open file" \
     "$SV" --top $TOP --user-rules "$T/nope.yaml"
-expect_error "user rules typo" "user rules file '$T/typo_rules.yaml': checker #1: unknown key 'severty'" \
+expect_error "user rules typo" "--user-rules '$T/typo_rules.yaml': checker #1: unknown key 'severty'" \
     "$SV" --top $TOP --user-rules "$T/typo_rules.yaml"
-expect_error "missing baseline" "diff baseline '$T/nope.json' cannot be opened" "$SV" --top $TOP --diff "$T/nope.json"
-expect_error "baseline not JSON" "diff baseline '$T/not_json.json' is not valid JSON" \
+expect_error "missing baseline" "--diff '$T/nope.json': cannot open file" "$SV" --top $TOP --diff "$T/nope.json"
+expect_error "baseline not JSON" "--diff '$T/not_json.json': not valid JSON" \
     "$SV" --top $TOP --diff "$T/not_json.json"
 expect_error "baseline not a connect report" \
-    "diff baseline '$T/not_report.json' is not a connect_report.json (no 'connections' array)" \
+    "--diff '$T/not_report.json': not a connect_report.json (no 'connections' array)" \
     "$SV" --top $TOP --diff "$T/not_report.json"
 
 run tests/sv/no_such_file.sv --top $TOP --format json -o "$T/never"
@@ -135,15 +142,21 @@ grep -q "svlens conn: error:" "$T/err" || fail "unknown top: no svlens conn erro
 touch "$T/a_file"
 run "$SV" --top $TOP --format json -o "$T/a_file"
 [ "$RC" -eq 255 ] || fail "-o names a file: exit $RC, want 255"
-grep -qF "svlens conn: error: -o/--output '$T/a_file' exists and is not a directory" "$T/err" ||
+grep -qF "svlens conn: error: cannot create output directory (-o) '$T/a_file': Not a directory" "$T/err" ||
     fail "-o names a file: $(cat "$T/err")"
 [ ! -s "$T/a_file" ] || fail "-o names a file: the file was overwritten"
-# A parent that is a file only fails when the directory is created.
-run "$SV" --top $TOP --format all -o "$T/a_file/sub"
-[ "$RC" -eq 255 ] || fail "unwritable -o: exit $RC, want 255"
-[ "$(grep -c "svlens conn: error: cannot create output directory '$T/a_file/sub'" "$T/err")" -eq 1 ] ||
-    fail "unwritable -o: want exactly one error: $(cat "$T/err")"
-if grep -q "Reports written" "$T/out"; then fail "unwritable -o: claimed reports were written"; fi
+# CC-R3: a parent that is a file, or a file named with a trailing slash, is
+# caught with the options too: one reason ("Not a directory", never "File
+# exists"), one error line, and no analysis output.
+for out in "$T/a_file/sub" "$T/a_file/"; do
+    run "$SV" --top $TOP --format all -o "$out"
+    [ "$RC" -eq 255 ] || fail "-o '$out': exit $RC, want 255"
+    [ "$(wc -l <"$T/err")" -eq 1 ] || fail "-o '$out': want exactly one error line: $(cat "$T/err")"
+    grep -qxF "svlens conn: error: cannot create output directory (-o) '$out': Not a directory" "$T/err" ||
+        fail "-o '$out': $(cat "$T/err")"
+    [ ! -s "$T/out" ] || fail "-o '$out': the analysis ran before the error: $(head -5 "$T/out")"
+done
+[ ! -s "$T/a_file" ] || fail "-o under a file: the file was overwritten"
 
 # --- exit codes and --fail-on (conn-07, rs-11) -----------------------------
 run "$SV" --top $TOP --format json -o "$T/base"

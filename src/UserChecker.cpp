@@ -10,7 +10,7 @@ namespace connect {
 namespace {
 
 [[noreturn]] void badUserRules(const std::string& path, const std::string& why) {
-    throw std::runtime_error("user rules file '" + path + "': " + why);
+    throw std::runtime_error("--user-rules '" + path + "': " + why);
 }
 
 } // namespace
@@ -20,7 +20,7 @@ std::vector<UserRule> loadUserRules(const std::string& yamlPath) {
     try {
         root = YAML::LoadFile(yamlPath);
     } catch (const YAML::BadFile&) {
-        badUserRules(yamlPath, "cannot be opened");
+        badUserRules(yamlPath, "cannot open file");
     } catch (const YAML::Exception& error) {
         badUserRules(yamlPath, std::string("YAML parse error: ") + error.what());
     }

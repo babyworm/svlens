@@ -6,7 +6,10 @@
 #include "MetricsCli.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -173,13 +176,67 @@ TEST_CASE("CommonCli all: common options, defaults and pass-through", "[cli][com
     }
 
     CHECK(route({"--top", "a", "--top", "b", "x.sv"}).error == "--top given more than once");
-    CHECK(route({"--top", "a", "-o", "r1", "--output", "r2", "x.sv"}).error == "-o/--output given more than once");
+    // AM-R4: the repeat is named as typed, in the wording every mode uses.
+    CHECK(route({"--top", "a", "-o", "r1", "--output", "r2", "x.sv"}).error == "--output given more than once");
+    CHECK(route({"--top", "a", "-o", "r1", "-o", "r2", "x.sv"}).error == "-o given more than once");
     CHECK(route({"--top", "-o", "r", "x.sv"}).error == "--top requires a value");
     CHECK(route({"--top=", "x.sv"}).error == "--top requires a value (got an empty string)");
 
     // --help wins over an earlier error, as in every mode.
     const auto help = route({"--cdc-bogus", "--help"});
     CHECK(help.showHelp);
+}
+
+TEST_CASE("CommonCli all: --<mode>-help is a help request that wins over other problems", "[cli][common][all-help]") {
+    // It used to reach the mode parser only, so a missing --top or an
+    // earlier bad option was reported instead of the help.
+    for (const char* option : {"--conn-help", "--cdc-help", "--metrics-help"}) {
+        CAPTURE(option);
+        CHECK(route({"a.sv", option}).showHelp);
+        CHECK(route({"--cdc-bogus", "a.sv", option}).showHelp);
+        CHECK(route({"--top", option}).showHelp);
+    }
+    const auto version = route({"--top", "t", "a.sv", "--metrics-version"});
+    CHECK(version.showVersion);
+    CHECK(version.error.empty());
+    CHECK(route({"--top", "t", "a.sv", "--conn-help=1"}).showHelp);
+}
+
+TEST_CASE("CommonCli: one wording for repeated options and output directories", "[cli][common][AM-R4]") {
+    CHECK(commoncli::duplicateOptionError("--cdc-format") == "--cdc-format given more than once");
+    CHECK(commoncli::outputDirectoryError("out", "Not a directory") ==
+          "cannot create output directory (-o) 'out': Not a directory");
+
+    // pid-suffixed: concurrent ctest runs on one host must not share it.
+    const auto dir =
+        std::filesystem::temp_directory_path() / ("svlens_common_cli_outdir_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "file") << "x";
+    const auto notADirectory = [](const std::string& path) {
+        return "cannot create output directory (-o) '" + path + "': Not a directory";
+    };
+    CHECK(commoncli::outputDirectoryConflict((dir / "missing").string()).empty());
+    CHECK(commoncli::outputDirectoryConflict((dir / "missing" / "sub").string()).empty());
+    CHECK(commoncli::outputDirectoryConflict(dir.string()).empty());
+    CHECK(commoncli::outputDirectoryConflict(dir.string() + "/").empty());
+    CHECK(commoncli::outputDirectoryConflict((dir / "file").string()) == notADirectory((dir / "file").string()));
+    CHECK(commoncli::createOutputDirectory((dir / "a" / "b").string()).empty());
+    CHECK(std::filesystem::is_directory(dir / "a" / "b"));
+    CHECK(commoncli::createOutputDirectory((dir / "file" / "sub").string()) ==
+          notADirectory((dir / "file" / "sub").string()));
+
+    // CC-R3: a parent that is a file, or a file named with a trailing slash,
+    // is a conflict found with the options, with one reason in both helpers
+    // (create_directories alone says "File exists" for "file/").
+    for (const auto& path : {(dir / "file" / "sub").string(), (dir / "file" / "sub" / "deeper").string(),
+                             (dir / "file").string() + "/"}) {
+        CAPTURE(path);
+        CHECK(commoncli::outputDirectoryConflict(path) == notADirectory(path));
+        CHECK(commoncli::createOutputDirectory(path) == notADirectory(path));
+    }
+    CHECK(std::filesystem::is_regular_file(dir / "file"));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "[cli][common][gap-09]") {
@@ -203,6 +260,8 @@ TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common]
     // option-like text inside paths keep their spelling.
     CHECK(commoncli::toAllModeMessage("svlens conn: error: -o/--output 'r/conn' exists; --top x\n", mode("conn")) ==
           "svlens all: error: -o/--output 'r/conn' exists; --top x\n");
+    CHECK(commoncli::toAllModeMessage("svlens conn: error: --expect '/x': cannot open file\n", mode("conn")) ==
+          "svlens all: error: --conn-expect '/x': cannot open file\n");
     CHECK(commoncli::toAllModeMessage("svlens cdc: error: pass it as --conn-waiver, not --waiver\n", mode("cdc")) ==
           "svlens all: error: pass it as --conn-waiver, not --cdc-waiver\n");
     CHECK(commoncli::toAllModeMessage("svlens cdc: error: --cdc-config 'a--sdc': bad\n", mode("cdc")) ==

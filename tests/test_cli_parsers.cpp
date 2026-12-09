@@ -64,6 +64,35 @@ TEST_CASE("CdcCli parser: invalid sync-stages is captured as parse error", "[cli
     CHECK(opts.parseError == "--sync-stages requires an integer value");
 }
 
+namespace {
+cdccli::CdcCliOptions parseCdc(std::vector<const char*> args) {
+    args.insert(args.begin(), "svlens cdc");
+    std::vector<std::string> compilationArgs;
+    return cdccli::parseCdcArgs(static_cast<int>(args.size()), args.data(), compilationArgs);
+}
+} // namespace
+
+TEST_CASE("CdcCli parser: a repeated option uses the shared wording, named as typed", "[cli][cdc][AM-R4]") {
+    CHECK(parseCdc({"--top", "a", "--top", "b"}).parseError == "--top given more than once");
+    CHECK(parseCdc({"--sdc", "a.sdc", "--sdc=b.sdc"}).parseError == "--sdc given more than once");
+    CHECK(parseCdc({"-o", "a", "--output", "b"}).parseError == "--output given more than once");
+    CHECK(parseCdc({"-o", "a", "-o", "b"}).parseError == "-o given more than once");
+    CHECK(parseCdc({"--sync-cell", "a", "--sync-cell", "b"}).parseError.empty()); // repeatable
+}
+
+TEST_CASE("CdcCli parser: --help after a value option is still a help request", "[cli][cdc]") {
+    // --sync-stages used to take any next argument, so '--sync-stages --help'
+    // reported a bad integer instead of showing the help.
+    auto help = parseCdc({"--sync-stages", "--help"});
+    CHECK(help.showHelp);
+    CHECK(help.parseError == "--sync-stages requires a value");
+    // A negative number is still a value (and later rejected as below 2).
+    auto negative = parseCdc({"--sync-stages", "-1"});
+    CHECK(negative.parseError.empty());
+    CHECK(negative.syncStages == -1);
+    CHECK(parseCdc({"--top", "--help"}).showHelp);
+}
+
 // --- conn usage review (conn-01, conn-03, conn-07, gap-08): strict conn option parsing.
 namespace {
 connect::ConnCliOptions parseConn(std::vector<const char*> args, std::vector<std::string>* compilationArgs = nullptr) {
@@ -76,7 +105,9 @@ connect::ConnCliOptions parseConn(std::vector<const char*> args, std::vector<std
 
 TEST_CASE("ConnCli parser: missing and invalid values are parse errors", "[cli][conn][conn-01]") {
     CHECK(parseConn({"--top", "t", "--format"}).parseError == "--format requires a value");
-    CHECK(parseConn({"--top", "t", "-o"}).parseError == "-o/--output requires a value");
+    // The option is named as typed, as in cdc and 'svlens all'.
+    CHECK(parseConn({"--top", "t", "-o"}).parseError == "-o requires a value");
+    CHECK(parseConn({"--top", "t", "--output"}).parseError == "--output requires a value");
     // The next option is not taken as the value.
     auto swallowed = parseConn({"--top", "t", "--waiver", "--format", "json"});
     CHECK(swallowed.parseError == "--waiver requires a value");
@@ -100,12 +131,13 @@ TEST_CASE("ConnCli parser: repeated single-value options are parse errors", "[cl
                              "--fail-on", "--trace", "--depth"}) {
         const std::string value = std::string(flag) == "--depth" ? "1" : "x";
         auto opts = parseConn({"--top", "t", flag, value.c_str(), flag, value.c_str()});
-        // The hint covers `svlens all`, which passes conn both --format and --conn-format.
-        const std::string name(flag);
-        CHECK(opts.parseError == name + " given more than once (in 'svlens all', use either " + name + " or --conn-" +
-                                     name.substr(2) + ", not both)");
+        // AM-R4: one wording in every mode, and no hint about 'svlens all',
+        // whose router rejects --conn-top and an unprefixed --format itself.
+        CHECK(opts.parseError == std::string(flag) + " given more than once");
     }
-    CHECK(parseConn({"--top", "t", "-o", "a", "--output", "b"}).parseError == "-o/--output given more than once");
+    // -o and --output are one option; the repeat is named as typed.
+    CHECK(parseConn({"--top", "t", "-o", "a", "--output", "b"}).parseError == "--output given more than once");
+    CHECK(parseConn({"--top", "t", "-o", "a", "-o", "b"}).parseError == "-o given more than once");
 }
 
 // Review follow-up (conn-01): `--expect "$SPEC"` with SPEC unset used to run
@@ -115,8 +147,7 @@ TEST_CASE("ConnCli parser: an empty option value is a missing value", "[cli][con
                              "--trace", "--depth", "-o", "--output"}) {
         std::vector<std::string> compilationArgs;
         auto opts = parseConn({"--top", "t", flag, "", "a.sv"}, &compilationArgs);
-        const std::string name = std::string(flag) == "-o" || std::string(flag) == "--output" ? "-o/--output" : flag;
-        CHECK(opts.parseError == name + " requires a value (got an empty string)");
+        CHECK(opts.parseError == std::string(flag) + " requires a value (got an empty string)");
         CHECK_FALSE(connect::validateConnOptions(opts));
         // The empty string is consumed, not handed to slang as a file name.
         CHECK(std::find(compilationArgs.begin(), compilationArgs.end(), "") == compilationArgs.end());

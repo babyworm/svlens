@@ -507,17 +507,18 @@ int runAllMode(const std::vector<std::string>& args) {
     }
     const auto& modes = analysisModes();
     const auto route = commoncli::routeAllModeArgs(args, modes);
+    // Help, then version, then errors: the order conn, cdc and metrics use.
     if (route.showHelp) {
         printAllUsage(stdout);
+        return 0;
+    }
+    if (route.showVersion) {
+        fmt::print("svlens all " SVLENS_VERSION "\n");
         return 0;
     }
     if (!route.error.empty()) {
         printError("svlens all", route.error);
         return kToolErrorExit;
-    }
-    if (route.showVersion) {
-        fmt::print("svlens all " SVLENS_VERSION "\n");
-        return 0;
     }
     if (route.top.empty()) {
         printError("svlens all", "--top <module> is required (see 'svlens help all')");
@@ -527,14 +528,6 @@ int runAllMode(const std::vector<std::string>& args) {
     auto connOpts = parseModeArgs(&connect::parseConnArgs, "svlens conn", route.modeArgs[kConn]);
     auto cdcOpts = parseModeArgs(&cdccli::parseCdcArgs, "svlens cdc", route.modeArgs[kCdc]);
     auto metricsOpts = parseModeArgs(&metrics::parseMetricsArgs, "svlens metrics", route.modeArgs[kMetrics]);
-    if (connOpts.showHelp || cdcOpts.showHelp || metricsOpts.showHelp) {
-        printAllUsage(stdout);
-        return 0;
-    }
-    if (connOpts.showVersion || cdcOpts.showVersion || metricsOpts.showVersion) {
-        fmt::print("svlens all " SVLENS_VERSION "\n");
-        return 0;
-    }
 
     const fs::path root(route.outputRoot);
     connOpts.outputDir = (root / "conn").string();
@@ -555,13 +548,20 @@ int runAllMode(const std::vector<std::string>& args) {
                                          ", so json is the only value accepted here");
         return kToolErrorExit;
     }
+    // The root before the analyses: a file there must be named as the root,
+    // not as the conn directory under it.
+    if (const auto conflict = commoncli::outputDirectoryConflict(root.string()); !conflict.empty()) {
+        printError("svlens all", conflict);
+        return kToolErrorExit;
+    }
+    // conn and cdc check their own directory with their options; metrics
+    // would find a file at <root>/metrics only after conn and cdc had written.
     if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }) ||
         !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }))
         return kToolErrorExit;
-    std::error_code ec;
-    if (fs::exists(root, ec) && !fs::is_directory(root, ec)) {
-        printError("svlens all", "-o/--output '" + root.string() + "' exists and is not a directory");
+    if (const auto conflict = commoncli::outputDirectoryConflict(metricsOpts.outputDir); !conflict.empty()) {
+        printError("svlens all", conflict);
         return kToolErrorExit;
     }
 
@@ -595,10 +595,8 @@ int runAllMode(const std::vector<std::string>& args) {
     }
     run.sourceFiles = spelledSourceFiles(session);
 
-    fs::create_directories(root, ec);
-    if (ec || !fs::is_directory(root, ec)) {
-        printError("svlens all", "cannot create output root '" + root.string() + "'" +
-                                     (ec ? ": " + ec.message() : std::string()));
+    if (const auto error = commoncli::createOutputDirectory(root.string()); !error.empty()) {
+        printError("svlens all", error);
         return kToolErrorExit;
     }
 

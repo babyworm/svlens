@@ -264,19 +264,29 @@ has config_key err "unknown key 'sync_cell'"
 # --- gap-04: single-value options may not repeat
 printf 'create_clock -name clk_a -period 10 [get_ports clk_a]\n' >"$W/a.sdc"
 run dup_sdc 255 "${MS[@]}" -o "$W/d" --sdc "$W/a.sdc" --sdc "$W/a.sdc"
-has dup_sdc err "--sdc was given more than once"
+# AM-R4: the wording every mode uses, with the option named as typed.
+has dup_sdc err "svlens cdc: error: --sdc given more than once"
 run dup_waiver 255 "${MS[@]}" -o "$W/d" --waiver "$W/w1.yaml" --waiver "$W/w2.yaml"
-has dup_waiver err "--waiver was given more than once"
+has dup_waiver err "svlens cdc: error: --waiver given more than once"
 run dup_output 255 "${MS[@]}" -o "$W/d1" --output "$W/d2"
-has dup_output err "--output was given more than once"
+has dup_output err "svlens cdc: error: --output given more than once"
+run dup_top 255 "${MS[@]}" -o "$W/d" --top other
+has dup_top err "svlens cdc: error: --top given more than once"
+lacks dup_top err "pass a single value"
 
 # --- cdc-10: output problems are errors (255), never aborts or silent success
 touch "$W/plainfile"
 run out_under_file 255 "${MS[@]}" -o "$W/plainfile/sub"
 one_error_line out_under_file
-has out_under_file err "cannot create output directory"
+has out_under_file err "svlens cdc: error: cannot create output directory (-o) '$W/plainfile/sub': Not a directory"
+# -o naming a file is caught with the options, before the compile.
 run out_is_file 255 "${MS[@]}" -o "$W/plainfile"
-has out_is_file err "cannot create output directory"
+one_error_line out_is_file
+has out_is_file err "svlens cdc: error: cannot create output directory (-o) '$W/plainfile': Not a directory"
+# CC-R3: with a trailing slash the reason is the same, not "File exists".
+run out_file_slash 255 "${MS[@]}" -o "$W/plainfile/"
+one_error_line out_file_slash
+has out_file_slash err "svlens cdc: error: cannot create output directory (-o) '$W/plainfile/': Not a directory"
 mkdir -p "$W/wf/cdc_report.json"
 run write_fail 255 "${MS[@]}" -o "$W/wf" --format json
 one_error_line write_fail
@@ -312,6 +322,16 @@ has many out "svlens cdc: 300 violation(s)"
 
 # --- cdc-16 / int-14 / inp-06: help text
 run help 0 --help
+# --help wins over every other problem, wherever it is (also after a
+# value option such as --sync-stages, which used to take it as its value).
+run help_after_top 0 --top --help
+has help_after_top out "svlens cdc v"
+run help_after_stages 0 "${MS[@]}" --sync-stages --help
+has help_after_stages out "svlens cdc v"
+run help_bogus 0 --bogus --top a --top b --help
+has help_bogus out "svlens cdc v"
+run help_version 0 --version --help
+has help_version out "svlens cdc v"
 has help out "cdc_report.html"
 has help out "255"
 has help out "relative paths resolve from the filelist's directory"

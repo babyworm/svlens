@@ -1,9 +1,37 @@
+import ast
+import contextlib
+import io
+import json
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from report_convert import to_pr_comment, to_pr_comments, to_sarif
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import report_convert
+from report_convert import (PathMapper, python_version_error, to_pr_comment,
+                            to_pr_comments, to_sarif)
+
+SYNCHRONIZED = {"id": "INFO-1", "category": "INFO", "rule": "Ac_cdc01",
+                "source": "two_ff_sync.q_a", "dest": "two_ff_sync.sync_ff1",
+                "sync_type": "two_ff", "recommendation": "",
+                "rationale": "Source and destination domains are treated as "
+                             "asynchronous; CDC synchronization is required.",
+                "dest_file": "rtl/sync.sv", "dest_line": 12}
+
+
+def run_main(*argv):
+    """Run main(); return (exit status, stdout, stderr)."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = 0
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        try:
+            report_convert.main([str(arg) for arg in argv])
+        except SystemExit as exit:
+            status = exit.code
+    return status, stdout.getvalue(), stderr.getvalue()
 
 
 class ReportConvertTests(unittest.TestCase):
@@ -48,6 +76,200 @@ class ReportConvertTests(unittest.TestCase):
         self.assertEqual(comments[0]["path"], "tests/sv/width_mismatch.sv")
         self.assertEqual(comments[0]["line"], 3)
         self.assertEqual(comments[0]["side"], "RIGHT")
+
+
+class SvlensCwdTests(unittest.TestCase):
+    """svlens writes paths relative to its own cwd (rs-06)."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo)
+        (self.repo / "build").mkdir()
+        self.conn = {"issues": [{"type": "WIDTH_MISMATCH", "severity": "ERROR",
+                                 "port": "top.u.o", "detail": "w",
+                                 "file": "../rtl/x.sv", "line": 5}]}
+        self.cdc = {"crossings": [{"category": "VIOLATION", "rule": "Ac_cdc01",
+                                   "source": "a", "dest": "b",
+                                   "dest_file": "../rtl/x.sv", "dest_line": 9}]}
+
+    def test_svlens_cwd_maps_parent_relative_paths_into_the_repo(self):
+        paths = PathMapper(self.repo, self.repo / "build")
+        comments = to_pr_comments(self.conn, self.cdc, paths)
+        self.assertEqual([(c["path"], c["line"]) for c in comments],
+                         [("rtl/x.sv", 5), ("rtl/x.sv", 9)])
+        self.assertEqual(paths.outside, 0)
+
+    def test_absolute_report_paths_are_made_repo_relative(self):
+        conn = {"issues": [dict(self.conn["issues"][0],
+                                file=str(self.repo / "rtl" / "x.sv"))]}
+        sarif = to_sarif(conn, None, PathMapper(self.repo, Path("/elsewhere")))
+        self.assertEqual(sarif["runs"][0]["results"][0]["locations"][0]
+                         ["physicalLocation"]["artifactLocation"]["uri"], "rtl/x.sv")
+
+    def test_symlinked_directory_inside_the_repo_keeps_its_repo_path(self):
+        shared = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shared)
+        (self.repo / "ip").symlink_to(shared, target_is_directory=True)
+        paths = PathMapper(self.repo)
+        self.assertEqual(paths.relative("ip/fifo.sv"), "ip/fifo.sv")
+        self.assertEqual(paths.relative(str(shared / "fifo.sv")), None)
+        self.assertEqual(paths.outside, 1)
+
+    def test_paths_outside_the_repo_are_counted_and_warned_about(self):
+        report = self.repo / "build" / "connect_report.json"
+        report.write_text(json.dumps(self.conn))
+        status, stdout, stderr = run_main("--conn", report, "--repo-root", self.repo,
+                                          "--format", "pr-comments-json")
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(stdout), [])
+        self.assertIn("1 finding location(s) are outside --repo-root", stderr)
+        self.assertIn("--svlens-cwd", stderr)
+
+        status, stdout, stderr = run_main("--conn", report, "--repo-root", self.repo,
+                                          "--svlens-cwd", self.repo / "build",
+                                          "--format", "pr-comments-json")
+        self.assertEqual(json.loads(stdout)[0]["path"], "rtl/x.sv")
+        self.assertEqual(stderr, "")
+
+
+class InfoCrossingTests(unittest.TestCase):
+    """Recognized synchronizers are not alerts (rs-08)."""
+
+    def test_info_crossings_are_left_out_by_default(self):
+        cdc = {"crossings": [SYNCHRONIZED]}
+        self.assertEqual(to_sarif(None, cdc, Path.cwd())["runs"][0]["results"], [])
+        self.assertEqual(to_pr_comments(None, cdc, Path.cwd()), [])
+        text = to_pr_comment(None, cdc)
+        self.assertIn("0 findings", text)
+        self.assertIn("1 informational CDC crossings (INFO)", text)
+        self.assertIn("--include-info", text)
+
+    def test_included_info_crossings_never_say_synchronization_is_required(self):
+        cdc = {"crossings": [SYNCHRONIZED]}
+        result = to_sarif(None, cdc, Path.cwd(), include_info=True)["runs"][0]["results"][0]
+        self.assertEqual(result["level"], "note")
+        self.assertNotIn("synchronization is required", result["message"]["text"])
+        self.assertIn("two_ff synchronizer", result["message"]["text"])
+        comment = to_pr_comments(None, cdc, Path.cwd(), include_info=True)[0]
+        self.assertTrue(comment["body"].endswith("no action required"))
+        text = to_pr_comment(None, cdc, include_info=True)
+        row = [line for line in text.splitlines() if line.startswith("| cdc")][0]
+        self.assertTrue(row.rstrip(" |").endswith("no action required"), row)
+
+    def test_info_crossing_with_recommendation_keeps_it(self):
+        gated = dict(SYNCHRONIZED, sync_type="none",
+                     recommendation="[Ac_cdc01] Gated-clock crossing — verify clock gating is safe")
+        result = to_sarif(None, {"crossings": [gated]}, Path.cwd(),
+                          include_info=True)["runs"][0]["results"][0]
+        self.assertIn("Gated-clock crossing", result["message"]["text"])
+
+
+class GarbledConnIssueTests(unittest.TestCase):
+    """Text-scan conn rules report file text as 'port' and no file (rs-07)."""
+
+    ISSUES = {"issues": [
+        {"type": "CONVENTION", "severity": "INFO",
+         "port": "rtl/x.sv.rtl/x.sv:13", "detail": "line length 131 exceeds max 100",
+         "line": 13, "column": 101},
+        {"type": "CONVENTION", "severity": "INFO", "port": "rtl/x.sv.2",
+         "detail": "bare integer literal", "line": 454},
+        {"type": "SYNTH_RISK", "severity": "WARN", "port": "top.u_a[0].y_latch",
+         "detail": "latch", "line": 16},
+        {"type": "DANGLING_OUTPUT", "severity": "WARN", "detail": "unused"},
+    ]}
+
+    def test_sarif_uses_only_hierarchical_names_as_logical_locations(self):
+        results = to_sarif(self.ISSUES, None, Path.cwd())["runs"][0]["results"]
+        self.assertEqual(len(results), 4)
+        self.assertEqual(results[0]["locations"], [])
+        self.assertEqual(results[1]["locations"], [])
+        self.assertIn("(line 13; svlens reported no source file)",
+                      results[0]["message"]["text"])
+        self.assertEqual(results[2]["locations"][0]["logicalLocations"],
+                         [{"fullyQualifiedName": "top.u_a[0].y_latch"}])
+        self.assertEqual(results[3]["locations"], [])
+
+    def test_pr_summary_shows_line_without_garbled_port(self):
+        text = to_pr_comment(self.ISSUES, None)
+        self.assertNotIn("rtl/x.sv.rtl", text)
+        self.assertIn("| line 13 |", text)
+        self.assertIn("| line 16 (top.u_a[0].y_latch) |", text)
+        self.assertIn("| <no location> |", text)
+        self.assertEqual(to_pr_comments(self.ISSUES, None, Path.cwd()), [])
+
+
+class CliErrorTests(unittest.TestCase):
+    """Bad inputs give a one-line error, not a traceback (rs-17)."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+        self.conn = self.work / "connect_report.json"
+        self.conn.write_text(json.dumps({"issues": [], "connections": []}))
+        self.cdc = self.work / "cdc_report.json"
+        self.cdc.write_text(json.dumps({"crossings": []}))
+
+    def test_missing_input_is_a_clear_error(self):
+        status, _, stderr = run_main("--conn", self.work / "missing.json")
+        self.assertEqual(status, 2)
+        self.assertIn("cannot read --conn", stderr)
+        self.assertIn("No such file or directory", stderr)
+        self.assertNotIn("Traceback", stderr)
+
+    def test_directory_input_is_a_clear_error(self):
+        status, _, stderr = run_main("--cdc", self.work)
+        self.assertEqual(status, 2)
+        self.assertIn("is a directory", stderr)
+        self.assertIn("cdc_report.json", stderr)
+
+    def test_invalid_json_is_a_clear_error(self):
+        bad = self.work / "bad.json"
+        bad.write_text("{")
+        status, _, stderr = run_main("--conn", bad)
+        self.assertEqual(status, 2)
+        self.assertIn("is not valid JSON", stderr)
+
+    def test_swapped_reports_are_detected(self):
+        status, _, stderr = run_main("--conn", self.cdc, "--cdc", self.conn)
+        self.assertEqual(status, 2)
+        self.assertIn("were --conn and --cdc swapped?", stderr)
+        status, _, stderr = run_main("--cdc", self.conn)
+        self.assertEqual(status, 2)
+        self.assertIn("pass it with --conn", stderr)
+
+    def test_output_parent_directory_is_created(self):
+        target = self.work / "new" / "dir" / "svlens.sarif"
+        status, _, stderr = run_main("--conn", self.conn, "--output", target)
+        self.assertEqual((status, stderr), (0, ""))
+        self.assertEqual(json.loads(target.read_text())["version"], "2.1.0")
+
+    def test_unwritable_output_is_a_clear_error(self):
+        status, _, stderr = run_main("--conn", self.conn, "--output", self.conn / "x.sarif")
+        self.assertEqual(status, 2)
+        self.assertIn("cannot write --output", stderr)
+
+
+class PythonVersionTests(unittest.TestCase):
+    """report_convert.py needs Python 3.10+ and says so (rs-18)."""
+
+    def test_old_python_gets_a_clear_message(self):
+        self.assertIn("requires Python 3.10 or newer (found 3.9.18)",
+                      python_version_error((3, 9, 18, "final", 0)))
+        self.assertIsNone(python_version_error((3, 10, 0)))
+
+    def test_script_parses_with_python_3_8_grammar(self):
+        # The version check can only run if older interpreters can compile
+        # the script, so it must not use 3.10-only syntax.
+        source = (SCRIPTS / "report_convert.py").read_text()
+        ast.parse(source, feature_version=(3, 8))
+        self.assertIn("from __future__ import annotations", source)
+
+    def test_help_states_the_python_requirement(self):
+        status, stdout, _ = run_main("--help")
+        self.assertEqual(status, 0)
+        self.assertIn("Requires Python 3.10 or newer", stdout)
+        self.assertIn("--svlens-cwd", stdout)
+        self.assertIn("--include-info", stdout)
 
 
 if __name__ == "__main__":

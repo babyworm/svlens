@@ -1074,25 +1074,34 @@ ValueRef TransformExtractor::readSignal(const ValueRef& ref, const ast::Expressi
 }
 
 ValueRef TransformExtractor::oldValue(const ValueRef& ref, const ast::Expression& read) {
-    InlineFrame* frame = inlineFrame_;
-    if (!frame || ref.hier_path.compare(0, frame->localPrefix.size(), frame->localPrefix) != 0) {
+    if (!isInlinedLocal(ref)) {
         proc_->externalReads.insert(ref.hier_path); // reads the value from before the block
         return ref;
     }
+    return staleValue(ref, read.type->getBitWidth());
+}
+
+bool TransformExtractor::isInlinedLocal(const ValueRef& ref) const {
+    return inlineFrame_ && ref.hier_path.compare(0, inlineFrame_->localPrefix.size(),
+                                                 inlineFrame_->localPrefix) == 0;
+}
+
+ValueRef TransformExtractor::staleValue(const ValueRef& ref, uint32_t width) {
     // A variable of the function being inlined that this call has not
     // written yet: what it holds is not a signal of the design. Its event
     // is recorded only if the call's value depends on it (linkStaleReads).
-    for (auto& [id, path] : frame->staleValues)
-        if (path == ref.hier_path)
+    InlineFrame* frame = inlineFrame_;
+    for (auto& [id, var] : frame->staleValues)
+        if (var == ref)
             return graph_.nodes[id].output;
     TransformNode node;
     node.op_kind = TransformNode::UnknownOp;
     node.op_detail = "unsupported:function_call";
-    node.bit_width = read.type->getBitWidth();
+    node.bit_width = width;
     node.source_loc = frame->loc;
     node.approximate = true;
     ValueRef value = emitTemp(std::move(node));
-    frame->staleValues.emplace(static_cast<uint32_t>(graph_.nodes.size() - 1), ref.hier_path);
+    frame->staleValues.emplace(static_cast<uint32_t>(graph_.nodes.size() - 1), ref);
     return value;
 }
 
@@ -1124,16 +1133,20 @@ void TransformExtractor::linkStaleReads(const InlineFrame& frame, const ValueRef
     const int32_t evt = static_cast<int32_t>(recordUnsupported(
         "function_call",
         "function " + frame.name + " inlined approximately: it reads " +
-            frame.staleValues.at(*reached.begin()) + " before writing it",
+            frame.staleValues.at(*reached.begin()).hier_path + " before writing it",
         frame.loc));
     for (uint32_t id : reached)
         graph_.nodes[id].unsupported_event = evt;
 }
 
-ValueRef TransformExtractor::holdValue(const ProcTarget& entry) const {
+ValueRef TransformExtractor::holdValue(const ProcTarget& entry) {
     // A path that does not assign the target keeps its current value: the
     // register output in a register block, the signal itself (a latch) in
-    // a combinational one.
+    // a combinational one. A variable of the function being inlined that
+    // this call has not written holds no signal of the design: an unknown
+    // value (staleValue), never a primary input named after the variable.
+    if (isInlinedLocal(entry.target))
+        return staleValue(entry.target, entry.width);
     return entry.target;
 }
 

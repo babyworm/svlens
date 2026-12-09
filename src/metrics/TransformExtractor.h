@@ -128,7 +128,7 @@ private:
                                            const std::string& instPath, std::string& why);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
-    ValueRef holdValue(const ProcTarget& entry) const;
+    ValueRef holdValue(const ProcTarget& entry);
     // Sets proc_->state to the merge of `arms`: per target, a mux selected
     // by `select` over the value each arm leaves (in order), or that value
     // when every arm leaves the same one.
@@ -202,6 +202,12 @@ private:
     // signal itself (an external read), or, for a variable of the function
     // being inlined, an unknown value (InlineFrame::staleValues).
     ValueRef oldValue(const ValueRef& ref, const slang::ast::Expression& read);
+    // Whether `ref` names a variable of the innermost function being inlined.
+    bool isInlinedLocal(const ValueRef& ref) const;
+    // The unknown value a variable of the innermost inlined function (or the
+    // part `ref`'s selector names) holds before this call writes it: one
+    // node per variable part, `width` bits wide.
+    ValueRef staleValue(const ValueRef& ref, uint32_t width);
 
     // Graph bookkeeping
     uint32_t emit(TransformNode node);
@@ -232,11 +238,13 @@ private:
         std::string localPrefix;       // "<function path>.": its own variables
         std::string name;
         std::string loc;               // of the call
-        // A variable of its own read before it is written holds a value
-        // from an earlier call: an unknown value, one node per variable
-        // (node index -> variable), linked to a function_call event once
-        // the call is known to return it (linkStaleReads).
-        std::map<uint32_t, std::string> staleValues;
+        // A variable of its own read before it is written, or kept on a
+        // branch that does not assign it, holds a value from an earlier
+        // call (or none): an unknown value, one node per variable part
+        // (node index -> variable, with selector), linked to a
+        // function_call event once the call is known to return it
+        // (linkStaleReads).
+        std::map<uint32_t, ValueRef> staleValues;
     };
     // Links the unknown values of stale variables that `result` (an inlined
     // call's value) depends on to one function_call event; nodes from

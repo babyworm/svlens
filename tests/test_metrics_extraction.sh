@@ -3,7 +3,8 @@
 # root names, inline always_ff next state, instance port links, generate
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
 # truncation and unsupported-construct reporting, function inlining (scope,
-# nested writes, part-built return values, budget), lane independence,
+# nested writes, part-built return values, budget, variables held on a
+# branch), lane independence,
 # FF-to-FF paths and inout concatenations. The last section
 # sweeps every fixture: no root may be approximate without an unsupported[]
 # entry naming it. Fixtures live under tests/sv/metrics/ and document the
@@ -633,6 +634,34 @@ check ismall "nested calls under the budget are inlined in full" <<'PY'
 expect("y", raw_node_count=65, logic_depth_est=64, source_inputs=1, approximate=False)
 assert r["unsupported"] == [], r["unsupported"]
 PY
+
+# ============================================================
+# A function variable kept on a branch that does not assign it is not an
+# input
+# ============================================================
+hold_event() { # <function> <variable> <line>
+    echo "function $1 inlined approximately: it reads $2 before writing it at tests/sv/metrics/function_hold.sv:$3; affects roots: output:y"
+}
+for spec in "hpart hold_part pick pick.pick 32 2" "hnoelse hold_noelse f f.f 39 2" \
+            "hlocal hold_local g g.t 48 2" "hcase hold_case pick pick.pick 58 3"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold.sv" "$2" --emit-raw-graph
+    check "$1" "$2: a held function variable is an unknown value, not an input" <<PY
+expect("y", source_inputs=$6, approximate=True)
+assert examples("function_call") == ["$(hold_event "$3" "$4" "$5")"], r["unsupported"]
+inputs = {s for n in r["raw_graph"]["nodes"] for s in n["inputs"]}
+assert "$4" not in {s.split("[")[0] for s in inputs}, sorted(inputs)
+PY
+done
+
+for spec in "hfull hold_full 2" "hover hold_overwrite 1"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold.sv" "$2"
+    check "$1" "$2: the returned value never holds the variable: exact" <<PY
+expect("y", source_inputs=$3, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+done
 
 # ============================================================
 # Lanes collapse only when no lane reads another lane's result

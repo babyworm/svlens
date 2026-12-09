@@ -25,10 +25,19 @@ struct DiffIssue {
     std::string file;
     uint32_t line = 0;
 
-    // Identity across runs: type + rule id + port/location + endpoints.
-    // `detail` is deliberately excluded so a reworded message or a changed
-    // width on the same finding does not read as resolved-plus-new.
+    // Identity across runs for port-anchored findings: type + rule id +
+    // port path + endpoints. `detail` is deliberately excluded so a
+    // reworded message or a changed width on the same finding does not
+    // read as resolved-plus-new.
     std::string key() const;
+
+    // True for findings anchored to source text rather than to a port:
+    // `file` is set and `port` is "<file>:<line>" (or the file itself).
+    // That locator moves when lines are inserted above the finding and
+    // when svlens runs from another directory, so computeDiff pairs these
+    // findings by type, rule id, file (matching path tail) and message
+    // without the locator echo, nearest line first -- never by `key()`.
+    bool fileAnchored() const;
 };
 
 struct DiffInput {

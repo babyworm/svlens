@@ -1,7 +1,10 @@
 #include "GraphDiff.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 
 #include <yaml-cpp/yaml.h>
 
@@ -50,36 +53,145 @@ std::string endpoint(const YAML::Node& node, const char* key, const std::string&
     return instance.empty() ? port : instance + "." + port;
 }
 
-// Pair baseline and current issues that share `key()`, preferring exact
-// detail matches first so duplicates on one port are paired precisely.
-void diffIssues(const std::vector<DiffIssue>& baseline, const std::vector<DiffIssue>& current, DiffResult& result) {
-    std::vector<bool> baseUsed(baseline.size(), false);
-    std::vector<bool> currUsed(current.size(), false);
-    std::multimap<std::string, size_t> baseByKey;
-    for (size_t i = 0; i < baseline.size(); ++i)
-        baseByKey.emplace(baseline[i].key(), i);
+std::string lineSuffix(uint32_t line) {
+    return ":" + std::to_string(line);
+}
 
-    for (bool requireSameDetail : {true, false}) {
-        for (size_t c = 0; c < current.size(); ++c) {
-            if (currUsed[c])
-                continue;
-            auto [first, last] = baseByKey.equal_range(current[c].key());
-            for (auto it = first; it != last; ++it) {
-                const size_t b = it->second;
-                if (baseUsed[b] || (requireSameDetail && baseline[b].detail != current[c].detail))
+// Path components without ".", ".." or the root, so the same file named
+// from two working directories ("a.sv", "../a.sv", "/work/a.sv") has a
+// common tail while "rtl/x/a.sv" and "rtl/y/a.sv" do not.
+std::vector<std::string> pathTail(const std::string& path) {
+    std::vector<std::string> parts;
+    for (const auto& part : std::filesystem::path(path).lexically_normal()) {
+        auto name = part.generic_string();
+        if (name.empty() || name == "." || name == ".." || name == "/")
+            continue;
+        parts.push_back(std::move(name));
+    }
+    return parts;
+}
+
+bool sameFileTail(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+    if (a.empty() || b.empty())
+        return false;
+    const auto n = std::min(a.size(), b.size());
+    return std::equal(a.end() - static_cast<std::ptrdiff_t>(n), a.end(), b.end() - static_cast<std::ptrdiff_t>(n));
+}
+
+// Source-text rules repeat the locator at the start of their message
+// ("a.sv:13: line length ..." / "a.sv: 3 modules ..."); drop that echo so
+// a moved finding keeps the same message.
+std::string messageWithoutLocator(const DiffIssue& issue) {
+    const auto file = issue.line ? issue.port.substr(0, issue.port.size() - lineSuffix(issue.line).size())
+                                 : issue.port;
+    for (const auto& echo : {issue.port + ": ", file + ": "})
+        if (issue.detail.starts_with(echo))
+            return issue.detail.substr(echo.size());
+    return issue.detail;
+}
+
+struct Matcher {
+    const std::vector<DiffIssue>& baseline;
+    const std::vector<DiffIssue>& current;
+    std::vector<bool> baseUsed = std::vector<bool>(baseline.size(), false);
+    std::vector<bool> currUsed = std::vector<bool>(current.size(), false);
+
+    // Port-anchored findings: same `key()`, exact detail first so
+    // duplicates on one port are paired precisely.
+    void pairByKey() {
+        std::multimap<std::string, size_t> baseByKey;
+        for (size_t b = 0; b < baseline.size(); ++b)
+            if (!baseline[b].fileAnchored())
+                baseByKey.emplace(baseline[b].key(), b);
+        for (bool requireSameDetail : {true, false}) {
+            for (size_t c = 0; c < current.size(); ++c) {
+                if (currUsed[c] || current[c].fileAnchored())
                     continue;
-                baseUsed[b] = true;
-                currUsed[c] = true;
-                break;
+                auto [first, last] = baseByKey.equal_range(current[c].key());
+                for (auto it = first; it != last; ++it) {
+                    const size_t b = it->second;
+                    if (baseUsed[b] || (requireSameDetail && baseline[b].detail != current[c].detail))
+                        continue;
+                    baseUsed[b] = true;
+                    currUsed[c] = true;
+                    break;
+                }
             }
         }
     }
 
+    // Source-text findings: same type, rule id, message and file (path
+    // tail), nearest line first, so inserting lines or running from
+    // another directory changes nothing and a finding added next to old
+    // ones is the one reported as new.
+    void pairBySourceText() {
+        struct Anchor {
+            size_t index;
+            uint32_t line;
+            std::vector<std::string> tail;
+        };
+        // group key -> (current anchors, baseline anchors)
+        std::map<std::string, std::pair<std::vector<Anchor>, std::vector<Anchor>>> groups;
+        auto add = [&](const DiffIssue& issue, size_t index, bool isCurrent) {
+            auto tail = pathTail(issue.file);
+            if (tail.empty())
+                return;
+            const auto key = issue.type + '|' + issue.ruleId + '|' + tail.back() + '|' + messageWithoutLocator(issue);
+            auto& side = isCurrent ? groups[key].first : groups[key].second;
+            side.push_back({index, issue.line, std::move(tail)});
+        };
+        for (size_t c = 0; c < current.size(); ++c)
+            if (!currUsed[c] && current[c].fileAnchored())
+                add(current[c], c, true);
+        for (size_t b = 0; b < baseline.size(); ++b)
+            if (!baseUsed[b] && baseline[b].fileAnchored())
+                add(baseline[b], b, false);
+
+        // Above this many candidate pairs a group is paired in line order
+        // only: the same number of matches, without the quadratic list.
+        constexpr size_t kMaxNearestPairs = size_t{1} << 18;
+        for (auto& [key, sides] : groups) {
+            auto& [cur, base] = sides;
+            if (cur.empty() || base.empty())
+                continue;
+            auto byLine = [](const Anchor& x, const Anchor& y) { return x.line < y.line; };
+            std::stable_sort(cur.begin(), cur.end(), byLine);
+            std::stable_sort(base.begin(), base.end(), byLine);
+            auto take = [&](const Anchor& c, const Anchor& b) {
+                if (currUsed[c.index] || baseUsed[b.index] || !sameFileTail(c.tail, b.tail))
+                    return false;
+                currUsed[c.index] = true;
+                baseUsed[b.index] = true;
+                return true;
+            };
+            if (cur.size() * base.size() <= kMaxNearestPairs) {
+                std::vector<std::tuple<uint32_t, size_t, size_t>> pairs;
+                for (size_t c = 0; c < cur.size(); ++c)
+                    for (size_t b = 0; b < base.size(); ++b)
+                        pairs.emplace_back(cur[c].line > base[b].line ? cur[c].line - base[b].line
+                                                                      : base[b].line - cur[c].line,
+                                           c, b);
+                std::sort(pairs.begin(), pairs.end());
+                for (const auto& [distance, c, b] : pairs)
+                    take(cur[c], base[b]);
+            }
+            for (const auto& c : cur)
+                for (const auto& b : base)
+                    if (take(c, b))
+                        break;
+        }
+    }
+};
+
+void diffIssues(const std::vector<DiffIssue>& baseline, const std::vector<DiffIssue>& current, DiffResult& result) {
+    Matcher matcher{baseline, current};
+    matcher.pairByKey();
+    matcher.pairBySourceText();
     for (size_t c = 0; c < current.size(); ++c)
-        if (!currUsed[c])
+        if (!matcher.currUsed[c])
             result.issuesAdded.push_back(current[c]);
     for (size_t b = 0; b < baseline.size(); ++b)
-        if (!baseUsed[b])
+        if (!matcher.baseUsed[b])
             result.issuesResolved.push_back(baseline[b]);
 }
 
@@ -87,6 +199,15 @@ void diffIssues(const std::vector<DiffIssue>& baseline, const std::vector<DiffIs
 
 std::string DiffIssue::key() const {
     return type + '|' + ruleId + '|' + port + '|' + source + '|' + dest;
+}
+
+bool DiffIssue::fileAnchored() const {
+    if (file.empty())
+        return false;
+    if (line == 0)
+        return port == file || sameFileTail(pathTail(port), pathTail(file));
+    const auto suffix = lineSuffix(line);
+    return port.size() > suffix.size() && port.ends_with(suffix);
 }
 
 DiffResult computeDiff(const DiffInput& baseline, const DiffInput& current) {

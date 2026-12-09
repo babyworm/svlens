@@ -193,6 +193,32 @@ run "$SV" --top $TOP --format json -o "$T/inplace" --diff "$T/inplace/connect_re
 [ "$RC" -eq 3 ] || fail "in-place baseline: exit $RC, want 3"
 json "$T/inplace/connect_report.json" 'r["diff"]["counts"]["issues_resolved"] == 1'
 
+# Source-text findings are located by file:line. Inserting a line above them,
+# or running from another directory, moves that locator but is no regression.
+SVLENS_ABS="$(cd "$(dirname "$SVLENS")" && pwd)/$(basename "$SVLENS")"
+LOWRISC="$PWD/examples/styles/lowrisc.yaml"
+run_in() { # run_in <dir> <args...>: run `svlens conn` from <dir>
+    local dir="$1"
+    shift
+    set +e
+    (cd "$dir" && "$SVLENS_ABS" conn "$@") >"$T/out" 2>"$T/err"
+    RC=$?
+    set -e
+}
+mkdir -p "$T/src/sub"
+cp tests/sv/lowrisc_style_violations.sv "$T/src/a.sv"
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o base -q
+[ "$RC" -gt 20 ] && [ "$RC" -lt 255 ] || fail "lowRISC baseline: exit $RC ($(cat "$T/err"))"
+{ echo "// one inserted line"; cat "$T/src/a.sv"; } >"$T/src/shifted.sv"
+mv "$T/src/shifted.sv" "$T/src/a.sv"
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o next -q \
+    --diff base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "inserted line: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "inserted line: $(cat "$T/out")"
+run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --format json -o ../other -q \
+    --diff ../base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+
 # -q still writes the diff to JSON and prints its totals on the one line.
 run "$SV" --top $TOP --format json -o "$T/qdiff" --diff "$T/edited.json" -q
 [ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q --diff printed more than one line"

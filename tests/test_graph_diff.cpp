@@ -267,3 +267,97 @@ TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect
     }
     CHECK(missing == "diff baseline 'nonexistent_file.json' cannot be opened");
 }
+
+// --- conn usage review (conn-03 follow-up): source-text findings are
+// located by "file:line", which moves when lines are inserted above them
+// or when svlens runs from another directory. Neither is a regression.
+
+static DiffIssue textIssue(const std::string& file, uint32_t line, const std::string& message) {
+    DiffIssue issue;
+    issue.type = "CONVENTION";
+    issue.severity = "INFO";
+    issue.file = file;
+    issue.line = line;
+    issue.port = file + ":" + std::to_string(line);
+    issue.detail = issue.port + ": " + message; // the scanner echoes the locator
+    return issue;
+}
+
+TEST_CASE("GraphDiff: source-text findings moved by inserted lines are unchanged", "[diff][conn-03]") {
+    DiffInput baseline, current;
+    for (uint32_t line : {13u, 39u, 76u}) {
+        const auto message = "line length " + std::to_string(line + 100) + " exceeds max 100 chars";
+        baseline.issues.push_back(textIssue("a.sv", line, message));
+        current.issues.push_back(textIssue("a.sv", line + 1, message));
+    }
+    // A file-level rule echoes only the file, not the line.
+    auto modules = textIssue("a.sv", 24, "");
+    modules.detail = "a.sv: 3 modules declared in one file (a, b, c)";
+    baseline.issues.push_back(modules);
+    modules.line = 25;
+    modules.port = "a.sv:25";
+    current.issues.push_back(modules);
+
+    auto diff = computeDiff(baseline, current);
+    CHECK(diff.issuesAdded.empty());
+    CHECK(diff.issuesResolved.empty());
+    CHECK(diff.regressionCount() == 0);
+}
+
+TEST_CASE("GraphDiff: source-text findings match across working directories", "[diff][conn-03]") {
+    DiffInput baseline, current;
+    baseline.issues.push_back(textIssue("rtl/a.sv", 7, "trailing whitespace"));
+    baseline.issues.push_back(textIssue("rtl/a.sv", 9, "hard tab character found (use spaces)"));
+    current.issues.push_back(textIssue("../rtl/a.sv", 7, "trailing whitespace"));
+    current.issues.push_back(textIssue("/work/proj/rtl/a.sv", 9, "hard tab character found (use spaces)"));
+
+    auto diff = computeDiff(baseline, current);
+    CHECK(diff.issuesAdded.empty());
+    CHECK(diff.issuesResolved.empty());
+}
+
+TEST_CASE("GraphDiff: a new source-text finding is the one reported, not a shifted old one", "[diff][conn-03]") {
+    DiffInput baseline, current;
+    baseline.issues.push_back(textIssue("a.sv", 10, "trailing whitespace"));
+    baseline.issues.push_back(textIssue("a.sv", 20, "trailing whitespace"));
+    current.issues.push_back(textIssue("a.sv", 5, "trailing whitespace")); // new
+    current.issues.push_back(textIssue("a.sv", 11, "trailing whitespace"));
+    current.issues.push_back(textIssue("a.sv", 21, "trailing whitespace"));
+
+    auto diff = computeDiff(baseline, current);
+    REQUIRE(diff.issuesAdded.size() == 1);
+    CHECK(diff.issuesAdded[0].port == "a.sv:5");
+    CHECK(diff.issuesResolved.empty());
+    CHECK(diff.regressionCount() == 1);
+}
+
+TEST_CASE("GraphDiff: source-text findings in other files or with other messages stay distinct", "[diff][conn-03]") {
+    DiffInput baseline, current;
+    baseline.issues.push_back(textIssue("rtl/x/a.sv", 3, "trailing whitespace"));
+    current.issues.push_back(textIssue("rtl/y/a.sv", 3, "trailing whitespace"));
+    baseline.issues.push_back(textIssue("b.sv", 8, "line length 120 exceeds max 100 chars"));
+    current.issues.push_back(textIssue("b.sv", 8, "line length 121 exceeds max 100 chars"));
+
+    auto diff = computeDiff(baseline, current);
+    CHECK(diff.issuesAdded.size() == 2);
+    CHECK(diff.issuesResolved.size() == 2);
+}
+
+TEST_CASE("GraphDiff: only file:line locators are treated as source-text findings", "[diff][conn-03]") {
+    CHECK(textIssue("a.sv", 13, "x").fileAnchored());
+    DiffIssue portIssue = diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 16 bits");
+    portIssue.file = "a.sv";
+    portIssue.line = 13;
+    CHECK_FALSE(portIssue.fileAnchored());
+    DiffIssue fileOnly = diffIssue("CONVENTION", "a.sv", "x");
+    fileOnly.file = "a.sv";
+    CHECK(fileOnly.fileAnchored());
+    CHECK_FALSE(diffIssue("CONVENTION", "rtl/a.sv:3", "x").fileAnchored()); // no file field
+
+    // A port-anchored finding whose line moves is still the same finding.
+    DiffInput baseline, current;
+    baseline.issues.push_back(portIssue);
+    portIssue.line = 14;
+    current.issues.push_back(portIssue);
+    CHECK(computeDiff(baseline, current).empty());
+}

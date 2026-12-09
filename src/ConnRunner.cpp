@@ -9,7 +9,6 @@
 
 #include <cctype>
 #include <charconv>
-#include <filesystem>
 #include <fmt/core.h>
 #include <optional>
 #include <set>
@@ -138,18 +137,7 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
         if (opts.parseError.empty())
             opts.parseError = std::move(message);
     };
-    std::set<std::string> seen;
-    auto once = [&](const std::string& name) {
-        if (seen.insert(name).second)
-            return;
-        // `svlens all` hands conn both a common option and its --conn-*
-        // form, so say how to fix that case too.
-        if (name.starts_with("--"))
-            fail(fmt::format("{} given more than once (in 'svlens all', use either {} or --conn-{}, not both)", name,
-                             name, name.substr(2)));
-        else
-            fail(fmt::format("{} given more than once", name));
-    };
+    std::string arg; // the argument being parsed, as the user typed it
     // The next argument is the value unless it is missing or is itself an
     // option ("--format -o out" must not read "-o" as a format). A leading
     // '-' followed by a digit is a value, so "--depth -1" still works.
@@ -170,17 +158,20 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
         }
         return text;
     };
-    // Single-value options: reject repeats instead of silently keeping the last.
-    auto single = [&](const std::string& flag, int& i, std::string& dst) {
-        once(flag);
-        if (auto v = value(flag, i))
+    // Single-value options: reject repeats instead of silently keeping the last
+    // (-o and --output are one option).
+    std::set<std::string> seen;
+    auto single = [&](int& i, std::string& dst) {
+        if (!seen.insert(arg == "-o" ? "--output" : arg).second)
+            fail(commoncli::duplicateOptionError(arg));
+        if (auto v = value(arg, i))
             dst = *v;
     };
 
     for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+        arg = argv[i];
         if (arg == "-o" || arg == "--output") {
-            single("-o/--output", i, opts.outputDir);
+            single(i, opts.outputDir);
         } else if (arg == "--help" || arg == "-h") {
             opts.showHelp = true;
         } else if (arg == "--version") {
@@ -189,7 +180,7 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             opts.quiet = true;
         } else if (arg == "--top") {
             std::string top;
-            single("--top", i, top);
+            single(i, top);
             if (!top.empty()) {
                 opts.topModule = top;
                 // Also pass --top to slang so it elaborates the correct top module
@@ -197,12 +188,12 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
                 compilationArgs.push_back(top);
             }
         } else if (arg == "--format") {
-            single("--format", i, opts.format);
+            single(i, opts.format);
         } else if (arg == "--waiver") {
-            single("--waiver", i, opts.waiverFile);
+            single(i, opts.waiverFile);
         } else if (arg == "--depth") {
             std::string text;
-            single("--depth", i, text);
+            single(i, text);
             if (!text.empty()) {
                 int depth = 0;
                 const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), depth);
@@ -228,20 +219,20 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
         } else if (arg == "--check-clock-reset") {
             opts.checkClockReset = true;
         } else if (arg == "--convention") {
-            single("--convention", i, opts.conventionFile);
+            single(i, opts.conventionFile);
             opts.checkConvention = true;
         } else if (arg == "--user-rules") {
-            single("--user-rules", i, opts.userRulesFile);
+            single(i, opts.userRulesFile);
         } else if (arg == "--expect") {
-            single("--expect", i, opts.expectFile);
+            single(i, opts.expectFile);
         } else if (arg == "--diff") {
-            single("--diff", i, opts.diffFile);
+            single(i, opts.diffFile);
         } else if (arg == "--fail-on") {
-            single("--fail-on", i, opts.failOn);
+            single(i, opts.failOn);
         } else if (arg == "--fail-on-diff") {
             opts.failOnDiff = true;
         } else if (arg == "--trace") {
-            single("--trace", i, opts.traceSignal);
+            single(i, opts.traceSignal);
         } else if (arg == "--ignore-tie-off") {
             opts.ignoreTieOff = true;
         } else if (arg == "--ignore-nc") {
@@ -285,11 +276,11 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
 
     // Catch an -o that names an existing file before spending time on the
     // analysis; later write failures are still reported per report.
-    std::error_code ec;
-    if (opts.format != "table" && std::filesystem::exists(opts.outputDir, ec) &&
-        !std::filesystem::is_directory(opts.outputDir, ec)) {
-        printConnError(fmt::format("-o/--output '{}' exists and is not a directory", opts.outputDir));
-        return false;
+    if (opts.format != "table") {
+        if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
+            printConnError(conflict);
+            return false;
+        }
     }
 
     return true;

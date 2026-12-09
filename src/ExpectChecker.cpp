@@ -9,7 +9,7 @@ namespace connect {
 namespace {
 
 [[noreturn]] void badSpec(const std::string& path, const std::string& why) {
-    throw std::runtime_error(fmt::format("expect file '{}': {}", path, why));
+    throw std::runtime_error(fmt::format("--expect '{}': {}", path, why));
 }
 
 std::vector<ExpectRule> loadRules(const YAML::Node& list, const std::string& path, const std::string& section) {
@@ -50,7 +50,7 @@ ExpectSpec loadExpectSpec(const std::string& yamlPath) {
     try {
         root = YAML::LoadFile(yamlPath);
     } catch (const YAML::BadFile&) {
-        badSpec(yamlPath, "cannot be opened");
+        badSpec(yamlPath, "cannot open file");
     } catch (const YAML::Exception& e) {
         badSpec(yamlPath, std::string("YAML parse error: ") + e.what());
     }

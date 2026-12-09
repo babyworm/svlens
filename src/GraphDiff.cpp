@@ -30,7 +30,7 @@ std::string stripWidth(const std::string& s) {
 }
 
 [[noreturn]] void badBaseline(const std::string& path, const std::string& why) {
-    throw std::runtime_error("diff baseline '" + path + "' " + why);
+    throw std::runtime_error("--diff '" + path + "': " + why);
 }
 
 std::string scalarOr(const YAML::Node& node, const char* key, const std::string& path, const std::string& what) {
@@ -38,7 +38,7 @@ std::string scalarOr(const YAML::Node& node, const char* key, const std::string&
     if (!value)
         return {};
     if (!value.IsScalar())
-        badBaseline(path, "has a non-scalar '" + std::string(key) + "' in " + what);
+        badBaseline(path, "a non-scalar '" + std::string(key) + "' in " + what);
     return value.as<std::string>();
 }
 
@@ -47,7 +47,7 @@ std::string endpoint(const YAML::Node& node, const char* key, const std::string&
     if (!value)
         return {};
     if (!value.IsMap())
-        badBaseline(path, "has a malformed '" + std::string(key) + "' endpoint in " + what);
+        badBaseline(path, "a malformed '" + std::string(key) + "' endpoint in " + what);
     const auto instance = scalarOr(value, "instance", path, what);
     const auto port = scalarOr(value, "port", path, what);
     return instance.empty() ? port : instance + "." + port;
@@ -254,19 +254,19 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
     try {
         root = YAML::LoadFile(jsonPath);
     } catch (const YAML::BadFile&) {
-        badBaseline(jsonPath, "cannot be opened");
+        badBaseline(jsonPath, "cannot open file");
     } catch (const YAML::Exception& e) {
-        badBaseline(jsonPath, std::string("is not valid JSON: ") + e.what());
+        badBaseline(jsonPath, std::string("not valid JSON: ") + e.what());
     }
 
     if (!root.IsMap() || !root["connections"] || !root["connections"].IsSequence())
-        badBaseline(jsonPath, "is not a connect_report.json (no 'connections' array)");
+        badBaseline(jsonPath, "not a connect_report.json (no 'connections' array)");
 
     DiffInput input;
     try {
         for (const auto& conn : root["connections"]) {
             if (!conn.IsMap())
-                badBaseline(jsonPath, "has a 'connections' entry that is not an object");
+                badBaseline(jsonPath, "a 'connections' entry that is not an object");
             std::string source = scalarOr(conn, "source", jsonPath, "connections");
             std::string dest = scalarOr(conn, "dest", jsonPath, "connections");
             std::string status = scalarOr(conn, "status", jsonPath, "connections");
@@ -281,10 +281,10 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
 
         if (const auto issues = root["issues"]) {
             if (!issues.IsSequence())
-                badBaseline(jsonPath, "has an 'issues' value that is not an array");
+                badBaseline(jsonPath, "an 'issues' value that is not an array");
             for (const auto& node : issues) {
                 if (!node.IsMap())
-                    badBaseline(jsonPath, "has an 'issues' entry that is not an object");
+                    badBaseline(jsonPath, "an 'issues' entry that is not an object");
                 DiffIssue issue;
                 issue.type = scalarOr(node, "type", jsonPath, "issues");
                 issue.severity = scalarOr(node, "severity", jsonPath, "issues");
@@ -297,14 +297,14 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
                 issue.source = endpoint(node, "source", jsonPath, "issues");
                 issue.dest = endpoint(node, "dest", jsonPath, "issues");
                 if (issue.type.empty())
-                    badBaseline(jsonPath, "has an 'issues' entry without a 'type'");
+                    badBaseline(jsonPath, "an 'issues' entry without a 'type'");
                 input.issues.push_back(std::move(issue));
             }
         }
     } catch (const YAML::Exception& e) {
-        badBaseline(jsonPath, std::string("could not be read: ") + e.what());
+        badBaseline(jsonPath, std::string("cannot be read: ") + e.what());
     } catch (const std::logic_error&) {
-        badBaseline(jsonPath, "has a non-integer issue 'line'");
+        badBaseline(jsonPath, "a non-integer issue 'line'");
     }
 
     return input;

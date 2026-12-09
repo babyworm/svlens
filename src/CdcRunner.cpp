@@ -7,6 +7,7 @@
 #include <slang/driver/Driver.h>
 #include <slang/util/OS.h>
 
+#include <cctype>
 #include <iostream>
 #include <optional>
 #include <span>
@@ -29,6 +30,13 @@ const std::unordered_set<std::string>& cdcValueOptions() {
 const std::unordered_set<std::string>& repeatableCdcOptions() {
     static const std::unordered_set<std::string> kOptions = {"--sync-cell", "--glitch-free-mux-cell"};
     return kOptions;
+}
+
+// The argument after a value option is its value unless it is an option
+// itself ("--sync-stages --help" must still show the help). "-" and a '-'
+// followed by a digit ("--sync-stages -1") are values, as in conn.
+bool looksLikeOption(std::string_view arg) {
+    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
 }
 
 // First command-line problem slang's driver would report for the arguments
@@ -196,9 +204,7 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             std::string value;
             if (inlineValue) {
                 value = *inlineValue;
-            } else if (i + 1 < argc &&
-                       (name == "--sync-stages" || std::string_view(argv[i + 1]).size() < 2 ||
-                        argv[i + 1][0] != '-')) {
+            } else if (i + 1 < argc && !looksLikeOption(argv[i + 1])) {
                 value = argv[++i];
             } else {
                 fail(arg + " requires a value");
@@ -209,7 +215,7 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 continue;
             }
             if (!repeatableCdcOptions().contains(name) && !seen.insert(name).second) {
-                fail(name + " was given more than once; pass a single value");
+                fail(commoncli::duplicateOptionError(arg));
                 continue;
             }
 
@@ -282,6 +288,11 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: --top <module> is required (see 'svlens help cdc')\n";
         return false;
     }
+    // As in conn: an -o that names a file stops the run before the compile.
+    if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
+        std::cerr << "svlens cdc: error: " << conflict << "\n";
+        return false;
+    }
     return true;
 }
 
@@ -305,12 +316,13 @@ int runCdcMain(int argc, char** argv) {
     std::vector<std::string> compilationArgs;
     auto opts = cdccli::parseCdcArgs(argc, argv, compilationArgs);
 
-    if (opts.showVersion) {
-        std::cout << "svlens cdc " << SVLENS_VERSION << "\n";
-        return 0;
-    }
+    // Like conn and all: --help first, whatever else the command line holds.
     if (opts.showHelp) {
         cdccli::printCdcUsage();
+        return 0;
+    }
+    if (opts.showVersion) {
+        std::cout << "svlens cdc " << SVLENS_VERSION << "\n";
         return 0;
     }
     if (!cdccli::validateCdcOptions(opts))

@@ -27,6 +27,17 @@ struct BasicCliState {
 
 bool consumeBasicCliArg(std::string_view arg, BasicCliState& state);
 
+// One wording per kind of error, shared by every mode (after "svlens <mode>:
+// error: "). `option` is spelled as the user typed it.
+std::string duplicateOptionError(std::string_view option); // "<option> given more than once"
+// "cannot create output directory (-o) '<dir>': <reason>"
+std::string outputDirectoryError(std::string_view dir, std::string_view reason);
+// outputDirectoryError when `dir` exists but is not a directory, else "".
+// Checked with the options, so the run stops before it reads or writes.
+std::string outputDirectoryConflict(const std::string& dir);
+// Creates `dir` and its parents: "" on success, else outputDirectoryError.
+std::string createOutputDirectory(const std::string& dir);
+
 // One usage synopsis per mode ("conn", "cdc", "metrics", "all"), shared by
 // the root help, each mode's help and the "no input given" error.
 std::string usageLine(std::string_view mode);

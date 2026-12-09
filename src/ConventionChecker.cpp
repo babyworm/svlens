@@ -14,7 +14,7 @@ namespace connect {
 namespace {
 
 [[noreturn]] void badConvention(const std::string& path, const std::string& why) {
-    throw std::runtime_error(fmt::format("convention file '{}': {}", path, why));
+    throw std::runtime_error(fmt::format("--convention '{}': {}", path, why));
 }
 
 // String-valued key: a scalar, or null (`key:` with no value) meaning "".
@@ -184,7 +184,7 @@ ConventionRules loadConventionRules(const std::string& yamlPath) {
     try {
         root = YAML::LoadFile(yamlPath);
     } catch (const YAML::BadFile&) {
-        badConvention(yamlPath, "cannot be opened");
+        badConvention(yamlPath, "cannot open file");
     } catch (const YAML::Exception& e) {
         badConvention(yamlPath, std::string("YAML parse error: ") + e.what());
     }

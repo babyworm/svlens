@@ -162,12 +162,20 @@ run in_badbase 255 all "${F13[@]}" -o "$W/in" --metrics-baseline "$W/badbase.jso
 all_error in_badbase "--metrics-baseline '$W/badbase.json'"
 run in_nobase 255 all "${F13[@]}" -o "$W/in" --metrics-fail-on-regression
 all_error in_nobase "--metrics-fail-on-regression requires --metrics-baseline"
+# conn input files are named by the option typed, in the form cdc and
+# metrics use: "<option> '<path>': cannot open file".
 run in_diff 255 all "${F13[@]}" -o "$W/in" --conn-diff /nonexistent/d.json
-all_error in_diff "/nonexistent/d.json"
+all_error in_diff "--conn-diff '/nonexistent/d.json': cannot open file"
 run in_expect 255 all "${F13[@]}" -o "$W/in" --conn-expect /nonexistent/e.yaml
-all_error in_expect "/nonexistent/e.yaml"
+all_error in_expect "--conn-expect '/nonexistent/e.yaml': cannot open file"
 run in_cwaiver 255 all "${F13[@]}" -o "$W/in" --conn-waiver /nonexistent/w.yaml
-all_error in_cwaiver "/nonexistent/w.yaml"
+all_error in_cwaiver "--conn-waiver '/nonexistent/w.yaml': cannot open file"
+run in_conv 255 all "${F13[@]}" -o "$W/in" --conn-convention /nonexistent/c.yaml
+all_error in_conv "--conn-convention '/nonexistent/c.yaml': cannot open file"
+run in_rules 255 all "${F13[@]}" -o "$W/in" --conn-user-rules /nonexistent/r.yaml
+all_error in_rules "--conn-user-rules '/nonexistent/r.yaml': cannot open file"
+run in_sdc_all 255 all "${F13[@]}" -o "$W/in" --cdc-sdc /nonexistent/c.sdc
+all_error in_sdc_all "--cdc-sdc '/nonexistent/c.sdc': cannot open file"
 run in_dwaiver 255 all "${F13[@]}" -o "$W/in" --cdc-waiver /nonexistent/w.yaml
 all_error in_dwaiver "--cdc-waiver '/nonexistent/w.yaml'"
 run in_clock 255 all "${F13[@]}" -o "$W/in" --cdc-clock-yaml /nonexistent/c.yaml
@@ -255,6 +263,43 @@ all_error no_top "--top <module> is required (see 'svlens help all')"
 run two_tops 255 all "${MS[@]}" --top cpu -o "$W/nt"
 all_error two_tops "--top given more than once"
 absent "$W/nt"
+
+# --- AM-R4: a repeated option is "<option> given more than once", named as typed
+run two_outputs 255 all "${MS[@]}" -o "$W/nt" --output "$W/nt2"
+all_error two_outputs "--output given more than once"
+run two_formats 255 all "${MS[@]}" -o "$W/nt" --cdc-format=json --cdc-format json
+all_error two_formats "--cdc-format given more than once"
+absent "$W/nt"
+absent "$W/nt2"
+
+# --- output directory errors read the same in every mode, and stop the run
+# before anything is written (cdc checks its directory with the options too).
+touch "$W/plain"
+run out_file 255 all "${MS[@]}" -o "$W/plain"
+all_error out_file "cannot create output directory (-o) '$W/plain': Not a directory"
+run out_under_file 255 all "${MS[@]}" -o "$W/plain/sub"
+all_error out_under_file "cannot create output directory (-o) '$W/plain/sub': Not a directory"
+mkdir -p "$W/cdcfile" && touch "$W/cdcfile/cdc"
+run out_cdc_file 255 all "${MS[@]}" -o "$W/cdcfile"
+all_error out_cdc_file "cannot create output directory (-o) '$W/cdcfile/cdc': Not a directory"
+absent "$W/cdcfile/conn"
+absent "$W/cdcfile/svlens_summary.json"
+for mode in conn cdc; do
+    run "out_$mode" 255 "$mode" "${MS[@]}" -o "$W/plain"
+    has "out_$mode" err "svlens $mode: error: cannot create output directory (-o) '$W/plain': Not a directory"
+done
+
+# --- a help request wins over a missing --top or a bad option in every mode
+for opt in --conn-help --cdc-help --metrics-help --help -h; do
+    run "help$opt" 0 all "$MS_SV" "$opt"
+    has "help$opt" out "svlens all v"
+    run "help_bad$opt" 0 all "$MS_SV" --conn-bogus --top a --top b "$opt"
+    has "help_bad$opt" out "svlens all v"
+done
+run help_conn_bad 0 conn --bogus --top --help
+has help_conn_bad out "svlens conn v"
+run help_cdc_top 0 cdc --top --help
+has help_cdc_top out "svlens cdc v"
 
 # --- inp-10 / all-13: source_files are the files slang loaded, not option values
 mkdir -p "$W/fl/inc"

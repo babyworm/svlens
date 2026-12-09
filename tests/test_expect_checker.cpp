@@ -157,7 +157,7 @@ TEST_CASE("ExpectChecker: an expect file with no rules is rejected; an empty in-
     } catch (const std::runtime_error& e) {
         error = e.what();
     }
-    CHECK(error == "expect file 'test_empty_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' "
+    CHECK(error == "--expect 'test_empty_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' "
                    "are empty");
 
     // Use a graph with some connections -- nothing should be flagged
@@ -362,7 +362,7 @@ std::string expectError(const std::string& body) {
 
 TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[expect][conn-09]") {
     auto typoRoot = expectError("expectd:\n  - from: \"*.a\"\n    to: \"*.b\"\n");
-    CHECK(typoRoot.find("expect file 'test_expect_strict.yaml'") != std::string::npos);
+    CHECK(typoRoot.find("--expect 'test_expect_strict.yaml': ") != std::string::npos);
     CHECK(typoRoot.find("unknown top-level key 'expectd'") != std::string::npos);
 
     CHECK(expectError("expected:\n  from: a\n").find("'expected' must be a list") != std::string::npos);
@@ -381,7 +381,7 @@ TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[ex
     } catch (const std::runtime_error& e) {
         missing = e.what();
     }
-    CHECK(missing == "expect file 'no_such_expect.yaml': cannot be opened");
+    CHECK(missing == "--expect 'no_such_expect.yaml': cannot open file");
 }
 
 TEST_CASE("ExpectChecker: an empty section is allowed next to a populated one", "[expect][conn-09]") {

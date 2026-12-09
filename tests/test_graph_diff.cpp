@@ -265,7 +265,9 @@ TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect
     } catch (const std::runtime_error& e) {
         missing = e.what();
     }
-    CHECK(missing == "diff baseline 'nonexistent_file.json' cannot be opened");
+    // Named by the option, in the form every mode uses for an input file.
+    CHECK(missing == "--diff 'nonexistent_file.json': cannot open file");
+    CHECK(otherReport.find("--diff 'test_diff_other.json': not a connect_report.json") != std::string::npos);
 }
 
 // --- conn usage review (conn-03 follow-up): source-text findings are

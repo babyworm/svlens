@@ -17,6 +17,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <unistd.h>
@@ -191,9 +192,7 @@ void printAllUsage(std::FILE* out) {
         "  <output>/svlens_summary.json   each analysis's exit code and status (ok, issues,\n"
         "                                 regression, error), the source files compiled, and\n"
         "                                 the JSON reports this run wrote (null if not written).\n"
-        "                                 Written by every run that gets past option checking;\n"
-        "                                 after an input-file or compile error only when the\n"
-        "                                 output root already exists.\n\n"
+        "                                 Written by every run that compiles.\n\n"
         "Examples:\n"
         "  svlens all -f rtl/filelist.f --top soc_top -o reports --conn-format json --cdc-format json\n"
         "  svlens all -F rtl/filelist.f --top soc_top -o reports --conn-check-protocol --cdc-sync-stages 3\n"
@@ -207,8 +206,10 @@ void printAllUsage(std::FILE* out) {
         "          on a regression with --metrics-fail-on-regression. svlens_summary.json\n"
         "          has each analysis's own exit code.\n"
         "  255     Error: bad option or value, unusable input file, compile failure, or a\n"
-        "          report that could not be written. Option and input-file errors stop the\n"
-        "          run before anything is analyzed or written.\n\n"
+        "          report that could not be written. Option, input-file and compile errors\n"
+        "          stop the run before anything is written (an earlier run's reports and\n"
+        "          summary stay as they were). An analysis that fails later does not stop\n"
+        "          the others; svlens_summary.json records it as 255.\n\n"
         "Limitations:\n"
         "  all shares one elaboration frontend, but each mode keeps separate analysis semantics and report schemas.\n\n"
         "Notes:\n"
@@ -319,26 +320,68 @@ private:
     int saved_ = -1;
 };
 
-// Runs one of a mode's own checks for 'svlens all' and prints what it wrote
-// to stderr in 'svlens all' terms. On failure `firstError` gets the first
-// error message (for svlens_summary.json).
-bool runModeCheck(const commoncli::AnalysisMode& mode, const std::function<bool()>& check, std::string& firstError) {
+// The message of the first "svlens all: error: " line of `text`, or "".
+std::string firstErrorMessage(std::string_view text) {
+    constexpr std::string_view kPrefix = "svlens all: error: ";
+    for (size_t pos = 0; pos < text.size();) {
+        const size_t end = std::min(text.find('\n', pos), text.size());
+        const auto line = text.substr(pos, end - pos);
+        if (line.starts_with(kPrefix))
+            return std::string(line.substr(kPrefix.size()));
+        pos = end + 1;
+    }
+    return {};
+}
+
+// Runs one step of a mode (an option or input check, or the analysis) for
+// 'svlens all' and then prints what it wrote to stderr in 'svlens all' terms.
+// Returns the first error message it printed, or "".
+std::string runAsAllMode(const commoncli::AnalysisMode& mode, const std::function<void()>& step) {
     std::string text;
-    bool ok = false;
     {
         StderrCapture capture;
-        ok = check();
+        try {
+            step();
+        } catch (...) {
+            std::fputs(commoncli::toAllModeMessage(capture.finish(), mode).c_str(), stderr);
+            throw;
+        }
         text = commoncli::toAllModeMessage(capture.finish(), mode);
     }
+    // What the step printed to stdout comes first, as it did without the capture.
+    std::cout.flush();
+    std::fflush(stdout);
     std::fputs(text.c_str(), stderr);
-    if (!ok && firstError.empty()) {
-        constexpr std::string_view kPrefix = "svlens all: error: ";
-        const auto start = text.find(kPrefix);
-        firstError = start == std::string::npos ? mode.name + " options or inputs were rejected"
-                                                : text.substr(start + kPrefix.size(),
-                                                              text.find('\n', start) - start - kPrefix.size());
-    }
+    return firstErrorMessage(text);
+}
+
+bool runModeCheck(const commoncli::AnalysisMode& mode, const std::function<bool()>& check) {
+    bool ok = false;
+    runAsAllMode(mode, [&] { ok = check(); });
     return ok;
+}
+
+// The files slang loaded (it reports absolute paths), spelled as the command
+// line or the expanded filelist named them. A file named only through a
+// wildcard keeps the path slang reports.
+std::vector<std::string> spelledSourceFiles(const svlens::CompilationSession& session) {
+    auto key = [](const std::string& path) {
+        std::error_code ec;
+        auto canonical = fs::weakly_canonical(path, ec);
+        return ec ? fs::path(path).lexically_normal().string() : canonical.string();
+    };
+    std::map<std::string, std::string> spelling;
+    const auto& args = session.expandedArgs();
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (!args[i].empty() && args[i][0] != '-' && args[i][0] != '+')
+            spelling.emplace(key(args[i]), args[i]);
+    }
+    std::vector<std::string> files;
+    for (const auto& path : session.sourceFiles()) {
+        const auto it = spelling.find(key(path));
+        files.push_back(it == spelling.end() ? path : it->second);
+    }
+    return files;
 }
 
 // ---------------------------------------------------------------------------
@@ -448,15 +491,6 @@ bool writeSummary(const fs::path& root, const AllRunRecord& run) {
     return static_cast<bool>(ofs);
 }
 
-// A run that stops before its analyses still replaces the summary an earlier
-// run left in an existing output root, so that the summary never describes
-// another run. A missing root is not created for a failed run.
-void writeFailureSummary(const fs::path& root, const AllRunRecord& run) {
-    std::error_code ec;
-    if (fs::is_directory(root, ec) && !writeSummary(root, run))
-        printError("svlens all", "cannot write '" + (root / "svlens_summary.json").string() + "'");
-}
-
 std::vector<std::string> topLevelFilelists(const std::vector<std::string>& args) {
     std::vector<std::string> filelists;
     for (size_t i = 0; i + 1 < args.size(); ++i) {
@@ -508,17 +542,22 @@ int runAllMode(const std::vector<std::string>& args) {
     metricsOpts.outputDir = (root / "metrics").string();
 
     // 1. Options: each analysis's own checks, before anything is read.
-    std::string error;
     if (metricsOpts.parseError.empty() && metricsOpts.format != "json") {
-        printError("svlens all", "--metrics-format '" + metricsOpts.format +
-                                     "': all mode always writes the metrics report as JSON "
-                                     "(metrics/metrics_report.json); use 'svlens metrics --format " +
-                                     metricsOpts.format + "' for other formats");
+        // Only a valid metrics format is worth suggesting to 'svlens metrics'.
+        const std::string& format = metricsOpts.format;
+        const std::string jsonOnly =
+            "all mode always writes the metrics report as JSON (metrics/metrics_report.json)";
+        if (metrics::wantsJsonReport(metricsOpts) || metrics::wantsMarkdownReport(metricsOpts))
+            printError("svlens all", "--metrics-format '" + format + "': " + jsonOnly +
+                                         "; use 'svlens metrics --format " + format + "' for other formats");
+        else
+            printError("svlens all", "invalid --metrics-format '" + format + "': " + jsonOnly +
+                                         ", so json is the only value accepted here");
         return kToolErrorExit;
     }
-    if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }, error) ||
-        !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }, error) ||
-        !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }, error))
+    if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }) ||
+        !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }) ||
+        !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }))
         return kToolErrorExit;
     std::error_code ec;
     if (fs::exists(root, ec) && !fs::is_directory(root, ec)) {
@@ -533,31 +572,28 @@ int runAllMode(const std::vector<std::string>& args) {
     run.explicitOutput = route.explicitOutput;
     run.filelists = topLevelFilelists(route.passThrough);
 
-    // 2. Input files, each read once (a pipe cannot be read twice).
+    // 2. Input files, each read once (a pipe cannot be read twice). Like an
+    // option error, an unusable input or a failed compile writes nothing: an
+    // earlier run's reports and summary in the root stay as they were.
     connect::ConnInputs connInputs;
     cdccli::CdcInputs cdcInputs;
     metrics::BaselineReport baseline;
-    if (!runModeCheck(modes[kConn], [&] { return connect::loadConnInputs(connOpts, connInputs); }, error) ||
-        !runModeCheck(modes[kCdc], [&] { return cdccli::loadCdcInputs(cdcOpts, cdcInputs); }, error) ||
-        !runModeCheck(modes[kMetrics], [&] { return metrics::loadBaselineForRun(metricsOpts, baseline); }, error)) {
-        run.error = error;
-        writeFailureSummary(root, run);
+    if (!runModeCheck(modes[kConn], [&] { return connect::loadConnInputs(connOpts, connInputs); }) ||
+        !runModeCheck(modes[kCdc], [&] { return cdccli::loadCdcInputs(cdcOpts, cdcInputs); }) ||
+        !runModeCheck(modes[kMetrics], [&] { return metrics::loadBaselineForRun(metricsOpts, baseline); }))
         return kToolErrorExit;
-    }
 
-    // 3. One compile for every analysis.
-    std::vector<std::string> compileArgs = {"svlens all"};
+    // 3. One compile for every analysis. --top goes first: a slang option
+    // left without its value at the end ("... -I") must not take it.
+    std::vector<std::string> compileArgs = {"svlens all", "--top", route.top};
     compileArgs.insert(compileArgs.end(), route.passThrough.begin(), route.passThrough.end());
-    compileArgs.insert(compileArgs.end(), {"--top", route.top});
     svlens::CompilationSession session;
-    const bool compiled = session.compile(compileArgs, &error);
-    run.sourceFiles = session.sourceFiles();
-    if (!compiled) {
+    std::string error;
+    if (!session.compile(compileArgs, &error)) {
         printError("svlens all", error);
-        run.error = error;
-        writeFailureSummary(root, run);
         return kToolErrorExit;
     }
+    run.sourceFiles = spelledSourceFiles(session);
 
     fs::create_directories(root, ec);
     if (ec || !fs::is_directory(root, ec)) {
@@ -567,15 +603,20 @@ int runAllMode(const std::vector<std::string>& args) {
     }
 
     // 4. The analyses. One that fails (exit 255) does not stop the others.
-    run.connExit = connect::runConnWithInputs(session.compilation(), connOpts, connInputs);
-    run.cdcExit = cdccli::runCdcWithInputs(session.compilation(), cdcOpts, cdcInputs);
-    run.metricsExit = metrics::runMetricsWithCompilation(session.compilation(), metricsOpts,
-                                                         metricsOpts.baselineFile.empty() ? nullptr : &baseline);
-    for (auto [name, code] : {std::pair{"conn", run.connExit}, std::pair{"cdc", run.cdcExit},
-                              std::pair{"metrics", run.metricsExit}}) {
-        if (code == kToolErrorExit && run.error.empty())
-            run.error = std::string("the ") + name + " analysis failed (exit 255); its error is on stderr";
-    }
+    auto analyze = [&](size_t index, int& exitCode, const std::function<int()>& analysis) {
+        const auto& mode = modes[index];
+        const auto message = runAsAllMode(mode, [&] { exitCode = analysis(); });
+        if (exitCode == kToolErrorExit && run.error.empty())
+            run.error =
+                message.empty() ? "the " + mode.name + " analysis failed (exit 255)" : mode.name + ": " + message;
+    };
+    analyze(kConn, run.connExit,
+            [&] { return connect::runConnWithInputs(session.compilation(), connOpts, connInputs); });
+    analyze(kCdc, run.cdcExit, [&] { return cdccli::runCdcWithInputs(session.compilation(), cdcOpts, cdcInputs); });
+    analyze(kMetrics, run.metricsExit, [&] {
+        return metrics::runMetricsWithCompilation(session.compilation(), metricsOpts,
+                                                  metricsOpts.baselineFile.empty() ? nullptr : &baseline);
+    });
 
     const auto summaryPath = root / "svlens_summary.json";
     if (!writeSummary(root, run)) {

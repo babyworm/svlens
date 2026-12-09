@@ -125,6 +125,10 @@ run conn_output 255 all "${MS[@]}" -o "$W/ty" --conn-output "$W/co"
 all_error conn_output "set the root with -o"
 run metrics_md 255 all "${MS[@]}" -o "$W/ty" --metrics-format md
 all_error metrics_md "--metrics-format 'md': all mode always writes the metrics report as JSON"
+# AM-R6: a misspelled format is not offered to 'svlens metrics'.
+run metrics_fmt_typo 255 all "${MS[@]}" -o "$W/ty" --metrics-format bogus
+all_error metrics_fmt_typo "invalid --metrics-format 'bogus'"
+lacks metrics_fmt_typo err "svlens metrics --format bogus"
 absent "$W/ty"
 absent "$W/co"
 run metrics_opts 0 all tests/sv/metrics/repeated_lanes.sv --top repeated_lanes -o "$W/mo" \
@@ -204,19 +208,46 @@ summary "$W/stale/svlens_summary.json" \
 summary "$W/stale/svlens_summary.json" 'd["cross_reference_status"] == "unavailable"'
 summary "$W/explicit/svlens_summary.json" 'all(p is None or os.path.exists(p) for p in d["reports"].values())'
 
-# --- all-10: a compile failure is exit 255 and is recorded in an existing root
+# --- all-10 / AM-R2: a compile failure is exit 255 and, like an option or
+# input-file error, writes nothing: not in a new root, an empty one, or a
+# reused one (an earlier run's summary stays as it was).
 printf 'module bad(input a\nendmodule\n' >"$W/bad.sv"
 run bad_new 255 all "$W/bad.sv" --top bad -o "$W/bad_new"
 has bad_new err "svlens all: error: "
 absent "$W/bad_new"
+mkdir -p "$W/bad_empty"
+run bad_empty 255 all "$W/bad.sv" --top bad -o "$W/bad_empty"
+run in_empty 255 all "${MS[@]}" -o "$W/bad_empty" --cdc-sdc /nonexistent/c.sdc
+[ -z "$(ls -A "$W/bad_empty")" ] || fail "failed runs wrote into an empty root: $(ls -A "$W/bad_empty")"
 run bad_old 1 all "${MS[@]}" -o "$W/bad_old"
+cp "$W/bad_old/svlens_summary.json" "$W/bad_old_summary.json"
 run bad_reuse 255 all "$W/bad.sv" --top bad -o "$W/bad_old"
-summary "$W/bad_old/svlens_summary.json" \
-    'd["exit_code"] == 255 and d["error"] and d["conn_status"] == d["cdc_status"] == d["metrics_status"] == "error"'
-summary "$W/bad_old/svlens_summary.json" 'all(p is None for p in d["reports"].values())'
+cmp -s "$W/bad_old_summary.json" "$W/bad_old/svlens_summary.json" || fail "a compile failure rewrote the summary"
+run in_reuse 255 all "${MS[@]}" -o "$W/bad_old" --cdc-sdc /nonexistent/c.sdc
+cmp -s "$W/bad_old_summary.json" "$W/bad_old/svlens_summary.json" || fail "an input-file error rewrote the summary"
 run top_missing 255 all "${MS[@]}" -o "$W/bad_old" --top nosuch_top
 has top_missing err "svlens all: error: "
 lacks top_missing err "svlens conn"
+cmp -s "$W/bad_old_summary.json" "$W/bad_old/svlens_summary.json" || fail "an elaboration failure rewrote the summary"
+
+# --- AM-R1: --top does not follow a slang option that lacks its value
+for opt in -I -f --timescale; do
+    run "trail$opt" 255 all "${MS[@]}" -o "$W/trail" "$opt"
+    has "trail$opt" err "svlens all: error: no value provided for argument '$opt'"
+    lacks "trail$opt" err "'--top'"
+done
+absent "$W/trail"
+
+# --- AM-R3: what the analyses print reads in 'svlens all' terms too
+mkdir -p "$W/wf/conn/connect_report.json"
+run write_fail 255 all "${MS[@]}" -o "$W/wf" --conn-format json
+has write_fail err "svlens all: error: cannot write report '$W/wf/conn/connect_report.json'"
+lacks write_fail err "svlens conn:"
+summary "$W/wf/svlens_summary.json" \
+    'd["conn_status"] == "error" and d["error"].startswith("conn: cannot write report") and d["cdc_status"] == "issues"'
+run trace_none 1 all "${MS[@]}" -o "$W/tw" --conn-trace 'zz_*'
+has trace_none err "svlens all: warning: --conn-trace pattern 'zz_*' matched no ports"
+lacks trace_none err "svlens conn:"
 
 # --- all-11 / root-16 / inp-12: all-mode wording for a missing or repeated --top
 run no_top 255 all "$MS_SV" -o "$W/nt"
@@ -233,6 +264,10 @@ run src_files 1 all -f "$W/fl/files.f" --top missing_sync -o "$W/src" --timescal
 summary "$W/src/svlens_summary.json" \
     'd["source_file_count"] == 1 and d["source_files"][0].endswith("02_missing_sync.sv")'
 summary "$W/src/svlens_summary.json" 'd["used_filelist"] is True and d["filelists"] == [sys.argv[1].replace("src/svlens_summary.json", "fl/files.f")]'
+# AM-R5: a source keeps the spelling it was given (here relative to the repo
+# root on the command line, absolute in the filelist), not slang's path.
+summary "$W/cells/svlens_summary.json" 'd["source_files"] == ["tests/cdc/basic/02_missing_sync.sv"]'
+summary "$W/src/svlens_summary.json" "d['source_files'] == ['$REPO/$MS_SV']"
 
 # --- int-05: an issue without source/dest does not hide the cross-references
 run dangling 1 all tests/sv/dangling_output.sv --top dangling_top -o "$W/xr" --conn-format json --cdc-format json

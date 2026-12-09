@@ -182,14 +182,73 @@ as approximate evidence; unsupported expressions stay whole-member may-flow.
 Equal-width ternary arms with resolved source ranges now emit positional
 approximate may-flow through direct or multi-stage assignments; a known
 constant condition selects one arm, including whole-interface member-use
-inference. Other computed expressions remain limited.
+inference. Runtime ternary selector signals add range-free control dependencies
+to the affected output (or output part in a concatenation). Clocked assignments
+no longer join D and Q in the combinational connection graph. Other computed
+expressions remain limited.
 Generated if/for scopes are visited for directly used whole-interface members;
 procedural and continuous aliases use the referenced signal's declaring scope
 and skip uninstantiated branches. Fixtures now include AXI-lite-style
 multi-channel modports, nested whole-interface forwarding, two-element
-parameterized interface arrays (including genvar-indexed lanes), and isolated
-generated lanes. These are small RTL probes, not an accuracy measurement on
-an AXI SoC.
+parameterized interface arrays (including genvar-indexed lanes), whole-array
+modport port forwarding with positional lane mapping across opposite unpacked
+range directions and fixed multidimensional arrays, and isolated generated
+lanes. A simple continuous
+modport-member copy retains directed bit-flow without a reverse port alias.
+Simple same-width module-port copies also carry directed bit lanes through
+multiple wrapper stages; untouched or clocked ports are not bridged.
+These are small RTL probes, not an accuracy measurement on an AXI SoC.
+A 2×2 AXI-Lite crossbar probe against pinned
+[PULP AXI](https://github.com/pulp-platform/axi/tree/70b8e54fd460e3308e58be596ceb3566a6e3576e)
+and [common_cells](https://github.com/pulp-platform/common_cells/tree/e73baaec2ca665cd80c3c384e9258e35242b829c)
+found 76/76 direct boundary-member paths and no wrong-lane boundary links.
+Flattening constant-selected packed-struct array fields through ordinary
+module ports now exposes 4/4 source-to-internal AW/AR address-decoder input
+paths in the same probe (one per manager and channel), with no wrong-lane
+decoder links. The SoC sample and small regression cover packed offsets and
+opposite array orientations. The fixture and evaluator are now committed as
+an optional manual-dispatch CI job: 76 boundary, four decoder, and four
+positional approximate response-candidate paths are gated. Plain packed-struct
+field flow through a whole-struct port now adds 24 manager-to-subordinate
+AW/W/AR data candidates, bringing the optional frame to 108 relations. That
+bounded frame does not validate internal arbitration decisions or whole-crossbar
+accuracy.
+Constant bit/part-selects of packed fields now retain aggregate ordinal lanes
+through a whole-struct port in either field range direction, including
+constant-selected packed-struct array elements. Four new exact
+OpenTitan paths in KMAC, OTBN, Pattgen, and SPI Device gate this shape, plus
+two approximate TL-address paths in ROM Control and USB Device. The earlier
+binary-only SPI Host CSID audit incorrectly classified 16 correlated structural
+rows as unconditional false positives: `NumCS=1` makes the guarded command bit
+zero for binary inputs, but X/Z inputs can propagate X. Four-state regression
+references now preserve these approximate paths without calling them binary
+value influence. The other new SoC paths are not all source-adjudicated.
+The fixture now leaves both managers' AW/AR addresses and request data as
+independent runtime inputs, so both address-map regions are reachable from
+either manager; its subordinate responses also vary independently. The earlier
+fixed-address fixture could report structurally possible but unreachable
+cross-destination candidates.
+The optional existing-Verilator simulation now completes 28 writes and 28
+reads across 14 route cases: six routing, address-boundary, and contention
+cases plus recovery after eight resets during outstanding traffic. Both reset
+scenarios run at offsets of 1, 4, 6, and 9 ns within the 10 ns clock. The reset
+cases require accepted addresses or blocked responses before interruption,
+an idle window after release, and fresh opposite-route traffic without another
+reset. Corrupted-response and two omitted-reset negative controls must fail at
+their expected assertions. Endpoints share reset and discard old traffic;
+independent resets need an integration flush/isolation contract. These are
+bounded functional checks, not exhaustive arbitration or physical reset timing.
+Runtime reads of bounded packed-struct arrays now carry approximate candidate
+field ranges and a separate range-free index-control dependency. The OpenTitan
+KMAC app-port probe gates both the `data` and `valid` lanes from one possible
+source; it does not prove which app is selected at runtime.
+The same bounded candidate mapping now applies to assignment-RHS reads of
+bare packed-vector arrays; constant-indexed vector selections keep their
+earlier exact route. Ordinary input-port expressions containing a runtime
+packed selection now receive the same candidate ranges and a separate
+selector-control edge. The pinned
+Flash information-memory and USB endpoint examples check possible data lanes,
+not which runtime index is selected.
 A pinned 20-row OpenTitan SoC connection sample has 20 source-backed
 confirmations, including an independently checked buffer bit index. It is a narrow audit with
 correlated generated-register rows, not a whole-design precision/recall value
@@ -198,9 +257,16 @@ An independent AST probe enumerates 358 scalar or whole-width one-dimensional
 vector sibling-port paths across seven pinned SoC IP scopes and checks all
 358 in the conn report (vector width capped at 4,096 bits). This includes 355
 shared-net paths and three uniquely driven one-stage continuous aliases. It
-bounds recall for these direct path shapes only; bit-lane correspondence,
-interfaces, sliced/converted buses, procedural glue, and other scopes still
-need their own source-derived frames.
+bounds recall for these direct path shapes only. A separate source-derived
+frame follows sole same-width continuous module input-to-output copies for
+up to four hops and currently finds 16/16 `direct` paths across three selected
+SoC scopes. Both frames pin their expected-pair hashes. Bit-lane
+correspondence, interfaces, sliced/converted buses, procedural glue,
+other through-module shapes, and other scopes still need source-derived checks.
+A third frame scans those seven scopes plus one I2C scope and finds six
+source-derived one-bit ternary-selector control paths, all reported as
+range-free `approximate` rows. It checks a narrow continuous-mux shape, not
+procedural muxes, branch reachability, or control-path recall for the whole SoC.
 
 **Why**: branch-sensitive mux/decoder glue, legal interface-array composition,
 deep forwarding, and nontrivial bit-range dataflow still need precise signal-level

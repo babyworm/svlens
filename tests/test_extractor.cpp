@@ -3,12 +3,64 @@
 #include "TestUtils.h"
 #include "WidthChecker.h"
 
+#include <slang/ast/symbols/InstanceSymbols.h>
+#include <slang/ast/symbols/CompilationUnitSymbols.h>
+#include <slang/ast/symbols/ParameterSymbols.h>
+
 #include <algorithm>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
 using namespace connect;
 using testutils::compileFile;
+
+TEST_CASE("Extractor: guarded binary constants retain real four-state influence", "[extractor][guard][four-state]") {
+    auto result = compileFile("sv/guarded_selector_semantics.sv");
+    REQUIRE(result);
+    const slang::ast::InstanceSymbol* top = nullptr;
+    for (const auto* instance : result.compilation->getRoot().topInstances) {
+        if (instance->name == "guarded_selector_semantics")
+            top = instance;
+    }
+    REQUIRE(top);
+    auto parameter = [&](std::string_view name) -> const slang::ConstantValue& {
+        for (const auto& member : top->body.members()) {
+            if (member.kind == slang::ast::SymbolKind::Parameter && member.name == name)
+                return member.as<slang::ast::ParameterSymbol>().getValue();
+        }
+        FAIL("missing semantic reference parameter");
+        throw std::runtime_error("missing semantic reference parameter");
+    };
+    for (const auto* name : {"BinaryZero", "BinaryOne", "BinaryMax", "UnknownHighLowZero"}) {
+        const auto& value = parameter(name);
+        REQUIRE(value.isInteger());
+        CHECK(value.integer().as<uint64_t>() == 0);
+    }
+    CHECK(parameter("MultipleOne").integer().as<uint64_t>() == 1);
+    for (const auto* name : {"UnknownLow", "HighImpedanceLow", "UnknownHighLowOne"}) {
+        const auto& value = parameter(name);
+        REQUIRE(value.isInteger());
+        CHECK(value.integer().hasUnknown());
+    }
+
+    ConnectionExtractor extractor(*result.compilation, "guarded_selector_semantics");
+    const auto graph = extractor.extract();
+    for (const auto* sink : {"u_single", "u_multiple"}) {
+        bool found = false;
+        for (const auto& connection : graph.connections) {
+            if (connection.source.fullPath() != "guarded_selector_semantics.u_source.value_o" ||
+                connection.dest.fullPath() != std::string("guarded_selector_semantics.") + sink + ".value_i")
+                continue;
+            CHECK(connection.kind == ConnectionKind::Approximate);
+            if (connection.sourceBits && connection.destBits && connection.sourceBits->low == 0 &&
+                connection.sourceBits->high == 0 && connection.destBits->low == 0 && connection.destBits->high == 0)
+                found = true;
+        }
+        CHECK(found);
+    }
+}
 
 TEST_CASE("Extractor: clean design has connections and all ports") {
     auto result = compileFile("sv/clean_design.sv");
@@ -99,6 +151,31 @@ TEST_CASE("Extractor: interface modport ports preserve a bus-level connection", 
     REQUIRE(graph.connections.size() >= 1);
 }
 
+TEST_CASE("Extractor: scalar modport bridge follows assignment direction", "[extractor][interface][modport]") {
+    auto result = compileFile("sv/interface_modport.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "interface_modport_bridge");
+    const auto graph = extractor.extract();
+
+    auto hasEdge = [&](const std::string& source, const std::string& dest) {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == source && conn.dest.fullPath() == dest)
+                return true;
+        }
+        return false;
+    };
+    for (const auto& member : {"data", "valid"}) {
+        const std::string signal(member);
+        CHECK(
+            hasEdge("interface_modport_bridge.u_prod.bus." + signal, "interface_modport_bridge.u_cons.bus." + signal));
+        CHECK_FALSE(hasEdge("interface_modport_bridge.u_bridge.out_bus." + signal,
+                            "interface_modport_bridge.u_bridge.in_bus." + signal));
+    }
+    CHECK(hasEdge("interface_modport_bridge.u_cons.bus.ready", "interface_modport_bridge.u_prod.bus.ready"));
+    CHECK_FALSE(
+        hasEdge("interface_modport_bridge.u_bridge.in_bus.ready", "interface_modport_bridge.u_bridge.out_bus.ready"));
+}
+
 TEST_CASE("Extractor: sole always_comb copy preserves direct lanes", "[extractor][procedural]") {
     auto result = compileFile("sv/procedural_glue.sv");
     REQUIRE(result);
@@ -122,6 +199,497 @@ TEST_CASE("Extractor: sole always_comb copy preserves direct lanes", "[extractor
     }
 
     CHECK(foundDirectProceduralConnection);
+}
+
+TEST_CASE("Extractor: simple module port copies preserve a directed multi-stage path", "[extractor][ports]") {
+    auto result = compileFile("sv/port_alias_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "port_alias_forward_top");
+    const auto graph = extractor.extract();
+
+    auto hasEdge = [&](const std::string& source, const std::string& dest) {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == source && conn.dest.fullPath() == dest && conn.kind == ConnectionKind::Direct)
+                return true;
+        }
+        return false;
+    };
+    CHECK(hasEdge("port_alias_forward_top.u_source.data_o", "port_alias_forward_top.u_sink.data_i"));
+    CHECK_FALSE(hasEdge("port_alias_forward_top.u_unrelated.data_o", "port_alias_forward_top.u_sink.data_i"));
+    CHECK_FALSE(hasEdge("port_alias_forward_top.u_glue0.data_o", "port_alias_forward_top.u_glue0.data_i"));
+}
+
+TEST_CASE("Extractor: a registered module output is not a combinational port copy", "[extractor][ports]") {
+    auto result = compileFile("sv/port_alias_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "port_alias_registered_top");
+    const auto graph = extractor.extract();
+
+    bool sourceToRegister = false;
+    bool registerToSink = false;
+    for (const auto& conn : graph.connections) {
+        sourceToRegister |= conn.source.fullPath() == "port_alias_registered_top.u_source.data_o" &&
+                            conn.dest.fullPath() == "port_alias_registered_top.u_register.data_i";
+        registerToSink |= conn.source.fullPath() == "port_alias_registered_top.u_register.data_o" &&
+                          conn.dest.fullPath() == "port_alias_registered_top.u_sink.data_i";
+        CHECK_FALSE((conn.source.fullPath() == "port_alias_registered_top.u_source.data_o" &&
+                     conn.dest.fullPath() == "port_alias_registered_top.u_sink.data_i"));
+    }
+    CHECK(sourceToRegister);
+    CHECK(registerToSink);
+}
+
+TEST_CASE("Extractor: same-scope FF does not alias data input to registered output", "[extractor][ports]") {
+    auto result = compileFile("sv/port_alias_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "same_scope_ff_barrier_top");
+    const auto graph = extractor.extract();
+
+    for (const auto& conn : graph.connections) {
+        CHECK_FALSE((conn.source.fullPath() == "same_scope_ff_barrier_top.u_source.data_o" &&
+                     conn.dest.fullPath() == "same_scope_ff_barrier_top.u_sink.data_i"));
+    }
+}
+
+TEST_CASE("Extractor: packed struct array fields preserve module-port lane orientation",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_struct_array_member_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_struct_array_member_top.";
+
+    auto findEdge = [&](const std::string& source, const std::string& dest) -> const Connection* {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == top + source && conn.dest.fullPath() == top + dest)
+                return &conn;
+        }
+        return nullptr;
+    };
+    for (const auto& [source, dest] : {
+             std::pair{"u_source0.data_o", "u_desc.u_sink0.data_i"},
+             std::pair{"u_source1.data_o", "u_desc.u_sink1.data_i"},
+             std::pair{"u_source0.data_o", "u_asc.u_sink1.data_i"},
+             std::pair{"u_source1.data_o", "u_asc.u_sink0.data_i"},
+         }) {
+        const auto* edge = findEdge(source, dest);
+        REQUIRE(edge);
+        CHECK(edge->kind == ConnectionKind::Direct);
+        REQUIRE(edge->sourceBits);
+        REQUIRE(edge->destBits);
+        CHECK(edge->sourceBits->low == 0);
+        CHECK(edge->sourceBits->high == 7);
+        CHECK(edge->destBits->low == 0);
+        CHECK(edge->destBits->high == 7);
+    }
+    CHECK_FALSE(findEdge("u_source0.data_o", "u_desc.u_sink1.data_i"));
+    CHECK_FALSE(findEdge("u_source1.data_o", "u_desc.u_sink0.data_i"));
+    CHECK_FALSE(findEdge("u_source0.data_o", "u_asc.u_sink0.data_i"));
+    CHECK_FALSE(findEdge("u_source1.data_o", "u_asc.u_sink1.data_i"));
+    for (const auto& [source, dest] : {
+             std::pair{"u_valid0.valid_o", "u_desc.u_vsink0.valid_i"},
+             std::pair{"u_valid1.valid_o", "u_desc.u_vsink1.valid_i"},
+             std::pair{"u_valid0.valid_o", "u_asc.u_vsink1.valid_i"},
+             std::pair{"u_valid1.valid_o", "u_asc.u_vsink0.valid_i"},
+         }) {
+        const auto* edge = findEdge(source, dest);
+        REQUIRE(edge);
+        CHECK(edge->kind == ConnectionKind::Direct);
+        REQUIRE(edge->sourceBits);
+        REQUIRE(edge->destBits);
+        CHECK(edge->sourceBits->low == 0);
+        CHECK(edge->sourceBits->high == 0);
+        CHECK(edge->destBits->low == 0);
+        CHECK(edge->destBits->high == 0);
+    }
+    CHECK_FALSE(findEdge("u_valid0.valid_o", "u_desc.u_vsink1.valid_i"));
+    CHECK_FALSE(findEdge("u_valid1.valid_o", "u_desc.u_vsink0.valid_i"));
+    CHECK_FALSE(findEdge("u_valid0.valid_o", "u_asc.u_vsink0.valid_i"));
+    CHECK_FALSE(findEdge("u_valid1.valid_o", "u_asc.u_vsink1.valid_i"));
+    CHECK_FALSE(findEdge("u_source0.data_o", "u_desc.u_vsink0.valid_i"));
+    CHECK_FALSE(findEdge("u_source1.data_o", "u_desc.u_vsink1.valid_i"));
+    CHECK_FALSE(findEdge("u_valid0.valid_o", "u_desc.u_sink0.data_i"));
+    CHECK_FALSE(findEdge("u_valid1.valid_o", "u_desc.u_sink1.data_i"));
+}
+
+TEST_CASE("Extractor: whole packed struct port joins its nested field lanes", "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "plain_struct_port_forward_top");
+    const auto graph = extractor.extract();
+    const std::string top = "plain_struct_port_forward_top.";
+    bool data = false;
+    bool high = false;
+    bool low = false;
+    bool bit = false;
+    bool valid = false;
+    for (const auto& conn : graph.connections) {
+        const auto source = conn.source.fullPath();
+        const auto dest = conn.dest.fullPath();
+        if (source == top + "u_data.data_o" && dest == top + "u_forward.u_data.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
+            data = true;
+        }
+        if (source == top + "u_valid.valid_o" && dest == top + "u_forward.u_valid.valid_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 0);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 0);
+            valid = true;
+        }
+        if (source == top + "u_data.data_o" && dest == top + "u_forward.u_high.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 4);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            high = true;
+        }
+        if (source == top + "u_data.data_o" && dest == top + "u_forward.u_low.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 3);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            low = true;
+        }
+        if (source == top + "u_data.data_o" && dest == top + "u_forward.u_bit.valid_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 5);
+            CHECK(conn.sourceBits->high == 5);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 0);
+            bit = true;
+        }
+        CHECK_FALSE((source == top + "u_data.data_o" && dest == top + "u_forward.u_valid.valid_i"));
+        CHECK_FALSE((source == top + "u_valid.valid_o" && dest == top + "u_forward.u_data.data_i"));
+    }
+    CHECK(data);
+    CHECK(high);
+    CHECK(low);
+    CHECK(bit);
+    CHECK(valid);
+}
+
+TEST_CASE("Extractor: ascending packed-struct field slices retain ordinal lanes", "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "plain_struct_ascending_top");
+    const auto graph = extractor.extract();
+    const std::string source = "plain_struct_ascending_top.u_data.data_o";
+    const std::string base = "plain_struct_ascending_top.u_forward.";
+    bool high = false;
+    bool low = false;
+    bool bit = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() != source || !conn.sourceBits || !conn.destBits)
+            continue;
+        if (conn.dest.fullPath() == base + "u_high.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            CHECK(conn.sourceBits->low == 4);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            high = true;
+        }
+        if (conn.dest.fullPath() == base + "u_low.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 3);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            low = true;
+        }
+        if (conn.dest.fullPath() == base + "u_bit.valid_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            CHECK(conn.sourceBits->low == 5);
+            CHECK(conn.sourceBits->high == 5);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 0);
+            bit = true;
+        }
+    }
+    CHECK(high);
+    CHECK(low);
+    CHECK(bit);
+}
+
+TEST_CASE("Extractor: runtime packed struct array member index cannot claim a direct lane",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_struct_array_member_dynamic_top");
+    const auto graph = extractor.extract();
+    CHECK(std::any_of(graph.allPorts.begin(), graph.allPorts.end(), [](const PortInfo& port) {
+        return port.fullPath() == "packed_struct_array_member_dynamic_top.u_sink.data_i";
+    }));
+    bool source0 = false;
+    bool source1 = false;
+    bool selector = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.dest.fullPath() != "packed_struct_array_member_dynamic_top.u_sink.data_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        CHECK(conn.source.fullPath() != "packed_struct_array_member_dynamic_top.u_valid0.valid_o");
+        CHECK(conn.source.fullPath() != "packed_struct_array_member_dynamic_top.u_valid1.valid_o");
+        if (conn.source.fullPath() == "packed_struct_array_member_dynamic_top.u_select.valid_o") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            selector = true;
+            continue;
+        }
+        if (conn.source.fullPath() != "packed_struct_array_member_dynamic_top.u_source0.data_o" &&
+            conn.source.fullPath() != "packed_struct_array_member_dynamic_top.u_source1.data_o")
+            continue;
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->low == 0);
+        CHECK(conn.sourceBits->high == 7);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 7);
+        source0 |= conn.source.fullPath() == "packed_struct_array_member_dynamic_top.u_source0.data_o";
+        source1 |= conn.source.fullPath() == "packed_struct_array_member_dynamic_top.u_source1.data_o";
+    }
+    CHECK(source0);
+    CHECK(source1);
+    CHECK(selector);
+
+    bool valid0 = false;
+    bool valid1 = false;
+    bool validSelector = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.dest.fullPath() != "packed_struct_array_member_dynamic_top.u_vsink.valid_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        const auto source = conn.source.fullPath();
+        CHECK(source != "packed_struct_array_member_dynamic_top.u_source0.data_o");
+        CHECK(source != "packed_struct_array_member_dynamic_top.u_source1.data_o");
+        if (source == "packed_struct_array_member_dynamic_top.u_select.valid_o") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            validSelector = true;
+            continue;
+        }
+        if (source != "packed_struct_array_member_dynamic_top.u_valid0.valid_o" &&
+            source != "packed_struct_array_member_dynamic_top.u_valid1.valid_o")
+            continue;
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->low == 0);
+        CHECK(conn.sourceBits->high == 0);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 0);
+        valid0 |= source == "packed_struct_array_member_dynamic_top.u_valid0.valid_o";
+        valid1 |= source == "packed_struct_array_member_dynamic_top.u_valid1.valid_o";
+    }
+    CHECK(valid0);
+    CHECK(valid1);
+    CHECK(validSelector);
+}
+
+TEST_CASE("Extractor: nested packed struct array address reaches only its decoder lane",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_nested_struct_array_member_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_nested_struct_array_member_top.";
+    for (int source = 0; source < 2; ++source) {
+        const auto sourcePath = top + "u_source" + std::to_string(source) + ".data_o";
+        for (int lane = 0; lane < 2; ++lane) {
+            const auto destPath = top + "u_forward.u_decode" + std::to_string(lane) + ".addr_i";
+            bool found = false;
+            for (const auto& conn : graph.connections) {
+                if (conn.source.fullPath() != sourcePath || conn.dest.fullPath() != destPath)
+                    continue;
+                if (source != lane) {
+                    FAIL("packed address crossed into the wrong decoder lane");
+                }
+                CHECK(conn.kind == ConnectionKind::Direct);
+                REQUIRE(conn.sourceBits);
+                REQUIRE(conn.destBits);
+                CHECK(conn.sourceBits->low == 0);
+                CHECK(conn.sourceBits->high == 7);
+                CHECK(conn.destBits->low == 0);
+                CHECK(conn.destBits->high == 7);
+                found = true;
+            }
+            if (source == lane)
+                CHECK(found);
+        }
+    }
+}
+
+TEST_CASE("Extractor: nested packed-struct array field slices keep their lane", "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_nested_struct_array_member_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_nested_struct_array_member_top.";
+    bool high0 = false;
+    bool low1 = false;
+    for (const auto& conn : graph.connections) {
+        const auto source = conn.source.fullPath();
+        const auto dest = conn.dest.fullPath();
+        if (dest != top + "u_forward.u_high0.data_i" && dest != top + "u_forward.u_low1.data_i")
+            continue;
+        CHECK_FALSE((source == top + "u_source1.data_o" && dest == top + "u_forward.u_high0.data_i"));
+        CHECK_FALSE((source == top + "u_source0.data_o" && dest == top + "u_forward.u_low1.data_i"));
+        if (source == top + "u_source0.data_o" && dest == top + "u_forward.u_high0.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 4);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            high0 = true;
+        }
+        if (source == top + "u_source1.data_o" && dest == top + "u_forward.u_low1.data_i") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 3);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 3);
+            low1 = true;
+        }
+    }
+    CHECK(high0);
+    CHECK(low1);
+}
+
+TEST_CASE("Extractor: runtime packed vector index retains both data candidates and its selector",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_vector_dynamic_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_vector_dynamic_top.";
+    bool source0 = false;
+    bool source1 = false;
+    bool selector = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.dest.fullPath() != top + "u_sink.data_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        if (conn.source.fullPath() == top + "u_select.valid_o") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            selector = true;
+            continue;
+        }
+        if (conn.source.fullPath() != top + "u_source0.data_o" && conn.source.fullPath() != top + "u_source1.data_o")
+            continue;
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->low == 0);
+        CHECK(conn.sourceBits->high == 7);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 7);
+        source0 |= conn.source.fullPath() == top + "u_source0.data_o";
+        source1 |= conn.source.fullPath() == top + "u_source1.data_o";
+    }
+    CHECK(source0);
+    CHECK(source1);
+    CHECK(selector);
+}
+
+TEST_CASE("Extractor: runtime packed vector input-port expression retains candidates and control",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_vector_dynamic_port_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_vector_dynamic_port_top.";
+    bool source0 = false;
+    bool source1 = false;
+    bool selector = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.dest.fullPath() != top + "u_sink.data_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        if (conn.source.fullPath() == top + "u_select.valid_o") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            selector = true;
+            continue;
+        }
+        if (conn.source.fullPath() != top + "u_source0.data_o" && conn.source.fullPath() != top + "u_source1.data_o")
+            continue;
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->low == 0);
+        CHECK(conn.sourceBits->high == 7);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 7);
+        source0 |= conn.source.fullPath() == top + "u_source0.data_o";
+        source1 |= conn.source.fullPath() == top + "u_source1.data_o";
+    }
+    CHECK(source0);
+    CHECK(source1);
+    CHECK(selector);
+}
+
+TEST_CASE("Extractor: runtime packed struct input ports keep data and valid candidates separate",
+          "[extractor][ports][bit_flow]") {
+    auto result = compileFile("sv/packed_struct_array_member_forward.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "packed_struct_array_member_dynamic_top");
+    const auto graph = extractor.extract();
+    const std::string top = "packed_struct_array_member_dynamic_top.";
+    std::set<std::string> dataSources;
+    std::set<std::string> validSources;
+    for (const auto& conn : graph.connections) {
+        const auto source = conn.source.fullPath();
+        const auto dest = conn.dest.fullPath();
+        if (dest != top + "u_port_sink.data_i" && dest != top + "u_port_vsink.valid_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        if (source == top + "u_select.valid_o") {
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            (dest == top + "u_port_sink.data_i" ? dataSources : validSources).insert(source);
+            continue;
+        }
+        if (!conn.sourceBits || !conn.destBits)
+            continue;
+        if (dest == top + "u_port_sink.data_i") {
+            CHECK((source == top + "u_source0.data_o" || source == top + "u_source1.data_o"));
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
+            dataSources.insert(source);
+        } else {
+            CHECK((source == top + "u_valid0.valid_o" || source == top + "u_valid1.valid_o"));
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 0);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 0);
+            validSources.insert(source);
+        }
+    }
+    CHECK(dataSources ==
+          std::set<std::string>{top + "u_source0.data_o", top + "u_source1.data_o", top + "u_select.valid_o"});
+    CHECK(validSources ==
+          std::set<std::string>{top + "u_valid0.valid_o", top + "u_valid1.valid_o", top + "u_select.valid_o"});
 }
 
 TEST_CASE("Extractor: sole unconditional combinational assignment preserves direct lanes",
@@ -895,9 +1463,17 @@ TEST_CASE("Extractor: ordinary ternary bus forwards both sources approximately",
 
     bool sourceA = false;
     bool sourceB = false;
+    bool selector = false;
     for (const auto& conn : graph.connections) {
         if (conn.dest.fullPath() != "ternary_bit_flow.u_sink.data_i")
             continue;
+        if (conn.source.fullPath() == "ternary_bit_flow.u_select.select_o") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            selector = true;
+            continue;
+        }
         if (conn.source.fullPath() != "ternary_bit_flow.u_a.data_o" &&
             conn.source.fullPath() != "ternary_bit_flow.u_b.data_o")
             continue;
@@ -913,6 +1489,31 @@ TEST_CASE("Extractor: ordinary ternary bus forwards both sources approximately",
     }
     CHECK(sourceA);
     CHECK(sourceB);
+    CHECK(selector);
+}
+
+TEST_CASE("Extractor: ternary selector in a concatenation affects only its output part",
+          "[extractor][bit_flow][ternary]") {
+    auto result = compileFile("sv/ternary_bit_flow.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "ternary_concat_control_top");
+    const auto graph = extractor.extract();
+
+    bool high = false;
+    bool low = false;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() != "ternary_concat_control_top.u_select.select_o")
+            continue;
+        if (conn.dest.fullPath() == "ternary_concat_control_top.u_high.data_i") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK_FALSE(conn.sourceBits);
+            CHECK_FALSE(conn.destBits);
+            high = true;
+        }
+        low |= conn.dest.fullPath() == "ternary_concat_control_top.u_low.data_i";
+    }
+    CHECK(high);
+    CHECK_FALSE(low);
 }
 
 TEST_CASE("Extractor: generated-scope whole-interface member use stays directed", "[extractor][interface][whole]") {
@@ -1066,6 +1667,93 @@ TEST_CASE("Extractor: parameterized interface-array elements do not cross-connec
         }
     }
     CHECK(foundParameterizedWidth);
+}
+
+TEST_CASE("Extractor: whole modport arrays bind every descending interface lane", "[extractor][interface][array]") {
+    auto result = compileFile("sv/interface_array_modport.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "interface_array_forward_top");
+    const auto graph = extractor.extract();
+
+    auto hasEdge = [&](const std::string& source, const std::string& dest, bool directOnly = false) {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == source && conn.dest.fullPath() == dest &&
+                (!directOnly || conn.kind == ConnectionKind::Direct))
+                return true;
+        }
+        return false;
+    };
+    for (int lane = 0; lane < 2; ++lane) {
+        const std::string index = std::to_string(lane);
+        const std::string other = std::to_string(1 - lane);
+        for (const auto& member : {"data", "valid"}) {
+            const std::string signal(member);
+            INFO("lane " << lane << " member " << signal);
+            const std::string writer = "interface_array_forward_top.u_w" + index + ".bus." + signal;
+            const std::string input = "interface_array_forward_top.u_bridge.in_bus[" + index + "]." + signal;
+            const std::string output = "interface_array_forward_top.u_bridge.out_bus[" + index + "]." + signal;
+            const std::string reader = "interface_array_forward_top.u_r" + index + ".bus." + signal;
+            CHECK(hasEdge(writer, input, true));
+            CHECK(hasEdge(output, reader, true));
+            CHECK(hasEdge(writer, reader, true));
+            CHECK_FALSE(hasEdge(output, input));
+            CHECK_FALSE(hasEdge(writer, "interface_array_forward_top.u_bridge.in_bus[" + other + "]." + signal));
+            CHECK_FALSE(hasEdge("interface_array_forward_top.u_bridge.out_bus[" + other + "]." + signal, reader));
+            CHECK_FALSE(hasEdge(writer, "interface_array_forward_top.u_r" + other + ".bus." + signal));
+        }
+    }
+}
+
+TEST_CASE("Extractor: whole modport arrays map opposite index directions positionally",
+          "[extractor][interface][array]") {
+    auto result = compileFile("sv/interface_array_modport.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "interface_array_reversed_top");
+    const auto graph = extractor.extract();
+
+    auto hasEdge = [&](const std::string& source, const std::string& dest) {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == source && conn.dest.fullPath() == dest && conn.kind == ConnectionKind::Direct)
+                return true;
+        }
+        return false;
+    };
+    for (int lane = 0; lane < 2; ++lane) {
+        const std::string writer = "interface_array_reversed_top.u_w" + std::to_string(lane) + ".bus.data";
+        const std::string expected = "interface_array_reversed_top.u_tap.buses[" + std::to_string(1 - lane) + "].data";
+        const std::string wrong = "interface_array_reversed_top.u_tap.buses[" + std::to_string(lane) + "].data";
+        INFO("source lane " << lane);
+        CHECK(hasEdge(writer, expected));
+        CHECK_FALSE(hasEdge(writer, wrong));
+    }
+}
+
+TEST_CASE("Extractor: multidimensional modport arrays retain each lane", "[extractor][interface][array]") {
+    auto result = compileFile("sv/interface_array_modport.sv");
+    REQUIRE(result);
+    ConnectionExtractor extractor(*result.compilation, "interface_array_matrix_top");
+    const auto graph = extractor.extract();
+
+    auto hasDirectEdge = [&](const std::string& source, const std::string& dest) {
+        for (const auto& conn : graph.connections) {
+            if (conn.source.fullPath() == source && conn.dest.fullPath() == dest && conn.kind == ConnectionKind::Direct)
+                return true;
+        }
+        return false;
+    };
+    for (int row = 0; row < 2; ++row) {
+        for (int column = 0; column < 2; ++column) {
+            const std::string writer =
+                "interface_array_matrix_top.u_w" + std::to_string(row) + std::to_string(column) + ".bus.data";
+            const std::string expected = "interface_array_matrix_top.u_tap.buses[" + std::to_string(row) + "][" +
+                                         std::to_string(column) + "].data";
+            const std::string wrong = "interface_array_matrix_top.u_tap.buses[" + std::to_string(1 - row) + "][" +
+                                      std::to_string(column) + "].data";
+            INFO("matrix lane " << row << "," << column);
+            CHECK(hasDirectEdge(writer, expected));
+            CHECK_FALSE(hasDirectEdge(writer, wrong));
+        }
+    }
 }
 
 TEST_CASE("Extractor: generated interface-array lanes keep elaborated indexes", "[extractor][interface][array]") {
@@ -1359,25 +2047,34 @@ TEST_CASE("Extractor: bounded bit-flow gaps retain scope and source location", "
     ConnectionExtractor extractor(*result.compilation, "bit_flow_gaps_top");
     const auto graph = extractor.extract();
 
-    CHECK(graph.bitFlowGapCount == 8);
+    CHECK(graph.bitFlowGapCount == 1);
     CHECK(graph.bitFlowGapReasons.at("width_limit") == 1);
-    CHECK(graph.bitFlowGapReasons.at("unresolved_source_range") == 7);
-    REQUIRE(graph.bitFlowGaps.size() == 5);
+    CHECK_FALSE(graph.bitFlowGapReasons.contains("unresolved_source_range"));
+    REQUIRE(graph.bitFlowGaps.size() == 1);
     CHECK(graph.bitFlowGaps[0].scopePath == "bit_flow_gaps_top");
     CHECK(graph.bitFlowGaps[0].reason == "width_limit");
     CHECK(graph.bitFlowGaps[0].lhsWidth == 4097);
     CHECK(graph.bitFlowGaps[0].rhsWidth == 4097);
     CHECK(graph.bitFlowGaps[0].location.valid());
-    CHECK(graph.bitFlowGaps[1].reason == "unresolved_source_range");
-    CHECK(graph.bitFlowGaps[1].location.valid());
-
+    std::set<int64_t> candidateBits;
     for (const auto& conn : graph.connections) {
         if (conn.source.fullPath() == "bit_flow_gaps_top.u_wide_source.o_data" &&
             conn.dest.fullPath() == "bit_flow_gaps_top.u_wide_sink.i_data") {
             CHECK_FALSE(conn.sourceBits);
             CHECK_FALSE(conn.destBits);
         }
+        if (conn.source.fullPath() == "bit_flow_gaps_top.u_bit_source.o_data" &&
+            conn.dest.fullPath() == "bit_flow_gaps_top.u_bit_sink.i_data") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == conn.sourceBits->high);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 0);
+            candidateBits.insert(conn.sourceBits->low);
+        }
     }
+    CHECK(candidateBits == std::set<int64_t>{0, 1, 2, 3, 4, 5, 6, 7});
 }
 
 TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flow", "[extractor][slice][array]") {
@@ -1514,7 +2211,8 @@ TEST_CASE("Extractor: packed-struct array elements retain ordinal bit flow", "[e
     bool exactWholePort = false;
     bool exactWholeAscendingPort = false;
     bool crossedElement = false;
-    bool exactDynamic = false;
+    std::set<std::string> dynamicCandidates;
+    bool directDynamic = false;
     for (const auto& conn : graph.connections) {
         if (conn.source.fullPath() == "packed_struct_array_top.u_other.o_data" &&
             conn.dest.fullPath() == "packed_struct_array_top.u_copied.i_data")
@@ -1525,8 +2223,15 @@ TEST_CASE("Extractor: packed-struct array elements retain ordinal bit flow", "[e
         if (conn.source.fullPath() == "packed_struct_array_top.u_ascending_other.o_data" &&
             conn.dest.fullPath() == "packed_struct_array_top.u_ascending_copied.i_data")
             crossedElement = true;
-        if (conn.dest.fullPath() == "packed_struct_array_top.u_selected.i_data" && conn.sourceBits && conn.destBits)
-            exactDynamic = true;
+        if (conn.dest.fullPath() == "packed_struct_array_top.u_selected.i_data" && conn.sourceBits && conn.destBits) {
+            directDynamic |= conn.kind == ConnectionKind::Direct;
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
+            dynamicCandidates.insert(conn.source.fullPath());
+        }
         if (conn.source.fullPath() == "packed_struct_array_top.u_source.o_data" &&
             conn.dest.fullPath() == "packed_struct_array_top.u_copied.i_data" && conn.sourceBits && conn.destBits) {
             CHECK(conn.kind == ConnectionKind::Direct);
@@ -1583,7 +2288,9 @@ TEST_CASE("Extractor: packed-struct array elements retain ordinal bit flow", "[e
     CHECK(exactWholePort);
     CHECK(exactWholeAscendingPort);
     CHECK_FALSE(crossedElement);
-    CHECK_FALSE(exactDynamic);
+    CHECK_FALSE(directDynamic);
+    CHECK(dynamicCandidates ==
+          std::set<std::string>{"packed_struct_array_top.u_source.o_data", "packed_struct_array_top.u_other.o_data"});
 }
 
 TEST_CASE("Extractor: nested packed-array elements map distinct ordinal lanes", "[extractor][slice][packed]") {
@@ -1598,12 +2305,19 @@ TEST_CASE("Extractor: nested packed-array elements map distinct ordinal lanes", 
     bool chain = false;
     bool ascending = false;
     bool crossed = false;
-    bool dynamicExact = false;
+    std::set<int64_t> dynamicCandidateLows;
+    bool dynamicDirect = false;
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
         const auto dest = conn.dest.fullPath();
-        if (dest == "nested_packed_array_top.u_dynamic.i_data" && conn.sourceBits)
-            dynamicExact = true;
+        if (dest == "nested_packed_array_top.u_dynamic.i_data" && conn.sourceBits && conn.destBits) {
+            dynamicDirect |= conn.kind == ConnectionKind::Direct;
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK(conn.sourceBits->high == conn.sourceBits->low + 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
+            dynamicCandidateLows.insert(conn.sourceBits->low);
+        }
         if (!conn.sourceBits || !conn.destBits)
             continue;
         if (source == "nested_packed_array_top.u_source.o_data" && dest == "nested_packed_array_top.u_high.i_data") {
@@ -1639,7 +2353,8 @@ TEST_CASE("Extractor: nested packed-array elements map distinct ordinal lanes", 
     CHECK(chain);
     CHECK(ascending);
     CHECK_FALSE(crossed);
-    CHECK_FALSE(dynamicExact);
+    CHECK_FALSE(dynamicDirect);
+    CHECK(dynamicCandidateLows == std::set<int64_t>{24, 32, 40});
 }
 
 TEST_CASE("Extractor: elaborated generated-bank part selects preserve distinct lanes", "[extractor][slice][generate]") {

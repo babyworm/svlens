@@ -49,17 +49,23 @@ until analytical-trust milestones explicitly freeze them.
 - `source`
 - `dest`
 - `kind` -- `direct` when the extracted connection has exact structural
-  evidence, including a sole unconditional blocking `always_comb` copy/select;
+  evidence, including a sole unconditional blocking `always_comb` copy/select
+  or simple same-width combinational forwarding through module ports;
   `approximate` for conditional or unsupported procedural/heuristic dependencies. This is not
   a design-correctness verdict.
 - optional `source_bits`, `dest_bits` -- `{low, high}` ordinal bit offsets within
   the respective ports for supported constant-slice (including indexed `+:` /
   `-:` selects whose base and width resolve during elaboration), constant-indexed integral
   unpacked-array or nested constant-indexed packed-array element/bit (including
-  packed fields in constant-indexed unpacked elements), direct constant
-  whole-interface integral-member slices (also paired with modport members or
+  packed fields in constant-indexed unpacked elements), constant-selected
+  fields of packed-struct array elements (flattened to the aggregate packed
+  vector's ordinal offset, including through ordinary module ports), plain
+  packed-struct fields joined to a whole-struct module port at the declaring
+  aggregate's ordinal offset, direct
+  constant whole-interface integral-member slices (also paired with modport members or
   forwarded through direct interface-to-interface slice assignments),
-  whole packed-array port, a sole unconditional `always_comb` copy/select,
+  whole packed-array port, direct module-port forwarding across one or more
+  combinational wrappers, a sole unconditional `always_comb` copy/select,
   positional concatenation flow, a resolved ternary
   arm's positional may-flow, or a simple implicit integral width change or
   explicit size cast of a resolved signal or unsigned concatenation. Signed high
@@ -72,14 +78,25 @@ until analytical-trust milestones explicitly freeze them.
   provide positional `approximate` ranges while retaining a range-free may-flow
   row for transitive paths through unsupported conversions. A compile-time-known
   `if`, `case`, `casez`, or `casex` contributes only its selected branch; runtime selectors
-  retain may-flow from all possible branches. Ranges are omitted when even the
+  retain may-flow from all possible branches. A runtime `?:` selector is a
+  separate range-free `approximate` control dependency on the affected output;
+  it does not supply the selected data bits. Ranges are omitted when even the
   accessed lanes are unknown.
+  A runtime index on an assignment RHS or directly in an ordinary input-port
+  connection into a fixed packed array, with or without struct fields, can
+  enumerate bounded candidate slices as positional `approximate`
+  rows. Its index signal adds a separate range-free control dependency;
+  neither row identifies the selected element at runtime. Constant-indexed
+  ordinary packed vectors retain their existing exact mapping. Unsupported
+  or wider arrays retain a gap. Interface-array selections remain subject to
+  Slang's elaboration limits.
 - `status`
 
 A full-width exact `direct` row replaces a redundant range-free `direct` row
 for the same source/destination pair. Partial exact rows and `approximate`
 rows remain separate; the connection count is report rows, not unique port
-pairs or verified physical paths.
+pairs or verified physical paths. A clocked register is not treated as a
+combinational forwarding step, whether inside one scope or across a module port.
 Runtime-indexed element reads and combinational procedural writes may yield range-free `approximate` rows
 from every structurally bound candidate with the same declaring scope,
 compatible fixed indices, and member names. They are possible dependencies,

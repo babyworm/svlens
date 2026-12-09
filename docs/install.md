@@ -138,7 +138,7 @@ After installation:
 Expected outcomes:
 
 - the installed binary exists at `<prefix>/bin/svlens`
-- root help lists `conn`, `cdc`, and `both`
+- root help lists `conn`, `cdc`, `metrics`, `all`, and `help`
 - subcommand help remains available after install
 
 ---
@@ -157,29 +157,42 @@ artifacts:
 Download from the [Releases page](https://github.com/babyworm/svlens/releases),
 verify against the `*.sha256` companion file, then extract and install:
 
+Starting with v0.3.7, archives include the matching `yaml-cpp` and `fmt`
+runtime libraries under `lib/`. Keep this directory alongside the executable.
+Linux archives are built on GitHub's `ubuntu-latest` runner (Ubuntu 24.04)
+and need the system C/C++ runtimes it links against: glibc 2.38 or newer and
+the GCC 13 `libstdc++` (`GLIBCXX_3.4.32`). On an older distribution, build
+from source (sections 2-3) or use the Docker image. The Docker image supplies its own
+runtime environment.
+
 ```bash
-TAG=v0.3.2  # replace with the desired tag
+TAG=v0.3.7  # replace with the desired tag
 ARCH=linux-x86_64  # or macos-arm64
 
-curl -LO "https://github.com/babyworm/svlens/releases/download/${TAG}/svlens-${ARCH}.tar.gz"
-curl -LO "https://github.com/babyworm/svlens/releases/download/${TAG}/svlens-${ARCH}.sha256"
+# The checksum manifest lists both archive formats, so download both.
+for EXT in tar.gz zip sha256; do
+  curl -fLO "https://github.com/babyworm/svlens/releases/download/${TAG}/svlens-${ARCH}.${EXT}"
+done
 shasum -a 256 -c "svlens-${ARCH}.sha256"
 
 tar -xzf "svlens-${ARCH}.tar.gz"
-install -m 0755 "svlens-${ARCH}/svlens" "$HOME/.local/bin/svlens"
+install -d "$HOME/.local/bin"
+install -d "$HOME/.local/lib/svlens/${TAG}"
+cp -R "svlens-${ARCH}/." "$HOME/.local/lib/svlens/${TAG}/"
+ln -sfn "$HOME/.local/lib/svlens/${TAG}/svlens" "$HOME/.local/bin/svlens"
 ```
 
 ---
 
 ## 6. Docker image
 
-Each tagged release also publishes a multi-arch image to GHCR via the
+Each tagged release also publishes an image to GHCR via the
 [`docker`](../.github/workflows/docker.yml) workflow:
 
 ```bash
 docker pull ghcr.io/babyworm/svlens:latest
 # or pin a version
-docker pull ghcr.io/babyworm/svlens:0.3.2
+docker pull ghcr.io/babyworm/svlens:0.3.7
 
 docker run --rm -v "$PWD:/work" -w /work ghcr.io/babyworm/svlens:latest \
   conn -f rtl/filelist.f --top soc_top

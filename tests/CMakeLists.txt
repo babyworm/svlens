@@ -165,4 +165,4 @@ add_test(NAME user_rules
 
 # --- lane: cdc ---
 # Usage-review regressions: Catch2 unit cases plus CLI exit-code/IO checks.
-target_sources(svlens-tests PRIVATE test_cdc_usage_parsers.cpp)
+target_sources(svlens-tests PRIVATE test_cdc_usage_parsers.cpp test_cdc_usage_reports.cpp)

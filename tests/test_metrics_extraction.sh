@@ -690,6 +690,14 @@ assert [(p["source_ff"], p["dest_ff"]) for p in r["ff_paths"]] == [
     ("q1", "q2"), ("q1", "q4"), ("q2", "q3")], r["ff_paths"]
 PY
 
+run ffmix 0 "$M/ff_direct.sv" ff_mix
+check ffmix "has_comb_logic is per source register" <<'PY'
+got = [(p["source_ff"], p["dest_ff"], p["sync_type"], p["has_comb_logic"], p["comb_signal_count"])
+       for p in r["ff_paths"]]
+assert got == [("q1", "q3", "direct", False, 5),
+               ("q2", "q3", "combinational", True, 5)], got
+PY
+
 # ============================================================
 # ME-5: an inout concatenation is linked slice by slice
 # ============================================================

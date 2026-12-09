@@ -255,6 +255,32 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
         for (uint32_t d : *ds)
             summary.logic_depth_est = std::max(summary.logic_depth_est, nodeDepth[d]);
 
+    // Which source registers have a logic level between them and the root:
+    // walk down from the root, noting whether a logic node was passed.
+    if (!summary.source_ffs.empty()) {
+        std::unordered_set<std::string> seen[2]; // reached without / with logic above
+        std::vector<std::pair<ValueRef, bool>> work{{root, false}};
+        while (!work.empty()) {
+            auto [sig, viaLogic] = std::move(work.back());
+            work.pop_back();
+            const std::string key = sig.canonical();
+            if (!seen[viaLogic].insert(key).second)
+                continue;
+            auto* ds = driversOfInput(sig);
+            if (!ds) {
+                if (viaLogic && ffs.count(sig.hier_path))
+                    summary.source_ffs_through_logic.insert(sig.hier_path);
+                continue;
+            }
+            for (uint32_t d : *ds) {
+                const auto& node = graph_.nodes[d];
+                const bool below = viaLogic || logicLevels(node) > 0;
+                for (const auto& input : node.inputs)
+                    work.push_back({input, below});
+            }
+        }
+    }
+
     summary.raw_node_count = static_cast<uint32_t>(summary.cone_nodes.size());
     summary.source_input_count = static_cast<uint32_t>(inputs.size());
     summary.source_ff_count = static_cast<uint32_t>(ffs.size());

@@ -46,6 +46,9 @@ struct ConeSummary {
     // The register outputs (FF Q hier paths) among those sources, in
     // discovery order; the root itself when it is a register output.
     std::vector<std::string> source_ffs;
+    // The source_ffs that reach the root through at least one logic level
+    // on some path; the others reach it through wiring only.
+    std::unordered_set<std::string> source_ffs_through_logic;
 
     // Indices into TransformGraph::unsupported_events reached by the cone.
     std::vector<uint32_t> unsupported_events;

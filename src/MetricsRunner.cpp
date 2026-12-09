@@ -731,8 +731,10 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
                 FfPathResult fp;
                 fp.source_ff = src->second;
                 fp.dest_ff = destFf.name;
-                // Wiring (renames, selects, concatenations) is not logic.
-                fp.has_comb_logic = dCone.logic_depth_est > 0;
+                // Per source register: a logic level on some path from its
+                // Q to the D. Wiring (renames, selects, concatenations) is
+                // not logic.
+                fp.has_comb_logic = dCone.source_ffs_through_logic.count(q) > 0;
                 fp.comb_signal_count = dCone.raw_node_count;
                 fp.normalized_comb_count = coneIt->second->norm.normalized_count;
                 fp.path = dCone.signal_chain;

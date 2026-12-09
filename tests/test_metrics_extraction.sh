@@ -261,3 +261,11 @@ levels = {p["provenance_level"] for p in r["ff_paths"]}
 assert r["ff_paths"] and levels <= {"provenance_backed", "partial_slice"}, levels
 PY
 done
+
+"$SVLENS_BINARY" metrics --help >"$OUTDIR/help.txt" 2>&1 || true
+if grep -qi "cdc hint\|hint_only" "$OUTDIR/help.txt"; then
+    fail "metrics help still claims CDC hint data"
+fi
+grep -q "unrolled up to --max-for-unroll" "$OUTDIR/help.txt" ||
+    fail "metrics help Limitations do not describe for-loop unrolling"
+echo "PASS: metrics help makes no CDC-hint claim"

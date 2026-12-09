@@ -81,6 +81,9 @@ jobs:
           ./build-release/svlens --help | head -20
 
       - name: Package release archive
+        env:
+          # Bundled docs link files the archive does not ship to this ref.
+          SVLENS_DOCS_REF: ${{ github.ref_name }}
         run: |
           chmod +x scripts/package-release.sh
           ./scripts/package-release.sh build-release "$ARTIFACT_NAME" dist

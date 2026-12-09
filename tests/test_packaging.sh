@@ -103,6 +103,48 @@ case "$(uname -s)" in
         fi ;;
 esac
 
+# --- inst-11 / rs-15 / inst-12: package-release.sh output dir, contents, links
+# A stub binary keeps this independent of how the test build links fmt /
+# yaml-cpp; release.yml checks runtime relocation of the real binary.
+STUB_BUILD="$TMP/stub-build"
+mkdir -p "$STUB_BUILD" "$TMP/cwd"
+printf '#!/bin/sh\necho "svlens stub"\n' > "$STUB_BUILD/svlens"
+chmod +x "$STUB_BUILD/svlens"
+
+# Runs package-release.sh from $TMP/cwd; ldd's "not a dynamic executable"
+# for the stub is expected, so stderr is only shown on failure.
+package() {
+    if ! (cd "$TMP/cwd" && "$ROOT_DIR/scripts/package-release.sh" "$@" >/dev/null 2>"$TMP/package.err"); then
+        cat "$TMP/package.err" >&2
+        return 1
+    fi
+}
+ABS_OUT="$TMP/abs-out"
+package "$STUB_BUILD" svlens-pkgtest "$ABS_OUT" || fail "package-release.sh with an absolute output dir"
+[ -f "$ABS_OUT/svlens-pkgtest.tar.gz" ] || fail "absolute output dir ignored: no $ABS_OUT/svlens-pkgtest.tar.gz"
+package ../stub-build svlens-rel rel-out || fail "package-release.sh with a relative output dir"
+[ -f "$TMP/cwd/rel-out/svlens-rel.tar.gz" ] || fail "relative output dir not resolved against the current directory"
+if package "$STUB_BUILD" ../escape rel-out 2>/dev/null; then
+    fail "package-release.sh accepted an artifact name with a path separator"
+fi
+
+if [ -f "$ABS_OUT/svlens-pkgtest.tar.gz" ]; then
+    EXTRACT="$TMP/extract"
+    mkdir -p "$EXTRACT"
+    tar -xzf "$ABS_OUT/svlens-pkgtest.tar.gz" -C "$EXTRACT"
+    PKG="$EXTRACT/svlens-pkgtest"
+    for f in svlens LICENSE README.md docs/install.md docs/cli-help.md docs/waiver-baselines.md \
+             docs/report-integration.md docs/user-rules.md docs/schema/connect_report.md \
+             scripts/report_convert.py; do
+        [ -e "$PKG/$f" ] || fail "release archive is missing $f"
+    done
+    head -n 3 "$PKG/README.md" | grep -q 'prebuilt archive' \
+        || fail "archive README does not start with the prebuilt-archive note"
+    check_doc_links "$PKG" || fail "archive docs link to files the archive does not ship"
+    grep -qF "${REPO_BLOB}v${VERSION}/CONTRIBUTING.md" "$PKG/README.md" \
+        || fail "archive README does not link CONTRIBUTING.md to the v${VERSION} tag"
+fi
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

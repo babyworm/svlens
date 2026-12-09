@@ -254,6 +254,16 @@ lacks sdc_noname err "SDC clock relationship group"
 file_has "$W/sdc2/cdc_report.json" '{"name": "clk_b", "source": "clk_b"'
 file_lacks "$W/sdc2/cdc_report.json" '"name": "", '
 
+# SDC pins inside generate-for entries resolve; a wrong index or name is still named
+GP=(--top generate_pins_top "$U/generate_pins.sv")
+printf 'create_clock -name ca -period 10 [get_pins g_cg[0]/u_cg/clk_o]\ncreate_clock -name cb -period 5 [get_pins g_cg[1].u_cg/clk_o]\n' >"$W/gen_ok.sdc"
+run sdc_gen_ok 0 "${GP[@]}" -o "$W/sg1" --format json --sdc "$W/gen_ok.sdc"
+lacks sdc_gen_ok err "matches no port"
+printf 'create_clock -name cc -period 5 [get_pins g_cg[5]/u_cg/clk_o]\ncreate_clock -name cd -period 5 [get_pins g_cg[0]/u_xx/clk_o]\n' >"$W/gen_bad.sdc"
+run sdc_gen_bad 0 "${GP[@]}" -o "$W/sg2" --format json --sdc "$W/gen_bad.sdc"
+has sdc_gen_bad err "$W/gen_bad.sdc:1: create_clock 'cc': get_pins 'g_cg[5]/u_cg/clk_o' matches no port"
+has sdc_gen_bad err "$W/gen_bad.sdc:2: create_clock 'cd': get_pins 'g_cg[0]/u_xx/clk_o' matches no port"
+
 # --- rs-05 (emission): relationship is never empty; gated crossings say so
 run clkmux 1 --top clock_mux "$F/21_clock_mux.sv" -o "$W/r21" --format json
 file_lacks "$W/r21/cdc_report.json" '"relationship": ""'
@@ -278,6 +288,12 @@ run fixture34_noflag 1 --top neg_ac_cdc05_safe_mux_cell "$F/34_neg_ac_cdc05_safe
 run fixture34_flag 0 --top neg_ac_cdc05_safe_mux_cell "$F/34_neg_ac_cdc05_safe_mux_cell.sv" -o "$W/f34" \
     --format json --glitch-free-mux-cell my_clkmux_cell
 
+# A parameter-selected clock is a static choice, not a glitching mux
+run param_clk_child 0 --top param_clock_select_child "$U/param_clock_select.sv" -o "$W/pc1" --format json
+file_lacks "$W/pc1/cdc_report.json" "Ac_cdc05"
+run param_clk_local 0 --top param_clock_select_local "$U/param_clock_select.sv" -o "$W/pc2" --format json
+file_lacks "$W/pc2/cdc_report.json" "Ac_cdc05"
+
 # --- cdc-01: --sync-cell and cdc-config sync_cells are honoured
 run synccell_none 1 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc0" --format json
 run synccell_flag 0 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc1" --format json --sync-cell my_sync_cell
@@ -285,5 +301,9 @@ file_has "$W/sc1/cdc_report.json" '"sync_type": "sync_cell"'
 printf 'sync_cells:\n  - my_sync_cell\n' >"$W/cfg.yaml"
 run synccell_config 0 --top sync_cell_top "$U/sync_cell.sv" -o "$W/sc2" --format json --cdc-config "$W/cfg.yaml"
 file_has "$W/sc2/cdc_report.json" '"sync_type": "sync_cell"'
+# The top itself is never a trusted sync cell, even when it is named 'sync'
+run top_named_sync 1 --top sync "$U/top_named_sync.sv" -o "$W/tns" --format json -q
+has top_named_sync out "VIOLATION-1 [Ac_cdc01] sync.a_q (clk_a) -> sync.q (clk_b)"
+file_lacks "$W/tns/cdc_report.json" '"sync_type": "sync_cell"'
 
 echo "PASS: cdc cli usage"

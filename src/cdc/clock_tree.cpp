@@ -46,25 +46,41 @@ static bool isICGName(const std::string& name);
 
 namespace {
 
-bool isCombDriverExpr(const slang::ast::Expression& expr) {
+// Strip implicit conversions and conditionals whose condition is an
+// elaboration-time constant (`USE_B ? clk_b : clk_a` with a parameter): those
+// select one clock statically, so there is no runtime mux and no glitch.
+const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     const auto* current = &expr;
-    while (current->kind == EK::Conversion)
-        current = &current->as<slang::ast::ConversionExpression>().operand();
-    return current->kind == EK::ConditionalOp ||
-           current->kind == EK::BinaryOp ||
-           current->kind == EK::UnaryOp;
+    for (int depth = 0; depth < 64; ++depth) {
+        if (current->kind == EK::Conversion) {
+            current = &current->as<slang::ast::ConversionExpression>().operand();
+        } else if (current->kind == EK::ConditionalOp) {
+            const auto* chosen = current->as<slang::ast::ConditionalExpression>().knownSide();
+            if (!chosen)
+                break;
+            current = chosen;
+        } else {
+            break;
+        }
+    }
+    return *current;
 }
 
-// `sel ? a : b` (through implicit conversions): the clock-mux shape that the
-// child-instance check looks for. Gates and inverters inside cells (ICG
-// wrappers, prim_clock_inv, ...) are left to the gated-clock handling.
-bool isClockMuxExpr(const slang::ast::Expression& expr) {
+bool isCombDriverExpr(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
-    const auto* current = &expr;
-    while (current->kind == EK::Conversion)
-        current = &current->as<slang::ast::ConversionExpression>().operand();
-    return current->kind == EK::ConditionalOp;
+    const auto& driver = runtimeDriver(expr);
+    return driver.kind == EK::ConditionalOp ||
+           driver.kind == EK::BinaryOp ||
+           driver.kind == EK::UnaryOp;
+}
+
+// `sel ? a : b` with a runtime select (through implicit conversions): the
+// clock-mux shape that the child-instance check looks for. Gates and
+// inverters inside cells (ICG wrappers, prim_clock_inv, ...) are left to the
+// gated-clock handling.
+bool isClockMuxExpr(const slang::ast::Expression& expr) {
+    return runtimeDriver(expr).kind == slang::ast::ExpressionKind::ConditionalOp;
 }
 
 // Symbol on the receiving side of an output port connection (`.o(net)`).
@@ -256,29 +272,89 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
         return diagnostics;
 
     // Resolve "u_a/u_b/pin" (or a top-level "port") against every top
-    // instance. A trailing bit select ("clk[0]") is looked up by its base name.
-    auto exists = [&](const std::string& target) {
+    // instance. '.' separates levels too ("g_cg[0].u_cg/clk_o"). An index on
+    // an inner level selects a generate-array entry or instance-array element;
+    // an index on the last level is a bit select, looked up by its base name.
+    // Returns nullopt when the target cannot be checked statically.
+    auto exists = [&](const std::string& target) -> std::optional<bool> {
         std::vector<std::string> parts;
-        size_t start = 0;
-        while (true) {
-            const auto slash = target.find('/', start);
-            parts.push_back(target.substr(start, slash == std::string::npos ? std::string::npos : slash - start));
-            if (slash == std::string::npos)
-                break;
-            start = slash + 1;
+        std::string current;
+        int bracketDepth = 0;
+        for (const char ch : target) {
+            if (ch == '[')
+                ++bracketDepth;
+            else if (ch == ']' && bracketDepth > 0)
+                --bracketDepth;
+            if (bracketDepth == 0 && (ch == '/' || ch == '.')) {
+                parts.push_back(std::move(current));
+                current.clear();
+            } else {
+                current += ch;
+            }
         }
-        if (auto bracket = parts.back().find('['); bracket != std::string::npos && bracket > 0)
-            parts.back().erase(bracket);
+        parts.push_back(std::move(current));
+
+        // "name[1][2]" -> base "name", indices {1, 2}; nullopt when an index
+        // is not a plain integer (a parameter name, a range, ...).
+        auto splitIndices = [](const std::string& part,
+                               std::string& base) -> std::optional<std::vector<int32_t>> {
+            std::vector<int32_t> indices;
+            const auto bracket = part.find('[');
+            base = part.substr(0, bracket);
+            for (size_t pos = bracket; pos != std::string::npos; pos = part.find('[', pos)) {
+                const auto close = part.find(']', pos);
+                if (close == std::string::npos)
+                    return std::nullopt;
+                const std::string text = part.substr(pos + 1, close - pos - 1);
+                if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 9)
+                    return std::nullopt;
+                indices.push_back(static_cast<int32_t>(std::stol(text)));
+                pos = close + 1;
+            }
+            return indices;
+        };
+
+        bool uncheckable = false;
         for (const auto* top : compilation_.getRoot().topInstances) {
             if (!top)
                 continue;
             const slang::ast::Scope* scope = &top->body;
             for (size_t i = 0; i < parts.size() && scope; ++i) {
-                const auto* symbol = scope->find(parts[i]);
+                std::string base;
+                const auto indices = splitIndices(parts[i], base);
+                const bool last = i + 1 == parts.size();
+                if (!indices && !last) {
+                    uncheckable = true;
+                    break;
+                }
+                const slang::ast::Symbol* symbol = base.empty() ? nullptr : scope->find(base);
                 if (!symbol)
                     break;
-                if (i + 1 == parts.size())
+                if (last)
                     return true;
+                for (const auto index : *indices) {
+                    if (!symbol)
+                        break;
+                    if (symbol->kind == slang::ast::SymbolKind::GenerateBlockArray) {
+                        const slang::ast::Symbol* entry = nullptr;
+                        for (const auto* candidate : symbol->as<slang::ast::GenerateBlockArraySymbol>().entries) {
+                            if (candidate && candidate->arrayIndex && candidate->arrayIndex->as<int32_t>() == index) {
+                                entry = candidate;
+                                break;
+                            }
+                        }
+                        symbol = entry;
+                    } else if (symbol->kind == slang::ast::SymbolKind::InstanceArray) {
+                        const auto& array = symbol->as<slang::ast::InstanceArraySymbol>();
+                        symbol = array.range.containsPoint(index)
+                                     ? array.elements[static_cast<size_t>(array.range.translateIndex(index))]
+                                     : nullptr;
+                    } else {
+                        symbol = nullptr;
+                    }
+                }
+                if (!symbol)
+                    break;
                 if (symbol->kind == slang::ast::SymbolKind::Instance)
                     scope = &symbol->as<slang::ast::InstanceSymbol>().body;
                 else if (symbol->kind == slang::ast::SymbolKind::GenerateBlock)
@@ -287,6 +363,8 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
                     scope = nullptr;
             }
         }
+        if (uncheckable)
+            return std::nullopt;
         return false;
     };
     auto check = [&](const char* command, const std::string& name, const std::string& kind,
@@ -296,7 +374,7 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
         if (target.empty() || kind.empty() || target.front() == '[' ||
             target.find_first_of("*?{} \t$") != std::string::npos)
             return;
-        if (!exists(target))
+        if (exists(target) == false)
             diagnostics.push_back({line, std::string(command) + " '" + name + "': get_" + kind + " '" + target +
                                              "' matches no port, pin, or net in the design"});
     };

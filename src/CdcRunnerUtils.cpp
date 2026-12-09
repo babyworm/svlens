@@ -573,13 +573,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
     }
 
+    // Only instances below a top qualify: a block-level run whose top happens
+    // to be named like a sync cell ('sync', 'sync_2ff', ...) is the design
+    // under review, not a trusted synchronizer.
     std::vector<std::string> syncCellInstances;
     for (const auto* top : compilation.getRoot().topInstances) {
-        if (!top)
-            continue;
-        if (inputs.safeSyncCells.contains(std::string(top->getDefinition().name)))
-            syncCellInstances.emplace_back(top->name);
-        else
+        if (top)
             collectSyncCellInstances(top->body, std::string(top->name), inputs.safeSyncCells, syncCellInstances);
     }
     if (opts.verbose)

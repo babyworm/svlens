@@ -232,3 +232,76 @@ TEST_CASE("CDC usage: a short handshake chain is a VIOLATION that says why", "[c
     std::sort(ids.begin(), ids.end());
     CHECK(ids == std::vector<std::string>{"VIOLATION-1", "VIOLATION-2"});
 }
+
+TEST_CASE("CDC usage: a parameter-selected clock is not an Ac_cdc05 mux", "[cdc][clock_mux][usage]") {
+    constexpr const char* designs = R"(
+        module sel_cell #(parameter bit USE_B = 1'b0)(input logic clk_a, clk_b, sel, output logic clk_o);
+            assign clk_o = USE_B ? clk_b : clk_a;
+        endmodule
+        module rt_cell(input logic clk_a, clk_b, sel, output logic clk_o);
+            assign clk_o = sel ? clk_b : clk_a;
+        endmodule
+        module static_child(input logic clk_a, clk_b, sel, d, output logic q);
+            logic clk_m;
+            sel_cell #(.USE_B(1'b1)) u_sel(.clk_a(clk_a), .clk_b(clk_b), .sel(sel), .clk_o(clk_m));
+            always_ff @(posedge clk_m) q <= d;
+        endmodule
+        module static_local #(parameter bit USE_B = 1'b0)(input logic clk_a, clk_b, d, output logic q);
+            logic clk_m;
+            assign clk_m = USE_B ? clk_b : clk_a;
+            always_ff @(posedge clk_m) q <= d;
+        endmodule
+        module runtime_child(input logic clk_a, clk_b, sel, d, output logic q);
+            logic clk_m;
+            rt_cell u_sel(.clk_a(clk_a), .clk_b(clk_b), .sel(sel), .clk_o(clk_m));
+            always_ff @(posedge clk_m) q <= d;
+        endmodule
+    )";
+    auto unsafeClocks = [&](const char* top) {
+        auto compilation = compileSV(designs, top);
+        ClockDatabase db;
+        ClockTreeAnalyzer analyzer(*compilation, db);
+        analyzer.analyze();
+        analyzer.detectUnsafeCombClocks();
+        size_t unsafe = 0;
+        for (const auto& source : db.sources)
+            unsafe += source->is_unsafe_comb_clock ? 1 : 0;
+        return unsafe;
+    };
+    CHECK(unsafeClocks("static_child") == 0);
+    CHECK(unsafeClocks("static_local") == 0);
+    CHECK(unsafeClocks("runtime_child") == 1);
+}
+
+TEST_CASE("CDC usage: SDC targets inside generate-for entries resolve", "[cdc][sdc][usage]") {
+    auto compilation = compileSV(R"(
+        module gen_pin_cell(input logic clk_i, output logic clk_o);
+            assign clk_o = clk_i;
+        endmodule
+        module gen_pin_top(input logic clk_a, clk_b, output logic [1:0] gclk);
+            for (genvar i = 0; i < 2; i++) begin : g_cg
+                gen_pin_cell u_cg(.clk_i(i == 0 ? clk_a : clk_b), .clk_o(gclk[i]));
+            end
+            gen_pin_cell u_arr[1:0] (.clk_i({clk_a, clk_b}), .clk_o());
+        endmodule
+    )");
+    auto path = writeTemp("create_clock -name a -period 10 [get_pins g_cg[0]/u_cg/clk_o]\n"
+                          "create_clock -name b -period 10 [get_pins g_cg[1].u_cg/clk_o]\n"
+                          "create_clock -name c -period 10 [get_pins u_arr[1]/clk_o]\n"
+                          "create_clock -name d -period 10 [get_pins g_cg[2]/u_cg/clk_o]\n"
+                          "create_clock -name e -period 10 [get_pins g_cg[0]/u_nope/clk_o]\n"
+                          "create_clock -name f -period 10 [get_pins u_arr[7]/clk_o]\n"
+                          "create_clock -name g -period 10 [get_pins g_cg[N]/u_cg/clk_o]\n",
+                          ".sdc");
+    auto sdc = SdcParser::parse(path);
+    fs::remove(path);
+    ClockDatabase db;
+    ClockTreeAnalyzer analyzer(*compilation, db);
+    analyzer.loadSdc(sdc);
+    std::vector<size_t> lines;
+    for (const auto& diagnostic : analyzer.checkSdcTargets())
+        lines.push_back(diagnostic.line);
+    // Lines 1-3 exist; 4-6 name a missing entry, instance, or element; line 7
+    // uses a symbolic index that cannot be checked statically.
+    CHECK(lines == std::vector<size_t>{4, 5, 6});
+}

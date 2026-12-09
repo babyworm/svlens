@@ -1188,15 +1188,14 @@ TEST_CASE("CDC SyncVerifier: param-only-reset FF must NOT pose as sync stage",
     // The fake_sync FF must NOT be classified as a sync stage of
     // a crossing from q_a (no FFEdge from q_a feeds fake_sync, so
     // there should be NO crossing reported here). At minimum no
-    // crossing must be classified as TwoFF/ThreeFF for q_a.
-    bool falseTwoFF = false;
+    // crossing must be classified as a flop chain (two_ff, three_ff or
+    // n_ff) for q_a.
+    bool falseFlopChain = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::TwoFF ||
-            c.sync_type == SyncType::ThreeFF) {
-            falseTwoFF = true;
-        }
+        if (isFlopChainSync(c.sync_type))
+            falseFlopChain = true;
     }
-    CHECK_FALSE(falseTwoFF);
+    CHECK_FALSE(falseFlopChain);
 }
 
 TEST_CASE("CDC SyncVerifier: multi-hop delay tap pulse sync graduates to PulseSync",

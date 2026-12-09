@@ -283,11 +283,12 @@ TEST_CASE("SyncVerifier: findNextFF follows chain not data consumer", "[sync]") 
     pipeline.run(*compilation);
 
     // The crossing should be synced (not a VIOLATION). Post-processing may
-    // reclassify from TwoFF to pulse_sync, but it must NOT be ThreeFF
-    // (consumer has multiple fanins and is not part of the sync chain).
+    // reclassify from TwoFF to pulse_sync, but it must NOT be a longer flop
+    // chain, three_ff or n_ff (consumer has multiple fanins and is not part
+    // of the sync chain).
     bool found_synced_not_three = false;
     for (auto& c : pipeline.crossings) {
-        if (c.sync_type != SyncType::None && c.sync_type != SyncType::ThreeFF) {
+        if (c.sync_type != SyncType::None && c.sync_type != SyncType::ThreeFF && c.sync_type != SyncType::NFF) {
             found_synced_not_three = true;
         }
     }

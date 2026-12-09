@@ -73,6 +73,36 @@ if grep -E '^make build .*Release build' CLAUDE.md >/dev/null; then
     fail "CLAUDE.md still calls make build a Release build"
 fi
 
+# --- inst-18 / root-18: cmake --install sets an install RPATH and installs the user docs
+PREFIX="$TMP/prefix"
+cmake --install "$BUILD_DIR" --prefix "$PREFIX" >/dev/null
+"$PREFIX/bin/svlens" --version >/dev/null || fail "installed svlens does not run"
+for doc in LICENSE install.md cli-help.md waiver-baselines.md report-integration.md user-rules.md \
+           schema/connect_report.md schema/cdc_report.md schema/metrics_report.md schema/svlens_summary.md; do
+    [ -f "$PREFIX/share/doc/svlens/$doc" ] || fail "cmake --install did not install share/doc/svlens/$doc"
+done
+if [ -f "$PREFIX/share/svlens/report_convert.py" ]; then
+    python3 -I "$PREFIX/share/svlens/report_convert.py" --help >/dev/null \
+        || fail "installed report_convert.py does not run"
+else
+    fail "cmake --install did not install share/svlens/report_convert.py"
+fi
+check_doc_links "$PREFIX/share/doc/svlens" || fail "installed docs link to files that are not installed"
+case "$(uname -s)" in
+    Darwin)
+        LOAD_CMDS="$(otool -l "$PREFIX/bin/svlens")"
+        grep -qF '@loader_path/../lib' <<<"$LOAD_CMDS" \
+            || fail "installed binary has no @loader_path/../lib LC_RPATH" ;;
+    *)
+        if command -v readelf >/dev/null 2>&1; then
+            RPATHS="$(readelf -d "$PREFIX/bin/svlens" | grep -E 'R(UN)?PATH' || true)"
+            grep -qF '$ORIGIN/../lib' <<<"$RPATHS" \
+                || fail "installed binary has no \$ORIGIN/../lib RPATH: '$RPATHS'"
+        else
+            fail "readelf not found; cannot check the install RPATH"
+        fi ;;
+esac
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

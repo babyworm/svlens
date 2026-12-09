@@ -26,6 +26,7 @@
 #include "slang/ast/statements/ConditionalStatements.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -70,6 +71,21 @@ void collectAssignmentExprs(
     }
 }
 
+// Every AssignmentExpression in every always_ff of the compiled tops.
+std::vector<const slang::ast::AssignmentExpression*>
+alwaysAssignments(const testutils::cdc::InlineCompileResult& compiled) {
+    std::vector<const slang::ast::AssignmentExpression*> assigns;
+    for (const auto* inst : compiled.compilation->getRoot().topInstances) {
+        for (auto& body_member : inst->body.members()) {
+            if (body_member.kind != slang::ast::SymbolKind::ProceduralBlock)
+                continue;
+            auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
+            collectAssignmentExprs(block.getBody(), assigns);
+        }
+    }
+    return assigns;
+}
+
 // Compile `src`, find every AssignmentExpression in every always_ff,
 // run splitAssignmentByLHS, and return the accumulated emissions.
 std::vector<Emit> collectEmissions(const std::string& src,
@@ -77,18 +93,7 @@ std::vector<Emit> collectEmissions(const std::string& src,
     auto compiled = testutils::cdc::compileInlineSV(src, tag);
     REQUIRE(compiled);
 
-    std::vector<const slang::ast::AssignmentExpression*> assigns;
-    auto& root = compiled.compilation->getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        for (auto& body_member : inst.body.members()) {
-            if (body_member.kind != slang::ast::SymbolKind::ProceduralBlock)
-                continue;
-            auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
-            collectAssignmentExprs(block.getBody(), assigns);
-        }
-    }
+    const auto assigns = alwaysAssignments(compiled);
     REQUIRE_FALSE(assigns.empty());
 
     std::vector<Emit> emissions;
@@ -398,4 +403,36 @@ TEST_CASE("splitAssignmentByLHS: range-select LHS resolves to base register",
     REQUIRE(emits.size() == 2);
     CHECK(emits[0].lhs == "a");
     CHECK(emits[1].lhs == "b");
+}
+
+TEST_CASE("splitAssignmentTargets: a plain copy is a whole target fed by one unchanged signal",
+          "[cdc][ast_utils][split][plain]") {
+    // Synchronizer stage counting relies on this: logic, a dynamic index, a
+    // partial target or a broadcast RHS is not one more pass-through stage.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module plain_copy (input logic clk, d, e, input logic [1:0] i, input logic [3:0] v);
+            logic q1, q2, q3, q4, q5, q6, q8, q9;
+            logic [3:0] q7;
+            always_ff @(posedge clk) begin
+                q1 <= d;
+                q2 <= ~d;
+                q3 <= v[2];
+                q4 <= v[i];
+                {q5, q6} <= {d, e};
+                q7[0] <= d;
+                {q8, q9} <= v[1:0];
+            end
+        endmodule
+    )", "split_plain");
+    REQUIRE(compiled);
+    std::vector<std::pair<std::string, bool>> targets;
+    for (const auto* assign : alwaysAssignments(compiled)) {
+        sv_cdccheck::splitAssignmentTargets(
+            *assign, [&targets](std::string lhs, std::vector<std::string>, const slang::ast::Expression* rhs) {
+                targets.emplace_back(std::move(lhs), rhs && sv_cdccheck::isPlainCopy(*rhs));
+            });
+    }
+    CHECK(targets == std::vector<std::pair<std::string, bool>>{{"q1", true},  {"q2", false}, {"q3", true},
+                                                                {"q4", false}, {"q5", true},  {"q6", true},
+                                                                {"q7", false}, {"q8", false}, {"q9", false}});
 }

@@ -46,4 +46,18 @@ void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit);
 
+/// splitAssignmentByLHS that also passes the RHS expression feeding each
+/// target: the RHS (or its positional slice) when the target is a whole
+/// variable or struct member, and nullptr when the target is only part of a
+/// variable or one RHS is broadcast over several targets.
+void splitAssignmentTargets(
+    const slang::ast::AssignmentExpression& assign,
+    const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression*)>& emit);
+
+/// True when @p expr copies one signal unchanged: a variable, net or struct
+/// member reference, or one constant-index bit of it, through
+/// width-preserving conversions only. Any operator, slice or dynamic index
+/// is logic and gives false.
+bool isPlainCopy(const slang::ast::Expression& expr);
+
 } // namespace sv_cdccheck

@@ -350,6 +350,189 @@ TEST_CASE("CDC usage: the counted chain ends at a width change or a fan-out", "[
     }
 }
 
+namespace {
+
+// Source flop in clk_a, then `core` instantiated in clk_b on it, then `tail`
+// (statements in the top, reading the core output `s`).
+std::string shiftDesign(const std::string& top, const std::string& core, const std::string& tail) {
+    return core + "\nmodule " + top + "(input logic clk_a, clk_b, rst_n, en, d, output logic q);\n" +
+           "  logic a_q, s, o1, o2;\n"
+           "  always_ff @(posedge clk_a) a_q <= d;\n"
+           "  core u_c (.clk_i(clk_b), .rst_ni(rst_n), .en_i(en), .serial_i(a_q), .s_o(s));\n" +
+           tail + "\nendmodule\n";
+}
+
+// pulp common_cells sync.sv with 3 stages.
+constexpr const char* kShiftCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [2:0] reg_q;
+  always_ff @(posedge clk_i, negedge rst_ni)
+    if (!rst_ni) reg_q <= '0;
+    else         reg_q <= {reg_q[1:0], serial_i};
+  assign s_o = reg_q[2];
+endmodule
+)";
+
+} // namespace
+
+TEST_CASE("CDC usage: a flop after a shift-register synchronizer is one more stage", "[cdc][sync][stages][usage]") {
+    // 15fb787 compared the next flop's width with the shift register's width,
+    // which is its stage count, not a bus width, so the 1-bit flop reading
+    // reg_q[2] ended the chain: three_ff/3, and --sync-stages 4 failed a
+    // 4-flop synchronizer. The flops in series are reg_q[0], reg_q[1],
+    // reg_q[2] and out: four stages.
+    const auto shiftOut = shiftDesign("shift_out_top", kShiftCore, "  always_ff @(posedge clk_b) o1 <= s;\n  assign q = o1;");
+    for (int required = 2; required <= 5; ++required) {
+        StagePipeline run(shiftOut, "shift_out_top", required);
+        REQUIRE(run.crossings.size() == 1);
+        CHECK(run.crossings[0].sync_type == SyncType::NFF);
+        CHECK(run.crossings[0].sync_stages == std::optional<int>{4});
+        CHECK(run.crossings[0].category == (required <= 4 ? ViolationCategory::Info : ViolationCategory::Violation));
+    }
+
+    // The other shift-register spellings count the same way.
+    constexpr const char* kReverseCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [3:0] reg_q;
+  always_ff @(posedge clk_i) reg_q <= {serial_i, reg_q[3:1]};
+  assign s_o = reg_q[0];
+endmodule
+)";
+    constexpr const char* kPerBitCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [2:0] sync_q;
+  always_ff @(posedge clk_i or negedge rst_ni)
+    if (!rst_ni) sync_q <= '0;
+    else begin sync_q[0] <= serial_i; sync_q[1] <= sync_q[0]; sync_q[2] <= sync_q[1]; end
+  assign s_o = sync_q[2];
+endmodule
+)";
+    // Two 2-bit elements per stage: the packed outer range holds the stages.
+    constexpr const char* kTwoDimCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [2:0][1:0] reg_q;
+  always_ff @(posedge clk_i) reg_q <= {reg_q[1:0], serial_i, serial_i};
+  assign s_o = reg_q[2][0];
+endmodule
+)";
+    for (const auto& [core, stages] :
+         {std::pair{kReverseCore, 4}, std::pair{kPerBitCore, 3}, std::pair{kTwoDimCore, 3}}) {
+        INFO(core);
+        StagePipeline run(shiftDesign("shift_style_top", core, "  assign q = s;"), "shift_style_top", 2);
+        REQUIRE(run.crossings.size() == 1);
+        CHECK(run.crossings[0].sync_stages == std::optional<int>{stages});
+    }
+}
+
+TEST_CASE("CDC usage: only pure pass-through flops are counted as stages", "[cdc][sync][stages][usage]") {
+    // The count used to take in any single-source flop of the same width after
+    // the first two stages, and the full width of any self-shift register, so
+    // a functional register after a 2-FF chain made it three_ff and an 8-bit
+    // deserializer was an 8-stage n_ff.
+    constexpr const char* kEnabledAfter = R"(
+        module en_after(input logic clk_a, clk_b, en, d, output logic q);
+            logic a_q, s1, s2, r;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+            always_ff @(posedge clk_b) if (en) r <= s2;
+            assign q = r;
+        endmodule
+    )";
+    constexpr const char* kInvertingAfter = R"(
+        module inv_after(input logic clk_a, clk_b, d, output logic q);
+            logic a_q, s1, s2, r;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; r <= ~s2; end
+            assign q = r;
+        endmodule
+    )";
+    // A reset or clear to a constant does not stop the chain.
+    constexpr const char* kSyncReset = R"(
+        module srst_three(input logic clk_a, clk_b, srst, d, output logic q);
+            logic a_q, s1, s2, s3;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b)
+                if (srst) begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
+                else begin s1 <= a_q; s2 <= s1; s3 <= s2; end
+            assign q = s3;
+        endmodule
+    )";
+    constexpr const char* kDeserializerCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic [7:0] s_o);
+  logic [7:0] sr_q;
+  always_ff @(posedge clk_i) sr_q <= {sr_q[6:0], serial_i};
+  assign s_o = sr_q;
+endmodule
+)";
+    constexpr const char* kEnabledShiftCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [3:0] sr_q;
+  always_ff @(posedge clk_i) if (en_i) sr_q <= {sr_q[2:0], serial_i};
+  assign s_o = sr_q[3];
+endmodule
+)";
+    constexpr const char* kXorCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [3:0] acc_q;
+  always_ff @(posedge clk_i) acc_q <= acc_q ^ {3'b0, serial_i};
+  assign s_o = acc_q[3];
+endmodule
+)";
+    // Its first stage also leaves the module: not a synchronizer.
+    constexpr const char* kTappedCore = R"(
+module core(input logic clk_i, rst_ni, en_i, serial_i, output logic s_o);
+  logic [2:0] reg_q;
+  logic tap_q;
+  always_ff @(posedge clk_i) reg_q <= {reg_q[1:0], serial_i};
+  always_ff @(posedge clk_i) tap_q <= reg_q[0];
+  assign s_o = reg_q[2] ^ tap_q;
+endmodule
+)";
+    // A shift register that is itself an output port is read in the parent,
+    // where its module cannot tell which bits are used.
+    constexpr const char* kPortRegister = R"(
+        module port_shift(input logic clk_i, serial_i, output logic [2:0] sync_q);
+            always_ff @(posedge clk_i) sync_q <= {sync_q[1:0], serial_i};
+        endmodule
+        module port_shift_top(input logic clk_a, clk_b, d, output logic q);
+            logic a_q;
+            logic [2:0] v;
+            always_ff @(posedge clk_a) a_q <= d;
+            port_shift u_p(.clk_i(clk_b), .serial_i(a_q), .sync_q(v));
+            assign q = ^v;
+        endmodule
+    )";
+    const std::string deserializer = shiftDesign("deser_top", kDeserializerCore, "  assign q = ^s;");
+    const std::string enabledShift = shiftDesign("en_shift_top", kEnabledShiftCore, "  assign q = s;");
+    const std::string xorFeedback = shiftDesign("xor_top", kXorCore, "  assign q = s;");
+    const std::string tapped = shiftDesign("tap_top", kTappedCore, "  assign q = s;");
+    // After a shift-register synchronizer: a plain flop counts, then an
+    // enabled one ends the chain; an inverting flop ends it at once.
+    const std::string shiftThenEnabled =
+        shiftDesign("shift_en_top", kShiftCore,
+                    "  always_ff @(posedge clk_b) o1 <= s;\n  always_ff @(posedge clk_b) if (en) o2 <= o1;\n"
+                    "  assign q = o2;");
+    const std::string shiftThenInverted =
+        shiftDesign("shift_inv_top", kShiftCore, "  always_ff @(posedge clk_b) o1 <= ~s;\n  assign q = o1;");
+    for (const auto& [source, top, stages] :
+         {std::tuple{std::string(kEnabledAfter), "en_after", 2}, std::tuple{std::string(kInvertingAfter), "inv_after", 2},
+          std::tuple{std::string(kSyncReset), "srst_three", 3}, std::tuple{deserializer, "deser_top", 2},
+          std::tuple{enabledShift, "en_shift_top", 2}, std::tuple{xorFeedback, "xor_top", 2},
+          std::tuple{tapped, "tap_top", 2}, std::tuple{std::string(kPortRegister), "port_shift_top", 2},
+          std::tuple{shiftThenEnabled, "shift_en_top", 4},
+          std::tuple{shiftThenInverted, "shift_inv_top", 3}}) {
+        INFO(top);
+        StagePipeline relaxed(source, top, 2);
+        REQUIRE(relaxed.crossings.size() == 1);
+        CHECK(relaxed.crossings[0].sync_type == flopChainSyncType(stages));
+        CHECK(relaxed.crossings[0].sync_stages == std::optional<int>{stages});
+
+        StagePipeline strict(source, top, stages + 1);
+        REQUIRE(strict.crossings.size() == 1);
+        CHECK(strict.crossings[0].category == ViolationCategory::Violation);
+    }
+}
+
 TEST_CASE("CDC usage: an Ac_cdc12 hint carries the chain's stage count, not its requirement",
           "[cdc][sync][stages][usage]") {
     // The quasi-static hint copied sync_type without sync_stages, so it read

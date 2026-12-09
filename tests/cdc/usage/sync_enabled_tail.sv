@@ -1,5 +1,6 @@
-// sync -> pipeline -> enabled register: four counted stages (n_ff). The SVA
-// asserts the three plain stages before the enabled one (cdc_<id>_3ff).
+// sync -> pipeline -> enabled register: the enabled register holds its value
+// on some clocks, so it is not a synchronizer stage. Three counted stages
+// (three_ff), all asserted (cdc_<id>_3ff).
 
 module stage_count_enabled_tail (input logic clk_a, clk_b, en, d);
   logic a_q, s1, s2, p1, p2;

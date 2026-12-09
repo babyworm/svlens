@@ -237,12 +237,18 @@ int SyncVerifier::countSyncStages(const FFNode* first) const {
     // needs the real length. The visited set stops at a flop ring.
     //
     // Past the pair detectSyncPattern recognized, a flop is one more stage
-    // only while the chain stays a plain chain: the stage before it drives
-    // no other flop and it has that stage's width. A bit of the synchronized
-    // value read by an observer flop, or a delay flop that sits next to an
-    // edge detector, is functional logic after the synchronizer.
+    // only while the chain stays a pure pass-through: the stage before it
+    // drives no other flop, and it copies that stage unchanged on every
+    // clock (FFNode::plain_capture: no enable, no logic; findNextFF already
+    // requires the same clock and no logic between the flops) at the
+    // stage's width. After a shift-register synchronizer the next stage
+    // takes the one element it shifts out. A bit of the synchronized value
+    // read by an observer flop, an enabled or computing register, or a
+    // delay flop next to an edge detector is functional logic after the
+    // synchronizer.
     auto extendsPlainChain = [this](const FFNode* stage, const FFNode* next) {
-        if (next->width != stage->width)
+        const int stageWidth = stage->shift_stages > 0 ? stage->width / stage->shift_stages : stage->width;
+        if (!next->plain_capture || next->width != stageWidth)
             return false;
         const auto it = edges_from_.find(stage);
         return it == edges_from_.end() ||
@@ -250,7 +256,13 @@ int SyncVerifier::countSyncStages(const FFNode* first) const {
                    return !edge->dest || edge->dest == stage || edge->dest == next;
                });
     };
-    int stages = isSelfShiftRegister(first) ? static_cast<int>(first->width) : 1;
+    // A self-shift register holds its stages itself when it is a
+    // synchronizer (FFNode::shift_stages). Any other one (a deserializer read
+    // in parallel, an enabled shift, q <= q ^ d) keeps the two stages
+    // detectSyncPattern credits it with and extends no further.
+    if (isSelfShiftRegister(first) && first->shift_stages == 0)
+        return 2;
+    int stages = isSelfShiftRegister(first) ? first->shift_stages : 1;
     std::unordered_set<const FFNode*> seen{first};
     const FFNode* stage = first;
     for (const FFNode* next = findNextFF(stage); next && seen.insert(next).second; next = findNextFF(stage)) {

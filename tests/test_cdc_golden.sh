@@ -99,6 +99,22 @@ check_fixture() {
         fi
     fi
 
+    # Optional "expected_sync_stages": [...] lists sync_stages in report
+    # order, for the crossings that carry one (flop chains and the patterns
+    # built on them).
+    local expected_stages
+    local actual_stages
+    expected_stages="$(grep -o '"expected_sync_stages":[[:space:]]*\[[^]]*\]' "$golden" |
+        sed 's/.*\[//; s/\]//' | tr -d ' ' | tr ',' ' ' || true)"
+    if [ -n "$expected_stages" ]; then
+        actual_stages="$(grep -o '"sync_stages": [0-9]*' "$out/cdc_report.json" |
+            sed 's/.*: //' | tr '\n' ' ' | sed 's/ $//' || true)"
+        if [ "$actual_stages" != "$expected_stages" ]; then
+            echo "FAIL: ${name} expected sync_stages '${expected_stages}', got '${actual_stages}'"
+            exit 1
+        fi
+    fi
+
     echo "PASS: ${name}"
 }
 
@@ -155,5 +171,8 @@ check_fixture "50_multi_pattern_async_fifo" "multi_pattern_async_fifo"
 check_fixture "51_gated_clock_low_sev" "gated_clock_low_sev"
 check_fixture "52_neg_gen_label_digit_medial_same_domain" "neg_gen_label_digit_medial_same_domain"
 check_fixture "53_neg_unused_module_flops" "unused_module_flops"
+check_fixture "54_shift_sync_tail_flop" "shift_sync_tail_flop"
+check_fixture "55_neg_deserializer_stage_count" "neg_deserializer_stage_count"
+check_fixture "56_neg_enabled_reg_after_sync" "neg_enabled_reg_after_sync"
 
 echo "=== All CDC golden tests passed ==="

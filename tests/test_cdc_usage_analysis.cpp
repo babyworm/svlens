@@ -533,6 +533,132 @@ endmodule
     }
 }
 
+TEST_CASE("CDC usage: a stage left out of an async reset or written bit by bit still counts",
+          "[cdc][sync][stages][usage]") {
+    // The pass-through rule required both branches of the reset `if` to write
+    // a stage and took only whole-variable copies, so a 3-FF chain whose last
+    // flop is left out of the shared async reset branch, or is written one bit
+    // at a time, became two_ff and a VIOLATION at --sync-stages 3.
+    // A flop left out of the async reset branch holds only while the reset is
+    // asserted, as a flop reset to a constant does; a bit copied from the same
+    // bit of the previous stage is a pass-through bit.
+    constexpr const char* kDesigns = R"(
+        module partial_rst3 (input logic clk_a, clk_b, rst_n, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) a_q <= 1'b0; else a_q <= d;
+          always_ff @(posedge clk_b or negedge rst_n)
+            if (!rst_n) begin s1 <= 1'b0; s2 <= 1'b0; end
+            else        begin s1 <= a_q;  s2 <= s1;   s3 <= s2; end
+          assign q = s3;
+        endmodule
+        module rst_order3 (input logic clk_a, clk_b, rst_n, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b or negedge rst_n)
+            if (rst_n) begin s1 <= a_q; s2 <= s1; s3 <= s2; end
+            else       begin s1 <= 1'b0; s2 <= 1'b0; end
+          assign q = s3;
+        endmodule
+        module rst_high3 (input logic clk_a, clk_b, rst, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b or posedge rst)
+            if (rst == 1'b1) begin s1 <= 1'b0; s2 <= 1'b0; end
+            else             begin s1 <= a_q;  s2 <= s1;   s3 <= s2; end
+          assign q = s3;
+        endmodule
+        module perbit3 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[0]; s3[1] <= s2[1]; end
+          assign q = s3;
+        endmodule
+        module vec1_3 (input logic clk_a, clk_b, d, output logic q);
+          logic a_q; logic [0:0] s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[0]; end
+          assign q = s3[0];
+        endmodule
+        module bit_rst3 (input logic clk_a, clk_b, rst_n, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b or negedge rst_n)
+            if (!rst_n) begin s3[0] <= 1'b0; s3[1] <= 1'b0; end
+            else begin s3[0] <= s2[0]; s3[1] <= s2[1]; end
+          assign q = s3;
+        endmodule
+        module slice3 (input logic clk_a, clk_b, input logic [3:0] d, output logic [3:0] q);
+          logic [3:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[3:2] <= s2[3:2]; s3[1:0] <= s2[1:0]; end
+          assign q = s3;
+        endmodule
+        // Not stages: an enable after the reset test, a copy made only in
+        // reset, swapped bits, a bit never written, an enabled bit, a bit
+        // tied to a constant.
+        module rst_en2 (input logic clk_a, clk_b, rst_n, en, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b or negedge rst_n)
+            if (!rst_n) s3 <= 1'b0;
+            else if (en) s3 <= s2;
+          assign q = s3;
+        endmodule
+        module rst_only2 (input logic clk_a, clk_b, rst_n, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) s3 <= s2;
+          assign q = s3;
+        endmodule
+        module bit_swap2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[1]; s3[1] <= s2[0]; end
+          assign q = s3;
+        endmodule
+        module bit_part2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[0]; end
+          assign q = s3;
+        endmodule
+        module bit_en2 (input logic clk_a, clk_b, en, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[0]; if (en) s3[1] <= s2[1]; end
+          assign q = s3;
+        endmodule
+        module bit_tie2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= s2[0]; s3[1] <= 1'b0; end
+          assign q = s3;
+        endmodule
+    )";
+    for (const auto& [top, stages] :
+         {std::pair{"partial_rst3", 3}, std::pair{"rst_order3", 3}, std::pair{"rst_high3", 3},
+          std::pair{"perbit3", 3}, std::pair{"vec1_3", 3}, std::pair{"bit_rst3", 3}, std::pair{"slice3", 3},
+          std::pair{"rst_en2", 2}, std::pair{"rst_only2", 2}, std::pair{"bit_swap2", 2},
+          std::pair{"bit_part2", 2}, std::pair{"bit_en2", 2}, std::pair{"bit_tie2", 2}}) {
+        INFO(top);
+        StagePipeline relaxed(kDesigns, top, 2);
+        REQUIRE(relaxed.crossings.size() == 1);
+        CHECK(relaxed.crossings[0].sync_type == flopChainSyncType(stages));
+        CHECK(relaxed.crossings[0].sync_stages == std::optional<int>{stages});
+
+        StagePipeline exact(kDesigns, top, stages);
+        REQUIRE(exact.crossings.size() == 1);
+        CHECK(exact.crossings[0].category != ViolationCategory::Violation);
+
+        StagePipeline strict(kDesigns, top, stages + 1);
+        REQUIRE(strict.crossings.size() == 1);
+        CHECK(strict.crossings[0].category == ViolationCategory::Violation);
+    }
+}
+
 TEST_CASE("CDC usage: an Ac_cdc12 hint carries the chain's stage count, not its requirement",
           "[cdc][sync][stages][usage]") {
     // The quasi-static hint copied sync_type without sync_stages, so it read

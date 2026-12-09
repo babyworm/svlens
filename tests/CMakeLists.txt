@@ -162,3 +162,7 @@ add_test(NAME user_rules
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: cdc ---
+# Usage-review regressions: Catch2 unit cases plus CLI exit-code/IO checks.
+target_sources(svlens-tests PRIVATE test_cdc_usage_parsers.cpp)

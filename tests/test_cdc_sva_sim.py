@@ -13,6 +13,8 @@ FIXTURES = ROOT / "tests" / "cdc" / "basic"
 CASES = (
     ("two_ff_sync", "03_two_ff_sync.sv", "two_ff_sva_tb.sv", "two_ff_sva_tb",
      "SVLENS_SVA_MUTATE", "_2ff"),
+    ("nff_sva_top", "nff_sva.sv", "nff_sva_tb.sv", "nff_sva_tb",
+     "SVLENS_NFF_SVA_MUTATE", "_4ff"),
     ("fifo_transfer_sva_top", "fifo_transfer_sva.sv", "fifo_transfer_sva_tb.sv",
      "fifo_transfer_sva_tb", "SVLENS_FIFO_SVA_MUTATE", "_fifo_no_step"),
     ("reqack_data_forward_sva_top", "reqack_data_sva.sv", "reqack_data_sva_tb.sv",

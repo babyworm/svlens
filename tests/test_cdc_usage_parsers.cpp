@@ -114,6 +114,32 @@ TEST_CASE("CDC usage: waiver entries need an id and a non-empty reason", "[cdc][
     CHECK(unknownKey.error().find("unknown key 'pattren'") != std::string::npos);
 }
 
+TEST_CASE("CDC usage: a waiver file with an empty YAML document is rejected", "[cdc][waiver][usage]") {
+    // loadFile used to accept a null root ('---', '~', comments only) as zero
+    // waivers, while conn's --waiver and cdc's --clock-yaml reject it.
+    for (const std::string content : {std::string(), std::string("\xEF\xBB\xBF# to do\n\n"), std::string("---\n"),
+                                      std::string("...\n"), std::string("~\n"), std::string("null\n"),
+                                      std::string("--- # nothing yet\n")}) {
+        INFO(content);
+        auto path = writeTemp(content, ".yaml");
+        WaiverManager mgr;
+        CHECK_FALSE(mgr.loadFile(path.string()));
+        fs::remove(path);
+        CHECK(mgr.error().find("empty YAML document") != std::string::npos);
+        CHECK(mgr.error().find("write 'waivers: []' to waive nothing") != std::string::npos);
+    }
+    // An explicit empty list is the way to say "no waivers".
+    for (const std::string content : {std::string("waivers: []\n"), std::string("waivers:\n")}) {
+        INFO(content);
+        auto path = writeTemp(content, ".yaml");
+        WaiverManager mgr;
+        CHECK(mgr.loadFile(path.string()));
+        fs::remove(path);
+        CHECK(mgr.error().empty());
+        CHECK(mgr.getWaivers().empty());
+    }
+}
+
 TEST_CASE("CDC usage: waiver YAML accepts trailing comments", "[cdc][waiver][usage]") {
     WaiverManager mgr;
     REQUIRE(mgr.loadString("waivers:   # reviewed list\n"

@@ -34,7 +34,8 @@ struct WaiverEntry {
 class WaiverManager {
 public:
     /// Load a waiver file. Returns false (see error()) when the file cannot be
-    /// read, is not valid YAML, or contains an entry that is not usable.
+    /// read, is not valid YAML, is an empty document (0 bytes, comments only,
+    /// '---'), or contains an entry that is not usable. 'waivers: []' loads.
     bool loadFile(const std::string& path);
 
     /// Parse waiver YAML from a string. Returns false on a validation error

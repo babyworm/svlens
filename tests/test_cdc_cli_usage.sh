@@ -177,19 +177,47 @@ printf '\xef\xbb\xbf# to do\n\n   \n' >"$W/comment.in"
 for empty in /dev/null "$W/empty.in" "$W/comment.in"; do
     run empty_waiver 255 "${TWO[@]}" -o "$W/ew" --waiver "$empty"
     one_error_line empty_waiver
-    has empty_waiver err "--waiver '$empty': the file is empty or holds only comments; expected a top-level 'waivers:' list"
+    has empty_waiver err "--waiver '$empty': the file is empty or holds only comments (an empty YAML document); expected a top-level 'waivers:' list"
     [ ! -e "$W/ew/cdc_report.md" ] || fail "empty --waiver wrote a report"
     run empty_sdc 0 "${TWO[@]}" -o "$W/es" --sdc "$empty" -q
-    has empty_sdc err "svlens cdc: warning: --sdc '$empty': the file is empty or holds only comments; no SDC constraints are applied"
+    has empty_sdc err "svlens cdc: warning: --sdc '$empty': the file is empty or holds only comments (no SDC command); no SDC constraints are applied"
     run empty_config 0 "${TWO[@]}" -o "$W/ecf" --cdc-config "$empty" -q
-    has empty_config err "svlens cdc: warning: --cdc-config '$empty': the file is empty or holds only comments"
+    has empty_config err "svlens cdc: warning: --cdc-config '$empty': the file is empty or holds only comments (an empty YAML document)"
 done
+# An empty YAML document ('---', '...', '~', 'null') is no different: an
+# error for --waiver (as for conn's --waiver and --clock-yaml), a warning for
+# --cdc-config.
+for doc in '---' '...' '~' 'null' '--- # later'; do
+    printf '%s\n' "$doc" >"$W/null_doc.yaml"
+    run null_doc_waiver 255 "${MS[@]}" -o "$W/nd" --waiver "$W/null_doc.yaml"
+    one_error_line null_doc_waiver
+    has null_doc_waiver err "(an empty YAML document); expected a top-level 'waivers:' list"
+    run null_doc_config 1 "${MS[@]}" -o "$W/ndc" --cdc-config "$W/null_doc.yaml" -q
+    has null_doc_config err "svlens cdc: warning: --cdc-config '$W/null_doc.yaml': the file is empty or holds only comments (an empty YAML document)"
+done
+[ ! -e "$W/nd/cdc_report.md" ] || fail "empty-document --waiver wrote a report"
 printf 'waivers: []\n' >"$W/no_waivers.yaml"
 run no_waivers 0 "${TWO[@]}" -o "$W/nw" --waiver "$W/no_waivers.yaml"
 lacks no_waivers err "--waiver"
 printf 'create_clock -name a -period 10 [get_ports clk_a]\n' >"$W/one_clock.sdc"
 run one_clock_sdc 0 "${TWO[@]}" -o "$W/oc" --sdc "$W/one_clock.sdc" -q
 lacks one_clock_sdc err "empty or holds only comments"
+# Inputs from a pipe or process substitution can be read only once; they load
+# exactly like the same file, with no empty-file message.
+printf 'waivers:\n  - id: W1\n    crossing: "missing_sync.q_a -> missing_sync.q_b"\n    reason: reviewed\n' >"$W/real_waiver.yaml"
+printf 'sync_cells: [some_sync_cell]\n' >"$W/real_config.yaml"
+run pipe_waiver 0 "${MS[@]}" -o "$W/pw" --format json --waiver <(cat "$W/real_waiver.yaml") -q
+has pipe_waiver out "1 waived"
+lacks pipe_waiver err "--waiver"
+cat "$W/real_waiver.yaml" | run stdin_waiver 0 "${MS[@]}" -o "$W/sw" --waiver /dev/stdin -q
+has stdin_waiver out "1 waived"
+run pipe_sdc 1 "${MS[@]}" -o "$W/ps" --format json -q --sdc <(cat "$F/false_path_missing_sync.sdc")
+lacks pipe_sdc err "--sdc"
+file_has "$W/ps/cdc_report.json" '"sdc_false_path": true'
+run pipe_config 1 "${MS[@]}" -o "$W/pc" --cdc-config <(cat "$W/real_config.yaml") -q
+lacks pipe_config err "--cdc-config"
+run pipe_empty_waiver 255 "${MS[@]}" -o "$W/pew" --waiver <(printf '# nothing\n')
+has pipe_empty_waiver err "(an empty YAML document)"
 
 printf 'waivers: [\n' >"$W/broken.yaml"
 run broken_waiver 255 "${MS[@]}" -o "$W/m5" --waiver "$W/broken.yaml"

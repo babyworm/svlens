@@ -259,7 +259,16 @@ block = text[text.index("  test do"):]
 sv = re.search(r'\(testpath/"top\.sv"\)\.write <<~SV\n(.*?\n)\s*SV\n', block, re.S).group(1)
 (out / "top.sv").write_text(textwrap.dedent(sv))
 assert 'assert_match "svlens #{version}", shell_output("#{bin}/svlens --version")' in block
-args = re.search(r'system bin/"svlens", (.*)\n', block).group(1)
+# PKG-R2: a --HEAD keg's version is HEAD-<sha>, which the binary never
+# prints, so the exact-version assertion needs a HEAD branch of its own.
+guard = re.search(
+    r'if version\.to_s\.start_with\?\("HEAD"\)\n'
+    r'\s*assert_match\(/(.+)/, shell_output\("#\{bin\}/svlens --version"\)\)\n'
+    r'\s*else\n'
+    r'\s*assert_match "svlens #\{version\}", shell_output\("#\{bin\}/svlens --version"\)\n'
+    r'\s*end\n', block)
+(out / "head_regex").write_text(guard.group(1) if guard else "")
+args =re.search(r'system bin/"svlens", (.*)\n', block).group(1)
 (out / "args").write_text("\n".join(re.findall(r'"([^"]*)"', args)) + "\n")
 m = re.search(r'assert_match "((?:[^"\\]|\\.)*)", \(testpath/"([^"]+)"\)\.read', block)
 (out / "expect").write_text(m.group(1).replace('\\"', '"'))
@@ -269,6 +278,13 @@ doc = re.search(r'assert_path_exists doc/"([^"]+)"', block).group(1)
 PY
 if [ -f "$TMP/brewtest/args" ]; then
     [ "$("$BINARY" --version)" = "svlens $VERSION" ] || fail "svlens --version is not 'svlens $VERSION' as the formula expects"
+    HEAD_RE="$(cat "$TMP/brewtest/head_regex")"
+    if [ -z "$HEAD_RE" ]; then
+        fail "formula test block: the 'svlens #{version}' assertion has no branch for --HEAD kegs (HEAD-<sha>)"
+    elif ! "$BINARY" --version | python3 -I -c \
+            'import re, sys; sys.exit(0 if re.search(sys.argv[1], sys.stdin.read(), re.M) else 1)' "$HEAD_RE"; then
+        fail "formula --HEAD assertion /$HEAD_RE/ does not match svlens --version"
+    fi
     BREW_ARGS=()
     while IFS= read -r arg; do BREW_ARGS+=("$arg"); done < "$TMP/brewtest/args"
     if ! (cd "$TMP/brewtest" && "$BINARY" "${BREW_ARGS[@]}" >/dev/null 2>&1); then

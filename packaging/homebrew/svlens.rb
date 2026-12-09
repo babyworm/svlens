@@ -51,7 +51,13 @@ class Svlens < Formula
   # tests/test_packaging.sh runs these same commands against the built CLI,
   # so keep the two in step.
   test do
-    assert_match "svlens #{version}", shell_output("#{bin}/svlens --version")
+    # A --HEAD keg's version is HEAD-<sha>, but the binary reports the CMake
+    # project version, so only a stable keg can match its own version.
+    if version.to_s.start_with?("HEAD")
+      assert_match(/^svlens \d+\.\d+\.\d+$/, shell_output("#{bin}/svlens --version"))
+    else
+      assert_match "svlens #{version}", shell_output("#{bin}/svlens --version")
+    end
     (testpath/"top.sv").write <<~SV
       module top(input logic clk, input logic d, output logic q);
         always_ff @(posedge clk) q <= d;

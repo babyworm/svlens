@@ -47,7 +47,8 @@ brew audit --strict "$USER/local/svlens"
 ```
 
 `brew test` runs the formula's `test do` block: `svlens --version` must print
-`svlens X.Y.Z`, `svlens conn ... --format json -o out` must write
+`svlens X.Y.Z` (for a `--HEAD` install, any `svlens <major>.<minor>.<patch>`),
+`svlens conn ... --format json -o out` must write
 `out/connect_report.json` with `"top": "top"`, and the user docs must be
 installed under `share/doc/svlens`. `tests/test_packaging.sh` runs the same
 checks against a local build, so a CLI change that would break `brew test`
@@ -79,5 +80,7 @@ brew install svlens
   a Homebrew slang formula becomes available upstream, switch to a
   `depends_on "slang"` block and remove the setup-deps call from `install`.
 - `head` builds (`brew install --HEAD svlens`) track the `main` branch. Their
-  version is `HEAD-<sha>`, so the `--version` assertion in `brew test` does
-  not apply to them.
+  Homebrew version is `HEAD-<sha>`, while `svlens --version` prints the CMake
+  project version of that commit, so for them `brew test` only checks that
+  `--version` prints `svlens <major>.<minor>.<patch>`. The other `brew test`
+  checks are the same as for a tagged release.

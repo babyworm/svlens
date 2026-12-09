@@ -163,7 +163,7 @@ usage_case topk_twice "--topk given more than once" --topk 1 --topk 2
 usage_case format_twice "--format given more than once" --format json --format md
 usage_case output_twice "-o/--output given more than once" --output "$OUTDIR/other"
 usage_case top_twice "--top given more than once" --top other
-# Exact wording, shared with conn, cdc and all.
+# Exact wording, the same as conn and all (CommonCli).
 [ "$(cat "$OUTDIR/u_top_twice.err")" = "svlens metrics: error: --top given more than once" ] ||
     { echo "FAIL: duplicate --top wording: $(cat "$OUTDIR/u_top_twice.err")" >&2; exit 1; }
 usage_case format_bad "--format must be one of: json, md, all" --format xml

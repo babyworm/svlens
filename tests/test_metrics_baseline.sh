@@ -99,7 +99,7 @@ for case in "missing:$OUTDIR/nope.json:cannot open file" \
 done
 [ "$(cat "$OUTDIR/bad_missing.err")" = \
   "svlens metrics: error: --baseline '$OUTDIR/nope.json': cannot open file" ] ||
-    fail "bad_missing: wording differs from conn/cdc: $(cat "$OUTDIR/bad_missing.err")"
+    fail "bad_missing: wording differs from cdc: $(cat "$OUTDIR/bad_missing.err")"
 [ "$(cat "$OUTDIR/bad_dup_ids.err")" = \
   "svlens metrics: error: --baseline '$OUTDIR/v037_dup.json': roots[0] and roots[1] are both ff_d 'nxt', so roots cannot be matched; this baseline was written by an older svlens (0.3.x names roots by leaf signal), regenerate it with this version" ] ||
     fail "bad_dup_ids: $(cat "$OUTDIR/bad_dup_ids.err")"

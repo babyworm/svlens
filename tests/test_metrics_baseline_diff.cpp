@@ -87,7 +87,7 @@ TEST_CASE("Metrics baseline: unusable files are rejected with a reason") {
     std::string error;
 
     CHECK_FALSE(metrics::loadBaselineReport("/nonexistent/svlens/metrics_report.json", report, error));
-    CHECK(error == "cannot open file"); // same wording as conn and cdc input files
+    CHECK(error == "cannot open file"); // same wording as cdc input files (--sdc, waivers)
 
     CHECK_FALSE(metrics::loadBaselineReport(fs::temp_directory_path().string(), report, error));
     CHECK(error.find("directory") != std::string::npos);
@@ -328,7 +328,7 @@ TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
     CHECK(parse({"--topk"}).parseError == "--topk requires a value");
     CHECK(parse({"--baseline", "--fail-on-regression"}).parseError.find("requires a value") !=
           std::string::npos);
-    // Same wording as conn, cdc and all: "<option> given more than once".
+    // Same wording as conn and all (CommonCli): "<option> given more than once".
     CHECK(parse({"--topk", "1", "--topk", "2"}).parseError == "--topk given more than once");
     CHECK(parse({"--top", "a", "--top", "b"}).parseError == "--top given more than once");
     CHECK(parse({"-o", "a", "--output", "b"}).parseError == "-o/--output given more than once");

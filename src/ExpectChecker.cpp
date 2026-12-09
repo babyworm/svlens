@@ -67,6 +67,9 @@ ExpectSpec loadExpectSpec(const std::string& yamlPath) {
     ExpectSpec spec;
     spec.expected = loadRules(root["expected"], yamlPath, "expected");
     spec.forbidden = loadRules(root["forbidden"], yamlPath, "forbidden");
+    // A spec with no rules checks nothing, so the gate would pass silently.
+    if (spec.expected.empty() && spec.forbidden.empty())
+        badSpec(yamlPath, "defines no rules: both 'expected:' and 'forbidden:' are empty");
     return spec;
 }
 

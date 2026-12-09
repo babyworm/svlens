@@ -57,8 +57,18 @@ WaiverFilter::WaiverFilter(const std::string& yamlPath, const std::set<std::stri
                                                  : nullptr;
             if (!dst)
                 badWaiver(yamlPath, fmt::format("{} has unknown key '{}' (allowed: pattern, source, type, reason, "
-                                                "id, owner, date)",
-                                                where, key));
+                                                "id, owner, date){}",
+                                                where, key,
+                                                key == "crossing" ? "; this looks like a CDC waiver file -- in "
+                                                                    "'svlens all' pass it as --cdc-waiver"
+                                                                  : ""));
+            // `reason:` with no value means "", as in the convention loader;
+            // a null pattern or type becomes "" and still fails the checks
+            // below (an empty type must not widen to the "*" default).
+            if (field.second.IsNull()) {
+                dst->clear();
+                continue;
+            }
             if (!field.second.IsScalar())
                 badWaiver(yamlPath, fmt::format("{} key '{}' must be a string", where, key));
             *dst = field.second.as<std::string>();

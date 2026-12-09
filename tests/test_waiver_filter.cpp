@@ -117,6 +117,29 @@ TEST_CASE("WaiverFilter: unknown keys, bad values and unknown types are errors",
     CHECK(waiverError("waivers:\n").empty());
 }
 
+TEST_CASE("WaiverFilter: a null optional value is empty, a null pattern or type is still an error",
+          "[waiver][conn-09]") {
+    // `reason:` with no value loaded on v0.3.7 and is "" in the convention
+    // loader; the strict loader must not turn it into a fatal error.
+    WaiverFile file("test_waiver_null_reason.yaml",
+                    "waivers:\n  - pattern: \"*.o_debug\"\n    type: DANGLING_OUTPUT\n    reason:\n    owner:\n");
+    WaiverFilter filter(file.path);
+    auto result = filter.apply({makeIssue(Issue::Type::DANGLING_OUTPUT, "top.u_a", "o_debug")});
+    REQUIRE(result.waived.size() == 1);
+    CHECK(result.waived[0].waiver->reason.empty());
+
+    CHECK(waiverError("waivers:\n  - pattern:\n    type: DANGLING_OUTPUT\n").find("needs a 'pattern' or 'source'") !=
+          std::string::npos);
+    CHECK(waiverError("waivers:\n  - pattern: \"*\"\n    type:\n").find("unknown type ''") != std::string::npos);
+}
+
+TEST_CASE("WaiverFilter: a CDC waiver file given to conn says where it belongs", "[waiver][conn-09]") {
+    // `svlens all --waiver f` hands the same file to conn and cdc.
+    auto error = waiverError("waivers:\n  - id: W1\n    crossing: \"clk_a -> clk_b\"\n    reason: sync\n");
+    CHECK(error.find("waiver #1 has unknown key 'crossing'") != std::string::npos);
+    CHECK(error.find("--cdc-waiver") != std::string::npos);
+}
+
 TEST_CASE("WaiverFilter: waived issues carry the waiver that matched", "[waiver][rs-01]") {
     WaiverFile file("test_waiver_provenance.yaml",
                     "waivers:\n"

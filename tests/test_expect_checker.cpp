@@ -142,26 +142,27 @@ TEST_CASE("ExpectChecker: throws on nonexistent YAML file", "[expect]") {
     CHECK_THROWS(ExpectChecker("no_such_file_xyz.yaml"));
 }
 
-TEST_CASE("ExpectChecker: empty expected and forbidden produces no issues", "[expect]") {
+TEST_CASE("ExpectChecker: an expect file with no rules is rejected; an empty in-code spec flags nothing",
+          "[expect][conn-09]") {
+    // A rule-less spec used to load and check nothing, so an --expect gate
+    // whose rules were all deleted passed silently.
     YamlCleanup guard{"test_empty_expect.yaml"};
     {
         std::ofstream f(guard.path);
         f << "expected: []\nforbidden: []\n";
     }
-    ExpectChecker checker(guard.path);
+    std::string error;
+    try {
+        ExpectChecker checker(guard.path);
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+    }
+    CHECK(error == "expect file 'test_empty_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' "
+                   "are empty");
 
     // Use a graph with some connections -- nothing should be flagged
-    auto graph = makeExpectTestGraph();
-    auto issues = checker.check(graph);
-
-    size_t expectIssues = 0;
-    for (const auto& iss : issues) {
-        if (iss.type == Issue::Type::EXPECT_MISSING ||
-            iss.type == Issue::Type::EXPECT_FORBIDDEN) {
-            expectIssues++;
-        }
-    }
-    CHECK(expectIssues == 0);
+    ExpectChecker checker(ExpectSpec{});
+    CHECK(checker.check(makeExpectTestGraph()).empty());
 }
 
 TEST_CASE("ExpectChecker: YAML with only forbidden rules (no expected key)", "[expect]") {
@@ -371,6 +372,8 @@ TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[ex
     CHECK(expectError("expected:\n  - from: \"\"\n    to: x\n").find("non-empty string") != std::string::npos);
     CHECK(expectError("# nothing here\n").find("expected a mapping") != std::string::npos);
     CHECK(expectError("expected: [\n").find("YAML parse error") != std::string::npos);
+    // Both sections present but null: the spec would check nothing.
+    CHECK(expectError("expected:\nforbidden:\n").find("defines no rules") != std::string::npos);
 
     std::string missing;
     try {

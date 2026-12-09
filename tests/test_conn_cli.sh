@@ -90,6 +90,17 @@ expect_error "waiver typo" "waiver file '$T/typo_waiver.yaml': waiver #1 has unk
 expect_error "waiver parse error" "waiver file '$T/broken_waiver.yaml': YAML parse error" \
     "$SV" --top $TOP --waiver "$T/broken_waiver.yaml"
 expect_error "missing expect" "expect file '$T/nope.yaml': cannot be opened" "$SV" --top $TOP --expect "$T/nope.yaml"
+printf 'expected:\nforbidden:\n' >"$T/norules_expect.yaml"
+expect_error "expect without rules" \
+    "expect file '$T/norules_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' are empty" \
+    "$SV" --top $TOP --expect "$T/norules_expect.yaml"
+printf 'waivers:\n  - id: W1\n    crossing: "clk_a -> clk_b"\n    reason: synchronised\n' >"$T/cdc_waiver.yaml"
+expect_error "CDC waiver given to conn" "waiver file '$T/cdc_waiver.yaml': waiver #1 has unknown key 'crossing'" \
+    "$SV" --top $TOP --waiver "$T/cdc_waiver.yaml"
+grep -qF -- "--cdc-waiver" "$T/err" || fail "CDC waiver given to conn: no --cdc-waiver hint: $(cat "$T/err")"
+printf 'waivers:\n  - pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason:\n' >"$T/nullreason_waiver.yaml"
+run "$SV" --top $TOP --format json -o "$T/nullreason" --waiver "$T/nullreason_waiver.yaml"
+[ "$RC" -eq 2 ] || fail "null waiver reason: exit $RC, want 2 ($(cat "$T/err"))"
 expect_error "expect typo" "expect file '$T/typo_expect.yaml': unknown top-level key 'expectd'" \
     "$SV" --top $TOP --expect "$T/typo_expect.yaml"
 expect_error "missing convention" "convention file '$T/nope.yaml': cannot be opened" \

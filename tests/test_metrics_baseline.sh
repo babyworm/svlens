@@ -125,7 +125,8 @@ set +e
 E=$?
 set -e
 [ "$E" -eq 255 ] || fail "all mode with a missing --metrics-baseline should exit 255, got $E"
-grep -q "svlens metrics: error: --baseline" "$OUTDIR/all_bad.err" || fail "all mode baseline message"
+# all mode words it with the option the user typed.
+grep -q "svlens all: error: --metrics-baseline" "$OUTDIR/all_bad.err" || fail "all mode baseline message"
 echo "PASS: all mode rejects a missing metrics baseline"
 
 # ============================================================

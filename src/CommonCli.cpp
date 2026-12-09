@@ -1,17 +1,15 @@
 #include "CommonCli.h"
 
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <optional>
+#include <set>
+#include <utility>
+
 namespace commoncli {
 
-bool optionTakesValue(std::string_view opt,
-                      const std::unordered_set<std::string>& valueOptions) {
-    return valueOptions.contains(std::string(opt));
-}
-
-bool consumeBasicCliArg(std::string_view arg,
-                        int& i,
-                        int argc,
-                        const char* const* argv,
-                        BasicCliState& state) {
+bool consumeBasicCliArg(std::string_view arg, BasicCliState& state) {
     if (arg == "--help" || arg == "-h") {
         state.showHelp = true;
         return true;
@@ -20,19 +18,21 @@ bool consumeBasicCliArg(std::string_view arg,
         state.showVersion = true;
         return true;
     }
-    if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
-        state.outputDir = argv[++i];
-        return true;
-    }
     return false;
 }
 
-std::string installHint() {
-    return "For offline/preinstalled builds, configure with: cmake -B build-offline -DCMAKE_PREFIX_PATH=\"$HOME/.local\" -DSVLENS_FETCH_DEPS=OFF";
+std::string usageLine(std::string_view mode) {
+    const std::string sources = "--top <module> {-f <filelist> | <SV_FILES...>}";
+    if (mode == "all")
+        return "svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] " + sources;
+    return "svlens " + std::string(mode) + " [OPTIONS] " + sources;
 }
 
 std::string docsHint() {
-    return "docs/install.md, docs/cli-help.md, docs/schema/*.md";
+    // Callers indent the first line; the others carry their own indent.
+    return "Installed: <prefix>/share/doc/svlens/ (install.md, cli-help.md, schema/*.md)\n"
+           "  Release archive: docs/ next to the svlens binary\n"
+           "  Online: https://github.com/babyworm/svlens/tree/main/docs";
 }
 
 std::string productBoundaryNote() {
@@ -40,58 +40,304 @@ std::string productBoundaryNote() {
 }
 
 std::string passThroughNote() {
-    return "Pass-through flags such as -I, -D, --std, -f, and -F are forwarded to slang.";
+    return "Pass-through flags such as -I, -D and --std are forwarded to slang; -f/-F filelists are\n"
+           "  read by svlens (paths inside a filelist resolve from the filelist's directory).";
 }
 
-BothModeDispatch routeBothModeArgs(int argc, char* argv[],
-                                   int startIndex,
-                                   const std::unordered_set<std::string>& connValueOptions,
-                                   const std::unordered_set<std::string>& cdcValueOptions) {
-    BothModeDispatch dispatch;
-    dispatch.connArgs = {"sv-conncheck"};
-    dispatch.cdcArgs = {"sv-cdccheck"};
+// ---------------------------------------------------------------------------
+// Option introspection
 
-    for (int i = startIndex; i < argc; ++i) {
-        std::string arg = argv[i];
-        if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
-            dispatch.outputBase = argv[++i];
-            dispatch.explicitOutput = true;
+namespace {
+
+// A value every current value option accepts at parse time ("--topk 1",
+// "--format 1"), so a second copy fails only for a single-value option.
+constexpr const char* kProbeValue = "1";
+
+bool contains(const std::vector<std::string>& args, const std::string& arg) {
+    return std::find(args.begin(), args.end(), arg) != args.end();
+}
+
+// "-x" and "--x" are options; "-" (stdin) and "-1" (a negative number) are values.
+bool looksLikeOption(std::string_view arg) {
+    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
+}
+
+// Options 'svlens all' handles itself and every analysis shares.
+bool isCommonValueOption(std::string_view name) {
+    return name == "--top" || name == "-o" || name == "--output";
+}
+
+bool isCommonOption(std::string_view name) {
+    return isCommonValueOption(name) || name == "-q" || name == "--quiet" || name == "-h" || name == "--help" ||
+           name == "--version";
+}
+
+std::string joinNames(const std::vector<std::string>& names, std::string_view lastSeparator) {
+    std::string text;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i > 0)
+            text += i + 1 == names.size() ? std::string(lastSeparator) : std::string(", ");
+        text += names[i];
+    }
+    return text;
+}
+
+} // namespace
+
+OptionInfo probeOption(const ModeParser& parse, const std::string& option) {
+    OptionInfo info;
+    const auto alone = parse({option});
+    if (contains(alone.passThrough, option))
+        return info;
+    info.known = true;
+    info.takesValue = !alone.error.empty();
+    if (info.takesValue) {
+        const auto once = parse({option, kProbeValue});
+        const auto twice = parse({option, kProbeValue, option, kProbeValue});
+        info.repeatable = twice.error == once.error;
+    } else {
+        info.repeatable = parse({option, option}).error.empty();
+    }
+    return info;
+}
+
+std::vector<std::string> splitInlineValues(const std::vector<std::string>& args, const ModeParser& parse) {
+    std::vector<std::string> out;
+    out.reserve(args.size());
+    std::map<std::string, bool> takesValue;
+    for (const auto& arg : args) {
+        const auto eq = arg.find('=');
+        if (!arg.starts_with("--") || eq == std::string::npos) {
+            out.push_back(arg);
             continue;
         }
-        if (arg.rfind("--conn-", 0) == 0) {
-            std::string stripped = "--" + arg.substr(7);
-            dispatch.connArgs.push_back(stripped);
-            if (i + 1 < argc && optionTakesValue(stripped, connValueOptions) &&
-                std::string_view(argv[i + 1]).rfind("--", 0) != 0) {
-                dispatch.connArgs.emplace_back(argv[++i]);
+        const std::string name = arg.substr(0, eq);
+        auto it = takesValue.find(name);
+        if (it == takesValue.end())
+            it = takesValue.emplace(name, probeOption(parse, name).takesValue).first;
+        if (it->second) {
+            out.push_back(name);
+            out.push_back(arg.substr(eq + 1));
+        } else {
+            out.push_back(arg);
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// svlens all
+
+AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::vector<AnalysisMode>& modes) {
+    AllModeArgs out;
+    out.modeArgs.resize(modes.size());
+
+    std::map<std::pair<size_t, std::string>, OptionInfo> probes;
+    auto probe = [&](size_t mode, const std::string& option) -> const OptionInfo& {
+        auto key = std::make_pair(mode, option);
+        auto it = probes.find(key);
+        if (it == probes.end())
+            it = probes.emplace(key, probeOption(modes[mode].parse, option)).first;
+        return it->second;
+    };
+    auto fail = [&](std::string message) {
+        if (out.error.empty())
+            out.error = std::move(message);
+    };
+
+    std::vector<std::string> quiet;
+    std::set<std::string> given; // single-value options seen so far, by canonical name
+    auto once = [&](const std::string& key, const std::string& spelling) {
+        if (!given.insert(key).second)
+            fail(spelling + " given more than once");
+    };
+
+    // Keeps scanning after an error so that --help anywhere still shows help.
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        std::string name = arg;
+        std::optional<std::string> inlineValue;
+        if (arg.starts_with("--")) {
+            if (const auto eq = arg.find('='); eq != std::string::npos) {
+                name = arg.substr(0, eq);
+                inlineValue = arg.substr(eq + 1);
+            }
+        }
+        // The value of `spelling`: after '=' or the next argument.
+        auto takeValue = [&](const std::string& spelling) -> std::optional<std::string> {
+            if (inlineValue)
+                return inlineValue;
+            if (i + 1 >= args.size() || looksLikeOption(args[i + 1])) {
+                fail(spelling + " requires a value");
+                return std::nullopt;
+            }
+            return args[++i];
+        };
+        auto noValue = [&](const std::string& spelling) {
+            if (inlineValue)
+                fail(spelling + " does not take a value");
+        };
+
+        if (name == "-h" || name == "--help") {
+            noValue(name);
+            out.showHelp = true;
+            continue;
+        }
+        if (name == "--version") {
+            noValue(name);
+            out.showVersion = true;
+            continue;
+        }
+        if (name == "-q" || name == "--quiet") {
+            noValue(name);
+            quiet = {"-q"};
+            continue;
+        }
+        if (name == "--top") {
+            once("--top", "--top");
+            if (auto value = takeValue(name)) {
+                if (value->empty())
+                    fail("--top requires a value (got an empty string)");
+                out.top = *value;
             }
             continue;
         }
-        if (arg.rfind("--cdc-", 0) == 0) {
-            std::string stripped = "--" + arg.substr(6);
-            dispatch.cdcArgs.push_back(stripped);
-            if (i + 1 < argc && optionTakesValue(stripped, cdcValueOptions) &&
-                std::string_view(argv[i + 1]).rfind("--", 0) != 0) {
-                dispatch.cdcArgs.emplace_back(argv[++i]);
-            }
-            continue;
-        }
-        if (arg.rfind("--metrics-", 0) == 0) {
-            // Skip metrics-prefixed flags; they are parsed separately in main.
-            static const std::unordered_set<std::string> metricsValueOptions = {
-                "--metrics-topk", "--metrics-baseline", "--metrics-max-for-unroll"
-            };
-            if (metricsValueOptions.contains(arg) && i + 1 < argc) {
-                ++i; // skip the value argument
+        if (name == "-o" || name == "--output") {
+            once("--output", "-o/--output");
+            if (auto value = takeValue(name)) {
+                if (value->empty())
+                    fail(name + " requires a value (got an empty string)");
+                out.outputRoot = *value;
+                out.explicitOutput = true;
             }
             continue;
         }
 
-        dispatch.connArgs.push_back(arg);
-        dispatch.cdcArgs.push_back(arg);
+        // --<mode>-<option>
+        std::optional<size_t> owner;
+        for (size_t m = 0; m < modes.size() && !owner; ++m) {
+            if (name.starts_with("--" + modes[m].name + "-"))
+                owner = m;
+        }
+        if (owner) {
+            const auto& mode = modes[*owner];
+            const std::string stripped = "--" + name.substr(mode.name.size() + 3);
+            if (stripped == "--top") {
+                fail("'" + name + "' is not an 'svlens all' option: give --top once, unprefixed; every analysis uses it");
+                continue;
+            }
+            if (stripped == "--output" || stripped == "-o") {
+                fail("'" + name + "' is not an 'svlens all' option: " + mode.name +
+                     " reports always go to <output root>/" + mode.name + "; set the root with -o");
+                continue;
+            }
+            // cdc's own --cdc-config keeps its name: try the stripped name
+            // first (--cdc-cdc-config), then the option as written.
+            std::string option = stripped;
+            if (!probe(*owner, option).known && probe(*owner, name).known)
+                option = name;
+            const auto& info = probe(*owner, option);
+            if (!info.known) {
+                std::vector<std::string> elsewhere;
+                for (size_t m = 0; m < modes.size(); ++m) {
+                    if (m != *owner && probe(m, stripped).known)
+                        elsewhere.push_back("--" + modes[m].name + "-" + stripped.substr(2));
+                }
+                fail("unknown option '" + name + "' (svlens " + mode.name + " has no option '" + stripped + "'; " +
+                     (elsewhere.empty() ? "see 'svlens help " + mode.name + "'"
+                                        : "did you mean " + joinNames(elsewhere, " or ") + "?") +
+                     ")");
+                continue;
+            }
+            if (!info.repeatable)
+                once(mode.name + ":" + option, name);
+            auto& target = out.modeArgs[*owner];
+            if (info.takesValue) {
+                if (auto value = takeValue(name)) {
+                    target.push_back(option);
+                    target.push_back(*value);
+                }
+            } else {
+                noValue(name);
+                target.push_back(option);
+            }
+            continue;
+        }
+
+        if (looksLikeOption(name)) {
+            std::vector<std::string> owners;
+            std::vector<std::string> prefixed;
+            for (size_t m = 0; m < modes.size(); ++m) {
+                if (probe(m, name).known) {
+                    owners.push_back(modes[m].name);
+                    prefixed.push_back("--" + modes[m].name + "-" + name.substr(name.starts_with("--") ? 2 : 1));
+                }
+            }
+            if (owners.size() == 1) {
+                fail("'" + name + "' is a " + owners.front() + " option; in 'svlens all' write it as " +
+                     prefixed.front());
+                continue;
+            }
+            if (!owners.empty()) {
+                fail("'" + name + "' is an option of " + joinNames(owners, " and ") +
+                     "; in 'svlens all' give it per analysis: " + joinNames(prefixed, " or "));
+                continue;
+            }
+        }
+        // Sources, filelists and slang options (with their values) go to
+        // the shared compile unchanged.
+        out.passThrough.push_back(arg);
     }
 
-    return dispatch;
+    for (auto& modeArgs : out.modeArgs) {
+        std::vector<std::string> common;
+        if (!out.top.empty())
+            common = {"--top", out.top};
+        common.insert(common.end(), quiet.begin(), quiet.end());
+        modeArgs.insert(modeArgs.begin(), common.begin(), common.end());
+    }
+    return out;
+}
+
+std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode) {
+    const std::string linePrefix = "svlens " + mode.name + ": ";
+    const std::string optionPrefix = "--" + mode.name + "-";
+    std::map<std::string, bool> modeOption;
+    auto isModeOption = [&](const std::string& option) {
+        auto it = modeOption.find(option);
+        if (it == modeOption.end())
+            it = modeOption.emplace(option, probeOption(mode.parse, option).known).first;
+        return it->second;
+    };
+    auto isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; };
+
+    std::string out;
+    out.reserve(text.size() + 32);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const bool lineStart = pos == 0 || text[pos - 1] == '\n';
+        if (lineStart && text.substr(pos).starts_with(linePrefix)) {
+            out += "svlens all: ";
+            pos += linePrefix.size();
+            continue;
+        }
+        const bool boundary = pos == 0 || !(isWordChar(text[pos - 1]) || text[pos - 1] == '/');
+        if (boundary && text.substr(pos).starts_with("--") && pos + 2 < text.size() &&
+            std::isalnum(static_cast<unsigned char>(text[pos + 2]))) {
+            size_t end = pos + 2;
+            while (end < text.size() && isWordChar(text[end]))
+                ++end;
+            const std::string option(text.substr(pos, end - pos));
+            if (!isCommonOption(option) && !option.starts_with(optionPrefix) && isModeOption(option))
+                out += optionPrefix + option.substr(2);
+            else
+                out += option;
+            pos = end;
+            continue;
+        }
+        out += text[pos++];
+    }
+    return out;
 }
 
 } // namespace commoncli

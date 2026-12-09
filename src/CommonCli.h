@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 namespace commoncli {
@@ -17,36 +18,101 @@ inline int findingsExit(size_t count) {
     return count > static_cast<size_t>(kMaxFindingsExit) ? kMaxFindingsExit : static_cast<int>(count);
 }
 
+// -h/--help and --version. Each parser reads -o/--output itself, so that a
+// missing value is reported instead of reaching slang.
 struct BasicCliState {
-    std::string outputDir;
     bool showHelp = false;
     bool showVersion = false;
 };
 
-struct BothModeDispatch {
-    std::vector<std::string> connArgs;
-    std::vector<std::string> cdcArgs;
-    std::string outputBase = "./svlens_reports";
-    bool explicitOutput = false;
-};
+bool consumeBasicCliArg(std::string_view arg, BasicCliState& state);
 
-bool optionTakesValue(std::string_view opt,
-                      const std::unordered_set<std::string>& valueOptions);
-
-bool consumeBasicCliArg(std::string_view arg,
-                        int& i,
-                        int argc,
-                        const char* const* argv,
-                        BasicCliState& state);
-
-std::string installHint();
+// One usage synopsis per mode ("conn", "cdc", "metrics", "all"), shared by
+// the root help, each mode's help and the "no input given" error.
+std::string usageLine(std::string_view mode);
 std::string docsHint();
 std::string productBoundaryNote();
 std::string passThroughNote();
 
-BothModeDispatch routeBothModeArgs(int argc, char* argv[],
-                                   int startIndex,
-                                   const std::unordered_set<std::string>& connValueOptions,
-                                   const std::unordered_set<std::string>& cdcValueOptions);
+// ---------------------------------------------------------------------------
+// Option introspection. Each mode's own parser is the only list of the
+// options it accepts; 'svlens all' and the --opt=value form ask the parser
+// instead of keeping a copy that drifts.
+
+// What a parser did with an argument list (without the program name).
+struct ParseResult {
+    std::vector<std::string> passThrough; // arguments it left for slang
+    std::string error;                    // its first command-line error
+};
+using ModeParser = std::function<ParseResult(const std::vector<std::string>& args)>;
+
+// Wraps a parser with the signature every mode uses:
+//   Options parse(int argc, const char* const* argv, std::vector<std::string>& compilationArgs)
+// where compilationArgs[0] is a program name and Options has `parseError`.
+template <class Options>
+ModeParser makeModeParser(Options (*parse)(int, const char* const*, std::vector<std::string>&),
+                          std::string program) {
+    return [parse, program = std::move(program)](const std::vector<std::string>& args) {
+        std::vector<const char*> argv{program.c_str()};
+        for (const auto& arg : args)
+            argv.push_back(arg.c_str());
+        ParseResult result;
+        const auto opts = parse(static_cast<int>(argv.size()), argv.data(), result.passThrough);
+        if (!result.passThrough.empty())
+            result.passThrough.erase(result.passThrough.begin());
+        result.error = opts.parseError;
+        return result;
+    };
+}
+
+struct OptionInfo {
+    bool known = false;      // the parser handles it (anything else goes to slang)
+    bool takesValue = false; // it consumes the next argument
+    bool repeatable = true;  // giving it twice is not an error
+};
+
+// Asks `parse` how it treats `option`: an option the parser does not handle
+// is passed through to slang; a value option without its value is a parse
+// error while a flag is not; a single-value option given twice is an error.
+OptionInfo probeOption(const ModeParser& parse, const std::string& option);
+
+// Splits "--name=value" into "--name" "value" when --name is a value option
+// of the parser. Other arguments (slang's own --opt=value forms included)
+// are kept as they are.
+std::vector<std::string> splitInlineValues(const std::vector<std::string>& args, const ModeParser& parse);
+
+// ---------------------------------------------------------------------------
+// `svlens all`: one compile, three analyses.
+//
+// Unprefixed: --top, -o/--output, -q/--quiet, -h/--help, --version, sources,
+// -f/-F filelists and slang options. Everything an analysis owns is given as
+// --<mode>-<option> (cdc's own --cdc-config may be written as is). An
+// unprefixed analysis option is an error that names the prefixed form.
+
+struct AnalysisMode {
+    std::string name; // "conn", "cdc", "metrics": the --<name>- prefix and help topic
+    ModeParser parse;
+};
+
+struct AllModeArgs {
+    // Per AnalysisMode, in the order given: --top, -q and that mode's own
+    // options with the prefix removed. Sources and slang options are not
+    // repeated here; they are in `passThrough`.
+    std::vector<std::vector<std::string>> modeArgs;
+    std::vector<std::string> passThrough; // sources, -f/-F, slang options, in order
+    std::string top;
+    std::string outputRoot = "./svlens_reports";
+    bool explicitOutput = false;
+    bool showHelp = false;
+    bool showVersion = false;
+    std::string error; // first usage error, worded for 'svlens all'
+};
+
+AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::vector<AnalysisMode>& modes);
+
+// Rewords what a mode printed for its own command line ("svlens cdc: error:
+// invalid --format 'x'") for 'svlens all' ("svlens all: error: invalid
+// --cdc-format 'x'"): the line prefix and each of the mode's options.
+std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode);
 
 } // namespace commoncli

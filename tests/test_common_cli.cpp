@@ -1,56 +1,223 @@
 #include <catch2/catch_test_macros.hpp>
+
+#include "CdcCli.h"
 #include "CommonCli.h"
+#include "ConnCli.h"
+#include "MetricsCli.h"
 
-#include <unordered_set>
+#include <algorithm>
+#include <string>
+#include <vector>
 
-TEST_CASE("CommonCli: optionTakesValue recognizes configured value options") {
-    const std::unordered_set<std::string> opts = {"--format", "--top"};
-    CHECK(commoncli::optionTakesValue("--format", opts));
-    CHECK(commoncli::optionTakesValue("--top", opts));
-    CHECK_FALSE(commoncli::optionTakesValue("--strict", opts));
+namespace {
+
+using Args = std::vector<std::string>;
+
+const std::vector<commoncli::AnalysisMode>& realModes() {
+    static const std::vector<commoncli::AnalysisMode> modes = {
+        {"conn", commoncli::makeModeParser(&connect::parseConnArgs, "svlens conn")},
+        {"cdc", commoncli::makeModeParser(&cdccli::parseCdcArgs, "svlens cdc")},
+        {"metrics", commoncli::makeModeParser(&metrics::parseMetricsArgs, "svlens metrics")},
+    };
+    return modes;
 }
 
-TEST_CASE("CommonCli: both-mode routing splits prefixed options and preserves common args") {
-    const char* argv[] = {
-        "svlens", "both",
-        "--top", "soc_top",
-        "--conn-format", "json",
-        "--cdc-format", "md",
-        "--output", "reports",
-        "rtl/top.sv"
-    };
+const commoncli::AnalysisMode& mode(const std::string& name) {
+    for (const auto& m : realModes())
+        if (m.name == name)
+            return m;
+    FAIL("no mode " << name);
+    return realModes().front();
+}
 
-    const std::unordered_set<std::string> connValue = {"--format", "--top"};
-    const std::unordered_set<std::string> cdcValue = {"--format", "--top"};
+commoncli::AllModeArgs route(const Args& args) {
+    return commoncli::routeAllModeArgs(args, realModes());
+}
 
-    auto routed = commoncli::routeBothModeArgs(11, const_cast<char**>(argv), 2,
-                                               connValue, cdcValue);
+const Args& connArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[0]; }
+const Args& cdcArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[1]; }
+const Args& metricsArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[2]; }
 
-    CHECK(routed.explicitOutput);
-    CHECK(routed.outputBase == "reports");
+bool hasPair(const Args& args, const std::string& option, const std::string& value) {
+    for (size_t i = 0; i + 1 < args.size(); ++i)
+        if (args[i] == option && args[i + 1] == value)
+            return true;
+    return false;
+}
 
-    CHECK(routed.connArgs[0] == "sv-conncheck");
-    CHECK(routed.cdcArgs[0] == "sv-cdccheck");
+bool has(const Args& args, const std::string& arg) {
+    return std::find(args.begin(), args.end(), arg) != args.end();
+}
 
-    bool connHasJson = false;
-    bool cdcHasMd = false;
-    bool bothHaveTop = false;
-    for (size_t i = 0; i + 1 < routed.connArgs.size(); ++i) {
-        if (routed.connArgs[i] == "--format" && routed.connArgs[i + 1] == "json")
-            connHasJson = true;
-        if (routed.connArgs[i] == "--top" && routed.connArgs[i + 1] == "soc_top")
-            bothHaveTop = true;
+} // namespace
+
+TEST_CASE("CommonCli: probeOption asks the mode's own parser", "[cli][common][root-07]") {
+    const auto cdc = commoncli::probeOption(mode("cdc").parse, "--sync-cell");
+    CHECK(cdc.known);
+    CHECK(cdc.takesValue);
+    CHECK(cdc.repeatable);
+
+    const auto sva = commoncli::probeOption(mode("cdc").parse, "--emit-sva");
+    CHECK(sva.known);
+    CHECK(sva.takesValue);
+    CHECK_FALSE(sva.repeatable);
+
+    const auto strict = commoncli::probeOption(mode("cdc").parse, "--strict");
+    CHECK(strict.known);
+    CHECK_FALSE(strict.takesValue);
+
+    CHECK(commoncli::probeOption(mode("conn").parse, "--fail-on").takesValue);
+    CHECK(commoncli::probeOption(mode("metrics").parse, "--roots").takesValue);
+    CHECK(commoncli::probeOption(mode("metrics").parse, "--top").takesValue);
+    CHECK(commoncli::probeOption(mode("metrics").parse, "--no-normalize-bit-lanes").known);
+    CHECK_FALSE(commoncli::probeOption(mode("metrics").parse, "--no-normalize-bit-lanes").takesValue);
+
+    // slang options are not mode options.
+    CHECK_FALSE(commoncli::probeOption(mode("conn").parse, "--std").known);
+    CHECK_FALSE(commoncli::probeOption(mode("cdc").parse, "-f").known);
+    CHECK_FALSE(commoncli::probeOption(mode("metrics").parse, "-I").known);
+}
+
+TEST_CASE("CommonCli all: every cdc value option keeps its value out of the sources", "[cli][common][root-07][all-04]") {
+    const auto r = route({"--top", "t", "rtl/top.sv", "--cdc-sync-cell", "my_sync", "--cdc-glitch-free-mux-cell",
+                          "gfmux", "--cdc-emit-sva", "out.sva", "--cdc-config", "cells.yaml", "--cdc-sync-cell", "s2"});
+    REQUIRE(r.error.empty());
+    CHECK(r.passThrough == Args{"rtl/top.sv"});
+    CHECK(hasPair(cdcArgs(r), "--sync-cell", "my_sync"));
+    CHECK(hasPair(cdcArgs(r), "--sync-cell", "s2"));
+    CHECK(hasPair(cdcArgs(r), "--glitch-free-mux-cell", "gfmux"));
+    CHECK(hasPair(cdcArgs(r), "--emit-sva", "out.sva"));
+    CHECK(hasPair(cdcArgs(r), "--cdc-config", "cells.yaml"));
+    CHECK_FALSE(has(connArgs(r), "my_sync"));
+
+    // The double-prefixed spelling still reaches --cdc-config.
+    const auto alias = route({"--top", "t", "a.sv", "--cdc-cdc-config", "cells.yaml"});
+    REQUIRE(alias.error.empty());
+    CHECK(hasPair(cdcArgs(alias), "--cdc-config", "cells.yaml"));
+    CHECK(alias.passThrough == Args{"a.sv"});
+}
+
+TEST_CASE("CommonCli all: every metrics option is forwarded with its value", "[cli][common][root-08][all-08][metrics-15]") {
+    const auto r = route({"--top", "t", "a.sv", "--metrics-roots", "outputs", "--metrics-max-depth", "3",
+                          "--metrics-lane-min-width", "4", "--metrics-no-normalize-bit-lanes", "--metrics-topk", "abc"});
+    REQUIRE(r.error.empty());
+    CHECK(r.passThrough == Args{"a.sv"});
+    CHECK(hasPair(metricsArgs(r), "--roots", "outputs"));
+    CHECK(hasPair(metricsArgs(r), "--max-depth", "3"));
+    CHECK(hasPair(metricsArgs(r), "--lane-min-width", "4"));
+    CHECK(has(metricsArgs(r), "--no-normalize-bit-lanes"));
+    // The value check stays with the metrics parser.
+    CHECK(hasPair(metricsArgs(r), "--topk", "abc"));
+
+    const auto conn = route({"--top", "t", "a.sv", "--conn-fail-on", "error"});
+    REQUIRE(conn.error.empty());
+    CHECK(hasPair(connArgs(conn), "--fail-on", "error"));
+    CHECK(conn.passThrough == Args{"a.sv"});
+}
+
+TEST_CASE("CommonCli all: unknown and malformed prefixed options are errors", "[cli][common][root-08][all-05]") {
+    CHECK(route({"--top", "t", "a.sv", "--cdc-stric"}).error ==
+          "unknown option '--cdc-stric' (svlens cdc has no option '--stric'; see 'svlens help cdc')");
+    CHECK(route({"--top", "t", "a.sv", "--metrics-bogus"}).error.find("unknown option '--metrics-bogus'") == 0);
+    CHECK(route({"--top", "t", "a.sv", "--metrics-emit-cone"}).error.find("unknown option") == 0);
+    CHECK(route({"--top", "t", "a.sv", "--conn-bogus"}).error.find("unknown option '--conn-bogus'") == 0);
+    CHECK(route({"--top", "t", "a.sv", "--metrics-topk"}).error == "--metrics-topk requires a value");
+    CHECK(route({"--top", "t", "--cdc-format", "--conn-format", "json", "a.sv"}).error ==
+          "--cdc-format requires a value");
+    CHECK(route({"--top", "t", "a.sv", "--cdc-strict=1"}).error == "--cdc-strict does not take a value");
+    CHECK(route({"--top", "t", "a.sv", "--conn-format", "json", "--conn-format", "md"}).error ==
+          "--conn-format given more than once");
+    CHECK(route({"--top", "t", "a.sv", "--conn-output", "x"}).error.find("set the root with -o") != std::string::npos);
+    CHECK(route({"--top", "t", "a.sv", "--cdc-top", "x"}).error.find("give --top once") != std::string::npos);
+}
+
+TEST_CASE("CommonCli all: unprefixed analysis options name the prefixed form", "[cli][common][all-07]") {
+    CHECK(route({"--top", "t", "a.sv", "--sdc", "c.sdc"}).error ==
+          "'--sdc' is a cdc option; in 'svlens all' write it as --cdc-sdc");
+    CHECK(route({"--top", "t", "a.sv", "--topk", "1"}).error ==
+          "'--topk' is a metrics option; in 'svlens all' write it as --metrics-topk");
+    CHECK(route({"--top", "t", "a.sv", "--format", "json"}).error ==
+          "'--format' is an option of conn, cdc and metrics; in 'svlens all' give it per analysis: "
+          "--conn-format, --cdc-format or --metrics-format");
+    CHECK(route({"--top", "t", "a.sv", "--waiver", "w.yaml"}).error.find("--conn-waiver or --cdc-waiver") !=
+          std::string::npos);
+    CHECK(route({"--top", "t", "a.sv", "--strict"}).error.find("--cdc-strict") != std::string::npos);
+}
+
+TEST_CASE("CommonCli all: --opt=value works for common and prefixed options", "[cli][common][all-05][gap-09]") {
+    const auto r = route({"--top=t", "--output=out", "a.sv", "--cdc-format=json", "--metrics-topk=1",
+                          "--std=1800-2017", "--conn-format=md"});
+    REQUIRE(r.error.empty());
+    CHECK(r.top == "t");
+    CHECK(r.outputRoot == "out");
+    CHECK(r.explicitOutput);
+    CHECK(hasPair(cdcArgs(r), "--format", "json"));
+    CHECK(hasPair(metricsArgs(r), "--topk", "1"));
+    CHECK(hasPair(connArgs(r), "--format", "md"));
+    // slang's own --opt=value form reaches the compile unchanged.
+    CHECK(r.passThrough == Args{"a.sv", "--std=1800-2017"});
+}
+
+TEST_CASE("CommonCli all: common options, defaults and pass-through", "[cli][common][all-01][inp-12]") {
+    const auto r = route({"-q", "-f", "rtl/files.f", "--top", "soc", "-I", "inc", "+define+X=1", "--timescale",
+                          "1ns/1ps", "top.sv", "--cmd-ignore", "-sverilog,0"});
+    REQUIRE(r.error.empty());
+    CHECK(r.outputRoot == "./svlens_reports");
+    CHECK_FALSE(r.explicitOutput);
+    CHECK(r.passThrough ==
+          Args{"-f", "rtl/files.f", "-I", "inc", "+define+X=1", "--timescale", "1ns/1ps", "top.sv", "--cmd-ignore",
+               "-sverilog,0"});
+    for (const auto& args : r.modeArgs) {
+        CHECK(hasPair(args, "--top", "soc"));
+        CHECK(has(args, "-q"));
     }
-    for (size_t i = 0; i + 1 < routed.cdcArgs.size(); ++i) {
-        if (routed.cdcArgs[i] == "--format" && routed.cdcArgs[i + 1] == "md")
-            cdcHasMd = true;
-        if (routed.cdcArgs[i] == "--top" && routed.cdcArgs[i + 1] == "soc_top")
-            bothHaveTop = bothHaveTop && true;
-    }
 
-    CHECK(connHasJson);
-    CHECK(cdcHasMd);
-    CHECK(bothHaveTop);
-    CHECK(routed.connArgs.back() == "rtl/top.sv");
-    CHECK(routed.cdcArgs.back() == "rtl/top.sv");
+    CHECK(route({"--top", "a", "--top", "b", "x.sv"}).error == "--top given more than once");
+    CHECK(route({"--top", "a", "-o", "r1", "--output", "r2", "x.sv"}).error == "-o/--output given more than once");
+    CHECK(route({"--top", "-o", "r", "x.sv"}).error == "--top requires a value");
+    CHECK(route({"--top=", "x.sv"}).error == "--top requires a value (got an empty string)");
+
+    // --help wins over an earlier error, as in every mode.
+    const auto help = route({"--cdc-bogus", "--help"});
+    CHECK(help.showHelp);
+}
+
+TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "[cli][common][gap-09]") {
+    CHECK(commoncli::splitInlineValues({"--top=x", "--format=json", "--std=1800-2017", "a.sv"}, mode("conn").parse) ==
+          Args{"--top", "x", "--format", "json", "--std=1800-2017", "a.sv"});
+    CHECK(commoncli::splitInlineValues({"--output=o", "--topk=2", "--emit-cones=1"}, mode("metrics").parse) ==
+          Args{"--output", "o", "--topk", "2", "--emit-cones=1"});
+    CHECK(commoncli::splitInlineValues({"--top=", "a.sv"}, mode("cdc").parse) == Args{"--top", "", "a.sv"});
+}
+
+TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common][root-06][all-02]") {
+    CHECK(commoncli::toAllModeMessage(
+              "svlens cdc: error: invalid --format 'bogus' (expected md, json, html, sdc, waiver, or all)\n",
+              mode("cdc")) ==
+          "svlens all: error: invalid --cdc-format 'bogus' (expected md, json, html, sdc, waiver, or all)\n");
+    CHECK(commoncli::toAllModeMessage("svlens metrics: error: --fail-on-regression requires --baseline "
+                                      "<metrics_report.json>\n",
+                                      mode("metrics")) ==
+          "svlens all: error: --metrics-fail-on-regression requires --metrics-baseline <metrics_report.json>\n");
+    // Shared options, other modes' options, cdc's own --cdc-config and
+    // option-like text inside paths keep their spelling.
+    CHECK(commoncli::toAllModeMessage("svlens conn: error: -o/--output 'r/conn' exists; --top x\n", mode("conn")) ==
+          "svlens all: error: -o/--output 'r/conn' exists; --top x\n");
+    CHECK(commoncli::toAllModeMessage("svlens cdc: error: pass it as --conn-waiver, not --waiver\n", mode("cdc")) ==
+          "svlens all: error: pass it as --conn-waiver, not --cdc-waiver\n");
+    CHECK(commoncli::toAllModeMessage("svlens cdc: error: --cdc-config 'a--sdc': bad\n", mode("cdc")) ==
+          "svlens all: error: --cdc-config 'a--sdc': bad\n");
+    CHECK(commoncli::toAllModeMessage("svlens cdc: warning: x.sdc:3: ignored\nsvlens cdc: error: --sdc 'x'\n",
+                                      mode("cdc")) ==
+          "svlens all: warning: x.sdc:3: ignored\nsvlens all: error: --cdc-sdc 'x'\n");
+}
+
+TEST_CASE("CommonCli: one usage line per mode, and docs an installed binary can reach", "[cli][common][root-15][root-18]") {
+    CHECK(commoncli::usageLine("conn") == "svlens conn [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}");
+    CHECK(commoncli::usageLine("all") ==
+          "svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] --top <module> {-f <filelist> | "
+          "<SV_FILES...>}");
+    const auto docs = commoncli::docsHint();
+    CHECK(docs.find("share/doc/svlens") != std::string::npos);
+    CHECK(docs.find("https://github.com/babyworm/svlens/tree/main/docs") != std::string::npos);
 }

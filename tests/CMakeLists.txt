@@ -226,3 +226,12 @@ add_test(NAME packaging
             ${CMAKE_BINARY_DIR}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(packaging PROPERTIES RUN_SERIAL TRUE)
+
+# --- lane: all-mode ---
+# test_common_cli.cpp checks the all-mode router against the real metrics
+# parser, whose header-only help needs the version string.
+target_compile_definitions(svlens-tests PRIVATE SVLENS_VERSION="${PROJECT_VERSION}")
+add_test(NAME all_mode
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_all_mode.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

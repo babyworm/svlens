@@ -508,8 +508,8 @@ public:
                                                   : std::string_view(t).substr(0, eq);
                 // slang would take the next token as the value of "<option>=",
                 // silently dropping a source file from the build.
-                if (eq != std::string::npos && eq + 1 == t.size() && FilelistParser::takesValue(name)) {
-                    result_.error = "option '" + std::string(name) + "' in " + location +
+                if (const auto bare = FilelistParser::emptyValueOption(t); !bare.empty()) {
+                    result_.error = "option '" + std::string(bare) + "' in " + location +
                                     " is missing its value";
                     return false;
                 }
@@ -593,6 +593,13 @@ FilelistResult FilelistParser::parse(const fs::path& filelist_path) {
 bool FilelistParser::takesValue(std::string_view name) {
     return kValueOptions.contains(name) || kPathValueOptions.contains(name) ||
            kHandledValueOptions.contains(name);
+}
+
+std::string_view FilelistParser::emptyValueOption(std::string_view token) {
+    if (!token.starts_with('-') || !token.ends_with('='))
+        return {};
+    const auto name = token.substr(0, token.find('='));
+    return name.size() + 1 == token.size() && takesValue(name) ? name : std::string_view{};
 }
 
 FilelistResult FilelistParser::parseString(const std::string& content,

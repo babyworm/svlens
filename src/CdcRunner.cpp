@@ -2,6 +2,7 @@
 
 #include "CommonCli.h"
 #include "CdcRunnerUtils.h"
+#include "sv-cdccheck/filelist_parser.h"
 
 #include <slang/driver/Driver.h>
 #include <slang/util/OS.h>
@@ -43,6 +44,10 @@ std::optional<std::string> slangArgumentError(const std::vector<std::string>& co
             ++i;
             continue;
         }
+        // slang words a trailing "-U=" as "no value provided for argument
+        // '-U='"; report it as CompilationSession does for conn and metrics.
+        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(compilationArgs[i]); !bare.empty())
+            return "option '" + std::string(bare) + "' is missing its value";
         args.push_back(compilationArgs[i]);
     }
     constexpr std::string_view program = "svlens cdc";

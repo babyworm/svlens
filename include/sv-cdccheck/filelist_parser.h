@@ -70,6 +70,11 @@ public:
     /// "the value is the next argument", so callers treat that form as an
     /// option without a value instead of passing it on.
     static bool takesValue(std::string_view name);
+
+    /// The option name when @p token is "<option>=" with nothing after the
+    /// '=' and the option takes a value ("-U=" gives "-U"); empty otherwise.
+    /// Every mode reports it as "option '-U' is missing its value".
+    static std::string_view emptyValueOption(std::string_view token);
 };
 
 } // namespace sv_cdccheck

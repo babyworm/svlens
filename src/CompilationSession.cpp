@@ -106,11 +106,8 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
 
         // slang reads "--timescale=" as "the value is the next argument", which
         // would silently turn the next source file into the option's value.
-        if (const auto eq = arg.find('='); arg.starts_with("-") && eq != std::string::npos &&
-                                           eq + 1 == arg.size() &&
-                                           sv_cdccheck::FilelistParser::takesValue(
-                                               std::string_view(arg).substr(0, eq))) {
-            expansion.error = "option '" + arg.substr(0, eq) + "' is missing its value";
+        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(arg); !bare.empty()) {
+            expansion.error = "option '" + std::string(bare) + "' is missing its value";
             return expansion;
         }
         expansion.args.push_back(arg);

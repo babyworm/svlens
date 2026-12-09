@@ -224,9 +224,24 @@ for line in '-U= bad.sv w.sv' '--suppress-warnings= bad.sv w.sv' '--timescale= w
         expect_error "$mode filelist '$line'" "svlens $mode: error: option '$option' in e.f:1 is missing its value"
     done
 done
-run conn "$WORK/out_ej_cli" -U= bad.sv w.sv --top w
-[ "$RC" -eq 255 ] || fail "command-line -U=: expected exit 255, got $RC"
-expect_error "command-line -U=" "svlens conn: error: option '-U' is missing its value"
+# cdc checks slang's options itself before compiling; with nothing after
+# '<option>=' it must word this the same way as conn and metrics, not as
+# slang's "no value provided for argument '-U='".
+for mode in conn cdc metrics; do
+    for option in -U --timescale; do
+        for placement in before after; do
+            if [ "$placement" = before ]; then
+                run "$mode" "$WORK/out_ej_cli_$mode" "$option=" bad.sv w.sv --top w
+            else
+                run "$mode" "$WORK/out_ej_cli_$mode" w.sv --top w "$option="
+            fi
+            what="$mode command-line $option= ($placement the sources)"
+            [ "$RC" -eq 255 ] || fail "$what: expected exit 255, got $RC"
+            expect_error "$what" "svlens $mode: error: option '$option' is missing its value"
+            [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$what: expected one stderr line"
+        done
+    done
+done
 echo "PASS: '<option>=' without a value is an error naming the filelist line"
 
 # --- slang's own errors read 'svlens <mode>: error:' on a single line ---------

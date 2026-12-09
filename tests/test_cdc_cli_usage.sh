@@ -169,6 +169,27 @@ has empty_clock_yaml err "defines no clock_sources or domain_groups"
 printf '# nothing yet\n' >"$W/comment_clock.yaml"
 run comment_clock_yaml 255 "${MS[@]}" -o "$W/ec" --clock-yaml "$W/comment_clock.yaml"
 has comment_clock_yaml err "defines no clock_sources or domain_groups"
+# An empty or comment-only --waiver is an error, like --clock-yaml; an empty
+# --sdc or --cdc-config only warns (the run uses inferred clocks / built-in
+# cells). None of them loads silently.
+: >"$W/empty.in"
+printf '\xef\xbb\xbf# to do\n\n   \n' >"$W/comment.in"
+for empty in /dev/null "$W/empty.in" "$W/comment.in"; do
+    run empty_waiver 255 "${TWO[@]}" -o "$W/ew" --waiver "$empty"
+    one_error_line empty_waiver
+    has empty_waiver err "--waiver '$empty': the file is empty or holds only comments; expected a top-level 'waivers:' list"
+    [ ! -e "$W/ew/cdc_report.md" ] || fail "empty --waiver wrote a report"
+    run empty_sdc 0 "${TWO[@]}" -o "$W/es" --sdc "$empty" -q
+    has empty_sdc err "svlens cdc: warning: --sdc '$empty': the file is empty or holds only comments; no SDC constraints are applied"
+    run empty_config 0 "${TWO[@]}" -o "$W/ecf" --cdc-config "$empty" -q
+    has empty_config err "svlens cdc: warning: --cdc-config '$empty': the file is empty or holds only comments"
+done
+printf 'waivers: []\n' >"$W/no_waivers.yaml"
+run no_waivers 0 "${TWO[@]}" -o "$W/nw" --waiver "$W/no_waivers.yaml"
+lacks no_waivers err "--waiver"
+printf 'create_clock -name a -period 10 [get_ports clk_a]\n' >"$W/one_clock.sdc"
+run one_clock_sdc 0 "${TWO[@]}" -o "$W/oc" --sdc "$W/one_clock.sdc" -q
+lacks one_clock_sdc err "empty or holds only comments"
 
 printf 'waivers: [\n' >"$W/broken.yaml"
 run broken_waiver 255 "${MS[@]}" -o "$W/m5" --waiver "$W/broken.yaml"

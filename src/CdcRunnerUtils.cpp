@@ -355,6 +355,25 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
     return false;
 }
 
+// A 0-byte file, /dev/null, or a file of blanks and '#' comments loads as "no
+// entries", which is almost always the wrong path. Only called after the file
+// loaded, so an unreadable file has already been reported.
+bool holdsNothing(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::string line;
+    for (bool first = true; std::getline(file, line); first = false) {
+        std::string_view text = line;
+        if (first && text.starts_with("\xEF\xBB\xBF"))
+            text.remove_prefix(3);
+        const auto start = text.find_first_not_of(" \t\r\f\v");
+        if (start != std::string_view::npos && text[start] != '#')
+            return false;
+    }
+    return true;
+}
+
+constexpr const char* kNothingInFile = "the file is empty or holds only comments";
+
 } // namespace
 
 bool checkCdcOptionValues(const CdcCliOptions& opts) {
@@ -393,6 +412,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
             std::cerr << "svlens cdc: error: --cdc-config '" << opts.cdcConfigFile << "': " << error << "\n";
             return false;
         }
+        // Only adds to the built-in cell lists, so an empty file changes
+        // nothing; warn rather than stop.
+        if (holdsNothing(opts.cdcConfigFile))
+            std::cerr << "svlens cdc: warning: --cdc-config '" << opts.cdcConfigFile << "': " << kNothingInFile
+                      << "; only the built-in and command-line cell lists apply\n";
     }
 
     if (!opts.sdcFile.empty()) {
@@ -401,6 +425,10 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
             std::cerr << "svlens cdc: error: --sdc '" << opts.sdcFile << "': " << sdc.error << "\n";
             return false;
         }
+        // Without SDC, clocks are inferred from the design as usual.
+        if (holdsNothing(opts.sdcFile))
+            std::cerr << "svlens cdc: warning: --sdc '" << opts.sdcFile << "': " << kNothingInFile
+                      << "; no SDC constraints are applied\n";
         inputs.sdc = std::move(sdc);
     }
 
@@ -415,6 +443,13 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
 
     if (!opts.waiverFile.empty() && !inputs.waivers.loadFile(opts.waiverFile)) {
         std::cerr << "svlens cdc: error: --waiver '" << opts.waiverFile << "': " << inputs.waivers.error() << "\n";
+        return false;
+    }
+    // Like --clock-yaml (and conn's --waiver), a waiver file with nothing in
+    // it is an error: a gating input must not silently become "no waivers".
+    if (!opts.waiverFile.empty() && holdsNothing(opts.waiverFile)) {
+        std::cerr << "svlens cdc: error: --waiver '" << opts.waiverFile << "': " << kNothingInFile
+                  << "; expected a top-level 'waivers:' list (write 'waivers: []' to waive nothing)\n";
         return false;
     }
     return true;

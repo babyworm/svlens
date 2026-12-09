@@ -145,6 +145,43 @@ if [ -f "$ABS_OUT/svlens-pkgtest.tar.gz" ]; then
         || fail "archive README does not link CONTRIBUTING.md to the v${VERSION} tag"
 fi
 
+# --- inst-14: setup-deps.sh option values and existing-slang version check
+SETUP="$ROOT_DIR/scripts/setup-deps.sh"
+# None of these cases may download or build slang; a git stub makes a
+# regression that reaches `git clone` fail fast instead of fetching.
+mkdir -p "$TMP/nogit"
+printf '#!/bin/sh\necho "git disabled by test_packaging.sh" >&2\nexit 97\n' > "$TMP/nogit/git"
+chmod +x "$TMP/nogit/git"
+run_setup() {
+    set +e
+    PATH="$TMP/nogit:$PATH" "$SETUP" "$@" >"$TMP/setup.out" 2>"$TMP/setup.err"
+    SETUP_RC=$?
+    set -e
+}
+run_setup --prefix
+[ "$SETUP_RC" -eq 2 ] || fail "setup-deps.sh --prefix (no value) exit $SETUP_RC, want 2"
+grep -q -- '--prefix requires a value' "$TMP/setup.err" || fail "setup-deps.sh --prefix (no value) message: $(cat "$TMP/setup.err")"
+[ ! -s "$TMP/setup.out" ] || fail "setup-deps.sh usage error wrote to stdout"
+run_setup --prefix --offline
+[ "$SETUP_RC" -eq 2 ] || fail "setup-deps.sh --prefix --offline exit $SETUP_RC, want 2"
+run_setup --bogus
+[ "$SETUP_RC" -eq 2 ] || fail "setup-deps.sh --bogus exit $SETUP_RC, want 2"
+grep -q 'unknown option: --bogus' "$TMP/setup.err" || fail "setup-deps.sh --bogus message: $(cat "$TMP/setup.err")"
+grep -q 'Usage:' "$TMP/setup.err" || fail "setup-deps.sh --bogus prints no usage on stderr"
+
+FAKE="$TMP/fake-prefix"
+mkdir -p "$FAKE/lib/cmake/slang"
+: > "$FAKE/lib/cmake/slang/slangConfig.cmake"
+echo 'set(PACKAGE_VERSION "9.1.0")' > "$FAKE/lib/cmake/slang/slangConfigVersion.cmake"
+run_setup --prefix "$FAKE" --offline
+[ "$SETUP_RC" -eq 1 ] || fail "setup-deps.sh accepted slang 9.1.0 for v10.0 (exit $SETUP_RC)"
+grep -q '9.1.0' "$TMP/setup.err" || fail "setup-deps.sh version mismatch message: $(cat "$TMP/setup.err")"
+echo 'set(PACKAGE_VERSION "10.0.0")' > "$FAKE/lib/cmake/slang/slangConfigVersion.cmake"
+run_setup --prefix "$FAKE" --offline
+[ "$SETUP_RC" -eq 0 ] || fail "setup-deps.sh rejected slang 10.0.0 for v10.0 (exit $SETUP_RC): $(cat "$TMP/setup.err")"
+run_setup --prefix "$FAKE" --offline --slang-tag v10.1
+[ "$SETUP_RC" -eq 1 ] || fail "setup-deps.sh accepted slang 10.0.0 for --slang-tag v10.1 (exit $SETUP_RC)"
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

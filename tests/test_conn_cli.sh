@@ -55,12 +55,13 @@ expect_error "non-integer depth" "--depth requires an integer >= -1, got 'abc'" 
 expect_error "duplicate format" "--format given more than once" "$SV" --top $TOP --format json --format md
 if grep -qF "svlens all" "$T/err"; then fail "duplicate format: hint about svlens all: $(cat "$T/err")"; fi
 expect_error "duplicate -o" "--output given more than once" "$SV" --top $TOP -o a --output b
-# An empty value (an unset "$VAR") is a missing value, not "option off".
+# An empty value (an unset "$VAR") is an error, not "option off"; the
+# wording is the one every mode uses.
 for opt in --expect --waiver --diff --user-rules --convention --depth --trace --format --fail-on; do
-    expect_error "empty $opt" "$opt requires a value (got an empty string)" "$SV" --top $TOP "$opt" ""
+    expect_error "empty $opt" "$opt requires a non-empty value" "$SV" --top $TOP "$opt" ""
 done
-expect_error "empty --top" "--top requires a value (got an empty string)" "$SV" --top ""
-expect_error "empty -o" "-o requires a value (got an empty string)" "$SV" --top $TOP -o ""
+expect_error "empty --top" "--top requires a non-empty value" "$SV" --top ""
+expect_error "empty -o" "-o requires a non-empty value" "$SV" --top $TOP -o ""
 expect_error "duplicate waiver" "--waiver given more than once" "$SV" --top $TOP --waiver a.yaml --waiver b.yaml
 expect_error "invalid format" "invalid --format 'xml'" "$SV" --top $TOP --format xml
 expect_error "invalid fail-on" "invalid --fail-on 'bogus'" "$SV" --top $TOP --fail-on bogus

@@ -554,16 +554,11 @@ int runAllMode(const std::vector<std::string>& args) {
         printError("svlens all", conflict);
         return kToolErrorExit;
     }
-    // conn and cdc check their own directory with their options; metrics
-    // would find a file at <root>/metrics only after conn and cdc had written.
+    // Each analysis checks its own directory under the root with its options.
     if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }) ||
         !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }))
         return kToolErrorExit;
-    if (const auto conflict = commoncli::outputDirectoryConflict(metricsOpts.outputDir); !conflict.empty()) {
-        printError("svlens all", conflict);
-        return kToolErrorExit;
-    }
 
     AllRunRecord run;
     run.top = route.top;

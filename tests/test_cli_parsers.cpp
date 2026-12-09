@@ -142,17 +142,18 @@ TEST_CASE("ConnCli parser: repeated single-value options are parse errors", "[cl
 
 // Review follow-up (conn-01): `--expect "$SPEC"` with SPEC unset used to run
 // as if --expect were absent, so the connectivity gate failed open.
-TEST_CASE("ConnCli parser: an empty option value is a missing value", "[cli][conn][conn-01]") {
+TEST_CASE("ConnCli parser: an empty option value is an error", "[cli][conn][conn-01]") {
     for (const char* flag : {"--format", "--diff", "--expect", "--waiver", "--convention", "--user-rules", "--fail-on",
                              "--trace", "--depth", "-o", "--output"}) {
         std::vector<std::string> compilationArgs;
         auto opts = parseConn({"--top", "t", flag, "", "a.sv"}, &compilationArgs);
-        CHECK(opts.parseError == std::string(flag) + " requires a value (got an empty string)");
+        // The wording every mode uses (CommonCli).
+        CHECK(opts.parseError == std::string(flag) + " requires a non-empty value");
         CHECK_FALSE(connect::validateConnOptions(opts));
         // The empty string is consumed, not handed to slang as a file name.
         CHECK(std::find(compilationArgs.begin(), compilationArgs.end(), "") == compilationArgs.end());
     }
-    CHECK(parseConn({"--top", ""}).parseError == "--top requires a value (got an empty string)");
+    CHECK(parseConn({"--top", ""}).parseError == "--top requires a non-empty value");
 }
 
 TEST_CASE("ConnCli parser: new gating options and slang pass-through", "[cli][conn][conn-03][conn-07][gap-08]") {

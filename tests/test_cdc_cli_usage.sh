@@ -58,7 +58,8 @@ run missing_sdc_value 255 "${MS[@]}" --sdc -o "$W/o"
 has missing_sdc_value err "--sdc requires a value"
 run typo 255 "${MS[@]}" -o "$W/o" --chek-protocol
 one_error_line typo
-has typo err "unknown option '--chek-protocol'"
+# Worded as slang reports it in every mode (conn, metrics and all too).
+has typo err "svlens cdc: error: unknown command line argument '--chek-protocol'"
 run bad_format 255 "${MS[@]}" -o "$W/o" --format xml
 one_error_line bad_format
 has bad_format err "invalid --format 'xml'"

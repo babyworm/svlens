@@ -331,8 +331,8 @@ TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
     // Same wording as conn and all (CommonCli): "<option> given more than once".
     CHECK(parse({"--topk", "1", "--topk", "2"}).parseError == "--topk given more than once");
     CHECK(parse({"--top", "a", "--top", "b"}).parseError == "--top given more than once");
-    CHECK(parse({"-o", "a", "--output", "b"}).parseError == "-o/--output given more than once");
-    CHECK(parse({"-o", "a", "-o", "b"}).parseError == "-o/--output given more than once");
+    CHECK(parse({"-o", "a", "--output", "b"}).parseError == "--output given more than once");
+    CHECK(parse({"-o", "a", "-o", "b"}).parseError == "-o given more than once");
 }
 
 TEST_CASE("Metrics CLI: --max-depth defaults far above --max-for-unroll chains") {

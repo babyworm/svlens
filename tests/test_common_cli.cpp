@@ -180,7 +180,9 @@ TEST_CASE("CommonCli all: common options, defaults and pass-through", "[cli][com
     CHECK(route({"--top", "a", "-o", "r1", "--output", "r2", "x.sv"}).error == "--output given more than once");
     CHECK(route({"--top", "a", "-o", "r1", "-o", "r2", "x.sv"}).error == "-o given more than once");
     CHECK(route({"--top", "-o", "r", "x.sv"}).error == "--top requires a value");
-    CHECK(route({"--top=", "x.sv"}).error == "--top requires a value (got an empty string)");
+    CHECK(route({"--top=", "x.sv"}).error == "--top requires a non-empty value");
+    CHECK(route({"--top", "a", "-o", "", "x.sv"}).error == "-o requires a non-empty value");
+    CHECK(route({"--top", "a", "--output=", "x.sv"}).error == "--output requires a non-empty value");
 
     // --help wins over an earlier error, as in every mode.
     const auto help = route({"--cdc-bogus", "--help"});
@@ -237,6 +239,46 @@ TEST_CASE("CommonCli: one wording for repeated options and output directories", 
     }
     CHECK(std::filesystem::is_regular_file(dir / "file"));
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("CommonCli: every mode's parser and the all router word an option error the same way",
+          "[cli][common][wording]") {
+    CHECK(commoncli::missingValueError("--cdc-sdc") == "--cdc-sdc requires a value");
+    CHECK(commoncli::emptyValueError("-o") == "-o requires a non-empty value");
+    CHECK(commoncli::looksLikeOption("-o"));
+    CHECK(commoncli::looksLikeOption("--top"));
+    CHECK_FALSE(commoncli::looksLikeOption("-"));
+    CHECK_FALSE(commoncli::looksLikeOption("-1"));
+    CHECK_FALSE(commoncli::looksLikeOption("out"));
+
+    struct Case {
+        Args args;
+        std::string error; // the same in every mode
+    };
+    const std::vector<Case> cases = {
+        {{"--top", "t", "-o", "a", "-o", "b"}, "-o given more than once"},
+        {{"--top", "t", "--output", "a", "--output", "b"}, "--output given more than once"},
+        {{"--top", "t", "-o", "a", "--output", "b"}, "--output given more than once"},
+        {{"--top", "t", "--top", "u"}, "--top given more than once"},
+        {{"--top", "t", "-o"}, "-o requires a value"},
+        {{"--top", "-o", "a"}, "--top requires a value"},
+        {{"--top", ""}, "--top requires a non-empty value"},
+        {{"--top", "t", "-o", ""}, "-o requires a non-empty value"},
+        {{"--top", "t", "--output", ""}, "--output requires a non-empty value"},
+    };
+    for (const auto& c : cases) {
+        for (const auto& m : realModes()) {
+            CAPTURE(m.name, c.args);
+            CHECK(m.parse(c.args).error == c.error);
+        }
+        CAPTURE(c.args);
+        CHECK(route(c.args).error == c.error);
+    }
+    // A value that starts with '-' and a digit is a value in every mode.
+    for (const auto& m : realModes()) {
+        CAPTURE(m.name);
+        CHECK(m.parse({"--top", "t", "-o", "-1"}).error.empty());
+    }
 }
 
 TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "[cli][common][gap-09]") {

@@ -27,9 +27,15 @@ struct BasicCliState {
 
 bool consumeBasicCliArg(std::string_view arg, BasicCliState& state);
 
+// "-x" and "--x" are options; "-" (stdin) and "-1" (a negative number) are
+// values. A value option followed by an option is missing its value.
+bool looksLikeOption(std::string_view arg);
+
 // One wording per kind of error, shared by every mode (after "svlens <mode>:
 // error: "). `option` is spelled as the user typed it.
 std::string duplicateOptionError(std::string_view option); // "<option> given more than once"
+std::string missingValueError(std::string_view option);    // "<option> requires a value"
+std::string emptyValueError(std::string_view option);      // "<option> requires a non-empty value"
 // "cannot create output directory (-o) '<dir>': <reason>"
 std::string outputDirectoryError(std::string_view dir, std::string_view reason);
 // outputDirectoryError when `dir` cannot be a directory (it is a file, a

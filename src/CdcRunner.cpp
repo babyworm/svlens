@@ -7,7 +7,6 @@
 #include <slang/driver/Driver.h>
 #include <slang/util/OS.h>
 
-#include <cctype>
 #include <iostream>
 #include <optional>
 #include <span>
@@ -32,17 +31,10 @@ const std::unordered_set<std::string>& repeatableCdcOptions() {
     return kOptions;
 }
 
-// The argument after a value option is its value unless it is an option
-// itself ("--sync-stages --help" must still show the help). "-" and a '-'
-// followed by a digit ("--sync-stages -1") are values, as in conn.
-bool looksLikeOption(std::string_view arg) {
-    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
-}
-
 // First command-line problem slang's driver would report for the arguments
 // cdc forwards to it (unknown option, missing value), without the "<program>:"
-// prefix. Filelists are expanded by CompilationSession, so -f/-F pairs are
-// skipped here.
+// prefix and worded as CompilationSession words it for conn, metrics and all.
+// Filelists are expanded by CompilationSession, so -f/-F pairs are skipped here.
 std::optional<std::string> slangArgumentError(const std::vector<std::string>& compilationArgs) {
     slang::driver::Driver driver;
     driver.addStandardArgs();
@@ -79,9 +71,6 @@ std::optional<std::string> slangArgumentError(const std::vector<std::string>& co
     std::string message = errors.front();
     if (message.starts_with(std::string(program) + ": "))
         message.erase(0, program.size() + 2);
-    if (message.starts_with("unknown command line argument"))
-        message = "unknown option" + message.substr(std::string_view("unknown command line argument").size()) +
-                  " (see 'svlens help cdc')";
     return message;
 }
 
@@ -202,16 +191,18 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
         if (cdcValueOptions().contains(arg)) {
             const std::string name = arg == "-o" ? "--output" : arg;
             std::string value;
+            // The next argument is the value unless it is an option itself
+            // ("--sync-stages --help" must still show the help).
             if (inlineValue) {
                 value = *inlineValue;
-            } else if (i + 1 < argc && !looksLikeOption(argv[i + 1])) {
+            } else if (i + 1 < argc && !commoncli::looksLikeOption(argv[i + 1])) {
                 value = argv[++i];
             } else {
-                fail(arg + " requires a value");
+                fail(commoncli::missingValueError(arg));
                 continue;
             }
             if (value.empty()) {
-                fail(arg + " requires a non-empty value");
+                fail(commoncli::emptyValueError(arg));
                 continue;
             }
             if (!repeatableCdcOptions().contains(name) && !seen.insert(name).second) {

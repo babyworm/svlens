@@ -7,12 +7,13 @@
 #include "JsonReport.h"
 #include "SourceTextScanner.h"
 
-#include <cctype>
 #include <charconv>
+#include <filesystem>
 #include <fmt/core.h>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 void connect::printConnUsage() {
@@ -139,21 +140,16 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
     };
     std::string arg; // the argument being parsed, as the user typed it
     // The next argument is the value unless it is missing or is itself an
-    // option ("--format -o out" must not read "-o" as a format). A leading
-    // '-' followed by a digit is a value, so "--depth -1" still works.
-    auto isOption = [](std::string_view s) {
-        return s.size() > 1 && s[0] == '-' && !std::isdigit(static_cast<unsigned char>(s[1]));
-    };
+    // option ("--format -o out" must not read "-o" as a format); "--depth -1"
+    // still works.
     auto value = [&](const std::string& flag, int& i) -> std::optional<std::string> {
-        if (i + 1 >= argc || isOption(argv[i + 1])) {
-            fail(fmt::format("{} requires a value", flag));
+        if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
+            fail(commoncli::missingValueError(flag));
             return std::nullopt;
         }
-        // An empty value (`--expect "$SPEC"` with SPEC unset) is a missing
-        // value, not "option off": failing open would skip the check.
         std::string text = argv[++i];
         if (text.empty()) {
-            fail(fmt::format("{} requires a value (got an empty string)", flag));
+            fail(commoncli::emptyValueError(flag));
             return std::nullopt;
         }
         return text;
@@ -279,6 +275,19 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
     if (opts.format != "table") {
         if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
             printConnError(conflict);
+            return false;
+        }
+    }
+
+    // ifstream opens a directory on Linux and the read then throws an error
+    // that names neither the option nor the path; word it as cdc does.
+    const std::pair<const char*, const std::string*> inputFiles[] = {
+        {"--user-rules", &opts.userRulesFile}, {"--waiver", &opts.waiverFile},  {"--expect", &opts.expectFile},
+        {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
+    for (const auto& [option, path] : inputFiles) {
+        std::error_code ec;
+        if (!path->empty() && std::filesystem::is_directory(*path, ec)) {
+            printConnError(fmt::format("{} '{}': not a regular file (it is a directory)", option, *path));
             return false;
         }
     }

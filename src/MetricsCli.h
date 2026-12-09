@@ -160,10 +160,6 @@ inline bool parseWholeInt(std::string_view text, int& out) {
     return ec == std::errc() && ptr == last;
 }
 
-inline bool looksLikeOption(std::string_view value) {
-    return value.size() > 1 && value[0] == '-';
-}
-
 } // namespace detail
 
 inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
@@ -203,26 +199,19 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         if (intIt != intOptions.end() || strIt != stringOptions.end()) {
             int number = 0;
             const bool numeric = intIt != intOptions.end();
-            if (i + 1 >= argc) {
-                fail(fmt::format("{} requires a value", arg));
+            // The next argument is the value unless it is an option itself
+            // ("--topk -2" is a value, and then rejected as below 1).
+            if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
+                fail(commoncli::missingValueError(arg));
                 continue;
             }
-            std::string_view value = argv[i + 1];
+            std::string_view value = argv[++i];
             if (value.empty()) {
-                ++i;
-                fail(fmt::format("{} requires a non-empty value", arg));
+                fail(commoncli::emptyValueError(arg));
                 continue;
             }
-            if (detail::looksLikeOption(value) &&
-                !(numeric && detail::parseWholeInt(value, number))) {
-                fail(fmt::format("{} requires a value, but the next argument is the option '{}'",
-                                 arg, value));
-                continue;
-            }
-            ++i;
             if (!given.emplace(std::string(name)).second) {
-                fail(fmt::format("{} given more than once",
-                                 name == "--output" ? std::string_view("-o/--output") : name));
+                fail(commoncli::duplicateOptionError(arg));
                 continue;
             }
             if (numeric) {
@@ -302,6 +291,12 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
     }
     if (opts.failOnRegression && opts.baselineFile.empty()) {
         printMetricsError("--fail-on-regression requires --baseline <metrics_report.json>");
+        return false;
+    }
+    // As in conn and cdc: an -o that cannot be a directory stops the run
+    // before anything is read or compiled.
+    if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
+        printMetricsError(conflict);
         return false;
     }
     if (!wantsJsonReport(opts)) {

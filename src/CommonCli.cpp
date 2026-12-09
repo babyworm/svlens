@@ -22,8 +22,22 @@ bool consumeBasicCliArg(std::string_view arg, BasicCliState& state) {
     return false;
 }
 
+bool looksLikeOption(std::string_view arg) {
+    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
+}
+
 std::string duplicateOptionError(std::string_view option) {
     return std::string(option) + " given more than once";
+}
+
+std::string missingValueError(std::string_view option) {
+    return std::string(option) + " requires a value";
+}
+
+// An empty value (`--waiver "$FILE"` with FILE unset) is an error, not
+// "option off": failing open would skip the check the option asks for.
+std::string emptyValueError(std::string_view option) {
+    return std::string(option) + " requires a non-empty value";
 }
 
 std::string outputDirectoryError(std::string_view dir, std::string_view reason) {
@@ -92,11 +106,6 @@ constexpr const char* kProbeValue = "1";
 
 bool contains(const std::vector<std::string>& args, const std::string& arg) {
     return std::find(args.begin(), args.end(), arg) != args.end();
-}
-
-// "-x" and "--x" are options; "-" (stdin) and "-1" (a negative number) are values.
-bool looksLikeOption(std::string_view arg) {
-    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
 }
 
 // Options 'svlens all' handles itself and every analysis shares.
@@ -205,7 +214,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             if (inlineValue)
                 return inlineValue;
             if (i + 1 >= args.size() || looksLikeOption(args[i + 1])) {
-                fail(spelling + " requires a value");
+                fail(missingValueError(spelling));
                 return std::nullopt;
             }
             return args[++i];
@@ -234,7 +243,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             once("--top", "--top");
             if (auto value = takeValue(name)) {
                 if (value->empty())
-                    fail("--top requires a value (got an empty string)");
+                    fail(emptyValueError(name));
                 out.top = *value;
             }
             continue;
@@ -243,7 +252,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             once("--output", name);
             if (auto value = takeValue(name)) {
                 if (value->empty())
-                    fail(name + " requires a value (got an empty string)");
+                    fail(emptyValueError(name));
                 out.outputRoot = *value;
                 out.explicitOutput = true;
             }

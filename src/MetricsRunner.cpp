@@ -22,7 +22,6 @@
 #include <numeric>
 #include <set>
 #include <string>
-#include <system_error>
 #include <unordered_map>
 #include <vector>
 
@@ -556,32 +555,6 @@ std::vector<const RootResult*> selectListedRoots(const std::vector<RootResult>& 
     return listed;
 }
 
-std::string outputDirError(const std::string& dir, std::string_view reason) {
-    return fmt::format("cannot create output directory (-o) '{}': {}", dir, reason);
-}
-
-bool outputDirUsable(const std::string& dir, std::string& error) {
-    std::error_code ec;
-    if (fs::exists(dir, ec) && !fs::is_directory(dir, ec)) {
-        error = outputDirError(dir, std::make_error_code(std::errc::not_a_directory).message());
-        return false;
-    }
-    return true;
-}
-
-bool prepareOutputDir(const std::string& dir, std::string& error) {
-    if (!outputDirUsable(dir, error))
-        return false;
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec || !fs::is_directory(dir, ec)) {
-        error = outputDirError(
-            dir, (ec ? ec : std::make_error_code(std::errc::not_a_directory)).message());
-        return false;
-    }
-    return true;
-}
-
 void printRunSummary(const MetricsCliOptions& opts,
                      size_t rootCount,
                      size_t listedCount,
@@ -644,8 +617,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
         return commoncli::kToolErrorExit;
     }
 
-    std::string error;
-    if (!prepareOutputDir(opts.outputDir, error)) {
+    if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
         printMetricsError(error);
         return commoncli::kToolErrorExit;
     }
@@ -773,6 +745,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
     // Step 7: Write reports. A failed write is a tool error: no "Report:"
     // line is printed for it and the run exits 255.
     std::vector<fs::path> written;
+    std::string error;
     ReportContext ctx{opts.topModule, results, listed, ffPaths, graph, diff, opts,
                       wantsJsonReport(opts)};
     if (wantsJsonReport(opts)) {
@@ -853,21 +826,16 @@ int runMetricsMain(int argc, char* argv[]) {
         fmt::print("svlens metrics " SVLENS_VERSION "\n");
         return 0;
     }
+    // The options (-o included) and then --baseline, before compiling: a bad
+    // one should not cost a full elaboration.
     if (!metrics::validateMetricsOptions(opts))
         return commoncli::kToolErrorExit;
-
-    // Check the cheap inputs before compiling: a bad --baseline or -o should
-    // not cost a full elaboration.
     metrics::BaselineReport baseline;
     if (!metrics::loadBaselineForRun(opts, baseline))
         return commoncli::kToolErrorExit;
-    std::string error;
-    if (!metrics::outputDirUsable(opts.outputDir, error)) {
-        metrics::printMetricsError(error);
-        return commoncli::kToolErrorExit;
-    }
 
     svlens::CompilationSession session;
+    std::string error;
     if (!session.compile(compilationArgs, &error)) {
         metrics::printMetricsError(error);
         return commoncli::kToolErrorExit;

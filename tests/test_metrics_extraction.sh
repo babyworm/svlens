@@ -4,7 +4,7 @@
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
 # truncation and unsupported-construct reporting, function inlining (scope,
 # nested writes, part-built return values, budget, variables held on a
-# branch), lane independence,
+# branch), writes through interface ports, lane independence,
 # FF-to-FF paths and inout concatenations. The last section
 # sweeps every fixture: no root may be approximate without an unsupported[]
 # entry naming it. Fixtures live under tests/sv/metrics/ and document the
@@ -637,7 +637,7 @@ PY
 
 # ============================================================
 # A function variable kept on a branch that does not assign it is not an
-# input
+# input; writes through an interface port land in the interface instance
 # ============================================================
 hold_event() { # <function> <variable> <line>
     echo "function $1 inlined approximately: it reads $2 before writing it at tests/sv/metrics/function_hold.sv:$3; affects roots: output:y"
@@ -662,6 +662,32 @@ expect("y", source_inputs=$3, approximate=False)
 assert r["unsupported"] == [], r["unsupported"]
 PY
 done
+
+ifc_writes() { # <name> <top> <event kind> <event text>
+    run "$1" 0 "$M/interface_writes.sv" "$2" --emit-raw-graph
+    check "$1" "$2: writes through an interface port name the interface's signal" <<PY
+expect("y", source_inputs=1, approximate=True)
+assert examples("expression") == [
+    "unsupported expression kind: HierarchicalValue at tests/sv/metrics/interface_writes.sv:35; "
+    "affects roots: output:y"], r["unsupported"]
+want_kind, want_text = "$3", "$4"
+if want_kind:
+    assert examples(want_kind) == [want_text], r["unsupported"]
+    assert unsup(want_kind)[0]["roots"] == ["output:y"], r["unsupported"]
+assert sorted(u["kind"] for u in r["unsupported"]) == sorted(["expression"] + ([want_kind] if want_kind else [])), r["unsupported"]
+nodes = r["raw_graph"]["nodes"]
+names = {s for n in nodes for s in [n["output"]] + n["inputs"]}
+assert not any(s.startswith("s.data") or s.startswith("__expr") for s in names), sorted(names)
+assert [n["detail"] for n in nodes if n["output"] == "bus.data"] == ["proc_assign"], nodes
+PY
+}
+ifc_writes iset ifc_set_top function_call \
+    "function set called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:39; affects roots: output:y"
+ifc_writes iput ifc_put_top task_call \
+    "task put called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:49; affects roots: output:y"
+ifc_writes imtask ifc_mtask_top task_call \
+    "task wr called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:62; affects roots: output:y"
+ifc_writes idirect ifc_direct_top "" ""
 
 # ============================================================
 # Lanes collapse only when no lane reads another lane's result

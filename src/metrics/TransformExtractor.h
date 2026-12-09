@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace slang::ast {
@@ -49,8 +50,9 @@ namespace metrics {
 // the cone holds the function's logic. Inlining stops once one outermost
 // call has produced kInlineBudget nodes and calls, or the whole design
 // kInlineRunBudget. Other calls (and task calls) become approximate nodes
-// linked to an unsupported event, and so do the signals they write. Every
-// approximate node or reference is linked to an unsupported event.
+// linked to an unsupported event, and so do the signals they write, named
+// in the instance that declares the subroutine. Every approximate node or
+// reference is linked to an unsupported event.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -90,6 +92,20 @@ private:
                        const std::string& childPath);
     void visitInstanceArray(const slang::ast::InstanceArraySymbol& array,
                             const std::string& parentPath, const std::string& arrayPath);
+    // Records the path of every instance body below `scope` (instancePaths_).
+    void mapInstances(const slang::ast::Scope& scope, const std::string& instPath);
+    // The path of the instance whose body declares `sym`, as visitScope
+    // names it; `outsideInstances` when it is declared in a package or
+    // $unit; nullopt when its instance is not part of the design under --top.
+    std::optional<std::string> declaringInstancePath(const slang::ast::Symbol& sym,
+                                                     const std::string& outsideInstances) const;
+    // The signal a hierarchical reference names (an interface member reached
+    // through a port, a path into another instance), keyed like the
+    // instance that declares it names it; nullopt when that instance is
+    // outside the design or the reference is a modport expression port.
+    std::optional<ValueRef> hierarchicalRef(const slang::ast::Expression& expr) const;
+    // Instance bodies of the design -> their paths ("" for the top).
+    std::unordered_map<const slang::ast::Symbol*, std::string> instancePaths_;
 
     void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& sym,
                                  const std::string& instPath);
@@ -159,8 +175,11 @@ private:
     void collectCallWrites(const slang::ast::CallExpression& call, const std::string& instPath,
                            std::vector<TargetInfo>& out) const;
     // The signals `sub`'s body assigns that are not its own variables,
-    // including those the subroutines it calls write, transitively. Cached
-    // per subroutine and instance: every call site asks again.
+    // including those the subroutines it calls write, transitively, named
+    // in the instance that declares each subroutine (`instPath` is the
+    // caller's, used for a package or $unit subroutine); none when that
+    // instance is outside the design. Cached per subroutine and instance:
+    // every call site asks again.
     const std::vector<TargetInfo>& subroutineWrites(const slang::ast::SubroutineSymbol& sub,
                                                     const std::string& instPath) const;
     void collectSubroutineWrites(const slang::ast::SubroutineSymbol& sub,

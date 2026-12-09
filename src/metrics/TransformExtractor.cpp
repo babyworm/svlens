@@ -204,6 +204,24 @@ bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Sym
     }
 }
 
+// Calls fn(instance, path) for each instance of an instance array. The
+// elements are stored from the lower index of the declared range up; each
+// is named like a generate-array entry: u[0], u[1][2].
+template <typename Fn>
+void forEachArrayInstance(const ast::InstanceArraySymbol& array, const std::string& arrayPath,
+                          Fn&& fn) {
+    int32_t index = array.range.lower();
+    for (auto* elem : array.elements) {
+        const std::string elemPath = arrayPath + "[" + std::to_string(index++) + "]";
+        if (!elem)
+            continue;
+        if (elem->kind == ast::SymbolKind::Instance)
+            fn(elem->as<ast::InstanceSymbol>(), elemPath);
+        else if (elem->kind == ast::SymbolKind::InstanceArray)
+            forEachArrayInstance(elem->as<ast::InstanceArraySymbol>(), elemPath, fn);
+    }
+}
+
 } // anonymous namespace
 
 TransformExtractor::TransformExtractor(slang::ast::Compilation& compilation,
@@ -255,6 +273,9 @@ TransformGraph TransformExtractor::extract() {
         graph_.roots.push_back(ref);
     }
 
+    instancePaths_.clear();
+    instancePaths_[&topInst->body] = "";
+    mapInstances(topInst->body, "");
     visitScope(topInst->body, "");
     resolveBlockingRegisters();
     finalizeFlipFlops();
@@ -311,18 +332,83 @@ void TransformExtractor::visitScope(const ast::Scope& scope, const std::string& 
 void TransformExtractor::visitInstanceArray(const ast::InstanceArraySymbol& array,
                                             const std::string& parentPath,
                                             const std::string& arrayPath) {
-    // Elements are stored from the lower index of the declared range up;
-    // each is named like a generate-array entry: u[0], u[1][2].
-    int32_t index = array.range.lower();
-    for (auto* elem : array.elements) {
-        const std::string elemPath = arrayPath + "[" + std::to_string(index++) + "]";
-        if (!elem)
-            continue;
-        if (elem->kind == ast::SymbolKind::Instance)
-            visitInstance(elem->as<ast::InstanceSymbol>(), parentPath, elemPath);
-        else if (elem->kind == ast::SymbolKind::InstanceArray)
-            visitInstanceArray(elem->as<ast::InstanceArraySymbol>(), parentPath, elemPath);
+    forEachArrayInstance(array, arrayPath,
+                         [&](const ast::InstanceSymbol& inst, const std::string& path) {
+                             visitInstance(inst, parentPath, path);
+                         });
+}
+
+void TransformExtractor::mapInstances(const ast::Scope& scope, const std::string& instPath) {
+    // The same walk and names as visitScope, before any logic is visited:
+    // a reference may name an instance declared further down.
+    auto mapOne = [&](const ast::InstanceSymbol& inst, const std::string& path) {
+        instancePaths_[&inst.body] = path;
+        mapInstances(inst.body, path);
+    };
+    for (auto& member : scope.members()) {
+        switch (member.kind) {
+            case ast::SymbolKind::Instance:
+                mapOne(member.as<ast::InstanceSymbol>(), symbolPath(member, instPath));
+                break;
+            case ast::SymbolKind::InstanceArray:
+                forEachArrayInstance(member.as<ast::InstanceArraySymbol>(),
+                                     symbolPath(member, instPath), mapOne);
+                break;
+            case ast::SymbolKind::GenerateBlock: {
+                auto& block = member.as<ast::GenerateBlockSymbol>();
+                if (!block.isUninstantiated)
+                    mapInstances(block, instPath);
+                break;
+            }
+            case ast::SymbolKind::GenerateBlockArray:
+                for (auto& elem : member.as<ast::GenerateBlockArraySymbol>().members())
+                    if (elem.kind == ast::SymbolKind::GenerateBlock &&
+                        !elem.as<ast::GenerateBlockSymbol>().isUninstantiated)
+                        mapInstances(elem.as<ast::GenerateBlockSymbol>(), instPath);
+                break;
+            default:
+                break;
+        }
     }
+}
+
+std::optional<std::string>
+TransformExtractor::declaringInstancePath(const ast::Symbol& sym,
+                                          const std::string& outsideInstances) const {
+    for (const ast::Scope* s = sym.getParentScope(); s; s = s->asSymbol().getParentScope()) {
+        const ast::Symbol& scope = s->asSymbol();
+        if (scope.kind == ast::SymbolKind::InstanceBody) {
+            auto it = instancePaths_.find(&scope);
+            if (it == instancePaths_.end())
+                return std::nullopt;
+            return it->second;
+        }
+        if (scope.kind == ast::SymbolKind::Package ||
+            scope.kind == ast::SymbolKind::CompilationUnit ||
+            scope.kind == ast::SymbolKind::Root)
+            break;
+    }
+    return outsideInstances;
+}
+
+std::optional<ValueRef> TransformExtractor::hierarchicalRef(const ast::Expression& expr) const {
+    if (expr.kind != ast::ExpressionKind::HierarchicalValue)
+        return std::nullopt;
+    const ast::Symbol* sym = &expr.as<ast::HierarchicalValueExpression>().symbol;
+    // An interface member reached through a modport names the member
+    // itself; a modport expression port (.p(expr)) has no single signal.
+    if (sym->kind == ast::SymbolKind::ModportPort)
+        sym = sym->as<ast::ModportPortSymbol>().internalSymbol;
+    if (!sym || (sym->kind != ast::SymbolKind::Variable && sym->kind != ast::SymbolKind::Net))
+        return std::nullopt;
+    const auto instPath = declaringInstancePath(*sym, "");
+    if (!instPath)
+        return std::nullopt;
+    ValueRef ref;
+    ref.hier_path = symbolPath(*sym, *instPath);
+    ref.base_name = std::string(sym->name);
+    ref.kind = ValueRef::Net;
+    return ref;
 }
 
 void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
@@ -717,6 +803,8 @@ void TransformExtractor::processProceduralBlock(const ast::ProceduralBlockSymbol
                     if (e->kind == ast::ExpressionKind::NamedValue)
                         listed.insert(symbolPath(e->as<ast::NamedValueExpression>().symbol,
                                                  instPath));
+                    else if (auto hier = hierarchicalRef(*e))
+                        listed.insert(hier->hier_path); // @(b.data)
                 } else {
                     levelList = false; // a delay or another kind of event control
                 }
@@ -2041,11 +2129,18 @@ void TransformExtractor::collectLhsTargets(const ast::Expression& lhs, const std
         case ast::ExpressionKind::MemberAccess:
             collectLhsTargets(lhs.as<ast::MemberAccessExpression>().value(), instPath, out);
             return;
-        case ast::ExpressionKind::NamedValue: {
-            auto& sym = lhs.as<ast::NamedValueExpression>().symbol;
+        case ast::ExpressionKind::NamedValue:
+        case ast::ExpressionKind::HierarchicalValue: {
+            auto& sym = lhs.as<ast::ValueExpressionBase>().symbol;
             TargetInfo info;
-            info.ref.hier_path = symbolPath(sym, instPath);
-            info.ref.base_name = std::string(sym.name);
+            if (lhs.kind == ast::ExpressionKind::NamedValue) {
+                info.ref.hier_path = symbolPath(sym, instPath);
+                info.ref.base_name = std::string(sym.name);
+            } else if (auto hier = hierarchicalRef(lhs)) {
+                info.ref = std::move(*hier); // b.data through an interface port
+            } else {
+                return; // a modport expression or outside the design
+            }
             info.width = sym.getType().getBitWidth();
             for (auto& existing : out)
                 if (existing.ref.hier_path == info.ref.hier_path)
@@ -2076,10 +2171,16 @@ void TransformExtractor::collectCallWrites(const ast::CallExpression& call,
 const std::vector<TransformExtractor::TargetInfo>&
 TransformExtractor::subroutineWrites(const ast::SubroutineSymbol& sub,
                                      const std::string& instPath) const {
-    auto [it, fresh] = subroutineWrites_.try_emplace({&sub, instPath});
+    // The body names the signals of the instance that declares it: an
+    // interface task called through a port writes the interface's signals.
+    static const std::vector<TargetInfo> outsideDesign;
+    const auto declPath = declaringInstancePath(sub, instPath);
+    if (!declPath)
+        return outsideDesign; // no signal of the design under --top
+    auto [it, fresh] = subroutineWrites_.try_emplace({&sub, *declPath});
     if (fresh) {
         std::vector<const ast::SubroutineSymbol*> seen;
-        collectSubroutineWrites(sub, instPath, it->second, seen);
+        collectSubroutineWrites(sub, *declPath, it->second, seen);
     }
     return it->second;
 }
@@ -2120,7 +2221,8 @@ void TransformExtractor::collectSubroutineWrites(
         out.push_back(std::move(t));
     }
     for (auto* callee : callees)
-        collectSubroutineWrites(*callee, instPath, out, seen);
+        if (const auto calleePath = declaringInstancePath(*callee, instPath))
+            collectSubroutineWrites(*callee, *calleePath, out, seen);
 }
 
 // ---------------------------------------------------------------------------
@@ -2308,6 +2410,14 @@ ValueRef TransformExtractor::makeNamedRef(const ast::Expression& expr,
                 "nested concatenation as an assignment target; its signals are not linked",
                 sourceLoc(expr)));
             break;
+        case ast::ExpressionKind::HierarchicalValue:
+            // Writing an interface member through a port (b.data = a), or a
+            // signal of another instance by its path, writes that signal.
+            if (auto hier = hierarchicalRef(expr)) {
+                ref = std::move(*hier);
+                break;
+            }
+            [[fallthrough]];
         default:
             ref.hier_path = "__expr";
             ref.base_name = "__expr";
@@ -2567,7 +2677,13 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
     const uint32_t evt = recordUnsupported(
         "expression", std::string("unsupported expression kind: ") + std::string(toString(expr.kind)),
         loc);
-    return unknownValue(evt, expr.type ? expr.type->getBitWidth() : 0, loc);
+    // A hierarchical reference stays approximate, but its cone goes on at
+    // the signal it names, so the roots reading an interface member are
+    // linked to what drives it (an interface task's writes included).
+    std::vector<ValueRef> named;
+    if (auto hier = hierarchicalRef(expr))
+        named.push_back(readSignal(*hier, expr));
+    return unknownValue(evt, expr.type ? expr.type->getBitWidth() : 0, loc, std::move(named));
 }
 
 // ---------------------------------------------------------------------------

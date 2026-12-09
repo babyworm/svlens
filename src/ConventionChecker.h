@@ -49,6 +49,19 @@ struct ConventionRules {
     // bare 0 and 1 are allowed). Off by default.
     bool requireSizedLiterals = false;
 
+    // Further lowRISC RTL style rules. The extractor records these
+    // observations for every design; each is reported only when its key
+    // is true, so plain --check-convention and custom / prefix-only YAML
+    // files never get lowRISC findings they did not ask for.
+    bool prohibitLegacyAlways = false;            // `always @(...)` instead of always_ff / always_comb
+    bool prohibitAnonymousEnums = false;          // `enum {...} sig;` without a typedef
+    bool prohibitTwoStateTypes = false;           // bit/int/byte/... variables instead of logic
+    bool requireNamedGenerateBlocks = false;      // generate if/for without `: name`
+    bool enforceResetStyle = false;               // always_ff: active-low negedge reset, `or` not `,`
+    bool requireUniqueCase = false;               // case without unique/priority
+    bool requireCaseDefault = false;              // case without default:
+    bool prohibitWildcardPortConnections = false; // `.*` instance connections
+
     // Round 37: lowRISC prohibits signals ending with `_<digit>`
     // (e.g., `foo_1`, `bar_2`) -- such names hint at copy-paste
     // duplication. Set true to flag any port whose name matches

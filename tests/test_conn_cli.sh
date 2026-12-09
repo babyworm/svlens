@@ -219,6 +219,29 @@ run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --
     --diff ../base/connect_report.json --fail-on none --fail-on-diff
 [ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
 
+# --- the convention file decides which style rules run (conn-06) -----------
+cat >"$T/legacy.sv" <<'SV'
+module leg (input logic i_clk, output logic o_q);
+  always @(posedge i_clk) o_q <= 1'b0;
+endmodule
+module legtop (input logic i_clk, output logic o_q);
+  enum logic {X, Y} anon;
+  for (genvar g = 0; g < 1; g++) begin
+  end
+  leg u_leg (.*);
+endmodule
+SV
+printf 'input_prefix: ""\noutput_prefix: ""\ninstance_prefix: ""\nreg_output_suffix: ""\n' >"$T/conv_off.yaml"
+printf 'input_prefix: i_\noutput_prefix: o_\n' >"$T/conv_prefix.yaml"
+for conv in "--convention $T/conv_off.yaml" "--convention $T/conv_prefix.yaml" "--check-convention"; do
+    run "$T/legacy.sv" --top legtop $conv --format json -o "$T/style"
+    [ "$RC" -eq 0 ] || fail "$conv: lowRISC-only rules ran (exit $RC): $(grep detail "$T/style/connect_report.json")"
+done
+run "$T/legacy.sv" --top legtop --convention "$LOWRISC" --format json -o "$T/style"
+for needle in "legacy \`always\` block" "anonymous enum" "lacks an explicit \`: name\` label" "wildcard port connection"; do
+    grep -qF -- "$needle" "$T/style/connect_report.json" || fail "lowrisc.yaml: no '$needle' finding"
+done
+
 # -q still writes the diff to JSON and prints its totals on the one line.
 run "$SV" --top $TOP --format json -o "$T/qdiff" --diff "$T/edited.json" -q
 [ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q --diff printed more than one line"

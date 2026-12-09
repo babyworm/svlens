@@ -337,14 +337,12 @@ TEST_CASE("ConventionChecker: lowRISC _q/_d/sized-literal rules follow the YAML 
     graph.styleObservations.push_back(styleObs(K::MissingQSuffix, "top.u_cpu", "o_addr", 11));
     graph.styleObservations.push_back(styleObs(K::MissingDSuffix, "top.u_cpu", "state_q", 9));
     graph.styleObservations.push_back(styleObs(K::BareIntegerLiteral, "rtl/cpu.sv", "4", 14));
-    graph.styleObservations.push_back(styleObs(K::LegacyAlwaysBlock, "top.u_cpu", "", 20));
 
     ConventionRules prefixOnly; // built-in i_/o_/u_ rules: no lowRISC-only rules
     auto defaultIssues = ConventionChecker(prefixOnly).check(graph);
     CHECK(countDetail(defaultIssues, "obs o_addr") == 0);
     CHECK(countDetail(defaultIssues, "obs state_q") == 0);
     CHECK(countDetail(defaultIssues, "obs 4") == 0);
-    CHECK(countDetail(defaultIssues, "obs ") == 1); // non-gated observations still surface
 
     ConventionRules lowrisc;
     lowrisc.regOutputSuffix = "_q";
@@ -356,12 +354,85 @@ TEST_CASE("ConventionChecker: lowRISC _q/_d/sized-literal rules follow the YAML 
     CHECK(countDetail(lowriscIssues, "obs 4") == 1);
 }
 
+// Review follow-up (conn-06): legacy always, anonymous enum, unnamed
+// generate, wildcard `.*` and the other lowRISC RTL rules used to run
+// under every convention file, even one with every rule turned off.
+TEST_CASE("ConventionChecker: every lowRISC style rule runs only when its YAML key enables it",
+          "[convention][conn-06]") {
+    using K = StyleObservation::Kind;
+    struct Rule {
+        K kind;
+        const char* name;
+        bool ConventionRules::*enable;
+    };
+    const Rule rules[] = {
+        {K::LegacyAlwaysBlock, "legacy", &ConventionRules::prohibitLegacyAlways},
+        {K::AnonymousEnum, "enum", &ConventionRules::prohibitAnonymousEnums},
+        {K::BannedStateType, "bit", &ConventionRules::prohibitTwoStateTypes},
+        {K::UnnamedGenerateBlock, "genblk1", &ConventionRules::requireNamedGenerateBlocks},
+        {K::ResetPolarityBad, "rst", &ConventionRules::enforceResetStyle},
+        {K::MissingUniqueCase, "unique", &ConventionRules::requireUniqueCase},
+        {K::MissingCaseDefault, "default", &ConventionRules::requireCaseDefault},
+        {K::WildcardPortConnection, ".*", &ConventionRules::prohibitWildcardPortConnections},
+    };
+    ConnectionGraph graph;
+    for (const auto& rule : rules)
+        graph.styleObservations.push_back(styleObs(rule.kind, "top.u_cpu", rule.name, 20));
+
+    ConventionRules allOff;
+    allOff.inputPrefix = allOff.outputPrefix = allOff.instancePrefix = "";
+    CHECK(ConventionChecker(allOff).check(graph).empty());
+    CHECK(ConventionChecker(ConventionRules{}).check(graph).empty()); // plain --check-convention
+
+    for (const auto& rule : rules) {
+        ConventionRules one = allOff;
+        one.*rule.enable = true;
+        const auto issues = ConventionChecker(one).check(graph);
+        INFO("rule " << rule.name);
+        REQUIRE(issues.size() == 1);
+        CHECK(issues[0].detail == std::string("obs ") + rule.name);
+    }
+}
+
+TEST_CASE("ConventionChecker: lowRISC style keys load, and lowrisc.yaml enables them all", "[convention][conn-06]") {
+    auto yamlPath = uniqueTempDir("conv_style_keys") / "style.yaml";
+    {
+        std::ofstream ofs(yamlPath);
+        ofs << "prohibit_legacy_always: true\nprohibit_anonymous_enums: false\nprohibit_two_state_types: true\n"
+               "require_named_generate_blocks: true\nenforce_reset_style: true\nrequire_unique_case: true\n"
+               "require_case_default: false\nprohibit_wildcard_port_connections: true\n";
+    }
+    const auto rules = loadConventionRules(yamlPath.string());
+    CHECK(rules.prohibitLegacyAlways);
+    CHECK_FALSE(rules.prohibitAnonymousEnums);
+    CHECK(rules.prohibitTwoStateTypes);
+    CHECK(rules.requireNamedGenerateBlocks);
+    CHECK(rules.enforceResetStyle);
+    CHECK(rules.requireUniqueCase);
+    CHECK_FALSE(rules.requireCaseDefault);
+    CHECK(rules.prohibitWildcardPortConnections);
+    CHECK(loadError("conv_style_bad", "require_unique_case: sometimes\n").find("'require_unique_case'") !=
+          std::string::npos);
+
+    const auto lowrisc = loadConventionRules(
+        (fs::path(TEST_SV_DIR).parent_path().parent_path() / "examples" / "styles" / "lowrisc.yaml").string());
+    CHECK(lowrisc.prohibitLegacyAlways);
+    CHECK(lowrisc.prohibitAnonymousEnums);
+    CHECK(lowrisc.prohibitTwoStateTypes);
+    CHECK(lowrisc.requireNamedGenerateBlocks);
+    CHECK(lowrisc.enforceResetStyle);
+    CHECK(lowrisc.requireUniqueCase);
+    CHECK(lowrisc.requireCaseDefault);
+    CHECK(lowrisc.prohibitWildcardPortConnections);
+}
+
 TEST_CASE("ConventionChecker: source-text findings carry file and file:line, not a fake port",
           "[convention][conn-12]") {
     ConnectionGraph graph;
     graph.styleObservations.push_back(
         styleObs(StyleObservation::Kind::LineTooLong, "rtl/top/soc_top.sv", "rtl/top/soc_top.sv:11", 11));
     ConventionRules rules;
+    rules.maxLineLength = 100;
     rules.requireSizedLiterals = true;
     graph.styleObservations.push_back(styleObs(StyleObservation::Kind::BareIntegerLiteral, "rtl/sub/cpu.sv", "4", 7));
 

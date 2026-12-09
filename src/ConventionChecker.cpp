@@ -103,6 +103,35 @@ bool isFileScoped(StyleObservation::Kind kind) {
     }
 }
 
+// Whether the convention rules ask for this style observation to be
+// reported. The extractor and scanners record observations regardless of
+// the rules file; every kind maps to the key that enables it, so a custom
+// or prefix-only file controls exactly which style rules run.
+bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+        case K::LegacyAlwaysBlock:      return rules.prohibitLegacyAlways;
+        case K::AnonymousEnum:          return rules.prohibitAnonymousEnums;
+        case K::UnnamedGenerateBlock:   return rules.requireNamedGenerateBlocks;
+        case K::ParameterNameViolation: return !rules.parameterCasePattern.empty();
+        case K::TypedefSuffixViolation: return !rules.typedefSuffixPattern.empty();
+        case K::ResetPolarityBad:       return rules.enforceResetStyle;
+        case K::MissingDSuffix:         return !rules.combInputSuffix.empty();
+        case K::WildcardPortConnection: return rules.prohibitWildcardPortConnections;
+        case K::BareIntegerLiteral:     return rules.requireSizedLiterals;
+        case K::MissingQSuffix:         return !rules.regOutputSuffix.empty();
+        case K::BannedStateType:        return rules.prohibitTwoStateTypes;
+        case K::MissingCaseDefault:     return rules.requireCaseDefault;
+        case K::MissingUniqueCase:      return rules.requireUniqueCase;
+        case K::LineTooLong:            return rules.maxLineLength > 0;
+        case K::HardTab:                return rules.prohibitHardTabs;
+        case K::TrailingWhitespace:     return rules.prohibitTrailingWhitespace;
+        case K::MultipleModulesPerFile: return rules.prohibitMultipleModulesPerFile;
+        case K::FileNameMismatch:       return rules.enforceFileModuleMatch;
+    }
+    return false;
+}
+
 } // namespace
 
 ConventionRules loadConventionRules(const std::string& yamlPath) {
@@ -171,6 +200,22 @@ ConventionRules loadConventionRules(const std::string& yamlPath) {
                 (key == "reg_output_suffix" ? rules.regOutputSuffix : rules.combInputSuffix) = suffix;
             } else if (key == "require_sized_literals")
                 rules.requireSizedLiterals = flag();
+            else if (key == "prohibit_legacy_always")
+                rules.prohibitLegacyAlways = flag();
+            else if (key == "prohibit_anonymous_enums")
+                rules.prohibitAnonymousEnums = flag();
+            else if (key == "prohibit_two_state_types")
+                rules.prohibitTwoStateTypes = flag();
+            else if (key == "require_named_generate_blocks")
+                rules.requireNamedGenerateBlocks = flag();
+            else if (key == "enforce_reset_style")
+                rules.enforceResetStyle = flag();
+            else if (key == "require_unique_case")
+                rules.requireUniqueCase = flag();
+            else if (key == "require_case_default")
+                rules.requireCaseDefault = flag();
+            else if (key == "prohibit_wildcard_port_connections")
+                rules.prohibitWildcardPortConnections = flag();
             else if (key == "reject_digit_only_suffix")
                 rules.rejectDigitOnlySuffix = flag();
             else if (key == "max_line_length")
@@ -537,19 +582,16 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
     }
 
     // Round 38: surface ConnectionExtractor / scanner style observations.
-    // Rules that only make sense for lowRISC-style code run only when the
-    // convention YAML enables them, and the `_q` rule is reported once per
-    // register (the extractor sees every assignment, e.g. the reset and
-    // the update branch of the same always_ff).
+    // Each style rule runs only when the convention YAML enables it (see
+    // styleRuleEnabled), and the `_q` rule is reported once per register
+    // (the extractor sees every assignment, e.g. the reset and the update
+    // branch of the same always_ff).
     using Kind = StyleObservation::Kind;
     std::set<std::pair<std::string, std::string>> seenRegisters;
     for (const auto& obs : graph.styleObservations) {
-        if (obs.kind == Kind::MissingQSuffix &&
-            (rules_.regOutputSuffix.empty() || !seenRegisters.emplace(obs.scopePath, obs.name).second))
+        if (!styleRuleEnabled(obs.kind, rules_))
             continue;
-        if (obs.kind == Kind::MissingDSuffix && rules_.combInputSuffix.empty())
-            continue;
-        if (obs.kind == Kind::BareIntegerLiteral && !rules_.requireSizedLiterals)
+        if (obs.kind == Kind::MissingQSuffix && !seenRegisters.emplace(obs.scopePath, obs.name).second)
             continue;
 
         Issue issue;

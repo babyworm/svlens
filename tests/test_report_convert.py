@@ -2,11 +2,13 @@ import ast
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -131,6 +133,26 @@ class SvlensCwdTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout)[0]["path"], "rtl/x.sv")
         self.assertEqual(stderr, "")
 
+    def test_relative_svlens_cwd_is_relative_to_the_current_directory(self):
+        report = self.repo / "build" / "connect_report.json"
+        report.write_text(json.dumps(self.conn))
+        elsewhere = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, elsewhere)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(elsewhere)
+        status, stdout, stderr = run_main("--conn", report, "--repo-root", self.repo,
+                                          "--svlens-cwd", "build",
+                                          "--format", "pr-comments-json")
+        self.assertEqual((status, json.loads(stdout)), (0, []))
+        self.assertIn(f"resolved against --svlens-cwd {Path.cwd() / 'build'}", stderr)
+        self.assertIn("relative to the current directory, not to --repo-root", stderr)
+
+        os.chdir(self.repo)
+        status, stdout, stderr = run_main("--conn", report, "--svlens-cwd", "build",
+                                          "--format", "pr-comments-json")
+        self.assertEqual(json.loads(stdout)[0]["path"], "rtl/x.sv")
+        self.assertEqual(stderr, "")
+
 
 class InfoCrossingTests(unittest.TestCase):
     """Recognized synchronizers are not alerts (rs-08)."""
@@ -222,6 +244,17 @@ class CliErrorTests(unittest.TestCase):
         self.assertIn("is a directory", stderr)
         self.assertIn("cdc_report.json", stderr)
 
+    def test_non_utf8_input_is_a_clear_error(self):
+        binary = self.work / "binary.json"
+        binary.write_bytes(b"\xff\xfe")
+        status, _, stderr = run_main("--conn", binary)
+        self.assertEqual(status, 2)
+        self.assertIn("is not a UTF-8 JSON report", stderr)
+        self.assertIn("connect_report.json", stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(len([line for line in stderr.splitlines()
+                              if "error:" in line]), 1)
+
     def test_invalid_json_is_a_clear_error(self):
         bad = self.work / "bad.json"
         bad.write_text("{")
@@ -257,12 +290,40 @@ class PythonVersionTests(unittest.TestCase):
                       python_version_error((3, 9, 18, "final", 0)))
         self.assertIsNone(python_version_error((3, 10, 0)))
 
-    def test_script_parses_with_python_3_8_grammar(self):
+    SOURCE_PATH = SCRIPTS / "report_convert.py"
+
+    def test_script_compiles_on_python_3_6(self):
         # The version check can only run if older interpreters can compile
-        # the script, so it must not use 3.10-only syntax.
-        source = (SCRIPTS / "report_convert.py").read_text()
-        ast.parse(source, feature_version=(3, 8))
-        self.assertIn("from __future__ import annotations", source)
+        # the script: no 3.7+ syntax, and no "from __future__ import
+        # annotations", which is a compile error before Python 3.7.
+        tree = ast.parse(self.SOURCE_PATH.read_text(), feature_version=(3, 6))
+        futures = [alias.name for node in ast.walk(tree)
+                   if isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                   for alias in node.names]
+        self.assertEqual(futures, [])
+
+    def test_version_check_runs_before_any_3_10_only_code(self):
+        source = self.SOURCE_PATH.read_text()
+        tree = ast.parse(source)
+        gate = next(index for index, node in enumerate(tree.body)
+                    if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test))
+        # Annotations are evaluated at definition time; none may run before
+        # the check (PEP 604 unions and builtin generics fail on 3.6-3.9).
+        for node in tree.body[:gate]:
+            for inner in ast.walk(node):
+                self.assertNotIsInstance(inner, ast.AnnAssign)
+                if isinstance(inner, ast.arg):
+                    self.assertIsNone(inner.annotation, inner.arg)
+                if isinstance(inner, ast.FunctionDef):
+                    self.assertIsNone(inner.returns, inner.name)
+        namespace = {"__name__": "__main__"}
+        with mock.patch.object(sys, "version_info", (3, 6, 15, "final", 0)):
+            with self.assertRaises(SystemExit) as caught:
+                exec(compile(source, str(self.SOURCE_PATH), "exec"), namespace)
+        self.assertEqual(caught.exception.code,
+                         "report_convert.py requires Python 3.10 or newer (found 3.6.15)")
+        self.assertNotIn("PathMapper", namespace)
+        self.assertNotIn("argparse", namespace)
 
     def test_help_states_the_python_requirement(self):
         status, stdout, _ = run_main("--help")
@@ -270,6 +331,7 @@ class PythonVersionTests(unittest.TestCase):
         self.assertIn("Requires Python 3.10 or newer", stdout)
         self.assertIn("--svlens-cwd", stdout)
         self.assertIn("--include-info", stdout)
+        self.assertIn("relative to the current directory", stdout)
 
 
 if __name__ == "__main__":

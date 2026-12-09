@@ -3,16 +3,32 @@
 Requires Python 3.10 or newer.
 """
 
-from __future__ import annotations
-
-import argparse
-import json
-import os
-import re
+# The version check comes first so that Python 3.6-3.9 print a clear message
+# instead of failing on 3.10-only code. Everything up to the check must run
+# on 3.6, and the whole file must still parse there: no
+# "from __future__ import annotations" (3.7+), no walrus or match statements.
+# Annotations below the check are evaluated only on 3.10+.
 import sys
-from pathlib import Path
 
 MIN_PYTHON = (3, 10)
+
+
+def python_version_error(version):
+    """Return the error message for an interpreter older than MIN_PYTHON."""
+    if tuple(version[:2]) >= MIN_PYTHON:
+        return None
+    found = ".".join(str(part) for part in version[:3])
+    return f"report_convert.py requires Python 3.10 or newer (found {found})"
+
+
+if __name__ == "__main__" and python_version_error(sys.version_info):
+    sys.exit(python_version_error(sys.version_info))
+
+import argparse  # noqa: E402 -- imported after the version check on purpose
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 CONN_LEVEL = {"ERROR": "error", "WARN": "warning", "INFO": "note"}
 CDC_LEVEL = {"VIOLATION": "error", "CAUTION": "warning",
@@ -28,8 +44,12 @@ EPILOG = """\
 paths:
   svlens writes report file paths relative to the directory it ran in. They
   are resolved against --svlens-cwd (default: --repo-root) and made relative
-  to --repo-root. A location outside --repo-root gets no SARIF or PR-comment
-  file location, and a warning is printed.
+  to --repo-root. A relative --svlens-cwd, like every other path option, is
+  relative to the current directory, not to --repo-root: from the
+  repository root, --svlens-cwd build works; from anywhere else, pass an
+  absolute path such as --svlens-cwd /path/to/repo/build. A location
+  outside --repo-root gets no SARIF or PR-comment file location, and a
+  warning is printed.
 
 CDC categories:
   VIOLATION, CAUTION, and CONVENTION crossings are emitted. INFO crossings
@@ -38,13 +58,6 @@ CDC categories:
 
 Errors (unreadable or mismatched reports, unwritable --output) exit 2.
 """
-
-
-def python_version_error(version: tuple[int, ...]) -> str | None:
-    if tuple(version[:2]) >= MIN_PYTHON:
-        return None
-    found = ".".join(str(part) for part in version[:3])
-    return f"report_convert.py requires Python 3.10 or newer (found {found})"
 
 
 class PathMapper:
@@ -320,6 +333,9 @@ def load_report(parser: argparse.ArgumentParser, flag: str, path: Path,
                      f"e.g. {path / _REPORT_NAMES[expected].split()[0]}")
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        parser.error(f"{flag} {path} is not a UTF-8 JSON report (invalid byte at "
+                     f"offset {error.start}); pass the {_REPORT_NAMES[expected]}")
     except OSError as error:
         parser.error(f"cannot read {flag} {path}: {error.strerror or error}")
     try:
@@ -353,7 +369,9 @@ def main(argv: list[str] | None = None) -> None:
                              "(default: current directory)")
     parser.add_argument("--svlens-cwd", type=Path, default=None,
                         help="directory svlens ran in; relative report paths are "
-                             "resolved against it (default: --repo-root)")
+                             "resolved against it (default: --repo-root). A "
+                             "relative value is relative to the current directory, "
+                             "not to --repo-root")
     parser.add_argument("--include-info", action="store_true",
                         help="also emit INFO CDC crossings, such as recognized synchronizers")
     parser.add_argument("--max-items", type=int, default=50)
@@ -375,10 +393,16 @@ def main(argv: list[str] | None = None) -> None:
     else:
         output = to_pr_comment(conn, cdc, args.max_items, paths, args.include_info)
     if paths.outside:
+        if args.svlens_cwd is None:
+            hint = ("if svlens ran in another directory, pass that directory with "
+                    "--svlens-cwd")
+        else:
+            hint = ("relative report paths were resolved against --svlens-cwd "
+                    f"{os.path.abspath(args.svlens_cwd)} (a relative --svlens-cwd is "
+                    "relative to the current directory, not to --repo-root)")
         print(f"report_convert.py: warning: {paths.outside} finding location(s) are "
               f"outside --repo-root {args.repo_root}, so they have no repository path; "
-              "if svlens ran in another directory, pass that directory with "
-              "--svlens-cwd", file=sys.stderr)
+              f"{hint}", file=sys.stderr)
     if args.output:
         try:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -390,7 +414,4 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    version_error = python_version_error(sys.version_info)
-    if version_error:
-        sys.exit(version_error)
     main()

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include "ConnCli.h"
 #include "CdcCli.h"
 #include "CommonCli.h"
@@ -140,9 +141,28 @@ TEST_CASE("ConnCli parser: repeated single-value options are parse errors", "[cl
                              "--fail-on", "--trace", "--depth"}) {
         const std::string value = std::string(flag) == "--depth" ? "1" : "x";
         auto opts = parseConn({"--top", "t", flag, value.c_str(), flag, value.c_str()});
-        CHECK(opts.parseError == std::string(flag) + " given more than once");
+        // The hint covers `svlens all`, which passes conn both --format and --conn-format.
+        const std::string name(flag);
+        CHECK(opts.parseError == name + " given more than once (in 'svlens all', use either " + name + " or --conn-" +
+                                     name.substr(2) + ", not both)");
     }
     CHECK(parseConn({"--top", "t", "-o", "a", "--output", "b"}).parseError == "-o/--output given more than once");
+}
+
+// Review follow-up (conn-01): `--expect "$SPEC"` with SPEC unset used to run
+// as if --expect were absent, so the connectivity gate failed open.
+TEST_CASE("ConnCli parser: an empty option value is a missing value", "[cli][conn][conn-01]") {
+    for (const char* flag : {"--format", "--diff", "--expect", "--waiver", "--convention", "--user-rules", "--fail-on",
+                             "--trace", "--depth", "-o", "--output"}) {
+        std::vector<std::string> compilationArgs;
+        auto opts = parseConn({"--top", "t", flag, "", "a.sv"}, &compilationArgs);
+        const std::string name = std::string(flag) == "-o" || std::string(flag) == "--output" ? "-o/--output" : flag;
+        CHECK(opts.parseError == name + " requires a value (got an empty string)");
+        CHECK_FALSE(connect::validateConnOptions(opts));
+        // The empty string is consumed, not handed to slang as a file name.
+        CHECK(std::find(compilationArgs.begin(), compilationArgs.end(), "") == compilationArgs.end());
+    }
+    CHECK(parseConn({"--top", ""}).parseError == "--top requires a value (got an empty string)");
 }
 
 TEST_CASE("ConnCli parser: new gating options and slang pass-through", "[cli][conn][conn-03]") {

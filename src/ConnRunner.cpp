@@ -139,7 +139,14 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
     };
     std::set<std::string> seen;
     auto once = [&](const std::string& name) {
-        if (!seen.insert(name).second)
+        if (seen.insert(name).second)
+            return;
+        // `svlens all` hands conn both a common option and its --conn-*
+        // form, so say how to fix that case too.
+        if (name.starts_with("--"))
+            fail(fmt::format("{} given more than once (in 'svlens all', use either {} or --conn-{}, not both)", name,
+                             name, name.substr(2)));
+        else
             fail(fmt::format("{} given more than once", name));
     };
     // The next argument is the value unless it is missing or is itself an
@@ -153,7 +160,14 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             fail(fmt::format("{} requires a value", flag));
             return std::nullopt;
         }
-        return std::string(argv[++i]);
+        // An empty value (`--expect "$SPEC"` with SPEC unset) is a missing
+        // value, not "option off": failing open would skip the check.
+        std::string text = argv[++i];
+        if (text.empty()) {
+            fail(fmt::format("{} requires a value (got an empty string)", flag));
+            return std::nullopt;
+        }
+        return text;
     };
     // Single-value options: reject repeats instead of silently keeping the last.
     auto single = [&](const std::string& flag, int& i, std::string& dst) {

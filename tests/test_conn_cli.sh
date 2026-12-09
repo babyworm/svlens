@@ -51,7 +51,15 @@ PY
 expect_error "missing --format value" "--format requires a value" "$SV" --top $TOP --format
 expect_error "option taken as value" "--waiver requires a value" "$SV" --top $TOP --waiver --format json
 expect_error "non-integer depth" "--depth requires an integer >= -1, got 'abc'" "$SV" --top $TOP --depth abc
-expect_error "duplicate format" "--format given more than once" "$SV" --top $TOP --format json --format md
+expect_error "duplicate format" \
+    "--format given more than once (in 'svlens all', use either --format or --conn-format, not both)" \
+    "$SV" --top $TOP --format json --format md
+# An empty value (an unset "$VAR") is a missing value, not "option off".
+for opt in --expect --waiver --diff --user-rules --convention --depth --trace --format --fail-on; do
+    expect_error "empty $opt" "$opt requires a value (got an empty string)" "$SV" --top $TOP "$opt" ""
+done
+expect_error "empty --top" "--top requires a value (got an empty string)" "$SV" --top ""
+expect_error "empty -o" "-o/--output requires a value (got an empty string)" "$SV" --top $TOP -o ""
 expect_error "duplicate waiver" "--waiver given more than once" "$SV" --top $TOP --waiver a.yaml --waiver b.yaml
 expect_error "invalid format" "invalid --format 'xml'" "$SV" --top $TOP --format xml
 expect_error "invalid fail-on" "invalid --fail-on 'bogus'" "$SV" --top $TOP --fail-on bogus

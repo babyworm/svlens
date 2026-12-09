@@ -20,6 +20,10 @@ struct ValueRef {
     // constants are different values (a branch choosing between them is a
     // mux). Not part of canonical(): every constant is the "__const" source.
     std::string literal;
+    // Index into TransformGraph::unsupported_events that explains why an
+    // approximate reference is approximate (e.g. an unpacked struct
+    // member); -1 otherwise. A cone that reads the reference reaches it.
+    int32_t unsupported_event = -1;
 
     std::string canonical() const {
         if (selector.empty()) return hier_path;
@@ -112,9 +116,9 @@ struct TransformNode {
 struct UnsupportedEvent {
     std::string kind;        // e.g. "procedural_block", "for_loop_too_large"
     std::string source_loc;  // "file:line" of the construct
-    // Human-readable description. Once the roots are known, the extractor
-    // appends the location and the affected roots ("... at f.sv:12;
-    // affects roots: output:y"), because report writers print only this.
+    // Human-readable description. Once the roots are known,
+    // finishUnsupportedDetail appends the location and the affected roots
+    // ("... at f.sv:12; affects roots: output:y").
     std::string detail;
     // Roots whose cone reaches this construct, as "<root_kind>:<root_id>".
     std::vector<std::string> roots;

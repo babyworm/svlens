@@ -31,6 +31,9 @@ struct ConeSummary {
     // --max-depth.
     bool approximate = false;
     bool depth_limited = false;
+    // The first node --max-depth left out (nearest the root), -1 when the
+    // cone was not cut. Its source_loc says where the cut happened.
+    int32_t depth_cut_node = -1;
 
     // Nodes belonging to this cone (indices into TransformGraph::nodes),
     // nearest to the root first.
@@ -39,6 +42,13 @@ struct ConeSummary {
     // Source signals (primary inputs and register outputs) feeding the
     // cone, in discovery order.
     std::vector<std::string> signal_chain;
+
+    // The register outputs (FF Q hier paths) among those sources, in
+    // discovery order; the root itself when it is a register output.
+    std::vector<std::string> source_ffs;
+    // The source_ffs that reach the root through at least one logic level
+    // on some path; the others reach it through wiring only.
+    std::unordered_set<std::string> source_ffs_through_logic;
 
     // Indices into TransformGraph::unsupported_events reached by the cone.
     std::vector<uint32_t> unsupported_events;
@@ -67,5 +77,9 @@ private:
 // Records, on every unsupported event, the roots whose full cone reaches it,
 // and folds the location and those roots into the event detail.
 void annotateUnsupportedRoots(TransformGraph& graph);
+
+// Sorts and dedupes evt.roots and appends " at <source_loc>; affects roots:
+// <kind>:<id>, ..." to evt.detail (at most 10 roots are named there).
+void finishUnsupportedDetail(UnsupportedEvent& evt);
 
 } // namespace metrics

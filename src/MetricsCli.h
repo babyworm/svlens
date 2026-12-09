@@ -5,6 +5,7 @@
 #include <charconv>
 #include <fmt/core.h>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,7 +17,7 @@ struct MetricsCliOptions {
     std::string outputDir = "./metrics_reports";
     std::string format = "json"; // json | md | all ("both" is an alias of "all")
     std::string roots = "all"; // outputs | ffd | all
-    int maxDepth = 256;
+    int maxDepth = 65536; // logic levels; far above --max-for-unroll chains
     bool normalizeBitLanes = true;
     int laneMinWidth = 2;
     int maxForUnroll = 1024;
@@ -67,7 +68,8 @@ inline void printMetricsUsage() {
         "\n\n"
         "Metrics-specific:\n"
         "  --roots outputs|ffd|all        Root selection (default: all)\n"
-        "  --max-depth <N>                Backward traversal depth limit, N >= 1 (default: 256)\n"
+        "  --max-depth <N>                Cut cones more than N logic levels deep, N >= 1\n"
+        "                                 (default: 65536)\n"
         "  --normalize-bit-lanes          Enable repeated bit-lane normalization (default)\n"
         "  --no-normalize-bit-lanes       Disable repeated bit-lane normalization\n"
         "  --lane-min-width <N>           Minimum width for lane grouping, N >= 1 (default: 2)\n"
@@ -103,28 +105,43 @@ inline void printMetricsUsage() {
         "       report write failure. Nothing is analyzed or written after a usage error.\n\n"
         "Limitations:\n"
         "  Cones follow continuous assigns, input/output/inout port connections (also\n"
-        "  of instance arrays), generate blocks, always_comb / always @* / always @(a or\n"
-        "  b), always_ff / always @(edge) blocks: if/else and casez/casex become mux\n"
-        "  chains, a case whose items are distinct constants one N-input mux, and for\n"
-        "  loops with elaboration-time bounds are unrolled up to --max-for-unroll\n"
-        "  iterations.\n"
+        "  of instance arrays; an inout connected to a concatenation is linked slice by\n"
+        "  slice), generate blocks, always_comb / always @* / always @(a or b),\n"
+        "  always_ff / always @(edge) blocks: if/else and casez/casex become mux chains,\n"
+        "  a case whose items are distinct constants one N-input mux, and for loops\n"
+        "  with elaboration-time bounds are unrolled up to --max-for-unroll iterations.\n"
+        "  Function calls are inlined when the function has only input arguments,\n"
+        "  returns only at its end, assigns only its own variables (also through the\n"
+        "  subroutines it calls) and is declared in the calling module, a package or\n"
+        "  $unit (not in an interface); one outermost call inlines at most 65536 nodes\n"
+        "  and calls. A task or function called as a statement that writes no signal\n"
+        "  is ignored.\n"
         "  A register's ff_d root is named after the register: a '<=' target of a\n"
         "  register block, or an '=' target whose held value is read. A synchronous\n"
         "  reset or an enable is a mux select; an asynchronous reset branch is not part\n"
         "  of the cone. Variables of unnamed begin/end blocks are named\n"
         "  unnamedblk<N>.<var>.\n"
+        "  raw_node_count counts nodes as written: a case of distinct constant items is\n"
+        "  one mux node however many items it has, while the same mux written as nested\n"
+        "  ?: is one node per ?:. logic_depth_est and gate_cost_proxy are the same for\n"
+        "  both forms.\n"
         "  logic_depth_est counts logic levels only (an N-input mux counts ceil(log2 N));\n"
         "  wiring (assigns, port connections, selects, concatenations, casts) adds none.\n"
         "  --max-depth N counts the same levels: logic more than N levels from the root\n"
         "  is cut, so a long unrolled chain needs a limit above its depth.\n"
         "  normalized_transform_count collapses nodes that differ only in bit-lane or\n"
-        "  generate/instance-array index; separately named instances do not collapse.\n"
-        "  Approximate (lower-bound) cones: function and task calls (not inlined),\n"
-        "  always_latch, while/repeat/foreach loops, for loops over --max-for-unroll or\n"
-        "  with run-time bounds, a sensitivity list that misses a signal the block\n"
-        "  reads, interface and hierarchical references, unpacked struct members, and\n"
-        "  cones cut by --max-depth. unsupported[] examples give file:line and the\n"
-        "  affected roots (a --max-depth cut is shown only by approximate).\n\n"
+        "  generate/instance-array index, when no lane reads another lane's result: a\n"
+        "  serial chain built with generate does not collapse, and separately named\n"
+        "  instances do not either. analysis.repeated_lane_groups is the sum of the\n"
+        "  roots' repeated_lane_group_count.\n"
+        "  Approximate (lower-bound) cones: calls of functions that are not inlined,\n"
+        "  system functions and task calls, always_latch, while/repeat/foreach loops,\n"
+        "  for loops over --max-for-unroll or with run-time bounds, a sensitivity list\n"
+        "  that misses a signal the block reads, interface and hierarchical references,\n"
+        "  unpacked struct members, inout nets that cannot be linked slice by slice, and\n"
+        "  cones cut by --max-depth (kind depth_limit). Every approximate root is named\n"
+        "  by an unsupported[] entry; its examples give file:line and the affected\n"
+        "  roots.\n\n"
         "Notes:\n"
         "  Run 'svlens help conn' or 'svlens help cdc' for other analysis modes.\n"
         "  Schema: docs/schema/metrics_report.md\n\n";
@@ -171,7 +188,7 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         {"--roots", &opts.roots},
         {"--baseline", &opts.baselineFile},
     };
-    std::map<std::string, std::string, std::less<>> given;
+    std::set<std::string, std::less<>> given; // value options seen so far
 
     auto fail = [&opts](std::string message) {
         if (opts.parseError.empty()) opts.parseError = std::move(message);
@@ -203,10 +220,9 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                 continue;
             }
             ++i;
-            if (auto [prev, inserted] = given.emplace(std::string(name), std::string(value));
-                !inserted) {
-                fail(fmt::format("{} was given more than once ('{}' and '{}')", name,
-                                 prev->second, value));
+            if (!given.emplace(std::string(name)).second) {
+                fail(fmt::format("{} given more than once",
+                                 name == "--output" ? std::string_view("-o/--output") : name));
                 continue;
             }
             if (numeric) {

@@ -9,6 +9,9 @@
 //   partial_read  z: raw 2, source_inputs 2 (a, b)
 //   bits_apart    y1 = m[1] reads only b: source_inputs 1
 //                 z  = m reads both bits: source_inputs 2
+//   parts_cover   t[3:0] and t[7:4] cover t, so y = t + 1 does not read t
+//                 from before the block: exact, raw 5, source_inputs 2
+//                 (a, b), and @(a or b) misses nothing
 
 module readback_loop (
     input  logic [7:0] a, b, c,
@@ -61,5 +64,17 @@ module bits_apart (
         m[1] = b;
         y1 = m[1];
         z = m;
+    end
+endmodule
+
+module parts_cover (
+    input  logic [7:0] a, b,
+    output logic [7:0] y
+);
+    logic [7:0] t;
+    always @(a or b) begin
+        t[3:0] = a[3:0];
+        t[7:4] = b[7:4];
+        y = t + 8'd1;
     end
 endmodule

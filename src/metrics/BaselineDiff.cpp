@@ -313,7 +313,7 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
     std::error_code ec;
     auto st = fs::status(path, ec);
     if (st.type() == fs::file_type::not_found) {
-        error = "file does not exist";
+        error = "cannot open file";
         return false;
     }
     if (ec) {
@@ -381,11 +381,22 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         return false;
     }
 
+    // Roots are matched on (root_kind, root_id), so each must be listed
+    // once. Reports of svlens 0.3.x named roots by leaf signal and could
+    // repeat an id ('nxt' in two instances, '__unknown').
     out.roots.reserve(roots->items.size());
+    std::map<std::string, size_t> seen; // rootKey -> index
     for (size_t i = 0; i < roots->items.size(); ++i) {
         RootMetrics r;
         if (!readRoot(roots->items[i], i, r, error)) {
             error = "not a metrics report (" + error + ")";
+            return false;
+        }
+        if (auto [it, fresh] = seen.emplace(rootKey(r), i); !fresh) {
+            error = "roots[" + std::to_string(it->second) + "] and roots[" + std::to_string(i) +
+                    "] are both " + r.root_kind + " '" + r.root_id +
+                    "', so roots cannot be matched; this baseline was written by an older "
+                    "svlens (0.3.x names roots by leaf signal), regenerate it with this version";
             return false;
         }
         out.roots.push_back(std::move(r));
@@ -431,8 +442,8 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
     result.has_baseline = true;
     result.baseline_path = baseline.path;
 
-    // key -> baseline roots with that key, in report order. Repeated keys
-    // (same kind and id) are paired with current roots by occurrence.
+    // key -> baseline roots with that key. A loaded baseline lists each key
+    // once; repeated keys would be paired with current roots by occurrence.
     std::map<std::string, std::vector<const RootMetrics*>> pending;
     for (auto& br : baseline.roots)
         pending[rootKey(br)].push_back(&br);

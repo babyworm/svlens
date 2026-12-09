@@ -204,7 +204,11 @@ rmdir "$WORK/gone/d"
 "$SVLENS" conn -f "$WORK/gone.f" --top w -o "$WORK/out_gone" > /dev/null 2> "$WORK/err"
 RC=$?
 [ "$RC" -ne 134 ] || fail "deleted current directory: svlens aborted"
-expect_error "deleted current directory" "missing.sv': No such file or directory"
+[ "$RC" -eq 255 ] || fail "deleted current directory: exit $RC, want 255"
+# slang needs the current directory, so the run stops with that cause
+# (it used to print slang's "filesystem error: cannot get current path").
+expect_error "deleted current directory" \
+    "svlens conn: error: current directory is not accessible: No such file or directory"
 cd "$WORK" || fail "cd $WORK"
 echo "PASS: a deleted current directory does not crash the filelist reader"
 

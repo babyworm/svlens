@@ -324,5 +324,21 @@ rc=$?
 set -e
 [ "$rc" -eq 255 ] || { cat "$W/gone.err" >&2; fail "deleted cwd: exit $rc, want 255"; }
 grep -q "^svlens conn: error: " "$W/gone.err" || { cat "$W/gone.err" >&2; fail "deleted cwd: message"; }
+# It says what is wrong (it used to be slang's "filesystem error: cannot
+# get current path"), in every mode, and help still works there.
+for mode in conn cdc metrics all; do
+    mkdir -p "$W/gone_$mode"
+    set +e
+    (cd "$W/gone_$mode" && rmdir "$W/gone_$mode" &&
+        "$BIN" "$mode" "$REPO/$MS_SV" --top missing_sync -o "$W/gone_out_$mode" >/dev/null 2>"$W/gone_$mode.err")
+    rc=$?
+    set -e
+    [ "$rc" -eq 255 ] || { cat "$W/gone_$mode.err" >&2; fail "deleted cwd ($mode): exit $rc, want 255"; }
+    grep -qx "svlens $mode: error: current directory is not accessible: No such file or directory" \
+        "$W/gone_$mode.err" || { cat "$W/gone_$mode.err" >&2; fail "deleted cwd ($mode): message"; }
+    absent "$W/gone_out_$mode"
+done
+mkdir -p "$W/gone_help"
+(cd "$W/gone_help" && rmdir "$W/gone_help" && "$BIN" conn --help >/dev/null) || fail "deleted cwd: --help failed"
 
 echo "all mode CLI contract: OK"

@@ -570,6 +570,11 @@ TEST_CASE("CdcRunner: --sync-stages=3 turns a 2-FF chain into a VIOLATION",
     CHECK(body.find("\"cautions\": 0") != std::string::npos);
     CHECK(body.find("\"sync_type\": \"two_ff\"") != std::string::npos);
     CHECK(body.find("--sync-stages 3") != std::string::npos);
+
+    // Values below 2 are a usage error, not a silently weaker requirement.
+    cdccli::CdcCliOptions opts1 = opts3;
+    opts1.syncStages = 1;
+    CHECK(cdccli::runCdcWithCompilation(session.compilation(), opts1) == 255);
 }
 
 TEST_CASE("CdcRunner: --ignore-gated suppresses Low-severity gated entries",

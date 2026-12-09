@@ -41,9 +41,6 @@ public:
     void setSafeMuxCells(const std::unordered_set<std::string>& names) {
         safe_mux_cells_ = names;
     }
-    void setSafeSyncCells(const std::unordered_set<std::string>& names) {
-        safe_sync_cells_ = names;
-    }
 
     /// Run full clock tree analysis
     void analyze();
@@ -74,7 +71,6 @@ private:
     ClockDatabase& clock_db_;
     std::optional<SdcConstraints> sdc_;
     std::unordered_set<std::string> safe_mux_cells_;
-    std::unordered_set<std::string> safe_sync_cells_;
     size_t skipped_sdc_relationship_groups_ = 0;
 
     // ── Phase 1a: Source identification ──

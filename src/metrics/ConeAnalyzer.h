@@ -13,9 +13,10 @@ namespace metrics {
 struct ConeSummary {
     ValueRef root;
     uint32_t raw_node_count = 0;
-    // Longest chain of logic operations (operators, muxes, compares, calls)
-    // from any cone source to the root. Wiring (assign/port aliases,
-    // slices, concatenations, replications, casts) adds no depth.
+    // Longest chain of logic levels (operators, muxes, compares, calls)
+    // from any cone source to the root; a mux over N data inputs counts
+    // ceil(log2 N). Wiring (assign/port aliases, slices, concatenations,
+    // replications, casts) adds no depth.
     uint32_t logic_depth_est = 0;
     uint32_t max_fanout = 0;
     uint64_t gate_cost_proxy = 0;
@@ -45,8 +46,10 @@ struct ConeSummary {
 
 class ConeAnalyzer {
 public:
-    // maxDepth bounds how many transform nodes the backward traversal
-    // follows from the root; a cone cut by it is marked approximate.
+    // maxDepth bounds the backward traversal in logic levels (the unit of
+    // logic_depth_est, wiring counting 0): logic more than maxDepth levels
+    // from the root on its shortest path is left out, and the cone is
+    // marked approximate and depth_limited.
     ConeAnalyzer(const TransformGraph& graph, int maxDepth);
 
     ConeSummary analyzeCone(const ValueRef& root);

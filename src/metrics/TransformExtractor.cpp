@@ -3,6 +3,7 @@
 #include "ConeAnalyzer.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <memory>
 #include <system_error>
@@ -31,6 +32,7 @@
 #include <slang/ast/symbols/VariableSymbols.h>
 #include <slang/ast/types/AllTypes.h>
 #include <slang/ast/types/Type.h>
+#include <slang/syntax/SyntaxNode.h>
 
 namespace metrics {
 
@@ -38,11 +40,12 @@ namespace ast = slang::ast;
 
 namespace {
 
-ValueRef constRef() {
+ValueRef constRef(std::string literal) {
     ValueRef ref;
     ref.hier_path = "__const";
     ref.base_name = "__const";
     ref.kind = ValueRef::Const;
+    ref.literal = std::move(literal);
     return ref;
 }
 
@@ -124,6 +127,37 @@ void collectEdgeSignals(const ast::TimingControl& timing,
     }
 }
 
+// Index range [lo, hi] of the first dimension of a selector ("[7:0]",
+// "[3]", "[3][2]" -> [3, 3]); nullopt when it is not constant ("[?]").
+std::optional<std::pair<int64_t, int64_t>> firstDimRange(const std::string& sel) {
+    const size_t close = sel.find(']');
+    if (sel.empty() || sel.front() != '[' || close == std::string::npos)
+        return std::nullopt;
+    const std::string body = sel.substr(1, close - 1);
+    const size_t colon = body.find(':');
+    auto parse = [](std::string_view text) -> std::optional<int64_t> {
+        int64_t v = 0;
+        auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+        if (ec != std::errc() || ptr != text.data() + text.size() || text.empty())
+            return std::nullopt;
+        return v;
+    };
+    const auto a = parse(std::string_view(body).substr(0, colon));
+    const auto b = colon == std::string::npos ? a : parse(std::string_view(body).substr(colon + 1));
+    if (!a || !b)
+        return std::nullopt;
+    return std::make_pair(std::min(*a, *b), std::max(*a, *b));
+}
+
+// Whether two part selectors of one signal may share bits.
+bool mayOverlap(const std::string& x, const std::string& y) {
+    const auto rx = firstDimRange(x);
+    const auto ry = firstDimRange(y);
+    if (!rx || !ry)
+        return true;
+    return rx->first <= ry->second && ry->first <= rx->second;
+}
+
 bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Symbol*>& symbols) {
     switch (expr.kind) {
         case ast::ExpressionKind::NamedValue: {
@@ -155,6 +189,9 @@ TransformGraph TransformExtractor::extract() {
     tempCounter_ = 0;
     ffQ_.clear();
     ffNext_.clear();
+    seqBlocking_.clear();
+    unknownConstCounter_ = 0;
+    unnamedBlockNames_.clear();
     pendingLoopVars_.clear();
 
     const ast::InstanceSymbol* topInst = nullptr;
@@ -185,6 +222,7 @@ TransformGraph TransformExtractor::extract() {
     }
 
     visitScope(topInst->body, "");
+    resolveBlockingRegisters();
     finalizeFlipFlops();
     keyReadsAtWriteGranularity();
     annotateUnsupportedRoots(graph_);
@@ -259,7 +297,8 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
 
     // Port connections join the parent's cones to the child's: an input
     // port is driven by its actual expression, an output port drives its
-    // actual signal. Interface ports are not linked.
+    // actual signal, and an inout port is linked both ways. Interface
+    // ports are not linked.
     for (auto* conn : inst.getPortConnections()) {
         if (!conn)
             continue;
@@ -269,6 +308,11 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
         const ast::Expression* actual = conn->getExpression();
         if (!actual || actual->bad())
             continue;
+        const auto dir = port->direction;
+        if (dir != ast::ArgumentDirection::In && dir != ast::ArgumentDirection::Out &&
+            dir != ast::ArgumentDirection::InOut)
+            continue;
+        const bool inout = dir == ast::ArgumentDirection::InOut;
 
         ValueRef inner;
         inner.hier_path = symbolPath(*port->internalSymbol, childPath);
@@ -276,23 +320,24 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
         const uint32_t width = port->getType().getBitWidth();
         const std::string loc = sourceLoc(*actual);
 
-        if (port->direction == ast::ArgumentDirection::In) {
+        const ast::Expression* lhs = actual;
+        if (lhs->kind == ast::ExpressionKind::Assignment)
+            lhs = &lhs->as<ast::AssignmentExpression>().left();
+
+        if (dir != ast::ArgumentDirection::Out) {
             TransformNode node;
             node.op_kind = TransformNode::Alias;
-            node.op_detail = "port_in";
-            node.inputs.push_back(decomposeExpr(*actual, parentPath));
+            node.op_detail = inout ? "port_inout_in" : "port_in";
+            node.inputs.push_back(decomposeExpr(*lhs, parentPath));
             node.output = inner;
             node.bit_width = width;
             node.source_loc = loc;
             emit(std::move(node));
-            continue;
+            if (!inout)
+                continue;
         }
-        if (port->direction != ast::ArgumentDirection::Out)
-            continue;
 
-        const ast::Expression* lhs = actual;
-        if (lhs->kind == ast::ExpressionKind::Assignment)
-            lhs = &lhs->as<ast::AssignmentExpression>().left();
+        const std::string outDetail = inout ? "port_inout_out" : "port_out";
         if (lhs->kind == ast::ExpressionKind::Concatenation) {
             uint32_t offset = lhs->type->getBitWidth();
             for (auto* operand : lhs->as<ast::ConcatenationExpression>().operands()) {
@@ -300,7 +345,7 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
                 offset -= w;
                 TransformNode node;
                 node.op_kind = TransformNode::Alias;
-                node.op_detail = "port_out_slice[" + std::to_string(offset + w - 1) + ":" +
+                node.op_detail = outDetail + "_slice[" + std::to_string(offset + w - 1) + ":" +
                                  std::to_string(offset) + "]";
                 node.inputs.push_back(inner);
                 node.output = makeNamedRef(*operand, parentPath);
@@ -312,7 +357,7 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
         }
         TransformNode node;
         node.op_kind = TransformNode::Alias;
-        node.op_detail = "port_out";
+        node.op_detail = outDetail;
         node.inputs.push_back(inner);
         node.output = makeNamedRef(*lhs, parentPath);
         node.bit_width = width;
@@ -323,11 +368,38 @@ void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
     visitScope(inst.body, childPath);
 }
 
+std::string TransformExtractor::unnamedBlockSegment(const ast::Symbol& block) const {
+    // Variables declared in an unnamed begin/end (or fork/join) block are
+    // distinct from same-named ones elsewhere; the block is named like
+    // Verilator does: "unnamedblk<N>", N counting those blocks of its scope.
+    // Loop scopes get no segment: their variables are unrolled constants.
+    auto isBeginEnd = [](const ast::Symbol& s) {
+        using slang::syntax::SyntaxKind;
+        return s.kind == ast::SymbolKind::StatementBlock && s.name.empty() && s.getSyntax() &&
+               (s.getSyntax()->kind == SyntaxKind::SequentialBlockStatement ||
+                s.getSyntax()->kind == SyntaxKind::ParallelBlockStatement);
+    };
+    if (!isBeginEnd(block))
+        return {};
+    auto it = unnamedBlockNames_.find(&block);
+    if (it != unnamedBlockNames_.end())
+        return it->second;
+    const ast::Scope* parent = block.getParentScope();
+    if (!parent)
+        return {};
+    uint32_t n = 0;
+    for (auto& member : parent->members())
+        if (isBeginEnd(member))
+            unnamedBlockNames_[&member] = "unnamedblk" + std::to_string(++n);
+    it = unnamedBlockNames_.find(&block);
+    return it == unnamedBlockNames_.end() ? std::string() : it->second;
+}
+
 std::string TransformExtractor::symbolPath(const ast::Symbol& sym,
                                            const std::string& instPath) const {
     // Walk from the symbol up to the instance body that declares it. Named
-    // generate blocks, generate-array entries, named statement blocks and
-    // subroutines each contribute one segment.
+    // generate blocks, generate-array entries, statement blocks (named or
+    // not) and subroutines each contribute one segment.
     std::vector<std::string> parts{std::string(sym.name)};
     bool inInstance = false;
     std::string package;
@@ -357,6 +429,9 @@ std::string TransformExtractor::symbolPath(const ast::Symbol& sym,
             parts.push_back(block.getExternalName());
         } else if (!s.name.empty()) {
             parts.push_back(std::string(s.name));
+        } else if (s.kind == ast::SymbolKind::StatementBlock) {
+            if (std::string seg = unnamedBlockSegment(s); !seg.empty())
+                parts.push_back(std::move(seg));
         }
         scope = s.getParentScope();
     }
@@ -428,28 +503,77 @@ void TransformExtractor::processProceduralBlock(const ast::ProceduralBlockSymbol
     const ast::Statement& body = block.getBody();
     switch (block.procedureKind) {
         case PBK::AlwaysComb:
-            runProcedure(body, instPath, false, false);
+            runProcedure(body, instPath, false);
             return;
         case PBK::AlwaysFF:
-            runProcedure(body, instPath, true, false);
+            runProcedure(body, instPath, true);
             return;
         case PBK::Always: {
-            // always @(posedge clk ...) is a register block. always @* is
-            // combinational; an explicit level-sensitive list may not
-            // match synthesis, so its nodes are approximate.
-            if (body.kind == ast::StatementKind::Timed) {
-                auto& timing = body.as<ast::TimedStatement>().timing;
+            // always @(posedge clk ...) is a register block, always @* a
+            // combinational one. A level-sensitive list is analyzed as
+            // always @*; it is approximate only when it misses a signal the
+            // block reads (simulation would then differ from synthesis).
+            const ast::TimingControl* timing =
+                body.kind == ast::StatementKind::Timed ? &body.as<ast::TimedStatement>().timing
+                                                       : nullptr;
+            if (timing) {
                 std::vector<const ast::Symbol*> edges;
-                collectEdgeSignals(timing, edges);
+                collectEdgeSignals(*timing, edges);
                 if (!edges.empty()) {
-                    runProcedure(body, instPath, true, false);
+                    runProcedure(body, instPath, true);
                     return;
                 }
-                runProcedure(body, instPath, false,
-                             timing.kind != ast::TimingControlKind::ImplicitEvent);
+            }
+            const size_t firstNode = graph_.nodes.size();
+            const std::set<std::string> reads = runProcedure(body, instPath, false);
+            if (timing && timing->kind == ast::TimingControlKind::ImplicitEvent)
+                return;
+            std::set<std::string> listed;
+            std::vector<const ast::TimingControl*> pending{timing};
+            bool levelList = timing != nullptr;
+            while (!pending.empty() && levelList) {
+                const ast::TimingControl* t = pending.back();
+                pending.pop_back();
+                if (t->kind == ast::TimingControlKind::EventList) {
+                    for (auto* ev : t->as<ast::EventListControl>().events)
+                        if (ev)
+                            pending.push_back(ev);
+                } else if (t->kind == ast::TimingControlKind::SignalEvent) {
+                    const ast::Expression* e = &t->as<ast::SignalEventControl>().expr;
+                    while (e->kind == ast::ExpressionKind::Conversion)
+                        e = &e->as<ast::ConversionExpression>().operand();
+                    if (e->kind == ast::ExpressionKind::NamedValue)
+                        listed.insert(symbolPath(e->as<ast::NamedValueExpression>().symbol,
+                                                 instPath));
+                } else {
+                    levelList = false; // a delay or another kind of event control
+                }
+            }
+            const std::string loc = sourceLoc(block.location);
+            if (!levelList) {
+                markApproximateSince(
+                    firstNode, recordUnsupported("procedural_block",
+                                                 "always block without an @* or edge event "
+                                                 "control, analyzed as always @*",
+                                                 loc));
                 return;
             }
-            runProcedure(body, instPath, false, true);
+            constexpr size_t kMaxNamed = 5;
+            std::string missing;
+            size_t missed = 0;
+            for (auto& r : reads) {
+                if (listed.count(r) || ++missed > kMaxNamed)
+                    continue;
+                missing += missing.empty() ? r : ", " + r;
+            }
+            if (missed > kMaxNamed)
+                missing += ", ... (" + std::to_string(missed - kMaxNamed) + " more)";
+            if (missed)
+                markApproximateSince(
+                    firstNode, recordUnsupported("sensitivity_list",
+                                                 "sensitivity list misses " + missing +
+                                                     ", analyzed as always @*",
+                                                 loc));
             return;
         }
         default:
@@ -486,11 +610,20 @@ void TransformExtractor::processProceduralBlock(const ast::ProceduralBlockSymbol
     }
 }
 
-void TransformExtractor::runProcedure(const ast::Statement& body, const std::string& instPath,
-                                      bool sequential, bool approximate) {
+void TransformExtractor::markApproximateSince(size_t firstNode, uint32_t event) {
+    for (size_t i = firstNode; i < graph_.nodes.size(); ++i) {
+        auto& node = graph_.nodes[i];
+        node.approximate = true;
+        if (node.unsupported_event < 0)
+            node.unsupported_event = static_cast<int32_t>(event);
+    }
+}
+
+std::set<std::string> TransformExtractor::runProcedure(const ast::Statement& body,
+                                                       const std::string& instPath,
+                                                       bool sequential) {
     ProcContext ctx;
     ctx.sequential = sequential;
-    ctx.approximate = approximate;
     ProcContext* saved = proc_;
     proc_ = &ctx;
 
@@ -530,6 +663,7 @@ void TransformExtractor::runProcedure(const ast::Statement& body, const std::str
         execStatement(*stmt, instPath);
     proc_ = saved;
     commitProcedure(ctx);
+    return std::move(ctx.externalReads);
 }
 
 void TransformExtractor::execStatement(const ast::Statement& stmt, const std::string& instPath) {
@@ -685,6 +819,14 @@ void TransformExtractor::assignTarget(const ValueRef& target, const ValueRef& va
     entry.loc = loc;
     // In combinational blocks every assignment is visible to later reads.
     entry.blocking = blocking || !proc_->sequential;
+    // A whole-signal write replaces what earlier part writes left, so the
+    // part entries that remain always postdate the whole value.
+    if (target.selector.empty()) {
+        const std::string prefix = target.hier_path + "[";
+        auto it = proc_->state.lower_bound(prefix);
+        while (it != proc_->state.end() && it->first.compare(0, prefix.size(), prefix) == 0)
+            it = proc_->state.erase(it);
+    }
     proc_->state.insert_or_assign(target.canonical(), std::move(entry));
 }
 
@@ -697,6 +839,35 @@ const TransformExtractor::ProcTarget* TransformExtractor::readState(const ValueR
     return &it->second;
 }
 
+ValueRef TransformExtractor::readSignal(const ValueRef& ref, const ast::Expression& read,
+                                        const std::string& partSel) {
+    if (!proc_)
+        return ref;
+    const ProcTarget* whole = readState(ref);
+    std::vector<ValueRef> parts;
+    const std::string prefix = ref.hier_path + "[";
+    for (auto it = proc_->state.lower_bound(prefix);
+         it != proc_->state.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it)
+        if (it->second.blocking &&
+            (partSel.empty() || mayOverlap(partSel, it->second.target.selector)))
+            parts.push_back(it->second.value);
+    if (!whole)
+        proc_->externalReads.insert(ref.hier_path); // reads the value from before the block
+    if (parts.empty())
+        return whole ? whole->value : ref;
+
+    // Parts written after the last whole write (m = '0; m[i] = ...; y = m)
+    // override bits of the whole value: the read sees all of them.
+    TransformNode merge;
+    merge.op_kind = TransformNode::Concat;
+    merge.op_detail = "part_merge";
+    merge.inputs.push_back(whole ? whole->value : ref);
+    merge.inputs.insert(merge.inputs.end(), parts.begin(), parts.end());
+    merge.bit_width = read.type->getBitWidth();
+    merge.source_loc = sourceLoc(read);
+    return emitTemp(std::move(merge));
+}
+
 ValueRef TransformExtractor::holdValue(const ProcTarget& entry) const {
     // A path that does not assign the target keeps its current value: the
     // register output in a register block, the signal itself (a latch) in
@@ -704,35 +875,46 @@ ValueRef TransformExtractor::holdValue(const ProcTarget& entry) const {
     return entry.target;
 }
 
-void TransformExtractor::mergeBranches(const ValueRef& cond, const ProcState& before,
-                                       const ProcState& ifTrue, const ProcState& ifFalse,
+void TransformExtractor::mergeBranches(const ValueRef& select, const ProcState& before,
+                                       const std::vector<const ProcState*>& arms,
                                        const std::string& muxDetail, const std::string& loc) {
     std::set<std::string> keys;
-    for (auto& [k, _] : ifTrue) keys.insert(k);
-    for (auto& [k, _] : ifFalse) keys.insert(k);
+    for (const ProcState* arm : arms)
+        for (auto& [k, _] : *arm)
+            keys.insert(k);
 
     for (auto& key : keys) {
-        auto tIt = ifTrue.find(key);
-        auto fIt = ifFalse.find(key);
-        const ProcTarget& any = tIt != ifTrue.end() ? tIt->second : fIt->second;
+        const ProcTarget* any = nullptr;
+        for (const ProcState* arm : arms) {
+            if (auto it = arm->find(key); it != arm->end()) {
+                any = &it->second;
+                break;
+            }
+        }
         auto valueIn = [&](const ProcState& branch) -> ValueRef {
             if (auto it = branch.find(key); it != branch.end())
                 return it->second.value;
             if (auto it = before.find(key); it != before.end())
                 return it->second.value;
-            return holdValue(any);
+            return holdValue(*any);
         };
-        ProcTarget merged = any;
-        const ValueRef vt = valueIn(ifTrue);
-        const ValueRef vf = valueIn(ifFalse);
-        if (vt == vf) {
-            merged.value = vt;
+        ProcTarget merged = *any;
+        std::vector<ValueRef> values;
+        for (const ProcState* arm : arms)
+            values.push_back(valueIn(*arm));
+        // Equal only when both are the same signal or the same constant
+        // value: arms assigning 1'b1 and 1'b0 still need the mux.
+        const bool same = std::all_of(values.begin(), values.end(),
+                                      [&](const ValueRef& v) { return v == values.front(); });
+        if (same) {
+            merged.value = values.front();
         } else {
             TransformNode mux;
             mux.op_kind = TransformNode::Mux;
             mux.op_detail = muxDetail;
-            mux.inputs = {cond, vt, vf};
-            mux.bit_width = any.width;
+            mux.inputs.push_back(select);
+            mux.inputs.insert(mux.inputs.end(), values.begin(), values.end());
+            mux.bit_width = any->width;
             mux.source_loc = loc;
             merged.value = emitTemp(std::move(mux));
         }
@@ -791,7 +973,7 @@ void TransformExtractor::execConditional(const ast::ConditionalStatement& stmt,
         execStatement(*stmt.ifFalse, instPath);
     ProcState fState = std::move(proc_->state);
     proc_->state = before;
-    mergeBranches(cond, before, tState, fState, "if_mux", loc);
+    mergeBranches(cond, before, {&tState, &fState}, "if_mux", loc);
 }
 
 void TransformExtractor::execCase(const ast::CaseStatement& stmt, const std::string& instPath) {
@@ -838,7 +1020,21 @@ void TransformExtractor::execCase(const ast::CaseStatement& stmt, const std::str
         }
     }
 
-    // Priority mux chain: mux(item0, body0, mux(item1, body1, ... default)).
+    // Items that are distinct constants of a plain case are mutually
+    // exclusive: the case is one N-input mux on the selector, as deep as a
+    // balanced tree of 2:1 muxes. Otherwise (casez/casex/inside, run-time
+    // or repeated items) items take priority in order:
+    // mux(item0, body0, mux(item1, body1, ... default)).
+    bool parallel = stmt.condition == CSC::Normal;
+    {
+        std::set<int64_t> seen;
+        for (auto& item : stmt.items) {
+            for (auto* e : item.expressions) {
+                const auto v = parallel && isConstantExpr(*e) ? evalInt(*e) : std::nullopt;
+                parallel = v && seen.insert(*v).second;
+            }
+        }
+    }
     const ValueRef selector = decomposeExpr(stmt.expr, instPath);
     struct Arm {
         ValueRef cond;
@@ -853,6 +1049,8 @@ void TransformExtractor::execCase(const ast::CaseStatement& stmt, const std::str
         for (auto* e : item.expressions) {
             if (isConstantExpr(*e))
                 ++constantItems;
+            if (parallel)
+                continue; // the N-input mux decodes the selector itself
             TransformNode cmp;
             cmp.op_kind = TransformNode::Compare;
             cmp.op_detail = cmpDetail;
@@ -886,6 +1084,26 @@ void TransformExtractor::execCase(const ast::CaseStatement& stmt, const std::str
                       stmt.check == ast::UniquePriorityCheck::Priority ||
                       (stmt.condition == CSC::Normal && selWidth < 16 &&
                        constantItems >= (size_t{1} << selWidth));
+    if (parallel) {
+        std::vector<const ProcState*> states;
+        for (auto& arm : arms)
+            states.push_back(&arm.state);
+        ProcState otherwise;
+        if (stmt.defaultCase) {
+            proc_->state = before;
+            execStatement(*stmt.defaultCase, instPath);
+            otherwise = std::move(proc_->state);
+            states.push_back(&otherwise);
+        } else if (!full) {
+            states.push_back(&before);
+        }
+        proc_->state = before;
+        if (states.size() == 1)
+            proc_->state = *states.front();
+        else if (states.size() > 1)
+            mergeBranches(selector, before, states, muxDetail, loc);
+        return;
+    }
     ProcState acc;
     if (stmt.defaultCase) {
         proc_->state = before;
@@ -899,7 +1117,7 @@ void TransformExtractor::execCase(const ast::CaseStatement& stmt, const std::str
     }
     for (auto it = arms.rbegin(); it != arms.rend(); ++it) {
         proc_->state = before;
-        mergeBranches(it->cond, before, it->state, acc, muxDetail, loc);
+        mergeBranches(it->cond, before, {&it->state, &acc}, muxDetail, loc);
         acc = std::move(proc_->state);
     }
     proc_->state = std::move(acc);
@@ -1027,12 +1245,20 @@ void TransformExtractor::execUnsupported(const ast::Statement& stmt, const std::
 
 void TransformExtractor::commitProcedure(const ProcContext& ctx) {
     for (auto& [key, entry] : ctx.state) {
-        if (ctx.sequential && !entry.blocking) {
-            ValueRef q = entry.target;
-            q.selector.clear();
-            q.kind = ValueRef::FfQ;
-            ffQ_.try_emplace(q.hier_path, q);
-            ffNext_[q.hier_path].push_back(entry);
+        if (ctx.sequential) {
+            // '<=' targets are registers. An '=' target of a register block
+            // is one too when its old value is read; that is known only
+            // once every block has been seen.
+            if (entry.blocking)
+                seqBlocking_[entry.target.hier_path].push_back(entry);
+            else
+                ffNext_[entry.target.hier_path].push_back(entry);
+            if (!entry.blocking) {
+                ValueRef q = entry.target;
+                q.selector.clear();
+                q.kind = ValueRef::FfQ;
+                ffQ_.try_emplace(q.hier_path, q);
+            }
             continue;
         }
         if (entry.value == entry.target)
@@ -1044,8 +1270,51 @@ void TransformExtractor::commitProcedure(const ProcContext& ctx) {
         node.inputs.push_back(entry.value);
         node.bit_width = entry.width;
         node.source_loc = entry.loc;
-        node.approximate = ctx.approximate;
         emit(std::move(node));
+    }
+}
+
+void TransformExtractor::resolveBlockingRegisters() {
+    // A variable assigned with '=' in a register block holds its value
+    // between clock edges, so it is a register when anything reads that
+    // held value: logic outside the block, a top-level port, or the block
+    // itself before writing it (reads after the write see the new value
+    // and never name the signal). Otherwise it is a temporary: a wire.
+    if (seqBlocking_.empty())
+        return;
+    std::unordered_set<std::string> read;
+    for (const auto& node : graph_.nodes)
+        for (const auto& input : node.inputs)
+            read.insert(input.hier_path);
+    for (const auto& root : graph_.roots)
+        read.insert(root.hier_path);
+    for (const auto* writes : {&ffNext_, &seqBlocking_})
+        for (const auto& [_, entries] : *writes)
+            for (const auto& entry : entries)
+                read.insert(entry.value.hier_path);
+
+    for (auto& [name, entries] : seqBlocking_) {
+        if (ffQ_.count(name) || read.count(name)) {
+            ValueRef q = entries.front().target;
+            q.selector.clear();
+            q.kind = ValueRef::FfQ;
+            ffQ_.try_emplace(name, q);
+            auto& next = ffNext_[name];
+            next.insert(next.end(), entries.begin(), entries.end());
+            continue;
+        }
+        for (const auto& entry : entries) {
+            if (entry.value == entry.target)
+                continue;
+            TransformNode node;
+            node.op_kind = TransformNode::Alias;
+            node.op_detail = "proc_assign";
+            node.output = entry.target;
+            node.inputs.push_back(entry.value);
+            node.bit_width = entry.width;
+            node.source_loc = entry.loc;
+            emit(std::move(node));
+        }
     }
 }
 
@@ -1272,21 +1541,35 @@ bool TransformExtractor::isConstantExpr(const ast::Expression& expr) const {
     }
 }
 
-std::optional<int64_t> TransformExtractor::evalInt(const ast::Expression& expr) {
-    slang::ConstantValue value;
-    if (auto* c = expr.getConstant(); c && *c) {
-        value = *c;
-    } else {
-        if (!isConstantExpr(expr))
-            return std::nullopt;
-        if (loopEval_) {
-            value = expr.eval(*loopEval_);
-        } else if (evalScope_) {
-            ast::EvalContext ctx(ast::ASTContext(*evalScope_, ast::LookupLocation::max));
-            ctx.pushEmptyFrame();
-            value = expr.eval(ctx);
-        }
+slang::ConstantValue TransformExtractor::evalConstant(const ast::Expression& expr) {
+    if (auto* c = expr.getConstant(); c && *c)
+        return *c;
+    if (!isConstantExpr(expr))
+        return {};
+    if (loopEval_)
+        return expr.eval(*loopEval_);
+    if (evalScope_) {
+        ast::EvalContext ctx(ast::ASTContext(*evalScope_, ast::LookupLocation::max));
+        ctx.pushEmptyFrame();
+        return expr.eval(ctx);
     }
+    return {};
+}
+
+ValueRef TransformExtractor::constantRef(const ast::Expression& expr) {
+    // The folded value tells constants apart. One that cannot be evaluated
+    // gets a unique literal: it is never taken for another constant.
+    // Wide or aggregate values are keyed by hash to keep the key short.
+    const slang::ConstantValue value = evalConstant(expr);
+    if (!value)
+        return constRef("?" + std::to_string(unknownConstCounter_++));
+    if (value.isInteger() && value.integer().getBitWidth() <= 256)
+        return constRef(value.toString(slang::SVInt::MAX_BITS, true));
+    return constRef("#" + std::to_string(value.hash()));
+}
+
+std::optional<int64_t> TransformExtractor::evalInt(const ast::Expression& expr) {
+    const slang::ConstantValue value = evalConstant(expr);
     if (!value.isInteger())
         return std::nullopt;
     const auto& sv = value.integer();
@@ -1374,15 +1657,11 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
     // Constants (literals, parameters, loop variables and anything built
     // only from them) are folded: they are not transforms.
     if (isConstantExpr(expr))
-        return constRef();
+        return constantRef(expr);
 
     switch (expr.kind) {
-        case ast::ExpressionKind::NamedValue: {
-            ValueRef ref = makeNamedRef(expr, instPath);
-            if (auto* entry = readState(ref))
-                return entry->value;
-            return ref;
-        }
+        case ast::ExpressionKind::NamedValue:
+            return readSignal(makeNamedRef(expr, instPath), expr);
 
         case ast::ExpressionKind::LValueReference:
             // The `x` read by a compound assignment `x op= y`.
@@ -1502,13 +1781,16 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             TransformNode node;
             node.op_kind = TransformNode::Slice;
             node.op_detail = (isElement ? "elem" : "range") + sel;
-            ValueRef baseRef = decomposeExpr(base, instPath);
+            ValueRef baseRef = base.kind == ast::ExpressionKind::NamedValue && !isConstantExpr(base)
+                                   ? readSignal(makeNamedRef(base, instPath), base, sel)
+                                   : decomposeExpr(base, instPath);
             const bool constantIndex = isConstantExpr(index);
-            // A constant select of a named signal reads only that part, so
-            // per-lane and per-element writes stay separate in the cone.
+            // A constant select of a named signal (not of a value this block
+            // computed for it) reads only that part, so per-lane and
+            // per-element writes stay separate in the cone.
             if (constantIndex && base.kind == ast::ExpressionKind::NamedValue &&
-                baseRef.kind == ValueRef::Net && baseRef.selector.empty() &&
-                sel.find('?') == std::string::npos && !readState(makeNamedRef(base, instPath)))
+                baseRef.kind == ValueRef::Net && sel.find('?') == std::string::npos &&
+                baseRef == makeNamedRef(base, instPath))
                 baseRef.selector = sel;
             node.inputs.push_back(baseRef);
             if (!constantIndex) // a run-time index selects among the bits
@@ -1520,7 +1802,6 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
 
         case ast::ExpressionKind::MemberAccess: {
             auto& access = expr.as<ast::MemberAccessExpression>();
-            ValueRef baseRef = decomposeExpr(access.value(), instPath);
             auto* field = access.member.as_if<ast::FieldSymbol>();
             if (field && access.value().type->getCanonicalType().kind ==
                              ast::SymbolKind::PackedStructType) {
@@ -1528,10 +1809,20 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                 const uint32_t width = field->getType().getBitWidth();
                 const std::string range = "[" + std::to_string(offset + width - 1) + ":" +
                                           std::to_string(offset) + "]";
+                const bool named = access.value().kind == ast::ExpressionKind::NamedValue &&
+                                   !isConstantExpr(access.value());
+                if (named && proc_) { // reading back what this block wrote to the field
+                    ValueRef part = makeNamedRef(access.value(), instPath);
+                    part.selector = range;
+                    if (auto* entry = readState(part))
+                        return entry->value;
+                }
+                ValueRef baseRef =
+                    named ? readSignal(makeNamedRef(access.value(), instPath), access.value(), range)
+                          : decomposeExpr(access.value(), instPath);
                 // Same part key a write to this field uses (see makeNamedRef).
-                if (access.value().kind == ast::ExpressionKind::NamedValue &&
-                    baseRef.kind == ValueRef::Net && baseRef.selector.empty() &&
-                    !readState(makeNamedRef(access.value(), instPath)))
+                if (named && baseRef.kind == ValueRef::Net &&
+                    baseRef == makeNamedRef(access.value(), instPath))
                     baseRef.selector = range;
                 TransformNode node;
                 node.op_kind = TransformNode::Slice;
@@ -1542,6 +1833,7 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                 return emitTemp(std::move(node));
             }
             // Unpacked struct or non-field member: approximate reference.
+            ValueRef baseRef = decomposeExpr(access.value(), instPath);
             baseRef.hier_path += "." + std::string(access.member.name);
             baseRef.approximate = true;
             return baseRef;
@@ -1590,8 +1882,6 @@ uint32_t TransformExtractor::emit(TransformNode node) {
         if (node.unsupported_event < 0)
             node.unsupported_event = currentEvent_;
     }
-    if (proc_ && proc_->approximate)
-        node.approximate = true;
     return graph_.addNode(std::move(node));
 }
 

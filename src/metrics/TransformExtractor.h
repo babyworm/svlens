@@ -27,14 +27,18 @@ namespace metrics {
 // Builds the transform graph for one top module.
 //
 // Signals are named by their hierarchical path below the top module
-// ("u0.nxt", "gen_lane[2].tmp"), taken from where each symbol is declared,
-// so cones follow parent signals into generate blocks and follow
-// submodule port connections across instance boundaries.
+// ("u0.nxt", "gen_lane[2].tmp", "unnamedblk1.r"), taken from where each
+// symbol is declared, so cones follow parent signals into generate blocks
+// and follow submodule port connections (input, output, inout) across
+// instance boundaries.
 //
-// Procedural blocks are executed symbolically: always_comb / always @*
-// targets get mux chains for if/else and case, bounded for loops are
-// unrolled, and always_ff (or always @(posedge ...)) registers get their
-// next-state expression as the ff_d cone, rooted at the register name.
+// Procedural blocks are executed symbolically: if/else becomes a mux, a
+// case of distinct constant items one N-input mux on the selector (other
+// cases a priority chain), bounded for loops are unrolled, and a read sees
+// the writes made earlier in the block. always_ff (or always @(posedge ...))
+// registers get their next-state expression as the ff_d cone, rooted at
+// the register name. A level-sensitive list that misses a signal the block
+// reads makes the block approximate.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -56,8 +60,9 @@ private:
 
     struct ProcContext {
         bool sequential = false;  // always_ff: '<=' targets are registers
-        bool approximate = false; // e.g. always @(a or b)
         ProcState state;
+        // Signals whose value from before the block is read (hier paths).
+        std::set<std::string> externalReads;
     };
 
     void visitScope(const slang::ast::Scope& scope, const std::string& instPath);
@@ -71,9 +76,12 @@ private:
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& instPath);
 
-    // Procedural execution
-    void runProcedure(const slang::ast::Statement& body, const std::string& instPath,
-                      bool sequential, bool approximate);
+    // Procedural execution. Returns the signals whose value from before the
+    // block is read (ProcContext::externalReads).
+    std::set<std::string> runProcedure(const slang::ast::Statement& body,
+                                       const std::string& instPath, bool sequential);
+    // Marks every node emitted since `firstNode` approximate, linked to `event`.
+    void markApproximateSince(size_t firstNode, uint32_t event);
     void execStatement(const slang::ast::Statement& stmt, const std::string& instPath);
     void execAssignment(const slang::ast::AssignmentExpression& assign,
                         const std::string& instPath);
@@ -86,10 +94,14 @@ private:
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
     ValueRef holdValue(const ProcTarget& entry) const;
-    void mergeBranches(const ValueRef& cond, const ProcState& before,
-                       const ProcState& ifTrue, const ProcState& ifFalse,
+    // Sets proc_->state to the merge of `arms`: per target, a mux selected
+    // by `select` over the value each arm leaves (in order), or that value
+    // when every arm leaves the same one.
+    void mergeBranches(const ValueRef& select, const ProcState& before,
+                       const std::vector<const ProcState*>& arms,
                        const std::string& muxDetail, const std::string& loc);
     void commitProcedure(const ProcContext& ctx);
+    void resolveBlockingRegisters();
     void finalizeFlipFlops();
     void keyReadsAtWriteGranularity();
 
@@ -105,10 +117,18 @@ private:
     ValueRef decomposeExpr(const slang::ast::Expression& expr, const std::string& instPath);
     ValueRef makeNamedRef(const slang::ast::Expression& expr, const std::string& instPath);
     std::string symbolPath(const slang::ast::Symbol& sym, const std::string& instPath) const;
+    std::string unnamedBlockSegment(const slang::ast::Symbol& block) const;
     std::string selectorText(const slang::ast::Expression& selectExpr);
     bool isConstantExpr(const slang::ast::Expression& expr) const;
+    slang::ConstantValue evalConstant(const slang::ast::Expression& expr);
     std::optional<int64_t> evalInt(const slang::ast::Expression& expr);
+    ValueRef constantRef(const slang::ast::Expression& expr);
     const ProcTarget* readState(const ValueRef& ref) const;
+    // The current value of the signal `read` names (whole-signal `ref`).
+    // With `partSel`, only that part is about to be selected: part writes
+    // that cannot overlap it are left out.
+    ValueRef readSignal(const ValueRef& ref, const slang::ast::Expression& read,
+                        const std::string& partSel = {});
 
     // Graph bookkeeping
     uint32_t emit(TransformNode node);
@@ -140,6 +160,14 @@ private:
     // Registers: hierarchical name -> Q reference / next-state assignments.
     std::map<std::string, ValueRef> ffQ_;
     std::map<std::string, std::vector<ProcTarget>> ffNext_;
+    // Blocking ('=') targets of register blocks, by hierarchical name. Each
+    // is a register when its old value is read (see resolveBlockingRegisters),
+    // otherwise a wire.
+    std::map<std::string, std::vector<ProcTarget>> seqBlocking_;
+
+    uint32_t unknownConstCounter_ = 0;
+    // Unnamed statement blocks that declare variables -> "unnamedblk<N>".
+    mutable std::map<const slang::ast::Symbol*, std::string> unnamedBlockNames_;
 
     std::string nextTemp() { return "__t" + std::to_string(tempCounter_++); }
 };

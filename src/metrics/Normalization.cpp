@@ -25,6 +25,28 @@ std::string laneSignature(const TransformNode& node) {
     return node.op_kind == TransformNode::Slice ? "stride:" + node.strideKey() : node.signature();
 }
 
+// Signal path with generate-array and instance-array indices removed
+// ("g[2].t" -> "g[].t", "u[1].o" -> "u[].o"): each entry of such an array
+// is one lane, so lane-local signals of different entries compare equal.
+// Bit selects are not part of hier_path.
+std::string laneSignalPath(const std::string& path) {
+    std::string out;
+    out.reserve(path.size());
+    bool inIndex = false;
+    for (char c : path) {
+        if (inIndex) {
+            if (c == ']') {
+                out += c;
+                inIndex = false;
+            }
+            continue;
+        }
+        out += c;
+        inIndex = c == '[';
+    }
+    return out;
+}
+
 } // namespace
 
 NormalizationResult normalizeCone(const TransformGraph& graph,
@@ -42,12 +64,14 @@ NormalizationResult normalizeCone(const TransformGraph& graph,
 
     // Lane fingerprint: the node's expression tree inside one statement
     // (followed through temporaries, stopping at named signals) with bit
-    // positions erased. Two nodes share a fingerprint only when they compute
-    // the same operation on the same named signals and differ at most in
-    // which bit-lane they touch, e.g. y[7:0] = a[7:0] ^ b[7:0] and
-    // y[15:8] = a[15:8] ^ b[15:8]. Distinct operators on different operands
-    // and serial chains do not collapse. The exact fingerprint keeps the bit
-    // positions; nodes that agree on it are the same lane computed twice
+    // positions and generate/instance-array indices erased. Two nodes share
+    // a fingerprint only when they compute the same operation on the same
+    // named signals and differ at most in which bit-lane or array entry they
+    // touch, e.g. y[7:0] = a[7:0] ^ b[7:0] and y[15:8] = a[15:8] ^ b[15:8],
+    // or g[0].t & m[7:0] and g[1].t & m[15:8]. Distinct operators on
+    // different operands, serial chains and separately named instances do
+    // not collapse. The exact fingerprint keeps the bit positions and
+    // indices; nodes that agree on it are the same lane computed twice
     // (e.g. two identical width extensions of one operand), not two lanes.
     const std::unordered_set<uint32_t> inCone(coneNodes.begin(), coneNodes.end());
     std::unordered_map<uint32_t, uint64_t> fingerprint;
@@ -84,7 +108,7 @@ NormalizationResult normalizeCone(const TransformGraph& graph,
             uint64_t e = hashStr(node.signature());
             for (const auto& input : node.inputs) {
                 const bool isConst = input.kind == ValueRef::Const;
-                uint64_t ih = hashStr(isConst ? "__const" : input.hier_path);
+                uint64_t ih = hashStr(isConst ? "__const" : laneSignalPath(input.hier_path));
                 uint64_t ie = hashStr(isConst ? "__const" : input.canonical());
                 if (auto* ds = tempDrivers(input)) {
                     ih = ie = hashStr("temp");

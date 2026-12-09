@@ -3,7 +3,8 @@
 //
 // Expected (test_metrics_extraction.sh), for both y1 and y2:
 //   raw 8, depth 4, source_inputs 4, not approximate
-//   with --max-depth 2: cones are cut, so both are approximate (metrics-22)
+//   with --max-depth 2 (logic levels): u's adder is cut, so both are
+//   approximate with raw 7, depth 2, source_inputs 3 (metrics-22, ME-7)
 module depth_operand_order (
     input  logic [7:0] a,
     input  logic [7:0] b,

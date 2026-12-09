@@ -1,8 +1,8 @@
 #include "ConeAnalyzer.h"
 
 #include <algorithm>
-#include <deque>
 #include <limits>
+#include <queue>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,6 +10,14 @@
 namespace metrics {
 
 namespace {
+
+// Data inputs a mux chooses among: inputs are {select, data...}, except for
+// an indexed write ({index..., value}), which is one 2:1 choice.
+uint64_t muxDataInputs(const TransformNode& node) {
+    if (node.op_detail == "indexed_write" || node.inputs.size() < 3)
+        return 2;
+    return node.inputs.size() - 1;
+}
 
 uint64_t gateCostProxy(const TransformNode& node) {
     const uint64_t width = std::min<uint64_t>(std::max<uint32_t>(node.bit_width, 1), 1'000'000);
@@ -21,7 +29,8 @@ uint64_t gateCostProxy(const TransformNode& node) {
     case TransformNode::Cast:
     case TransformNode::UnknownOp:
         return 0;
-    case TransformNode::Mux:
+    case TransformNode::Mux: // N data inputs: N-1 2:1 muxes
+        return 3 * width * (muxDataInputs(node) - 1);
     case TransformNode::Compare:
         return 3 * width;
     case TransformNode::Unary:
@@ -50,9 +59,11 @@ uint64_t gateCostProxy(const TransformNode& node) {
     return 0;
 }
 
-// Wiring moves or renames bits without logic, so it adds no logic depth.
-// Unknown (unsupported) nodes add none either: depth is then a lower bound.
-bool isWiring(const TransformNode& node) {
+// Logic levels a node adds to a path. Wiring moves or renames bits without
+// logic: 0. Unknown (unsupported) nodes add none either: depth is then a
+// lower bound. A mux over N data inputs is a balanced tree of 2:1 muxes,
+// ceil(log2 N) deep; every other operation is 1.
+uint32_t logicLevels(const TransformNode& node) {
     switch (node.op_kind) {
     case TransformNode::Alias:
     case TransformNode::Slice:
@@ -60,11 +71,17 @@ bool isWiring(const TransformNode& node) {
     case TransformNode::Replicate:
     case TransformNode::Cast:
     case TransformNode::UnknownOp:
-        return true;
+        return 0;
     case TransformNode::Unary:
-        return node.op_detail == "plus";
+        return node.op_detail == "plus" ? 0 : 1;
+    case TransformNode::Mux: {
+        uint32_t levels = 0;
+        for (uint64_t span = 1; span < muxDataInputs(node); span *= 2)
+            ++levels;
+        return levels;
+    }
     default:
-        return false;
+        return 1;
     }
 }
 
@@ -96,10 +113,11 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     ConeSummary summary;
     summary.root = root;
 
-    // Breadth-first walk over signals. Each signal is reached at its
-    // shortest node distance from the root, so the --max-depth cut does not
-    // depend on the order operands are written in.
-    std::unordered_map<std::string, int> distance;
+    // Walk over signals in order of logic distance from the root: the logic
+    // levels (see logicLevels) on the shortest path, wiring counting 0; ties
+    // in discovery order. --max-depth N keeps the logic up to N levels from
+    // the root, whatever order operands are written in, and any wiring.
+    std::unordered_map<std::string, int64_t> distance;
     std::unordered_map<std::string, std::vector<uint32_t>> expandedDrivers;
     std::unordered_set<uint32_t> inCone;
     std::unordered_set<std::string> inputs;
@@ -108,14 +126,26 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     uint32_t approxNodes = 0;
     bool approxRef = root.approximate;
 
-    std::deque<ValueRef> queue;
+    struct Pending {
+        int64_t dist;
+        uint64_t seq;
+        ValueRef sig;
+    };
+    auto later = [](const Pending& a, const Pending& b) {
+        return a.dist != b.dist ? a.dist > b.dist : a.seq > b.seq;
+    };
+    std::priority_queue<Pending, std::vector<Pending>, decltype(later)> queue(later);
+    uint64_t seq = 0;
     distance.emplace(root.canonical(), 0);
-    queue.push_back(root);
+    queue.push({0, seq++, root});
     while (!queue.empty()) {
-        const ValueRef sig = std::move(queue.front());
-        queue.pop_front();
+        const Pending item = queue.top();
+        queue.pop();
+        const ValueRef& sig = item.sig;
         const std::string key = sig.canonical();
-        const int dist = distance[key];
+        const int64_t dist = item.dist;
+        if (dist != distance[key] || expandedDrivers.count(key))
+            continue; // reached again on a shorter path, or already expanded
 
         auto drivers = graph_.driversOf(sig);
         if (drivers.empty()) {
@@ -127,7 +157,7 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                     summary.signal_chain.push_back(sig.hier_path);
                 continue;
             }
-            if (dist == 0 && root.kind == ValueRef::Port)
+            if (item.seq == 0 && root.kind == ValueRef::Port)
                 continue; // an undriven output is not its own input
             if (sig.hier_path.rfind("__", 0) == 0)
                 continue;
@@ -135,16 +165,22 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                 summary.signal_chain.push_back(sig.hier_path);
             continue;
         }
-        if (dist >= maxDepth_) {
-            summary.depth_limited = true;
-            continue;
-        }
 
+        std::vector<uint32_t> kept;
         for (uint32_t id : drivers) {
-            if (!inCone.insert(id).second)
-                continue;
-            summary.cone_nodes.push_back(id);
             const auto& node = graph_.nodes[id];
+            const int64_t at = dist + logicLevels(node);
+            if (inCone.count(id)) { // also drives a signal reached earlier
+                kept.push_back(id);
+                continue;
+            }
+            if (at > maxDepth_) {
+                summary.depth_limited = true;
+                continue;
+            }
+            kept.push_back(id);
+            inCone.insert(id);
+            summary.cone_nodes.push_back(id);
             if (node.approximate)
                 ++approxNodes;
             if (node.unsupported_event >= 0)
@@ -152,11 +188,14 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
             for (const auto& input : node.inputs) {
                 if (input.approximate)
                     approxRef = true;
-                if (distance.emplace(input.canonical(), dist + 1).second)
-                    queue.push_back(input);
+                auto [it, fresh] = distance.try_emplace(input.canonical(), at);
+                if (fresh || at < it->second) {
+                    it->second = at;
+                    queue.push({at, seq++, input});
+                }
             }
         }
-        expandedDrivers.emplace(key, std::move(drivers));
+        expandedDrivers.emplace(key, std::move(kept));
     }
 
     // Logic depth is the longest path, computed bottom-up over the cone:
@@ -198,7 +237,7 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                     for (uint32_t d : *ds)
                         if (state[d] == Done) // an Active driver closes a loop
                             best = std::max(best, nodeDepth[d]);
-            nodeDepth[id] = best + (isWiring(node) ? 0 : 1);
+            nodeDepth[id] = best + logicLevels(node);
             state[id] = Done;
         }
     }

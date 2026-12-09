@@ -16,6 +16,10 @@ struct ValueRef {
     std::string selector;    // e.g. "[7:0]", "[3]", "" if full
     enum Kind { Net, Port, FfQ, FfDSink, Const, Unknown } kind = Net;
     bool approximate = false;
+    // Const only: the folded value ("8'h11"), so that two different
+    // constants are different values (a branch choosing between them is a
+    // mux). Not part of canonical(): every constant is the "__const" source.
+    std::string literal;
 
     std::string canonical() const {
         if (selector.empty()) return hier_path;
@@ -23,7 +27,7 @@ struct ValueRef {
     }
 
     bool operator==(const ValueRef& o) const {
-        return hier_path == o.hier_path && selector == o.selector;
+        return hier_path == o.hier_path && selector == o.selector && literal == o.literal;
     }
 };
 

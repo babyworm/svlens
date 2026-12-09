@@ -201,10 +201,11 @@ PY
 
 run casemux 0 "$M/case_mux.sv" case_mux --emit-cones
 check casemux "case selector reaches the cone" <<'PY'
-expect("y", raw_node_count=7, logic_depth_est=4, gate_cost_proxy=81, source_inputs=4,
+# 3 distinct constant items + default: one 4-input mux on sel (ME-3)
+expect("y", raw_node_count=2, logic_depth_est=2, gate_cost_proxy=72, source_inputs=4,
        approximate=False)
 ops = sorted(n["op"] for n in r["cone_detail"][0]["nodes"])
-assert ops.count("compare") == 3 and ops.count("mux") == 3, ops
+assert ops == ["alias", "mux"], ops
 PY
 
 # ============================================================
@@ -218,8 +219,10 @@ PY
 
 run dcut 0 "$M/depth_operand_order.sv" depth_operand_order --max-depth 2
 check dcut "--max-depth truncation marks cones approximate" <<'PY'
+# --max-depth counts logic levels (ME-7): the xor and the adders of t and v
+# are kept, u's adder (level 3) is cut, so c is not reached.
 for rid in ("y1", "y2"):
-    expect(rid, raw_node_count=2, approximate=True)
+    expect(rid, raw_node_count=7, logic_depth_est=2, source_inputs=3, approximate=True)
 assert r["summary"]["approximate_cones"] == 2, r["summary"]
 PY
 
@@ -271,10 +274,187 @@ assert r["ff_paths"] and levels <= {"provenance_backed", "partial_slice"}, level
 PY
 done
 
+# ============================================================
+# ME-1: arms assigning different constants are still muxed
+# ============================================================
+run carms 0 "$M/const_arms.sv" if_const
+check carms "if/else of constants equals the ternary" <<'PY'
+for rid in ("y_proc", "y_tern"):
+    expect(rid, raw_node_count=3, logic_depth_est=2, gate_cost_proxy=5, source_inputs=2,
+           approximate=False)
+expect("y_same", raw_node_count=1, logic_depth_est=0, source_inputs=0)
+PY
+
+run cdec 0 "$M/const_arms.sv" dec_case
+check cdec "constant decoder keeps its selector" <<'PY'
+expect("data", raw_node_count=2, logic_depth_est=2, gate_cost_proxy=72, source_inputs=1,
+       approximate=False)
+PY
+
+run cfsm 0 "$M/const_arms.sv" fsm_ff
+check cfsm "inline FSM next state depends on go" <<'PY'
+expect("state", "ff_d", raw_node_count=1, logic_depth_est=1, source_inputs=1, approximate=False)
+PY
+
+# ============================================================
+# ME-2: whole reads after part writes see the part writes
+# ============================================================
+run rbloop 0 "$M/part_readback.sv" readback_loop
+check rbloop "per-bit loop writes reach the later whole read" <<'PY'
+expect("y", raw_node_count=27, logic_depth_est=2, source_inputs=3, approximate=False)
+PY
+
+run rbff 0 "$M/part_readback.sv" readback_ff
+check rbff "blocking temp with a bit override feeds the register" <<'PY'
+expect("q", "ff_d", raw_node_count=2, source_inputs=2, source_ffs=1, approximate=False)
+assert ("ff_d", "tmp") not in keys, keys
+PY
+
+run rbpart 0 "$M/part_readback.sv" partial_read
+check rbpart "whole read after a bit write sees both writers" <<'PY'
+expect("z", raw_node_count=2, source_inputs=2)
+PY
+
+run rbapart 0 "$M/part_readback.sv" bits_apart
+check rbapart "a bit read sees only the write to that bit" <<'PY'
+expect("y1", source_inputs=1)
+expect("z", source_inputs=2)
+PY
+
+# ============================================================
+# ME-3: a case of distinct constant items is one N-input mux
+# ============================================================
+run c16 0 "$M/case_parallel.sv" case16
+check c16 "16-way case is log2 deep" <<'PY'
+expect("y", raw_node_count=2, logic_depth_est=4, gate_cost_proxy=360, source_inputs=17)
+PY
+
+for top in mux4_case mux4_tern; do
+    run "$top" 0 "$M/case_parallel.sv" "$top"
+    check "$top" "$top: 4:1 mux depth and cost" <<'PY'
+expect("y", logic_depth_est=2, gate_cost_proxy=72, source_inputs=5)
+PY
+done
+
+run cprio 0 "$M/case_parallel.sv" casez_prio
+check cprio "overlapping casez items stay a priority chain" <<'PY'
+expect("y", raw_node_count=5, logic_depth_est=3, source_inputs=4)
+PY
+
+# ============================================================
+# ME-4: '=' in an edge-triggered block can be a register
+# ============================================================
+run bff 0 "$M/blocking_ff.sv" blk_ff
+check bff "blocking assignment to a port register" <<'PY'
+expect("q", "ff_d", raw_node_count=1, logic_depth_est=1, source_inputs=2)
+expect("q", raw_node_count=0, source_ffs=1)
+PY
+
+run bshift 0 "$M/blocking_ff.sv" blk_shift
+check bshift "blocking shift register has two registers" <<'PY'
+assert sorted(keys) == [("ff_d", "q1"), ("ff_d", "q2"), ("output", "q2")], keys
+expect("q1", "ff_d", source_inputs=1, source_ffs=0)
+expect("q2", "ff_d", source_inputs=0, source_ffs=1)
+PY
+
+run btemp 0 "$M/blocking_ff.sv" blk_temp
+check btemp "blocking temp written before read is a wire" <<'PY'
+assert sorted(keys) == [("ff_d", "q"), ("output", "q")], keys
+expect("q", "ff_d", raw_node_count=2, logic_depth_est=2, source_inputs=3)
+PY
+
+# ============================================================
+# ME-5: inout port connections are linked
+# ============================================================
+run inout 0 "$M/inout_port.sv" io_top --emit-raw-graph
+check inout "inout top port reaches the child driver" <<'PY'
+expect("pad", raw_node_count=6, logic_depth_est=1, source_inputs=2, approximate=False)
+links = sorted((n["detail"], n["output"]) for n in r["raw_graph"]["nodes"]
+               if n["detail"].startswith("port_inout"))
+assert links == [("port_inout_in", "u.p"), ("port_inout_out", "pad")], links
+PY
+
+# ============================================================
+# ME-6: sensitivity lists are approximate only when incomplete
+# ============================================================
+run sfull 0 "$M/sensitivity_list.sv" sens_full
+check sfull "complete sensitivity list equals always @*" <<'PY'
+expect("y", raw_node_count=4, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+
+run smiss 0 "$M/sensitivity_list.sv" sens_missing
+check smiss "incomplete sensitivity list is reported" <<'PY'
+expect("y", approximate=True)
+expect("z", approximate=False)
+ev = unsup("sensitivity_list")
+assert len(ev) == 1 and r["summary"]["approximate_cones"] == 1, r["unsupported"]
+assert ev[0]["examples"] == ["sensitivity list misses b, analyzed as always @* at "
+                             "tests/sv/metrics/sensitivity_list.sv:30; affects roots: output:y"], ev
+PY
+
+run sdelay 0 "$M/sensitivity_list.sv" delay_always
+check sdelay "always without an event control is reported" <<'PY'
+expect("y", approximate=True)
+ev = unsup("procedural_block")
+assert len(ev) == 1, r["unsupported"]
+assert "sensitivity_list.sv:39; affects roots: output:y" in ev[0]["examples"][0], ev
+PY
+
+# ============================================================
+# ME-7: --max-depth counts logic levels, not wiring hops
+# ============================================================
+run hpass1 0 "$M/hier_passthrough.sv" hier_passthrough --max-depth 1
+check hpass1 "pure wiring is never cut by --max-depth" <<'PY'
+expect("y", raw_node_count=13, logic_depth_est=0, source_inputs=1, approximate=False)
+PY
+
+run acc300 0 "$M/acc_chain.sv" acc_chain --max-depth 300
+check acc300 "300-adder chain fits --max-depth 300" <<'PY'
+expect("cnt", logic_depth_est=300, source_inputs=1, approximate=False)
+PY
+
+run acc299 0 "$M/acc_chain.sv" acc_chain --max-depth 299
+check acc299 "300-adder chain is cut at --max-depth 299" <<'PY'
+expect("cnt", logic_depth_est=299, approximate=True)
+PY
+
+# ============================================================
+# ME-8: generate/instance-array lanes collapse through local signals
+# ============================================================
+run lgen 0 "$M/lane_arrays.sv" gen_local
+check lgen "generate lanes with a lane-local signal collapse" <<'PY'
+expect("y", raw_node_count=28, normalized_transform_count=7, repeated_lane_group_count=7)
+PY
+
+run larr 0 "$M/lane_arrays.sv" inst_array
+check larr "instance-array lanes collapse" <<'PY'
+expect("y", raw_node_count=32, normalized_transform_count=8, repeated_lane_group_count=8)
+PY
+
+run lnamed 0 "$M/lane_arrays.sv" inst_named
+check lnamed "separately named instances do not collapse" <<'PY'
+expect("y", raw_node_count=32, normalized_transform_count=20)
+PY
+
+# ============================================================
+# ME-9: registers in different unnamed blocks stay apart
+# ============================================================
+run unblk 0 "$M/unnamed_block_regs.sv" unnamed_block_regs
+check unblk "same-named registers of unnamed blocks" <<'PY'
+expect("unnamedblk1.r", "ff_d", raw_node_count=1, gate_cost_proxy=40)
+expect("unnamedblk2.r", "ff_d", raw_node_count=1, gate_cost_proxy=128)
+assert ("ff_d", "r") not in keys, keys
+PY
+
 "$SVLENS_BINARY" metrics --help >"$OUTDIR/help.txt" 2>&1 || true
 if grep -qi "cdc hint\|hint_only" "$OUTDIR/help.txt"; then
     fail "metrics help still claims CDC hint data"
 fi
 grep -q "unrolled up to --max-for-unroll" "$OUTDIR/help.txt" ||
     fail "metrics help Limitations do not describe for-loop unrolling"
-echo "PASS: metrics help makes no CDC-hint claim"
+for phrase in "inout" "sensitivity list" "--max-depth N counts" "unnamedblk"; do
+    grep -q -- "$phrase" "$OUTDIR/help.txt" ||
+        fail "metrics help Limitations do not mention '$phrase'"
+done
+echo "PASS: metrics help Limitations (no CDC-hint claim; loops, inout, lists, depth)"

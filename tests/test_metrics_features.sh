@@ -195,8 +195,8 @@ r = json.load(open('$OUTDIR/casem/metrics_report.json'))
 assert len(r['roots']) >= 1, 'should have roots'
 root = r['roots'][0]
 assert root['approximate'] == False, f'case_mux root should not be approximate, got {root}'
-# 3 compares + 3 muxes + assign; sel is one of the 4 inputs
-assert root['raw_node_count'] == 7 and root['gate_cost_proxy'] == 81, root
+# distinct constant items: one 4-input mux on sel + assign; sel is one of the 4 inputs
+assert root['raw_node_count'] == 2 and root['gate_cost_proxy'] == 72, root
 assert root['source_inputs'] == 4, root
 " || { echo "FAIL: case non-approximate" >&2; exit 1; }
 echo "PASS: case non-approximate"

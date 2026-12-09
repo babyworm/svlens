@@ -70,7 +70,18 @@ echo 'this is not json' >"$OUTDIR/corrupt.json"
 echo '{"summary": {}, "crossings": []}' >"$OUTDIR/cdc_like.json"
 head -c 200 "$BASE" >"$OUTDIR/truncated.json"
 mkdir "$OUTDIR/a_dir"
-for case in "missing:$OUTDIR/nope.json:does not exist" \
+# A v0.3.x report: two instances' registers were both named 'nxt'.
+cat >"$OUTDIR/v037_dup.json" <<'JSON'
+{"version": "1.1", "tool_version": "0.3.7", "top": "rg",
+ "summary": {"cones_analyzed": 2},
+ "roots": [
+  {"root_id": "nxt", "root_kind": "ff_d", "raw_node_count": 3, "logic_depth_est": 3,
+   "normalized_transform_count": 3},
+  {"root_id": "nxt", "root_kind": "ff_d", "raw_node_count": 6, "logic_depth_est": 6,
+   "normalized_transform_count": 6}]}
+JSON
+for case in "missing:$OUTDIR/nope.json:cannot open file" \
+            "dup_ids:$OUTDIR/v037_dup.json:regenerate it with this version" \
             "empty:$OUTDIR/empty.json:empty" \
             "corrupt:$OUTDIR/corrupt.json:not valid JSON" \
             "cdc_like:$OUTDIR/cdc_like.json:not a metrics report" \
@@ -86,6 +97,12 @@ for case in "missing:$OUTDIR/nope.json:does not exist" \
     grep -q "$reason" "$OUTDIR/bad_$name.err" || fail "bad_$name: stderr lacks '$reason'"
     [ ! -e "$OUTDIR/bad_$name" ] || fail "bad_$name: output directory was created"
 done
+[ "$(cat "$OUTDIR/bad_missing.err")" = \
+  "svlens metrics: error: --baseline '$OUTDIR/nope.json': cannot open file" ] ||
+    fail "bad_missing: wording differs from conn/cdc: $(cat "$OUTDIR/bad_missing.err")"
+[ "$(cat "$OUTDIR/bad_dup_ids.err")" = \
+  "svlens metrics: error: --baseline '$OUTDIR/v037_dup.json': roots[0] and roots[1] are both ff_d 'nxt', so roots cannot be matched; this baseline was written by an older svlens (0.3.x names roots by leaf signal), regenerate it with this version" ] ||
+    fail "bad_dup_ids: $(cat "$OUTDIR/bad_dup_ids.err")"
 echo "PASS: unusable --baseline exits 255 without analysis"
 
 # A pipe holding bad content is rejected like a bad file.

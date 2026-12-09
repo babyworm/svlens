@@ -5,6 +5,7 @@
 #include <charconv>
 #include <fmt/core.h>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,7 +17,7 @@ struct MetricsCliOptions {
     std::string outputDir = "./metrics_reports";
     std::string format = "json"; // json | md | all ("both" is an alias of "all")
     std::string roots = "all"; // outputs | ffd | all
-    int maxDepth = 256;
+    int maxDepth = 65536; // logic levels; far above --max-for-unroll chains
     bool normalizeBitLanes = true;
     int laneMinWidth = 2;
     int maxForUnroll = 1024;
@@ -67,7 +68,8 @@ inline void printMetricsUsage() {
         "\n\n"
         "Metrics-specific:\n"
         "  --roots outputs|ffd|all        Root selection (default: all)\n"
-        "  --max-depth <N>                Backward traversal depth limit, N >= 1 (default: 256)\n"
+        "  --max-depth <N>                Cut cones more than N logic levels deep, N >= 1\n"
+        "                                 (default: 65536)\n"
         "  --normalize-bit-lanes          Enable repeated bit-lane normalization (default)\n"
         "  --no-normalize-bit-lanes       Disable repeated bit-lane normalization\n"
         "  --lane-min-width <N>           Minimum width for lane grouping, N >= 1 (default: 2)\n"
@@ -171,7 +173,7 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         {"--roots", &opts.roots},
         {"--baseline", &opts.baselineFile},
     };
-    std::map<std::string, std::string, std::less<>> given;
+    std::set<std::string, std::less<>> given; // value options seen so far
 
     auto fail = [&opts](std::string message) {
         if (opts.parseError.empty()) opts.parseError = std::move(message);
@@ -203,10 +205,9 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                 continue;
             }
             ++i;
-            if (auto [prev, inserted] = given.emplace(std::string(name), std::string(value));
-                !inserted) {
-                fail(fmt::format("{} was given more than once ('{}' and '{}')", name,
-                                 prev->second, value));
+            if (!given.emplace(std::string(name)).second) {
+                fail(fmt::format("{} given more than once",
+                                 name == "--output" ? std::string_view("-o/--output") : name));
                 continue;
             }
             if (numeric) {

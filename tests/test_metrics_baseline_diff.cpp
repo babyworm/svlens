@@ -87,7 +87,7 @@ TEST_CASE("Metrics baseline: unusable files are rejected with a reason") {
     std::string error;
 
     CHECK_FALSE(metrics::loadBaselineReport("/nonexistent/svlens/metrics_report.json", report, error));
-    CHECK(error.find("does not exist") != std::string::npos);
+    CHECK(error == "cannot open file"); // same wording as conn and cdc input files
 
     CHECK_FALSE(metrics::loadBaselineReport(fs::temp_directory_path().string(), report, error));
     CHECK(error.find("directory") != std::string::npos);
@@ -271,6 +271,31 @@ TEST_CASE("Metrics baseline diff: new roots with logic regress, removed roots im
     CHECK(diffFor(r, "y").improvement);
 }
 
+TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is rejected") {
+    // svlens 0.3.x named roots by leaf signal, so two instances' registers
+    // were both 'nxt'; pairing them by position hid real regressions.
+    auto dup = load(R"({"version": "1.1", "summary": {"cones_analyzed": 3}, "roots": [
+        {"root_id": "nxt", "root_kind": "ff_d", "raw_node_count": 3, "logic_depth_est": 1,
+         "normalized_transform_count": 3},
+        {"root_id": "y", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
+         "normalized_transform_count": 1},
+        {"root_id": "nxt", "root_kind": "ff_d", "raw_node_count": 6, "logic_depth_est": 3,
+         "normalized_transform_count": 6}]})");
+    CHECK_FALSE(dup.ok);
+    CHECK(dup.error ==
+          "roots[0] and roots[2] are both ff_d 'nxt', so roots cannot be matched; this baseline "
+          "was written by an older svlens (0.3.x names roots by leaf signal), regenerate it with "
+          "this version");
+
+    // The same id under two kinds is two roots.
+    auto kinds = load(R"({"version": "1.1", "summary": {"cones_analyzed": 2}, "roots": [
+        {"root_id": "q", "root_kind": "ff_d", "raw_node_count": 1, "logic_depth_est": 1,
+         "normalized_transform_count": 1},
+        {"root_id": "q", "root_kind": "output", "raw_node_count": 0, "logic_depth_est": 0,
+         "normalized_transform_count": 0}]})");
+    CHECK(kinds.ok);
+}
+
 TEST_CASE("Metrics baseline diff: roots match on kind and id, repeated keys pair in order") {
     auto base = baselineOf({root("q", "ff_d", 2, 2), root("x", "output", 1, 1),
                             root("x", "output", 4, 2)});
@@ -303,10 +328,21 @@ TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
     CHECK(parse({"--topk"}).parseError == "--topk requires a value");
     CHECK(parse({"--baseline", "--fail-on-regression"}).parseError.find("requires a value") !=
           std::string::npos);
-    CHECK(parse({"--topk", "1", "--topk", "2"}).parseError.find("more than once") !=
-          std::string::npos);
-    CHECK(parse({"-o", "a", "--output", "b"}).parseError.find("--output was given more than once") !=
-          std::string::npos);
+    // Same wording as conn, cdc and all: "<option> given more than once".
+    CHECK(parse({"--topk", "1", "--topk", "2"}).parseError == "--topk given more than once");
+    CHECK(parse({"--top", "a", "--top", "b"}).parseError == "--top given more than once");
+    CHECK(parse({"-o", "a", "--output", "b"}).parseError == "-o/--output given more than once");
+    CHECK(parse({"-o", "a", "-o", "b"}).parseError == "-o/--output given more than once");
+}
+
+TEST_CASE("Metrics CLI: --max-depth defaults far above --max-for-unroll chains") {
+    // A 300-iteration accumulation is 300 logic levels deep; the default
+    // must not cut what the default --max-for-unroll 1024 unrolls.
+    std::vector<std::string> compilationArgs;
+    const char* argv[] = {"svlens metrics", "--top", "t", "x.sv"};
+    auto opts = metrics::parseMetricsArgs(4, argv, compilationArgs);
+    CHECK(opts.maxDepth == 65536);
+    CHECK(opts.maxForUnroll == 1024);
 }
 
 TEST_CASE("Metrics CLI: --format all is an alias of both, and -q is accepted") {

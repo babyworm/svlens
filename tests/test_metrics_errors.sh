@@ -159,9 +159,13 @@ usage_case topk_negative "--topk requires a whole number >= 1" --topk -3
 usage_case topk_overflow "--topk requires a whole number" --topk 99999999999
 usage_case unroll_zero "--max-for-unroll requires a whole number >= 1" --max-for-unroll 0
 usage_case lane_junk "--lane-min-width requires a whole number" --lane-min-width x
-usage_case topk_twice "--topk was given more than once" --topk 1 --topk 2
-usage_case format_twice "--format was given more than once" --format json --format md
-usage_case output_twice "--output was given more than once" --output "$OUTDIR/other"
+usage_case topk_twice "--topk given more than once" --topk 1 --topk 2
+usage_case format_twice "--format given more than once" --format json --format md
+usage_case output_twice "-o/--output given more than once" --output "$OUTDIR/other"
+usage_case top_twice "--top given more than once" --top other
+# Exact wording, shared with conn, cdc and all.
+[ "$(cat "$OUTDIR/u_top_twice.err")" = "svlens metrics: error: --top given more than once" ] ||
+    { echo "FAIL: duplicate --top wording: $(cat "$OUTDIR/u_top_twice.err")" >&2; exit 1; }
 usage_case format_bad "--format must be one of: json, md, all" --format xml
 usage_case roots_bad "--roots must be one of" --roots everything
 usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
@@ -187,8 +191,15 @@ out_case() {
         { echo "FAIL: $label: printed a Report: line" >&2; exit 1; }
 }
 touch "$OUTDIR/a_file"
-out_case out_is_file "exists and is not a directory" -o "$OUTDIR/a_file"
-out_case out_under_file "cannot create output directory" -o "$OUTDIR/a_file/sub"
+out_case out_is_file "cannot create output directory (-o)" -o "$OUTDIR/a_file"
+out_case out_under_file "cannot create output directory (-o)" -o "$OUTDIR/a_file/sub"
+# Exact wording, the same as cdc's.
+[ "$(cat "$OUTDIR/w_out_is_file.err")" = \
+  "svlens metrics: error: cannot create output directory (-o) '$OUTDIR/a_file': Not a directory" ] ||
+    { echo "FAIL: -o file wording: $(cat "$OUTDIR/w_out_is_file.err")" >&2; exit 1; }
+[ "$(cat "$OUTDIR/w_out_under_file.err")" = \
+  "svlens metrics: error: cannot create output directory (-o) '$OUTDIR/a_file/sub': Not a directory" ] ||
+    { echo "FAIL: -o under a file wording: $(cat "$OUTDIR/w_out_under_file.err")" >&2; exit 1; }
 # Report targets that are directories cannot be opened, even by root.
 mkdir -p "$OUTDIR/json_blocked/metrics_report.json"
 out_case json_blocked "cannot write report '.*metrics_report.json'" -o "$OUTDIR/json_blocked" --format all

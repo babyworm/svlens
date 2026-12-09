@@ -528,10 +528,14 @@ std::vector<const RootResult*> selectListedRoots(const std::vector<RootResult>& 
     return listed;
 }
 
+std::string outputDirError(const std::string& dir, std::string_view reason) {
+    return fmt::format("cannot create output directory (-o) '{}': {}", dir, reason);
+}
+
 bool outputDirUsable(const std::string& dir, std::string& error) {
     std::error_code ec;
     if (fs::exists(dir, ec) && !fs::is_directory(dir, ec)) {
-        error = fmt::format("output directory '{}' exists and is not a directory", dir);
+        error = outputDirError(dir, std::make_error_code(std::errc::not_a_directory).message());
         return false;
     }
     return true;
@@ -543,8 +547,8 @@ bool prepareOutputDir(const std::string& dir, std::string& error) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec || !fs::is_directory(dir, ec)) {
-        error = fmt::format("cannot create output directory '{}'{}", dir,
-                            ec ? ": " + ec.message() : std::string());
+        error = outputDirError(
+            dir, (ec ? ec : std::make_error_code(std::errc::not_a_directory)).message());
         return false;
     }
     return true;

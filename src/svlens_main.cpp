@@ -507,17 +507,18 @@ int runAllMode(const std::vector<std::string>& args) {
     }
     const auto& modes = analysisModes();
     const auto route = commoncli::routeAllModeArgs(args, modes);
+    // Help, then version, then errors: the order conn, cdc and metrics use.
     if (route.showHelp) {
         printAllUsage(stdout);
+        return 0;
+    }
+    if (route.showVersion) {
+        fmt::print("svlens all " SVLENS_VERSION "\n");
         return 0;
     }
     if (!route.error.empty()) {
         printError("svlens all", route.error);
         return kToolErrorExit;
-    }
-    if (route.showVersion) {
-        fmt::print("svlens all " SVLENS_VERSION "\n");
-        return 0;
     }
     if (route.top.empty()) {
         printError("svlens all", "--top <module> is required (see 'svlens help all')");

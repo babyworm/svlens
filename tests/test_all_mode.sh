@@ -304,6 +304,22 @@ for opt in --conn-help --cdc-help --metrics-help --help -h; do
     run "help_bad$opt" 0 all "$MS_SV" --conn-bogus --top a --top b "$opt"
     has "help_bad$opt" out "svlens all v"
 done
+# CC-R5: then --version, before any error, as in conn, cdc and metrics.
+VERSION="$("$BIN" --version)"
+VERSION="${VERSION#svlens }"
+for args in "--version --top" "--top --version" "--version --conn-format" "--metrics-version --top a --top b" \
+    "--cdc-version --conn-bogus"; do
+    name="version_bad_${args// /_}"
+    # shellcheck disable=SC2086 # split the option list on purpose
+    run "$name" 0 all "$MS_SV" $args
+    [ "$(cat "$W/$name.out")" = "svlens all $VERSION" ] || fail "$name: stdout is not the version: $(cat "$W/$name.out")"
+    [ ! -s "$W/$name.err" ] || fail "$name: stderr is not empty: $(cat "$W/$name.err")"
+done
+for mode in conn cdc metrics; do
+    run "version_$mode" 0 "$mode" --version --top
+    [ "$(cat "$W/version_$mode.out")" = "svlens $mode $VERSION" ] || fail "version_$mode: $(cat "$W/version_$mode.out")"
+done
+
 run help_conn_bad 0 conn --bogus --top --help
 has help_conn_bad out "svlens conn v"
 run help_cdc_top 0 cdc --top --help

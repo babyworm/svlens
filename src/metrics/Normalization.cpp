@@ -1,6 +1,7 @@
 #include "Normalization.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <unordered_map>
@@ -47,6 +48,111 @@ std::string laneSignalPath(const std::string& path) {
     return out;
 }
 
+// Dependencies between the nodes of one cone, built on first use. A lane
+// group collapses only when its lanes are independent: no member reads,
+// through the cone, the output of another member. Lanes of a serial chain
+// (s[i+1] = s[i] + a[i], cascaded instances) are not repeated logic.
+class ConeOrder {
+public:
+    ConeOrder(const TransformGraph& graph, const std::vector<uint32_t>& coneNodes)
+        : graph_(graph), coneNodes_(coneNodes) {}
+
+    bool independent(const std::vector<uint32_t>& members) {
+        build();
+        // A member that reads another member sits on a longer path from the
+        // cone's sources, so members on one level are independent.
+        int64_t lo = INT64_MAX, hi = INT64_MIN;
+        for (uint32_t id : members) {
+            lo = std::min(lo, level_[id]);
+            hi = std::max(hi, level_[id]);
+        }
+        if (lo == hi)
+            return true;
+        // Otherwise walk back from the members' inputs; only nodes at or
+        // above the lowest member level can lead to another member.
+        const std::unordered_set<uint32_t> memberSet(members.begin(), members.end());
+        std::unordered_set<uint32_t> seen;
+        std::vector<uint32_t> stack;
+        for (uint32_t id : members)
+            for (uint32_t p : preds_[id])
+                if (seen.insert(p).second)
+                    stack.push_back(p);
+        while (!stack.empty()) {
+            const uint32_t id = stack.back();
+            stack.pop_back();
+            if (memberSet.count(id))
+                return false;
+            if (level_[id] <= lo)
+                continue;
+            for (uint32_t p : preds_[id])
+                if (seen.insert(p).second)
+                    stack.push_back(p);
+        }
+        return true;
+    }
+
+private:
+    void build() {
+        if (built_)
+            return;
+        built_ = true;
+        const std::unordered_set<uint32_t> inCone(coneNodes_.begin(), coneNodes_.end());
+        std::unordered_map<std::string, std::vector<uint32_t>> driversCache;
+        for (uint32_t id : coneNodes_) {
+            auto& preds = preds_[id];
+            for (const auto& input : graph_.nodes[id].inputs) {
+                if (input.kind == ValueRef::Const)
+                    continue;
+                auto [it, fresh] = driversCache.try_emplace(input.canonical());
+                if (fresh)
+                    for (uint32_t d : graph_.driversOf(input))
+                        if (inCone.count(d))
+                            it->second.push_back(d);
+                preds.insert(preds.end(), it->second.begin(), it->second.end());
+            }
+        }
+        // level = 1 + the highest level among a node's drivers (0 without
+        // drivers in the cone); a driver on a loop back to the node is
+        // skipped. Iterative, so long chains cannot exhaust the stack.
+        enum : uint8_t { Unvisited = 0, Active, Done };
+        std::unordered_map<uint32_t, uint8_t> state;
+        std::vector<std::pair<uint32_t, bool>> stack;
+        for (uint32_t start : coneNodes_) {
+            if (state[start] != Unvisited)
+                continue;
+            stack.push_back({start, false});
+            while (!stack.empty()) {
+                const auto [id, expanded] = stack.back();
+                if (!expanded) {
+                    if (state[id] != Unvisited) {
+                        stack.pop_back();
+                        continue;
+                    }
+                    state[id] = Active;
+                    stack.back().second = true;
+                    for (uint32_t p : preds_[id])
+                        if (state[p] == Unvisited)
+                            stack.push_back({p, false});
+                    continue;
+                }
+                stack.pop_back();
+                int64_t level = 0;
+                for (uint32_t p : preds_[id])
+                    if (state[p] == Done)
+                        level = std::max(level, level_[p] + 1);
+                level_[id] = level;
+                state[id] = Done;
+            }
+        }
+    }
+
+    const TransformGraph& graph_;
+    const std::vector<uint32_t>& coneNodes_;
+    bool built_ = false;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> preds_;
+    std::unordered_map<uint32_t, int64_t> level_;
+};
+
 } // namespace
 
 NormalizationResult normalizeCone(const TransformGraph& graph,
@@ -69,10 +175,11 @@ NormalizationResult normalizeCone(const TransformGraph& graph,
     // named signals and differ at most in which bit-lane or array entry they
     // touch, e.g. y[7:0] = a[7:0] ^ b[7:0] and y[15:8] = a[15:8] ^ b[15:8],
     // or g[0].t & m[7:0] and g[1].t & m[15:8]. Distinct operators on
-    // different operands, serial chains and separately named instances do
-    // not collapse. The exact fingerprint keeps the bit positions and
-    // indices; nodes that agree on it are the same lane computed twice
-    // (e.g. two identical width extensions of one operand), not two lanes.
+    // different operands and separately named instances do not collapse,
+    // and neither do serial chains (see ConeOrder). The exact
+    // fingerprint keeps the bit positions and indices; nodes that agree on
+    // it are the same lane computed twice (e.g. two identical width
+    // extensions of one operand), not two lanes.
     const std::unordered_set<uint32_t> inCone(coneNodes.begin(), coneNodes.end());
     std::unordered_map<uint32_t, uint64_t> fingerprint;
     std::unordered_map<uint32_t, uint64_t> exact;
@@ -133,6 +240,7 @@ NormalizationResult normalizeCone(const TransformGraph& graph,
     for (uint32_t id : coneNodes)
         lanes[{laneSignature(graph.nodes[id]), fingerprint[id]}].push_back(id);
 
+    ConeOrder order(graph, coneNodes);
     uint32_t normalizedCount = 0;
     for (auto& [key, nodeIds] : lanes) {
         std::unordered_set<uint64_t> distinctLanes;
@@ -142,7 +250,7 @@ NormalizationResult normalizeCone(const TransformGraph& graph,
             if (graph.nodes[id].bit_width < static_cast<uint32_t>(laneMinWidth))
                 qualifies = false;
         }
-        qualifies = qualifies && distinctLanes.size() >= 2;
+        qualifies = qualifies && distinctLanes.size() >= 2 && order.independent(nodeIds);
         if (!qualifies) {
             normalizedCount += static_cast<uint32_t>(nodeIds.size());
             continue;

@@ -447,6 +447,31 @@ expect("unnamedblk2.r", "ff_d", raw_node_count=1, gate_cost_proxy=128)
 assert ("ff_d", "r") not in keys, keys
 PY
 
+# ============================================================
+# Lanes collapse only when no lane reads another lane's result
+# ============================================================
+run lchain 0 "$M/lane_chains.sv" gen_chain
+check lchain "generate serial chain: only the a[] selects collapse" <<'PY'
+expect("y", raw_node_count=23, normalized_transform_count=20, repeated_lane_group_count=1,
+       logic_depth_est=4)
+assert [g["signature"] for g in r["normalization"]["groups"]] == ["stride:slice:8:1"], r["normalization"]
+PY
+
+run ichain 0 "$M/lane_chains.sv" inst_chain
+check ichain "cascaded instances: the multipliers do not collapse" <<'PY'
+expect("y", raw_node_count=31, normalized_transform_count=25, repeated_lane_group_count=2,
+       logic_depth_est=4)
+sigs = sorted(g["signature"] for g in r["normalization"]["groups"])
+assert sigs == ["alias:port_in:8:1", "stride:slice:8:1"], sigs
+PY
+
+run ipar 0 "$M/lane_chains.sv" inst_parallel
+check ipar "parallel instances collapse to one lane" <<'PY'
+expect("y", raw_node_count=28, normalized_transform_count=7, repeated_lane_group_count=7,
+       logic_depth_est=1)
+assert "binary:mul:8:2" in [g["signature"] for g in r["normalization"]["groups"]], r["normalization"]
+PY
+
 "$SVLENS_BINARY" metrics --help >"$OUTDIR/help.txt" 2>&1 || true
 if grep -qi "cdc hint\|hint_only" "$OUTDIR/help.txt"; then
     fail "metrics help still claims CDC hint data"

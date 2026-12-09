@@ -26,8 +26,10 @@ struct NormalizationResult {
 // operation on different bit-lanes of the same signals (generate/for-loop
 // lanes, per-byte assigns) collapse into one group of at least two nodes,
 // each at least laneMinWidth bits wide, touching at least two different
-// lanes (identical duplicates alone do not form a group). normalized_count is the number of
-// groups plus the nodes left ungrouped.
+// lanes (identical duplicates alone do not form a group), none of which
+// reads another's output through the cone (a serial chain is not a set of
+// lanes). normalized_count is the number of groups plus the nodes left
+// ungrouped.
 NormalizationResult normalizeCone(const TransformGraph& graph,
                                   const std::vector<uint32_t>& coneNodes,
                                   bool enabled,

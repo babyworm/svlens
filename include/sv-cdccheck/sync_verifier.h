@@ -48,8 +48,10 @@ private:
     SyncType detectSyncPattern(const FFNode* dest_ff) const;
 
     /// Flop stages of the chain that starts at `first`: its own width when it
-    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus every
-    /// same-domain single-source flop that follows it.
+    /// is a self-shift register (`q <= {q[N-2:0], d}`), else 1, plus the
+    /// same-domain single-source flops that follow it. After the second
+    /// stage the chain ends where a stage also drives another flop or the
+    /// next flop has a different width.
     int countSyncStages(const FFNode* first) const;
 
     /// `q <= {q[N-2:0], d}` signature: width >= 2 and fanin {own leaf, one other}.

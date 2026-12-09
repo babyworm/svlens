@@ -300,6 +300,92 @@ TEST_CASE("CDC usage: sync_type names the counted chain length", "[cdc][sync][st
     CHECK(std::string(ReportGenerator::syncTypeName(SyncType::NFF)) == "n_ff");
 }
 
+TEST_CASE("CDC usage: the counted chain ends at a width change or a fan-out", "[cdc][sync][stages][usage]") {
+    // The count used to run through every single-source flop after the
+    // synchronizer, so a bit of the synchronized value read by an observer
+    // flop (fixture 50) or the delay flop of an edge detector counted as
+    // more stages: the label grew and --sync-stages accepted a 2-FF sync.
+    constexpr const char* kObserved = R"(
+        module observed_unit(input logic clk_a, clk_b, input logic [3:0] d);
+            logic [3:0] gray_a, s1, s2;
+            logic o1, o2;
+            always_ff @(posedge clk_a) gray_a <= d;
+            always_ff @(posedge clk_b) begin s1 <= gray_a; s2 <= s1; end
+            always_ff @(posedge clk_b) begin o1 <= s2[0]; o2 <= o1; end
+        endmodule
+    )";
+    constexpr const char* kEdgeDetect = R"(
+        module edge_unit(input logic clk_a, clk_b, d, e, output logic x);
+            logic a_q, s1, s2, s2_d, rise_q;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s2_d <= s2; end
+            always_ff @(posedge clk_b) rise_q <= s2 & e;
+            assign x = rise_q ^ s2_d;
+        endmodule
+    )";
+    // A fan-out at the last stage is the synchronizer's output, as usual.
+    constexpr const char* kThreeThenFanout = R"(
+        module three_unit(input logic clk_a, clk_b, d, e, output logic x);
+            logic a_q, s1, s2, s3, f1, f2;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; end
+            always_ff @(posedge clk_b) begin f1 <= s3; f2 <= s3 & e; end
+            assign x = f1 ^ f2;
+        endmodule
+    )";
+    for (const auto& [source, top, stages] : {std::tuple{kObserved, "observed_unit", 2},
+                                              std::tuple{kEdgeDetect, "edge_unit", 2},
+                                              std::tuple{kThreeThenFanout, "three_unit", 3}}) {
+        INFO(top);
+        StagePipeline relaxed(source, top, 2);
+        REQUIRE(relaxed.crossings.size() == 1);
+        CHECK(relaxed.crossings[0].sync_type == flopChainSyncType(stages));
+        CHECK(relaxed.crossings[0].sync_stages == std::optional<int>{stages});
+
+        StagePipeline strict(source, top, stages + 1);
+        REQUIRE(strict.crossings.size() == 1);
+        CHECK(strict.crossings[0].category == ViolationCategory::Violation);
+        CHECK(strict.crossings[0].recommendation.starts_with("[Ac_cdc01] Synchronizer has " + std::to_string(stages) +
+                                                             " stages but " + std::to_string(stages + 1)));
+    }
+}
+
+TEST_CASE("CDC usage: an Ac_cdc12 hint carries the chain's stage count, not its requirement",
+          "[cdc][sync][stages][usage]") {
+    // The quasi-static hint copied sync_type without sync_stages, so it read
+    // n_ff with no N and lost its stage-transfer assertion.
+    constexpr const char* kQuasiStatic = R"(
+        module quasi_unit(input logic clk_a, clk_b, d);
+            logic cfg_mode_q, s1, s2, s3, s4;
+            always_ff @(posedge clk_a) cfg_mode_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= cfg_mode_q; s2 <= s1; s3 <= s2; s4 <= s3; end
+        endmodule
+    )";
+    auto hint = [](const std::vector<CrossingReport>& crossings) {
+        const auto it = std::find_if(crossings.begin(), crossings.end(),
+                                     [](const CrossingReport& c) { return c.rule == "Ac_cdc12"; });
+        REQUIRE(it != crossings.end());
+        return *it;
+    };
+    StagePipeline relaxed(kQuasiStatic, "quasi_unit", 2);
+    REQUIRE(relaxed.crossings.size() == 2);
+    for (const auto& c : relaxed.crossings) {
+        CHECK(c.sync_type == SyncType::NFF);
+        CHECK(c.sync_stages == std::optional<int>{4});
+    }
+
+    // The crossing's own record carries --sync-stages; the hint repeating it
+    // stays INFO, so one short chain is one VIOLATION.
+    StagePipeline strict(kQuasiStatic, "quasi_unit", 5);
+    REQUIRE(strict.crossings.size() == 2);
+    CHECK(std::count_if(strict.crossings.begin(), strict.crossings.end(), [](const CrossingReport& c) {
+              return c.category == ViolationCategory::Violation;
+          }) == 1);
+    const auto quasi = hint(strict.crossings);
+    CHECK(quasi.category == ViolationCategory::Info);
+    CHECK(quasi.sync_stages == std::optional<int>{4});
+}
+
 TEST_CASE("CDC usage: a parameter-selected clock is not an Ac_cdc05 mux", "[cdc][clock_mux][usage]") {
     constexpr const char* designs = R"(
         module sel_cell #(parameter bit USE_B = 1'b0)(input logic clk_a, clk_b, sel, output logic clk_o);

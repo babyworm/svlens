@@ -136,6 +136,21 @@ run shift4_label 0 --top stage_count_shift4 "$SC" -o "$W/sh4l" --format json
 file_has "$W/sh4l/cdc_report.json" '"sync_type": "n_ff", "sync_stages": 4'
 run shift3_label 0 --top stage_count_shift3 "$SC" -o "$W/sh3l" --format json
 file_has "$W/sh3l/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+# The Ac_cdc12 hint for a quasi-static source repeats the stage count and the
+# assertion; with --sync-stages 5 only the crossing itself is a VIOLATION.
+QS="$U/sync_quasi_static.sv"
+run quasi_static_stages 0 --top stage_count_quasi_static "$QS" -o "$W/qs" --format json --emit-sva "$W/qs/a.sva"
+file_has "$W/qs/cdc_report.json" '"rule": "Ac_cdc12"'
+[ "$(grep -c '"sync_type": "n_ff", "sync_stages": 4' "$W/qs/cdc_report.json")" -eq 2 ] ||
+    { cat "$W/qs/cdc_report.json" >&2; fail "quasi_static_stages: both records need n_ff with 4 stages"; }
+file_has "$W/qs/a.sva" "cdc_INFO_2_4ff: assert property"
+run quasi_static_s5 1 --top stage_count_quasi_static "$QS" -o "$W/qs5" --format json --sync-stages 5 -q
+# Fixture 50's 2-FF pointer sync feeds 1-bit observer flops; they are not
+# stages, so the chain is two_ff and --sync-stages 3 holds it to that.
+run fifo50_s3 1 --top multi_pattern_async_fifo "$F/50_multi_pattern_async_fifo.sv" -o "$W/f50" --format json \
+    --sync-stages 3 -q
+file_has "$W/f50/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+file_has "$W/f50/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 
 # --- inp-06: -v is slang's library-file option, not --verbose
 run vlib 0 --top usage_lib_user "$U/lib_user.sv" -v "$U/lib_cell.sv" -o "$W/vlib" --format json

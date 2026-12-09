@@ -235,10 +235,30 @@ bool SyncVerifier::isSelfShiftRegister(const FFNode* ff) {
 int SyncVerifier::countSyncStages(const FFNode* first) const {
     // detectSyncPattern stops looking after the third flop; a requirement
     // needs the real length. The visited set stops at a flop ring.
+    //
+    // Past the pair detectSyncPattern recognized, a flop is one more stage
+    // only while the chain stays a plain chain: the stage before it drives
+    // no other flop and it has that stage's width. A bit of the synchronized
+    // value read by an observer flop, or a delay flop that sits next to an
+    // edge detector, is functional logic after the synchronizer.
+    auto extendsPlainChain = [this](const FFNode* stage, const FFNode* next) {
+        if (next->width != stage->width)
+            return false;
+        const auto it = edges_from_.find(stage);
+        return it == edges_from_.end() ||
+               std::all_of(it->second.begin(), it->second.end(), [&](const FFEdge* edge) {
+                   return !edge->dest || edge->dest == stage || edge->dest == next;
+               });
+    };
     int stages = isSelfShiftRegister(first) ? static_cast<int>(first->width) : 1;
     std::unordered_set<const FFNode*> seen{first};
-    for (const FFNode* next = findNextFF(first); next && seen.insert(next).second; next = findNextFF(next))
+    const FFNode* stage = first;
+    for (const FFNode* next = findNextFF(stage); next && seen.insert(next).second; next = findNextFF(stage)) {
+        if (stages >= 2 && !extendsPlainChain(stage, next))
+            break;
         ++stages;
+        stage = next;
+    }
     return stages;
 }
 
@@ -604,7 +624,9 @@ void SyncVerifier::enforceRequiredStages() {
         ids_in_use.insert(crossing.id);
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& crossing = crossings_[i];
-        if (crossing.category == ViolationCategory::Waived)
+        // An Ac_cdc12 record repeats a crossing as a review hint; the
+        // crossing's own record carries the requirement.
+        if (crossing.category == ViolationCategory::Waived || crossing.rule == "Ac_cdc12")
             continue;
         if (!missesRequiredStages(crossing)) {
             // Phase 1 deferred this id; a later phase (mux sync) dropped the
@@ -1352,7 +1374,9 @@ void SyncVerifier::detectQuasiStaticSignals() {
             report.dest_domain = crossings_[ci].dest_domain;
             report.source_signal = crossings_[ci].source_signal;
             report.dest_signal = crossings_[ci].dest_signal;
+            // A flop-chain label is only complete with its stage count.
             report.sync_type = crossings_[ci].sync_type;
+            report.sync_stages = crossings_[ci].sync_stages;
             report.category = ViolationCategory::Info;
             report.severity = Severity::Info;
             report.id = "INFO-" + std::to_string(++info_counter_);

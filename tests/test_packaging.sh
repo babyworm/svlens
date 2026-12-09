@@ -244,6 +244,27 @@ grep -q -- '--user "$(id -u):$(id -g)"' Dockerfile \
     || fail "Dockerfile run example does not pass --user to keep reports user-owned"
 grep -q '/usr/local/share/doc/svlens' Dockerfile || fail "Docker runtime image does not ship the user docs"
 
+# --- inst-13: CONTRIBUTING.md names real paths, every fuzz harness, no stale test count
+python3 -I - CONTRIBUTING.md <<'PY' || fail "CONTRIBUTING.md is out of date with the tree"
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text()
+bad = []
+for path in sorted(set(re.findall(r"`((?:tests|fuzz|docs|scripts|src|include)/[^`\s]*)`", text))):
+    if not any(c in path for c in "<*") and not Path(path).exists():
+        bad.append(f"missing path {path}")
+for harness in sorted(p.stem for p in Path("fuzz").glob("fuzz_*.cpp")):
+    if f"`{harness}`" not in text:
+        bad.append(f"fuzz harness {harness} not listed")
+if re.search(r"\d+\+ tests", text):
+    bad.append("hard-coded test count")
+for line in bad:
+    print(f"CONTRIBUTING.md: {line}", file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

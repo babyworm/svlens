@@ -105,7 +105,7 @@ TEST_CASE("CommonCli both-mode routing keeps common args and splits prefixed mod
     CHECK(dispatch.cdcArgs.back() == "rtl/top.sv");
 }
 
-// --- conn usage review (conn-01, conn-03): strict conn option parsing.
+// --- conn usage review (conn-01, conn-03, conn-07, gap-08): strict conn option parsing.
 namespace {
 connect::ConnCliOptions parseConn(std::vector<const char*> args, std::vector<std::string>* compilationArgs = nullptr) {
     args.insert(args.begin(), "svlens");
@@ -165,7 +165,7 @@ TEST_CASE("ConnCli parser: an empty option value is a missing value", "[cli][con
     CHECK(parseConn({"--top", ""}).parseError == "--top requires a value (got an empty string)");
 }
 
-TEST_CASE("ConnCli parser: new gating options and slang pass-through", "[cli][conn][conn-03]") {
+TEST_CASE("ConnCli parser: new gating options and slang pass-through", "[cli][conn][conn-03][conn-07][gap-08]") {
     std::vector<std::string> compilationArgs;
     auto opts = parseConn({"--top", "t", "-q", "--fail-on", "error", "--fail-on-diff", "--diff", "base.json", "-I",
                            "inc", "+define+X=1", "--std", "1800-2017", "-f", "list.f", "a.sv"},

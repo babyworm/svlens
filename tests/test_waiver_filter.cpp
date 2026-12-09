@@ -60,7 +60,7 @@ TEST_CASE("WaiverFilter: type mismatch does not waive") {
     CHECK(result.waived.empty());
 }
 
-// --- conn usage review (conn-05, rs-01): strict waiver files and waiver
+// --- conn usage review (conn-09, rs-21): strict waiver files and waiver
 // provenance on every waived issue.
 
 namespace {
@@ -83,7 +83,7 @@ std::string waiverError(const std::string& body, const std::set<std::string>& us
 }
 } // namespace
 
-TEST_CASE("WaiverFilter: missing or malformed waiver files are errors naming the file", "[waiver][conn-05]") {
+TEST_CASE("WaiverFilter: missing or malformed waiver files are errors naming the file", "[waiver][conn-09]") {
     std::string missing;
     try {
         WaiverFilter filter("no_such_waivers.yaml");
@@ -97,7 +97,7 @@ TEST_CASE("WaiverFilter: missing or malformed waiver files are errors naming the
     CHECK(waiverError("waivers:\n  pattern: \"*\"\n").find("must be a list") != std::string::npos);
 }
 
-TEST_CASE("WaiverFilter: unknown keys, bad values and unknown types are errors", "[waiver][conn-05]") {
+TEST_CASE("WaiverFilter: unknown keys, bad values and unknown types are errors", "[waiver][conn-09]") {
     auto typo = waiverError("waivers:\n  - patern: \"top.*\"\n    type: DANGLING_OUTPUT\n");
     CHECK(typo.find("test_waiver_strict.yaml") != std::string::npos);
     CHECK(typo.find("waiver #1 has unknown key 'patern'") != std::string::npos);
@@ -140,7 +140,7 @@ TEST_CASE("WaiverFilter: a CDC waiver file given to conn says where it belongs",
     CHECK(error.find("--cdc-waiver") != std::string::npos);
 }
 
-TEST_CASE("WaiverFilter: waived issues carry the waiver that matched", "[waiver][rs-01]") {
+TEST_CASE("WaiverFilter: waived issues carry the waiver that matched", "[waiver][rs-21]") {
     WaiverFile file("test_waiver_provenance.yaml",
                     "waivers:\n"
                     "  - pattern: \"top.u_x.*\"\n"

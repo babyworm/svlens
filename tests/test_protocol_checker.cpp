@@ -82,7 +82,7 @@ TEST_CASE("ProtocolChecker: complete APB produces no issues") {
     CHECK(apbIssues == 0);
 }
 
-// --- conn usage review (conn-07): AXI4-Lite is its own protocol, a lone
+// --- conn usage review (conn-05): AXI4-Lite is its own protocol, a lone
 // data port is not a bus, and each partial channel is reported once.
 
 namespace {
@@ -94,7 +94,7 @@ void addAxiLite(ConnectionGraph& graph, const std::string& inst, const std::stri
 }
 } // namespace
 
-TEST_CASE("ProtocolChecker: complete AXI4-Lite bus produces no issues", "[protocol][conn-07]") {
+TEST_CASE("ProtocolChecker: complete AXI4-Lite bus produces no issues", "[protocol][conn-05]") {
     ConnectionGraph graph;
     addAxiLite(graph, "top.u_csr", "s_axil_");
     auto issues = ProtocolChecker().check(graph);
@@ -103,14 +103,14 @@ TEST_CASE("ProtocolChecker: complete AXI4-Lite bus produces no issues", "[protoc
     CHECK(issues.empty());
 }
 
-TEST_CASE("ProtocolChecker: lone read-data port is not reported as a broken AXI bus", "[protocol][conn-07]") {
+TEST_CASE("ProtocolChecker: lone read-data port is not reported as a broken AXI bus", "[protocol][conn-05]") {
     ConnectionGraph graph;
     graph.allPorts.push_back(makePort("top.u_ram", "o_rdata", ArgumentDirection::Out, 32));
     graph.allPorts.push_back(makePort("top.u_ram", "i_wdata", ArgumentDirection::In, 32));
     CHECK(ProtocolChecker().check(graph).empty());
 }
 
-TEST_CASE("ProtocolChecker: a partial AXI channel is reported once, not per AXI flavor", "[protocol][conn-07]") {
+TEST_CASE("ProtocolChecker: a partial AXI channel is reported once, not per AXI flavor", "[protocol][conn-05]") {
     ConnectionGraph graph;
     // AXI4 bus (has AWLEN) with an incomplete AW channel.
     graph.allPorts.push_back(makePort("top.u_dma", "m_axi_awvalid", ArgumentDirection::Out));
@@ -123,7 +123,7 @@ TEST_CASE("ProtocolChecker: a partial AXI channel is reported once, not per AXI 
     CHECK(issues[0].detail.find("AWADDR, AWSIZE, AWBURST") != std::string::npos);
 }
 
-TEST_CASE("ProtocolChecker: two buses on one instance are judged separately", "[protocol][conn-07]") {
+TEST_CASE("ProtocolChecker: two buses on one instance are judged separately", "[protocol][conn-05]") {
     ConnectionGraph graph;
     addAxiLite(graph, "top.u_bridge", "s_axil_");
     graph.allPorts.push_back(makePort("top.u_bridge", "m_axil_arvalid", ArgumentDirection::Out));

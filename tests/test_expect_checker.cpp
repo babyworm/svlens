@@ -341,7 +341,7 @@ TEST_CASE("ExpectChecker: glob edge cases", "[expect]") {
     }
 }
 
-// --- conn usage review (conn-05): a mistyped expect spec is an error, not
+// --- conn usage review (conn-09): a mistyped expect spec is an error, not
 // a spec that silently checks nothing.
 
 namespace {
@@ -360,7 +360,7 @@ std::string expectError(const std::string& body) {
 }
 } // namespace
 
-TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[expect][conn-05]") {
+TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[expect][conn-09]") {
     auto typoRoot = expectError("expectd:\n  - from: \"*.a\"\n    to: \"*.b\"\n");
     CHECK(typoRoot.find("expect file 'test_expect_strict.yaml'") != std::string::npos);
     CHECK(typoRoot.find("unknown top-level key 'expectd'") != std::string::npos);
@@ -384,7 +384,7 @@ TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[ex
     CHECK(missing == "expect file 'no_such_expect.yaml': cannot be opened");
 }
 
-TEST_CASE("ExpectChecker: an empty section is allowed next to a populated one", "[expect][conn-05]") {
+TEST_CASE("ExpectChecker: an empty section is allowed next to a populated one", "[expect][conn-09]") {
     YamlCleanup guard{"test_expect_empty_section.yaml"};
     {
         std::ofstream f(guard.path);

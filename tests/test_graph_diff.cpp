@@ -157,7 +157,7 @@ TEST_CASE("GraphDiff: handles large number of connections") {
     CHECK(diff.added[0].dest == "b.i_new");
 }
 
-// --- conn usage review (conn-02, rs-11): issues are part of the diff and a
+// --- conn usage review (conn-03, rs-01): issues are part of the diff and a
 // bad baseline is an error instead of an empty diff.
 
 static DiffIssue diffIssue(const std::string& type, const std::string& port, const std::string& detail) {
@@ -169,7 +169,7 @@ static DiffIssue diffIssue(const std::string& type, const std::string& port, con
     return issue;
 }
 
-TEST_CASE("GraphDiff: new issues are regressions, resolved issues are not", "[diff][conn-02]") {
+TEST_CASE("GraphDiff: new issues are regressions, resolved issues are not", "[diff][conn-03][rs-01]") {
     DiffInput baseline, current;
     baseline.connections.push_back({"t.u_a.o", "t.u_b.i", "OK"});
     current.connections = baseline.connections;
@@ -188,7 +188,7 @@ TEST_CASE("GraphDiff: new issues are regressions, resolved issues are not", "[di
     CHECK(diff.regressionCount() == 1);
 }
 
-TEST_CASE("GraphDiff: a reworded issue on the same port is not resolved-plus-new", "[diff][conn-02]") {
+TEST_CASE("GraphDiff: a reworded issue on the same port is not resolved-plus-new", "[diff][conn-03][rs-01]") {
     DiffInput baseline, current;
     baseline.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 16 bits"));
     baseline.issues.push_back(diffIssue("WIDTH_MISMATCH", "t.u_a.o", "32 bits -> 8 bits"));
@@ -205,12 +205,12 @@ TEST_CASE("GraphDiff: a reworded issue on the same port is not resolved-plus-new
     CHECK(computeDiff(baseline, current).issuesAdded.size() == 1);
 }
 
-TEST_CASE("GraphDiff: regressionCount counts connection changes and new issues", "[diff][conn-02]") {
+TEST_CASE("GraphDiff: regressionCount counts connection changes and new issues", "[diff][conn-03][rs-01]") {
     auto diff = computeDiff(makeBaseline(), makeCurrent()); // 1 added, 1 removed, 1 changed
     CHECK(diff.regressionCount() == 3);
 }
 
-TEST_CASE("GraphDiff: loadDiffInputFromJson reads issues and their endpoints", "[diff][conn-02]") {
+TEST_CASE("GraphDiff: loadDiffInputFromJson reads issues and their endpoints", "[diff][conn-03][rs-01]") {
     FileCleanup guard{"test_diff_issues.json"};
     {
         std::ofstream f(guard.path);
@@ -233,7 +233,7 @@ TEST_CASE("GraphDiff: loadDiffInputFromJson reads issues and their endpoints", "
     CHECK(input.issues[1].key() == "CONVENTION|USR-001|rtl/a.sv:3||");
 }
 
-TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect_report", "[diff][rs-11]") {
+TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect_report", "[diff][conn-03]") {
     auto loadError = [](const std::string& name, const std::string& body) {
         FileCleanup guard{name};
         {

@@ -73,7 +73,7 @@ grep -qF "svlens conn: error: --format given more than once" "$T/err" || fail "t
 run "$SV" --depth abc --help
 [ "$RC" -eq 0 ] || fail "--help with a bad option: exit $RC, want 0"
 
-# --- input files are validated before analysis (conn-05, rs-11) -------------
+# --- input files are validated before analysis (conn-09, conn-03) -----------
 printf 'waivers:\n  - patern: "*"\n' >"$T/typo_waiver.yaml"
 printf 'waivers: [\n' >"$T/broken_waiver.yaml"
 printf 'expectd:\n  - from: "*.a"\n    to: "*.b"\n' >"$T/typo_expect.yaml"
@@ -131,7 +131,7 @@ run "$SV" --top no_such_top --format json -o "$T/never"
 [ "$RC" -eq 255 ] || fail "unknown top: exit $RC, want 255"
 grep -q "svlens conn: error:" "$T/err" || fail "unknown top: no svlens conn error line"
 
-# --- report write failures (conn-08) -----------------------------------------
+# --- report write failures (conn-02, conn-08) -------------------------------
 touch "$T/a_file"
 run "$SV" --top $TOP --format json -o "$T/a_file"
 [ "$RC" -eq 255 ] || fail "-o names a file: exit $RC, want 255"
@@ -145,7 +145,7 @@ run "$SV" --top $TOP --format all -o "$T/a_file/sub"
     fail "unwritable -o: want exactly one error: $(cat "$T/err")"
 if grep -q "Reports written" "$T/out"; then fail "unwritable -o: claimed reports were written"; fi
 
-# --- exit codes and --fail-on (conn-03) --------------------------------------
+# --- exit codes and --fail-on (conn-07, rs-11) -----------------------------
 run "$SV" --top $TOP --format json -o "$T/base"
 [ "$RC" -eq 3 ] || fail "default exit $RC, want 3"
 grep -qF "Reports written to: $T/base" "$T/out" || fail "missing 'Reports written' line"
@@ -156,7 +156,7 @@ for case in "error 2" "warn 3" "info 3" "none 0"; do
     [ "$RC" -eq "$2" ] || fail "--fail-on $1: exit $RC, want $2"
 done
 
-# --- quiet mode (conn-13) ----------------------------------------------------
+# --- quiet mode (gap-08) -----------------------------------------------------
 run "$SV" --top $TOP --format all -o "$T/quiet" -q
 [ "$RC" -eq 3 ] || fail "-q exit $RC, want 3"
 [ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q printed more than one line: $(cat "$T/out")"
@@ -166,7 +166,7 @@ for f in connect_report.json connect_report.md connection_matrix.csv connectivit
     [ -s "$T/quiet/$f" ] || fail "-q did not write $f"
 done
 
-# --- waived issues keep provenance in JSON (rs-01) ---------------------------
+# --- waived issues keep provenance in JSON (rs-21, conn-13) -----------------
 printf 'waivers:\n  - id: W1\n    pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason: debug only\n' \
     >"$T/waiver.yaml"
 run "$SV" --top $TOP --format json -o "$T/waived" --waiver "$T/waiver.yaml"
@@ -178,7 +178,7 @@ json "$T/waived/connect_report.json" \
 json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waiver"]["reason"] == "debug only" and r["waived_issues"][0]["waiver"]["id"] == "W1"'
 
-# --- diff compares issues, is written to JSON, and can gate (conn-02) --------
+# --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
 # Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one
 # connection (-> added), change one status (-> changed), add an issue that
 # no longer exists (-> resolved).
@@ -270,7 +270,7 @@ run "$SV" --top $TOP --format json -o "$T/qdiff" --diff "$T/edited.json" -q
 [ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q --diff printed more than one line"
 grep -qF "Diff: connections +1 -0 ~1, issues +1 -1" "$T/out" || fail "-q diff totals: $(cat "$T/out")"
 
-# --- --trace with no match says so (conn-14) ---------------------------------
+# --- --trace with no match says so (gap-10) ----------------------------------
 run "$SV" --top $TOP --format table --trace 'nomatch*'
 [ "$RC" -eq 3 ] || fail "--trace no match changed the exit code: $RC"
 grep -qF "svlens conn: warning: --trace pattern 'nomatch*' matched no ports" "$T/err" || fail "no trace warning"

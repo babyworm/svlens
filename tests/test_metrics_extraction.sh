@@ -765,15 +765,24 @@ echo "PASS: no hint_only provenance level in the binary"
 # ============================================================
 # Each module of each fixture that elaborates as a top is analyzed; a root
 # that is approximate must be named in some unsupported[] entry's roots,
-# and analysis.repeated_lane_groups must be the sum over the roots.
+# and analysis.repeated_lane_groups must be the sum over the roots. Only a
+# tool error (255, e.g. a top with interface ports) skips a module; any
+# other non-zero exit, a crash included, fails.
 swept=0
+skipped=0
 for sv in "$M"/*.sv; do
     for top in $(sed -n 's/^[[:space:]]*module[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$sv"); do
         name="sweep_$(basename "$sv" .sv)_$top"
-        if ! "$SVLENS_BINARY" metrics "$sv" --top "$top" -o "$OUTDIR/$name" \
-            >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err"; then
+        got=0
+        "$SVLENS_BINARY" metrics "$sv" --top "$top" -o "$OUTDIR/$name" \
+            >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err" || got=$?
+        if [ "$got" -eq 255 ]; then
+            grep -q "^svlens metrics: error: " "$OUTDIR/$name.err" ||
+                fail "sweep: $sv $top: exit 255 without an 'svlens metrics: error:' line"
+            skipped=$((skipped + 1))
             continue # not a top on its own (e.g. interface ports)
         fi
+        [ "$got" -eq 0 ] || { cat "$OUTDIR/$name.err" >&2; fail "sweep: $sv $top: exit $got"; }
         python3 - "$OUTDIR/$name/metrics_report.json" "$sv" "$top" <<'PY' || fail "sweep: $sv $top"
 import json, sys
 r = json.load(open(sys.argv[1]))
@@ -790,7 +799,7 @@ PY
     done
 done
 [ "$swept" -ge 80 ] || fail "sweep analyzed only $swept tops"
-echo "PASS: every approximate root has an unsupported[] cause ($swept tops)"
+echo "PASS: every approximate root has an unsupported[] cause ($swept tops, $skipped not tops)"
 
 "$SVLENS_BINARY" metrics --help >"$OUTDIR/help.txt" 2>&1 || true
 if grep -qi "cdc hint\|hint_only" "$OUTDIR/help.txt"; then

@@ -52,7 +52,7 @@ inline void printMetricsUsage() {
         std::string("svlens metrics v") + SVLENS_VERSION +
         " -- RTL transformation complexity analysis\n\n"
         "Usage:\n"
-        "  svlens metrics [OPTIONS] <SV_FILES...>\n\n"
+        "  " + commoncli::usageLine("metrics") + "\n\n"
         "Required:\n"
         "  --top <module>                 Top-level module name\n"
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
@@ -60,7 +60,7 @@ inline void printMetricsUsage() {
         "  -o, --output <dir>             Output directory (default: ./metrics_reports)\n"
         "  --format json|md|all           Report format (default: json; 'both' = all)\n"
         "  -q, --quiet                    Print only the summary lines; reports are still written\n"
-        "  --help                         Show this help\n"
+        "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
         "  " +
         commoncli::passThroughNote() +
@@ -207,7 +207,7 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         }
 
         commoncli::BasicCliState basic;
-        if (commoncli::consumeBasicCliArg(arg, i, argc, argv, basic)) {
+        if (commoncli::consumeBasicCliArg(arg, basic)) {
             opts.showHelp = opts.showHelp || basic.showHelp;
             opts.showVersion = opts.showVersion || basic.showVersion;
             continue;
@@ -251,7 +251,7 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         return false;
     }
     if (opts.topModule.empty()) {
-        printMetricsError("--top <module> is required");
+        printMetricsError("--top <module> is required (see 'svlens help metrics')");
         return false;
     }
     if (opts.roots != "outputs" && opts.roots != "ffd" && opts.roots != "all") {

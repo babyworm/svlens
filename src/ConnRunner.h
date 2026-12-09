@@ -8,6 +8,8 @@
 
 namespace connect {
 
+struct ConnInputs; // ConnRunnerUtils.h
+
 struct ConnCliOptions {
     std::string topModule;
     std::string outputDir = "./connect_reports/";
@@ -48,6 +50,10 @@ ConnCliOptions parseConnArgs(int argc, const char* const* argv,
 // number of counted findings capped at commoncli::kMaxFindingsExit (254).
 int runConnWithCompilation(slang::ast::Compilation& compilation,
                            const ConnCliOptions& opts);
+// Same, with input files already loaded by loadConnInputs (a pipe given as
+// --diff or --waiver can be read only once).
+int runConnWithInputs(slang::ast::Compilation& compilation, const ConnCliOptions& opts,
+                      const ConnInputs& inputs);
 
 } // namespace connect
 

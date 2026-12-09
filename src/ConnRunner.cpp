@@ -20,16 +20,17 @@ void connect::printConnUsage() {
     const std::string usage =
         std::string("svlens conn v") + SVLENS_VERSION +
         " -- Module interconnect verification and analysis\n\n"
-        "Usage: svlens conn [OPTIONS] <SV_FILES...>\n\n"
+        "Usage:\n"
+        "  " + commoncli::usageLine("conn") + "\n\n"
         "Required:\n"
-        "  --top <module>                 Top-level module\n"
-        "  <SV_FILES...>                  SystemVerilog source files\n\n"
+        "  --top <module>                 Top-level module name\n"
+        "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
         "Common:\n"
         "  -o, --output <dir>             Output directory (default: ./connect_reports/)\n"
         "  --format <fmt>                 json|md|csv|table|dot|html|all (default: all)\n"
         "  -q, --quiet                    Write the reports but print only a one-line summary\n"
+        "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
-        "  --help                         Show this help message\n"
         "  " +
         commoncli::passThroughNote() +
         "\n\n"
@@ -367,6 +368,11 @@ int connect::runConnWithCompilation(slang::ast::Compilation& compilation,
     ConnInputs inputs;
     if (!loadConnInputs(opts, inputs))
         return commoncli::kToolErrorExit;
+    return runConnAnalysis(compilation, opts, inputs);
+}
+
+int connect::runConnWithInputs(slang::ast::Compilation& compilation, const ConnCliOptions& opts,
+                               const ConnInputs& inputs) {
     return runConnAnalysis(compilation, opts, inputs);
 }
 

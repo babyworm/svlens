@@ -67,15 +67,16 @@ std::optional<std::string> slangArgumentError(const std::vector<std::string>& co
 void cdccli::printCdcUsage() {
     const std::string usage =
         std::string("svlens cdc v") + SVLENS_VERSION +
-        " — Structural CDC Analysis Tool\n\n"
-        "Usage: svlens cdc [OPTIONS] <SV_FILES...>\n\n"
+        " -- Structural clock-domain crossing analysis\n\n"
+        "Usage:\n"
+        "  " + commoncli::usageLine("cdc") + "\n\n"
         "Required:\n"
-        "  <SV_FILES...>           SystemVerilog source files\n"
-        "  --top <module>          Top-level module name\n\n"
+        "  --top <module>          Top-level module name\n"
+        "  <SV_FILES...> / -f / -F SystemVerilog sources or filelists\n\n"
         "Common:\n"
         "  -o, --output <dir>      Output directory, created if missing (default: ./cdc_reports/)\n"
-        "  --version               Show version\n"
         "  -h, --help              Show this help\n"
+        "  --version               Show version\n"
         "  " +
         commoncli::passThroughNote() +
         "\n\n"
@@ -103,7 +104,7 @@ void cdccli::printCdcUsage() {
         "                          handshake, pulse) with fewer counted stages is a VIOLATION;\n"
         "                          sync cells and mux-sync data paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
-        "  --ignore-gated          Skip gated-clock crossings (Severity::Low) from report\n"
+        "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
         "  --no-check-clock-mux    Disable Ac_cdc05 clock-mux glitch detection\n"

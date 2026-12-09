@@ -2,8 +2,11 @@
 
 #include "CommonCli.h"
 
+#include <charconv>
 #include <fmt/core.h>
+#include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace metrics {
@@ -11,7 +14,7 @@ namespace metrics {
 struct MetricsCliOptions {
     std::string topModule;
     std::string outputDir = "./metrics_reports";
-    std::string format = "json";
+    std::string format = "json"; // json | md | all ("both" is an alias of "all")
     std::string roots = "all"; // outputs | ffd | all
     int maxDepth = 256;
     bool normalizeBitLanes = true;
@@ -22,9 +25,27 @@ struct MetricsCliOptions {
     bool failOnRegression = false;
     bool emitCones = false;
     bool emitRawGraph = false;
+    bool quiet = false;
     bool showHelp = false;
     bool showVersion = false;
+    std::string parseError; // first command-line error; empty when the arguments parsed
 };
+
+inline bool wantsJsonReport(const MetricsCliOptions& opts) {
+    return opts.format == "json" || opts.format == "all" || opts.format == "both";
+}
+
+inline bool wantsMarkdownReport(const MetricsCliOptions& opts) {
+    return opts.format == "md" || opts.format == "all" || opts.format == "both";
+}
+
+inline void printMetricsError(std::string_view message) {
+    fmt::print(stderr, "svlens metrics: error: {}\n", message);
+}
+
+inline void printMetricsWarning(std::string_view message) {
+    fmt::print(stderr, "svlens metrics: warning: {}\n", message);
+}
 
 inline void printMetricsUsage() {
     const std::string usage =
@@ -37,7 +58,8 @@ inline void printMetricsUsage() {
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
         "Common:\n"
         "  -o, --output <dir>             Output directory (default: ./metrics_reports)\n"
-        "  --format json|md|both          Report format (default: json)\n"
+        "  --format json|md|all           Report format (default: json; 'both' = all)\n"
+        "  -q, --quiet                    Print only the summary lines; reports are still written\n"
         "  --help                         Show this help\n"
         "  --version                      Show version\n"
         "  " +
@@ -45,25 +67,30 @@ inline void printMetricsUsage() {
         "\n\n"
         "Metrics-specific:\n"
         "  --roots outputs|ffd|all        Root selection (default: all)\n"
-        "  --max-depth <N>                Backward traversal depth limit (default: 256)\n"
+        "  --max-depth <N>                Backward traversal depth limit, N >= 1 (default: 256)\n"
         "  --normalize-bit-lanes          Enable repeated bit-lane normalization (default)\n"
         "  --no-normalize-bit-lanes       Disable repeated bit-lane normalization\n"
-        "  --lane-min-width <N>           Minimum width for lane grouping (default: 2)\n"
-        "  --max-for-unroll <N>             Max for-loop unroll iterations (default: 1024)\n"
-        "  --emit-cones                   Include per-root cone detail in output\n"
-        "  --emit-raw-graph               Include raw transform graph in output\n"
+        "  --lane-min-width <N>           Minimum width for lane grouping, N >= 1 (default: 2)\n"
+        "  --max-for-unroll <N>           Max for-loop unroll iterations, N >= 1 (default: 1024)\n"
+        "  --emit-cones                   Include per-root cone detail (JSON report only)\n"
+        "  --emit-raw-graph               Include the raw transform graph (JSON report only)\n"
         "  --topk <N>                     Show only top-N most complex roots (default: all)\n"
-        "  --baseline <file>              Compare against previous metrics_report.json\n"
-        "  --fail-on-regression           Exit 2 when metrics regress vs baseline\n\n"
+        "  --baseline <file>              Compare against a previous metrics_report.json\n"
+        "  --fail-on-regression           Exit 2 when any root regresses vs --baseline\n\n"
         "Outputs:\n"
-        "  <output>/metrics_report.json   Transformation complexity report\n\n"
+        "  <output>/metrics_report.json   Transformation complexity report (--format json|all)\n"
+        "  <output>/metrics_report.md     Markdown summary (--format md|all)\n\n"
         "Examples:\n"
         "  svlens metrics design.sv --top my_top\n"
-        "  svlens metrics --top soc_top rtl/top.sv --format json --roots outputs\n"
-        "  svlens metrics -F rtl/filelist.f --top soc_top -o reports --emit-cones\n\n"
+        "  svlens metrics --top soc_top rtl/top.sv --format all --roots outputs\n"
+        "  svlens metrics -F rtl/filelist.f --top soc_top -o reports --emit-cones\n"
+        "  svlens metrics -F rtl/filelist.f --top soc_top --baseline prev/metrics_report.json \\\n"
+        "      --fail-on-regression\n\n"
         "Exit Codes:\n"
-        "  0  Analysis completed successfully.\n"
-        "  1  Error during compilation or analysis.\n\n"
+        "  0    Analysis completed (no regression, or --fail-on-regression not given).\n"
+        "  2    A root regressed vs --baseline and --fail-on-regression was given.\n"
+        "  255  Error: bad option or value, or compile failure. Nothing is analyzed or\n"
+        "       written after a usage error.\n\n"
         "Limitations:\n"
         "  Supports continuous assign, direct assignment, case/casez/casex, and bounded for loops.\n"
         "  Function calls are approximate; full always_comb semantics are not implemented.\n"
@@ -76,19 +103,20 @@ inline void printMetricsUsage() {
 }
 
 namespace detail {
-inline int safeStoi(const char* flag, const char* val, int minVal = 0) {
-    int n;
-    try { n = std::stoi(val); }
-    catch (...) {
-        fmt::print(stderr, "Error: {} requires a numeric value, got '{}'\n", flag, val);
-        std::exit(1);
-    }
-    if (n < minVal) {
-        fmt::print(stderr, "Error: {} must be >= {}, got {}\n", flag, minVal, n);
-        std::exit(1);
-    }
-    return n;
+
+// Parses the whole of `text` as a base-10 int. Rejects empty strings,
+// fractions, trailing characters ("10abc") and out-of-range values.
+inline bool parseWholeInt(std::string_view text, int& out) {
+    if (text.empty()) return false;
+    const char* last = text.data() + text.size();
+    auto [ptr, ec] = std::from_chars(text.data(), last, out);
+    return ec == std::errc() && ptr == last;
 }
+
+inline bool looksLikeOption(std::string_view value) {
+    return value.size() > 1 && value[0] == '-';
+}
+
 } // namespace detail
 
 inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
@@ -97,34 +125,85 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
     compilationArgs.clear();
     compilationArgs.push_back("slang");
 
+    // Options that take exactly one value, by canonical name. Each may be
+    // given once; the alias -o maps to --output.
+    struct IntOption { int* dest; int minValue; };
+    const std::map<std::string_view, IntOption> intOptions = {
+        {"--max-depth", {&opts.maxDepth, 1}},
+        {"--lane-min-width", {&opts.laneMinWidth, 1}},
+        {"--topk", {&opts.topK, 1}},
+        {"--max-for-unroll", {&opts.maxForUnroll, 1}},
+    };
+    const std::map<std::string_view, std::string*> stringOptions = {
+        {"--output", &opts.outputDir},
+        {"--top", &opts.topModule},
+        {"--format", &opts.format},
+        {"--roots", &opts.roots},
+        {"--baseline", &opts.baselineFile},
+    };
+    std::map<std::string, std::string, std::less<>> given;
+
+    auto fail = [&opts](std::string message) {
+        if (opts.parseError.empty()) opts.parseError = std::move(message);
+    };
+
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        std::string_view name = (arg == "-o") ? std::string_view("--output") : arg;
+
+        auto intIt = intOptions.find(name);
+        auto strIt = stringOptions.find(name);
+        if (intIt != intOptions.end() || strIt != stringOptions.end()) {
+            int number = 0;
+            const bool numeric = intIt != intOptions.end();
+            if (i + 1 >= argc) {
+                fail(fmt::format("{} requires a value", arg));
+                continue;
+            }
+            std::string_view value = argv[i + 1];
+            if (value.empty()) {
+                ++i;
+                fail(fmt::format("{} requires a non-empty value", arg));
+                continue;
+            }
+            if (detail::looksLikeOption(value) &&
+                !(numeric && detail::parseWholeInt(value, number))) {
+                fail(fmt::format("{} requires a value, but the next argument is the option '{}'",
+                                 arg, value));
+                continue;
+            }
+            ++i;
+            if (auto [prev, inserted] = given.emplace(std::string(name), std::string(value));
+                !inserted) {
+                fail(fmt::format("{} was given more than once ('{}' and '{}')", name,
+                                 prev->second, value));
+                continue;
+            }
+            if (numeric) {
+                if (!detail::parseWholeInt(value, number) || number < intIt->second.minValue) {
+                    fail(fmt::format("{} requires a whole number >= {}, got '{}'", arg,
+                                     intIt->second.minValue, value));
+                    continue;
+                }
+                *intIt->second.dest = number;
+            } else {
+                *strIt->second = std::string(value);
+                if (name == "--top") {
+                    compilationArgs.push_back("--top");
+                    compilationArgs.push_back(opts.topModule);
+                }
+            }
+            continue;
+        }
 
         commoncli::BasicCliState basic;
-        basic.outputDir = opts.outputDir;
         if (commoncli::consumeBasicCliArg(arg, i, argc, argv, basic)) {
-            opts.outputDir = basic.outputDir;
             opts.showHelp = opts.showHelp || basic.showHelp;
             opts.showVersion = opts.showVersion || basic.showVersion;
             continue;
         }
-
-        if (arg == "--top" && i + 1 < argc) {
-            opts.topModule = argv[++i];
-            compilationArgs.push_back("--top");
-            compilationArgs.push_back(opts.topModule);
-            continue;
-        }
-        if (arg == "--format" && i + 1 < argc) {
-            opts.format = argv[++i];
-            continue;
-        }
-        if (arg == "--roots" && i + 1 < argc) {
-            opts.roots = argv[++i];
-            continue;
-        }
-        if (arg == "--max-depth" && i + 1 < argc) {
-            opts.maxDepth = detail::safeStoi("--max-depth", argv[++i], 1);
+        if (arg == "-q" || arg == "--quiet") {
+            opts.quiet = true;
             continue;
         }
         if (arg == "--normalize-bit-lanes") {
@@ -135,24 +214,8 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
             opts.normalizeBitLanes = false;
             continue;
         }
-        if (arg == "--lane-min-width" && i + 1 < argc) {
-            opts.laneMinWidth = detail::safeStoi("--lane-min-width", argv[++i], 1);
-            continue;
-        }
-        if (arg == "--baseline" && i + 1 < argc) {
-            opts.baselineFile = argv[++i];
-            continue;
-        }
         if (arg == "--fail-on-regression") {
             opts.failOnRegression = true;
-            continue;
-        }
-        if (arg == "--topk" && i + 1 < argc) {
-            opts.topK = detail::safeStoi("--topk", argv[++i]);
-            continue;
-        }
-        if (arg == "--max-for-unroll" && i + 1 < argc) {
-            opts.maxForUnroll = detail::safeStoi("--max-for-unroll", argv[++i]);
             continue;
         }
         if (arg == "--emit-cones") {
@@ -170,18 +233,39 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
     return opts;
 }
 
+// Reports the first usage error as "svlens metrics: error: ..." and returns
+// false; prints warnings for flags that the chosen --format cannot carry.
 [[nodiscard]] inline bool validateMetricsOptions(const MetricsCliOptions& opts) {
+    if (!opts.parseError.empty()) {
+        printMetricsError(opts.parseError);
+        return false;
+    }
     if (opts.topModule.empty()) {
-        fmt::print(stderr, "Error: --top is required for metrics analysis\n");
+        printMetricsError("--top <module> is required");
         return false;
     }
     if (opts.roots != "outputs" && opts.roots != "ffd" && opts.roots != "all") {
-        fmt::print(stderr, "Error: --roots must be one of: outputs, ffd, all\n");
+        printMetricsError(fmt::format("--roots must be one of: outputs, ffd, all (got '{}')",
+                                      opts.roots));
         return false;
     }
-    if (opts.format != "json" && opts.format != "md" && opts.format != "both") {
-        fmt::print(stderr, "Error: --format must be one of: json, md, both\n");
+    if (!wantsJsonReport(opts) && !wantsMarkdownReport(opts)) {
+        printMetricsError(fmt::format("--format must be one of: json, md, all (got '{}')",
+                                      opts.format));
         return false;
+    }
+    if (opts.failOnRegression && opts.baselineFile.empty()) {
+        printMetricsError("--fail-on-regression requires --baseline <metrics_report.json>");
+        return false;
+    }
+    if (!wantsJsonReport(opts)) {
+        for (auto [flag, used] : {std::pair{"--emit-cones", opts.emitCones},
+                                  std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {
+            if (used)
+                printMetricsWarning(fmt::format(
+                    "{} detail is written only to metrics_report.json; --format md "
+                    "leaves it out (use --format all)", flag));
+        }
     }
     return true;
 }

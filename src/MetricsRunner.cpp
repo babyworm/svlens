@@ -393,8 +393,9 @@ int runMetricsWithCompilation(slang::ast::Compilation& compilation,
     }
 
     if (!topInst || topInst->name != opts.topModule) {
-        fmt::print(stderr, "Error: top module '{}' not found\n", opts.topModule);
-        return 1;
+        printMetricsError(fmt::format("top module '{}' not found in the elaborated design",
+                                      opts.topModule));
+        return commoncli::kToolErrorExit;
     }
 
     // Step 1: Extract transformation graph
@@ -527,19 +528,19 @@ int runMetricsWithCompilation(slang::ast::Compilation& compilation,
     }
 
     // Step 7: Write reports
-    if (opts.format == "json" || opts.format == "both") {
+    if (wantsJsonReport(opts)) {
         writeJsonReport(opts.outputDir, opts.topModule, displayResults, ffPaths, graph, diff, opts);
     }
-    if (opts.format == "md" || opts.format == "both") {
+    if (wantsMarkdownReport(opts)) {
         writeMarkdownReport(opts.outputDir, opts.topModule, displayResults, ffPaths, graph, opts);
     }
 
     fmt::print("Metrics analysis complete: {} roots analyzed, "
                "{} transform nodes extracted\n",
                results.size(), graph.nodes.size());
-    if (opts.format == "json" || opts.format == "both")
+    if (!opts.quiet && wantsJsonReport(opts))
         fmt::print("Report: {}/metrics_report.json\n", opts.outputDir);
-    if (opts.format == "md" || opts.format == "both")
+    if (!opts.quiet && wantsMarkdownReport(opts))
         fmt::print("Report: {}/metrics_report.md\n", opts.outputDir);
 
     if (diff.has_baseline && diff.regressions > 0) {
@@ -570,13 +571,13 @@ int runMetricsMain(int argc, char* argv[]) {
         return 0;
     }
     if (!metrics::validateMetricsOptions(opts))
-        return 1;
+        return commoncli::kToolErrorExit;
 
     svlens::CompilationSession session;
     std::string error;
     if (!session.compile(compilationArgs, &error)) {
-        fmt::print(stderr, "Error: {}\n", error);
-        return 1;
+        metrics::printMetricsError(error);
+        return commoncli::kToolErrorExit;
     }
 
     return metrics::runMetricsWithCompilation(session.compilation(), opts);

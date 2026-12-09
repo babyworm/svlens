@@ -11,13 +11,13 @@ OUTDIR="$(mktemp -d)"
 trap 'rm -rf "$OUTDIR"' EXIT
 
 # ============================================================
-# Test 1: missing --top produces error, exit 1
+# Test 1: missing --top produces error, exit 255
 # ============================================================
 set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv -o "$OUTDIR/e1" 2>/dev/null
 E=$?
 set -e
-[ "$E" -eq 1 ] || { echo "FAIL: missing --top should exit 1, got $E" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: missing --top should exit 255, got $E" >&2; exit 1; }
 echo "PASS: missing --top"
 
 # ============================================================
@@ -27,7 +27,7 @@ set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv --top nonexistent_module -o "$OUTDIR/e2" 2>/dev/null
 E=$?
 set -e
-[ "$E" -eq 1 ] || { echo "FAIL: invalid --top should exit 1, got $E" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: invalid --top should exit 255, got $E" >&2; exit 1; }
 echo "PASS: invalid --top"
 
 # ============================================================
@@ -37,7 +37,7 @@ set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv --top simple_cone --format xml -o "$OUTDIR/e3" 2>/dev/null
 E=$?
 set -e
-[ "$E" -eq 1 ] || { echo "FAIL: invalid --format should exit 1, got $E" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: invalid --format should exit 255, got $E" >&2; exit 1; }
 echo "PASS: invalid --format"
 
 # ============================================================
@@ -47,7 +47,7 @@ set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv --top simple_cone --roots invalid -o "$OUTDIR/e4" 2>/dev/null
 E=$?
 set -e
-[ "$E" -eq 1 ] || { echo "FAIL: invalid --roots should exit 1, got $E" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: invalid --roots should exit 255, got $E" >&2; exit 1; }
 echo "PASS: invalid --roots"
 
 # ============================================================
@@ -57,7 +57,7 @@ set +e
 "$SVLENS_BINARY" metrics tests/sv/metrics/simple_cone.sv --top simple_cone --max-depth abc -o "$OUTDIR/e5" 2>/dev/null
 E=$?
 set -e
-[ "$E" -ne 0 ] || { echo "FAIL: non-numeric --max-depth should exit nonzero" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: non-numeric --max-depth should exit 255, got $E" >&2; exit 1; }
 echo "PASS: non-numeric --max-depth"
 
 # ============================================================
@@ -89,14 +89,14 @@ assert len(r['roots']) == 0 or all(root['root_kind'] != 'output' for root in r['
 echo "PASS: module with no output ports"
 
 # ============================================================
-# Test 8: empty SV file => compilation error, exit 1
+# Test 8: empty SV file => compilation error, exit 255
 # ============================================================
 echo "" > "$OUTDIR/empty.sv"
 set +e
 "$SVLENS_BINARY" metrics "$OUTDIR/empty.sv" --top empty -o "$OUTDIR/e8" 2>/dev/null
 E=$?
 set -e
-[ "$E" -ne 0 ] || { echo "FAIL: empty file should fail" >&2; exit 1; }
+[ "$E" -eq 255 ] || { echo "FAIL: empty file should exit 255, got $E" >&2; exit 1; }
 echo "PASS: empty SV file"
 
 # ============================================================
@@ -127,5 +127,57 @@ assert r['summary']['ff_d_roots_analyzed'] == 0, 'no ff_d roots with --roots out
 " || { echo "FAIL: --roots outputs" >&2; exit 1; }
 echo "PASS: --roots outputs filter"
 
+# ============================================================
+# Test 11: usage errors exit 255 with "svlens metrics: error:" naming the option
+# ============================================================
+SC=tests/sv/metrics/simple_cone.sv
+usage_case() {
+    local label="$1" token="$2"; shift 2
+    set +e
+    "$SVLENS_BINARY" metrics "$SC" --top simple_cone -o "$OUTDIR/u_$label" "$@" \
+        >"$OUTDIR/u_$label.out" 2>"$OUTDIR/u_$label.err"
+    local e=$?
+    set -e
+    [ "$e" -eq 255 ] || { echo "FAIL: $label: expected exit 255, got $e" >&2; exit 1; }
+    grep -q "^svlens metrics: error: .*$token" "$OUTDIR/u_$label.err" ||
+        { echo "FAIL: $label: stderr lacks '$token': $(cat "$OUTDIR/u_$label.err")" >&2; exit 1; }
+    [ ! -e "$OUTDIR/u_$label" ] || { echo "FAIL: $label: output was written" >&2; exit 1; }
+    [ ! -s "$OUTDIR/u_$label.out" ] || { echo "FAIL: $label: analysis ran" >&2; exit 1; }
+}
+usage_case topk_missing "--topk requires a value" --topk
+usage_case baseline_missing "--baseline requires a value" --fail-on-regression --baseline
+usage_case baseline_eats_flag "--baseline requires a value" --baseline --fail-on-regression
+usage_case output_missing "-o requires a value" --emit-cones -o
+usage_case depth_junk "--max-depth requires a whole number" --max-depth 5abc
+usage_case depth_fraction "--max-depth requires a whole number" --max-depth 1.5
+usage_case depth_zero "--max-depth requires a whole number >= 1" --max-depth 0
+usage_case topk_junk "--topk requires a whole number" --topk 1x
+usage_case topk_zero "--topk requires a whole number >= 1" --topk 0
+usage_case topk_negative "--topk requires a whole number >= 1" --topk -3
+usage_case topk_overflow "--topk requires a whole number" --topk 99999999999
+usage_case unroll_zero "--max-for-unroll requires a whole number >= 1" --max-for-unroll 0
+usage_case lane_junk "--lane-min-width requires a whole number" --lane-min-width x
+usage_case topk_twice "--topk was given more than once" --topk 1 --topk 2
+usage_case format_twice "--format was given more than once" --format json --format md
+usage_case output_twice "--output was given more than once" --output "$OUTDIR/other"
+usage_case format_bad "--format must be one of: json, md, all" --format xml
+usage_case roots_bad "--roots must be one of" --roots everything
+usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
+usage_case unknown_option "failed to parse command line" --no-such-option
+echo "PASS: usage errors exit 255 before analysis"
+
+# ============================================================
+# Test 12: help documents the exit codes and outputs
+# ============================================================
+HELP="$("$SVLENS_BINARY" help metrics)"
+for token in "  2    A root regressed" "  255  Error:" "metrics_report.md" "-q, --quiet" \
+             "--format json|md|all"; do
+    grep -Fq -- "$token" <<<"$HELP" || { echo "FAIL: metrics help lacks '$token'" >&2; exit 1; }
+done
+! grep -Eq "^  1  " <<<"$HELP" || { echo "FAIL: metrics help still lists exit 1" >&2; exit 1; }
+! grep -Eq "sv-conncheck|sv-cdccheck|svlens-metrics" <<<"$HELP" ||
+    { echo "FAIL: metrics help uses an internal program name" >&2; exit 1; }
+echo "PASS: metrics help exit codes and outputs"
+
 echo ""
-echo "PASS: all 10 error/edge case tests"
+echo "PASS: all 12 error/edge case tests"

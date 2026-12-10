@@ -801,3 +801,471 @@ TEST_CASE("CDC usage: modules outside the --top hierarchy are not analyzed", "[c
     CHECK(scoped.crossings[0].category == ViolationCategory::Info);
     CHECK(scoped.crossings[0].rule == "Ac_cdc01");
 }
+
+namespace {
+
+// Counts `top` at --sync-stages 2, its exact count and one more, as the
+// stage tests above do: the count, and a VIOLATION only past it.
+void checkStageCount(const std::string& source, const char* top, int stages) {
+    INFO(top);
+    StagePipeline relaxed(source, top, 2);
+    REQUIRE(relaxed.crossings.size() == 1);
+    CHECK(relaxed.crossings[0].sync_type == flopChainSyncType(stages));
+    CHECK(relaxed.crossings[0].sync_stages == std::optional<int>{stages});
+
+    StagePipeline exact(source, top, stages);
+    REQUIRE(exact.crossings.size() == 1);
+    CHECK(exact.crossings[0].category != ViolationCategory::Violation);
+
+    StagePipeline strict(source, top, stages + 1);
+    REQUIRE(strict.crossings.size() == 1);
+    CHECK(strict.crossings[0].category == ViolationCategory::Violation);
+}
+
+const FFNode& ffNamed(const StagePipeline& run, const std::string& path) {
+    const auto& nodes = run.classifier->getFFNodes();
+    const auto it = std::find_if(nodes.begin(), nodes.end(), [&](const auto& ff) { return ff->hier_path == path; });
+    REQUIRE(it != nodes.end());
+    return **it;
+}
+
+} // namespace
+
+TEST_CASE("CDC usage: the last write to each bit decides whether a flop is a stage", "[cdc][sync][stages][usage]") {
+    // plain_capture took any copy of a bit as a pass-through even when a
+    // later write in the same pass overrode it, so `s3 <= s2; s3[0] <= 1'b0;`
+    // counted three_ff/3 (and the stage-transfer assertion claimed
+    // s3 == $past(s2), false whenever s2[0] is 1). A write through a dynamic
+    // index after the copy was ignored the same way.
+    constexpr const char* kDesigns = R"(
+        module lww_tie2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3[0] <= 1'b0; end
+          assign q = s3;
+        endmodule
+        module lww_dyn2 (input logic clk_a, clk_b, sel, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3[sel] <= 1'b0; end
+          assign q = s3;
+        endmodule
+        module lww_swap2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3[0] <= s2[1]; end
+          assign q = s3;
+        endmodule
+        module lww_hold2 (input logic clk_a, clk_b, en, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; if (en) s3 <= s2; else s3 <= s3; end
+          assign q = s3;
+        endmodule
+        // A stage left out of the synchronous reset branch holds while the
+        // reset is asserted, as an enabled flop does: not counted.
+        module srst_tail2 (input logic clk_a, clk_b, srst, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b)
+            if (srst) begin s1 <= 1'b0; s2 <= 1'b0; end
+            else      begin s1 <= a_q;  s2 <= s1;   s3 <= s2; end
+          assign q = s3;
+        endmodule
+        // Still stages: the copy is the last write, a later write only on a
+        // clear (a synchronous clear), and a clear and a copy in two ifs on
+        // the same 1-bit signal.
+        module lww_restore3 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3[0] <= 1'b0; s3 <= s2; end
+          assign q = s3;
+        endmodule
+        module lww_clear3 (input logic clk_a, clk_b, clr, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; if (clr) s3 <= 1'b0; end
+          assign q = s3;
+        endmodule
+        module two_ifs3 (input logic clk_a, clk_b, srst, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; if (srst) s3 <= 1'b0; if (!srst) s3 <= s2; end
+          assign q = s3;
+        endmodule
+    )";
+    for (const auto& [top, stages] :
+         {std::pair{"lww_tie2", 2}, std::pair{"lww_dyn2", 2}, std::pair{"lww_swap2", 2}, std::pair{"lww_hold2", 2},
+          std::pair{"srst_tail2", 2}, std::pair{"lww_restore3", 3}, std::pair{"lww_clear3", 3},
+          std::pair{"two_ifs3", 3}})
+        checkStageCount(kDesigns, top, stages);
+
+    StagePipeline tie(kDesigns, "lww_tie2", 2);
+    CHECK_FALSE(ffNamed(tie, "lww_tie2.s3").plain_capture);
+    CHECK(ffNamed(tie, "lww_tie2.s3").copy_conditions.empty());
+}
+
+TEST_CASE("CDC usage: stages written in case statements and constant-bound loops are counted",
+          "[cdc][sync][stages][usage]") {
+    // Case statements and loops were not walked, so a flop written only in
+    // one was not found at all and a 3-FF chain ending in one was two_ff.
+    constexpr const char* kDesigns = R"(
+        module case3 (input logic clk_a, clk_b, input logic [1:0] m, input logic d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b)
+            case (m)
+              2'd0:    s3 <= 1'b0;
+              default: s3 <= s2;
+            endcase
+          assign q = s3;
+        endmodule
+        module case_param3 #(parameter int MODE = 1)
+            (input logic clk_a, clk_b, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b)
+            case (MODE)
+              0:       s3 <= 1'b0;
+              default: s3 <= s2;
+            endcase
+          assign q = s3;
+        endmodule
+        module loop3 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 2; i++) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        module loop_v2001_3 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          integer i;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (i = 0; i < 2; i = i + 1) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        module foreach3 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            foreach (s3[i]) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        // Not stages: no default (no item may match and the flop holds), an
+        // item that writes nothing, a loop that misses a bit, a loop that
+        // moves bits, a loop bound by a signal, a loop left by break.
+        module case_nodefault2 (input logic clk_a, clk_b, input logic [1:0] m, input logic d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b)
+            case (m)
+              2'd0: s3 <= 1'b0;
+              2'd1: s3 <= s2;
+            endcase
+          assign q = s3;
+        endmodule
+        module case_hold2 (input logic clk_a, clk_b, input logic [1:0] m, input logic d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; end
+          always_ff @(posedge clk_b)
+            case (m)
+              2'd0: ;
+              default: s3 <= s2;
+            endcase
+          assign q = s3;
+        endmodule
+        module loop_partial2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 1; i++) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        module loop_swap2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 2; i++) s3[i] <= s2[1 - i];
+          end
+          assign q = s3;
+        endmodule
+        module loop_dyn2 (input logic clk_a, clk_b, input logic [1:0] n, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < n; i++) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        module loop_break2 (input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+          logic [1:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 2; i++) begin s3[i] <= s2[i]; if (i == 1) break; end
+          end
+          assign q = s3;
+        endmodule
+        // A break in a loop that does not write the stage leaves only that
+        // loop: the stage still copies on every edge.
+        module other_break3 (input logic clk_a, clk_b, input logic [3:0] m, input logic d, output logic q,
+                             output logic [2:0] n);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1; s3 <= s2;
+            n <= 3'd0;
+            for (int i = 0; i < 4; i++) begin if (m[i]) break; n <= 3'(i + 1); end
+          end
+          assign q = s3;
+        endmodule
+    )";
+    for (const auto& [top, stages] :
+         {std::pair{"case3", 3}, std::pair{"case_param3", 3}, std::pair{"loop3", 3}, std::pair{"loop_v2001_3", 3},
+          std::pair{"foreach3", 3}, std::pair{"case_nodefault2", 2}, std::pair{"case_hold2", 2},
+          std::pair{"loop_partial2", 2}, std::pair{"loop_swap2", 2}, std::pair{"loop_dyn2", 2},
+          std::pair{"loop_break2", 2}, std::pair{"other_break3", 3}})
+        checkStageCount(kDesigns, top, stages);
+
+    // A crossing into a flop written only in a case item or a loop is found.
+    constexpr const char* kMissing = R"(
+        module case_missing (input logic clk_a, clk_b, input logic [1:0] m, input logic d, output logic q);
+          logic a_q, r;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b)
+            case (m)
+              2'd0:    r <= 1'b0;
+              default: r <= a_q;
+            endcase
+          assign q = r;
+        endmodule
+        module loop_missing (input logic clk_a, clk_b, input logic [3:0] d, output logic [3:0] q);
+          logic [3:0] a_q, r;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) for (int i = 0; i < 4; i++) r[i] <= a_q[i];
+          assign q = r;
+        endmodule
+    )";
+    for (const char* top : {"case_missing", "loop_missing"}) {
+        INFO(top);
+        StagePipeline run(kMissing, top, 2);
+        REQUIRE(run.crossings.size() == 1);
+        CHECK(run.crossings[0].dest_signal == std::string(top) + ".r");
+        CHECK(run.crossings[0].sync_type == SyncType::None);
+        CHECK(run.crossings[0].category == ViolationCategory::Violation);
+    }
+}
+
+TEST_CASE("CDC usage: calls in a stage's block and loops at the iteration limit", "[cdc][sync][stages][usage]") {
+    // A call that only reads a flop ($display) took it for a write, so the
+    // stage was not counted; a user task (whose body is not walked) was not
+    // taken for one, so a stage it holds was counted. A loop of exactly the
+    // walk's iteration limit (1024) was given up on.
+    constexpr const char* kDesigns = R"(
+        module display3 (input logic clk_a, clk_b, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; $display("%b", s3); end
+          assign q = s3;
+        endmodule
+        module task_hold2 (input logic clk_a, clk_b, stall, d, output logic q);
+          logic a_q, s1, s2, s3;
+          task automatic hold_s3();
+            s3 <= s3;
+          endtask
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; if (stall) hold_s3(); end
+          assign q = s3;
+        endmodule
+        module loop1024_3 (input logic clk_a, clk_b, input logic [1023:0] d, output logic [1023:0] q);
+          logic [1023:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 1024; i++) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+        module loop1025_2 (input logic clk_a, clk_b, input logic [1024:0] d, output logic [1024:0] q);
+          logic [1024:0] a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            s1 <= a_q; s2 <= s1;
+            for (int i = 0; i < 1025; i++) s3[i] <= s2[i];
+          end
+          assign q = s3;
+        endmodule
+    )";
+    for (const auto& [top, stages] : {std::pair{"display3", 3}, std::pair{"task_hold2", 2},
+                                      std::pair{"loop1024_3", 3}, std::pair{"loop1025_2", 2}})
+        checkStageCount(kDesigns, top, stages);
+
+    StagePipeline display(kDesigns, "display3", 3);
+    CHECK(ffNamed(display, "display3.s3").plain_capture);
+    StagePipeline task(kDesigns, "task_hold2", 2);
+    CHECK_FALSE(ffNamed(task, "task_hold2.s3").plain_capture);
+}
+
+TEST_CASE("CDC usage: a stage records the synchronous reset levels under which it copies",
+          "[cdc][sync][stages][usage]") {
+    // FFNode::copy_conditions feeds the stage-transfer assertion's
+    // antecedent. A shared synchronous reset gave no assertion at all.
+    constexpr const char* kDesigns = R"(
+        module srst3 (input logic clk_a, clk_b, srst, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b)
+            if (srst) begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
+            else      begin s1 <= a_q;  s2 <= s1;   s3 <= s2;   end
+          assign q = s3;
+        endmodule
+        module mixed3 (input logic clk_a, clk_b, rst_n, srst_n, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b or negedge rst_n)
+            if (!rst_n)           begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
+            else if (srst_n == 0) begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
+            else                  begin s1 <= a_q;  s2 <= s1;   s3 <= s2;   end
+          assign q = s3;
+        endmodule
+        module blocking3 (input logic clk_a, clk_b, clr_in, d, output logic q);
+          logic a_q, s1, s2, s3, clr_now;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b) begin
+            clr_now = clr_in;
+            s1 <= a_q; s2 <= s1;
+            if (clr_now) s3 <= 1'b0; else s3 <= s2;
+          end
+          assign q = s3;
+        endmodule
+        module por3 (input logic clk_a, clk_b, por_n, d, output logic q);
+          logic a_q, s1, s2, s3;
+          always_ff @(posedge clk_a) a_q <= d;
+          always_ff @(posedge clk_b or negedge por_n)
+            if (!por_n) begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
+            else        begin s1 <= a_q;  s2 <= s1;   s3 <= s2;   end
+          assign q = s3;
+        endmodule
+    )";
+    using Levels = std::vector<std::vector<SignalLevel>>;
+    StagePipeline srst(kDesigns, "srst3", 3);
+    REQUIRE(srst.crossings.size() == 1);
+    CHECK(srst.crossings[0].sync_stages == std::optional<int>{3});
+    for (const char* stage : {"srst3.s2", "srst3.s3"}) {
+        INFO(stage);
+        CHECK(ffNamed(srst, stage).plain_capture);
+        CHECK(ffNamed(srst, stage).copy_conditions == Levels{{SignalLevel{"srst3.srst", false}}});
+    }
+
+    // The asynchronous reset is left to `disable iff`; the synchronous one
+    // is a level.
+    StagePipeline mixed(kDesigns, "mixed3", 3);
+    REQUIRE(mixed.crossings.size() == 1);
+    CHECK(mixed.crossings[0].sync_stages == std::optional<int>{3});
+    CHECK(ffNamed(mixed, "mixed3.s3").copy_conditions == Levels{{SignalLevel{"mixed3.srst_n", true}}});
+
+    // A condition the block itself sets with a blocking assignment is not
+    // the value sampled at the edge: the stage counts, its copy cannot be
+    // stated.
+    StagePipeline blocking(kDesigns, "blocking3", 3);
+    REQUIRE(blocking.crossings.size() == 1);
+    CHECK(blocking.crossings[0].sync_stages == std::optional<int>{3});
+    CHECK(ffNamed(blocking, "blocking3.s3").plain_capture);
+    CHECK(ffNamed(blocking, "blocking3.s3").copy_conditions.empty());
+    CHECK(ffNamed(blocking, "blocking3.s2").copy_conditions == Levels{{}});
+
+    // por_n is no reset by name, but it is an event of the sensitivity
+    // list: it acts between clock edges, so no level sampled at the edge
+    // selects the copy (an antecedent `por_n |=>` would fail when por_n
+    // falls during an attempt). The stages count; their copy is not stated.
+    StagePipeline por(kDesigns, "por3", 3);
+    REQUIRE(por.crossings.size() == 1);
+    CHECK(por.crossings[0].sync_stages == std::optional<int>{3});
+    for (const char* stage : {"por3.s2", "por3.s3"}) {
+        INFO(stage);
+        CHECK(ffNamed(por, stage).plain_capture);
+        CHECK(ffNamed(por, stage).copy_conditions.empty());
+    }
+}
+
+TEST_CASE("CDC usage: a write to a struct member after the copy overrides the member",
+          "[cdc][sync][stages][usage]") {
+    // `s3 <= s2; s3.a <= 1'b0;` ties member a off as `s3[1] <= 1'b0` does,
+    // but the stage walk did not see member writes: s3 counted as a third
+    // stage (three_ff/3, no VIOLATION at --sync-stages 3) and the
+    // stage-transfer assertion claimed s3 == $past(s2). The same for a
+    // member copied from another flop.
+    constexpr const char* kDesigns = R"(
+        typedef struct packed { logic a; logic b; } mo_pair_t;
+        module mo_const (input logic clk_a, clk_b, input mo_pair_t d, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3.a <= 1'b0; end
+            assign q = s3;
+        endmodule
+        module mo_other (input logic clk_a, clk_b, input mo_pair_t d, e, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3, x;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) x <= e;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3.a <= x.a; end
+            assign q = s3;
+        endmodule
+        // Still a stage: the whole copy is the last write.
+        module mo_first (input logic clk_a, clk_b, input mo_pair_t d, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3.a <= 1'b0; s3 <= s2; end
+            assign q = s3;
+        endmodule
+    )";
+    checkStageCount(kDesigns, "mo_const", 2);
+    checkStageCount(kDesigns, "mo_other", 2);
+    checkStageCount(kDesigns, "mo_first", 3);
+    for (const auto* top : {"mo_const", "mo_other"}) {
+        INFO(top);
+        StagePipeline run(kDesigns, top, 2);
+        CHECK_FALSE(ffNamed(run, std::string(top) + ".s3").plain_capture);
+    }
+}
+
+TEST_CASE("CDC usage: a stage in a block that writes many flops is walked to its end", "[cdc][sync][stages][usage]") {
+    // A flop's walk visited every statement of its block, the writes of
+    // every other flop included, and gave up at its step limit: s3 below,
+    // copied in a 1000-iteration loop next to 100 other flops, was no stage
+    // (two_ff/2), and a 2000-flop case statement took 30 s against 0.4 s.
+    // A flop's walk now visits only the statements of each statement list
+    // and case statement that may write it.
+    std::string sv = "module wide_loop(input logic clk_a, clk_b, input logic [99:0] d, output logic q);\n"
+                     "    logic a_q, s1, s2, s3;\n";
+    for (int k = 0; k < 100; ++k)
+        sv += "    logic f" + std::to_string(k) + ";\n";
+    sv += "    always_ff @(posedge clk_a) a_q <= d[0];\n"
+          "    always_ff @(posedge clk_b) begin\n"
+          "        s1 <= a_q;\n"
+          "        s2 <= s1;\n"
+          "        for (int i = 0; i < 1000; i++) begin\n"
+          "            s3 <= s2;\n";
+    for (int k = 0; k < 100; ++k)
+        sv += "            f" + std::to_string(k) + " <= d[" + std::to_string(k) + "];\n";
+    sv += "        end\n"
+          "    end\n"
+          "    assign q = s3;\n"
+          "endmodule\n";
+    checkStageCount(sv, "wide_loop", 3);
+}

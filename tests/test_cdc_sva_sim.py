@@ -26,11 +26,19 @@ CASES = (
      "fifo_transfer_sva_tb", "SVLENS_FIFO_SVA_MUTATE", "_fifo_no_step"),
     ("reqack_data_forward_sva_top", "reqack_data_sva.sv", "reqack_data_sva_tb.sv",
      "reqack_data_sva_tb", "SVLENS_REQACK_SVA_MUTATE", "_data_hold_src2dst"),
+    # Stages under a synchronous clear / a shared synchronous reset: checked
+    # on the edges where it is inactive, with one-cycle pulses in the bench.
+    ("sync_clear_tail_sva", "57_sync_clear_tail_sva.sv", "sync_clear_tail_sva_tb.sv",
+     "sync_clear_tail_sva_tb", "SVLENS_CLEAR_SVA_MUTATE", "_3ff"),
+    ("shared_sync_reset_sva", "59_shared_sync_reset_sva.sv", "shared_sync_reset_sva_tb.sv",
+     "shared_sync_reset_sva_tb", "SVLENS_SRST_SVA_MUTATE", "_3ff"),
 )
 # (top, source, suffix) checked for ids only: a shortened assertion (stage 3
-# has a synchronous clear) still names the chain's 3 stages.
+# is cleared on a multi-bit condition, stage 3 copies through a case item)
+# still names the chain's stages.
 LABEL_CASES = (
-    ("sync_clear_tail_sva", "57_sync_clear_tail_sva.sv", "_3ff"),
+    ("sync_clear_unstated_sva", "58_sync_clear_unstated_sva.sv", "_3ff"),
+    ("case_loop_sync_chain", "61_case_loop_sync_chain.sv", "_4ff"),
 )
 
 

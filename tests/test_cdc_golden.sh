@@ -214,5 +214,6 @@ check_fixture "59_shared_sync_reset_sva" "shared_sync_reset_sva"
 check_fixture "60_neg_last_write_override" "last_write_override"
 check_fixture "61_case_loop_sync_chain" "case_loop_sync_chain"
 check_fixture "62_case_loop_missing_sync" "case_loop_missing_sync"
+check_fixture "65_xor_comb_unsynced" "xor_comb_unsynced"
 
 echo "=== All CDC golden tests passed ==="

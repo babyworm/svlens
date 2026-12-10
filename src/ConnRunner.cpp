@@ -7,12 +7,13 @@
 #include "JsonReport.h"
 #include "SourceTextScanner.h"
 
-#include <cctype>
 #include <charconv>
+#include <filesystem>
 #include <fmt/core.h>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 void connect::printConnUsage() {
@@ -137,47 +138,70 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
         if (opts.parseError.empty())
             opts.parseError = std::move(message);
     };
-    std::string arg; // the argument being parsed, as the user typed it
-    // The next argument is the value unless it is missing or is itself an
-    // option ("--format -o out" must not read "-o" as a format). A leading
-    // '-' followed by a digit is a value, so "--depth -1" still works.
-    auto isOption = [](std::string_view s) {
-        return s.size() > 1 && s[0] == '-' && !std::isdigit(static_cast<unsigned char>(s[1]));
+    // An invalid value ("--depth x") counts only when the command line has no
+    // syntax error (a missing, empty or repeated value, ...) anywhere: cdc,
+    // metrics and the 'svlens all' router check the syntax first too.
+    std::string valueError;
+    auto failValue = [&](std::string message) {
+        if (valueError.empty())
+            valueError = std::move(message);
     };
-    auto value = [&](const std::string& flag, int& i) -> std::optional<std::string> {
-        if (i + 1 >= argc || isOption(argv[i + 1])) {
-            fail(fmt::format("{} requires a value", flag));
+    std::string arg;                        // the option being parsed, as the user typed it
+    std::optional<std::string> inlineValue; // its value when given as "--name=value"
+    // A value given as "--name=value" is the value whatever it starts with.
+    // Otherwise the next argument is the value unless it is missing or is
+    // itself an option ("--format -o out" must not read "-o" as a format);
+    // "--depth -1" still works.
+    auto value = [&](int& i) -> std::optional<std::string> {
+        std::string text;
+        if (inlineValue) {
+            text = *inlineValue;
+        } else if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
+            fail(commoncli::missingValueError(arg));
             return std::nullopt;
+        } else {
+            text = argv[++i];
         }
-        // An empty value (`--expect "$SPEC"` with SPEC unset) is a missing
-        // value, not "option off": failing open would skip the check.
-        std::string text = argv[++i];
         if (text.empty()) {
-            fail(fmt::format("{} requires a value (got an empty string)", flag));
+            fail(commoncli::emptyValueError(arg));
             return std::nullopt;
         }
         return text;
     };
-    // Single-value options: reject repeats instead of silently keeping the last
-    // (-o and --output are one option).
+    // Single-value options: the value first, then a repeat is rejected instead
+    // of silently keeping the last (-o and --output are one option). cdc,
+    // metrics and all check in this order too.
     std::set<std::string> seen;
     auto single = [&](int& i, std::string& dst) {
-        if (!seen.insert(arg == "-o" ? "--output" : arg).second)
+        auto v = value(i);
+        if (!v)
+            return;
+        if (!seen.insert(arg == "-o" ? "--output" : arg).second) {
             fail(commoncli::duplicateOptionError(arg));
-        if (auto v = value(arg, i))
-            dst = *v;
+            return;
+        }
+        dst = *v;
+    };
+
+    // A flag given a value ("--quiet=1") is an error, as in cdc, metrics and all.
+    auto flag = [&](bool& dst, bool value) {
+        if (inlineValue)
+            fail(commoncli::flagValueError(arg));
+        dst = value;
     };
 
     for (int i = 1; i < argc; ++i) {
         arg = argv[i];
+        inlineValue.reset();
+        if (arg.starts_with("--")) {
+            if (const auto eq = arg.find('='); eq != std::string::npos) {
+                inlineValue = arg.substr(eq + 1);
+                arg.erase(eq);
+            }
+        }
+        // Options that take a value, then the flags.
         if (arg == "-o" || arg == "--output") {
             single(i, opts.outputDir);
-        } else if (arg == "--help" || arg == "-h") {
-            opts.showHelp = true;
-        } else if (arg == "--version") {
-            opts.showVersion = true;
-        } else if (arg == "-q" || arg == "--quiet") {
-            opts.quiet = true;
         } else if (arg == "--top") {
             std::string top;
             single(i, top);
@@ -198,26 +222,10 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
                 int depth = 0;
                 const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), depth);
                 if (ec != std::errc() || end != text.data() + text.size() || depth < -1)
-                    fail(fmt::format("--depth requires an integer >= -1, got '{}'", text));
+                    failValue(fmt::format("--depth requires an integer >= -1, got '{}'", text));
                 else
                     opts.depth = depth;
             }
-        } else if (arg == "--no-check-width") {
-            opts.checkWidth = false;
-        } else if (arg == "--no-check-type") {
-            opts.checkType = false;
-        } else if (arg == "--no-check-dangling") {
-            opts.checkDangling = false;
-        } else if (arg == "--no-check-undriven") {
-            opts.checkUndriven = false;
-        } else if (arg == "--check-protocol") {
-            opts.checkProtocol = true;
-        } else if (arg == "--check-synth") {
-            opts.checkSynth = true;
-        } else if (arg == "--check-convention") {
-            opts.checkConvention = true;
-        } else if (arg == "--check-clock-reset") {
-            opts.checkClockReset = true;
         } else if (arg == "--convention") {
             single(i, opts.conventionFile);
             opts.checkConvention = true;
@@ -229,19 +237,46 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             single(i, opts.diffFile);
         } else if (arg == "--fail-on") {
             single(i, opts.failOn);
-        } else if (arg == "--fail-on-diff") {
-            opts.failOnDiff = true;
         } else if (arg == "--trace") {
             single(i, opts.traceSignal);
+        } else if (arg == "--help" || arg == "-h") {
+            flag(opts.showHelp, true);
+        } else if (arg == "--version") {
+            flag(opts.showVersion, true);
+        } else if (arg == "-q" || arg == "--quiet") {
+            flag(opts.quiet, true);
+        } else if (arg == "--no-check-width") {
+            flag(opts.checkWidth, false);
+        } else if (arg == "--no-check-type") {
+            flag(opts.checkType, false);
+        } else if (arg == "--no-check-dangling") {
+            flag(opts.checkDangling, false);
+        } else if (arg == "--no-check-undriven") {
+            flag(opts.checkUndriven, false);
+        } else if (arg == "--check-protocol") {
+            flag(opts.checkProtocol, true);
+        } else if (arg == "--check-synth") {
+            flag(opts.checkSynth, true);
+        } else if (arg == "--check-convention") {
+            flag(opts.checkConvention, true);
+        } else if (arg == "--check-clock-reset") {
+            flag(opts.checkClockReset, true);
+        } else if (arg == "--fail-on-diff") {
+            flag(opts.failOnDiff, true);
         } else if (arg == "--ignore-tie-off") {
-            opts.ignoreTieOff = true;
+            flag(opts.ignoreTieOff, true);
         } else if (arg == "--ignore-nc") {
-            opts.ignoreNc = true;
+            flag(opts.ignoreNc, true);
+        } else if (arg == "-f" || arg == "-F") {
+            if (auto error = commoncli::passThroughFilelist(argc, argv, i, compilationArgs); !error.empty())
+                fail(std::move(error));
         } else {
-            // Pass through to slang (SV files, -I, -D, --std, -f, etc.)
+            // Pass through to slang as typed (SV files, -I, -D, --std=..., etc.)
             compilationArgs.push_back(argv[i]);
         }
     }
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     return opts;
 }
 
@@ -282,7 +317,24 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
             return false;
         }
     }
+    return true;
+}
 
+bool connect::checkConnInputFiles(const ConnCliOptions& opts) {
+    // In the order they are loaded, before any is read: a missing or
+    // unreadable one (a directory, no permission) is worded as in every
+    // mode, with the OS reason.
+    const std::pair<const char*, const std::string*> inputFiles[] = {
+        {"--user-rules", &opts.userRulesFile}, {"--waiver", &opts.waiverFile},  {"--expect", &opts.expectFile},
+        {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
+    for (const auto& [option, path] : inputFiles) {
+        if (path->empty())
+            continue;
+        if (const auto error = commoncli::inputFileError(option, *path); !error.empty()) {
+            printConnError(error);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -334,6 +386,14 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     if (inputs.baseline)
         reportData.diff = ReportData::Diff{opts.diffFile, computeDiff(*inputs.baseline, diffInputFromReport(reportData))};
 
+    // -o before anything is printed: a run that cannot write its reports exits
+    // 255 without first showing the table and "No issues found." as if it passed.
+    if (opts.format != "table") {
+        if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
+            printConnError(error);
+            return commoncli::kToolErrorExit;
+        }
+    }
     if (!generateConnReports(opts, reportData))
         return commoncli::kToolErrorExit;
 
@@ -381,7 +441,7 @@ int runConnMain(int argc, char* argv[]) {
         return 0;
     }
 
-    if (!connect::validateConnOptions(opts))
+    if (!connect::validateConnOptions(opts) || !connect::checkConnInputFiles(opts))
         return commoncli::kToolErrorExit;
 
     // Fail on a bad input file before spending time on elaboration.

@@ -1,7 +1,10 @@
 #include "sv-cdccheck/filelist_parser.h"
 
+#include "CommonCli.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -154,10 +157,10 @@ bool matchOption(std::string_view t, std::string_view name, bool allowJoinedShor
     return false;
 }
 
-/// Splits filelist text into tokens. Returns false and sets @p error on an
-/// unterminated quote or comment, or an undefined environment variable.
-bool tokenize(std::string_view text, const std::string& where, std::vector<Token>& tokens,
-              std::string& error) {
+/// Splits filelist text into tokens. Returns false and sets @p error and
+/// @p errorLine on an unterminated quote or comment, or an undefined
+/// environment variable.
+bool tokenize(std::string_view text, std::vector<Token>& tokens, std::string& error, size_t& errorLine) {
     if (text.starts_with("\xEF\xBB\xBF"))
         text.remove_prefix(3);
 
@@ -214,7 +217,8 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
                 const size_t startLine = line;
                 const auto close = text.find("*/", i + 2);
                 if (close == std::string_view::npos) {
-                    error = "unterminated /* comment in " + where + ":" + std::to_string(startLine);
+                    error = "unterminated /* comment";
+                    errorLine = startLine;
                     return false;
                 }
                 for (size_t j = i; j < close; ++j)
@@ -262,8 +266,8 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
             if (!name.empty()) {
                 const char* value = std::getenv(name.c_str());
                 if (!value) {
-                    error = "undefined environment variable '" + name + "' in " + where + ":" +
-                            std::to_string(line);
+                    error = "undefined environment variable '" + name + "'";
+                    errorLine = line;
                     return false;
                 }
                 begin(i);
@@ -280,7 +284,8 @@ bool tokenize(std::string_view text, const std::string& where, std::vector<Token
     }
 
     if (inQuotes) {
-        error = "unterminated double quote in " + where + ":" + std::to_string(quoteLine);
+        error = "unterminated double quote";
+        errorLine = quoteLine;
         return false;
     }
     flush(text.size());
@@ -303,10 +308,11 @@ class Parser {
 public:
     explicit Parser(FilelistResult& result) : result_(result) {}
 
-    /// Reads one filelist. @p shown is the name used in messages. For nested
-    /// filelists @p referencedFrom is "parent.f:line", @p token is the path as
-    /// written there and @p containingDir is the parent filelist's directory.
-    bool parseFile(const fs::path& path, const std::string& shown,
+    /// Reads one filelist, named by @p option ("-f" or "-F") as @p shown, the
+    /// name used in messages. For nested filelists @p referencedFrom is
+    /// "parent.f:line", @p token is the path as written there and
+    /// @p containingDir is the parent filelist's directory.
+    bool parseFile(const fs::path& path, const std::string& option, const std::string& shown,
                    const std::string& referencedFrom, const std::string& token,
                    const fs::path& containingDir, int depth) {
         std::error_code ec;
@@ -317,13 +323,13 @@ public:
                 absPath = absPath.lexically_normal();
         }
 
+        // "<option> '<path>': cannot open file[: <reason>]", as for every
+        // other input file, then where a nested filelist was named.
         auto openError = [&](std::string_view reason) {
-            std::string message = "cannot open filelist '" + shown + "'";
+            std::string message = commoncli::cannotOpenError(option, shown, reason);
             if (!referencedFrom.empty())
                 message += " (referenced from " + referencedFrom + ", resolved to '" +
                            absPath.string() + "')";
-            message += ": ";
-            message += reason;
             result_.error = std::move(message);
             if (!referencedFrom.empty() && existsFromCwd(token, true)) {
                 result_.hints.push_back(
@@ -334,26 +340,27 @@ public:
             return false;
         };
 
-        if (path.empty())
-            return openError("the path is empty");
+        if (path.empty()) {
+            result_.error = commoncli::emptyValueError(option);
+            return false;
+        }
         if (ec)
-            return openError("cannot resolve it from the current directory (" + ec.message() + ")");
-        if (!fs::exists(absPath, ec))
-            return openError("no such file");
-        if (fs::is_directory(absPath, ec))
-            return openError("is a directory");
+            return openError("the current directory is not accessible (" + ec.message() + ")");
+        if (const auto reason = commoncli::cannotOpenReason(absPath.string()))
+            return openError(*reason);
 
+        errno = 0;
         std::ifstream file(absPath, std::ios::binary);
         if (!file.is_open())
-            return openError("cannot be read");
+            return openError(errno != 0 ? std::error_code(errno, std::generic_category()).message()
+                                        : std::string("cannot be read"));
 
         auto canonical = fs::weakly_canonical(absPath, ec);
         if (ec)
             canonical = absPath;
         for (const auto& active : stack_) {
             if (active == canonical) {
-                result_.error = "filelist '" + shown + "' is included again from " +
-                                referencedFrom +
+                result_.error = option + " '" + shown + "': included again from " + referencedFrom +
                                 " while it is still being read (circular -f/-F reference)";
                 return false;
             }
@@ -361,16 +368,25 @@ public:
 
         std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         stack_.push_back(canonical);
-        const bool ok = parseContent(content, absPath.parent_path(), shown, depth);
+        const bool ok = parseContent(content, absPath.parent_path(), option, shown, depth);
         stack_.pop_back();
         return ok;
     }
 
-    bool parseContent(std::string_view content, const fs::path& baseDir, const std::string& where,
-                      int depth) {
-        std::vector<Token> tokens;
-        if (!tokenize(content, where, tokens, result_.error))
+    /// Reads filelist text named by @p option as @p where. A problem in it is
+    /// "<option> '<where>': line <n>: <reason>".
+    bool parseContent(std::string_view content, const fs::path& baseDir, const std::string& option,
+                      const std::string& where, int depth) {
+        auto contentError = [&](size_t line, std::string_view reason) {
+            result_.error = option + " '" + where + "': line " + std::to_string(line) + ": " + std::string(reason);
             return false;
+        };
+
+        std::vector<Token> tokens;
+        std::string tokenError;
+        size_t tokenErrorLine = 0;
+        if (!tokenize(content, tokens, tokenError, tokenErrorLine))
+            return contentError(tokenErrorLine, tokenError);
 
         size_t cwdOnlyPaths = 0;
         bool splitHintGiven = false;
@@ -408,28 +424,29 @@ public:
             const std::string& t = tokens[i].text;
             if (t.empty()) // "" or a variable that expands to nothing
                 continue;
-            const std::string location = where + ":" + std::to_string(tokens[i].line);
+            const size_t line = tokens[i].line;
+            const std::string location = where + ":" + std::to_string(line);
 
             // Returns the joined value or consumes the next token as the
-            // value. An empty value ("--std=", -D "") counts as missing.
+            // value. A missing value (the end of the filelist) and an empty
+            // one ("--std=", -D "") are errors, worded as on the command line.
             auto valueOf = [&](std::optional<std::string>& joined) -> std::optional<std::string> {
-                std::string_view option = t;
+                std::string_view name = t;
                 std::optional<std::string> value;
                 if (joined) {
-                    option.remove_suffix(joined->size());
-                    if (option.ends_with('='))
-                        option.remove_suffix(1);
+                    name.remove_suffix(joined->size());
+                    if (name.ends_with('='))
+                        name.remove_suffix(1);
                     // "-I=" / "-D=": a short option followed by a bare '='
                     // is the "--std=" mistake, not a value named "=".
-                    if (t == std::string(option) + "=")
+                    if (t == std::string(name) + "=")
                         joined->clear();
                     value = std::move(joined);
                 } else if (i + 1 < tokens.size()) {
                     value = tokens[++i].text;
                 }
                 if (!value || value->empty()) {
-                    result_.error = "option '" + std::string(option) + "' in " + location +
-                                    " is missing its value";
+                    contentError(line, value ? commoncli::emptyValueError(name) : commoncli::missingValueError(name));
                     return std::nullopt;
                 }
                 return value;
@@ -504,14 +521,11 @@ public:
                 auto value = valueOf(joined);
                 if (!value)
                     return false;
-                if (depth + 1 > FilelistParser::MAX_RECURSION) {
-                    result_.error = "filelist nesting is deeper than " +
-                                    std::to_string(FilelistParser::MAX_RECURSION) +
-                                    " levels at " + location;
-                    return false;
-                }
+                if (depth + 1 > FilelistParser::MAX_RECURSION)
+                    return contentError(line, "filelist nesting is deeper than " +
+                                                  std::to_string(FilelistParser::MAX_RECURSION) + " levels");
                 const fs::path nested = resolvePath(baseDir, *value);
-                if (!parseFile(nested, displayPath(nested), location, *value, baseDir, depth + 1))
+                if (!parseFile(nested, t, displayPath(nested), location, *value, baseDir, depth + 1))
                     return false;
                 continue;
             }
@@ -522,11 +536,8 @@ public:
                                                   : std::string_view(t).substr(0, eq);
                 // slang would take the next token as the value of "<option>=",
                 // silently dropping a source file from the build.
-                if (const auto bare = FilelistParser::emptyValueOption(t); !bare.empty()) {
-                    result_.error = "option '" + std::string(bare) + "' in " + location +
-                                    " is missing its value";
-                    return false;
-                }
+                if (const auto bare = FilelistParser::emptyValueOption(t); !bare.empty())
+                    return contentError(line, commoncli::emptyValueError(bare));
                 if (eq != std::string::npos && kPathValueOptions.contains(name)) {
                     result_.extra_args.push_back(
                         std::string(name) + "=" +
@@ -599,10 +610,10 @@ private:
 
 } // namespace
 
-FilelistResult FilelistParser::parse(const fs::path& filelist_path) {
+FilelistResult FilelistParser::parse(const fs::path& filelist_path, std::string_view option) {
     FilelistResult result;
     Parser parser(result);
-    parser.parseFile(filelist_path, filelist_path.string(), "", filelist_path.string(), {}, 0);
+    parser.parseFile(filelist_path, std::string(option), filelist_path.string(), "", filelist_path.string(), {}, 0);
     return result;
 }
 
@@ -624,7 +635,7 @@ FilelistResult FilelistParser::parseString(const std::string& content,
     Parser parser(result);
     std::error_code ec;
     const auto dir = fs::absolute(base_dir, ec);
-    parser.parseContent(content, ec ? base_dir : dir, "<filelist>", 0);
+    parser.parseContent(content, ec ? base_dir : dir, "-f", "<filelist>", 0);
     return result;
 }
 

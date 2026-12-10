@@ -250,9 +250,10 @@ int runSingleMode(size_t index, int (*run)(int, char**), const std::vector<std::
         printError(program, "no input given (see 'svlens help " + mode.name + "')");
         return kToolErrorExit;
     }
+    // Each parser reads "--name=value" itself, so a value that starts with
+    // '-' given that way stays a value.
     std::vector<std::string> argv = {program};
-    for (auto& arg : commoncli::splitInlineValues(args, mode.parse))
-        argv.push_back(std::move(arg));
+    argv.insert(argv.end(), args.begin(), args.end());
     return invoke(run, std::move(argv));
 }
 
@@ -520,22 +521,34 @@ int runAllMode(const std::vector<std::string>& args) {
         printError("svlens all", route.error);
         return kToolErrorExit;
     }
-    if (route.top.empty()) {
-        printError("svlens all", "--top <module> is required (see 'svlens help all')");
-        return kToolErrorExit;
-    }
 
     auto connOpts = parseModeArgs(&connect::parseConnArgs, "svlens conn", route.modeArgs[kConn]);
     auto cdcOpts = parseModeArgs(&cdccli::parseCdcArgs, "svlens cdc", route.modeArgs[kCdc]);
     auto metricsOpts = parseModeArgs(&metrics::parseMetricsArgs, "svlens metrics", route.modeArgs[kMetrics]);
+
+    // 1. Options, in the order every mode checks its own: the command line
+    // (the router has checked its syntax; an analysis's parser still rejects
+    // a value it reads, such as --conn-depth x), then --top, then the values
+    // and -o, then the input files.
+    for (const auto& [index, error] : {std::pair<size_t, const std::string*>{kConn, &connOpts.parseError},
+                                       {kCdc, &cdcOpts.parseError},
+                                       {kMetrics, &metricsOpts.parseError}}) {
+        if (!error->empty()) {
+            printError("svlens all", commoncli::toAllModeMessage(*error, modes[index]));
+            return kToolErrorExit;
+        }
+    }
+    if (route.top.empty()) {
+        printError("svlens all", "--top <module> is required (see 'svlens help all')");
+        return kToolErrorExit;
+    }
 
     const fs::path root(route.outputRoot);
     connOpts.outputDir = (root / "conn").string();
     cdcOpts.outputDir = (root / "cdc").string();
     metricsOpts.outputDir = (root / "metrics").string();
 
-    // 1. Options: each analysis's own checks, before anything is read.
-    if (metricsOpts.parseError.empty() && metricsOpts.format != "json") {
+    if (metricsOpts.format != "json") {
         // Only a valid metrics format is worth suggesting to 'svlens metrics'.
         const std::string& format = metricsOpts.format;
         const std::string jsonOnly =
@@ -554,16 +567,18 @@ int runAllMode(const std::vector<std::string>& args) {
         printError("svlens all", conflict);
         return kToolErrorExit;
     }
-    // conn and cdc check their own directory with their options; metrics
-    // would find a file at <root>/metrics only after conn and cdc had written.
+    // Each analysis checks its own directory under the root with its options.
     if (!runModeCheck(modes[kConn], [&] { return connect::validateConnOptions(connOpts); }) ||
         !runModeCheck(modes[kCdc], [&] { return cdccli::validateCdcOptions(cdcOpts); }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::validateMetricsOptions(metricsOpts); }))
         return kToolErrorExit;
-    if (const auto conflict = commoncli::outputDirectoryConflict(metricsOpts.outputDir); !conflict.empty()) {
-        printError("svlens all", conflict);
+    // The input files named by options, every analysis's after every
+    // analysis's options: '--conn-waiver x --cdc-format bogus' is about the
+    // format, as in a single mode.
+    if (!runModeCheck(modes[kConn], [&] { return connect::checkConnInputFiles(connOpts); }) ||
+        !runModeCheck(modes[kCdc], [&] { return cdccli::checkCdcInputFiles(cdcOpts); }) ||
+        !runModeCheck(modes[kMetrics], [&] { return metrics::checkMetricsInputFiles(metricsOpts); }))
         return kToolErrorExit;
-    }
 
     AllRunRecord run;
     run.top = route.top;

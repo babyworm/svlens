@@ -161,7 +161,7 @@ usage_case unroll_zero "--max-for-unroll requires a whole number >= 1" --max-for
 usage_case lane_junk "--lane-min-width requires a whole number" --lane-min-width x
 usage_case topk_twice "--topk given more than once" --topk 1 --topk 2
 usage_case format_twice "--format given more than once" --format json --format md
-usage_case output_twice "-o/--output given more than once" --output "$OUTDIR/other"
+usage_case output_twice "--output given more than once" --output "$OUTDIR/other"
 usage_case top_twice "--top given more than once" --top other
 # Exact wording, the same as conn and all (CommonCli).
 [ "$(cat "$OUTDIR/u_top_twice.err")" = "svlens metrics: error: --top given more than once" ] ||
@@ -169,7 +169,7 @@ usage_case top_twice "--top given more than once" --top other
 usage_case format_bad "--format must be one of: json, md, all" --format xml
 usage_case roots_bad "--roots must be one of" --roots everything
 usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
-usage_case unknown_option "unknown command line argument '--no-such-option'" --no-such-option
+usage_case unknown_option "unknown option '--no-such-option' (see 'svlens help metrics')" --no-such-option
 echo "PASS: usage errors exit 255 before analysis"
 
 # ============================================================

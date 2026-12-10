@@ -1,5 +1,6 @@
 #include "CompilationSession.h"
 
+#include "CommonCli.h"
 #include "sv-cdccheck/filelist_parser.h"
 
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <stdexcept>
 
@@ -89,8 +91,14 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
     expansion.args.push_back(args.front());
     for (size_t i = 1; i < args.size(); ++i) {
         const std::string& arg = args[i];
-        if ((arg == "-f" || arg == "-F") && i + 1 < args.size()) {
-            auto fl = sv_cdccheck::FilelistParser::parse(args[++i]);
+        if (arg == "-f" || arg == "-F") {
+            // A value option like every mode's own: at the end, or followed
+            // by an option, it is missing its value ("-f ''" is empty).
+            if (i + 1 >= args.size() || commoncli::looksLikeOption(args[i + 1])) {
+                expansion.error = commoncli::missingValueError(arg);
+                return expansion;
+            }
+            auto fl = sv_cdccheck::FilelistParser::parse(args[++i], arg);
             for (auto& hint : fl.hints)
                 expansion.hints.push_back(std::move(hint));
             if (!fl.ok()) {
@@ -108,7 +116,14 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
         // slang reads "--timescale=" as "the value is the next argument", which
         // would silently turn the next source file into the option's value.
         if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(arg); !bare.empty()) {
-            expansion.error = "option '" + std::string(bare) + "' is missing its value";
+            expansion.error = commoncli::emptyValueError(bare);
+            return expansion;
+        }
+        // The same empty value given as the next argument (-I "", an unset
+        // $INC): slang would take it (an include directory of "") or word
+        // the error its own way. A filelist line -I "" reads the same.
+        if (sv_cdccheck::FilelistParser::takesValue(arg) && i + 1 < args.size() && args[i + 1].empty()) {
+            expansion.error = commoncli::emptyValueError(arg);
             return expansion;
         }
         expansion.args.push_back(arg);
@@ -186,6 +201,59 @@ std::string withModePrefixes(std::string_view text, std::string_view mode) {
     while (!text.empty()) {
         const auto end = text.find('\n');
         out += withModePrefix(text.substr(0, end), mode);
+        if (end == std::string_view::npos)
+            break;
+        out += '\n';
+        text.remove_prefix(end + 1);
+    }
+    return out;
+}
+
+/// One of slang's command-line errors (the text after "<program>: ") in the
+/// wording every svlens mode uses for the same mistake; others are kept.
+/// @p helpMode is the mode whose help lists the options ("conn", ... "all").
+std::string svlensCommandLineMessage(std::string_view message, std::string_view helpMode) {
+    // The option slang quotes after `prefix`, without the ", did you mean
+    // '<x>'?" it may add (that names one of slang's options, not svlens').
+    // slang quotes the argument as typed; the option is named without the
+    // "=value" it was given with ("--timescale=1ps/1ps" is --timescale), as
+    // every mode's own parser names it.
+    auto argument = [&](std::string_view prefix) -> std::optional<std::string> {
+        if (!message.starts_with(prefix))
+            return std::nullopt;
+        auto quoted = message.substr(prefix.size());
+        if (const auto hint = quoted.rfind("', did you mean '"); hint != std::string_view::npos)
+            quoted = quoted.substr(0, hint + 1);
+        if (quoted.size() < 2 || quoted.front() != '\'' || quoted.back() != '\'')
+            return std::nullopt;
+        auto option = quoted.substr(1, quoted.size() - 2);
+        if (option.starts_with('-'))
+            option = option.substr(0, option.find('='));
+        return std::string(option);
+    };
+    if (auto option = argument("unknown command line argument "))
+        return commoncli::unknownOptionError(*option, helpMode);
+    if (auto option = argument("no value provided for argument "))
+        return commoncli::missingValueError(*option);
+    if (auto option = argument("more than one value provided for argument "))
+        return commoncli::duplicateOptionError(*option);
+    return std::string(message);
+}
+
+/// @p text with each "<mode>: error: <message>" line reworded by
+/// svlensCommandLineMessage.
+std::string svlensCommandLineErrors(std::string_view text, const std::string& mode) {
+    const std::string errorPrefix = mode + ": error: ";
+    const std::string_view helpMode =
+        mode.starts_with("svlens ") ? std::string_view(mode).substr(7) : std::string_view();
+    std::string out;
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        const auto line = text.substr(0, end);
+        if (line.starts_with(errorPrefix))
+            out += errorPrefix + svlensCommandLineMessage(line.substr(errorPrefix.size()), helpMode);
+        else
+            out += line;
         if (end == std::string_view::npos)
             break;
         out += '\n';
@@ -414,6 +482,9 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
 
     auto parsed = captureSlang([&] { return driver_->parseCommandLine(static_cast<int>(argv.size()), argv.data()); });
     if (!parsed.ok) {
+        // "unknown command line argument '--x'" reads as every mode's own
+        // "unknown option '--x' (see 'svlens help <mode>')", and so on.
+        parsed.err = svlensCommandLineErrors(parsed.err, mode_);
         const auto rejected =
             rejectedFilelistOption(driver_->cmdLine.getErrors(), expansion.forwardedOptions);
         if (!rejected.empty()) {

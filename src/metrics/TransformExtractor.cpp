@@ -2639,10 +2639,15 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             TransformNode node;
             node.op_kind = TransformNode::Slice;
             node.op_detail = (isElement ? "elem" : "range") + sel;
-            ValueRef baseRef = base.kind == ast::ExpressionKind::NamedValue && !isConstantExpr(base)
-                                   ? readSignal(makeNamedRef(base, instPath), base, sel)
-                                   : decomposeExpr(base, instPath);
             const bool constantIndex = isConstantExpr(index);
+            ValueRef baseRef;
+            if (base.kind == ast::ExpressionKind::NamedValue && !isConstantExpr(base))
+                baseRef = readSignal(makeNamedRef(base, instPath), base, sel);
+            else if (base.kind == ast::ExpressionKind::HierarchicalValue && constantIndex &&
+                     sel.find('?') == std::string::npos && !isConstantExpr(base))
+                baseRef = unsupportedExpression(base, sel); // b.data[7:4]: that part only
+            else
+                baseRef = decomposeExpr(base, instPath);
             // A constant select of a named signal (not of a value this block
             // computed for it) reads only that part, so per-lane and
             // per-element writes stay separate in the cone.
@@ -2675,9 +2680,15 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                     if (auto* entry = readState(part))
                         return entry->value;
                 }
-                ValueRef baseRef =
-                    named ? readSignal(makeNamedRef(access.value(), instPath), access.value(), range)
-                          : decomposeExpr(access.value(), instPath);
+                ValueRef baseRef;
+                if (named)
+                    baseRef =
+                        readSignal(makeNamedRef(access.value(), instPath), access.value(), range);
+                else if (access.value().kind == ast::ExpressionKind::HierarchicalValue &&
+                         !isConstantExpr(access.value()))
+                    baseRef = unsupportedExpression(access.value(), range); // b.req.addr
+                else
+                    baseRef = decomposeExpr(access.value(), instPath);
                 // Same part key a write to this field uses (see makeNamedRef).
                 if (named && baseRef.kind == ValueRef::Net &&
                     baseRef == makeNamedRef(access.value(), instPath))
@@ -2750,17 +2761,27 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
         default:
             break;
     }
+    return unsupportedExpression(expr);
+}
 
+ValueRef TransformExtractor::unsupportedExpression(const ast::Expression& expr,
+                                                   const std::string& partSel) {
     const std::string loc = sourceLoc(expr);
     const uint32_t evt = recordUnsupported(
         "expression", std::string("unsupported expression kind: ") + std::string(toString(expr.kind)),
         loc);
     // A hierarchical reference stays approximate, but its cone goes on at
     // the signal it names, so the roots reading an interface member are
-    // linked to what drives it (an interface task's writes included).
+    // linked to what drives it (an interface task's writes included). A
+    // constant select reads only its part: the writers of other parts stay
+    // out of the cone, which remains a lower bound.
     std::vector<ValueRef> named;
-    if (auto hier = hierarchicalRef(expr))
-        named.push_back(readSignal(*hier, expr));
+    if (auto hier = hierarchicalRef(expr)) {
+        ValueRef value = readSignal(*hier, expr, partSel);
+        if (!partSel.empty() && value == *hier)
+            value.selector = partSel;
+        named.push_back(std::move(value));
+    }
     return unknownValue(evt, expr.type ? expr.type->getBitWidth() : 0, loc, std::move(named));
 }
 

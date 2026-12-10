@@ -216,6 +216,13 @@ private:
 
     // Expressions
     ValueRef decomposeExpr(const slang::ast::Expression& expr, const std::string& instPath);
+    // An expression kind that is not modeled: an approximate unknown value
+    // linked to an expression event. A hierarchical reference (an interface
+    // member through a port, a path into another instance) is fed by the
+    // signal it names, so its cone goes on there; with `partSel`, a
+    // constant select of it, by that part only, as for a named signal.
+    ValueRef unsupportedExpression(const slang::ast::Expression& expr,
+                                   const std::string& partSel = {});
     ValueRef makeNamedRef(const slang::ast::Expression& expr, const std::string& instPath);
     std::string symbolPath(const slang::ast::Symbol& sym, const std::string& instPath) const;
     std::string unnamedBlockSegment(const slang::ast::Symbol& block) const;

@@ -716,6 +716,24 @@ ifc_writes imtask ifc_mtask_top task_call \
     "task wr called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:62; affects roots: output:y"
 ifc_writes idirect ifc_direct_top "" ""
 
+# A constant part or field select through a hierarchical reference reads
+# that part only: the writers of the other parts stay out of the cone.
+for spec in "iprf ipr_field_top bus.req 15:8 33" "iprp ipr_part_top bus.data 7:4 49" \
+            "iprd ipr_down_top u.x 7:4 67"; do
+    set -- $spec
+    run "$1" 0 "$M/interface_part_reads.sv" "$2" --emit-raw-graph
+    check "$1" "$2: a part read through a hierarchical reference reads that part" <<PY
+expect("y", source_inputs=1, approximate=True)
+assert examples("expression") == [
+    "unsupported expression kind: HierarchicalValue at tests/sv/metrics/interface_part_reads.sv:$5; "
+    "affects roots: output:y"], r["unsupported"]
+assert len(r["unsupported"]) == 1, r["unsupported"]
+reads = sorted({s for n in r["raw_graph"]["nodes"] if n["detail"] == "unsupported:expression"
+                for s in n["inputs"]})
+assert reads == ["$3[$4]"], reads
+PY
+done
+
 # ============================================================
 # Lanes collapse only when no lane reads another lane's result
 # ============================================================

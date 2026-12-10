@@ -256,6 +256,21 @@ summary "$W/wf/svlens_summary.json" \
 run trace_none 1 all "${MS[@]}" -o "$W/tw" --conn-trace 'zz_*'
 has trace_none err "svlens all: warning: --conn-trace pattern 'zz_*' matched no ports"
 lacks trace_none err "svlens conn:"
+# 'svlens all -q --conn-trace' is 'svlens conn -q --trace': -q prints conn's
+# one summary line only, so neither the trace nor its no-match warning shows.
+i=0
+for pattern in 'zz_*' '*'; do
+    i=$((i + 1))
+    run "conn_q_trace$i" 0 conn "${MS[@]}" -o "$W/cq$i" -q --trace "$pattern"
+    run "all_q_trace$i" 1 all "${MS[@]}" -o "$W/aq$i" -q --conn-trace "$pattern"
+    [ "$(wc -l <"$W/conn_q_trace$i.out")" -eq 1 ] || fail "conn -q --trace '$pattern': not one stdout line"
+    grep -Fxq -f "$W/conn_q_trace$i.out" "$W/all_q_trace$i.out" ||
+        fail "all -q --conn-trace '$pattern': conn's summary line differs from 'svlens conn -q --trace'"
+    for name in "conn_q_trace$i" "all_q_trace$i"; do
+        lacks "$name" out "Trace"
+        [ ! -s "$W/$name.err" ] || { cat "$W/$name.err" >&2; fail "$name: stderr is not empty"; }
+    done
+done
 
 # --- all-11 / root-16 / inp-12: all-mode wording for a missing or repeated --top
 run no_top 255 all "$MS_SV" -o "$W/nt"

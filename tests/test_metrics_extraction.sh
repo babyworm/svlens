@@ -4,7 +4,8 @@
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
 # truncation and unsupported-construct reporting, function inlining (scope,
 # nested writes, part-built return values, budget, variables held on a
-# branch), writes through interface ports, lane independence,
+# branch or assigned on every path), writes and part reads through
+# interface ports, what calls that are not inlined read, lane independence,
 # FF-to-FF paths and inout concatenations. The last section
 # sweeps every fixture: no root may be approximate without an unsupported[]
 # entry naming it. Fixtures live under tests/sv/metrics/ and document the
@@ -556,7 +557,8 @@ PY
 # ============================================================
 run wnest 0 "$M/subroutine_writes.sv" task_nested
 check wnest "a task's nested task call writes are approximate" <<'PY'
-expect("y", approximate=True, source_inputs=0)
+# x = a + 2 in inner(): the unknown value of x depends on a.
+expect("y", approximate=True, source_inputs=1)
 assert examples("task_call") == [
     "task outer called as a statement is not inlined; the signals it writes are approximate "
     "at tests/sv/metrics/subroutine_writes.sv:28; affects roots: output:y"], r["unsupported"]
@@ -596,15 +598,18 @@ PY
 
 run sifc 0 "$M/subroutine_scope.sv" ifc_fn_two --emit-raw-graph
 check sifc "an interface function is not inlined into the caller" <<'PY'
-expect("y0", source_inputs=0, approximate=True)
-expect("y1", source_inputs=0, approximate=True)
+# Each call reads its own interface instance's data and valid.
+expect("y0", source_inputs=2, approximate=True)
+expect("y1", source_inputs=2, approximate=True)
 assert examples("function_call") == [
     "function masked is not inlined: it is declared in interface bus2_if, outside the calling "
-    "instance at tests/sv/metrics/subroutine_scope.sv:23; affects roots: output:" + y
+    "instance at tests/sv/metrics/subroutine_scope.sv:24; affects roots: output:" + y
     for y in ("y0", "y1")], r["unsupported"]
 names = {s for n in r["raw_graph"]["nodes"] for s in [n["output"]] + n["inputs"]}
 invented = sorted(s for s in names if s.split("[")[0] in ("u0.data", "u0.valid", "u1.data", "u1.valid"))
 assert not invented, invented
+calls = sorted(sorted(n["inputs"]) for n in r["raw_graph"]["nodes"] if n["detail"] == "call:masked")
+assert calls == [["b0.data", "b0.valid"], ["b1.data", "b1.valid"]], calls
 PY
 
 run spkg 0 "$M/subroutine_scope.sv" pkg_fn_user
@@ -733,6 +738,31 @@ reads = sorted({s for n in r["raw_graph"]["nodes"] if n["detail"] == "unsupporte
 assert reads == ["$3[$4]"], reads
 PY
 done
+
+# A call that is not inlined reads what its body reads: an interface
+# subroutine reads the interface instance's signals, so their writer's
+# event names the roots.
+run icrf 0 "$M/interface_call_reads.sv" icr_fn_top --emit-raw-graph
+check icrf "icr_fn_top: an interface function that is not inlined reads the interface signal" <<'PY'
+expect("y", source_inputs=1, approximate=True)
+assert examples("task_call") == [
+    "task put called as a statement is not inlined; the signals it writes are approximate at "
+    "tests/sv/metrics/interface_call_reads.sv:36; affects roots: output:y"], r["unsupported"]
+assert examples("function_call") == [
+    "function low is not inlined: it is declared in interface icr_if, outside the calling instance "
+    "at tests/sv/metrics/interface_call_reads.sv:40; affects roots: output:y"], r["unsupported"]
+assert len(r["unsupported"]) == 2, r["unsupported"]
+calls = [n["inputs"] for n in r["raw_graph"]["nodes"] if n["detail"] == "call:low"]
+assert calls == [["bus.data"]], calls
+PY
+
+run icrt 0 "$M/interface_call_reads.sv" icr_task_top --emit-raw-graph
+check icrt "icr_task_top: what an interface task writes depends on what it reads" <<'PY'
+expect("y", source_inputs=1, approximate=True)
+assert unsup("task_call")[0]["roots"] == ["output:y"], r["unsupported"]
+writes = [n["inputs"] for n in r["raw_graph"]["nodes"] if n["detail"] == "unsupported:task_call"]
+assert len(writes) == 1 and "bus.data" in writes[0], writes
+PY
 
 # ============================================================
 # Lanes collapse only when no lane reads another lane's result

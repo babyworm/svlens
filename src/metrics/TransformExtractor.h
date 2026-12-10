@@ -51,8 +51,9 @@ namespace metrics {
 // call has produced kInlineBudget nodes and calls, or the whole design
 // kInlineRunBudget. Other calls (and task calls) become approximate nodes
 // linked to an unsupported event, and so do the signals they write, named
-// in the instance that declares the subroutine. Every approximate node or
-// reference is linked to an unsupported event.
+// in the instance that declares the subroutine; they depend on the call's
+// arguments and on the signals the subroutine's body reads. Every
+// approximate node or reference is linked to an unsupported event.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -128,8 +129,9 @@ private:
     void execUnsupported(const slang::ast::Statement& stmt, const std::string& instPath,
                          const std::string& kind, const std::string& detail);
     // A task (or function) called as a statement: the signals it writes
-    // (see collectCallWrites) get an unknown value of their old value and
-    // the input arguments. A call that writes nothing records no event.
+    // (see collectCallWrites) get an unknown value of their old value, the
+    // input arguments and what its body reads (callReads). A call that
+    // writes nothing records no event.
     void execSubroutineCall(const slang::ast::CallExpression& call,
                             const slang::ast::Statement& stmt, const std::string& instPath);
 
@@ -196,6 +198,28 @@ private:
     mutable std::map<std::pair<const slang::ast::SubroutineSymbol*, std::string>,
                      std::vector<TargetInfo>>
         subroutineWrites_;
+    // A signal a subroutine body reads: the whole signal, the constant part
+    // read ("" for all of it) and an expression that reads the whole signal
+    // (for its type).
+    struct SubroutineRead {
+        ValueRef ref;
+        std::string partSel;
+        const slang::ast::Expression* read = nullptr;
+    };
+    // The signals of the design that `sub`'s body reads and that are not
+    // its own variables, including what the subroutines it calls read,
+    // transitively. Each is named in the instance that declares it, so an
+    // interface function reads the interface instance's signals. None for a
+    // class method or a DPI import. Cached per subroutine.
+    const std::vector<SubroutineRead>& subroutineReads(const slang::ast::SubroutineSymbol& sub);
+    void collectSubroutineReads(const slang::ast::SubroutineSymbol& sub,
+                                std::vector<SubroutineRead>& out,
+                                std::vector<const slang::ast::SubroutineSymbol*>& seen);
+    std::map<const slang::ast::SubroutineSymbol*, std::vector<SubroutineRead>> subroutineReads_;
+    // The current values of what a call of `sub` that is not inlined reads
+    // besides its arguments (subroutineReads): its result and the signals it
+    // writes depend on them.
+    std::vector<ValueRef> callReads(const slang::ast::SubroutineSymbol& sub);
     // Gives each target an unknown value of what it held before and
     // `inputs`, linked to `event`; outside a procedural block, an unknown
     // driver of the target.

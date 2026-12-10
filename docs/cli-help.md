@@ -56,16 +56,22 @@ stderr; requested help goes to stdout.
   `--waiver`, `--sync-stages`, `--baseline`, ...) may be given once.
   Repeatable options say so in their help (`--sync-cell`,
   `--glitch-free-mux-cell`).
-- An empty value (`--top ""`, `-o ""`, `--expect "$UNSET_VAR"`) is an error,
-  not a missing option, so a CI script with an unset variable fails closed.
-- A value option at the end of the command line, or written `<option>=` with
-  nothing after `=` (`-U=`, `--timescale=`), is an error.
+- An empty value (`--top ""`, `-o ""`, `--expect "$UNSET_VAR"`), including a
+  value written `<option>=` with nothing after `=` (`--top=`, `-U=`,
+  `--timescale=`), is an error, not a missing option, so a CI script with an
+  unset variable fails closed.
+- A value option at the end of the command line, or followed by another
+  option, has no value and is an error. A value that starts with `-` and a
+  digit (`-o -1`, `--depth -1`) is a value.
 - Numeric values must be whole numbers in range: `--sync-stages` at least 2;
   metrics `--max-depth`, `--lane-min-width`, `--max-for-unroll` and `--topk`
   at least 1.
 - Options svlens does not know are passed to slang (`-I`, `-D`, `--std`,
-  `-v`, `-y`, `--timescale`, `--ignore-unknown-modules`, ...). slang rejects
-  options it does not know either, so a typo is still an error.
+  `-v`, `-y`, `--timescale`, `--ignore-unknown-modules`, ...). An option that
+  slang does not know either is an unknown option, so a typo still stops the
+  run.
+- The exact wording of each of these errors is in
+  [Error messages](#error-messages).
 - Precedence: a help request wins over every other problem, then a version
   request, then errors. `svlens cdc --sync-stages --help` shows the help, and
   `svlens all --version --top` prints the version and exits 0. In `svlens all`,
@@ -114,42 +120,67 @@ tool failed" and anything else as "the tool ran". The cap keeps a count of
 
 ## Error messages
 
-Every message svlens prints starts with `svlens <mode>: error:` or
-`svlens <mode>: warning:` (`svlens: error:` for the root dispatcher), and
-every error exits 255. The same problem is worded the same way in every
-mode:
+svlens's own error and warning lines start with `svlens <mode>: error:` or
+`svlens <mode>: warning:` (`svlens all:` in `svlens all`, `svlens: error:`
+for the root dispatcher), and every error exits 255. The same problem is
+worded the same way in every mode:
 
 | Problem | Message |
 |---|---|
 | A single-value option given twice | `svlens <mode>: error: <option> given more than once` |
-| An empty value | `svlens <mode>: error: <option> requires a non-empty value` |
-| An input file that cannot be opened | `svlens <mode>: error: <option> '<path>': cannot open file` |
+| A value option with no value (last on the command line, or followed by another option) | `svlens <mode>: error: <option> requires a value` |
+| An empty value (`--top ""`, `--top=`, `-o ""`) | `svlens <mode>: error: <option> requires a non-empty value` |
+| An option neither svlens nor slang knows | `svlens <mode>: error: unknown option '<option>' (see 'svlens help <mode>')` |
+| No `--top` | `svlens <mode>: error: --top <module> is required (see 'svlens help <mode>')` |
+| An input file that does not exist | `svlens <mode>: error: <option> '<path>': cannot open file` |
+| An input file that exists but cannot be read | `svlens <mode>: error: <option> '<path>': cannot open file: <OS reason>`, for example `cannot open file: Permission denied` or `cannot open file: Is a directory` |
 | An input file with bad content | `svlens <mode>: error: <option> '<path>': <reason>` |
 | An output directory that cannot be created | `svlens <mode>: error: cannot create output directory (-o) '<dir>': <reason>` |
 | The current directory was deleted | `svlens <mode>: error: current directory is not accessible: <reason>` |
 
-- `<option>` is the option as typed: `-o` or `--output`. In `svlens all` it is
-  the prefixed name, for example `--cdc-format given more than once` or
+- `<option>` is the option as typed: `-o` or `--output`. In `svlens all` an
+  analysis option is named with its prefix, for example
+  `--cdc-format given more than once` or
   `--conn-waiver 'w.yaml': cannot open file`.
-- Input files are conn's `--waiver`, `--expect`, `--convention`,
-  `--user-rules` and `--diff`; cdc's `--sdc`, `--waiver`, `--cdc-config` and
-  `--clock-yaml`; and metrics' `--baseline`.
-- The output directory is checked before compiling, in every mode, and
-  nothing is written when it fails: a file, a path under a file (`file/sub`)
-  and a file written with a trailing slash (`file/`) all fail with
-  `Not a directory`. `svlens all` checks the root and its `conn/`, `cdc/` and
-  `metrics/` subdirectories first.
-- Compile and elaboration errors print slang's diagnostics first: located
-  ones as `file:line:col: error: message` with the source line and a caret,
-  the others as `svlens <mode>: error: <message>`. Only errors are shown;
-  held-back warnings are counted in `note: N warning(s) not shown`. The last
-  line is `svlens <mode>: error: compilation failed with N error(s); see the
-  diagnostics above`. slang's `--diag-*` and color options apply.
-- An unknown `--top` prints `top module '<name>' not found in the compiled
-  sources`. A module or interface that has no definition (vendor IP, black
-  boxes) adds a hint about the slang option `--ignore-unknown-modules`.
-- A single compiler-input problem (a missing source file, an option slang
-  rejects) is one line: `svlens <mode>: error: <slang's message>`.
+- Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
+  `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`,
+  `--waiver`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
+  All of them are checked before any source is compiled.
+- The unknown-option message also covers options that reach slang's own
+  parser: pass-through options on the command line and options inside a
+  filelist. When the option came from a filelist, a `hint:` line says so and
+  shows how to skip it with `--cmd-ignore` (see [Directives](#directives)).
+- The output directory is checked with the options, before compiling, in
+  every mode, and nothing is written when it fails. A file in the way -- a
+  file, a path under a file (`file/sub`) or a file written with a trailing
+  slash (`file/`) -- fails with `Not a directory`; a parent that cannot be
+  created fails with the operating system's reason. `svlens all` checks the
+  root and its `conn/`, `cdc/` and `metrics/` subdirectories first.
+- A source file that slang cannot read is one line:
+  `svlens <mode>: error: '<path>': <reason>` (for example
+  `No such file or directory`).
+- A compile or elaboration failure ends with `svlens <mode>: error:
+  compilation failed with N error(s); see the diagnostics above`. An unknown
+  `--top` ends with `svlens <mode>: error: top module '<name>' not found in
+  the compiled sources (...)`.
+
+Other lines on stderr do not start with `svlens <mode>: error:` or
+`warning:`:
+
+- Before that last line, a compile failure prints slang's located
+  diagnostics: `file:line:col: error: message` (and slang's `note:` lines)
+  with the source line and a caret. A diagnostic without a location gets the
+  `svlens <mode>: error:` prefix. Only errors are shown; held-back warnings
+  are counted in `note: N warning(s) not shown; svlens prints only errors when
+  compilation fails`. slang's `--diag-*` and color options apply.
+- `hint:` lines follow an error and suggest a fix: a filelist path that
+  exists only from the current directory, a path to quote, a filelist option
+  to skip with `--cmd-ignore`, or the slang option `--ignore-unknown-modules`
+  for a module or interface that has no definition (vendor IP, black boxes).
+- `svlens metrics --fail-on-regression` reports a regression with
+  `svlens metrics: N root(s) regressed vs baseline '<path>'
+  (--fail-on-regression, exit 2)` (`svlens all: ...` in `svlens all`). It is
+  not an error: the exit code is 2, and the reports are written.
 
 ## Source files and filelists
 
@@ -235,9 +266,10 @@ svlens handles these itself (relative paths as above):
 Any other `-` or `+` token is passed to slang unchanged, with its value when
 slang's option takes one. slang rejects options it does not know, so
 simulator-only flags such as `-sverilog`, `+v2k` or `+lint=all` stop the
-run with `unknown command line argument` and a hint that the option came
-from a filelist. Skip them with slang's `--cmd-ignore <option>,<number of
-values>`, placed before `-f`:
+run with `svlens <mode>: error: unknown option '<option>' (see 'svlens help
+<mode>')`, followed by a `hint:` line saying that the option comes from a
+filelist. Skip them with slang's `--cmd-ignore <option>,<number of values>`,
+placed before `-f`:
 
 ```bash
 svlens conn --cmd-ignore -sverilog,0 --cmd-ignore +v2k,0 -f sim/files.f --top soc_top
@@ -248,13 +280,20 @@ filelists) is accepted; different values are an error.
 
 ### Filelist errors
 
-These stop the run with exit 255 before analysis, naming the file (and the
-parent `filelist:line` for nested filelists): a filelist that cannot be
-opened (top-level or nested), an empty `-f` path, a filelist that includes
-itself (directly or through others), nesting deeper than 10 levels, an option
-without a value or with an empty value (`--std=`, `-D ""`), an unterminated
-quote, and an undefined environment variable. `+incdir+` and `+define+` with
-nothing after the `+` are ignored, as simulators do.
+These stop the run with exit 255 before any source is compiled, naming the
+file (and the parent `filelist:line` for nested filelists): a filelist that
+cannot be opened (top-level or nested), an empty `-f` path, a filelist that
+includes itself (directly or through others), nesting deeper than 10 levels,
+an option without a value or with an empty value (`--std=`, `-D ""`), an
+unterminated quote, and an undefined environment variable. `+incdir+` and
+`+define+` with nothing after the `+` are ignored, as simulators do.
+
+A filelist named on the command line follows the input-file wording of
+[Error messages](#error-messages): `-f '<path>': cannot open file` when it
+does not exist, `-f '<path>': cannot open file: <OS reason>` when it cannot
+be read (for example `Is a directory`), `-f requires a non-empty value` for
+an empty path, and `-f '<path>': <reason>` for a problem inside it, where the
+reason names the line (`-F` likewise).
 
 ## conn reference
 

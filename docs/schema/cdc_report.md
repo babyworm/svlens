@@ -307,16 +307,22 @@ or prove CDC safety.
 
 Present only on crossings with category `WAIVED`.
 
-- `id` -- the waiver entry's `id`
+- `id` -- the waiver entry's `id`; empty for `inline_comment`
 - `source` -- `waiver_file` (a `--waiver` entry) or `inline_comment` (a
   `// svlens: waive` comment on the destination FF declaration)
 - optional `crossing` -- the entry's `crossing` glob, when given
 - optional `pattern` -- the entry's `pattern` glob, when given
-- `reason`
-- `owner` -- empty when not given
-- `date` -- empty when not given
+- `reason` -- the entry's `reason`; empty for `inline_comment`
+- `owner` -- empty when not given, and always for `inline_comment`
+- `date` -- empty when not given, and always for `inline_comment`
 - `original_id` -- the crossing's id before waiving (e.g. `VIOLATION-1`)
 - `original_category` -- the category before waiving
+
+An inline comment needs a non-empty `reason:` to waive anything, but the
+report does not copy it: for `source: inline_comment`, `id`, `reason`,
+`owner` and `date` are empty strings, and the reason stays in the source
+comment. (conn's inline waivers do record their reason; see
+[`connect_report.md`](connect_report.md).)
 
 ## `unused_waivers[*]`
 

@@ -250,8 +250,12 @@ logic q_b;
 
 The rule, exact destination path, and nonempty reason are required. A
 directive applies only to the matching path; unrelated crossings from the
-same source remain active. YAML waivers remain available for crossings that
-cannot be anchored to a destination FF declaration.
+same source remain active. The report records only that a source comment
+waived the crossing (`waiver.source: inline_comment`); its `id`, `reason`,
+`owner` and `date` are empty, so the reason lives in the source comment.
+YAML waivers remain available for crossings that cannot be anchored to a
+destination FF declaration, or when the report must carry the reason and
+owner.
 
 Use CDC waivers for **reviewed intentional crossings**, not for “unknown but
 probably okay” paths.
@@ -298,7 +302,9 @@ waivers:
   is an error; write `waivers: []` to waive nothing.
 - A waived crossing is renumbered `WAIVED-n` and carries a `waiver` object
   (`id`, `source`, `reason`, `owner`, `date`, `original_id`,
-  `original_category`) in `cdc_report.json`; Markdown shows "Waived by".
+  `original_category`) in `cdc_report.json`; Markdown shows "Waived by". For
+  an inline source comment (`source: inline_comment`), `id`, `reason`,
+  `owner` and `date` are empty.
 - A waiver that matches no crossing is warned about on stderr and listed in
   `cdc_report.json` under `unused_waivers`. Every entry that matches a
   crossing counts as used, even when an earlier entry already waived it.

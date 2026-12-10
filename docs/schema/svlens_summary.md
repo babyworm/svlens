@@ -30,10 +30,12 @@ summary.
 - `cdc_status`
 - `metrics_status`
 - `filelists` -- the top-level `-f`/`-F` arguments as given
-- `source_files` -- the files slang loaded after filelist expansion, spelled
-  as the command line or the filelist gave them (filelist entries resolved
-  from the filelist's directory); a file matched only by a wildcard is listed
-  with slang's absolute path. Option values are never included.
+- `source_files` -- the files slang loaded after filelist expansion. Files
+  given on the command line keep their spelling (`rtl/top.sv`,
+  `./rtl/top.sv`). Filelist entries (`-f` or `-F`) are absolute paths,
+  resolved from the filelist's directory, not the spelling inside the
+  filelist. A file matched only by a wildcard is listed with slang's absolute
+  path. Option values are never included.
 - `cross_reference_status`
 - `cross_references`
 - `outputs`

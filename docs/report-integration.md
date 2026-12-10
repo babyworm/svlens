@@ -71,8 +71,11 @@ show "line N" in the summary and are not PR-comment candidates.
 
 A missing or unreadable input, a directory, a file that is not UTF-8 or not
 valid JSON, a report of the wrong kind (for example `--conn` and `--cdc`
-swapped), or an unwritable `--output` ends the run with a one-line error and
-exit status 2. Missing `--output` parent directories are created.
+swapped), or an unwritable `--output` ends the run with exit status 2 and no
+traceback. stderr shows the argparse usage text, then one
+`report_convert.py: error: <problem>` line, for example
+`report_convert.py: error: cannot read --conn missing.json: No such file or
+directory`. Missing `--output` parent directories are created.
 
 See the [OASIS SARIF 2.1.0 standard](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/sarif-v2.1.0-os.html)
 and [GitHub's SARIF location guidance](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)

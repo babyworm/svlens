@@ -663,6 +663,33 @@ assert r["unsupported"] == [], r["unsupported"]
 PY
 done
 
+# A path that leaves a variable alone keeps what it already assigned to
+# those bits, through the whole variable or other parts of it: exact, and
+# never an input named after the variable.
+for spec in "hdef hold_default f.f 2" "hdec hold_decoder dec.dec 1" "hfield hold_field mk.mk 2" \
+            "hmerge hold_merge merge.merge 3" "hformal hold_formal f.x 2" "hinit hold_init g.t 2" \
+            "hwhole hold_whole k.k 3" "hsplit hold_split k.k 3" "hrange hold_range k.k 3" \
+            "helems hold_elems m.m 3" "hcover hold_cover f.f 2"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold_assigned.sv" "$2" --emit-raw-graph
+    check "$1" "$2: every path assigns the variable's bits: exact" <<PY
+expect("y", source_inputs=$4, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+names = {s.split("[")[0] for n in r["raw_graph"]["nodes"] for s in [n["output"]] + n["inputs"]}
+assert "$3" not in names, sorted(names)
+PY
+done
+for spec in "hbit hold_bit h h.h 144 2" "helems3 hold_elems3 m m.m 155 3"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold_assigned.sv" "$2"
+    check "$1" "$2: bits that a path never assigns keep the root approximate" <<PY
+expect("y", source_inputs=$6, approximate=True)
+assert examples("function_call") == [
+    "function $3 inlined approximately: it reads $4 before writing it at "
+    "tests/sv/metrics/function_hold_assigned.sv:$5; affects roots: output:y"], r["unsupported"]
+PY
+done
+
 ifc_writes() { # <name> <top> <event kind> <event text>
     run "$1" 0 "$M/interface_writes.sv" "$2" --emit-raw-graph
     check "$1" "$2: writes through an interface port name the interface's signal" <<PY

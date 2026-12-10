@@ -185,6 +185,32 @@ bool partsCover(const std::vector<std::string>& selectors, int64_t lo, int64_t h
     return false;
 }
 
+// Whether parts of a `width`-bit signal, each a (selector, bit width) pair,
+// cover all of its bits. Its declared range is not at hand, so the indices
+// the one-dimension selectors name must run without a gap from the lowest
+// one written and hold `width` bits: [3:0] and [7:4] cover logic [7:0], as
+// [4:1] and [8:5] cover logic [8:1].
+bool partsCoverWidth(const std::vector<std::pair<std::string, uint32_t>>& parts,
+                     uint32_t width) {
+    std::vector<std::string> selectors;
+    int64_t lowest = 0;
+    uint64_t perIndex = 0; // bits of one index of the first dimension
+    for (const auto& [sel, bits] : parts) {
+        const auto range = wholeDimRange(sel);
+        if (!range)
+            continue;
+        const uint64_t indices = static_cast<uint64_t>(range->second - range->first) + 1;
+        if (bits == 0 || bits % indices != 0 || (perIndex && perIndex != bits / indices))
+            return false;
+        lowest = selectors.empty() ? range->first : std::min(lowest, range->first);
+        perIndex = bits / indices;
+        selectors.push_back(sel);
+    }
+    if (!perIndex || width % perIndex != 0)
+        return false;
+    return partsCover(selectors, lowest, lowest + static_cast<int64_t>(width / perIndex) - 1);
+}
+
 bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Symbol*>& symbols) {
     switch (expr.kind) {
         case ast::ExpressionKind::NamedValue: {
@@ -1228,15 +1254,67 @@ void TransformExtractor::linkStaleReads(const InlineFrame& frame, const ValueRef
         graph_.nodes[id].unsupported_event = evt;
 }
 
-ValueRef TransformExtractor::holdValue(const ProcTarget& entry) {
+ValueRef TransformExtractor::holdValue(const ProcTarget& entry, const ProcState& branch,
+                                       const std::string& loc) {
     // A path that does not assign the target keeps its current value: the
     // register output in a register block, the signal itself (a latch) in
-    // a combinational one. A variable of the function being inlined that
-    // this call has not written holds no signal of the design: an unknown
-    // value (staleValue), never a primary input named after the variable.
-    if (isInlinedLocal(entry.target))
-        return staleValue(entry.target, entry.width);
-    return entry.target;
+    // a combinational one. A variable of the function being inlined holds
+    // no signal of the design: what the path assigned to those bits through
+    // the whole variable or other parts of it (f = x; if (en) f[0] = 0;),
+    // or, for bits this call never assigned, an unknown value (staleValue);
+    // never a primary input named after the variable.
+    if (!isInlinedLocal(entry.target))
+        return entry.target;
+    if (auto value = assignedValue(branch, entry, loc))
+        return *value;
+    return staleValue(entry.target, entry.width);
+}
+
+std::optional<ValueRef> TransformExtractor::assignedValue(const ProcState& state,
+                                                          const ProcTarget& entry,
+                                                          const std::string& loc) {
+    const ValueRef& target = entry.target;
+    const ProcTarget* whole = nullptr;
+    if (!target.selector.empty())
+        if (auto it = state.find(target.hier_path); it != state.end())
+            whole = &it->second;
+    // Part entries postdate the whole entry (assignTarget): those that may
+    // share bits with the target override the whole value there.
+    std::vector<ValueRef> parts;
+    std::vector<std::string> selectors;
+    std::vector<std::pair<std::string, uint32_t>> sized;
+    const std::string prefix = target.hier_path + "[";
+    for (auto it = state.lower_bound(prefix);
+         it != state.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+        const ProcTarget& part = it->second;
+        if (!target.selector.empty() && !mayOverlap(target.selector, part.target.selector))
+            continue;
+        parts.push_back(part.value);
+        selectors.push_back(part.target.selector);
+        sized.emplace_back(part.target.selector, part.width);
+    }
+    bool covered = false;
+    if (!parts.empty()) {
+        if (target.selector.empty())
+            covered = partsCoverWidth(sized, entry.width);
+        else if (const auto span = wholeDimRange(target.selector))
+            covered = partsCover(selectors, span->first, span->second);
+    }
+    if (covered && parts.size() == 1)
+        return parts.front();
+    if (!covered && !whole)
+        return std::nullopt; // some bits hold what an earlier call left
+    if (!covered && parts.empty())
+        return whole->value;
+    TransformNode merge;
+    merge.op_kind = TransformNode::Concat;
+    merge.op_detail = "part_merge";
+    if (!covered)
+        merge.inputs.push_back(whole->value);
+    merge.inputs.insert(merge.inputs.end(), parts.begin(), parts.end());
+    merge.bit_width = entry.width;
+    merge.source_loc = loc;
+    return emitTemp(std::move(merge));
 }
 
 void TransformExtractor::mergeBranches(const ValueRef& select, const ProcState& before,
@@ -1260,7 +1338,7 @@ void TransformExtractor::mergeBranches(const ValueRef& select, const ProcState& 
                 return it->second.value;
             if (auto it = before.find(key); it != before.end())
                 return it->second.value;
-            return holdValue(*any);
+            return holdValue(*any, branch, loc);
         };
         ProcTarget merged = *any;
         std::vector<ValueRef> values;

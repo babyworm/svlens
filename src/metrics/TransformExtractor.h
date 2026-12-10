@@ -150,7 +150,15 @@ private:
                                            std::string& kind);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
-    ValueRef holdValue(const ProcTarget& entry);
+    // The value `entry`'s target keeps on a path that does not assign it,
+    // `branch` being the state that path leaves.
+    ValueRef holdValue(const ProcTarget& entry, const ProcState& branch, const std::string& loc);
+    // What `state` holds in the bits of `entry`'s target when it has no
+    // entry for exactly that target: the whole value, the part values that
+    // may share bits with it, or a part_merge of both; nullopt when some of
+    // those bits are assigned nowhere in `state`.
+    std::optional<ValueRef> assignedValue(const ProcState& state, const ProcTarget& entry,
+                                          const std::string& loc);
     // Sets proc_->state to the merge of `arms`: per target, a mux selected
     // by `select` over the value each arm leaves (in order), or that value
     // when every arm leaves the same one.

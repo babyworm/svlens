@@ -445,6 +445,21 @@ std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode) {
         return it->second;
     };
     auto isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; };
+    auto isAlnum = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    // The quote that closes the quoted text opening at `open` on the same
+    // line, or npos. A quote after a letter is an apostrophe ("cdc's"), and
+    // a closing quote is not followed by a letter, so 'it's --roots' stays
+    // one quoted text.
+    auto closingQuote = [&](size_t open) -> size_t {
+        if (text[open] != '\'' || (open > 0 && isAlnum(text[open - 1])))
+            return std::string_view::npos;
+        const size_t lineEnd = std::min(text.find('\n', open), text.size());
+        for (size_t close = text.find('\'', open + 1); close < lineEnd; close = text.find('\'', close + 1)) {
+            if (close + 1 == text.size() || !isAlnum(text[close + 1]))
+                return close;
+        }
+        return std::string_view::npos;
+    };
 
     std::string out;
     out.reserve(text.size() + 32);
@@ -454,6 +469,12 @@ std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode) {
         if (lineStart && text.substr(pos).starts_with(linePrefix)) {
             out += "svlens all: ";
             pos += linePrefix.size();
+            continue;
+        }
+        // A path or value the user typed is shown as typed.
+        if (const size_t close = closingQuote(pos); close != std::string_view::npos) {
+            out += text.substr(pos, close + 1 - pos);
+            pos = close + 1;
             continue;
         }
         const bool boundary = pos == 0 || !(isWordChar(text[pos - 1]) || text[pos - 1] == '/');

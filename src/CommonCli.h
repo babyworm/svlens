@@ -155,7 +155,9 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
 
 // Rewords what a mode printed for its own command line ("svlens cdc: error:
 // invalid --format 'x'") for 'svlens all' ("svlens all: error: invalid
-// --cdc-format 'x'"): the line prefix and each of the mode's options.
+// --cdc-format 'x'"): the line prefix and each of the mode's options. Text
+// in single quotes is what the user typed (a path, a value) and is kept as
+// it is, even when it looks like an option ('r --roots').
 std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode);
 
 } // namespace commoncli

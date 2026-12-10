@@ -509,6 +509,15 @@ TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common]
           "svlens all: error: pass it as --conn-waiver, not --cdc-waiver\n");
     CHECK(commoncli::toAllModeMessage("svlens cdc: error: --cdc-config 'a--sdc': bad\n", mode("cdc")) ==
           "svlens all: error: --cdc-config 'a--sdc': bad\n");
+    // Quoted text is what the user typed (a path, a value) and is kept, even
+    // with an option of the mode after a space; an apostrophe opens no quote.
+    CHECK(commoncli::toAllModeMessage("svlens conn: error: --waiver 'r --expect x': cannot open file\n",
+                                      mode("conn")) ==
+          "svlens all: error: --conn-waiver 'r --expect x': cannot open file\n");
+    CHECK(commoncli::toAllModeMessage("svlens metrics: error: --baseline 'it's --topk 2': bad\n", mode("metrics")) ==
+          "svlens all: error: --metrics-baseline 'it's --topk 2': bad\n");
+    CHECK(commoncli::toAllModeMessage("svlens cdc: error: cdc's --sdc 'x --sdc' and --waiver\n", mode("cdc")) ==
+          "svlens all: error: cdc's --cdc-sdc 'x --sdc' and --cdc-waiver\n");
     CHECK(commoncli::toAllModeMessage("svlens cdc: warning: x.sdc:3: ignored\nsvlens cdc: error: --sdc 'x'\n",
                                       mode("cdc")) ==
           "svlens all: warning: x.sdc:3: ignored\nsvlens all: error: --cdc-sdc 'x'\n");

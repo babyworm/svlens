@@ -119,6 +119,10 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
         if (opts.parseError.empty())
             opts.parseError = message;
     };
+    // An invalid value ("--sync-stages x") counts only when the command line
+    // has no syntax error (a missing, empty or repeated value, ...) anywhere:
+    // conn, metrics and the 'svlens all' router check the syntax first too.
+    std::string valueError;
 
     for (int i = 1; i < argc; i++) {
         // "--name=value": the value of a value option, whatever it starts
@@ -192,10 +196,12 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 } catch (...) {
                     parsed = 0;
                 }
-                if (parsed == 0 || parsed != value.size())
-                    fail("--sync-stages requires an integer value");
-                else
+                if (parsed == 0 || parsed != value.size()) {
+                    if (valueError.empty())
+                        valueError = "--sync-stages requires an integer value";
+                } else {
                     opts.syncStages = stages;
+                }
             } else if (name == "--sync-cell") {
                 opts.userSyncCells.push_back(value);
             } else if (name == "--glitch-free-mux-cell") {
@@ -229,23 +235,31 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             compilationArgs.push_back(argv[i]); // slang option or source file (-v <lib> included)
     }
 
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     (void)opts.autoClocks; // no-op flag: auto-detection is always on
     return opts;
 }
 
 bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
-    if (!checkCdcOptionValues(opts))
-        return false;
-    if (opts.topModule.empty()) {
+    // The command-line errors, then --top, then the values: the order conn,
+    // metrics and all use.
+    if (opts.parseError.empty() && opts.topModule.empty()) {
         std::cerr << "svlens cdc: error: --top <module> is required (see 'svlens help cdc')\n";
         return false;
     }
+    if (!checkCdcOptionValues(opts))
+        return false;
     // As in conn: an -o that names a file stops the run before the compile.
     if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
         std::cerr << "svlens cdc: error: " << conflict << "\n";
         return false;
     }
-    // The input files, in the order they are loaded, before any is read.
+    return true;
+}
+
+bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
+    // In the order they are loaded, before any is read.
     const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
                                                                      {"--sdc", &opts.sdcFile},
                                                                      {"--clock-yaml", &opts.clockYamlFile},
@@ -290,7 +304,7 @@ int runCdcMain(int argc, char** argv) {
         std::cout << "svlens cdc " << SVLENS_VERSION << "\n";
         return 0;
     }
-    if (!cdccli::validateCdcOptions(opts))
+    if (!cdccli::validateCdcOptions(opts) || !cdccli::checkCdcInputFiles(opts))
         return commoncli::kToolErrorExit;
 
     // Input files are read before the (possibly long) compile, which then

@@ -310,6 +310,42 @@ TEST_CASE("CommonCli: every mode's parser and the all router word an option erro
               option + " given more than once");
         CHECK(route({"--top", "t", prefixed, value, prefixed, value}).error == prefixed + " given more than once");
     }
+    // A value its parser rejects ("--depth x") is reported only when the
+    // command line has no syntax error anywhere, as the router (which does
+    // not read values) reports it: the option given again, or another one
+    // without its value, wins in every mode and in 'svlens all'.
+    struct BadValue {
+        std::string mode, option, bad, good, other, error;
+    };
+    const std::vector<BadValue> badValues = {
+        {"conn", "--depth", "x", "1", "--format", "--depth requires an integer >= -1, got 'x'"},
+        {"cdc", "--sync-stages", "x", "2", "--format", "--sync-stages requires an integer value"},
+        {"metrics", "--topk", "0", "1", "--roots", "--topk requires a whole number >= 1, got '0'"},
+    };
+    for (const auto& v : badValues) {
+        const std::string prefixed = "--" + v.mode + "-" + v.option.substr(2);
+        const std::string prefixedOther = "--" + v.mode + "-" + v.other.substr(2);
+        CAPTURE(v.mode, v.option);
+        CHECK(mode(v.mode).parse({"--top", "t", v.option, v.bad, v.option, v.good}).error ==
+              v.option + " given more than once");
+        CHECK(route({"--top", "t", prefixed, v.bad, prefixed, v.good}).error == prefixed + " given more than once");
+        CHECK(mode(v.mode).parse({"--top", "t", v.option, v.bad, v.other}).error == v.other + " requires a value");
+        CHECK(route({"--top", "t", prefixed, v.bad, prefixedOther}).error == prefixedOther + " requires a value");
+        CHECK(mode(v.mode).parse({"--top", "t", v.option, v.bad, v.other, ""}).error ==
+              v.other + " requires a non-empty value");
+        CHECK(route({"--top", "t", prefixed, v.bad, prefixedOther, ""}).error ==
+              prefixedOther + " requires a non-empty value");
+        // Alone, the value is the error, in the mode and in what the router
+        // forwards to it; with --top missing too, the value is still first.
+        CHECK(mode(v.mode).parse({"--top", "t", v.option, v.bad}).error == v.error);
+        CHECK(mode(v.mode).parse({v.option, v.bad}).error == v.error);
+        const auto routed = route({"--top", "t", prefixed, v.bad});
+        REQUIRE(routed.error.empty());
+        for (size_t i = 0; i < realModes().size(); ++i) {
+            if (realModes()[i].name == v.mode)
+                CHECK(mode(v.mode).parse(routed.modeArgs[i]).error == v.error);
+        }
+    }
     // A value that starts with '-' and a digit is a value in every mode.
     for (const auto& m : realModes()) {
         CAPTURE(m.name);

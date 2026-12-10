@@ -138,6 +138,14 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
         if (opts.parseError.empty())
             opts.parseError = std::move(message);
     };
+    // An invalid value ("--depth x") counts only when the command line has no
+    // syntax error (a missing, empty or repeated value, ...) anywhere: cdc,
+    // metrics and the 'svlens all' router check the syntax first too.
+    std::string valueError;
+    auto failValue = [&](std::string message) {
+        if (valueError.empty())
+            valueError = std::move(message);
+    };
     std::string arg;                        // the option being parsed, as the user typed it
     std::optional<std::string> inlineValue; // its value when given as "--name=value"
     // A value given as "--name=value" is the value whatever it starts with.
@@ -214,7 +222,7 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
                 int depth = 0;
                 const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), depth);
                 if (ec != std::errc() || end != text.data() + text.size() || depth < -1)
-                    fail(fmt::format("--depth requires an integer >= -1, got '{}'", text));
+                    failValue(fmt::format("--depth requires an integer >= -1, got '{}'", text));
                 else
                     opts.depth = depth;
             }
@@ -267,6 +275,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             compilationArgs.push_back(argv[i]);
         }
     }
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     return opts;
 }
 
@@ -307,10 +317,13 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
             return false;
         }
     }
+    return true;
+}
 
-    // The input files, in the order they are loaded, before any is read: a
-    // missing or unreadable one (a directory, no permission) is worded as in
-    // every mode, with the OS reason.
+bool connect::checkConnInputFiles(const ConnCliOptions& opts) {
+    // In the order they are loaded, before any is read: a missing or
+    // unreadable one (a directory, no permission) is worded as in every
+    // mode, with the OS reason.
     const std::pair<const char*, const std::string*> inputFiles[] = {
         {"--user-rules", &opts.userRulesFile}, {"--waiver", &opts.waiverFile},  {"--expect", &opts.expectFile},
         {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
@@ -322,7 +335,6 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
             return false;
         }
     }
-
     return true;
 }
 
@@ -429,7 +441,7 @@ int runConnMain(int argc, char* argv[]) {
         return 0;
     }
 
-    if (!connect::validateConnOptions(opts))
+    if (!connect::validateConnOptions(opts) || !connect::checkConnInputFiles(opts))
         return commoncli::kToolErrorExit;
 
     // Fail on a bad input file before spending time on elaboration.

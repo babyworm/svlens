@@ -190,6 +190,10 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
     auto fail = [&opts](std::string message) {
         if (opts.parseError.empty()) opts.parseError = std::move(message);
     };
+    // An invalid number ("--topk 0") counts only when the command line has no
+    // syntax error (a missing, empty or repeated value, ...) anywhere: conn,
+    // cdc and the 'svlens all' router check the syntax first too.
+    std::string valueError;
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
@@ -237,8 +241,9 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
             }
             if (numeric) {
                 if (!detail::parseWholeInt(value, number) || number < intIt->second.minValue) {
-                    fail(fmt::format("{} requires a whole number >= {}, got '{}'", arg,
-                                     intIt->second.minValue, value));
+                    if (valueError.empty())
+                        valueError = fmt::format("{} requires a whole number >= {}, got '{}'", arg,
+                                                 intIt->second.minValue, value);
                     continue;
                 }
                 *intIt->second.dest = number;
@@ -293,11 +298,14 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         compilationArgs.push_back(std::string(argv[i])); // as typed: "--std=1800-2017" stays whole
     }
 
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     return opts;
 }
 
-// Reports the first usage error as "svlens metrics: error: ..." and returns
-// false; prints warnings for flags that the chosen --format cannot carry.
+// Reports the first usage error in the options or -o as "svlens metrics:
+// error: ..." and returns false; prints warnings for flags that the chosen
+// --format cannot carry. checkMetricsInputFiles comes next.
 [[nodiscard]] inline bool validateMetricsOptions(const MetricsCliOptions& opts) {
     if (!opts.parseError.empty()) {
         printMetricsError(opts.parseError);
@@ -327,15 +335,6 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         printMetricsError(conflict);
         return false;
     }
-    // Then the input file: missing or unreadable (a directory, no permission)
-    // is worded as in every mode, with the OS reason; its content is checked
-    // when the baseline is loaded.
-    if (!opts.baselineFile.empty()) {
-        if (const auto error = commoncli::inputFileError("--baseline", opts.baselineFile); !error.empty()) {
-            printMetricsError(error);
-            return false;
-        }
-    }
     if (!wantsJsonReport(opts)) {
         for (auto [flag, used] : {std::pair{"--emit-cones", opts.emitCones},
                                   std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {
@@ -344,6 +343,19 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                     "{} detail is written only to metrics_report.json; --format md "
                     "leaves it out (use --format all)", flag));
         }
+    }
+    return true;
+}
+
+// Then the input file: missing or unreadable (a directory, no permission) is
+// worded as in every mode, with the OS reason; its content is checked when
+// the baseline is loaded. 'svlens all' checks every analysis's options first.
+[[nodiscard]] inline bool checkMetricsInputFiles(const MetricsCliOptions& opts) {
+    if (opts.baselineFile.empty())
+        return true;
+    if (const auto error = commoncli::inputFileError("--baseline", opts.baselineFile); !error.empty()) {
+        printMetricsError(error);
+        return false;
     }
     return true;
 }

@@ -177,6 +177,44 @@ expect all "--conn-format requires a value" --top "$TOP" "$SV" --conn-format -o 
 expect conn "--format requires a value" --top "$TOP" "$SV" -o out --format json --format
 expect all "--conn-format requires a value" --top "$TOP" "$SV" -o out --conn-format json --conn-format
 
+# --- the command line's syntax before any value, in every mode and in all ---------
+# A bad value, then the option again or an option without its value.
+expect conn "--depth given more than once" --top "$TOP" "$SV" -o out --depth x --depth 1
+expect all "--conn-depth given more than once" --top "$TOP" "$SV" -o out --conn-depth x --conn-depth 1
+expect conn "--format requires a value" --top "$TOP" "$SV" -o out --depth x --format
+expect all "--conn-format requires a value" --top "$TOP" "$SV" -o out --conn-depth x --conn-format
+expect cdc "--sync-stages given more than once" --top "$TOP" "$SV" -o out --sync-stages x --sync-stages 2
+expect all "--cdc-sync-stages given more than once" --top "$TOP" "$SV" -o out --cdc-sync-stages x --cdc-sync-stages 2
+expect cdc "--format requires a value" --top "$TOP" "$SV" -o out --sync-stages x --format
+expect all "--cdc-format requires a value" --top "$TOP" "$SV" -o out --cdc-sync-stages x --cdc-format
+expect metrics "--topk given more than once" --top "$TOP" "$SV" -o out --topk 0 --topk 1
+expect all "--metrics-topk given more than once" --top "$TOP" "$SV" -o out --metrics-topk 0 --metrics-topk 1
+expect metrics "--roots requires a value" --top "$TOP" "$SV" -o out --topk 0 --roots
+expect all "--metrics-roots requires a value" --top "$TOP" "$SV" -o out --metrics-topk 0 --metrics-roots
+# A value read with the command line comes before a missing --top; --top
+# comes before the other values.
+expect conn "--depth requires an integer >= -1, got 'x'" "$SV" -o out --depth x
+expect all "--conn-depth requires an integer >= -1, got 'x'" "$SV" -o out --conn-depth x
+expect cdc "--sync-stages requires an integer value" "$SV" -o out --sync-stages x
+expect all "--cdc-sync-stages requires an integer value" "$SV" -o out --cdc-sync-stages x
+expect metrics "--topk requires a whole number >= 1, got '0'" "$SV" -o out --topk 0
+expect all "--metrics-topk requires a whole number >= 1, got '0'" "$SV" -o out --metrics-topk 0
+expect cdc "--top <module> is required (see 'svlens help cdc')" "$SV" -o out --format bogus
+expect all "--top <module> is required (see 'svlens help all')" "$SV" -o out --cdc-format bogus
+
+# --- 'svlens all' checks every analysis's options before any input file -------
+expect all "invalid --cdc-format 'bogus' (expected md, json, html, sdc, waiver, or all)" \
+    --top "$TOP" "$SV" -o out --conn-waiver "$NOPE" --cdc-format bogus
+expect all "--metrics-roots must be one of: outputs, ffd, all (got 'bogus')" \
+    --top "$TOP" "$SV" -o out --conn-waiver "$NOPE" --metrics-roots bogus
+expect all "--metrics-topk requires a whole number >= 1, got '0'" \
+    --top "$TOP" "$SV" -o out --cdc-sdc "$NOPE" --metrics-topk 0
+expect all "cannot create output directory (-o) '$F/plain/sub': Not a directory" \
+    --top "$TOP" "$SV" -o "$F/plain/sub" --conn-waiver "$NOPE" --metrics-baseline "$NOPE"
+# ... and then the files in the order conn, cdc, metrics
+expect all "--conn-waiver '$NOPE': cannot open file" \
+    --top "$TOP" "$SV" -o out --metrics-baseline "$F/adir" --cdc-sdc "$F/adir" --conn-waiver "$NOPE"
+
 # --- a mode-specific flag given a value, and an unknown prefixed option ---------
 expect conn "--check-synth does not take a value" --top "$TOP" "$SV" -o out --check-synth=1
 expect cdc "--strict does not take a value" --top "$TOP" "$SV" -o out --strict=yes

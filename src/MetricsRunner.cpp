@@ -828,7 +828,7 @@ int runMetricsMain(int argc, char* argv[]) {
     }
     // The options (-o included) and then --baseline, before compiling: a bad
     // one should not cost a full elaboration.
-    if (!metrics::validateMetricsOptions(opts))
+    if (!metrics::validateMetricsOptions(opts) || !metrics::checkMetricsInputFiles(opts))
         return commoncli::kToolErrorExit;
     metrics::BaselineReport baseline;
     if (!metrics::loadBaselineForRun(opts, baseline))

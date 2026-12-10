@@ -239,16 +239,24 @@ assertion, and its id keeps the chain's `_<N>ff`.
 not recognize as a reset by name gets no stage-transfer assertion
 (`expected_sva_ids: []`), never a `por_n |=>` antecedent.
 
-## Crossings through logic at module boundaries (63-66)
+## Crossings through logic at module boundaries (63-66, 68-71)
 
 A clk_b register (a UART receive register) capturing the XOR of clk_a
-flops. Connectivity resolves names through plain port connections and flop
-outputs; when they find no source flop, it walks the elaborated instances:
-input port connections that are expressions, assigns and combinational
-always blocks with several sources in any instance, and logic behind a
-child's output port. Logic in front of a crossing with no synchronizer
-keeps it an Ac_cdc01 VIOLATION (the recommendation adds Ac_cdc02); logic in
-front of a synchronizer is an Ac_cdc02 CAUTION.
+flops. Connectivity resolves names through plain port connections, flop
+outputs, and the assigns, net declaration assignments (`wire w = a ^ b;`)
+and always_comb / always_latch writes of the capturing instance, where every
+write to a net counts (a default assignment first hides nothing). When they
+find no source flop, it walks the elaborated instances: input port
+connections that are expressions, assigns, net declaration assignments and
+combinational always blocks (`always @*` included) in any instance, and
+logic behind a child's output port. The walk follows declarations (a net of
+one generate block is not a same-named net of another). Both follow bits: a
+reader of `bus[1]` or of a packed struct member is fed by the drivers of
+those bits only, and a reader of `w[0]` of `assign w = {a, b};` by `b`
+only. A function call reads its arguments. Logic in front of a
+crossing with no synchronizer keeps it an Ac_cdc01 VIOLATION (the
+recommendation adds Ac_cdc02); logic in front of a synchronizer is an
+Ac_cdc02 CAUTION.
 
 | Fixture | Pattern |
 |---------|---------|
@@ -256,10 +264,14 @@ front of a synchronizer is an Ac_cdc02 CAUTION.
 | `64_xor_boundary_logic` | XOR in a port connection, in a two-source parent assign, behind the source module's output port, and two levels up through a wrapper: 8 VIOL (used to be 0 crossings); `u_rx_same` (clk_a capture) is no crossing. |
 | `65_xor_comb_unsynced` | XOR in an assign and an always_comb inside the UART, no synchronizer: 4 VIOL (used to be 4 Ac_cdc02 CAUTIONs, exit 0). |
 | `66_xor_port_expr_sync` | 2-FF synchronizer fed `.i_bit(a_q ^ b_q)`: 2 CAUT Ac_cdc02 two_ff/2 (used to be 0 crossings). |
+| `68_neg_bus_slice_domains` | Bits of a net (child outputs, assigns to bits, an LHS concatenation, and an assign, always_comb write or net declaration assignment of a whole net `{b_q, a_q}` in the reading module) and members of a packed struct from clk_a and clk_b; every clk_b reader reads clk_b bits only: no crossing (used to be 7 false VIOL; 2 false CAUT before the hierarchy walk). |
+| `69_bus_slice_sync` | Each bit of a clk_a bus synchronized on its own: 2 CAUT Ac_cdc03 two_ff/2, each synchronizer from its own bit (used to be 4 crossings). |
+| `70_xor_comb_netdecl_func` | XOR in an always_comb that sets a default first (in the UART and in the parent), in a net declaration assignment, and in a function call on a port: 8 VIOL (used to be 2). |
+| `71_neg_generate_scope_nets` | Two generate blocks each declare a net `t`, one from clk_a, one from clk_b; g1's clk_b flop reads g1.t: no crossing (used to be 1 false VIOL). |
 
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 68 onwards).
+1. Pick the next free number `NN` (currently 72 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.

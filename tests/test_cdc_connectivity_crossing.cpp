@@ -562,3 +562,372 @@ TEST_CASE("CDC Connectivity: a child output landing on a slice of a parent bus i
     REQUIRE(edge);
     CHECK_FALSE(edge->has_comb_logic);
 }
+
+namespace {
+
+// `dest` and the sources crossing into it, sorted.
+using Expected = std::vector<std::pair<std::string, std::vector<std::string>>>;
+
+void checkCrossings(const CDCPipeline& pipeline, const Expected& expected) {
+    for (const auto& [dest, sources] : expected) {
+        INFO(dest);
+        CHECK(crossingSources(pipeline, dest) == sources);
+    }
+}
+
+} // namespace
+
+TEST_CASE("CDC Connectivity: a reader of some bits of a net is fed by the drivers of those bits only",
+          "[cdc][connectivity][hierarchy]") {
+    // The hierarchy walk merged the drivers of every bit of a net: a clk_b
+    // flop reading bus[1], which a clk_b flop drives, crossed from the clk_a
+    // flop driving bus[0] (a false Ac_cdc01 VIOLATION), and each of two
+    // 2-FF synchronizers on bus[0] and bus[1] crossed from both bits (4
+    // crossings for 2). A read of a packed struct member was taken for a
+    // hierarchical reference and found nothing.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module sl_reg(input logic clk, d, output logic q);
+            always_ff @(posedge clk) q <= d;
+        endmodule
+        module sl_sync2(input logic clk, d, output logic q);
+            logic s1;
+            always_ff @(posedge clk) begin s1 <= d; q <= s1; end
+        endmodule
+        typedef struct packed { logic hi; logic lo; } sl_pair_t;
+
+        // Child outputs on two bits of a bus, bit 0 from clk_a and bit 1
+        // from clk_b; clk_b readers of bit 1, in the module and in a child.
+        module sl_child_bits(input logic clk_a, clk_b, da, db, output logic q, p);
+            logic [1:0] bus;
+            sl_reg u_a(.clk(clk_a), .d(da), .q(bus[0]));
+            sl_reg u_b(.clk(clk_b), .d(db), .q(bus[1]));
+            always_ff @(posedge clk_b) q <= bus[1];
+            sl_reg u_cap(.clk(clk_b), .d(bus[1]), .q(p));
+        endmodule
+        // The same with assigns to the two bits.
+        module sl_assign_bits(input logic clk_a, clk_b, da, db, output logic q, p);
+            logic a_q, b_q;
+            logic [1:0] bus;
+            always_ff @(posedge clk_a) a_q <= da;
+            always_ff @(posedge clk_b) b_q <= db;
+            assign bus[0] = a_q;
+            assign bus[1] = b_q;
+            always_ff @(posedge clk_b) q <= bus[1];
+            sl_reg u_cap(.clk(clk_b), .d(bus[1]), .q(p));
+        endmodule
+        // Each bit of a clk_a bus synchronized on its own: 2 crossings.
+        module sl_bus_sync(input logic clk_a, clk_b, da0, da1, output logic [1:0] q);
+            logic [1:0] bus;
+            sl_reg u_a0(.clk(clk_a), .d(da0), .q(bus[0]));
+            sl_reg u_a1(.clk(clk_a), .d(da1), .q(bus[1]));
+            sl_sync2 u_s0(.clk(clk_b), .d(bus[0]), .q(q[0]));
+            sl_sync2 u_s1(.clk(clk_b), .d(bus[1]), .q(q[1]));
+        endmodule
+        // Struct members from two domains.
+        module sl_struct(input logic clk_a, clk_b, da, db, output logic q_lo, q_hi, p_lo, p_hi);
+            sl_pair_t pair;
+            sl_reg u_hi(.clk(clk_a), .d(da), .q(pair.hi));
+            sl_reg u_lo(.clk(clk_b), .d(db), .q(pair.lo));
+            always_ff @(posedge clk_b) q_lo <= pair.lo;
+            always_ff @(posedge clk_b) q_hi <= pair.hi;
+            sl_reg u_cap_lo(.clk(clk_b), .d(pair.lo), .q(p_lo));
+            sl_reg u_cap_hi(.clk(clk_b), .d(pair.hi), .q(p_hi));
+        endmodule
+        // An LHS concatenation, part-selects and replications; bits from
+        // clk_a and clk_c, readers in clk_b.
+        module sl_concat(input logic clk_a, clk_b, clk_c, da, dc, output logic q0, q1, q2, q3);
+            logic a_q, c_q;
+            logic [1:0] cat;
+            logic [3:0] part;
+            always_ff @(posedge clk_a) a_q <= da;
+            always_ff @(posedge clk_c) c_q <= dc;
+            assign {cat[1], cat[0]} = {c_q, a_q};
+            assign part[1:0] = {2{a_q}};
+            assign part[2 +: 2] = {2{c_q}};
+            sl_reg u_q0(.clk(clk_b), .d(cat[0]), .q(q0));
+            sl_reg u_q1(.clk(clk_b), .d(cat[1]), .q(q1));
+            sl_reg u_q2(.clk(clk_b), .d(part[3]), .q(q2));
+            sl_reg u_q3(.clk(clk_b), .d(part[1]), .q(q3));
+        endmodule
+        // A whole net assigned a concatenation (an assign, an always_comb
+        // write, a net declaration assignment) and read one bit at a time
+        // in the same module; bit 1 is clk_b's.
+        module sl_whole(input logic clk_a, clk_b, da, db,
+                        output logic w0, w1, c0, c1, n0, n1, x0, x1);
+            logic a_q, b_q;
+            logic [1:0] w, c;
+            logic [3:0] x;
+            wire [1:0] n = {b_q, a_q};
+            always_ff @(posedge clk_a) a_q <= da;
+            always_ff @(posedge clk_b) b_q <= db;
+            assign w = {b_q, a_q};
+            always_comb c = {b_q, a_q};
+            assign x = {{2{b_q}}, 2'(a_q)};
+            always_ff @(posedge clk_b) w0 <= w[0];
+            always_ff @(posedge clk_b) w1 <= w[1];
+            always_ff @(posedge clk_b) c0 <= c[0];
+            always_ff @(posedge clk_b) c1 <= c[1];
+            always_ff @(posedge clk_b) n0 <= n[0];
+            always_ff @(posedge clk_b) n1 <= n[1];
+            always_ff @(posedge clk_b) x0 <= x[0];
+            always_ff @(posedge clk_b) x1 <= x[3];
+        endmodule
+    )",
+                                                    "cdc_bit_slices");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    checkCrossings(pipeline, {
+                                 {"sl_child_bits.q", {}},
+                                 {"sl_child_bits.u_cap.q", {}},
+                                 {"sl_assign_bits.q", {}},
+                                 {"sl_assign_bits.u_cap.q", {}},
+                                 {"sl_bus_sync.u_s0.s1", {"sl_bus_sync.u_a0.q"}},
+                                 {"sl_bus_sync.u_s1.s1", {"sl_bus_sync.u_a1.q"}},
+                                 {"sl_struct.q_lo", {}},
+                                 {"sl_struct.q_hi", {"sl_struct.u_hi.q"}},
+                                 {"sl_struct.u_cap_lo.q", {}},
+                                 {"sl_struct.u_cap_hi.q", {"sl_struct.u_hi.q"}},
+                                 {"sl_concat.u_q0.q", {"sl_concat.a_q"}},
+                                 {"sl_concat.u_q1.q", {"sl_concat.c_q"}},
+                                 {"sl_concat.u_q2.q", {"sl_concat.c_q"}},
+                                 {"sl_concat.u_q3.q", {"sl_concat.a_q"}},
+                                 {"sl_whole.w0", {"sl_whole.a_q"}},
+                                 {"sl_whole.w1", {}},
+                                 {"sl_whole.c0", {"sl_whole.a_q"}},
+                                 {"sl_whole.c1", {}},
+                                 {"sl_whole.n0", {"sl_whole.a_q"}},
+                                 {"sl_whole.n1", {}},
+                                 {"sl_whole.x0", {"sl_whole.a_q"}},
+                                 {"sl_whole.x1", {}},
+                             });
+    size_t synced = 0;
+    for (const auto& crossing : pipeline.crossings)
+        synced += crossing.dest_signal.starts_with("sl_bus_sync.");
+    CHECK(synced == 2);
+    // A slice passes its bits through: no logic in front of the synchronizer.
+    for (const auto* edge : {findEdge(pipeline, "sl_bus_sync.u_a0.q", "sl_bus_sync.u_s0.s1"),
+                             findEdge(pipeline, "sl_bus_sync.u_a1.q", "sl_bus_sync.u_s1.s1")}) {
+        REQUIRE(edge);
+        CHECK_FALSE(edge->has_comb_logic);
+    }
+}
+
+TEST_CASE("CDC Connectivity: combinational writes, net declaration assignments and function calls reach the "
+          "source flops",
+          "[cdc][connectivity][hierarchy]") {
+    // Missed crossings (0 reported): only the first write to a net in an
+    // always_comb counted (`mix = '0; if (sel) mix = a ^ b;` read nothing),
+    // a net declaration assignment (`wire mix = a ^ b;`) was no driver, and
+    // the arguments of a function call were not read.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module cb_src(input logic clk, input logic [7:0] d, output logic [7:0] a, b);
+            always_ff @(posedge clk) begin a <= d; b <= ~d; end
+        endmodule
+        module cb_uart(input logic clk, input logic [7:0] i_data, output logic [7:0] o_rx);
+            logic [7:0] rbr;
+            always_ff @(posedge clk) rbr <= i_data;
+            assign o_rx = rbr;
+        endmodule
+        // The XOR inside the capturing UART, on its ports.
+        module cb_uart_comb(input logic clk, sel, input logic [7:0] i_data, i_key, output logic [7:0] o_rx);
+            logic [7:0] mix, rbr;
+            always_comb begin
+                mix = '0;
+                if (sel) mix = i_data ^ i_key;
+            end
+            always_ff @(posedge clk) rbr <= mix;
+            assign o_rx = rbr;
+        endmodule
+        module cb_uart_netdecl(input logic clk, input logic [7:0] i_data, i_key, output logic [7:0] o_rx);
+            logic [7:0] rbr;
+            wire [7:0] mix = i_data ^ i_key;
+            always_ff @(posedge clk) rbr <= mix;
+            assign o_rx = rbr;
+        endmodule
+
+        // In one module.
+        module cb_flat(input logic clk_a, clk_b, sel, da, db,
+                       output logic q_default, q_if, q_case, q_alias, q_wire, q_func, q_func_assign);
+            logic a_q, b_q, c_q, m_default, m_if, m_case, m_func;
+            function automatic logic mixf(input logic x, y); return x ^ y; endfunction
+            always_ff @(posedge clk_a) begin a_q <= da; b_q <= db; end
+            always_ff @(posedge clk_b) c_q <= db;
+            always_comb begin
+                m_default = 1'b0;
+                if (sel) m_default = a_q ^ b_q;
+            end
+            always_comb if (sel) m_if = c_q; else m_if = a_q;
+            always_comb case (sel) 1'b0: m_case = c_q; default: m_case = a_q; endcase
+            wire w_alias = a_q;
+            wire w_xor = a_q ^ b_q;
+            assign m_func = mixf(a_q, b_q);
+            always_ff @(posedge clk_b) begin
+                q_default <= m_default;
+                q_if <= m_if;
+                q_case <= m_case;
+                q_alias <= w_alias;
+                q_wire <= w_xor;
+                q_func <= mixf(a_q, b_q);
+                q_func_assign <= m_func;
+            end
+        endmodule
+        // Through ports: in the capturing child, in the parent.
+        module cb_in_uart(input logic clk_a, clk_b, sel, input logic [7:0] d, output logic [7:0] q, p);
+            logic [7:0] a, b;
+            cb_src u_src(.clk(clk_a), .d(d), .a(a), .b(b));
+            cb_uart_comb u_comb(.clk(clk_b), .sel(sel), .i_data(a), .i_key(b), .o_rx(q));
+            cb_uart_netdecl u_wire(.clk(clk_b), .i_data(a), .i_key(b), .o_rx(p));
+        endmodule
+        module cb_in_parent(input logic clk_a, clk_b, sel, input logic [7:0] d, output logic [7:0] q, p, r);
+            logic [7:0] a, b, mix;
+            function automatic logic [7:0] mixf(input logic [7:0] x, y); return x ^ y; endfunction
+            cb_src u_src(.clk(clk_a), .d(d), .a(a), .b(b));
+            always_comb begin
+                mix = '0;
+                if (sel) mix = a ^ b;
+            end
+            wire [7:0] mix_wire = a ^ b;
+            cb_uart u_comb(.clk(clk_b), .i_data(mix), .o_rx(q));
+            cb_uart u_wire(.clk(clk_b), .i_data(mix_wire), .o_rx(p));
+            cb_uart u_func(.clk(clk_b), .i_data(mixf(a, b)), .o_rx(r));
+        endmodule
+    )",
+                                                    "cdc_comb_netdecl_func");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    const std::vector<std::string> both = {"cb_flat.a_q", "cb_flat.b_q"};
+    const std::vector<std::string> in_uart = {"cb_in_uart.u_src.a", "cb_in_uart.u_src.b"};
+    const std::vector<std::string> in_parent = {"cb_in_parent.u_src.a", "cb_in_parent.u_src.b"};
+    const Expected expected = {
+        {"cb_flat.q_default", both},
+        {"cb_flat.q_if", {"cb_flat.a_q"}},
+        {"cb_flat.q_case", {"cb_flat.a_q"}},
+        {"cb_flat.q_alias", {"cb_flat.a_q"}},
+        {"cb_flat.q_wire", both},
+        {"cb_flat.q_func", both},
+        {"cb_flat.q_func_assign", both},
+        {"cb_in_uart.u_comb.rbr", in_uart},
+        {"cb_in_uart.u_wire.rbr", in_uart},
+        {"cb_in_parent.u_comb.rbr", in_parent},
+        {"cb_in_parent.u_wire.rbr", in_parent},
+        {"cb_in_parent.u_func.rbr", in_parent},
+    };
+    checkCrossings(pipeline, expected);
+    for (const auto& [dest, sources] : expected) {
+        // A call in the capturing flop's own block is its fanin, not logic
+        // on an edge, as any operator there.
+        if (dest == "cb_flat.q_func")
+            continue;
+        for (const auto& source : sources) {
+            INFO(source << " -> " << dest);
+            const auto* edge = findEdge(pipeline, source, dest);
+            REQUIRE(edge);
+            CHECK(edge->has_comb_logic);
+        }
+    }
+    for (const auto& crossing : pipeline.crossings)
+        CHECK(crossing.category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC Connectivity: same-named nets of two generate blocks are two nets",
+          "[cdc][connectivity][hierarchy][scope]") {
+    // The hierarchy walk keyed nets by name: g1's flop reading g1.t, which
+    // a clk_b flop drives, crossed from the clk_a flop driving g0.t (a false
+    // Ac_cdc01 VIOLATION).
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module gs_scope(input logic clk_a, clk_b, da, db, output logic q, p);
+            logic a_q, b_q;
+            always_ff @(posedge clk_a) a_q <= da;
+            always_ff @(posedge clk_b) b_q <= db;
+            if (1) begin : g0
+                logic t, r;
+                assign t = a_q;
+                always_ff @(posedge clk_b) r <= t;
+            end
+            if (1) begin : g1
+                logic t, r;
+                assign t = b_q;
+                always_ff @(posedge clk_b) r <= t;
+            end
+            for (genvar i = 0; i < 2; i++) begin : g_bit
+                logic t, r;
+                if (i == 0) begin : g_src
+                    assign t = a_q;
+                end else begin : g_src
+                    assign t = b_q;
+                end
+                always_ff @(posedge clk_b) r <= t;
+            end
+            assign q = g1.r ^ g_bit[1].r;
+            assign p = g0.r ^ g_bit[0].r;
+        endmodule
+    )",
+                                                    "cdc_generate_scope");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    checkCrossings(pipeline, {
+                                 {"gs_scope.g0.r", {"gs_scope.a_q"}},
+                                 {"gs_scope.g1.r", {}},
+                             });
+    // Of the generate-for entries (reported under their genblk<N> names),
+    // only the one whose t is a_q crosses: 2 crossings, both from a_q.
+    REQUIRE(pipeline.crossings.size() == 2);
+    for (const auto& crossing : pipeline.crossings) {
+        INFO(crossing.dest_signal);
+        CHECK(crossing.source_signal == "gs_scope.a_q");
+    }
+}
+
+TEST_CASE("CDC Connectivity: the hierarchy walk resolves wide and deep cones shared by many readers",
+          "[cdc][connectivity][hierarchy]") {
+    // Each reader was walked on its own within 4096 steps: a source flop
+    // behind more nets than that was missed (no crossing), and readers of a
+    // shared cone walked it again each (a 5000-instance design took 23 s
+    // against 5.6 s before the walk). Resolutions are now kept for the run,
+    // on a stack of the walk's own.
+    constexpr int kWide = 5000;
+    constexpr int kDeep = 5000;
+    constexpr int kReaders = 16;
+    std::string sv = "module wc_cap(input logic clk, d, output logic q);\n"
+                     "    always_ff @(posedge clk) q <= d;\n"
+                     "endmodule\n"
+                     "module wc_top(input logic clk_a, clk_b, da, db, input logic [4999:0] pin,\n"
+                     "              output logic [15:0] q, output logic p);\n"
+                     "    logic a_q, b_q, mix;\n"
+                     "    always_ff @(posedge clk_a) begin a_q <= da; b_q <= db; end\n";
+    // Wide: the XOR of 5000 nets from primary inputs, then of a_q.
+    for (int i = 0; i < kWide; ++i)
+        sv += "    logic w" + std::to_string(i) + ";\n    assign w" + std::to_string(i) + " = pin[" +
+              std::to_string(i) + "];\n";
+    sv += "    assign mix = ^{";
+    for (int i = 0; i < kWide; ++i)
+        sv += "w" + std::to_string(i) + ", ";
+    sv += "a_q};\n";
+    for (int k = 0; k < kReaders; ++k)
+        sv += "    wc_cap u_cap" + std::to_string(k) + "(.clk(clk_b), .d(mix), .q(q[" + std::to_string(k) + "]));\n";
+    // Deep: a chain of 5000 assigns from b_q.
+    sv += "    logic c0;\n    assign c0 = b_q;\n";
+    for (int i = 1; i < kDeep; ++i)
+        sv += "    logic c" + std::to_string(i) + ";\n    assign c" + std::to_string(i) + " = c" +
+              std::to_string(i - 1) + " ^ pin[" + std::to_string(i) + "];\n";
+    sv += "    wc_cap u_deep(.clk(clk_b), .d(c" + std::to_string(kDeep - 1) + "), .q(p));\n";
+    sv += "endmodule\n";
+
+    auto compiled = testutils::cdc::compileInlineSV(sv, "cdc_wide_cone");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    for (int k = 0; k < kReaders; ++k) {
+        const auto dest = "wc_top.u_cap" + std::to_string(k) + ".q";
+        INFO(dest);
+        CHECK(crossingSources(pipeline, dest) == std::vector<std::string>{"wc_top.a_q"});
+    }
+    CHECK(crossingSources(pipeline, "wc_top.u_deep.q") == std::vector<std::string>{"wc_top.b_q"});
+    CHECK(pipeline.crossings.size() == kReaders + 1);
+}

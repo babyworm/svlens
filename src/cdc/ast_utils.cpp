@@ -2,6 +2,7 @@
 
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
@@ -64,6 +65,21 @@ static std::string extractMemberReferenceName(const slang::ast::Expression& expr
         return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
     }
     return {};
+}
+
+std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call) {
+    // A function's result depends on its arguments: `mix(a, b)` reads a and
+    // b, and so do $signed(a) and $countones(a). A query about an argument's
+    // type or shape does not read its value.
+    if (call.isSystemCall()) {
+        static constexpr std::string_view kQueries[] = {"$bits",       "$size",       "$left",
+                                                        "$right",      "$low",        "$high",
+                                                        "$increment",  "$dimensions", "$unpacked_dimensions",
+                                                        "$typename",   "$isunbounded"};
+        if (std::find(std::begin(kQueries), std::end(kQueries), call.getSubroutineName()) != std::end(kQueries))
+            return {};
+    }
+    return call.arguments();
 }
 
 void collectReferencedSignals(const slang::ast::Expression& expr,
@@ -156,6 +172,11 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(conv.operand(), signals);
             return;
         }
+        case slang::ast::ExpressionKind::Call:
+            for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+                if (arg)
+                    collectReferencedSignals(*arg, signals);
+            return;
         default:
             return;
     }
@@ -388,13 +409,16 @@ void collectAssignments(const slang::ast::Statement& stmt,
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
             auto& expr = exprStmt.expr;
             if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-                splitAssignmentByLHS(
-                    expr.as<slang::ast::AssignmentExpression>(),
-                    [&assignments](std::string lhs_name,
-                                   std::vector<std::string> rhs_signals) {
+                const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
+                splitAssignmentTargets(
+                    assignment, [&assignments, &assignment](std::string lhs_name, std::vector<std::string> rhs_signals,
+                                                            const slang::ast::Expression& target,
+                                                            const slang::ast::Expression* rhs) {
                         AssignInfo info;
                         info.lhs_name = std::move(lhs_name);
                         info.rhs_signals = std::move(rhs_signals);
+                        info.target = &target;
+                        info.value = rhs ? rhs : &assignment.right();
                         assignments.push_back(std::move(info));
                     });
             }

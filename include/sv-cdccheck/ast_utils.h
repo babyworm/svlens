@@ -7,10 +7,12 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace slang::ast {
+class CallExpression;
 class EvalContext;
 }
 
@@ -19,9 +21,15 @@ namespace sv_cdccheck {
 /// Extract signal name from a NamedValueExpression
 std::string extractSignalName(const slang::ast::Expression& expr);
 
+/// The arguments whose values a function call reads: all of them, or none
+/// for a system function that only asks about its argument's type or shape
+/// ($bits, $size, $left, ...).
+std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
+
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
-/// Concatenation, ElementSelect, RangeSelect, and Conversion expressions.
+/// Concatenation, ElementSelect, RangeSelect, Conversion and the arguments
+/// a function call reads (callReads).
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
@@ -29,6 +37,11 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
 struct AssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
+    /// The LHS expression naming the target (the variable, member, bit or
+    /// slice written) and the value written to it: the RHS, or its slice
+    /// when an LHS concatenation pairs with an RHS concatenation.
+    const slang::ast::Expression* target = nullptr;
+    const slang::ast::Expression* value = nullptr;
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,

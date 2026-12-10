@@ -98,8 +98,26 @@ Cone semantics: a read sees earlier writes in the same procedural block,
 including bit writes. A read after part writes that cover the whole variable
 (or the whole part read), such as `f[3:0] = ...; f[7:4] = ...` or
 `rev[i] = ...` for every `i`, does not read the variable's value from before
-the block. A function variable read before it is written is an unknown
-value, not a source input.
+the block.
+
+Function variables: a variable of an inlined function that every path
+assigns, whole or by parts that together cover it (a default followed by a
+conditional override, such as `f = x; if (en) f[0] = 0;`), stays exact.
+Bits that some path leaves unassigned are an unknown value, not a source
+input: the roots that read them are approximate, with a `function_call`
+event `function F inlined approximately: it reads F.V before writing it`.
+
+Calls that are not inlined (an interface function, a task or function
+called as a statement, a call over the inlining budget) depend on their
+arguments and on the signals their body reads; an interface subroutine
+reads the interface instance's signals. Writes through modports, hierarchical
+paths and interface subroutines are linked to the interface signal they name
+(`bus.data`, `bus.q`); an `always_ff` write through a modport gives an
+`ff_d` root named after the interface register. Reads through interface
+ports or hierarchical references stay approximate (an `expression` event),
+but their cones continue into the named signal, and a constant part or
+packed-struct field select (`b.data[7:4]`, `b.req.addr`) reads only that
+part.
 
 ## `ff_paths[*]`
 
@@ -159,12 +177,13 @@ One entry per kind, sorted by `kind`.
 | `sensitivity_list` | `sensitivity list misses <signals>, analyzed as always @*` |
 | `for_loop_too_large` | `for loop runs more than N iterations (--max-for-unroll N); body analyzed once` |
 | `for_loop_dynamic_bounds` | `for loop bounds or steps are not elaboration-time constants; body analyzed once` |
-| `function_call` | `system function $x is not modeled`; `function F is not inlined: <reason>`; `function F inlined approximately: it reads X before writing it` (recorded only when the call's value depends on X); `function F inlined approximately: no return value is assigned`; `function F called as a statement is not inlined; the signals it writes are approximate` |
+| `function_call` | `system function $x is not modeled`; `function F is not inlined: <reason>`; `function F inlined approximately: it reads F.V before writing it` (recorded only when the call's value depends on bits of V that some path leaves unassigned); `function F inlined approximately: no return value is assigned`; `function F called as a statement is not inlined; the signals it writes are approximate` |
+| `inline_budget` | `function F is not inlined: inlining budget exceeded (524288 nodes and calls for the whole design)`: the whole design has inlined 524288 nodes and calls, so later calls are not inlined (which calls lose inlining follows visit order) |
 | `task_call` | `task T called as a statement is not inlined; the signals it writes are approximate` |
 | `unpacked_member` | `member X of an unpacked struct or union is a separate signal, not linked to whole-variable reads and writes` |
 | `assignment_target` | a nested concatenation or another unsupported expression as an assignment target; its signals are not linked |
 | `inout_concat` | an inout port connected to a concatenation that cannot be linked slice by slice; linked as a whole signal |
-| `expression` | `unsupported expression kind: <kind>` (for example interface or hierarchical references) |
+| `expression` | `unsupported expression kind: <kind>`, for example `unsupported expression kind: HierarchicalValue` for a read through an interface port or a hierarchical reference (its cone still continues into the named signal) |
 | `depth_limit` | `cone cut at --max-depth N logic levels` |
 
 `function F is not inlined` reasons: `it is a task`, `it is a DPI import`,
@@ -173,9 +192,11 @@ outside the calling instance`, `it is recursive`, `calls are nested more
 than 64 deep`, `inlining budget exceeded (65536 nodes and calls for one
 outermost call)`, `it has output, inout or ref arguments`, `it returns before
 its last statement`, `it assigns X, which is declared outside it`, `its call
-of G assigns X, which is declared outside it`. A call made as a statement is
-reported only when it writes a signal (output arguments, or outside
-assignments including those of nested calls).
+of G assigns X, which is declared outside it`. The per-call budget (65536,
+one outermost call) is a `function_call` reason; the design-wide budget
+(524288 for the whole design) is the separate `inline_budget` kind. A call
+made as a statement is reported only when it writes a signal (output
+arguments, or outside assignments including those of nested calls).
 
 ## `baseline_diff` (with `--baseline`)
 
@@ -255,4 +276,5 @@ One entry per root in `roots[]`, in the same order.
 ## Out of scope for MVP
 - per-module aggregate scoring / CI threshold profiles
 - function/task inlining beyond the rules above, `always_latch`,
-  while/repeat/foreach loops, interface port linking
+  while/repeat/foreach loops, exact (non-approximate) reads through
+  interface ports and hierarchical references

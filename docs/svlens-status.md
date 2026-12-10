@@ -1,6 +1,6 @@
 # svlens Implementation Status
 
-Updated: 2026-10-16
+Updated: 2026-12-11
 
 ## Summary
 
@@ -115,8 +115,11 @@ local default build (`cmake --build build`, `ctest --test-dir build -j16`).
 UBSan and ASan have not been rerun on the merged tree.
 
 After the usage and CI-contract fixes (2026-12-10) the tree passes
-**904 / 904 tests** in a local default build (`cmake --build build`,
-`ctest --test-dir build -j4`). UBSan and ASan have not been rerun.
+**926 / 926 tests** in a local default build (`cmake --build build`,
+`ctest --test-dir build -j4`), including the wave-3 CLI wording, CDC stage
+and boundary-logic, and metrics inlining tests. UBSan and ASan have not been
+rerun, and the OpenTitan benchmark has not been rerun on these CDC and
+metrics changes.
 
 The shared inline-SV test helper now owns the slang driver for the full AST
 lifetime. This removes a dangling-source dependency that could corrupt
@@ -138,12 +141,17 @@ benchmark gates AES's data-hold reference (1/1), six SoC 2FF/FIFO/req-ack
 references (6/6), all 399 SoC assertion labels against JSON IDs (399/399),
 and unchanged CDC classifications. These are structural emission and
 elaboration checks, not protocol proofs.
-An optional `make test-sva-sim` run with local Verilator 5.046 executes
-generated 2FF, FIFO no-step, and SRC-to-DST req/ack-data properties: three
-valid fixture runs pass and three intentional mutations trigger their named
-assertions. The DST-to-SRC hold property uses `[*2]`, which that Verilator
-version does not support; it remains Slang-elaborated but not dynamically
-checked here. The pinned SoC SVA is also elaborated, not simulated.
+With Verilator installed, `make test-sva-sim` runs generated 2FF, 4-FF
+(`n_ff`), FIFO no-step and SRC-to-DST data-hold assertions, plus the
+synchronous-clear and shared-synchronous-reset 3FF stage-transfer assertions
+(fixtures 57 and 59). It runs them against six valid RTL fixtures and six
+intentional mutations (verified with Verilator 5.054). Its assertion-id check
+needs no Verilator and runs in `make test` as ctest `cdc_sva_labels`
+(`tests/test_cdc_sva_sim.py --labels-only`): on eight fixtures, every
+flop-chain id `_<N>ff` must equal `sync_stages`. The DST-to-SRC hold property
+uses `[*2]`, which Verilator 5.046 did not support; it remains
+Slang-elaborated but not dynamically checked here. The pinned SoC SVA is also
+elaborated, not simulated.
 
 The former 464-test figure predates metrics and is no longer representative.
 
@@ -321,6 +329,32 @@ Dependency bootstrap:
 - CDC source resolution no longer connects unrelated sibling FFs by matching
   a leaf name; a connected input port's actual net takes precedence over an
   inherited same-named wire.
+- In the capturing module, CDC connectivity resolves names through port
+  connections, flop outputs, assigns, net declaration assignments
+  (`wire w = a ^ b;`) and every whole-net write of an `always_comb` /
+  `always_latch` block (a default first, if/else and case writes all count).
+  When that finds no source flop, it walks the elaborated hierarchy:
+  expressions in input port connections; assigns, net declaration
+  assignments and combinational always blocks (`always_comb`,
+  `always_latch`, level-sensitive `always`) in any instance or generate
+  block; logic behind a child output port; and child outputs connected to a
+  slice of a parent bus. Drivers are tracked by declaration and by bit. A
+  reader of some bits of a net, or of a packed struct member, is fed only by
+  the drivers of those bits: selects, concatenations, replications and
+  conversions pass bits through, and any other operator is logic. Same-named
+  nets in different generate blocks are distinct. A function call reads its
+  arguments (`$bits`-like queries excepted). Paths through logic are marked
+  combinational. Limits: logic inside the capturing `always_ff` is not
+  marked combinational, and a function body that reads module signals
+  directly is not followed. The walk runs only when the name maps find no
+  flop, and one query records at most 100000 new (instance, signal, bits)
+  keys.
+- Combinational logic in front of a crossing with no synchronizer (an
+  `assign` alias included) keeps the `Ac_cdc01` VIOLATION (severity
+  `high`); its recommendation adds `[Ac_cdc02, Ac_glitch01] combinational
+  logic also feeds this crossing: register the value in the source domain
+  before synchronizing it`. Only logic in front of a recognized synchronizer
+  is an `Ac_cdc02` CAUTION.
 - Direct assignments and directed module ports now preserve top-clock lineage
   across transparent buffers and clock-named struct output fields, regardless
   of instance declaration order. CDC JSON separately records root provenance
@@ -334,13 +368,42 @@ Dependency bootstrap:
   incomplete; root equality must not be inferred as safe CDC.
 - A connected `prim_sync_reqack_data` port signature now exposes both clock
   boundaries as CAUTION records without claiming the primitive is safe.
+- Synchronizer stages (`sync_stages`, compared against `--sync-stages`): the
+  capture flop and the flop it feeds directly form the recognized pair
+  (stages 1 and 2). A flop from stage 3 on counts only if, on every pass
+  through its always block outside the branch its recognized asynchronous
+  reset runs: every bit is written; the last write to each bit either copies
+  the same bits of the previous stage unchanged or sets a constant; and
+  every bit is copied on some pass. The last write wins: `s3 <= s2; s3[0] <=
+  1'b0;` is not a stage, and neither is `s3 <= s2; s3.a <= 1'b0;` (a write
+  to a packed struct member writes that member's bits). svlens follows
+  if/else, case items (with their default; without one, the pass on which no
+  item matches writes nothing), constant conditions, for loops with constant
+  start, stop and step, and foreach loops over fixed ranges (up to 1024
+  iterations). A loop svlens cannot count, break/continue/return/disable, or
+  a user task or function called as a statement makes the flop no stage;
+  system tasks such as `$display` do not. A flop left out of its recognized
+  asynchronous reset branch still counts (it holds only during that reset).
+  A flop left out of a synchronous reset or clear branch holds like an
+  enabled flop and does not count. A synchronous reset or clear to a
+  constant in the stage's own writes is allowed. Flops written only inside
+  case items or loop bodies are detected as flops.
 - `--emit-sva` produces covers for eligible unsynchronized crossings and
-  stage-transfer assertions (`cdc_<id>_<N>ff`, N = `sync_stages`) over the
-  plain, equal-width start of each `two_ff`/`three_ff`/`n_ff` chain, up to
-  the first receiving stage with an observed non-reset capture guard, a width
-  change or a fan-out; a shortened assertion says which stages it checks in
-  a comment. A guarded FF keeps its structural sync classification; the
-  stages before it keep their assertion.
+  stage-transfer assertions for flop chains (`two_ff`, `three_ff`, `n_ff`)
+  that check each counted stage up to the first one that is not a pure
+  capture (an enable, logic on the data, a later write overriding part of
+  the copy: a bit, a slice or a packed struct member), whose copy condition
+  svlens cannot state (a case item, a multi-bit or compound test, a signal
+  the block writes with a blocking assignment, or another event of the
+  sensitivity list such as an asynchronous control not recognized as a
+  reset, e.g. `por_n`), or that changes width or fans out. Stages under a
+  1-bit synchronous reset or clear are checked on the clock edges where it
+  is inactive, using an antecedent sampled at the edge:
+  `!srst |=> (s2 == $past(s1) && s3 == $past(s2))`. The recognized
+  asynchronous reset stays `disable iff`. The id suffix `_<N>ff` is always
+  the chain's `sync_stages`, and a comment says when fewer stages are
+  checked. A stage that cannot be stated keeps its structural sync
+  classification; the stages before it keep their assertion.
   A verified `prim_fifo_async` Gray pointer can add a source-clock one-bit transition
   assertion. If its side-specific one-bit ready/valid ports are connected,
   it can also add a no-step-without-transfer pointer assertion. JSON links
@@ -358,8 +421,13 @@ Dependency bootstrap:
   reported.
 - Metrics handles several procedural forms and approximate function calls;
   roots report maximum graph fanout and an uncalibrated gate-cost proxy.
-  Calibrated cell estimates and video-specific classification remain
-  unimplemented.
+  Function inlining is capped per outermost call (65536 nodes and calls) and
+  for the whole design (524288; later calls are reported as
+  `inline_budget`). A call that is not inlined depends on its arguments and
+  on the signals its body reads. Writes through modports and hierarchical
+  paths, and interface subroutines, write the interface instance's signals;
+  reads through them stay approximate. Calibrated cell estimates and
+  video-specific classification remain unimplemented.
 - Conn and CDC waivers use separate YAML formats. Both accept a scoped
   `// svlens: waive ... reason: ...` source comment; CDC requires a destination
   FF path. `--user-rules` registers YAML name checkers, but

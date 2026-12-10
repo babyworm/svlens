@@ -59,7 +59,10 @@ stderr; requested help goes to stdout.
 - An empty value (`--top ""`, `-o ""`, `--expect "$UNSET_VAR"`), including a
   value written `<option>=` with nothing after `=` (`--top=`, `-U=`,
   `--timescale=`), is an error, not a missing option, so a CI script with an
-  unset variable fails closed.
+  unset variable fails closed. This holds for the slang options below too:
+  `-I ""`, `-y ""`, `-v ""`, `-U ""`, `-D ""`, `--libext ""`,
+  `--suppress-warnings ""`, `--std ""` and `--timescale ""` (for example
+  `-I "$INC"` with `INC` unset) stop the run.
 - A value option at the end of the command line, or followed by another
   option, has no value and is an error. A value that starts with `-` and a
   digit (`-o -1`, `--depth -1`) is a value.
@@ -70,6 +73,14 @@ stderr; requested help goes to stdout.
   `-v`, `-y`, `--timescale`, `--ignore-unknown-modules`, ...). An option that
   slang does not know either is an unknown option, so a typo still stops the
   run.
+- slang options use the same wording as svlens options. A single-value one
+  given twice (`--std`, `--timescale`) is `<option> given more than once`,
+  an unknown one is `unknown option '<option>' (see 'svlens help <mode>')`,
+  and an empty value is `<option> requires a non-empty value`. The option is
+  named without the `=value` it was given with: `--timescale given more than
+  once`, not `--timescale=1ps/1ps given more than once`, and
+  `unknown option '--bogus'` for `--bogus=1`. Repeatable slang options
+  (`-I`, `-D`, `-y`, `-v`, ...) may be given more than once.
 - The exact wording of each of these errors is in
   [Error messages](#error-messages).
 - Precedence: a help request wins over every other problem, then a version
@@ -141,7 +152,10 @@ worded the same way in every mode:
 - `<option>` is the option as typed: `-o` or `--output`. In `svlens all` an
   analysis option is named with its prefix, for example
   `--cdc-format given more than once` or
-  `--conn-waiver 'w.yaml': cannot open file`.
+  `--conn-waiver 'w.yaml': cannot open file`. A prefixed option the analysis
+  does not have also names the analysis: `svlens all: error: unknown option
+  '--conn-bogus' (svlens conn has no option '--bogus'; see 'svlens help
+  conn')`.
 - Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
   `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`,
   `--waiver`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
@@ -149,7 +163,9 @@ worded the same way in every mode:
 - The unknown-option message also covers options that reach slang's own
   parser: pass-through options on the command line and options inside a
   filelist. When the option came from a filelist, a `hint:` line says so and
-  shows how to skip it with `--cmd-ignore` (see [Directives](#directives)).
+  shows how to skip it with `--cmd-ignore` (see [Directives](#directives)),
+  and a closing `svlens <mode>: error: invalid compiler option (slang's error
+  is shown above)` line follows the hint.
 - The output directory is checked with the options, before compiling, in
   every mode, and nothing is written when it fails. A file in the way -- a
   file, a path under a file (`file/sub`) or a file written with a trailing
@@ -164,6 +180,43 @@ worded the same way in every mode:
   `--top` ends with `svlens <mode>: error: top module '<name>' not found in
   the compiled sources (...)`.
 
+### Check order
+
+When a command line has more than one problem, svlens stops at the first
+one, found in the same order in every mode:
+
+1. the syntax of svlens's own options: a missing, empty or repeated value, a
+   flag given a value (`--strict=1` is `--strict does not take a value`),
+   `-f` / `-F` without a filelist, and in `svlens all` an unprefixed or
+   unknown analysis option;
+2. a value the parser reads as it goes: `--depth`, `--sync-stages` and the
+   numeric metrics options (`--topk`, `--max-depth`, ...);
+3. a missing `--top`;
+4. the other option values (`--format`, `--fail-on`, `--roots`, ...);
+5. the output directory (`-o`);
+6. the input files named by options (`--waiver`, `--sdc`, `--baseline`, ...);
+7. while compiling: the `-f` / `-F` filelists, then the options passed to
+   slang. slang's option problems (an unknown option, a missing, empty or
+   repeated value) are all reported at once, one line each.
+
+`svlens all` checks every analysis's options and `-o` before any analysis's
+input files, in the order conn, cdc, metrics. One exception: `svlens all`
+checks `--metrics-format` and the output root (`-o`) before conn's and cdc's
+option values.
+
+Examples: `svlens conn a.sv --top top --depth x --depth 1` reports `--depth
+given more than once`; `svlens metrics a.sv --top top --topk 0 --roots`
+reports `--roots requires a value`; `svlens cdc a.sv --format bogus` (no
+`--top`) reports `--top <module> is required (see 'svlens help cdc')`;
+`svlens all a.sv --conn-depth x` (no `--top`) reports `--conn-depth requires
+an integer >= -1, got 'x'`; and `svlens all a.sv --top top --conn-waiver
+nope.yaml --cdc-format bogus` reports the invalid `--cdc-format`, not the
+missing waiver. `svlens all a.sv --top top -o <file> --conn-format bogus`
+reports the `-o`, while `svlens conn a.sv --top top -o <file> --format bogus`
+reports the format.
+
+### Other stderr lines
+
 Other lines on stderr do not start with `svlens <mode>: error:` or
 `warning:`:
 
@@ -173,10 +226,12 @@ Other lines on stderr do not start with `svlens <mode>: error:` or
   `svlens <mode>: error:` prefix. Only errors are shown; held-back warnings
   are counted in `note: N warning(s) not shown; svlens prints only errors when
   compilation fails`. slang's `--diag-*` and color options apply.
-- `hint:` lines follow an error and suggest a fix: a filelist path that
-  exists only from the current directory, a path to quote, a filelist option
-  to skip with `--cmd-ignore`, or the slang option `--ignore-unknown-modules`
-  for a module or interface that has no definition (vendor IP, black boxes).
+- `hint:` lines go with an error and suggest a fix: a filelist path that
+  exists only from the current directory (printed while the filelist is
+  read, so it can come before the error line), a path to quote, a filelist
+  option to skip with `--cmd-ignore`, or the slang option
+  `--ignore-unknown-modules` for a module or interface that has no definition
+  (vendor IP, black boxes).
 - `svlens metrics --fail-on-regression` reports a regression with
   `svlens metrics: N root(s) regressed vs baseline '<path>'
   (--fail-on-regression, exit 2)` (`svlens all: ...` in `svlens all`). It is
@@ -288,12 +343,17 @@ an option without a value or with an empty value (`--std=`, `-D ""`), an
 unterminated quote, and an undefined environment variable. `+incdir+` and
 `+define+` with nothing after the `+` are ignored, as simulators do.
 
-A filelist named on the command line follows the input-file wording of
+A filelist follows the input-file wording of
 [Error messages](#error-messages): `-f '<path>': cannot open file` when it
 does not exist, `-f '<path>': cannot open file: <OS reason>` when it cannot
 be read (for example `Is a directory`), `-f requires a non-empty value` for
-an empty path, and `-f '<path>': <reason>` for a problem inside it, where the
-reason names the line (`-F` likewise).
+an empty path, and `-f '<path>': line <n>: <reason>` for a problem inside it,
+for example `-f 'rtl/files.f': line 3: --std requires a value` (`-F`
+likewise). A nested filelist is named by its own path; when it cannot be
+opened, the message adds where it was referenced and what it resolved to:
+`-f 'sub/missing.f': cannot open file (referenced from top.f:1, resolved to
+'<absolute path>')`. These filelist checks come after the input files named
+by options (see [Check order](#check-order)).
 
 ## conn reference
 
@@ -363,9 +423,32 @@ matched.
 the prefix rules are on by default (plain `--check-convention`, or a YAML that
 sets only prefixes); every other rule runs only when its key is set.
 [`examples/styles/lowrisc.yaml`](../examples/styles/lowrisc.yaml) enables
-all of them. Unknown keys, wrong value types, invalid regexes, and regexes
-that are longer than 256 characters or nest a quantified alternation (such
-as `(a|b+)+`) are errors (exit 255).
+all of them. Unknown keys, wrong value types and invalid regexes are errors
+(exit 255).
+
+`clock_pattern`, `reset_pattern`, `parameter_case_pattern` and
+`typedef_suffix_pattern` are ECMAScript regexes. A pattern is also refused
+when the file is loaded (exit 255, `--convention '<file>': key '<key>' regex
+is rejected: longer than 256 characters or a nested-quantifier (ReDoS)
+pattern such as (a+)+, (a*)* or (a|b+)+`) when it is longer than 256
+characters, or when `std::regex` could take exponential time on a long name:
+
+- a quantifier on a quantified atom: `a++`, `a*+`, `[a-z0-9]++`, `a{1,}+`;
+- a group that may match more than once in a row (`(...)+`, `(...)*`,
+  `(...){n}`, `(...){n,m}`) whose body can match texts of different lengths
+  (`a+`, `a?`, an empty alternative `(a|)`, alternatives such as `(a|aa)` or
+  `(a|ab|b)`, a back-reference) or one text in two ways (`(a|a)`,
+  `([a-z]|\w)`, `(a{2}|aa)`).
+
+Such a group is accepted when every repetition starts or ends with a
+character its varying parts cannot match, such as the `_` in
+`^clk(_[a-z0-9]+)*_i?$`.
+
+Known limits of this check: it still accepts chains such as `.*a.*a.*a`
+(polynomial time) and two repeating parts side by side inside a separated
+group, such as `(_a*a*)+` and `(_[a-z]+[a-z0-9]*)*`, which can still stall
+on a long name, so avoid them. It refuses some safe patterns:
+`(_[a-z]+|_[0-9]+)*` is refused, so write `(_([a-z]+|[0-9]+))*` instead.
 
 | Key | Value | Rule |
 |---|---|---|
@@ -430,28 +513,45 @@ How stages are counted:
 - Stage 1 is the capture flop, the flop on the destination clock that
   receives the crossing.
 - Stage 2 is a flop on the same clock that the capture flop feeds directly,
-  with no logic in between, and that reads nothing but the capture flop (an
-  `if` enable aside). Together they are the recognized pair, and stage 2
-  does not have to be a plain copy: it may be enabled (`if (en) q <= m;`) or
-  take only part of the capture flop (`q <= m[0]`). A second flop that also
-  reads another signal (`q <= {m, x}`), or that is written in a `case`
-  statement (it reads the selector), is not stage 2, and without a stage 2
-  the crossing has no flop-chain synchronizer.
+  with no logic in between, whose data is the capture flop alone (the
+  conditions it is written under, such as an `if` enable or a `case`
+  selector, aside). Together they are the recognized pair, and stage 2 does
+  not have to be a plain copy: it may be enabled (`if (en) q <= m;`), written
+  in `case` items, or take only part of the capture flop (`q <= m[0]`). A
+  second flop that also reads another signal as data (`q <= {m, x}`) is not
+  stage 2, and without a stage 2 the crossing has no flop-chain
+  synchronizer.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
   but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
   synchronizer chain completes).
-- From stage 3 on, a flop counts only when it copies the previous stage
-  unchanged on every clock: every bit written each clock, as a whole-value
-  copy or bit by bit from the same bit positions (`q[1] <= d[1]`), with no
-  logic and no enable, the same width, and the previous stage driving no
-  other flop. A reset or synchronous clear to a constant is allowed, and so
-  is a flop left out of its block's asynchronous reset branch.
+- From stage 3 on, a flop counts only when it is fed directly by the
+  previous stage, with no logic in between, at the same width, the previous
+  stage drives no other flop, and the flop is a plain copy of it. A plain
+  copy means that on every pass through its always block, outside the branch
+  its recognized asynchronous reset runs: every bit is written; the last
+  write to each bit either copies the same bits of the previous stage
+  unchanged (a whole-value copy, or bit by bit from the same positions,
+  `q[1] <= d[1]`) or sets a constant; and every bit is copied on some pass.
+  So a synchronous reset or clear to a constant in the stage's own writes is
+  allowed (`if (clr) q <= '0; else q <= d;`).
+- The last write wins: `s3 <= s2; s3[0] <= 1'b0;` is not a stage, and
+  neither is `s3 <= s2; s3.a <= 1'b0;` (a write to a packed struct member
+  writes that member's bits).
+- svlens follows `if`/`else`, `case` items (with their `default`; without
+  one, the pass on which no item matches writes nothing, so the flop is not
+  a stage), constant conditions, `for` loops with constant start, stop and
+  step, and `foreach` loops over fixed ranges (up to 1024 iterations). A loop
+  it cannot count, a `break`, `continue`, `return` or `disable`, or a user
+  task or function called as a statement makes the flop no stage; system
+  tasks such as `$display` do not.
+- A flop left out of its recognized asynchronous reset branch still counts
+  (it holds only during that reset). A flop left out of a synchronous reset
+  or clear branch holds like an enabled flop and does not count.
 - Not counted from stage 3 on (the chain ends before them): a flop that reads
   only part of the previous stage (an observer flop on one bit of the
   synchronized value) or follows a stage that also feeds other flops (an edge
-  detector's delay flop), an enabled flop, a stage left out of a synchronous
-  reset branch (it holds while the reset is asserted), and a stage written in
-  a `case` statement or a loop.
+  detector's delay flop), an enabled flop, and a flop whose last write
+  overrides part of its copy.
 - A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
   capture flop counts its N elements only when nothing but the element
   shifted out last is read; the flop after it may then be one element wide.
@@ -579,7 +679,9 @@ a `--baseline`.
   different `--roots` selection, and a report that lists the same
   (`root_kind`, `root_id`) twice (written by 0.3.x; regenerate it).
 - Cone semantics changed in v0.4.0; regenerate baselines written by earlier
-  versions before gating on them.
+  versions before gating on them. Roots fed by calls that are not inlined
+  (interface subroutines, tasks) now count the signals those bodies read, so
+  an older baseline can report regressions (exit 2) on such designs.
 
 ### Cone semantics
 
@@ -595,6 +697,18 @@ approximate. Key points:
   items is one N-input mux node, while the same mux written as nested `?:` is
   one node per `?:`. `logic_depth_est` and `gate_cost_proxy` are the same for
   both forms.
+- Function inlining is capped at 65536 nodes and calls for one outermost
+  call and 524288 for the whole design; later calls are not inlined
+  (`unsupported[]` kind `inline_budget`). A call that is not inlined depends
+  on its arguments and on the signals its body reads.
+- A function variable that every path assigns, whole or by parts that
+  together cover it, stays exact; bits some path leaves unassigned make the
+  root approximate (`function F inlined approximately: it reads F.V before
+  writing it`).
+- Writes through modports, hierarchical paths and interface subroutines are
+  linked to the interface signal they name. Reads through them stay
+  approximate, but a constant part or packed-struct field select reads only
+  that part.
 - Every approximate root is named by at least one `unsupported[]` entry.
 
 ## svlens all
@@ -638,7 +752,12 @@ Option values, input files (SDC, waivers, clock YAML, cdc-config, conn
 `--diff` / `--expect`, metrics baseline), the output root and the compile are
 all checked before anything is written. Any such error exits 255 and leaves
 the output root as it was, including an earlier run's summary and reports, so
-check the exit code before reading `svlens_summary.json`. An analysis that
+check the exit code before reading `svlens_summary.json`. Every analysis's
+options and the output root are checked before any analysis's input files
+(conn, then cdc, then metrics), so `--conn-waiver nope.yaml --cdc-format
+bogus` reports the invalid `--cdc-format`; `--metrics-format` and the output
+root are checked before conn's and cdc's option values (see
+[Check order](#check-order)). An analysis that
 fails later (for example a report that cannot be written) does not stop the
 others; the summary records it with exit code 255, status `error` and the
 message in `error`.

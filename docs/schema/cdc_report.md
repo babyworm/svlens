@@ -160,29 +160,41 @@ unresolved; a selected bit does not establish timing or mode safety.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
 - optional `sync_stages` -- integer; counted synchronizer stages. Stage 1 is
   the recognized capture flop. Stage 2 is a flop on the destination clock
-  that the capture flop feeds directly, with no logic in between, and that
-  reads nothing but the capture flop (an `if` enable aside). It forms the
-  recognized pair with the capture flop and need not be a plain copy: it may
-  be enabled or read only part of the capture flop, and the capture flop may
-  also feed other flops (that makes the crossing an `Ac_cdc05` CAUTION). Each
-  further stage (3 and up) is a flop on the destination clock that copies
-  the previous stage unchanged on every clock. Every bit must be written
-  each clock, as a whole-value copy or bit by bit from the same bit positions
-  (`q[1] <= d[1]`). There is no logic and no enable. A reset or synchronous
-  clear to a constant is allowed, and so is a flop left out of its block's
-  asynchronous reset branch (it holds only while that reset is asserted).
-  The width must match, and the previous stage drives no other flop. A
-  self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
-  capture flop counts its N elements only when nothing but the element
-  shifted out last is read; the flop after it may then be one element wide.
-  A deserializer read in parallel, an enabled shift, XOR/LFSR feedback or a
-  shift register that is itself a port counts 2. From stage 3 on, a flop
-  left out of a synchronous reset branch, written in a case statement or a
-  loop, an observer flop on one bit of the synchronized value, and an edge
-  detector's delay flop are not stages. `--sync-stages N` compares against
-  this count. Present only when a chain was counted; absent for `none`,
-  `sync_cell` and `mux_sync`. `sync_type` and `sync_stages` always agree for
-  flop chains, including the `Ac_cdc12` quasi-static hint record.
+  that the capture flop feeds directly, with no logic in between, whose data
+  is the capture flop alone (an `if` enable or a `case` selector aside). It
+  forms the recognized pair with the capture flop and need not be a plain
+  copy: it may be enabled, written in `case` items, or read only part of the
+  capture flop, and the capture flop may also feed other flops (that makes
+  the crossing an `Ac_cdc05` CAUTION). Each further stage (3 and up) is a
+  flop on the destination clock, fed directly by the previous stage at the
+  same width, with the previous stage driving no other flop, that is a plain
+  copy of it: on every pass through its always block, outside the branch its
+  recognized asynchronous reset runs, every bit is written; the last write to
+  each bit either copies the same bits of the previous stage unchanged or
+  sets a constant; and every bit is copied on some pass. The last write
+  wins: `s3 <= s2; s3[0] <= 1'b0;` is not a stage, and neither is
+  `s3 <= s2; s3.a <= 1'b0;` (a write to a packed struct member writes that
+  member's bits). svlens follows if/else, case items (with their default;
+  without one, the pass on which no item matches writes nothing), constant
+  conditions, for loops with constant start, stop and step, and foreach loops
+  over fixed ranges (up to 1024 iterations). A loop svlens cannot count,
+  break/continue/return/disable, or a user task or function called as a
+  statement makes the flop no stage; system tasks such as `$display` do not.
+  A flop left out of its recognized asynchronous reset branch still counts
+  (it holds only during that reset). A flop left out of a synchronous reset
+  or clear branch holds like an enabled flop and does not count. A
+  synchronous reset or clear to a constant in the stage's own writes is
+  allowed. A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`)
+  as the capture flop counts its N elements only when nothing but the
+  element shifted out last is read; the flop after it may then be one
+  element wide. A deserializer read in parallel, an enabled shift, XOR/LFSR
+  feedback or a shift register that is itself a port counts 2. From stage 3
+  on, an enabled flop, an observer flop on one bit of the synchronized
+  value, and an edge detector's delay flop are not stages. `--sync-stages N`
+  compares against this count. Present only when a chain was counted; absent
+  for `none`, `sync_cell` and `mux_sync`. `sync_type` and `sync_stages`
+  always agree for flop chains, including the `Ac_cdc12` quasi-static hint
+  record.
 - `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc12`, or a convention rule).
   When `--sync-stages` makes a short chain a VIOLATION, `rule` keeps a more
   specific rule the crossing already had (`Ac_cdc02`, `Ac_cdc03`,
@@ -198,6 +210,12 @@ unresolved; a selected bit does not establish timing or mode safety.
   For a single-bit unsynchronized crossing, it asks for clock-relationship and
   signal-semantics review before suggesting a level synchronizer or event
   transfer; neither capture assumptions nor mode-dependent timing are proven.
+  When combinational logic (including an `assign` alias) feeds a crossing
+  that has no synchronizer, the crossing stays an `Ac_cdc01` VIOLATION with
+  severity `high`, and its recommendation ends with `[Ac_cdc02, Ac_glitch01]
+  combinational logic also feeds this crossing: register the value in the
+  source domain before synchronizing it`. Only logic in front of a
+  recognized synchronizer makes an `Ac_cdc02` CAUTION.
 - `relationship` -- one of `asynchronous`, `inferred_asynchronous`,
   `same_source`, `divided`, `physically_exclusive`, `logically_exclusive`,
   `gated`, or `not_applicable` (single-clock records such as `Ac_cdc05`
@@ -243,15 +261,25 @@ unresolved; a selected bit does not establish timing or mode safety.
   Every label appears in the SVA file.
 
 A flop-chain stage-transfer assertion (`cdc_<id>_<N>ff`, for `two_ff`,
-`three_ff` or `n_ff`) is labelled with N equal to `sync_stages`. It covers
-the chain from its first stage up to the first stage it cannot state as a
-plain transfer: a receiving FF with a non-reset capture guard (an enable), a
-width change, a fan-out, or an unnamed path. At least two stages must be
-asserted. An assertion that checks fewer stages than the chain has carries
-the comment `// Checks stages 1-K of this N-stage chain: stage K+1 cannot be
-stated as a plain transfer (...)` above it in the SVA file. An enabled FF
-keeps its structural `two_ff`/`three_ff`/`n_ff` classification, and the
-stages before it keep their assertion.
+`three_ff` or `n_ff`) is labelled with N equal to `sync_stages`. It checks
+each counted stage up to the first one that is not a pure capture (an
+enable, logic on the data, a later write overriding part of the copy: a
+bit, a slice or a packed struct member), whose copy condition svlens cannot
+state (a case item, a multi-bit or compound test, a signal the block writes
+with a blocking assignment, or another event of the sensitivity list such
+as an asynchronous control not recognized as a reset, e.g. `por_n`), or
+that changes width or fans out. At least two stages must be asserted.
+Stages under a 1-bit synchronous reset or clear are checked on the clock
+edges where it is inactive, using an antecedent sampled at the edge:
+`!srst |=> (s2 == $past(s1) && s3 == $past(s2))` (`1'b1 |=> ...` when every
+stage copies on every edge). The recognized asynchronous reset stays a
+`disable iff`. An assertion that checks fewer stages than the chain has
+carries the comment `// Checks stages 1-K of this N-stage chain: stage K+1
+cannot be stated as a plain transfer (...)` above it in the SVA file, and its
+id keeps the chain's `_<N>ff`. A chain under an asynchronous control svlens
+does not recognize as a reset gets no stage-transfer assertion. A stage that
+cannot be stated keeps its structural `two_ff`/`three_ff`/`n_ff`
+classification, and the stages before it keep their assertion.
 The absence of an observed guard is not a proof of unconditional capture,
 especially for opaque library cells.
 

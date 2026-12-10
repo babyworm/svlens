@@ -106,10 +106,15 @@ external coverage table.
 ### D1. CDC SVA assertion auto-generation -- `partial`
 
 **Current**: `--emit-sva <path>` writes a cover property for an unsynchronized
-violation when its source path is safe to use as an SVA expression. An
-unambiguous 2FF/3FF chain emits a sampled stage-transfer `assert property`
-only if adjacent receiving FF widths agree and no non-reset capture guard is
-observed. Enabled receiving stages remain documentation-only. A generated
+violation when its source path is safe to use as an SVA expression. A flop
+chain (`two_ff`, `three_ff`, `n_ff`) emits a sampled stage-transfer
+`assert property` over its counted stages up to the first one that is not a
+pure capture (an enabled stage ends the checked prefix), whose copy condition
+svlens cannot state, or that changes width or fans out (at least two stages).
+Stages under a 1-bit synchronous reset or clear are checked on the edges
+where it is inactive (`!srst |=> ...`); the recognized asynchronous reset is
+`disable iff`, and a chain under an unrecognized asynchronous control gets no
+assertion. A generated
 assertion has an optional `sva_assertion_id` link in JSON when the SVA file is written.
 A `prim_fifo_async` Gray pointer with verified source FF, width, clock, reset,
 and destination shape emits the primitive's one-bit transition property.
@@ -129,8 +134,9 @@ Pinned OpenTitan AES and full-SoC probes compare classifications before/after
 SVA emission, link every emitted assert label to JSON, and elaborate the SVA
 with the RTL. They do not simulate or prove those properties.
 An optional local Verilator fixture run checks pass/fail execution of 2FF,
-FIFO no-step, and SRC-to-DST data-hold properties; it does not exercise the
-full SoC or the DST-to-SRC `[*2]` hold property.
+4-FF (`n_ff`), FIFO no-step and SRC-to-DST data-hold properties, plus the
+synchronous-clear and shared-synchronous-reset 3FF stage transfers; it does
+not exercise the full SoC or the DST-to-SRC `[*2]` hold property.
 
 **Why**: generic handshake and FIFO protocol properties need temporal
 assumptions before they can be emitted safely. The narrow Gray assertion

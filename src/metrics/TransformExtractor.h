@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace slang::ast {
@@ -47,10 +48,12 @@ namespace metrics {
 // declared in the calling instance, a package or the compilation unit, is
 // inlined: its body runs like procedural code on the argument values, so
 // the cone holds the function's logic. Inlining stops once one outermost
-// call has produced kInlineBudget nodes and calls. Other calls (and task
-// calls) become approximate nodes linked to an unsupported event, and so do
-// the signals they write. Every approximate node or reference is linked to
-// an unsupported event.
+// call has produced kInlineBudget nodes and calls, or the whole design
+// kInlineRunBudget. Other calls (and task calls) become approximate nodes
+// linked to an unsupported event, and so do the signals they write, named
+// in the instance that declares the subroutine; they depend on the call's
+// arguments and on the signals the subroutine's body reads. Every
+// approximate node or reference is linked to an unsupported event.
 class TransformExtractor {
 public:
     TransformExtractor(slang::ast::Compilation& compilation,
@@ -62,6 +65,10 @@ public:
     // Nodes emitted plus calls inlined for one outermost inlined call; a
     // nested call past it is not inlined (function_call event).
     static constexpr size_t kInlineBudget = 65536;
+    // The same count summed over every outermost call of the design; once
+    // it is reached no call is inlined (inline_budget event). Each node
+    // costs about 1 KB, so this caps inlining near 600 MB.
+    static constexpr size_t kInlineRunBudget = 8 * kInlineBudget;
 
 private:
     // The value a procedural block has computed so far for one target.
@@ -86,6 +93,20 @@ private:
                        const std::string& childPath);
     void visitInstanceArray(const slang::ast::InstanceArraySymbol& array,
                             const std::string& parentPath, const std::string& arrayPath);
+    // Records the path of every instance body below `scope` (instancePaths_).
+    void mapInstances(const slang::ast::Scope& scope, const std::string& instPath);
+    // The path of the instance whose body declares `sym`, as visitScope
+    // names it; `outsideInstances` when it is declared in a package or
+    // $unit; nullopt when its instance is not part of the design under --top.
+    std::optional<std::string> declaringInstancePath(const slang::ast::Symbol& sym,
+                                                     const std::string& outsideInstances) const;
+    // The signal a hierarchical reference names (an interface member reached
+    // through a port, a path into another instance), keyed like the
+    // instance that declares it names it; nullopt when that instance is
+    // outside the design or the reference is a modport expression port.
+    std::optional<ValueRef> hierarchicalRef(const slang::ast::Expression& expr) const;
+    // Instance bodies of the design -> their paths ("" for the top).
+    std::unordered_map<const slang::ast::Symbol*, std::string> instancePaths_;
 
     void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& sym,
                                  const std::string& instPath);
@@ -108,8 +129,9 @@ private:
     void execUnsupported(const slang::ast::Statement& stmt, const std::string& instPath,
                          const std::string& kind, const std::string& detail);
     // A task (or function) called as a statement: the signals it writes
-    // (see collectCallWrites) get an unknown value of their old value and
-    // the input arguments. A call that writes nothing records no event.
+    // (see collectCallWrites) get an unknown value of their old value, the
+    // input arguments and what its body reads (callReads). A call that
+    // writes nothing records no event.
     void execSubroutineCall(const slang::ast::CallExpression& call,
                             const slang::ast::Statement& stmt, const std::string& instPath);
 
@@ -122,13 +144,23 @@ private:
     // method. Empty when it is declared in the instance being visited (or
     // a generate block of it), a package or the compilation unit.
     std::string foreignDeclaration(const slang::ast::SubroutineSymbol& sub) const;
-    // The value of an inlined function call; nullopt (and `why`) when the
-    // function cannot be inlined, before anything is emitted.
+    // The value of an inlined function call; nullopt (with `why` and the
+    // event `kind`: function_call, or inline_budget once kInlineRunBudget is
+    // used up) when the function is not inlined, before anything is emitted.
     std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call,
-                                           const std::string& instPath, std::string& why);
+                                           const std::string& instPath, std::string& why,
+                                           std::string& kind);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
-    ValueRef holdValue(const ProcTarget& entry) const;
+    // The value `entry`'s target keeps on a path that does not assign it,
+    // `branch` being the state that path leaves.
+    ValueRef holdValue(const ProcTarget& entry, const ProcState& branch, const std::string& loc);
+    // What `state` holds in the bits of `entry`'s target when it has no
+    // entry for exactly that target: the whole value, the part values that
+    // may share bits with it, or a part_merge of both; nullopt when some of
+    // those bits are assigned nowhere in `state`.
+    std::optional<ValueRef> assignedValue(const ProcState& state, const ProcTarget& entry,
+                                          const std::string& loc);
     // Sets proc_->state to the merge of `arms`: per target, a mux selected
     // by `select` over the value each arm leaves (in order), or that value
     // when every arm leaves the same one.
@@ -153,8 +185,11 @@ private:
     void collectCallWrites(const slang::ast::CallExpression& call, const std::string& instPath,
                            std::vector<TargetInfo>& out) const;
     // The signals `sub`'s body assigns that are not its own variables,
-    // including those the subroutines it calls write, transitively. Cached
-    // per subroutine and instance: every call site asks again.
+    // including those the subroutines it calls write, transitively, named
+    // in the instance that declares each subroutine (`instPath` is the
+    // caller's, used for a package or $unit subroutine); none when that
+    // instance is outside the design. Cached per subroutine and instance:
+    // every call site asks again.
     const std::vector<TargetInfo>& subroutineWrites(const slang::ast::SubroutineSymbol& sub,
                                                     const std::string& instPath) const;
     void collectSubroutineWrites(const slang::ast::SubroutineSymbol& sub,
@@ -163,6 +198,28 @@ private:
     mutable std::map<std::pair<const slang::ast::SubroutineSymbol*, std::string>,
                      std::vector<TargetInfo>>
         subroutineWrites_;
+    // A signal a subroutine body reads: the whole signal, the constant part
+    // read ("" for all of it) and an expression that reads the whole signal
+    // (for its type).
+    struct SubroutineRead {
+        ValueRef ref;
+        std::string partSel;
+        const slang::ast::Expression* read = nullptr;
+    };
+    // The signals of the design that `sub`'s body reads and that are not
+    // its own variables, including what the subroutines it calls read,
+    // transitively. Each is named in the instance that declares it, so an
+    // interface function reads the interface instance's signals. None for a
+    // class method or a DPI import. Cached per subroutine.
+    const std::vector<SubroutineRead>& subroutineReads(const slang::ast::SubroutineSymbol& sub);
+    void collectSubroutineReads(const slang::ast::SubroutineSymbol& sub,
+                                std::vector<SubroutineRead>& out,
+                                std::vector<const slang::ast::SubroutineSymbol*>& seen);
+    std::map<const slang::ast::SubroutineSymbol*, std::vector<SubroutineRead>> subroutineReads_;
+    // The current values of what a call of `sub` that is not inlined reads
+    // besides its arguments (subroutineReads): its result and the signals it
+    // writes depend on them.
+    std::vector<ValueRef> callReads(const slang::ast::SubroutineSymbol& sub);
     // Gives each target an unknown value of what it held before and
     // `inputs`, linked to `event`; outside a procedural block, an unknown
     // driver of the target.
@@ -183,6 +240,13 @@ private:
 
     // Expressions
     ValueRef decomposeExpr(const slang::ast::Expression& expr, const std::string& instPath);
+    // An expression kind that is not modeled: an approximate unknown value
+    // linked to an expression event. A hierarchical reference (an interface
+    // member through a port, a path into another instance) is fed by the
+    // signal it names, so its cone goes on there; with `partSel`, a
+    // constant select of it, by that part only, as for a named signal.
+    ValueRef unsupportedExpression(const slang::ast::Expression& expr,
+                                   const std::string& partSel = {});
     ValueRef makeNamedRef(const slang::ast::Expression& expr, const std::string& instPath);
     std::string symbolPath(const slang::ast::Symbol& sym, const std::string& instPath) const;
     std::string unnamedBlockSegment(const slang::ast::Symbol& block) const;
@@ -202,6 +266,12 @@ private:
     // signal itself (an external read), or, for a variable of the function
     // being inlined, an unknown value (InlineFrame::staleValues).
     ValueRef oldValue(const ValueRef& ref, const slang::ast::Expression& read);
+    // Whether `ref` names a variable of the innermost function being inlined.
+    bool isInlinedLocal(const ValueRef& ref) const;
+    // The unknown value a variable of the innermost inlined function (or the
+    // part `ref`'s selector names) holds before this call writes it: one
+    // node per variable part, `width` bits wide.
+    ValueRef staleValue(const ValueRef& ref, uint32_t width);
 
     // Graph bookkeeping
     uint32_t emit(TransformNode node);
@@ -232,11 +302,13 @@ private:
         std::string localPrefix;       // "<function path>.": its own variables
         std::string name;
         std::string loc;               // of the call
-        // A variable of its own read before it is written holds a value
-        // from an earlier call: an unknown value, one node per variable
-        // (node index -> variable), linked to a function_call event once
-        // the call is known to return it (linkStaleReads).
-        std::map<uint32_t, std::string> staleValues;
+        // A variable of its own read before it is written, or kept on a
+        // branch that does not assign it, holds a value from an earlier
+        // call (or none): an unknown value, one node per variable part
+        // (node index -> variable, with selector), linked to a
+        // function_call event once the call is known to return it
+        // (linkStaleReads).
+        std::map<uint32_t, ValueRef> staleValues;
     };
     // Links the unknown values of stale variables that `result` (an inlined
     // call's value) depends on to one function_call event; nodes from
@@ -248,6 +320,9 @@ private:
     InlineFrame* inlineFrame_ = nullptr;
     size_t inlineFirstNode_ = 0;
     size_t inlineCalls_ = 0;
+    // Nodes and calls of the outermost calls finished so far (see
+    // kInlineRunBudget).
+    size_t inlineRunUsed_ = 0;
     // Inout nets linked per slice: hier path -> "[hi:lo]" selectors.
     std::map<std::string, std::vector<std::string>> inoutSlices_;
 

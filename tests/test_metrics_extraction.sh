@@ -3,7 +3,9 @@
 # root names, inline always_ff next state, instance port links, generate
 # lanes, for-loop unrolling, if/else and case muxes, depth, normalization,
 # truncation and unsupported-construct reporting, function inlining (scope,
-# nested writes, part-built return values, budget), lane independence,
+# nested writes, part-built return values, budget, variables held on a
+# branch or assigned on every path), writes and part reads through
+# interface ports, what calls that are not inlined read, lane independence,
 # FF-to-FF paths and inout concatenations. The last section
 # sweeps every fixture: no root may be approximate without an unsupported[]
 # entry naming it. Fixtures live under tests/sv/metrics/ and document the
@@ -555,7 +557,8 @@ PY
 # ============================================================
 run wnest 0 "$M/subroutine_writes.sv" task_nested
 check wnest "a task's nested task call writes are approximate" <<'PY'
-expect("y", approximate=True, source_inputs=0)
+# x = a + 2 in inner(): the unknown value of x depends on a.
+expect("y", approximate=True, source_inputs=1)
 assert examples("task_call") == [
     "task outer called as a statement is not inlined; the signals it writes are approximate "
     "at tests/sv/metrics/subroutine_writes.sv:28; affects roots: output:y"], r["unsupported"]
@@ -595,15 +598,18 @@ PY
 
 run sifc 0 "$M/subroutine_scope.sv" ifc_fn_two --emit-raw-graph
 check sifc "an interface function is not inlined into the caller" <<'PY'
-expect("y0", source_inputs=0, approximate=True)
-expect("y1", source_inputs=0, approximate=True)
+# Each call reads its own interface instance's data and valid.
+expect("y0", source_inputs=2, approximate=True)
+expect("y1", source_inputs=2, approximate=True)
 assert examples("function_call") == [
     "function masked is not inlined: it is declared in interface bus2_if, outside the calling "
-    "instance at tests/sv/metrics/subroutine_scope.sv:23; affects roots: output:" + y
+    "instance at tests/sv/metrics/subroutine_scope.sv:24; affects roots: output:" + y
     for y in ("y0", "y1")], r["unsupported"]
 names = {s for n in r["raw_graph"]["nodes"] for s in [n["output"]] + n["inputs"]}
 invented = sorted(s for s in names if s.split("[")[0] in ("u0.data", "u0.valid", "u1.data", "u1.valid"))
 assert not invented, invented
+calls = sorted(sorted(n["inputs"]) for n in r["raw_graph"]["nodes"] if n["detail"] == "call:masked")
+assert calls == [["b0.data", "b0.valid"], ["b1.data", "b1.valid"]], calls
 PY
 
 run spkg 0 "$M/subroutine_scope.sv" pkg_fn_user
@@ -632,6 +638,130 @@ run ismall 0 "$M/inline_budget.sv" inline_small
 check ismall "nested calls under the budget are inlined in full" <<'PY'
 expect("y", raw_node_count=65, logic_depth_est=64, source_inputs=1, approximate=False)
 assert r["unsupported"] == [], r["unsupported"]
+PY
+
+# ============================================================
+# A function variable kept on a branch that does not assign it is not an
+# input; writes through an interface port land in the interface instance
+# ============================================================
+hold_event() { # <function> <variable> <line>
+    echo "function $1 inlined approximately: it reads $2 before writing it at tests/sv/metrics/function_hold.sv:$3; affects roots: output:y"
+}
+for spec in "hpart hold_part pick pick.pick 32 2" "hnoelse hold_noelse f f.f 39 2" \
+            "hlocal hold_local g g.t 48 2" "hcase hold_case pick pick.pick 58 3"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold.sv" "$2" --emit-raw-graph
+    check "$1" "$2: a held function variable is an unknown value, not an input" <<PY
+expect("y", source_inputs=$6, approximate=True)
+assert examples("function_call") == ["$(hold_event "$3" "$4" "$5")"], r["unsupported"]
+inputs = {s for n in r["raw_graph"]["nodes"] for s in n["inputs"]}
+assert "$4" not in {s.split("[")[0] for s in inputs}, sorted(inputs)
+PY
+done
+
+for spec in "hfull hold_full 2" "hover hold_overwrite 1"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold.sv" "$2"
+    check "$1" "$2: the returned value never holds the variable: exact" <<PY
+expect("y", source_inputs=$3, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+PY
+done
+
+# A path that leaves a variable alone keeps what it already assigned to
+# those bits, through the whole variable or other parts of it: exact, and
+# never an input named after the variable.
+for spec in "hdef hold_default f.f 2" "hdec hold_decoder dec.dec 1" "hfield hold_field mk.mk 2" \
+            "hmerge hold_merge merge.merge 3" "hformal hold_formal f.x 2" "hinit hold_init g.t 2" \
+            "hwhole hold_whole k.k 3" "hsplit hold_split k.k 3" "hrange hold_range k.k 3" \
+            "helems hold_elems m.m 3" "hcover hold_cover f.f 2"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold_assigned.sv" "$2" --emit-raw-graph
+    check "$1" "$2: every path assigns the variable's bits: exact" <<PY
+expect("y", source_inputs=$4, approximate=False)
+assert r["unsupported"] == [], r["unsupported"]
+names = {s.split("[")[0] for n in r["raw_graph"]["nodes"] for s in [n["output"]] + n["inputs"]}
+assert "$3" not in names, sorted(names)
+PY
+done
+for spec in "hbit hold_bit h h.h 144 2" "helems3 hold_elems3 m m.m 155 3"; do
+    set -- $spec
+    run "$1" 0 "$M/function_hold_assigned.sv" "$2"
+    check "$1" "$2: bits that a path never assigns keep the root approximate" <<PY
+expect("y", source_inputs=$6, approximate=True)
+assert examples("function_call") == [
+    "function $3 inlined approximately: it reads $4 before writing it at "
+    "tests/sv/metrics/function_hold_assigned.sv:$5; affects roots: output:y"], r["unsupported"]
+PY
+done
+
+ifc_writes() { # <name> <top> <event kind> <event text>
+    run "$1" 0 "$M/interface_writes.sv" "$2" --emit-raw-graph
+    check "$1" "$2: writes through an interface port name the interface's signal" <<PY
+expect("y", source_inputs=1, approximate=True)
+assert examples("expression") == [
+    "unsupported expression kind: HierarchicalValue at tests/sv/metrics/interface_writes.sv:35; "
+    "affects roots: output:y"], r["unsupported"]
+want_kind, want_text = "$3", "$4"
+if want_kind:
+    assert examples(want_kind) == [want_text], r["unsupported"]
+    assert unsup(want_kind)[0]["roots"] == ["output:y"], r["unsupported"]
+assert sorted(u["kind"] for u in r["unsupported"]) == sorted(["expression"] + ([want_kind] if want_kind else [])), r["unsupported"]
+nodes = r["raw_graph"]["nodes"]
+names = {s for n in nodes for s in [n["output"]] + n["inputs"]}
+assert not any(s.startswith("s.data") or s.startswith("__expr") for s in names), sorted(names)
+assert [n["detail"] for n in nodes if n["output"] == "bus.data"] == ["proc_assign"], nodes
+PY
+}
+ifc_writes iset ifc_set_top function_call \
+    "function set called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:39; affects roots: output:y"
+ifc_writes iput ifc_put_top task_call \
+    "task put called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:49; affects roots: output:y"
+ifc_writes imtask ifc_mtask_top task_call \
+    "task wr called as a statement is not inlined; the signals it writes are approximate at tests/sv/metrics/interface_writes.sv:62; affects roots: output:y"
+ifc_writes idirect ifc_direct_top "" ""
+
+# A constant part or field select through a hierarchical reference reads
+# that part only: the writers of the other parts stay out of the cone.
+for spec in "iprf ipr_field_top bus.req 15:8 33" "iprp ipr_part_top bus.data 7:4 49" \
+            "iprd ipr_down_top u.x 7:4 67"; do
+    set -- $spec
+    run "$1" 0 "$M/interface_part_reads.sv" "$2" --emit-raw-graph
+    check "$1" "$2: a part read through a hierarchical reference reads that part" <<PY
+expect("y", source_inputs=1, approximate=True)
+assert examples("expression") == [
+    "unsupported expression kind: HierarchicalValue at tests/sv/metrics/interface_part_reads.sv:$5; "
+    "affects roots: output:y"], r["unsupported"]
+assert len(r["unsupported"]) == 1, r["unsupported"]
+reads = sorted({s for n in r["raw_graph"]["nodes"] if n["detail"] == "unsupported:expression"
+                for s in n["inputs"]})
+assert reads == ["$3[$4]"], reads
+PY
+done
+
+# A call that is not inlined reads what its body reads: an interface
+# subroutine reads the interface instance's signals, so their writer's
+# event names the roots.
+run icrf 0 "$M/interface_call_reads.sv" icr_fn_top --emit-raw-graph
+check icrf "icr_fn_top: an interface function that is not inlined reads the interface signal" <<'PY'
+expect("y", source_inputs=1, approximate=True)
+assert examples("task_call") == [
+    "task put called as a statement is not inlined; the signals it writes are approximate at "
+    "tests/sv/metrics/interface_call_reads.sv:36; affects roots: output:y"], r["unsupported"]
+assert examples("function_call") == [
+    "function low is not inlined: it is declared in interface icr_if, outside the calling instance "
+    "at tests/sv/metrics/interface_call_reads.sv:40; affects roots: output:y"], r["unsupported"]
+assert len(r["unsupported"]) == 2, r["unsupported"]
+calls = [n["inputs"] for n in r["raw_graph"]["nodes"] if n["detail"] == "call:low"]
+assert calls == [["bus.data"]], calls
+PY
+
+run icrt 0 "$M/interface_call_reads.sv" icr_task_top --emit-raw-graph
+check icrt "icr_task_top: what an interface task writes depends on what it reads" <<'PY'
+expect("y", source_inputs=1, approximate=True)
+assert unsup("task_call")[0]["roots"] == ["output:y"], r["unsupported"]
+writes = [n["inputs"] for n in r["raw_graph"]["nodes"] if n["detail"] == "unsupported:task_call"]
+assert len(writes) == 1 and "bus.data" in writes[0], writes
 PY
 
 # ============================================================

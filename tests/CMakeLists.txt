@@ -260,3 +260,12 @@ add_test(NAME cli_wording
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_wording.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# --- lane: metrics-fn ---
+# Design-wide function-inlining budget: 64 calls of an exponential function
+# stay under 1 GiB peak RSS (about 600 MB, 15 s), and 64 CRC calls stay
+# exact.
+add_test(NAME metrics_inline_budget
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_inline_budget.sh
+            $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

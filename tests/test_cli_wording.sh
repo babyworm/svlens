@@ -91,8 +91,11 @@ for mode in conn cdc metrics all; do
     expect "$mode" "--output given more than once" --top "$TOP" "$SV" -o out --output out2
     expect "$mode" "-o given more than once" --top "$TOP" "$SV" --output=out -o out2
     expect "$mode" "--top given more than once" --top "$TOP" "$SV" -o out --top "$TOP"
-    # a slang option (forwarded) given twice
+    # a slang option (forwarded) given twice, named without the "=value" it
+    # was given with
     expect "$mode" "--timescale given more than once" --top "$TOP" "$SV" -o out --timescale 1ns/1ps --timescale 1ps/1ps
+    expect "$mode" "--timescale given more than once" --top "$TOP" "$SV" -o out --timescale=1ns/1ps --timescale=1ps/1ps
+    expect "$mode" "--std given more than once" --top "$TOP" "$SV" -o out --std=1800-2017 --std=1800-2023
 
     # missing value: at the end of the command line, or followed by an option;
     # given again without a value, it is the missing value that is reported
@@ -111,10 +114,15 @@ for mode in conn cdc metrics all; do
     expect "$mode" "-o requires a non-empty value" --top "$TOP" "$SV" -o ""
     expect "$mode" "--output requires a non-empty value" --top "$TOP" "$SV" --output=
     expect "$mode" "-U requires a non-empty value" --top "$TOP" "$SV" -o out -U=
+    # ... and a slang option given "" as the next argument (an unset "$INC")
+    for option in -I -y -v -U --std --timescale --libext --suppress-warnings; do
+        expect "$mode" "$option requires a non-empty value" --top "$TOP" "$SV" -o out "$option" ""
+    done
 
     # unknown option (slang's own options are checked when compiling), and a
     # flag given a value
     expect "$mode" "unknown option '--bogus-option' (see 'svlens help $mode')" --top "$TOP" "$SV" -o out --bogus-option
+    expect "$mode" "unknown option '--bogus-option' (see 'svlens help $mode')" --top "$TOP" "$SV" -o out --bogus-option=1
     expect "$mode" "--quiet does not take a value" --top "$TOP" "$SV" -o out --quiet=1
 
     # -f/-F: the filelist is an input file named by its option

@@ -119,6 +119,13 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
             expansion.error = commoncli::emptyValueError(bare);
             return expansion;
         }
+        // The same empty value given as the next argument (-I "", an unset
+        // $INC): slang would take it (an include directory of "") or word
+        // the error its own way. A filelist line -I "" reads the same.
+        if (sv_cdccheck::FilelistParser::takesValue(arg) && i + 1 < args.size() && args[i + 1].empty()) {
+            expansion.error = commoncli::emptyValueError(arg);
+            return expansion;
+        }
         expansion.args.push_back(arg);
     }
 
@@ -206,8 +213,11 @@ std::string withModePrefixes(std::string_view text, std::string_view mode) {
 /// wording every svlens mode uses for the same mistake; others are kept.
 /// @p helpMode is the mode whose help lists the options ("conn", ... "all").
 std::string svlensCommandLineMessage(std::string_view message, std::string_view helpMode) {
-    // The argument slang quotes after `prefix`, without the ", did you mean
+    // The option slang quotes after `prefix`, without the ", did you mean
     // '<x>'?" it may add (that names one of slang's options, not svlens').
+    // slang quotes the argument as typed; the option is named without the
+    // "=value" it was given with ("--timescale=1ps/1ps" is --timescale), as
+    // every mode's own parser names it.
     auto argument = [&](std::string_view prefix) -> std::optional<std::string> {
         if (!message.starts_with(prefix))
             return std::nullopt;
@@ -216,7 +226,10 @@ std::string svlensCommandLineMessage(std::string_view message, std::string_view 
             quoted = quoted.substr(0, hint + 1);
         if (quoted.size() < 2 || quoted.front() != '\'' || quoted.back() != '\'')
             return std::nullopt;
-        return std::string(quoted.substr(1, quoted.size() - 2));
+        auto option = quoted.substr(1, quoted.size() - 2);
+        if (option.starts_with('-'))
+            option = option.substr(0, option.find('='));
+        return std::string(option);
     };
     if (auto option = argument("unknown command line argument "))
         return commoncli::unknownOptionError(*option, helpMode);

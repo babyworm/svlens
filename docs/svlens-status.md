@@ -114,6 +114,10 @@ After the merge (2026-12-09) the combined tree passes **762 / 762 tests** in a
 local default build (`cmake --build build`, `ctest --test-dir build -j16`).
 UBSan and ASan have not been rerun on the merged tree.
 
+After the usage and CI-contract fixes (2026-12-10) the tree passes
+**904 / 904 tests** in a local default build (`cmake --build build`,
+`ctest --test-dir build -j4`). UBSan and ASan have not been rerun.
+
 The shared inline-SV test helper now owns the slang driver for the full AST
 lifetime. This removes a dangling-source dependency that could corrupt
 hierarchical names and make CDC regressions depend on allocator behavior.
@@ -331,9 +335,12 @@ Dependency bootstrap:
 - A connected `prim_sync_reqack_data` port signature now exposes both clock
   boundaries as CAUTION records without claiming the primitive is safe.
 - `--emit-sva` produces covers for eligible unsynchronized crossings and
-  stage-transfer assertions for unambiguous, equal-width 2FF/3FF chains
-  without observed non-reset capture guards on receiving stages. A guarded
-  FF can retain its structural sync classification without unconditional SVA.
+  stage-transfer assertions (`cdc_<id>_<N>ff`, N = `sync_stages`) over the
+  plain, equal-width start of each `two_ff`/`three_ff`/`n_ff` chain, up to
+  the first receiving stage with an observed non-reset capture guard, a width
+  change or a fan-out; a shortened assertion says which stages it checks in
+  a comment. A guarded FF keeps its structural sync classification; the
+  stages before it keep their assertion.
   A verified `prim_fifo_async` Gray pointer can add a source-clock one-bit transition
   assertion. If its side-specific one-bit ready/valid ports are connected,
   it can also add a no-step-without-transfer pointer assertion. JSON links
@@ -346,6 +353,9 @@ Dependency bootstrap:
   transfer assertions remain unimplemented. FF, reset, and
   clock paths in generated SVA now use AST declaration scopes; fixture tests
   compile the SVA module with its RTL, including a generate-array case.
+- cdc analyzes only the design hierarchy under `--top`; other modules in the
+  sources are elaborated but their flops, clocks and crossings are not
+  reported.
 - Metrics handles several procedural forms and approximate function calls;
   roots report maximum graph fanout and an uncalibrated gate-cost proxy.
   Calibrated cell estimates and video-specific classification remain

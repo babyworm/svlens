@@ -112,8 +112,9 @@ git diff --name-only main -- '*.cpp' '*.h' | xargs clang-format -i
 
 | Change | Required tests |
 |--------|----------------|
-| New CLI flag | help-contract test + integration shell test |
-| New JSON field | schema test + at least one fixture exercising it |
+| New CLI flag | help-contract test + integration shell test; document it in `docs/cli-help.md` |
+| New error or exit-code path | test of the exit code (255 for tool errors) and the `svlens <mode>: error:` wording in the "Error messages" section of `docs/cli-help.md` |
+| New JSON field | schema test + at least one fixture exercising it; document it in `docs/schema/` |
 | Connectivity check | SV fixture under `tests/sv/` + Catch2 assertions on the extracted issues |
 | CDC check | fixture under `tests/cdc/basic/` + golden report in `tests/cdc/golden/` |
 | Metrics check | fixture under `tests/sv/metrics/` + `tests/test_metrics_*.sh` check |

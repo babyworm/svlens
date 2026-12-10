@@ -25,6 +25,12 @@ cmake -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
 cmake --build build -j4
 ```
 
+This configures without `CMAKE_BUILD_TYPE`: an unoptimized build with
+asserts enabled (what CI and the benchmarks use). For analysing real designs,
+build an optimized binary with `make release` (in `./build-release`) or add
+`-DCMAKE_BUILD_TYPE=Release`; `make install-release PREFIX=$HOME/.local`
+installs it. See [`docs/install.md`](docs/install.md).
+
 Every mode accepts source files directly or via filelist.
 For real projects, **always use `-f` or `-F`**:
 
@@ -34,7 +40,7 @@ A typical project layout that svlens expects:
 my_soc/
 ├── rtl/
 │   ├── filelist.f          # see example below
-│   ├── include/            # `include headers (-I rtl/include)
+│   ├── include/            # `include headers (-I include in rtl/filelist.f)
 │   ├── pkg/soc_pkg.sv
 │   ├── top/soc_top.sv
 │   └── sub/{cpu,bus,uart}.sv
@@ -46,15 +52,17 @@ my_soc/
 ```
 
 ```text
-# rtl/filelist.f
--I rtl/include
+# rtl/filelist.f  (relative paths resolve from this file's directory)
+-I include
 -D SYNTHESIS
-rtl/pkg/soc_pkg.sv
-rtl/top/soc_top.sv
-rtl/sub/cpu.sv
-rtl/sub/bus.sv
-rtl/sub/uart.sv
+pkg/soc_pkg.sv
+top/soc_top.sv
+sub/cpu.sv
+sub/bus.sv
+sub/uart.sv
 ```
+
+Run every command from `my_soc/`:
 
 ```bash
 # connectivity
@@ -70,8 +78,13 @@ svlens metrics -f rtl/filelist.f --top soc_top
 svlens all -f rtl/filelist.f --top soc_top -o reports
 ```
 
-Both `-f` and `-F` resolve relative paths from the **filelist location**.
-Place the filelist at the project root alongside the RTL tree, or use absolute paths.
+Relative paths inside a filelist (sources, `-I`/`+incdir+`, `-y`, `-v` and
+nested `-f`/`-F`) resolve from the directory of the filelist that contains
+them, for both `-f` and `-F` and at every nesting level. A `-f`/`-F` argument
+on the command line is relative to the current directory. svlens reads
+filelists itself, so this differs from slang's own `-f`, which is
+current-directory relative. When a path only exists relative to the current
+directory, svlens prints a hint naming the filelist's directory.
 
 Single-file usage also works for quick checks:
 
@@ -92,14 +105,19 @@ svlens help all
 
 ## Reference docs
 
-- install / offline builds: [`docs/install.md`](docs/install.md)
-- CLI and help contract: [`docs/cli-help.md`](docs/cli-help.md)
+- install / offline builds / installed docs: [`docs/install.md`](docs/install.md)
+- CLI reference -- exit codes, error messages, filelist rules, `svlens all`
+  options: [`docs/cli-help.md`](docs/cli-help.md)
 - JSON report schemas: [`docs/schema/`](docs/schema/)
-- large-SoC waiver / baseline rollout: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
+- large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
+- SARIF / PR-summary conversion: [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
 - current release notes: [`docs/releases/v0.4.0.md`](docs/releases/v0.4.0.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - feature roadmap: [`docs/design/feature-roadmap.md`](docs/design/feature-roadmap.md)
+
+An installed svlens carries the user docs in `<prefix>/share/doc/svlens/`;
+a release archive carries them in `docs/`.
 
 ---
 
@@ -109,25 +127,30 @@ svlens supports three ways to specify SystemVerilog sources:
 
 | Method | Example | When to use |
 |--------|---------|-------------|
-| `-f <filelist>` | `svlens conn -f rtl/filelist.f --top soc_top` | **Standard for all projects.** Paths resolved from filelist location. |
-| `-F <filelist>` | `svlens cdc -F rtl/filelist.f --top soc_top` | Same behavior as `-f` in slang. |
+| `-f <filelist>` | `svlens conn -f rtl/filelist.f --top soc_top` | **Standard for all projects.** Relative paths inside resolve from the filelist's directory. |
+| `-F <filelist>` | `svlens cdc -F rtl/filelist.f --top soc_top` | Identical to `-f` in svlens (accepted for slang/VCS command-line compatibility). |
 | Positional files | `svlens conn top.sv sub.sv --top my_top` | Quick single-file checks or small testbenches. |
 
-A filelist (`.f` file) contains one source path per line, and can include
-`-I`, `-D`, `--std`, and nested `-f` directives:
+Filelist syntax, in short (the full rules are in
+[`docs/cli-help.md`](docs/cli-help.md#source-files-and-filelists)):
 
-```text
-// rtl/filelist.f
--I rtl/include
--D SYNTHESIS
-rtl/pkg/soc_pkg.sv
-rtl/top/soc_top.sv
-rtl/sub/cpu.sv
-rtl/sub/bus.sv
-rtl/sub/uart.sv
-```
-
-All pass-through flags (`-I`, `-D`, `--std`, `-f`, `-F`, `-y`, `-v`) are forwarded directly to the slang compiler frontend.
+- Whitespace-separated tokens, several per line. Double quotes group a token;
+  quote a path that contains spaces (`"my dir/a.sv"`) or escape the blanks
+  (`my\ dir/a.sv`).
+- Comments are `//` or `#` at line start or after whitespace, and `/* ... */`.
+- `$VAR`, `${VAR}` and `$(VAR)` expand from the environment (undefined is an
+  error; write `\$` for a literal `$`).
+- svlens understands `-I <dir>`, `-I<dir>`, `+incdir+<a>[+<b>...]`,
+  `-D <M[=V]>`, `-D<M[=V]>`, `+define+<A>[=v][+<B>...]`, `--std <v>` /
+  `--std=<v>`, `-y <dir>`, `-v <file>` (library file), `+libext+<ext>` and
+  nested `-f`/`-F <file>`.
+- Any other `-`/`+` option is passed to slang unchanged. slang rejects options
+  it does not know, so skip simulator-only flags with
+  `--cmd-ignore <option>,<N>` before `-f` (for example
+  `--cmd-ignore -sverilog,0`).
+- An unreadable filelist (top-level or nested), an undefined variable, an
+  option without a value or with an empty value (`--std=`), and circular
+  nesting stop the run with exit code 255.
 
 ---
 
@@ -151,25 +174,39 @@ All pass-through flags (`-I`, `-D`, `--std`, `-f`, `-F`, `-y`, `-v`) are forward
   - output-rooted and FF-D-rooted backward transformation cones
   - repeated bit-lane normalization
   - FF-to-FF combinational complexity with provenance levels
-  - case/casez/for always_comb decomposition
+  - if/else, case/casez/casex, bounded for loops and simple function calls
   - baseline diff with regression detection
 
 - **`all`** -- Run conn + cdc + metrics under one output root
   - shared elaboration frontend
-  - split output trees (`conn/`, `cdc/`, `metrics/`)
+  - split output trees (`conn/`, `cdc/`, `metrics/`) plus `svlens_summary.json`
   - `both` accepted as backward-compatible alias
 
 ---
 
 ## Primary CLI
 
-```bash
-svlens conn    [OPTIONS] {-f <filelist> | <SV_FILES...>}
-svlens cdc     [OPTIONS] {-f <filelist> | <SV_FILES...>}
-svlens metrics [OPTIONS] {-f <filelist> | <SV_FILES...>}
-svlens all     [COMMON_OPTIONS] [--conn-* ...] [--cdc-* ...] {-f <filelist> | <SV_FILES...>}
+```text
+svlens conn [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
+svlens cdc [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
+svlens metrics [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
+svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens help [conn|cdc|metrics|all]
 ```
+
+Every svlens long option that takes a value accepts `--name value` and
+`--name=value`.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | No counted finding (metrics: analysis completed without a gated regression) |
+| `1`-`254` | conn: counted issues (`--fail-on`, `--fail-on-diff`); cdc: VIOLATIONs, plus CAUTIONs with `--strict`; each capped at 254. metrics: `2` = regression with `--fail-on-regression`. all: the largest of the three |
+| `255` | svlens could not do the job: bad option or value, unusable input file, compile failure, output directory or report that could not be written |
+
+The full contract, including the error-message wording, is in
+[`docs/cli-help.md`](docs/cli-help.md#exit-codes).
 
 ---
 
@@ -180,7 +217,7 @@ svlens help [conn|cdc|metrics|all]
 svlens conn -f rtl/filelist.f --top soc_top --format all -o reports/
 
 # Selective checks with waivers
-svlens conn -f rtl/filelist.f --top soc_top --no-check-dangling --waiver waivers.yaml
+svlens conn -f rtl/filelist.f --top soc_top --no-check-dangling --waiver waivers/conn_waivers.yaml
 
 # Protocol and convention checking
 svlens conn -f rtl/filelist.f --top soc_top --check-protocol --check-convention
@@ -188,8 +225,15 @@ svlens conn -f rtl/filelist.f --top soc_top --check-protocol --check-convention
 # Ignore intentional NC / tie-off ports
 svlens conn -f rtl/filelist.f --top soc_top --ignore-nc --ignore-tie-off
 
-# Diff against baseline
+# Diff against a reviewed baseline (written to connect_report.json under "diff")
 svlens conn -f rtl/filelist.f --top soc_top --diff baseline/connect_report.json
+
+# CI: count only ERROR issues toward the exit code
+svlens conn -f rtl/filelist.f --top soc_top --format json -o reports -q --fail-on error
+
+# CI: fail only on changes against the reviewed baseline
+svlens conn -f rtl/filelist.f --top soc_top --format json -o reports \
+  --diff baseline/connect_report.json --fail-on none --fail-on-diff
 
 # Expected connectivity
 svlens conn -f rtl/filelist.f --top soc_top --expect connectivity_spec.yaml
@@ -201,7 +245,17 @@ svlens conn -f rtl/filelist.f --top soc_top --check-clock-reset
 svlens conn -f rtl/filelist.f --top soc_top --trace "*.u_cpu.o_addr"
 ```
 
+The exit code is the number of counted issues (capped at 254): every active
+issue by default, only those at or above `--fail-on`, plus diff changes with
+`--fail-on-diff`. Waived issues never count and are kept in
+`connect_report.json` under `waived_issues`. See
+[`docs/waiver-baselines.md`](docs/waiver-baselines.md) for the waiver format
+and the CI rollout recipe.
+
 ### Connectivity outputs
+
+`--format` defaults to `all`: every file below plus the stdout table. The
+default output directory is `./connect_reports/`.
 
 | Format | Description | File |
 |--------|-------------|------|
@@ -224,23 +278,66 @@ svlens cdc -f rtl/filelist.f --top soc_top --sdc syn/clocks.sdc
 svlens cdc -f rtl/filelist.f --top soc_top --clock-yaml clock_domains.yaml
 
 # Apply waivers and require 3-stage synchronizers
-svlens cdc -f rtl/filelist.f --top soc_top --waiver cdc_waivers.yaml --sync-stages 3
+svlens cdc -f rtl/filelist.f --top soc_top --waiver waivers/cdc_waivers.yaml --sync-stages 3
 
-# Strict CI mode (JSON only, quiet)
+# Strict CI mode (JSON only, quiet: prints the failing crossings and a summary line)
 svlens cdc -f rtl/filelist.f --top soc_top --format json --strict -q
 
 # Export DOT graph
 svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 ```
 
+`--sync-stages 3` makes every recognized synchronizer with fewer than 3
+counted stages a VIOLATION -- 2-FF chains (including registered 2-flop sync
+cells such as `sync_2ff`), and also 2-FF gray-code / FIFO-pointer and
+handshake syncs. The exit code is the number of VIOLATIONs
+(plus CAUTIONs with `--strict`), capped at 254; 255 means a usage, input,
+compile or write error.
+
+Key options (the full list is in `svlens help cdc`; the rules behind them in
+[`docs/cli-help.md`](docs/cli-help.md#cdc-reference)):
+
+- `-q` prints one line per VIOLATION (and per CAUTION with `--strict`) and a
+  summary line; the default output prints the same lines under
+  `=== CDC Findings ===` before the summary. `--verbose` adds progress
+  detail; `-v <file>` is slang's library-file option, not a verbose alias.
+- `--sync-stages N` (N >= 2, default 2): recognized synchronizers are compared
+  by their counted length (`sync_stages` in JSON). A shorter chain is a
+  VIOLATION; it keeps a more specific rule (e.g. `Ac_cdc02`) if it has one,
+  otherwise `Ac_cdc01`. `sync_cell` and `mux_sync` crossings are not counted.
+- `--sync-cell <module>` / cdc-config `sync_cells` register synchronizer
+  cells (the built-in `prim_flop_2sync`, `prim_pulse_sync`, `sync`,
+  `sync_2ff` and `sync_3ff` are always registered); only instances below the
+  top qualify. A cell is trusted (INFO, `sync_type: sync_cell`, not gated)
+  only when no flop chain is recognized inside it. A visible 2/3/N-flop chain
+  inside the cell is reported as `two_ff`/`three_ff`/`n_ff`, counted and
+  gated like any other chain, so a 2-flop cell such as `sync_2ff` is a
+  VIOLATION under `--sync-stages 3`.
+- `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
+  module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
+  child modules; selects fixed at elaboration (parameters) are not flagged.
+- `--sdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
+  and parse, else the run stops with exit 255. An empty `--waiver` or
+  `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
+  `--sdc` or `--cdc-config` is a warning. Pipes and process substitution work.
+- Single-value options may not repeat.
+- CDC waiver `crossing` and `pattern` entries are globs: write
+  `top.u_dbg.*`, not `top.u_dbg.`. See
+  [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-waiver-format).
+
 ### CDC outputs
+
+`--format` defaults to `all` (every file below); the default output directory
+is `./cdc_reports/`.
 
 | Format | Description | File |
 |--------|-------------|------|
 | `md` | markdown CDC report | `cdc_report.md` |
 | `json` | machine-readable CDC report | `cdc_report.json` |
+| `html` | self-contained crossing explorer | `cdc_report.html` |
 | `sdc` | review-only timing template (comments; no executable constraints) | `cdc_constraints.sdc` |
-| `waiver` | waiver template | `cdc_waiver_template.yaml` |
+| `waiver` | waiver template (never written over the `--waiver` file) | `cdc_waiver_template.yaml` |
+| (`--dump-graph <file>`) | DOT graph; unsynchronized crossings in red | the given file |
 
 ---
 
@@ -251,28 +348,57 @@ svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 svlens metrics -f rtl/filelist.f --top soc_top
 
 # JSON + markdown reports
-svlens metrics -f rtl/filelist.f --top soc_top --format both -o reports/
+svlens metrics -f rtl/filelist.f --top soc_top --format all -o reports/
 
-# Show only top-5 most complex roots
+# List only the 5 most complex roots
 svlens metrics -f rtl/filelist.f --top soc_top --topk 5
 
-# Include per-root cone detail and raw transform graph
+# Include per-root cone detail and raw transform graph (JSON only)
 svlens metrics -f rtl/filelist.f --top soc_top --emit-cones --emit-raw-graph
 
-# CI regression guard: compare against baseline, fail on regression
+# CI regression guard: compare against a baseline file, exit 2 on regression
 svlens metrics -f rtl/filelist.f --top soc_top \
   --baseline prev/metrics_report.json --fail-on-regression
+
+# CI regression guard against the report committed on main
+svlens metrics -f rtl/filelist.f --top soc_top -o reports \
+  --baseline <(git show origin/main:reports/metrics_report.json) --fail-on-regression
 
 # Limit for-loop unrolling (default: 1024)
 svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
 ```
 
+- `--topk N` lists only the N most complex roots in `roots[]`, `cone_detail[]`
+  and the Markdown roots table (ties broken by `root_kind`, then `root_id`);
+  `summary` and `analysis` still cover every root. A `--topk` report records
+  `summary.roots_truncated: true` and cannot be used as a `--baseline`.
+- `--baseline`: roots are matched by `root_kind` + `root_id`. A matched root
+  regresses when `raw_node_count` or `logic_depth_est` grows; a new root
+  regresses when its `raw_node_count` > 0 (the baseline cannot vouch for it);
+  shrinking and removed roots are improvements. `--fail-on-regression`
+  (requires `--baseline`) exits 2 when any root regresses. The baseline may be
+  a file or a pipe (`<(...)`, `/dev/stdin`). A missing, unreadable, empty,
+  non-JSON or non-metrics baseline, a device such as `/dev/zero`, a baseline
+  written with `--topk`, or one written with a different `--roots` selection
+  is an error (exit 255). stdout always prints a `Baseline comparison:` line
+  with the baseline path and the matched/new/removed counts.
+- Exit codes: 0 ok, 2 regression with `--fail-on-regression`, 255 on any
+  error. `-q` prints only the summary lines; the reports are still written.
+- Cone rules changed in v0.4.0, so regenerate baselines written by earlier
+  versions.
+
 ### Metrics outputs
+
+`--format` is `json` (default), `md` or `all` (`both` is an alias of `all`);
+the default output directory is `./metrics_reports`.
 
 | Format | Description | File |
 |--------|-------------|------|
 | `json` | machine-readable metrics report | `metrics_report.json` |
-| `md` | markdown summary with tables | `metrics_report.md` |
+| `md` | markdown summary with tables, plus a Baseline Diff section with `--baseline` | `metrics_report.md` |
+
+`--emit-cones` / `--emit-raw-graph` detail is written only to
+`metrics_report.json`; with `--format md` the tool warns.
 
 ### Understanding metrics output
 
@@ -281,22 +407,22 @@ Key fields and how to interpret them:
 
 | Field | Meaning | What to look for |
 |-------|---------|-----------------|
-| `raw_node_count` | Total transform operations in backward cone | High values indicate complex datapath. Compare across roots to find hotspots. |
-| `logic_depth_est` | Estimated logic depth (levels of transformation) | Correlates with combinational timing paths. Values > 20 warrant review. |
-| `normalized_transform_count` | Node count after collapsing repeated bit-lanes | Compare with `raw_node_count` -- large gap means repetitive structure (bus operations). |
+| `raw_node_count` | Transform nodes in the backward cone, counted as written | High values indicate complex datapath. Compare across roots to find hotspots. A `case` of distinct constant items is one N-input mux node, while the same mux written as nested `?:` is one node per `?:`. |
+| `logic_depth_est` | Longest path of logic levels from the cone's sources to the root; wiring (assigns, port connections, selects, concatenations, casts) counts 0 and a mux over N inputs (e.g. a case with N constant items) counts ceil(log2 N) | Correlates with combinational timing paths. Values > 15 warrant review. |
+| `normalized_transform_count` | Node count after collapsing repeated lanes: nodes that apply the same expression to different bit-lanes of the same signals, or to different entries of a generate or instance array (generate/for-loop lanes, per-byte assigns, `inst u[3:0]`), count once | Compare with `raw_node_count` -- a large gap means repeated per-lane structure. Distinct operators, separately named instances and serial chains (a lane that reads another lane's result) are never collapsed. |
 | `source_inputs` | Number of primary inputs feeding the cone | High fan-in suggests complex convergence. |
 | `source_ffs` | Number of FF outputs feeding the cone | High values indicate cross-register dependencies. |
-| `approximate` | Whether the cone contains unsupported constructs | `true` means some operations could not be fully decomposed -- treat metrics as lower bounds. |
-| `provenance_level` | Confidence in FF path analysis | `provenance_backed` = full extraction; `hint_only` = from CDC hints only; `partial_slice` = incomplete. |
+| `approximate` | Whether the cone is a lower bound | `true` when the cone reaches an unsupported construct (listed in `unsupported[]` with file:line and the affected roots) or is cut by `--max-depth`. |
+| `provenance_level` | Confidence in FF path analysis | `provenance_backed` = full backward cone extracted; `partial_slice` = the destination cone is approximate. |
 
 **Decision guide:**
 
-- **Simple passthrough** (`raw_node_count` = 1, `logic_depth_est` = 1): Pure wiring, no concern.
+- **Simple passthrough** (`raw_node_count` = 1, `logic_depth_est` = 0): Pure wiring, no concern.
 - **Bus operations** (`raw` >> `normalized`): Repetitive structure. The `normalized` count reflects true complexity.
 - **Deep cone** (`logic_depth_est` > 15): Potential timing risk. Review the transformation chain.
 - **High fan-in** (`source_inputs` + `source_ffs` > 20): Complex convergence point. Consider whether this is intentional.
-- **Approximate cones**: Unsupported constructs are listed in `unsupported[]`. Expand support or accept as lower-bound estimate.
-- **Baseline regression** (`--baseline`): Positive `raw_delta` means added complexity. Use `--fail-on-regression` in CI to catch unintended growth.
+- **Approximate cones**: Every approximate root is named by an `unsupported[]` entry, whose examples give file:line and the affected roots. Expand support or accept as lower-bound estimate.
+- **Baseline regression** (`--baseline`): a matched root regresses when its raw count or depth grows; a new root regresses when it has any logic. Use `--fail-on-regression` in CI to catch unintended growth.
 
 ---
 
@@ -311,7 +437,7 @@ svlens all -f rtl/filelist.f --top soc_top -o reports \
   --cdc-sync-stages 3
 ```
 
-Output tree:
+Output tree (without `-o`, the root is `./svlens_reports`):
 
 ```text
 reports/
@@ -321,7 +447,32 @@ reports/
   svlens_summary.json
 ```
 
-Use `--conn-*` and `--cdc-*` prefixed flags to pass mode-specific options.
+- Only `--top`, `-o/--output`, `-q`, `-h/--help` and `--version` are written
+  unprefixed. Every other option belongs to one analysis and takes its
+  prefix: `--conn-<option>`, `--cdc-<option>`, `--metrics-<option>` (e.g.
+  `--conn-format json`, `--cdc-sdc syn/clocks.sdc`, `--metrics-topk 10`;
+  `--cdc-format=json` also works). An unprefixed analysis option such as
+  `--format`, `--sdc`, `--waiver` or `--topk` is an error that names the
+  prefixed form. Pass conn waivers with `--conn-waiver` and CDC waivers with
+  `--cdc-waiver`. cdc's own `--cdc-config` is written as is
+  (`--cdc-cdc-config` also works).
+- The metrics report is always JSON; a `--metrics-format` other than `json`
+  is rejected.
+- Option values, input files and the compile are checked before anything is
+  written; any such error exits 255 and leaves the output root as it was.
+  Messages from the analyses read `svlens all: error:` / `warning:` with the
+  prefixed option names.
+- Exit code: 0 when every analysis passed; otherwise the largest analysis exit
+  code (conn counted issues and cdc VIOLATIONs plus CAUTIONs with
+  `--cdc-strict`, each capped at 254; metrics 2 = regression with
+  `--metrics-fail-on-regression`); 255 for a bad option or value, an unusable
+  input file, a compile failure, or a report that could not be written. An
+  analysis that fails later does not stop the others and is recorded as 255
+  in `svlens_summary.json`.
+- `svlens_summary.json` is written only by a run that compiles; check the exit
+  code before reading it from a reused root. See
+  [`docs/schema/svlens_summary.md`](docs/schema/svlens_summary.md).
+
 `svlens both` is accepted as a backward-compatible alias.
 
 ---
@@ -341,8 +492,10 @@ forbidden:
 ```
 
 ```bash
-svlens conn -f rtl/filelist.f --top soc --expect connectivity_spec.yaml
+svlens conn -f rtl/filelist.f --top soc_top --expect connectivity_spec.yaml
 ```
+
+A spec with no rule in either list is an error (exit 255).
 
 ### Custom convention rules
 
@@ -355,8 +508,26 @@ instance_prefix: inst_
 Nested keys such as `input.prefix`, `output.prefix`, and `instance.prefix` are also accepted.
 
 ```bash
-svlens conn -f rtl/filelist.f --top soc --convention convention.yaml
+svlens conn -f rtl/filelist.f --top soc_top --convention convention.yaml
 ```
+
+Only the `i_`/`o_`/`u_` prefix rules run by default (plain
+`--check-convention`, or a YAML that sets only prefixes). Every other rule
+runs only when its key is set: `clock_pattern`, `reset_pattern`,
+`active_low_suffix`, `lowercase_port_names`, `parameter_case_pattern`,
+`typedef_suffix_pattern`, `input_suffix`/`output_suffix`/`inout_suffix`,
+`reject_digit_only_suffix`, `reg_output_suffix: "_q"`,
+`comb_input_suffix: "_d"`, `require_sized_literals`,
+`prohibit_legacy_always`, `prohibit_anonymous_enums`,
+`prohibit_two_state_types`, `require_named_generate_blocks`,
+`enforce_reset_style`, `require_unique_case`, `require_case_default`,
+`prohibit_wildcard_port_connections`, `max_line_length`,
+`prohibit_hard_tabs`, `prohibit_trailing_whitespace`,
+`prohibit_multiple_modules_per_file`, `enforce_file_module_match`.
+[`examples/styles/lowrisc.yaml`](examples/styles/lowrisc.yaml) enables all of
+them. Unknown keys, wrong value types and invalid or ReDoS-prone regexes are
+errors (exit 255). The meaning of each key is in
+[`docs/cli-help.md`](docs/cli-help.md#convention-rules).
 
 ---
 
@@ -383,6 +554,16 @@ For preinstalled / no-network builds, configure with `-DSVLENS_FETCH_DEPS=OFF`.
 ./scripts/setup-deps.sh --prefix "$HOME/.local"
 cmake -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
 cmake --build build -j$(nproc)
+```
+
+`make build` does the same: it configures `./build` without
+`CMAKE_BUILD_TYPE`, which gives an unoptimized binary with asserts enabled
+(what CI and the benchmarks use). For analysing real designs, build the
+optimized binary:
+
+```bash
+make release                              # ./build-release, CMAKE_BUILD_TYPE=Release
+make install-release PREFIX=$HOME/.local  # installs the optimized binary and docs
 ```
 
 ### Manual slang install
@@ -412,15 +593,35 @@ ctest --test-dir build --output-on-failure
 For a full AddressSanitizer run, build slang in a separate prefix with
 `--no-mimalloc`; see the [installation guide](docs/install.md#addresssanitizer-validation).
 
-With Verilator installed, `make test-sva-sim` optionally runs generated 2FF,
-FIFO no-step, and SRC-to-DST data-hold assertions against both valid RTL and
-intentional violations. This is fixture execution, not full-SoC simulation.
+With Verilator installed, `make test-sva-sim` optionally runs generated
+flop-chain, FIFO no-step, and SRC-to-DST data-hold assertions against both
+valid RTL and intentional violations. This is fixture execution, not full-SoC
+simulation. Without Verilator, ctest still checks the generated assertion ids
+against `sync_stages` (`cdc_sva_labels`).
 
 ### Install
 
 ```bash
 cmake --install build --prefix "$HOME/.local"
 ```
+
+This installs `<prefix>/bin/svlens`, the user docs in
+`<prefix>/share/doc/svlens/` (install, CLI reference, waiver/baseline guide,
+report integration, user rules, `schema/*.md`, LICENSE), and the SARIF /
+PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
+
+### Integrations
+
+- **Python API** (`python/`): CLI-backed `svlens.conn`, `cdc`, `metrics` and
+  `all_modes`. Needs Python 3.10+; install from the repository root with
+  `python3 -m pip install .`. See [`python/README.md`](python/README.md).
+- **SARIF / PR summaries**: `scripts/report_convert.py` (Python 3.10+). Pass
+  `--svlens-cwd <dir>` when svlens ran in another directory (relative to the
+  converter's current directory; use an absolute path when the converter does
+  not run from the repository root), and `--include-info` to emit INFO CDC
+  crossings. See [`docs/report-integration.md`](docs/report-integration.md).
+- **VS Code** (`vscode/`): on-demand conn/CDC diagnostics; see
+  [`vscode/README.md`](vscode/README.md).
 
 ---
 
@@ -437,6 +638,9 @@ cmake --install build --prefix "$HOME/.local"
 
 ### CDC mode
 
+- cdc analyzes only the design hierarchy under `--top`. Other modules in the sources are elaborated, but their flops, clocks and crossings are not reported.
+- Synchronizer stages (`sync_stages`, compared against `--sync-stages`): the capture flop and the flop it feeds directly, with no logic in between and nothing else read, form the recognized pair (stages 1 and 2; the second flop may be enabled or read only part of the capture flop). From the third stage on, a flop counts only when it copies the previous stage unchanged on every clock (no logic, no enable, same width, previous stage driving no other flop). A third or later stage left out of a synchronous reset branch, or written in a `case` statement or a loop, is not counted, which can only add VIOLATIONs under `--sync-stages`. The full counting rule is in [`docs/cli-help.md`](docs/cli-help.md#--sync-stages).
+- An unsynchronized crossing whose only intervening logic is a pure `assign` alias is classified `CAUTION` / `Ac_cdc02` (glitch risk) rather than `VIOLATION`, so it passes without `--strict`.
 - Finite positive SDC periods are recorded as timing context in `domains[*].period_ns` and propagate through uniquely resolved `create_generated_clock` divide/multiply chains, even when a child is declared before its master. Unknown domain periods are `null`. Recognized unconditional or reset-only RTL toggle dividers inherit a scoped master period; enabled toggles need explicit SDC timing. These periods can add an `Ac_cdc08` review hint for fast-to-slow related clocks; they do not establish a safe capture window or change the structural crossing category. Invalid, ambiguous, or cyclic generated masters remain unresolved. A matching SDC `set_false_path` is reported as a timing exception but never waives or downgrades a CDC crossing. `-physically_exclusive` and `-logically_exclusive` clock groups label the declared relationship but leave an unsynchronized crossing at `CAUTION` for mode-transition review (`--strict` gates it). Generated `cdc_constraints.sdc` contains review comments only, because neither a CDC waiver nor a detected synchronizer determines a sign-off timing exception or delay value.
 - `set_clock_groups` accepts static brace lists and static `[get_clocks name]` / `[get_clocks {name ...}]` groups. `[get_clocks -include_generated_clocks name]` expands only generated clocks with a uniquely resolved `master` chain from a literal root name. Missing or ambiguous names and overlapping groups skip the entire relationship with a CLI warning. Other Tcl options, wildcards, and dynamic selectors are not evaluated; a command containing one is skipped as a whole with a warning.
 - One finite positive clock-to-clock `set_max_delay` for an exact directional pair is exposed as a declared constraint in CDC JSON/Markdown. It never changes CDC category and is not measured path delay. Multiple matching limits or ambiguous clock names are marked ambiguous; malformed, pin-targeted, or path-filtered commands are skipped with a CLI warning. Timing exception precedence and physical delay remain for STA to verify.
@@ -453,14 +657,19 @@ cmake --install build --prefix "$HOME/.local"
 - `Ac_cdc12` is a quasi-static hint based on names or empty FF fan-in. `Ac_cdc10` requires a unique hierarchical FF driver reached from an undeclared clock origin through direct assignments or directed ports; a same-named FF in another instance is not treated as its driver. Instance-scoped inferred clocks stay separate when siblings reuse a signal name. Top-level data-as-clock inputs remain naming hints because a non-clock name alone does not establish their source or timing intent. Full RDC analysis is absent.
 - `Ac_cdc06` traces an asynchronous reset backward through direct assignments, directed module ports (including reset-named packed-struct fields and a fixed-selected bit feeding a scalar reset), exact hierarchical references, and simple one-bit `~`/`!` inversions, including a sole unconditional `always_comb` assignment or scalar mux input. A selected bit can name its unique aggregate FF driver or the separate FF driving that indexed output bit; other bits are not conflated, while duplicate FF paths and dynamic selectors remain unresolved. Clocked packed-struct member assignments produce an FF node at the member path with its declared width, and member reads can feed CDC FF edges. Inversion and selected-bit edges are reset-only and never merge clock domains; wide inversions, conditional or multiply assigned procedural resets, and conflicting driver/polarity paths remain unresolved. `reset_usage` exposes a unique driver and polarity when proven, or structural `conditional_muxes` routes through recognized two-input reset muxes. Immediately connected mux signals are distinguished from computed-expression dependencies; structurally traced input FFs are labeled as branch candidates with input-relative inversion parity, not output drivers. Conflicting candidate parity is marked ambiguous. Width- or state-changing casts are not direct paths. A runtime/unknown mux selector blocks a unique FF driver claim. An elaboration-time 0/1 selector follows only its chosen input, which must independently resolve to a unique FF; another alias cannot supply that proof. The HMAC scan-mode path remains driver-unresolved, and no deassertion timing or RDC safety is proven.
 - A connected, two-clock `prim_sync_reqack_data` port signature produces bidirectional CAUTION records for integration review; the primitive's internal synchronization is not verified by this recognition.
-- `--emit-sva` emits covers for eligible unsynchronized violations, sampled stage-transfer assertions for unambiguous 2FF/3FF chains only when receiving stages have equal widths and no observed non-reset capture guard, a Gray-pointer transition assertion for verified `prim_fifo_async` crossings, and a pointer-hold assertion when that primitive's relevant one-bit ready/valid ports are connected. An enabled receiving FF can retain its structural `two_ff` classification but gets no unconditional stage-transfer SVA. It also emits an ACK-requires-REQ contract for verified `prim_sync_reqack` request paths and a direction-specific data-hold contract for fully connected `prim_sync_reqack_data` instances with checked parameters and `DataReg=0`. JSON links all generated IDs. Generic handshake liveness, FIFO full/empty correctness, and data-transfer safety assertions are not generated; these properties do not prove metastability or CDC safety.
+- `--emit-sva` emits covers for eligible unsynchronized violations, sampled stage-transfer assertions for flop chains (`two_ff`, `three_ff`, `n_ff`) over the plain start of the chain, up to the first receiving stage with a non-reset capture guard, a width change or a fan-out (at least two stages; ids are `cdc_<id>_<N>ff` with N equal to `sync_stages`, and an assertion that checks only stages 1-K says so in a `// Checks stages 1-K of this N-stage chain` comment), a Gray-pointer transition assertion for verified `prim_fifo_async` crossings, and a pointer-hold assertion when that primitive's relevant one-bit ready/valid ports are connected. An enabled receiving FF keeps its structural classification; only the stages before it are asserted. It also emits an ACK-requires-REQ contract for verified `prim_sync_reqack` request paths and a direction-specific data-hold contract for fully connected `prim_sync_reqack_data` instances with checked parameters and `DataReg=0`. JSON links all generated IDs. Generic handshake liveness, FIFO full/empty correctness, and data-transfer safety assertions are not generated; these properties do not prove metastability or CDC safety.
 - Generated SVA uses AST declaration paths for FF/reset references and scoped clock paths. Compile its assertion module alongside the design top; review simulator binding and assumptions before treating any property result as proof.
 
 ### Metrics mode
 
-- `always_comb` handles assignments, conditionals, case/casez/casex, and bounded for loops, but not full procedural semantics. Function calls produce approximate transform nodes; unsupported constructs are reported explicitly.
+- Cones follow continuous assigns, input/output/inout port connections (including instance arrays), generate blocks, `always_comb`/`always @*`/`always @(a or b)` and `always_ff`/`always @(edge)` blocks. if/else, casez and casex become mux chains, a case whose items are distinct constants becomes one N-input mux, and for loops with elaboration-time bounds are unrolled up to `--max-for-unroll`. A read sees earlier writes in the same block, including bit writes; a read after part writes that cover the whole variable (such as `f[3:0] = ...; f[7:4] = ...`, or `rev[i] = ...` for every `i`) does not read its value from before the block.
+- A register's ff_d root is named after the register: a `<=` target of a register block, or an `=` target whose held value is read. A synchronous reset or enable is a mux select; an asynchronous reset branch is excluded. Variables of unnamed begin/end blocks are named `unnamedblk<N>.<var>`.
+- Function calls are inlined when the function has only input arguments, returns only at its end, assigns only its own variables (also through the subroutines it calls) and is declared in the calling module, a package or `$unit` (not in an interface); one outermost call inlines at most 65536 nodes and calls. A task or function called as a statement that writes no signal is ignored. Calls of other functions, system functions and task calls make the roots they reach approximate, and so do the signals they write. A function variable read before it is written is an unknown value, not a source input.
+- An inout connected to a concatenation is linked slice by slice (the port must be declared `[W-1:0]`); otherwise it is linked as a whole and reported as `inout_concat`.
+- `--max-depth N` (default 65536) counts logic levels (the `logic_depth_est` unit): logic more than N levels from the root is cut and reported as `depth_limit`, so long unrolled chains need a higher limit.
+- `always_latch`, while/repeat/foreach loops, run-time-bound or over-limit for loops, incomplete sensitivity lists, interface/hierarchical references and unpacked struct members leave the cone approximate and are listed in `unsupported[]` with file:line and the affected roots.
 - Roots report maximum extracted-graph fanout and an uncalibrated operator-weighted gate-cost proxy. Calibrated gate-count estimates and video-pipeline classification are not reported.
-- `all` mode forwards prefixed metrics options (`--metrics-topk`, `--metrics-baseline`, `--metrics-fail-on-regression`, `--metrics-emit-cones`, `--metrics-emit-raw-graph`, `--metrics-max-for-unroll`); the metrics report is always JSON.
+- `all` mode forwards every metrics option with the `--metrics-` prefix (see `svlens help metrics`); the metrics report is always JSON, and `--metrics-format` other than `json` is rejected.
 
 ---
 
@@ -473,9 +682,15 @@ src/cdc/                CDC implementation
 src/metrics/            Metrics engine (TransformExtractor, ConeAnalyzer, Normalization, BaselineDiff)
 tests/                  Catch2 tests + shell integration tests
 tests/sv/metrics/       Metrics SV fixtures
+tests/cdc/              CDC golden and CLI-usage fixtures
 python/                 CLI-backed Python API package
 vscode/                 On-demand VS Code diagnostics extension
-docs/schema/            Stable JSON schema contracts
+scripts/                setup-deps.sh, package-release.sh, report_convert.py
+examples/styles/        Convention YAML examples (lowrisc.yaml)
+packaging/              Homebrew formula template, install-time doc link rewriting
+bench/                  OpenTitan and PULP AXI benchmark harnesses
+fuzz/                   Fuzz targets
+docs/                   User docs; docs/schema/ holds the JSON schema contracts
 ```
 
 ## Output schema documentation

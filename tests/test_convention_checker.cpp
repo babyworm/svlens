@@ -317,12 +317,27 @@ TEST_CASE("ConventionChecker: invalid or ReDoS-prone regex keys are load errors"
 }
 
 TEST_CASE("ConventionChecker: nested repetition is rejected while ordinary patterns load", "[convention][conn-09]") {
-    // A repeated group whose body also repeats lets std::regex backtrack
-    // exponentially, unless every repetition must match a character that the
-    // repeating parts cannot, like the '_' in (_[a-z0-9]+)*. These used to load.
+    // A repeated group whose body can match texts of different lengths, or
+    // one text in two ways, lets std::regex backtrack exponentially, unless
+    // every repetition starts or ends with a character that its optional and
+    // repeating parts cannot match, like the '_' in (_[a-z0-9]+)*. These
+    // used to load.
     for (const std::string pattern :
          {"(a+)+$", "(a*)*$", "^(a+)*b$", "(\\w+)*$", "([a-z]+)*_n$", "(.*)+x", "((a+))+", "(?:a+)+",
-          "([a-z][a-z0-9]*)*$", "(a+a)+", "(_[a-z0-9_]+)*$", "((_a)+)*", "(a{1,9})+", "(x+x+)+y"}) {
+          "([a-z][a-z0-9]*)*$", "(a+a)+", "(_[a-z0-9_]+)*$", "((_a)+)*", "(a{1,9})+", "(x+x+)+y",
+          // a quantifier on a quantified atom: libstdc++ reads a++ as (a+)+
+          "a++$", "a**$", "a+*$", "a*+$", "a{1,}+$", "^clk_[a-z0-9]++_i$", "a?+", "a+?+", "a{2}+", "a+++",
+          // an optional part, an empty alternative or a back-reference in a repeated group
+          "(a?)+$", "(aa?)+$", "(a?a)+$", "(a|a?)+$", "(a|)+$", "((_[a-z]+)?)+", "^(_?[a-z0-9]+)+$", "(\\1)+",
+          // a group repeated an exact number of times
+          "(.*a){12}$", "(a+){2}",
+          // alternatives that match one text in two ways, in any order or grouping
+          "(a|a)+$", "([a-z]|\\w)+$", "(_|[a-z_])+$", "(x(a|a))+", "(a|aa)+$", "(aa|a)+$", "(a|b|aa)+$",
+          "(a|ab|b)+$", "(b|ab|a)+$", "((a|ab)|b)+$", "(a{2}|aa)+$", "(a{2}|a)+$", "((i|o|io)_[a-z]+)+$",
+          // a separator with repeating parts on both sides of it
+          "([a-z]+_[a-z]+)+$",
+          // the same shapes with POSIX classes
+          "([[:alpha:]]+)+$", "(_[[:alnum:]_]+)*$"}) {
         CAPTURE(pattern);
         const auto error = loadError("conv_nested_repeat", "reset_pattern: '" + pattern + "'\n");
         CHECK(error.find("key 'reset_pattern' regex is rejected: longer than 256 characters or a nested-quantifier "
@@ -331,8 +346,16 @@ TEST_CASE("ConventionChecker: nested repetition is rejected while ordinary patte
     // The docs' and fixtures' patterns, and repetitions with a separator.
     for (const std::string pattern :
          {"^clk(_[a-z0-9]+)*_i?$", "^rst(_[a-z0-9]+)*_n[i]?$", "^[A-Z][a-zA-Z0-9]*$", "_(t|e)$", "(a+b)+",
-          "([0-9][a-z]+)*", "(\\.[a-z]+)*$", "^(i|o|io)_[a-z][a-z0-9_]*$", "(ab)+", "(a+){2}", "(a|b)+",
-          "^[a-z]+(_[a-z0-9]+)*$", "(-[0-9]+)*", "(_[a-z]{2,4})*", "^clk_[a-z]+$"}) {
+          "([0-9][a-z]+)*", "(\\.[a-z]+)*$", "^(i|o|io)_[a-z][a-z0-9_]*$", "(ab)+", "(a|b)+",
+          "^[a-z]+(_[a-z0-9]+)*$", "(-[0-9]+)*", "(_[a-z]{2,4})*", "^clk_[a-z]+$",
+          // lazy quantifiers, and separators that start or end each repetition
+          "a+?", "a??", "a*?b", "(_a?)+", "^([A-Z][a-z0-9]*)+$", "^[a-z]+([A-Z][a-z0-9]*)*$", "^([a-z0-9]+_)*[a-z0-9]+$",
+          "^[a-z](_?[a-z0-9])*$", "((i|o)_[a-z]+)+$", "^([a-z]+_){2}[a-z]+$", "(_[[:alnum:]]+)*$", "[[:alpha:]]+",
+          // alternatives that match each text one way only
+          "^[a-z]([a-z0-9]|_[a-z0-9])*$", "(a|bc)+", "(a|ab)+", "(ab|cd)+", "(x(a|aa))+", "(x(a|ab))+",
+          "^(clk|clock)(_[a-z0-9]+)*$", "([a-z0-9]|_[a-z0-9]|-)*$", "(_([a-z]+|[0-9]+))*$",
+          // a fixed text repeated an exact number of times is that text
+          "(aab?)+$", "(a{2}b?)+$", "(_[a-z]{2})*$", "^[A-Z]{2}[a-z]+$"}) {
         CAPTURE(pattern);
         CHECK(loadError("conv_ordinary_regex", "reset_pattern: '" + pattern + "'\n").empty());
     }

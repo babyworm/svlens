@@ -123,8 +123,11 @@ expect_error "convention invalid regex" \
     "--convention '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
     "$SV" --top $TOP --convention "$T/badregex_convention.yaml" --fail-on warn
 # Nested repetition without an alternation used to load (and could stall the
-# run); the lowRISC style's own patterns still load.
-for pattern in '(a+)+$' '(a*)*$'; do
+# run), and so did a quantifier on a quantified atom ('++', read as (a+)+),
+# an optional part or an empty alternative in a repeated group, and a
+# repeating body repeated an exact number of times; the lowRISC style's own
+# patterns still load.
+for pattern in '(a+)+$' '(a*)*$' '^clk_[a-z0-9]++_i$' 'a*+$' '(a?)+$' '(aa?)+$' '(a|)+$' '(.*a){12}$'; do
     printf "reset_pattern: '%s'\n" "$pattern" >"$T/nested_convention.yaml"
     expect_error "convention nested repetition $pattern" \
         "--convention '$T/nested_convention.yaml': key 'reset_pattern' regex is rejected: longer than 256 characters or a nested-quantifier (ReDoS) pattern such as (a+)+, (a*)* or (a|b+)+" \

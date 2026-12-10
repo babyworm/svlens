@@ -71,34 +71,62 @@ std::vector<std::string> splitCsv(const std::string& s) {
     return out;
 }
 
-// Finds the catastrophic-backtracking shape in a regex: a group repeated a
-// varying number of times ("(...)+", "(...)*", "(...){1,9}") whose body also
-// repeats ("a+", "[a-z]*", "(b){2,}"), so that a backtracking matcher can
-// split the same text between iterations in exponentially many ways: (a+)+,
-// (a*)*, ([a-z][a-z0-9]*)*. Such a group is accepted when every iteration
-// must match a character that its repeating parts cannot -- the '_' in the
-// routine (_[a-z0-9]+)* -- and never when its body is an alternation
-// ((a|b+)+). A pattern it cannot read is left to std::regex to report.
+// Finds the regex shapes on which a backtracking matcher such as std::regex
+// can try exponentially (or high-polynomially) many ways to split a name:
+//  - a quantifier on a quantified atom: a++, a*+, [a-z0-9]++, a{1,}+.
+//    ECMAScript has no possessive quantifiers; libstdc++ reads a++ as (a+)+.
+//  - a group that may match more than once in a row ("(...)+", "(...)*",
+//    "(...){2}", "(...){1,9}") whose body can match texts of different
+//    lengths through a quantifier ("a+", "a?", "b{1,3}"), an empty
+//    alternative ("(a|)"), alternatives that build one text two ways
+//    ("(a|aa)", "(a|ab|b)") or a back-reference: (a+)+, (a*)*, (a?)+,
+//    (aa?)+, (a|)+, (a|aa)+, (.*a){12}, (a|b+)+. Such a group is accepted
+//    when every match of its body starts or ends with a character that its
+//    optional, repeating and alternative parts cannot match -- the '_' in
+//    the routine (_[a-z0-9]+)*, the 'b' in (a+b)+ -- since that character
+//    then marks where each match begins.
+//  - a group that may match more than once in a row whose body matches one
+//    text in two ways: (a|a)+, ([a-z]|\w)+, (a{2}|aa)+.
+// It is a heuristic. Still accepted: chains such as .*a.*a.*a (polynomial
+// rather than exponential), and two repeating parts side by side that trade
+// characters inside each match of a separated group, as in (_a*a*)+ or
+// (_[a-z]+[a-z0-9]*)*. Rejected though safe: alternatives that start with
+// the same separator, as in (_[a-z]+|_[0-9]+)* (write (_([a-z]+|[0-9]+))*
+// instead). A pattern it cannot read is left to std::regex to report.
 class NestedRepeatScanner {
 public:
     explicit NestedRepeatScanner(std::string_view pattern) : p_(pattern) {}
 
     bool found() {
         const Body body = sequence(0);
-        return ok_ && pos_ == p_.size() && body.nestedRepeat;
+        return stacked_ || (ok_ && pos_ == p_.size() && body.nestedRepeat);
     }
 
 private:
     using Chars = std::bitset<256>;
-    enum class Repeat { Once, Optional, Varying };
+    static constexpr unsigned kMany = 1000000; // no upper bound
+    static constexpr size_t kSpelledOut = 64;  // the longest text a{n} is written out to
 
-    // What a sequence of atoms (the pattern, or a group body) can match.
+    // How many times an atom or group may match in a row: "*" is {0, kMany}.
+    struct Repeat {
+        unsigned low = 1;
+        unsigned high = 1;
+    };
+
+    // What a sequence of atoms (the pattern, an alternative, a group body)
+    // can match.
     struct Body {
-        Chars variable;            // characters its optional or repeating parts can match
-        std::vector<Chars> fixed;  // one-character parts that every match contains
-        bool repeats = false;      // some part repeats a varying number of times
-        bool alternation = false;  // a '|' at this level
-        bool nestedRepeat = false; // the shape above, anywhere inside
+        Chars all;                   // every character it can match
+        Chars variable;              // the characters its optional, repeating or alternative parts can match
+        std::vector<Chars> leading;  // one-character parts that every match starts with, in order
+        std::vector<Chars> trailing; // one-character parts that every match ends with, in order
+        bool hasVariable = false;    // it has an optional, repeating or alternative part
+        bool canBeEmpty = true;      // it can match the empty text
+        bool elastic = false;        // it can match texts of different lengths (see above)
+        bool ambiguous = false;      // it can match one text in two ways
+        bool nestedRepeat = false;   // one of the shapes above, anywhere inside
+        bool oneLength = true;       // every match has the same length ...
+        size_t length = 0;           // ... this one
     };
     struct Atom {
         Chars chars;         // the characters it can match
@@ -115,6 +143,27 @@ private:
     static Chars digits() { return range('0', '9'); }
     static Chars word() { return digits() | range('a', 'z') | range('A', 'Z') | range('_', '_'); }
     static Chars space() { return range('\t', '\r') | range(' ', ' '); }
+
+    // A class name inside brackets ("[[:alpha:]]"). A name std::regex does
+    // not know (it rejects the pattern) may match anything.
+    static Chars namedClass(std::string_view name) {
+        const Chars lower = range('a', 'z');
+        const Chars upper = range('A', 'Z');
+        if (name == "alpha") return lower | upper;
+        if (name == "alnum") return lower | upper | digits();
+        if (name == "digit" || name == "d") return digits();
+        if (name == "w") return word();
+        if (name == "lower") return lower;
+        if (name == "upper") return upper;
+        if (name == "xdigit") return digits() | range('a', 'f') | range('A', 'F');
+        if (name == "space" || name == "s") return space();
+        if (name == "blank") return range(' ', ' ') | range('\t', '\t');
+        if (name == "punct") return range('!', '/') | range(':', '@') | range('[', '`') | range('{', '~');
+        if (name == "cntrl") return range(0, 31) | range(127, 127);
+        if (name == "graph") return range('!', '~');
+        if (name == "print") return range(' ', '~');
+        return ~Chars();
+    }
 
     bool more() const { return ok_ && pos_ < p_.size(); }
 
@@ -181,8 +230,18 @@ private:
             if (p_[pos_] == '\\')
                 return escape(true);
             Atom atom;
-            atom.chars.set(static_cast<unsigned char>(p_[pos_++]));
             atom.single = true;
+            // "[:alpha:]", "[.a.]" or "[=a=]" inside the brackets.
+            if (p_[pos_] == '[' && pos_ + 1 < p_.size() &&
+                std::string_view(":.=").find(p_[pos_ + 1]) != std::string_view::npos) {
+                const char close[] = {p_[pos_ + 1], ']'};
+                if (const size_t end = p_.find(std::string_view(close, 2), pos_ + 2); end != std::string_view::npos) {
+                    atom.chars = close[0] == ':' ? namedClass(p_.substr(pos_ + 2, end - pos_ - 2)) : ~Chars();
+                    pos_ = end + 2;
+                    return atom;
+                }
+            }
+            atom.chars.set(static_cast<unsigned char>(p_[pos_++]));
             return atom;
         };
         auto only = [](const Atom& atom) -> std::optional<unsigned char> {
@@ -219,127 +278,237 @@ private:
         return negate ? ~chars : chars;
     }
 
+    // The atom at pos_: a character, '.', a class, an escape, '^' or '$'.
+    Atom atom() {
+        const char c = p_[pos_];
+        if (c == '[')
+            return {charClass(), true};
+        if (c == '\\')
+            return escape(false);
+        ++pos_;
+        Atom atom;
+        if (c == '^' || c == '$')
+            return atom; // matches no character
+        atom.chars = c == '.' ? ~(range('\n', '\n') | range('\r', '\r'))
+                              : range(static_cast<unsigned char>(c), static_cast<unsigned char>(c));
+        atom.single = true;
+        return atom;
+    }
+
+    static Body bodyOf(const Atom& atom) {
+        Body body;
+        if (atom.varies) { // a back-reference: any text, perhaps empty
+            body.all = body.variable = atom.chars;
+            body.hasVariable = body.elastic = true;
+            body.oneLength = false;
+        } else if (atom.single) {
+            body.all = atom.chars;
+            body.leading = body.trailing = {atom.chars};
+            body.canBeEmpty = false;
+            body.length = 1;
+        }
+        return body; // else '^', '$' or '\b': no character
+    }
+
     // The quantifier at pos_, if any: "*", "+", "?", "{n}", "{n,}" or
     // "{n,m}", each perhaps lazy. A '{' that starts none is a literal.
-    Repeat quantifier() {
+    std::optional<Repeat> quantifier() {
         if (!more())
-            return Repeat::Once;
-        Repeat repeat = Repeat::Once;
+            return std::nullopt;
+        Repeat repeat;
         const char c = p_[pos_];
-        if (c == '*' || c == '+') {
-            repeat = Repeat::Varying;
-            ++pos_;
-        } else if (c == '?') {
-            repeat = Repeat::Optional;
+        if (c == '*' || c == '+' || c == '?') {
+            repeat.low = c == '+' ? 1 : 0;
+            repeat.high = c == '?' ? 1 : kMany;
             ++pos_;
         } else if (c == '{') {
             size_t i = pos_ + 1;
             auto number = [&](unsigned& value) {
                 const size_t start = i;
                 for (value = 0; i < p_.size() && std::isdigit(static_cast<unsigned char>(p_[i])); ++i)
-                    value = std::min(value * 10 + static_cast<unsigned>(p_[i] - '0'), 1000000u);
+                    value = std::min(value * 10 + static_cast<unsigned>(p_[i] - '0'), kMany);
                 return i > start;
             };
-            unsigned low = 0;
-            if (!number(low))
-                return Repeat::Once;
-            unsigned high = low;
-            bool unbounded = false;
+            if (!number(repeat.low))
+                return std::nullopt;
+            repeat.high = repeat.low;
             if (i < p_.size() && p_[i] == ',') {
                 ++i;
-                unbounded = !number(high);
+                if (!number(repeat.high))
+                    repeat.high = kMany;
             }
             if (i >= p_.size() || p_[i] != '}')
-                return Repeat::Once;
+                return std::nullopt;
             pos_ = i + 1;
-            repeat = unbounded || high > std::max(low, 1u) ? Repeat::Varying
-                     : high > low                          ? Repeat::Optional
-                                                           : Repeat::Once;
         } else {
-            return Repeat::Once;
+            return std::nullopt;
         }
         if (more() && p_[pos_] == '?')
             ++pos_; // lazy
         return repeat;
     }
 
-    // A one-character part that every match contains and that no optional or
-    // repeating part can match: it marks where each iteration starts.
+    // Whether the matches of a part that may match more than once in a row
+    // split a name in one way only: each starts or ends with a character
+    // that its optional, repeating and alternative parts cannot match.
     static bool hasSeparator(const Body& body) {
-        return std::any_of(body.fixed.begin(), body.fixed.end(), [&](const Chars& chars) {
-            return chars.any() && (chars & body.variable).none();
-        });
+        auto apart = [&](const Chars& chars) { return chars.any() && (chars & body.variable).none(); };
+        return std::any_of(body.leading.begin(), body.leading.end(), apart) ||
+               std::any_of(body.trailing.begin(), body.trailing.end(), apart);
     }
 
-    static void addAtom(Body& body, const Atom& atom, Repeat repeat) {
-        if (repeat == Repeat::Once && !atom.varies) {
-            if (atom.single)
-                body.fixed.push_back(atom.chars);
+    // Appends `part`, matched `repeat` times in a row, to the sequence `body`.
+    static void append(Body& body, const Body& part, Repeat repeat) {
+        const bool again = repeat.high >= 2; // it may match more than once in a row
+        body.nestedRepeat = body.nestedRepeat || part.nestedRepeat ||
+                            (again && (part.ambiguous || (part.elastic && !hasSeparator(part))));
+        // A fixed text matched an exact number of times is that text written
+        // out: a{2} is aa, so (a{2}|aa) has two equal alternatives.
+        if (repeat.low == repeat.high && repeat.low >= 2 && !part.hasVariable && !part.leading.empty() &&
+            part.leading.size() * repeat.low <= kSpelledOut) {
+            for (unsigned k = 0; k < repeat.low; ++k)
+                append(body, part, Repeat{});
             return;
         }
-        body.variable |= atom.chars;
-        body.repeats = body.repeats || repeat == Repeat::Varying || atom.varies;
-    }
-
-    static void addGroup(Body& body, const Body& inner, Repeat repeat) {
-        body.nestedRepeat = body.nestedRepeat || inner.nestedRepeat ||
-                            (repeat == Repeat::Varying && inner.repeats && (inner.alternation || !hasSeparator(inner)));
-        body.repeats = body.repeats || inner.repeats || repeat == Repeat::Varying;
-        body.variable |= inner.variable;
-        if (repeat == Repeat::Once && !inner.alternation) {
-            // In sequence: its one-character parts are this body's.
-            body.fixed.insert(body.fixed.end(), inner.fixed.begin(), inner.fixed.end());
+        body.all |= part.all;
+        body.ambiguous = body.ambiguous || part.ambiguous;
+        body.elastic = body.elastic || part.elastic || (repeat.low != repeat.high && part.all.any());
+        body.canBeEmpty = body.canBeEmpty && (part.canBeEmpty || repeat.low == 0);
+        if (part.oneLength && repeat.low == repeat.high)
+            body.length = std::min(body.length + part.length * repeat.low, size_t{kMany});
+        else
+            body.oneLength = false;
+        if (repeat.low == 1 && repeat.high == 1) {
+            // Matched once: its one-character ends extend this body's.
+            body.variable |= part.variable;
+            if (!body.hasVariable)
+                body.leading.insert(body.leading.end(), part.leading.begin(), part.leading.end());
+            if (part.hasVariable)
+                body.trailing = part.trailing;
+            else
+                body.trailing.insert(body.trailing.end(), part.trailing.begin(), part.trailing.end());
+            body.hasVariable = body.hasVariable || part.hasVariable;
             return;
         }
-        for (const auto& chars : inner.fixed) // optional, repeated or an alternative
-            body.variable |= chars;
+        // Optional or repeated: every character it matches is variable.
+        body.variable |= part.all;
+        body.trailing.clear();
+        body.hasVariable = true;
     }
 
-    Body sequence(int depth) {
+    // One of several alternatives, each compared with every other one.
+    static Body alternatives(const std::vector<Body>& branches) {
         Body body;
-        while (more()) {
-            const char c = p_[pos_];
-            if (c == ')') {
-                if (depth == 0)
-                    ok_ = false; // unbalanced
-                break;
+        body.canBeEmpty = false;
+        bool fixed = true;            // every alternative is one fixed text
+        bool someEmpty = false;       // an alternative can match the empty text ...
+        bool someNonEmpty = false;    // ... and another cannot: (a|) is elastic
+        Chars starts;                 // the characters an alternative can start with
+        for (const auto& branch : branches) {
+            body.all |= branch.all;
+            body.canBeEmpty = body.canBeEmpty || branch.canBeEmpty;
+            body.elastic = body.elastic || branch.elastic;
+            body.ambiguous = body.ambiguous || branch.ambiguous;
+            body.nestedRepeat = body.nestedRepeat || branch.nestedRepeat;
+            (branch.canBeEmpty ? someEmpty : someNonEmpty) = true;
+            fixed = fixed && !branch.hasVariable;
+            if (!branch.leading.empty())
+                starts |= branch.leading.front();
+        }
+        body.elastic = body.elastic || (someEmpty && someNonEmpty);
+        body.length = branches.front().length;
+        body.oneLength = std::all_of(branches.begin(), branches.end(), [&](const Body& branch) {
+            return branch.oneLength && branch.length == body.length;
+        });
+        if (!fixed) {
+            // Texts that are not fixed are not compared one by one: of
+            // different lengths, as in ((a|ab)|b), they are elastic.
+            body.elastic = body.elastic || !body.oneLength;
+        } else {
+            // Fixed texts (their `leading` spells them out), pair by pair.
+            for (size_t i = 0; i < branches.size(); ++i) {
+                for (size_t j = i + 1; j < branches.size(); ++j) {
+                    const auto* shorter = &branches[i].leading;
+                    const auto* longer = &branches[j].leading;
+                    if (shorter->size() > longer->size())
+                        std::swap(shorter, longer);
+                    bool prefix = !shorter->empty(); // the shorter text can start the longer one
+                    for (size_t k = 0; k < shorter->size(); ++k)
+                        prefix = prefix && ((*shorter)[k] & (*longer)[k]).any();
+                    if (shorter->size() == longer->size()) {
+                        // (a|a) and ([a-z]|\w) match one text in two ways.
+                        body.ambiguous = body.ambiguous || prefix;
+                    } else {
+                        // (a|aa), (a|ab|b): what the longer text adds can
+                        // start another match, so "ab" is a.b or ab.
+                        body.elastic = body.elastic || (prefix && ((*longer)[shorter->size()] & starts).any());
+                    }
+                }
             }
-            if (c == '|') {
-                body.alternation = true;
-                ++pos_;
-                continue;
+            if (body.oneLength) {
+                // (i|o) reads as [io] and (ab|cd) as [ac][bd].
+                body.leading.assign(body.length, Chars());
+                for (const auto& branch : branches) {
+                    for (size_t k = 0; k < body.leading.size() && k < branch.leading.size(); ++k)
+                        body.leading[k] |= branch.leading[k];
+                }
+                body.trailing = body.leading;
+                return body;
             }
-            if (c == '(') {
+        }
+        // Which alternative matches decides the characters at each place:
+        // they all count as variable.
+        body.variable = body.all;
+        body.hasVariable = true;
+        return body;
+    }
+
+    // Alternatives separated by '|', up to the ')' that closes the group
+    // (depth > 0) or the end of the pattern.
+    Body sequence(int depth) {
+        std::vector<Body> branches{branch(depth)};
+        while (more() && p_[pos_] == '|') {
+            ++pos_;
+            branches.push_back(branch(depth));
+        }
+        if (depth == 0 && more())
+            ok_ = false; // an unbalanced ')'
+        return branches.size() == 1 ? std::move(branches.front()) : alternatives(branches);
+    }
+
+    // One alternative: atoms and groups, each perhaps quantified.
+    Body branch(int depth) {
+        Body body;
+        while (more() && p_[pos_] != '|' && p_[pos_] != ')') {
+            Body part;
+            if (p_[pos_] == '(') {
                 ++pos_;
                 const auto rest = p_.substr(pos_);
-                if (rest.starts_with("?:") || rest.starts_with("?=") || rest.starts_with("?!"))
+                const bool lookahead = rest.starts_with("?=") || rest.starts_with("?!");
+                if (lookahead || rest.starts_with("?:"))
                     pos_ += 2;
-                const Body inner = sequence(depth + 1);
+                Body inner = sequence(depth + 1);
                 if (!more() || p_[pos_] != ')') {
                     ok_ = false;
                     break;
                 }
                 ++pos_;
-                addGroup(body, inner, quantifier());
-                continue;
-            }
-            Atom atom;
-            if (c == '[') {
-                atom.chars = charClass();
-                atom.single = true;
-            } else if (c == '\\') {
-                atom = escape(false);
-            } else if (c == '^' || c == '$') {
-                ++pos_; // matches no character
+                if (lookahead)
+                    part.nestedRepeat = inner.nestedRepeat; // it matches no character
+                else
+                    part = std::move(inner);
             } else {
-                atom.chars = c == '.' ? ~(range('\n', '\n') | range('\r', '\r'))
-                                      : range(static_cast<unsigned char>(c), static_cast<unsigned char>(c));
-                atom.single = true;
-                ++pos_;
+                part = bodyOf(atom());
+                if (!ok_)
+                    break;
             }
-            if (!ok_)
-                break;
-            addAtom(body, atom, quantifier());
+            Repeat repeat;
+            if (const auto quantified = quantifier()) {
+                repeat = *quantified;
+                while (quantifier()) // a quantifier on a quantified atom: libstdc++ reads a++ as (a+)+
+                    stacked_ = true;
+            }
+            append(body, part, repeat);
         }
         return body;
     }
@@ -347,29 +516,15 @@ private:
     std::string_view p_;
     size_t pos_ = 0;
     bool ok_ = true;
+    bool stacked_ = false;
 };
 
 // A defensive cap: an adversarial convention.yaml could otherwise stall the
-// run. Patterns longer than 256 characters, and the nested repetition
+// run. Patterns longer than 256 characters, and the shapes
 // NestedRepeatScanner finds, are rejected; the routine clock/reset patterns
 // such as ^clk(_[a-z0-9]+)*_i?$ are accepted.
 bool looksLikeRedos(const std::string& pattern) {
-    if (pattern.size() > 256)
-        return true;
-    if (NestedRepeatScanner(pattern).found())
-        return true;
-    // Three+ consecutive quantifier characters (`+++`, `***`) are never
-    // well-formed ECMAScript and serve as a cheap syntactic canary.
-    int run = 0;
-    for (char c : pattern) {
-        if (c == '+' || c == '*') {
-            if (++run >= 3)
-                return true;
-        } else {
-            run = 0;
-        }
-    }
-    return false;
+    return pattern.size() > 256 || NestedRepeatScanner(pattern).found();
 }
 
 // A pattern the checker cannot use would otherwise become an INFO finding

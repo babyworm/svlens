@@ -3,10 +3,13 @@
 #include <fmt/core.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <bitset>
 #include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace connect {
@@ -68,34 +71,292 @@ std::vector<std::string> splitCsv(const std::string& s) {
     return out;
 }
 
-// Fresh review R1 + R2 MINOR: ReDoS heuristic regex moved out of the
-// per-call lambda.  The inner static literal either compiles at
-// process start or never; wrapping the construction in try/catch on
-// every call was dead code.  Construction here is guarded once at
-// static-init; consumers see std::nullopt if the literal somehow
-// failed to compile (no real compiler will hit that branch).
-const std::optional<std::regex>& altQuantRegex() {
-    static const std::optional<std::regex> re = []() -> std::optional<std::regex> {
-        try {
-            return std::regex(R"(\([^)]*\|[^)]*[+*][^)]*\)\s*[+*])");
-        } catch (const std::regex_error&) {
-            return std::nullopt;
-        }
-    }();
-    return re;
-}
+// Finds the catastrophic-backtracking shape in a regex: a group repeated a
+// varying number of times ("(...)+", "(...)*", "(...){1,9}") whose body also
+// repeats ("a+", "[a-z]*", "(b){2,}"), so that a backtracking matcher can
+// split the same text between iterations in exponentially many ways: (a+)+,
+// (a*)*, ([a-z][a-z0-9]*)*. Such a group is accepted when every iteration
+// must match a character that its repeating parts cannot -- the '_' in the
+// routine (_[a-z0-9]+)* -- and never when its body is an alternation
+// ((a|b+)+). A pattern it cannot read is left to std::regex to report.
+class NestedRepeatScanner {
+public:
+    explicit NestedRepeatScanner(std::string_view pattern) : p_(pattern) {}
 
-// Round 39 review (R4 H1): defensive ReDoS cap. Patterns longer than 256
-// chars or with the canonical catastrophic-backtracking signature --
-// alternation inside a group that itself has a quantifier outside, e.g.
-// `(a+|b+)+`, `(.*|x)+` -- are rejected; an adversarial convention.yaml
-// could otherwise stall the run. Plain repetitions such as `(_[a-z]+)*`
-// appear in routine clock/reset patterns and are accepted.
+    bool found() {
+        const Body body = sequence(0);
+        return ok_ && pos_ == p_.size() && body.nestedRepeat;
+    }
+
+private:
+    using Chars = std::bitset<256>;
+    enum class Repeat { Once, Optional, Varying };
+
+    // What a sequence of atoms (the pattern, or a group body) can match.
+    struct Body {
+        Chars variable;            // characters its optional or repeating parts can match
+        std::vector<Chars> fixed;  // one-character parts that every match contains
+        bool repeats = false;      // some part repeats a varying number of times
+        bool alternation = false;  // a '|' at this level
+        bool nestedRepeat = false; // the shape above, anywhere inside
+    };
+    struct Atom {
+        Chars chars;         // the characters it can match
+        bool single = false; // it matches exactly one character
+        bool varies = false; // it matches text of varying length (a back-reference)
+    };
+
+    static Chars range(unsigned char low, unsigned char high) {
+        Chars chars;
+        for (unsigned c = low; c <= high; ++c)
+            chars.set(c);
+        return chars;
+    }
+    static Chars digits() { return range('0', '9'); }
+    static Chars word() { return digits() | range('a', 'z') | range('A', 'Z') | range('_', '_'); }
+    static Chars space() { return range('\t', '\r') | range(' ', ' '); }
+
+    bool more() const { return ok_ && pos_ < p_.size(); }
+
+    // The escape at pos_ ('\' and what follows). In a class "\b" is a backspace.
+    Atom escape(bool inClass) {
+        Atom atom;
+        if (pos_ + 1 >= p_.size()) {
+            ok_ = false;
+            return atom;
+        }
+        const char c = p_[pos_ + 1];
+        pos_ += 2;
+        auto one = [&](Chars chars) {
+            atom.chars = chars;
+            atom.single = true;
+        };
+        auto skip = [&](size_t count) {
+            for (; count > 0 && pos_ < p_.size() && std::isalnum(static_cast<unsigned char>(p_[pos_])); --count)
+                ++pos_;
+        };
+        switch (c) {
+            case 'd': one(digits()); break;
+            case 'D': one(~digits()); break;
+            case 'w': one(word()); break;
+            case 'W': one(~word()); break;
+            case 's': one(space()); break;
+            case 'S': one(~space()); break;
+            case 'n': one(range('\n', '\n')); break;
+            case 'r': one(range('\r', '\r')); break;
+            case 't': one(range('\t', '\t')); break;
+            case 'f': one(range('\f', '\f')); break;
+            case 'v': one(range('\v', '\v')); break;
+            case '0': one(range('\0', '\0')); break;
+            // \xHH, \uHHHH, \cX: one character, not decoded, so it may be any.
+            case 'x': skip(2); one(~Chars()); break;
+            case 'u': skip(4); one(~Chars()); break;
+            case 'c': skip(1); one(~Chars()); break;
+            case 'b':
+                if (inClass)
+                    one(range('\b', '\b'));
+                break; // a word boundary matches no character
+            case 'B':
+                if (inClass)
+                    one(range('B', 'B'));
+                break;
+            default:
+                if (!inClass && c >= '1' && c <= '9') { // a back-reference
+                    atom.chars = ~Chars();
+                    atom.varies = true;
+                } else {
+                    one(range(static_cast<unsigned char>(c), static_cast<unsigned char>(c)));
+                }
+        }
+        return atom;
+    }
+
+    // The class "[...]" at pos_: the characters it matches.
+    Chars charClass() {
+        ++pos_;
+        const bool negate = more() && p_[pos_] == '^';
+        if (negate)
+            ++pos_;
+        auto member = [&]() -> Atom {
+            if (p_[pos_] == '\\')
+                return escape(true);
+            Atom atom;
+            atom.chars.set(static_cast<unsigned char>(p_[pos_++]));
+            atom.single = true;
+            return atom;
+        };
+        auto only = [](const Atom& atom) -> std::optional<unsigned char> {
+            if (atom.chars.count() != 1)
+                return std::nullopt;
+            for (unsigned c = 0; c < 256; ++c) {
+                if (atom.chars.test(c))
+                    return static_cast<unsigned char>(c);
+            }
+            return std::nullopt;
+        };
+        Chars chars;
+        while (more() && p_[pos_] != ']') {
+            const Atom low = member();
+            // "a-z": a range between two characters; "-" first or last is itself.
+            if (more() && p_[pos_] == '-' && pos_ + 1 < p_.size() && p_[pos_ + 1] != ']') {
+                ++pos_;
+                const Atom high = member();
+                const auto from = only(low);
+                const auto to = only(high);
+                if (from && to && *from <= *to)
+                    chars |= range(*from, *to);
+                else
+                    chars |= low.chars | high.chars | range('-', '-');
+                continue;
+            }
+            chars |= low.chars;
+        }
+        if (!more()) {
+            ok_ = false;
+            return chars;
+        }
+        ++pos_; // ']'
+        return negate ? ~chars : chars;
+    }
+
+    // The quantifier at pos_, if any: "*", "+", "?", "{n}", "{n,}" or
+    // "{n,m}", each perhaps lazy. A '{' that starts none is a literal.
+    Repeat quantifier() {
+        if (!more())
+            return Repeat::Once;
+        Repeat repeat = Repeat::Once;
+        const char c = p_[pos_];
+        if (c == '*' || c == '+') {
+            repeat = Repeat::Varying;
+            ++pos_;
+        } else if (c == '?') {
+            repeat = Repeat::Optional;
+            ++pos_;
+        } else if (c == '{') {
+            size_t i = pos_ + 1;
+            auto number = [&](unsigned& value) {
+                const size_t start = i;
+                for (value = 0; i < p_.size() && std::isdigit(static_cast<unsigned char>(p_[i])); ++i)
+                    value = std::min(value * 10 + static_cast<unsigned>(p_[i] - '0'), 1000000u);
+                return i > start;
+            };
+            unsigned low = 0;
+            if (!number(low))
+                return Repeat::Once;
+            unsigned high = low;
+            bool unbounded = false;
+            if (i < p_.size() && p_[i] == ',') {
+                ++i;
+                unbounded = !number(high);
+            }
+            if (i >= p_.size() || p_[i] != '}')
+                return Repeat::Once;
+            pos_ = i + 1;
+            repeat = unbounded || high > std::max(low, 1u) ? Repeat::Varying
+                     : high > low                          ? Repeat::Optional
+                                                           : Repeat::Once;
+        } else {
+            return Repeat::Once;
+        }
+        if (more() && p_[pos_] == '?')
+            ++pos_; // lazy
+        return repeat;
+    }
+
+    // A one-character part that every match contains and that no optional or
+    // repeating part can match: it marks where each iteration starts.
+    static bool hasSeparator(const Body& body) {
+        return std::any_of(body.fixed.begin(), body.fixed.end(), [&](const Chars& chars) {
+            return chars.any() && (chars & body.variable).none();
+        });
+    }
+
+    static void addAtom(Body& body, const Atom& atom, Repeat repeat) {
+        if (repeat == Repeat::Once && !atom.varies) {
+            if (atom.single)
+                body.fixed.push_back(atom.chars);
+            return;
+        }
+        body.variable |= atom.chars;
+        body.repeats = body.repeats || repeat == Repeat::Varying || atom.varies;
+    }
+
+    static void addGroup(Body& body, const Body& inner, Repeat repeat) {
+        body.nestedRepeat = body.nestedRepeat || inner.nestedRepeat ||
+                            (repeat == Repeat::Varying && inner.repeats && (inner.alternation || !hasSeparator(inner)));
+        body.repeats = body.repeats || inner.repeats || repeat == Repeat::Varying;
+        body.variable |= inner.variable;
+        if (repeat == Repeat::Once && !inner.alternation) {
+            // In sequence: its one-character parts are this body's.
+            body.fixed.insert(body.fixed.end(), inner.fixed.begin(), inner.fixed.end());
+            return;
+        }
+        for (const auto& chars : inner.fixed) // optional, repeated or an alternative
+            body.variable |= chars;
+    }
+
+    Body sequence(int depth) {
+        Body body;
+        while (more()) {
+            const char c = p_[pos_];
+            if (c == ')') {
+                if (depth == 0)
+                    ok_ = false; // unbalanced
+                break;
+            }
+            if (c == '|') {
+                body.alternation = true;
+                ++pos_;
+                continue;
+            }
+            if (c == '(') {
+                ++pos_;
+                const auto rest = p_.substr(pos_);
+                if (rest.starts_with("?:") || rest.starts_with("?=") || rest.starts_with("?!"))
+                    pos_ += 2;
+                const Body inner = sequence(depth + 1);
+                if (!more() || p_[pos_] != ')') {
+                    ok_ = false;
+                    break;
+                }
+                ++pos_;
+                addGroup(body, inner, quantifier());
+                continue;
+            }
+            Atom atom;
+            if (c == '[') {
+                atom.chars = charClass();
+                atom.single = true;
+            } else if (c == '\\') {
+                atom = escape(false);
+            } else if (c == '^' || c == '$') {
+                ++pos_; // matches no character
+            } else {
+                atom.chars = c == '.' ? ~(range('\n', '\n') | range('\r', '\r'))
+                                      : range(static_cast<unsigned char>(c), static_cast<unsigned char>(c));
+                atom.single = true;
+                ++pos_;
+            }
+            if (!ok_)
+                break;
+            addAtom(body, atom, quantifier());
+        }
+        return body;
+    }
+
+    std::string_view p_;
+    size_t pos_ = 0;
+    bool ok_ = true;
+};
+
+// A defensive cap: an adversarial convention.yaml could otherwise stall the
+// run. Patterns longer than 256 characters, and the nested repetition
+// NestedRepeatScanner finds, are rejected; the routine clock/reset patterns
+// such as ^clk(_[a-z0-9]+)*_i?$ are accepted.
 bool looksLikeRedos(const std::string& pattern) {
     if (pattern.size() > 256)
         return true;
-    const auto& altQuant = altQuantRegex();
-    if (altQuant && std::regex_search(pattern, *altQuant))
+    if (NestedRepeatScanner(pattern).found())
         return true;
     // Three+ consecutive quantifier characters (`+++`, `***`) are never
     // well-formed ECMAScript and serve as a cheap syntactic canary.
@@ -118,7 +379,7 @@ void validatePattern(const std::string& path, const char* key, const std::string
         return;
     if (looksLikeRedos(pattern))
         badConvention(path, fmt::format("key '{}' regex is rejected: longer than 256 characters or a "
-                                        "nested-quantifier (ReDoS) pattern such as (a|b+)+",
+                                        "nested-quantifier (ReDoS) pattern such as (a+)+, (a*)* or (a|b+)+",
                                         key));
     try {
         std::regex compiled(pattern);

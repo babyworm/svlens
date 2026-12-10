@@ -316,6 +316,28 @@ TEST_CASE("ConventionChecker: invalid or ReDoS-prone regex keys are load errors"
     CHECK(tooLong.find("key 'clock_pattern' regex is rejected") != std::string::npos);
 }
 
+TEST_CASE("ConventionChecker: nested repetition is rejected while ordinary patterns load", "[convention][conn-09]") {
+    // A repeated group whose body also repeats lets std::regex backtrack
+    // exponentially, unless every repetition must match a character that the
+    // repeating parts cannot, like the '_' in (_[a-z0-9]+)*. These used to load.
+    for (const std::string pattern :
+         {"(a+)+$", "(a*)*$", "^(a+)*b$", "(\\w+)*$", "([a-z]+)*_n$", "(.*)+x", "((a+))+", "(?:a+)+",
+          "([a-z][a-z0-9]*)*$", "(a+a)+", "(_[a-z0-9_]+)*$", "((_a)+)*", "(a{1,9})+", "(x+x+)+y"}) {
+        CAPTURE(pattern);
+        const auto error = loadError("conv_nested_repeat", "reset_pattern: '" + pattern + "'\n");
+        CHECK(error.find("key 'reset_pattern' regex is rejected: longer than 256 characters or a nested-quantifier "
+                         "(ReDoS) pattern such as (a+)+, (a*)* or (a|b+)+") != std::string::npos);
+    }
+    // The docs' and fixtures' patterns, and repetitions with a separator.
+    for (const std::string pattern :
+         {"^clk(_[a-z0-9]+)*_i?$", "^rst(_[a-z0-9]+)*_n[i]?$", "^[A-Z][a-zA-Z0-9]*$", "_(t|e)$", "(a+b)+",
+          "([0-9][a-z]+)*", "(\\.[a-z]+)*$", "^(i|o|io)_[a-z][a-z0-9_]*$", "(ab)+", "(a+){2}", "(a|b)+",
+          "^[a-z]+(_[a-z0-9]+)*$", "(-[0-9]+)*", "(_[a-z]{2,4})*", "^clk_[a-z]+$"}) {
+        CAPTURE(pattern);
+        CHECK(loadError("conv_ordinary_regex", "reset_pattern: '" + pattern + "'\n").empty());
+    }
+}
+
 TEST_CASE("ConventionChecker: unknown keys are errors naming the key", "[convention][conn-09]") {
     // A typo such as `inptu_prefix` used to fall back to the default
     // prefix silently, so the file did not do what its author meant.

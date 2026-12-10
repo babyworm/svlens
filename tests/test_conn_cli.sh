@@ -122,6 +122,16 @@ printf 'clock_pattern: "(("\n' >"$T/badregex_convention.yaml"
 expect_error "convention invalid regex" \
     "--convention '$T/badregex_convention.yaml': key 'clock_pattern' has an invalid regex '(('" \
     "$SV" --top $TOP --convention "$T/badregex_convention.yaml" --fail-on warn
+# Nested repetition without an alternation used to load (and could stall the
+# run); the lowRISC style's own patterns still load.
+for pattern in '(a+)+$' '(a*)*$'; do
+    printf "reset_pattern: '%s'\n" "$pattern" >"$T/nested_convention.yaml"
+    expect_error "convention nested repetition $pattern" \
+        "--convention '$T/nested_convention.yaml': key 'reset_pattern' regex is rejected: longer than 256 characters or a nested-quantifier (ReDoS) pattern such as (a+)+, (a*)* or (a|b+)+" \
+        "$SV" --top $TOP --convention "$T/nested_convention.yaml" --fail-on warn
+done
+run "$SV" --top $TOP --format json -o "$T/lowrisc" --convention examples/styles/lowrisc.yaml
+[ "$RC" -ne 255 ] || fail "lowrisc.yaml convention: exit 255 ($(cat "$T/err"))"
 expect_error "missing user rules" "--user-rules '$T/nope.yaml': cannot open file" \
     "$SV" --top $TOP --user-rules "$T/nope.yaml"
 expect_error "user rules typo" "--user-rules '$T/typo_rules.yaml': checker #1: unknown key 'severty'" \

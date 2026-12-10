@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
+#include <system_error>
+#include <unistd.h>
 #include <utility>
 
 namespace commoncli {
@@ -45,16 +48,43 @@ std::string outputDirectoryError(std::string_view dir, std::string_view reason) 
 }
 
 std::string outputDirectoryConflict(const std::string& dir) {
+    namespace fs = std::filesystem;
     // status() keeps the error it met, where exists() reports ENOTDIR as "not
     // found": a parent that is a file ("file/sub") or a file named with a
     // trailing slash ("file/"). Every error but "no such file" means the
     // directory cannot be created.
     std::error_code ec;
-    const auto status = std::filesystem::status(dir, ec);
+    const auto status = fs::status(dir, ec);
     if (ec && ec != std::errc::no_such_file_or_directory)
         return outputDirectoryError(dir, ec.message());
-    if (std::filesystem::exists(status) && !std::filesystem::is_directory(status))
-        return outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
+    if (fs::exists(status))
+        return fs::is_directory(status)
+                   ? std::string()
+                   : outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
+
+    // A missing directory is created under its nearest existing parent, which
+    // must let us add entries; otherwise (/proc, a read-only directory)
+    // create_directories() would fail only after the compile. A dangling
+    // symlink on the way is "missing" to status() but mkdir() fails on it.
+    fs::path missing = dir;
+    fs::path parent = missing.parent_path();
+    while (true) {
+        if (fs::is_symlink(fs::symlink_status(missing, ec)))
+            return outputDirectoryError(dir, std::make_error_code(std::errc::file_exists).message());
+        if (parent.empty() || parent == missing)
+            break;
+        const auto parentStatus = fs::status(parent, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return outputDirectoryError(dir, ec.message());
+        if (fs::exists(parentStatus))
+            break;
+        missing = parent;
+        parent = parent.parent_path();
+    }
+    if (parent.empty())
+        parent = ".";
+    if (::access(parent.c_str(), W_OK | X_OK) != 0)
+        return outputDirectoryError(dir, std::error_code(errno, std::generic_category()).message());
     return {};
 }
 

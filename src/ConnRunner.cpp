@@ -343,6 +343,14 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     if (inputs.baseline)
         reportData.diff = ReportData::Diff{opts.diffFile, computeDiff(*inputs.baseline, diffInputFromReport(reportData))};
 
+    // -o before anything is printed: a run that cannot write its reports exits
+    // 255 without first showing the table and "No issues found." as if it passed.
+    if (opts.format != "table") {
+        if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
+            printConnError(error);
+            return commoncli::kToolErrorExit;
+        }
+    }
     if (!generateConnReports(opts, reportData))
         return commoncli::kToolErrorExit;
 

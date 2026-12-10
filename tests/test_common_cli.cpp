@@ -289,6 +289,37 @@ TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "
     CHECK(commoncli::splitInlineValues({"--top=", "a.sv"}, mode("cdc").parse) == Args{"--top", "", "a.sv"});
 }
 
+TEST_CASE("CommonCli: an output directory that cannot be created is found with the options",
+          "[cli][common][wording]") {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("svlens_common_cli_outdir_create_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    // A dangling symlink is "missing" to status(), but mkdir fails on it.
+    fs::create_symlink("nowhere", dir / "dangling");
+    for (const auto& out : {(dir / "dangling").string(), (dir / "dangling" / "sub").string()}) {
+        CAPTURE(out);
+        const std::string error = "cannot create output directory (-o) '" + out + "': File exists";
+        CHECK(commoncli::outputDirectoryConflict(out) == error);
+        CHECK(commoncli::createOutputDirectory(out) == error);
+    }
+    // A parent we cannot add entries to (root can).
+    if (::geteuid() != 0) {
+        fs::create_directories(dir / "ro");
+        fs::permissions(dir / "ro", fs::perms::owner_read | fs::perms::owner_exec);
+        for (const auto& out : {(dir / "ro" / "sub").string(), (dir / "ro" / "sub" / "deeper").string()}) {
+            CAPTURE(out);
+            const std::string error = "cannot create output directory (-o) '" + out + "': Permission denied";
+            CHECK(commoncli::outputDirectoryConflict(out) == error);
+            CHECK(commoncli::createOutputDirectory(out) == error);
+        }
+        CHECK(commoncli::outputDirectoryConflict((dir / "ro").string()).empty()); // it exists
+        fs::permissions(dir / "ro", fs::perms::owner_all);
+        CHECK(fs::is_empty(dir / "ro"));
+    }
+    fs::remove_all(dir);
+}
+
 TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common][root-06][all-02]") {
     CHECK(commoncli::toAllModeMessage(
               "svlens cdc: error: invalid --format 'bogus' (expected md, json, html, sdc, waiver, or all)\n",

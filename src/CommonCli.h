@@ -39,8 +39,11 @@ std::string emptyValueError(std::string_view option);      // "<option> requires
 // "cannot create output directory (-o) '<dir>': <reason>"
 std::string outputDirectoryError(std::string_view dir, std::string_view reason);
 // outputDirectoryError when `dir` cannot be a directory (it is a file, a
-// parent is a file, or the path cannot be looked up), else "". Checked with
-// the options, so the run stops before it reads or writes.
+// parent is a file, or the path cannot be looked up) or, when it does not
+// exist yet, cannot be created (its nearest existing parent does not let us
+// add entries: /proc, a read-only directory; a dangling symlink is in the
+// way), else "". Checked with the options, so the run stops before it
+// reads, compiles or writes.
 std::string outputDirectoryConflict(const std::string& dir);
 // Creates `dir` and its parents: "" on success, else outputDirectoryError.
 std::string createOutputDirectory(const std::string& dir);

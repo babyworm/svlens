@@ -1,11 +1,12 @@
-// SVA label of a shortened flop-chain assertion. A 2-FF chain is followed
-// by a third stage with a synchronous clear. A clear to a constant does not
-// stop the chain, so it counts 3 stages (three_ff, sync_stages 3), but the
-// stage-transfer assertion cannot state stage 3 as a plain transfer and
-// checks stages 1-2 only. Its id still names the chain's sync_stages
-// (cdc_INFO_1_3ff, never _2ff), and a comment above the property says which
-// stages it checks.
+// Stage-transfer assertion of a chain whose last stage has a synchronous
+// clear. A 2-FF chain is followed by a third stage that a clear sets to a
+// constant. A clear does not stop the chain, so it counts 3 stages
+// (three_ff, sync_stages 3). The clear is one 1-bit signal, so the
+// assertion states it: every stage is checked on the clock edges where the
+// clear is inactive (`!clr |=> ...`). It used to check stages 1-2 only.
+// Its id names the chain's sync_stages (cdc_INFO_1_3ff).
 // Expected: 1 crossing, INFO three_ff, sync_stages 3, SVA id cdc_INFO_1_3ff.
+// SVLENS_CLEAR_SVA_MUTATE breaks the s2 -> s3 transfer (sync_clear_tail_sva_tb).
 
 module sync_clear_tail_sva (
     input  logic clk_a,
@@ -22,7 +23,11 @@ module sync_clear_tail_sva (
     end
     always_ff @(posedge clk_b) begin
         if (clr) s3 <= 1'b0;
+`ifdef SVLENS_CLEAR_SVA_MUTATE
+        else     s3 <= ~s2;
+`else
         else     s3 <= s2;
+`endif
     end
     assign q = s3;
 endmodule

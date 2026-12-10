@@ -719,6 +719,67 @@ TEST_CASE("CdcRunner: enabled receiving FF does not get unconditional transfer S
     CHECK(sva.find("_2ff: assert property") == std::string::npos);
 }
 
+TEST_CASE("CdcRunner: stage-transfer SVA follows overrides and synchronous resets", "[cdc][runner][emit_sva][sync]") {
+    // A stage whose copy a later write overrides got `s == $past(prior)`,
+    // which fails on the overridden bit; a chain under a synchronous reset
+    // got no assertion. Each SVA must also elaborate against its design.
+    struct Case {
+        const char* top;
+        const char* syncType;
+        std::vector<std::string> present;
+        std::vector<std::string> absent;
+    };
+    const std::vector<Case> cases = {
+        // A 2-bit chain: an Ac_cdc04 CAUTION, reviewed without an assertion.
+        {"override_second", "two_ff", {"// Review two_ff pattern"},
+         {"override_second.s2 == $past", "_2ff: assert property", "\"sva_assertion_id\""}},
+        {"override_clear", "three_ff",
+         {"!override_clear.clr |=> (override_clear.s2 == $past(override_clear.s1) && "
+          "override_clear.s3 == $past(override_clear.s2));",
+          "\"sva_assertion_id\": \"cdc_INFO_1_3ff\""},
+         {"// Checks stages"}},
+        {"async_and_sync_reset", "three_ff",
+         {"disable iff (!async_and_sync_reset.rst_n)",
+          "async_and_sync_reset.srst_n |=> (async_and_sync_reset.s2 == $past(async_and_sync_reset.s1) && "
+          "async_and_sync_reset.s3 == $past(async_and_sync_reset.s2));",
+          "\"sva_assertion_id\": \"cdc_INFO_1_3ff\""},
+         {"// Checks stages"}},
+    };
+    for (const auto& c : cases) {
+        INFO(c.top);
+        connect::CompilationSession session;
+        std::vector<std::string> args = {"test", "--top", c.top, cdcFixture("sync_chain_overrides.sv")};
+        REQUIRE(session.compile(args));
+        const auto out = fs::temp_directory_path() / ("svlens_sync_overrides_" + std::string(c.top) + "_" +
+                                                      std::to_string(::getpid()));
+        fs::remove_all(out);
+        cdccli::CdcCliOptions opts;
+        opts.topModule = c.top;
+        opts.outputDir = out.string();
+        opts.format = "json";
+        opts.svaOutputFile = (out / "cdc_assertions.sva").string();
+        cdccli::runCdcWithCompilation(session.compilation(), opts);
+
+        std::ifstream jsonFile(out / "cdc_report.json");
+        REQUIRE(jsonFile.good());
+        std::ifstream svaFile(opts.svaOutputFile);
+        REQUIRE(svaFile.good());
+        const std::string text =
+            std::string((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>()) +
+            std::string((std::istreambuf_iterator<char>(svaFile)), std::istreambuf_iterator<char>());
+        CHECK(text.find(std::string("\"sync_type\": \"") + c.syncType + "\"") != std::string::npos);
+        for (const auto& wanted : c.present)
+            CHECK(text.find(wanted) != std::string::npos);
+        for (const auto& unwanted : c.absent)
+            CHECK(text.find(unwanted) == std::string::npos);
+        std::string error;
+        const bool elaborated = cdcSvaElaborates("sync_chain_overrides.sv", c.top, opts.svaOutputFile, error);
+        INFO(error);
+        CHECK(elaborated);
+        fs::remove_all(out);
+    }
+}
+
 TEST_CASE("CdcRunner: FIFO Gray assertion ID links SVA and JSON", "[cdc][runner][emit_sva][fifo]") {
     connect::CompilationSession session;
     std::vector<std::string> args = {"test", cdcFixture("registered_fifo_gray.sv")};

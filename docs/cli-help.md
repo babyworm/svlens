@@ -419,40 +419,64 @@ counter synchronizers -- reports its counted length as `sync_stages`. A chain
 with fewer stages than N becomes a VIOLATION: it keeps a more specific rule it
 already had (for example `Ac_cdc02` or `Ac_cdc03`), otherwise it gets
 `Ac_cdc01`, and its recommendation starts with `[Ac_cdc01] Synchronizer has K
-stages but N are required (--sync-stages N)`. Sync cells (`sync_cell`) and
+stages but N are required (--sync-stages N)`. A `sync_cell` crossing (a
+registered cell with no flop chain recognized inside it, see below) and
 mux-sync data paths have no counted chain and are not gated. The `Ac_cdc12`
 quasi-static hint repeats the crossing's `sync_type` and `sync_stages` but
 never becomes a VIOLATION; the crossing's own record carries the requirement.
 
 How stages are counted:
 
-- The first stage is the recognized capture flop. Each further stage is a flop
-  on the destination clock that copies the previous stage unchanged on every
-  clock: every bit written each clock, as a whole-value copy or bit by bit
-  from the same bit positions (`q[1] <= d[1]`), with no logic and no enable,
-  the same width, and the previous stage driving nothing else.
-- A reset or synchronous clear to a constant is allowed, and so is a flop left
-  out of its block's asynchronous reset branch.
-- A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) counts its
-  N elements only when nothing but the element shifted out last is read.
-- Not counted (the chain ends before them): a flop that reads only part of a
-  stage or follows a stage that also feeds other flops, an enabled flop, a
-  stage left out of a synchronous reset branch (it holds while the reset is
-  asserted), and a stage written in a `case` statement or a loop. A
-  deserializer read in parallel, an enabled shift, XOR/LFSR feedback, or a
+- Stage 1 is the capture flop, the flop on the destination clock that
+  receives the crossing.
+- Stage 2 is a flop on the same clock that the capture flop feeds directly,
+  with no logic in between, and that reads nothing but the capture flop (an
+  `if` enable aside). Together they are the recognized pair, and stage 2
+  does not have to be a plain copy: it may be enabled (`if (en) q <= m;`) or
+  take only part of the capture flop (`q <= m[0]`). A second flop that also
+  reads another signal (`q <= {m, x}`), or that is written in a `case`
+  statement (it reads the selector), is not stage 2, and without a stage 2
+  the crossing has no flop-chain synchronizer.
+- The capture flop may feed other flops besides stage 2. Counting goes on,
+  but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
+  synchronizer chain completes).
+- From stage 3 on, a flop counts only when it copies the previous stage
+  unchanged on every clock: every bit written each clock, as a whole-value
+  copy or bit by bit from the same bit positions (`q[1] <= d[1]`), with no
+  logic and no enable, the same width, and the previous stage driving no
+  other flop. A reset or synchronous clear to a constant is allowed, and so
+  is a flop left out of its block's asynchronous reset branch.
+- Not counted from stage 3 on (the chain ends before them): a flop that reads
+  only part of the previous stage (an observer flop on one bit of the
+  synchronized value) or follows a stage that also feeds other flops (an edge
+  detector's delay flop), an enabled flop, a stage left out of a synchronous
+  reset branch (it holds while the reset is asserted), and a stage written in
+  a `case` statement or a loop.
+- A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
+  capture flop counts its N elements only when nothing but the element
+  shifted out last is read; the flop after it may then be one element wide.
+  A deserializer read in parallel, an enabled shift, XOR/LFSR feedback, or a
   shift register that is itself a port counts 2.
 
 `two_ff` and `three_ff` mean exactly 2 and 3 counted stages; `n_ff` means 4 or
-more. With `--sync-stages 3`, plain 2-FF synchronizers, 2-FF gray-code and
-FIFO-pointer syncs and handshake syncs all become VIOLATIONs.
+more. With `--sync-stages 3`, every 2-stage synchronizer -- including 2-FF
+gray-code and FIFO-pointer syncs, handshake syncs, and a pair whose second
+flop is enabled -- becomes a VIOLATION.
 
 ### Synchronizer and clock-mux cells
 
 - `--sync-cell <module>` (repeatable) and the cdc-config `sync_cells` list
-  trust instances of that module below the top as synchronizers: crossings
-  captured inside them are INFO with `sync_type: sync_cell`. Built-in names:
-  `prim_flop_2sync`, `prim_pulse_sync`, `sync`, `sync_2ff`, `sync_3ff`. The top
-  module itself never qualifies.
+  register a module as a synchronizer cell; the built-in names
+  `prim_flop_2sync`, `prim_pulse_sync`, `sync`, `sync_2ff` and `sync_3ff` are
+  always registered. Only instances below the top qualify; the top module
+  itself never does.
+- A registered cell is trusted only when no flop chain is recognized inside
+  it. A crossing captured inside such a cell is INFO with
+  `sync_type: sync_cell` and is not gated by `--sync-stages`. When the
+  cell's flops form a visible chain (the stage rules above), the crossing is
+  reported as `two_ff`, `three_ff` or `n_ff` with its `sync_stages`, and
+  `--sync-stages` gates it like any other chain: a registered or built-in
+  2-flop cell such as `sync_2ff` is a VIOLATION under `--sync-stages 3`.
 - `--glitch-free-mux-cell <module>` (repeatable) and the cdc-config
   `glitch_free_mux_cells` list trust instances as glitch-free clock muxes.
   Other clock muxes, including a run-time `sel ? a : b` inside a child

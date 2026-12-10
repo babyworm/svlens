@@ -288,8 +288,9 @@ svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 ```
 
 `--sync-stages 3` makes every recognized synchronizer with fewer than 3
-counted stages a VIOLATION -- plain 2-FF chains, and also 2-FF gray-code /
-FIFO-pointer and handshake syncs. The exit code is the number of VIOLATIONs
+counted stages a VIOLATION -- 2-FF chains (including registered 2-flop sync
+cells such as `sync_2ff`), and also 2-FF gray-code / FIFO-pointer and
+handshake syncs. The exit code is the number of VIOLATIONs
 (plus CAUTIONs with `--strict`), capped at 254; 255 means a usage, input,
 compile or write error.
 
@@ -304,9 +305,14 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
   by their counted length (`sync_stages` in JSON). A shorter chain is a
   VIOLATION; it keeps a more specific rule (e.g. `Ac_cdc02`) if it has one,
   otherwise `Ac_cdc01`. `sync_cell` and `mux_sync` crossings are not counted.
-- `--sync-cell <module>` / cdc-config `sync_cells` trust instances below the
-  top as synchronizers (INFO, `sync_type: sync_cell`); the top module itself
-  never qualifies.
+- `--sync-cell <module>` / cdc-config `sync_cells` register synchronizer
+  cells (the built-in `prim_flop_2sync`, `prim_pulse_sync`, `sync`,
+  `sync_2ff` and `sync_3ff` are always registered); only instances below the
+  top qualify. A cell is trusted (INFO, `sync_type: sync_cell`, not gated)
+  only when no flop chain is recognized inside it. A visible 2/3/N-flop chain
+  inside the cell is reported as `two_ff`/`three_ff`/`n_ff`, counted and
+  gated like any other chain, so a 2-flop cell such as `sync_2ff` is a
+  VIOLATION under `--sync-stages 3`.
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
   child modules; selects fixed at elaboration (parameters) are not flagged.
@@ -633,7 +639,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 ### CDC mode
 
 - cdc analyzes only the design hierarchy under `--top`. Other modules in the sources are elaborated, but their flops, clocks and crossings are not reported.
-- Synchronizer stages (`sync_stages`, compared against `--sync-stages`) count only plain copies: after the capture flop, each stage must copy the previous one unchanged on every clock (no logic, no enable, same width, previous stage driving nothing else). A stage left out of a synchronous reset branch, or written in a `case` statement or a loop, is not counted, which can only add VIOLATIONs under `--sync-stages`. The full counting rule is in [`docs/cli-help.md`](docs/cli-help.md#--sync-stages).
+- Synchronizer stages (`sync_stages`, compared against `--sync-stages`): the capture flop and the flop it feeds directly, with no logic in between and nothing else read, form the recognized pair (stages 1 and 2; the second flop may be enabled or read only part of the capture flop). From the third stage on, a flop counts only when it copies the previous stage unchanged on every clock (no logic, no enable, same width, previous stage driving no other flop). A third or later stage left out of a synchronous reset branch, or written in a `case` statement or a loop, is not counted, which can only add VIOLATIONs under `--sync-stages`. The full counting rule is in [`docs/cli-help.md`](docs/cli-help.md#--sync-stages).
 - An unsynchronized crossing whose only intervening logic is a pure `assign` alias is classified `CAUTION` / `Ac_cdc02` (glitch risk) rather than `VIOLATION`, so it passes without `--strict`.
 - Finite positive SDC periods are recorded as timing context in `domains[*].period_ns` and propagate through uniquely resolved `create_generated_clock` divide/multiply chains, even when a child is declared before its master. Unknown domain periods are `null`. Recognized unconditional or reset-only RTL toggle dividers inherit a scoped master period; enabled toggles need explicit SDC timing. These periods can add an `Ac_cdc08` review hint for fast-to-slow related clocks; they do not establish a safe capture window or change the structural crossing category. Invalid, ambiguous, or cyclic generated masters remain unresolved. A matching SDC `set_false_path` is reported as a timing exception but never waives or downgrades a CDC crossing. `-physically_exclusive` and `-logically_exclusive` clock groups label the declared relationship but leave an unsynchronized crossing at `CAUTION` for mode-transition review (`--strict` gates it). Generated `cdc_constraints.sdc` contains review comments only, because neither a CDC waiver nor a detected synchronizer determines a sign-off timing exception or delay value.
 - `set_clock_groups` accepts static brace lists and static `[get_clocks name]` / `[get_clocks {name ...}]` groups. `[get_clocks -include_generated_clocks name]` expands only generated clocks with a uniquely resolved `master` chain from a literal root name. Missing or ambiguous names and overlapping groups skip the entire relationship with a CLI warning. Other Tcl options, wildcards, and dynamic selectors are not evaluated; a command containing one is skipped as a whole with a warning.

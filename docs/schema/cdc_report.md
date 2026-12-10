@@ -158,22 +158,28 @@ unresolved; a selected bit does not establish timing or mode safety.
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
-- optional `sync_stages` -- integer; counted synchronizer stages. The first
-  link is the recognized capture flop. Each further stage is a flop on the
-  destination clock that copies the previous stage unchanged on every clock.
-  Every bit must be written each clock, as a whole-value copy or bit by bit
-  from the same bit positions (`q[1] <= d[1]`). There is no logic and no
-  enable. A reset or synchronous clear to a constant is allowed, and so is a
-  flop left out of its block's asynchronous reset branch (it holds only while
-  that reset is asserted). The width must match, and the previous stage
-  drives nothing else. A self-shift register (`q <= {q[N-2:0], d}` or
-  `q[i] <= q[i-1]`) counts its N elements only when nothing but the element
-  shifted out last is read; the flop after it may then be one element wide. A
-  deserializer read in parallel, an enabled shift, XOR/LFSR feedback or a
-  shift register that is itself a port counts 2. A stage left out of a
-  synchronous reset branch, or written in a case statement or a loop, is not
-  counted. An observer flop on one bit of the synchronized value, or an edge
-  detector's delay flop, is not a stage. `--sync-stages N` compares against
+- optional `sync_stages` -- integer; counted synchronizer stages. Stage 1 is
+  the recognized capture flop. Stage 2 is a flop on the destination clock
+  that the capture flop feeds directly, with no logic in between, and that
+  reads nothing but the capture flop (an `if` enable aside). It forms the
+  recognized pair with the capture flop and need not be a plain copy: it may
+  be enabled or read only part of the capture flop, and the capture flop may
+  also feed other flops (that makes the crossing an `Ac_cdc05` CAUTION). Each
+  further stage (3 and up) is a flop on the destination clock that copies
+  the previous stage unchanged on every clock. Every bit must be written
+  each clock, as a whole-value copy or bit by bit from the same bit positions
+  (`q[1] <= d[1]`). There is no logic and no enable. A reset or synchronous
+  clear to a constant is allowed, and so is a flop left out of its block's
+  asynchronous reset branch (it holds only while that reset is asserted).
+  The width must match, and the previous stage drives no other flop. A
+  self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
+  capture flop counts its N elements only when nothing but the element
+  shifted out last is read; the flop after it may then be one element wide.
+  A deserializer read in parallel, an enabled shift, XOR/LFSR feedback or a
+  shift register that is itself a port counts 2. From stage 3 on, a flop
+  left out of a synchronous reset branch, written in a case statement or a
+  loop, an observer flop on one bit of the synchronized value, and an edge
+  detector's delay flop are not stages. `--sync-stages N` compares against
   this count. Present only when a chain was counted; absent for `none`,
   `sync_cell` and `mux_sync`. `sync_type` and `sync_stages` always agree for
   flop chains, including the `Ac_cdc12` quasi-static hint record.
@@ -326,13 +332,16 @@ earlier entry already waived it.
 
 ### Recognized `sync_type` values
 - `none` -- no synchronizer recognized
-- `two_ff` -- plain flop chain of exactly 2 counted stages
-- `three_ff` -- plain flop chain of exactly 3 counted stages
-- `n_ff` -- plain flop chain of 4 or more counted stages (also a
+- `two_ff` -- flop-chain synchronizer of exactly 2 counted stages (see
+  `sync_stages`)
+- `three_ff` -- flop-chain synchronizer of exactly 3 counted stages
+- `n_ff` -- flop-chain synchronizer of 4 or more counted stages (also a
   self-shift-register synchronizer of that width); `sync_stages` gives N
-- `sync_cell` -- the destination is inside an instance of a trusted
+- `sync_cell` -- the destination is inside an instance of a registered
   synchronizer cell (`--sync-cell`, cdc-config `sync_cells`, or a built-in
-  name) below the top
+  name) below the top, and no flop chain is recognized inside it. A cell
+  whose flops form a visible chain is reported as `two_ff` / `three_ff` /
+  `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
 - `gray_code` -- gray-coded multi-bit chain (per-bit shift sync)
 - `johnson_counter` -- Johnson/twisted-ring shift register sync
 - `mux_sync` -- multiplexer-based synchronizer with synced select

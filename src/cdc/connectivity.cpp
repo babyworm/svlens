@@ -16,11 +16,13 @@
 #include "slang/ast/expressions/ConversionExpression.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
+#include "slang/ast/ASTVisitor.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <iostream>
+#include <unordered_set>
 
 namespace sv_cdccheck {
 
@@ -502,6 +504,303 @@ static void collectContinuousAssigns(
     }
 }
 
+// ─── Resolution through the elaborated instance hierarchy ───
+//
+// The name maps above follow a signal through plain port connections,
+// single-source aliases and child outputs that are flops (or one alias of a
+// flop). A crossing can also pass through logic at a module boundary: an
+// expression on an input port (`.i_data(data ^ key)`), an assign with several
+// sources in an ancestor, or logic driving a child's output port. When the
+// maps find no flop for a signal, resolveThroughHierarchy walks the
+// elaborated instances themselves.
+
+namespace {
+
+// What feeds a signal in one scope, and whether that is logic rather than
+// one signal passed on unchanged (a name, a bit or a slice of it).
+struct Drive {
+    std::vector<std::string> signals;
+    bool logic = false;
+};
+
+void addDrive(Drive& drive, const std::vector<std::string>& signals, const slang::ast::Expression* rhs) {
+    for (const auto& signal : signals)
+        if (std::find(drive.signals.begin(), drive.signals.end(), signal) == drive.signals.end())
+            drive.signals.push_back(signal);
+    // A constant feeds no logic.
+    if (!signals.empty())
+        drive.logic |= !rhs || extractExprSignalName(*rhs).empty();
+    drive.logic |= drive.signals.size() > 1;
+}
+
+// A child instance output port connected to a net of the instantiating
+// scope; `rel_path` is the child's path below that instance (through
+// generate blocks).
+struct ChildOutput {
+    const slang::ast::InstanceSymbol* child = nullptr;
+    std::string rel_path;
+    std::string port;
+};
+
+// Facts about one instance that do not depend on its hierarchical path, so
+// instances sharing a body share them.
+struct InstanceFacts {
+    std::unordered_map<std::string, Drive> drivers; // assign / combinational always targets
+    std::unordered_map<std::string, Drive> inputs;  // input port -> its connection in the instantiating scope
+    std::unordered_map<std::string, std::vector<ChildOutput>> child_outputs; // net -> child output ports driving it
+};
+
+// The instance being walked and those instantiating it. `scope_in_parent`
+// is the generate path, inside the parent, of the scope instantiating it.
+struct InstanceFrame {
+    const slang::ast::InstanceSymbol& inst;
+    std::string path;
+    std::string scope_in_parent;
+    const InstanceFrame* parent = nullptr;
+};
+
+thread_local const InstanceFrame* g_instance_frame = nullptr;
+thread_local std::unordered_map<const slang::ast::InstanceSymbol*, InstanceFacts>* g_instance_facts = nullptr;
+
+class DriverCollector : public slang::ast::ASTVisitor<DriverCollector, true, true> {
+public:
+    explicit DriverCollector(std::unordered_map<std::string, Drive>& drivers) : drivers_(drivers) {}
+
+    void handle(const slang::ast::AssignmentExpression& assign) {
+        splitAssignmentTargets(assign, [&](std::string lhs, std::vector<std::string> signals,
+                                           const slang::ast::Expression&, const slang::ast::Expression* rhs) {
+            addDrive(drivers_[lhs], signals, rhs);
+        });
+    }
+
+private:
+    std::unordered_map<std::string, Drive>& drivers_;
+};
+
+bool levelSensitive(const slang::ast::TimingControl& timing) {
+    using TK = slang::ast::TimingControlKind;
+    switch (timing.kind) {
+        case TK::ImplicitEvent:
+            return true;
+        case TK::SignalEvent:
+            return timing.as<slang::ast::SignalEventControl>().edge == slang::ast::EdgeKind::None;
+        case TK::EventList:
+            for (const auto* event : timing.as<slang::ast::EventListControl>().events)
+                if (!event || !levelSensitive(*event))
+                    return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The combinational drivers and child output connections of `scope` and
+// the generate blocks inside it.
+void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_path, InstanceFacts& facts) {
+    using SK = slang::ast::SymbolKind;
+    for (const auto& member : scope.members()) {
+        switch (member.kind) {
+            case SK::ContinuousAssign: {
+                DriverCollector collector(facts.drivers);
+                member.as<slang::ast::ContinuousAssignSymbol>().getAssignment().visit(collector);
+                break;
+            }
+            case SK::ProceduralBlock: {
+                const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
+                using PK = slang::ast::ProceduralBlockKind;
+                const auto& body = block.getBody();
+                const bool combinational =
+                    block.procedureKind == PK::AlwaysComb || block.procedureKind == PK::AlwaysLatch ||
+                    (block.procedureKind == PK::Always && body.kind == slang::ast::StatementKind::Timed &&
+                     levelSensitive(body.as<slang::ast::TimedStatement>().timing));
+                if (combinational) {
+                    DriverCollector collector(facts.drivers);
+                    body.visit(collector);
+                }
+                break;
+            }
+            case SK::Instance: {
+                const auto& child = member.as<slang::ast::InstanceSymbol>();
+                for (const auto* conn : child.getPortConnections()) {
+                    if (!conn || conn->port.kind != SK::Port ||
+                        conn->port.as<slang::ast::PortSymbol>().direction != slang::ast::ArgumentDirection::Out)
+                        continue;
+                    const auto* expr = conn->getExpression();
+                    if (!expr || expr->kind != slang::ast::ExpressionKind::Assignment)
+                        continue;
+                    // slang models an output connection as `net = port`.
+                    const auto net = extractExprSignalName(expr->as<slang::ast::AssignmentExpression>().left());
+                    if (!net.empty())
+                        facts.child_outputs[net].push_back(
+                            ChildOutput{&child, rel_path + "." + std::string(child.name), std::string(conn->port.name)});
+                }
+                break;
+            }
+            case SK::GenerateBlock: {
+                const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+                if (gen.isUninstantiated)
+                    break;
+                const auto name = gen.getExternalName();
+                collectScopeFacts(gen, name.empty() ? rel_path : rel_path + "." + name, facts);
+                break;
+            }
+            case SK::GenerateBlockArray: {
+                const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
+                for (const auto* entry : array.entries) {
+                    if (!entry || entry->isUninstantiated)
+                        continue;
+                    auto name = entry->getExternalName();
+                    if (name.empty())
+                        name = std::string(array.name);
+                    collectScopeFacts(*entry, rel_path + "." + name, facts);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+}
+
+InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst) {
+    InstanceFacts facts;
+    for (const auto* conn : inst.getPortConnections()) {
+        if (!conn || conn->port.kind != slang::ast::SymbolKind::Port ||
+            conn->port.as<slang::ast::PortSymbol>().direction != slang::ast::ArgumentDirection::In)
+            continue;
+        const auto* expr = conn->getExpression();
+        if (!expr)
+            continue;
+        std::vector<std::string> signals;
+        collectReferencedSignals(*expr, signals);
+        addDrive(facts.inputs[std::string(conn->port.name)], signals, expr);
+    }
+    collectScopeFacts(inst.body, "", facts);
+    return facts;
+}
+
+const InstanceFacts& instanceFacts(const slang::ast::InstanceSymbol& inst,
+                                   std::unordered_map<const slang::ast::InstanceSymbol*, InstanceFacts>& local) {
+    auto& cache = g_instance_facts ? *g_instance_facts : local;
+    auto it = cache.find(&inst);
+    if (it == cache.end())
+        it = cache.emplace(&inst, collectInstanceFacts(inst)).first;
+    return it->second;
+}
+
+class HierarchyWalk {
+public:
+    HierarchyWalk(const std::unordered_map<std::string, FFNode*>& output_map, std::vector<FFNode*>& result,
+                  bool& logic)
+        : output_map_(output_map), result_(result), logic_(logic) {}
+
+    // `name` as read in `frame`'s instance, inside its generate scope
+    // `scope` (empty for the instance body).
+    void resolve(const InstanceFrame& frame, const std::string& scope, const std::string& name) {
+        if (++steps_ > kMaxSteps)
+            return;
+        if (name.find('.') != std::string::npos) {
+            // A hierarchical reference names its flop.
+            if (auto it = output_map_.find(name); it != output_map_.end())
+                add(it->second);
+            return;
+        }
+        if (!visited_.insert(frame.path + scope + "\n" + name).second)
+            return;
+        // A flop declared in the scope or one enclosing it in the instance.
+        for (std::string at = scope;;) {
+            if (auto it = output_map_.find(frame.path + at + "." + name); it != output_map_.end()) {
+                add(it->second);
+                return;
+            }
+            if (at.empty())
+                break;
+            at.erase(at.rfind('.'));
+        }
+        // A net may be driven by child outputs and assigns (different bits).
+        const auto& facts = instanceFacts(frame.inst, local_facts_);
+        bool driven = false;
+        if (auto it = facts.child_outputs.find(name); it != facts.child_outputs.end()) {
+            driven = true;
+            for (const auto& out : it->second) {
+                const auto child_scope = out.rel_path.substr(0, out.rel_path.rfind('.'));
+                const InstanceFrame child{*out.child, frame.path + out.rel_path, child_scope, &frame};
+                resolve(child, "", out.port);
+            }
+        }
+        if (auto it = facts.drivers.find(name); it != facts.drivers.end()) {
+            driven = true;
+            logic_ |= it->second.logic;
+            for (const auto& signal : it->second.signals)
+                resolve(frame, scope, signal);
+        }
+        if (driven)
+            return;
+        if (auto it = facts.inputs.find(name); it != facts.inputs.end() && frame.parent) {
+            logic_ |= it->second.logic;
+            for (const auto& signal : it->second.signals)
+                resolve(*frame.parent, frame.scope_in_parent, signal);
+        }
+    }
+
+private:
+    static constexpr int kMaxSteps = 4096;
+
+    void add(FFNode* ff) {
+        if (std::find(result_.begin(), result_.end(), ff) == result_.end())
+            result_.push_back(ff);
+    }
+
+    const std::unordered_map<std::string, FFNode*>& output_map_;
+    std::vector<FFNode*>& result_;
+    bool& logic_;
+    std::unordered_set<std::string> visited_;
+    std::unordered_map<const slang::ast::InstanceSymbol*, InstanceFacts> local_facts_;
+    int steps_ = 0;
+};
+
+// Enters an instance for the hierarchy walk while its edges are collected.
+class InstanceFrameScope {
+public:
+    InstanceFrameScope(const slang::ast::InstanceSymbol& inst, const std::string& path)
+        : frame_{inst, path, scopeInParent(path), g_instance_frame}, saved_(g_instance_frame) {
+        g_instance_frame = &frame_;
+    }
+    ~InstanceFrameScope() { g_instance_frame = saved_; }
+    InstanceFrameScope(const InstanceFrameScope&) = delete;
+    InstanceFrameScope& operator=(const InstanceFrameScope&) = delete;
+
+private:
+    // The generate path between the enclosing instance and this one.
+    static std::string scopeInParent(const std::string& path) {
+        if (!g_instance_frame || path.size() <= g_instance_frame->path.size() ||
+            !path.starts_with(g_instance_frame->path) || path[g_instance_frame->path.size()] != '.')
+            return {};
+        const auto rel = path.substr(g_instance_frame->path.size());
+        return rel.substr(0, rel.rfind('.'));
+    }
+
+    InstanceFrame frame_;
+    const InstanceFrame* saved_;
+};
+
+} // namespace
+
+// The flops feeding `sig_name`, read at `scope_path` (the instance being
+// walked or a generate block inside it), found by walking the instance
+// hierarchy (see above). Sets has_comb when the path goes through logic.
+static void resolveThroughHierarchy(const std::string& sig_name, const std::string& scope_path,
+                                    const std::unordered_map<std::string, FFNode*>& output_map,
+                                    std::vector<FFNode*>& result, bool& has_comb) {
+    const auto* frame = g_instance_frame;
+    if (!frame || !scope_path.starts_with(frame->path))
+        return;
+    const auto scope = scope_path.substr(frame->path.size());
+    if (!scope.empty() && scope.front() != '.')
+        return;
+    HierarchyWalk(output_map, result, has_comb).resolve(*frame, scope, sig_name);
+}
+
 // Resolve a signal name through continuous assigns to find underlying FF sources.
 // Returns all FF sources reachable through combinational logic.
 // Sets has_comb to true if resolution went through a continuous assign.
@@ -553,7 +852,12 @@ static void resolveToFFs(
             resolveToFFs(rhs, inst_path, output_map, port_map, wire_map, cont_assigns, result, has_comb, depth + 1,
                          parent_port_chain);
         }
+        return;
     }
+
+    // Neither a flop the name maps find nor a local assign: follow the
+    // signal through port connections, ancestor assigns and child outputs.
+    resolveThroughHierarchy(sig_name, inst_path, output_map, result, has_comb);
 }
 
 // Recursive: process an instance and its children for FF-to-FF edges
@@ -733,6 +1037,8 @@ static void processInstanceEdges(
     const std::vector<std::pair<std::unordered_map<std::string, std::string>,
                                 std::string>>& parent_port_chain = {})
 {
+    const InstanceFrameScope frame(inst, inst_path);
+
     // Build port map for this instance (port_name -> actual_signal in parent)
     auto port_map = buildPortMap(inst);
 
@@ -850,6 +1156,13 @@ void ConnectivityBuilder::findFFtoFFEdges(
     const std::unordered_map<std::string, FFNode*>& output_map)
 {
     std::unordered_map<std::string, FFNode*> empty_wire_map;
+
+    // Instance facts for resolveThroughHierarchy, shared by the whole walk.
+    std::unordered_map<const slang::ast::InstanceSymbol*, InstanceFacts> instance_facts;
+    g_instance_facts = &instance_facts;
+    struct ResetFacts {
+        ~ResetFacts() { g_instance_facts = nullptr; }
+    } reset_facts;
 
     // The elaborated tops only, as in FFClassifier::analyze().
     for (const auto* inst : compilation_.getRoot().topInstances) {

@@ -390,3 +390,175 @@ TEST_CASE("CDC crossing: guarded wide capture carries Ac_cdc08 review evidence",
     CHECK(found);
     CHECK(foundDirect);
 }
+
+namespace {
+
+// The crossings into `dest`, by source, sorted.
+std::vector<std::string> crossingSources(const CDCPipeline& pipeline, const std::string& dest) {
+    std::vector<std::string> sources;
+    for (const auto& crossing : pipeline.crossings)
+        if (crossing.dest_signal == dest)
+            sources.push_back(crossing.source_signal);
+    std::sort(sources.begin(), sources.end());
+    return sources;
+}
+
+const FFEdge* findEdge(const CDCPipeline& pipeline, const std::string& source, const std::string& dest) {
+    for (const auto& edge : pipeline.edges)
+        if (edge.source && edge.dest && edge.source->hier_path == source && edge.dest->hier_path == dest)
+            return &edge;
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("CDC Connectivity: logic at a module boundary still reaches the source flops",
+          "[cdc][connectivity][hierarchy]") {
+    // The name maps follow plain port connections and flop outputs only. A
+    // clk_b register capturing the XOR of two clk_a flops was not found at
+    // all when the XOR sat in an input port connection, in a two-source
+    // assign or `always @*` of the parent, behind the source module's output
+    // port, two levels up through a wrapper, or on a generate-for instance's
+    // port.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module xb_src(input logic i_clk, input logic [7:0] i_d, output logic [7:0] o_data, o_key);
+            always_ff @(posedge i_clk) begin o_data <= i_d; o_key <= ~i_d; end
+        endmodule
+        module xb_src_mix(input logic i_clk, input logic [7:0] i_d, output logic [7:0] o_mix);
+            logic [7:0] data_q, key_q;
+            always_ff @(posedge i_clk) begin data_q <= i_d; key_q <= ~i_d; end
+            assign o_mix = data_q ^ key_q;
+        endmodule
+        module xb_uart(input logic i_clk_uart, input logic [7:0] i_data, output logic [7:0] o_rx);
+            logic [7:0] data_q;
+            always_ff @(posedge i_clk_uart) data_q <= i_data;
+            assign o_rx = data_q;
+        endmodule
+        module xb_wrap(input logic i_clk, input logic [7:0] i_data, output logic [7:0] o_rx);
+            xb_uart u_core(.i_clk_uart(i_clk), .i_data(i_data), .o_rx(o_rx));
+        endmodule
+        module xb_bit(input logic i_clk, i_b, output logic o_q);
+            always_ff @(posedge i_clk) o_q <= i_b;
+        endmodule
+
+        module xb_port_expr(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] data, key;
+            xb_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(data), .o_key(key));
+            xb_uart u_uart(.i_clk_uart(clk_b), .i_data(data ^ key), .o_rx(rx));
+        endmodule
+        module xb_parent_assign(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] data, key, mix;
+            xb_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(data), .o_key(key));
+            assign mix = data ^ key;
+            xb_uart u_uart(.i_clk_uart(clk_b), .i_data(mix), .o_rx(rx));
+        endmodule
+        module xb_parent_always(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] data, key, mix;
+            xb_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(data), .o_key(key));
+            always @* mix = data ^ key;
+            xb_uart u_uart(.i_clk_uart(clk_b), .i_data(mix), .o_rx(rx));
+        endmodule
+        module xb_src_comb(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] mix;
+            xb_src_mix u_bus(.i_clk(clk_a), .i_d(d), .o_mix(mix));
+            xb_uart u_uart(.i_clk_uart(clk_b), .i_data(mix), .o_rx(rx));
+        endmodule
+        module xb_parent_flop(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] mix;
+            xb_src_mix u_bus(.i_clk(clk_a), .i_d(d), .o_mix(mix));
+            always_ff @(posedge clk_b) rx <= mix;
+        endmodule
+        module xb_wrapped(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] data, key;
+            xb_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(data), .o_key(key));
+            xb_wrap u_uart(.i_clk(clk_b), .i_data(data ^ key), .o_rx(rx));
+        endmodule
+        module xb_genfor(input logic clk_a, clk_b, input logic [1:0] d, output logic [1:0] q);
+            logic [1:0] a_q, k_q;
+            always_ff @(posedge clk_a) begin a_q <= d; k_q <= ~d; end
+            for (genvar i = 0; i < 2; i++) begin : g_bit
+                xb_bit u_s(.i_clk(clk_b), .i_b(a_q[i] ^ k_q[i]), .o_q(q[i]));
+            end
+        endmodule
+
+        // No crossing: one clock on both sides, or primary inputs only.
+        module xb_same_clock(input logic clk_a, input logic [7:0] d, output logic [7:0] rx);
+            logic [7:0] data, key;
+            xb_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(data), .o_key(key));
+            xb_uart u_uart(.i_clk_uart(clk_a), .i_data(data ^ key), .o_rx(rx));
+        endmodule
+        module xb_inputs(input logic clk_b, input logic [7:0] d, e, output logic [7:0] rx);
+            xb_uart u_uart(.i_clk_uart(clk_b), .i_data(d ^ e), .o_rx(rx));
+        endmodule
+    )",
+                                                    "cdc_boundary_logic");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    using Sources = std::vector<std::string>;
+    const std::vector<std::pair<std::string, Sources>> expected = {
+        {"xb_port_expr.u_uart.data_q", {"xb_port_expr.u_bus.o_data", "xb_port_expr.u_bus.o_key"}},
+        {"xb_parent_assign.u_uart.data_q", {"xb_parent_assign.u_bus.o_data", "xb_parent_assign.u_bus.o_key"}},
+        {"xb_parent_always.u_uart.data_q", {"xb_parent_always.u_bus.o_data", "xb_parent_always.u_bus.o_key"}},
+        {"xb_src_comb.u_uart.data_q", {"xb_src_comb.u_bus.data_q", "xb_src_comb.u_bus.key_q"}},
+        {"xb_parent_flop.rx", {"xb_parent_flop.u_bus.data_q", "xb_parent_flop.u_bus.key_q"}},
+        {"xb_wrapped.u_uart.u_core.data_q", {"xb_wrapped.u_bus.o_data", "xb_wrapped.u_bus.o_key"}},
+    };
+    for (const auto& [dest, sources] : expected) {
+        INFO(dest);
+        CHECK(crossingSources(pipeline, dest) == sources);
+        for (const auto& source : sources) {
+            INFO(source);
+            const auto* edge = findEdge(pipeline, source, dest);
+            REQUIRE(edge);
+            CHECK(edge->has_comb_logic);
+        }
+    }
+
+    size_t genfor = 0;
+    for (const auto& crossing : pipeline.crossings) {
+        if (!crossing.dest_signal.starts_with("xb_genfor."))
+            continue;
+        ++genfor;
+        CHECK(crossing.dest_signal.ends_with(".u_s.o_q"));
+        CHECK((crossing.source_signal == "xb_genfor.a_q" || crossing.source_signal == "xb_genfor.k_q"));
+    }
+    CHECK(genfor == 4);
+
+    for (const auto& crossing : pipeline.crossings) {
+        CHECK(crossing.category == ViolationCategory::Violation);
+        CHECK_FALSE(crossing.dest_signal.starts_with("xb_same_clock."));
+        CHECK_FALSE(crossing.dest_signal.starts_with("xb_inputs."));
+    }
+    CHECK(findEdge(pipeline, "xb_same_clock.u_bus.o_data", "xb_same_clock.u_uart.data_q"));
+    for (const auto& edge : pipeline.edges)
+        CHECK_FALSE((edge.dest && edge.dest->hier_path.starts_with("xb_inputs.")));
+}
+
+TEST_CASE("CDC Connectivity: a child output landing on a slice of a parent bus is a plain path",
+          "[cdc][connectivity][hierarchy]") {
+    // An output port connected to a part-select was not mapped to its net,
+    // so a flop capturing the bus had no source. Passing bits through is
+    // not logic.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module ps_src(input logic i_clk, input logic [7:0] i_d, output logic [7:0] o_data);
+            always_ff @(posedge i_clk) o_data <= i_d;
+        endmodule
+        module ps_top(input logic clk_a, clk_b, input logic [7:0] d, output logic [15:0] q);
+            logic [15:0] bus;
+            ps_src u_bus(.i_clk(clk_a), .i_d(d), .o_data(bus[7:0]));
+            assign bus[15:8] = 8'h00;
+            always_ff @(posedge clk_b) q <= bus;
+        endmodule
+    )",
+                                                    "cdc_output_slice");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "ps_top.q") == std::vector<std::string>{"ps_top.u_bus.o_data"});
+    const auto* edge = findEdge(pipeline, "ps_top.u_bus.o_data", "ps_top.q");
+    REQUIRE(edge);
+    CHECK_FALSE(edge->has_comb_logic);
+}

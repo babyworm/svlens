@@ -22,7 +22,12 @@ namespace svlens {
 /// Every line slang starts with "error:" or "warning:" is printed with the
 /// "svlens <mode>: " prefix, the mode coming from args[0] ("svlens conn",
 /// "svlens metrics", ...; legacy names map to their mode, others to "svlens").
-/// A value option written "<option>=" with nothing after '=' is an error.
+/// Command-line mistakes read as in every mode's own parser: slang's "unknown
+/// command line argument '--x'" is "unknown option '--x' (see 'svlens help
+/// <mode>')", an option without its value "<option> requires a value", a
+/// value option written "<option>=" with nothing after '=' "<option> requires
+/// a non-empty value", a repeated one "<option> given more than once", and a
+/// filelist that cannot be read "-f '<path>': cannot open file[: <reason>]".
 class CompilationSession {
 public:
     CompilationSession() = default;

@@ -43,6 +43,41 @@ std::string emptyValueError(std::string_view option) {
     return std::string(option) + " requires a non-empty value";
 }
 
+std::string unknownOptionError(std::string_view option, std::string_view mode) {
+    const std::string help = mode.empty() ? std::string("svlens --help") : "svlens help " + std::string(mode);
+    return "unknown option '" + std::string(option) + "' (see '" + help + "')";
+}
+
+std::optional<std::string> cannotOpenReason(const std::string& path) {
+    namespace fs = std::filesystem;
+    // status() follows symlinks; "not found" covers a missing parent too
+    // ("dir/missing.yaml", "file/x"). Any other error is the reason the path
+    // cannot be opened (no search permission on a parent, a symlink loop).
+    std::error_code ec;
+    const auto status = fs::status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory)
+        return std::string();
+    if (ec)
+        return ec.message();
+    if (fs::is_directory(status))
+        return std::make_error_code(std::errc::is_a_directory).message();
+    if (::access(path.c_str(), R_OK) != 0)
+        return std::error_code(errno, std::generic_category()).message();
+    return std::nullopt;
+}
+
+std::string cannotOpenError(std::string_view option, std::string_view path, std::string_view reason) {
+    std::string message = std::string(option) + " '" + std::string(path) + "': cannot open file";
+    if (!reason.empty())
+        message += ": " + std::string(reason);
+    return message;
+}
+
+std::string inputFileError(std::string_view option, const std::string& path) {
+    const auto reason = cannotOpenReason(path);
+    return reason ? cannotOpenError(option, path, *reason) : std::string();
+}
+
 std::string outputDirectoryError(std::string_view dir, std::string_view reason) {
     return "cannot create output directory (-o) '" + std::string(dir) + "': " + std::string(reason);
 }

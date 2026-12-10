@@ -81,7 +81,7 @@ for mode in conn cdc metrics all; do
     expect "$mode" "--top requires a value" "$SV" -o out --top
     expect "$mode" "--top requires a value" --top -o out "$SV"
     # a slang option (forwarded) without its value
-    expect "$mode" "no value provided for argument '-I'" --top "$TOP" "$SV" -o out -I
+    expect "$mode" "-I requires a value" --top "$TOP" "$SV" -o out -I
 
     # empty value
     expect "$mode" "--top requires a non-empty value" --top= "$SV" -o out
@@ -90,7 +90,7 @@ for mode in conn cdc metrics all; do
     expect "$mode" "--output requires a non-empty value" --top "$TOP" "$SV" --output=
 
     # unknown option
-    expect "$mode" "unknown command line argument '--bogus-option'" --top "$TOP" "$SV" -o out --bogus-option
+    expect "$mode" "unknown option '--bogus-option' (see 'svlens help $mode')" --top "$TOP" "$SV" -o out --bogus-option
 
     # -o that cannot be a directory: checked before compiling (bad.sv does
     # not parse), and nothing is written
@@ -124,8 +124,8 @@ input_file() {
     expect "$mode" "$option requires a non-empty value" --top "$TOP" "$SV" -o out "$option" ""
     expect "$mode" "$option requires a value" --top "$TOP" "$SV" -o out "$option"
 }
-NOT_REGULAR="not a regular file (it is a directory)"
-NOT_BASELINE="is a directory, not a metrics_report.json file"
+NOT_REGULAR="cannot open file: Is a directory"
+NOT_BASELINE="cannot open file: Is a directory"
 for option in --waiver --expect --convention --user-rules --diff; do
     input_file conn "$option" "$NOT_REGULAR"
     input_file all "--conn-${option#--}" "$NOT_REGULAR"

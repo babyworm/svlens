@@ -58,8 +58,8 @@ run missing_sdc_value 255 "${MS[@]}" --sdc -o "$W/o"
 has missing_sdc_value err "--sdc requires a value"
 run typo 255 "${MS[@]}" -o "$W/o" --chek-protocol
 one_error_line typo
-# Worded as slang reports it in every mode (conn, metrics and all too).
-has typo err "svlens cdc: error: unknown command line argument '--chek-protocol'"
+# Worded the same in every mode (conn, metrics and all too).
+has typo err "svlens cdc: error: unknown option '--chek-protocol' (see 'svlens help cdc')"
 run bad_format 255 "${MS[@]}" -o "$W/o" --format xml
 one_error_line bad_format
 has bad_format err "invalid --format 'xml'"
@@ -184,7 +184,7 @@ mkdir -p "$W/a_dir"
 for opt in --sdc --clock-yaml --waiver --cdc-config; do
     run "dir_${opt#--}" 255 "${MS[@]}" -o "$W/dd" "$opt" "$W/a_dir"
     one_error_line "dir_${opt#--}"
-    has "dir_${opt#--}" err "$opt '$W/a_dir': not a regular file"
+    has "dir_${opt#--}" err "$opt '$W/a_dir': cannot open file: Is a directory"
 done
 [ ! -e "$W/dd/cdc_report.json" ] || fail "directory input wrote a report"
 : >"$W/empty_clock.yaml"

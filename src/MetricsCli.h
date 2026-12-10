@@ -299,6 +299,15 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         printMetricsError(conflict);
         return false;
     }
+    // Then the input file: missing or unreadable (a directory, no permission)
+    // is worded as in every mode, with the OS reason; its content is checked
+    // when the baseline is loaded.
+    if (!opts.baselineFile.empty()) {
+        if (const auto error = commoncli::inputFileError("--baseline", opts.baselineFile); !error.empty()) {
+            printMetricsError(error);
+            return false;
+        }
+    }
     if (!wantsJsonReport(opts)) {
         for (auto [flag, used] : {std::pair{"--emit-cones", opts.emitCones},
                                   std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {

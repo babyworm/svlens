@@ -2,15 +2,9 @@
 
 #include "CommonCli.h"
 #include "CdcRunnerUtils.h"
-#include "sv-cdccheck/filelist_parser.h"
-
-#include <slang/driver/Driver.h>
-#include <slang/util/OS.h>
 
 #include <iostream>
 #include <optional>
-#include <span>
-#include <string_view>
 #include <unordered_set>
 
 namespace {
@@ -29,49 +23,6 @@ const std::unordered_set<std::string>& cdcValueOptions() {
 const std::unordered_set<std::string>& repeatableCdcOptions() {
     static const std::unordered_set<std::string> kOptions = {"--sync-cell", "--glitch-free-mux-cell"};
     return kOptions;
-}
-
-// First command-line problem slang's driver would report for the arguments
-// cdc forwards to it (unknown option, missing value), without the "<program>:"
-// prefix and worded as CompilationSession words it for conn, metrics and all.
-// Filelists are expanded by CompilationSession, so -f/-F pairs are skipped here.
-std::optional<std::string> slangArgumentError(const std::vector<std::string>& compilationArgs) {
-    slang::driver::Driver driver;
-    driver.addStandardArgs();
-    std::vector<std::string_view> args;
-    for (size_t i = 1; i < compilationArgs.size(); ++i) {
-        if ((compilationArgs[i] == "-f" || compilationArgs[i] == "-F") && i + 1 < compilationArgs.size()) {
-            ++i;
-            continue;
-        }
-        // slang words a trailing "-U=" as "no value provided for argument
-        // '-U='"; report it as CompilationSession does for conn and metrics.
-        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(compilationArgs[i]); !bare.empty())
-            return "option '" + std::string(bare) + "' is missing its value";
-        args.push_back(compilationArgs[i]);
-    }
-    constexpr std::string_view program = "svlens cdc";
-    driver.cmdLine.setProgramName(program);
-    slang::CommandLine::ParseOptions options;
-    options.ignoreProgramName = true;
-    bool parsed = false;
-    {
-        // Option callbacks print warnings ("include directory 'x': No such
-        // file or directory"); CompilationSession prints them once, prefixed.
-        auto quiet = slang::OS::captureOutput();
-        parsed = driver.cmdLine.parse(std::span<const std::string_view>(args), options);
-    }
-    slang::OS::capturedStdout.clear();
-    slang::OS::capturedStderr.clear();
-    if (parsed)
-        return std::nullopt;
-    const auto errors = driver.cmdLine.getErrors();
-    if (errors.empty())
-        return std::string("invalid command line");
-    std::string message = errors.front();
-    if (message.starts_with(std::string(program) + ": "))
-        message.erase(0, program.size() + 2);
-    return message;
 }
 
 } // namespace
@@ -284,6 +235,19 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << conflict << "\n";
         return false;
     }
+    // The input files, in the order they are loaded, before any is read.
+    const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
+                                                                     {"--sdc", &opts.sdcFile},
+                                                                     {"--clock-yaml", &opts.clockYamlFile},
+                                                                     {"--waiver", &opts.waiverFile}};
+    for (const auto& [option, path] : inputFiles) {
+        if (path->empty())
+            continue;
+        if (const auto error = commoncli::inputFileError(option, *path); !error.empty()) {
+            std::cerr << "svlens cdc: error: " << error << "\n";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -318,12 +282,9 @@ int runCdcMain(int argc, char** argv) {
     }
     if (!cdccli::validateCdcOptions(opts))
         return commoncli::kToolErrorExit;
-    if (auto error = slangArgumentError(compilationArgs)) {
-        std::cerr << "svlens cdc: error: " << *error << "\n";
-        return commoncli::kToolErrorExit;
-    }
 
-    // Input files are checked before the (possibly long) compile.
+    // Input files are read before the (possibly long) compile, which then
+    // reports slang's own options as conn, metrics and all do.
     cdccli::CdcInputs inputs;
     if (!cdccli::loadCdcInputs(opts, inputs))
         return commoncli::kToolErrorExit;

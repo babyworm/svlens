@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,19 @@ bool looksLikeOption(std::string_view arg);
 std::string duplicateOptionError(std::string_view option); // "<option> given more than once"
 std::string missingValueError(std::string_view option);    // "<option> requires a value"
 std::string emptyValueError(std::string_view option);      // "<option> requires a non-empty value"
+// "unknown option '<option>' (see 'svlens help <mode>')"; `mode` is conn,
+// cdc, metrics or all, or empty for the root command ('svlens --help').
+std::string unknownOptionError(std::string_view option, std::string_view mode);
+// An input file named by `option`: "<option> '<path>': cannot open file" when
+// it does not exist, with ": <reason>" when it exists but cannot be read (a
+// directory, no permission, a symlink loop); "" when it can be opened for
+// reading. Nothing is opened, so a pipe (--baseline <(...)) stays unread.
+std::string inputFileError(std::string_view option, const std::string& path);
+// The parts of inputFileError: why `path` cannot be opened for reading
+// (std::nullopt: it can; "": it does not exist; else the OS reason), and the
+// message for it.
+std::optional<std::string> cannotOpenReason(const std::string& path);
+std::string cannotOpenError(std::string_view option, std::string_view path, std::string_view reason);
 // "cannot create output directory (-o) '<dir>': <reason>"
 std::string outputDirectoryError(std::string_view dir, std::string_view reason);
 // outputDirectoryError when `dir` cannot be a directory (it is a file, a

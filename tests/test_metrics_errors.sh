@@ -169,7 +169,7 @@ usage_case top_twice "--top given more than once" --top other
 usage_case format_bad "--format must be one of: json, md, all" --format xml
 usage_case roots_bad "--roots must be one of" --roots everything
 usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
-usage_case unknown_option "unknown command line argument '--no-such-option'" --no-such-option
+usage_case unknown_option "unknown option '--no-such-option' (see 'svlens help metrics')" --no-such-option
 echo "PASS: usage errors exit 255 before analysis"
 
 # ============================================================

@@ -289,6 +289,55 @@ TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "
     CHECK(commoncli::splitInlineValues({"--top=", "a.sv"}, mode("cdc").parse) == Args{"--top", "", "a.sv"});
 }
 
+TEST_CASE("CommonCli: one wording for unknown options and input files that cannot be read",
+          "[cli][common][wording]") {
+    CHECK(commoncli::unknownOptionError("--bogus", "cdc") == "unknown option '--bogus' (see 'svlens help cdc')");
+    CHECK(commoncli::unknownOptionError("--bogus", "all") == "unknown option '--bogus' (see 'svlens help all')");
+    CHECK(commoncli::unknownOptionError("--bogus", "") == "unknown option '--bogus' (see 'svlens --help')");
+    CHECK(commoncli::cannotOpenError("-f", "x.f", "") == "-f 'x.f': cannot open file");
+    CHECK(commoncli::cannotOpenError("-f", "x.f", "Is a directory") == "-f 'x.f': cannot open file: Is a directory");
+
+    namespace fs = std::filesystem;
+    // pid-suffixed: concurrent ctest runs on one host must not share it.
+    const auto dir = fs::temp_directory_path() / ("svlens_common_cli_inputs_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir / "adir");
+    std::ofstream(dir / "file") << "x";
+    fs::create_symlink("loop_b", dir / "loop_a");
+    fs::create_symlink("loop_a", dir / "loop_b");
+    auto path = [&](const char* name) { return (dir / name).string(); };
+
+    CHECK(commoncli::inputFileError("--waiver", path("file")).empty());
+    CHECK_FALSE(commoncli::cannotOpenReason(path("file")));
+    // Missing, also under a missing directory or a file: no reason to add.
+    for (const auto& missing : {path("missing.yaml"), path("nodir") + "/w.yaml", path("file") + "/w.yaml"}) {
+        CAPTURE(missing);
+        CHECK(commoncli::inputFileError("--waiver", missing) == "--waiver '" + missing + "': cannot open file");
+    }
+    // It exists but cannot be read: the OS reason.
+    CHECK(commoncli::inputFileError("--sdc", path("adir")) == "--sdc '" + path("adir") + "': cannot open file: Is a directory");
+    CHECK(commoncli::inputFileError("--sdc", path("loop_a")) ==
+          "--sdc '" + path("loop_a") + "': cannot open file: Too many levels of symbolic links");
+    if (::geteuid() != 0) { // root reads a mode-000 file
+        std::ofstream(dir / "locked") << "x";
+        fs::permissions(dir / "locked", fs::perms::none);
+        CHECK(commoncli::inputFileError("--baseline", path("locked")) ==
+              "--baseline '" + path("locked") + "': cannot open file: Permission denied");
+        fs::permissions(dir / "locked", fs::perms::owner_all);
+    }
+    // A pipe ("--baseline <(git show ...)") is checked without being read.
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    REQUIRE(::write(fds[1], "x", 1) == 1);
+    CHECK(commoncli::inputFileError("--baseline", "/dev/fd/" + std::to_string(fds[0])).empty());
+    char c = 0;
+    CHECK(::read(fds[0], &c, 1) == 1);
+    CHECK(c == 'x');
+    ::close(fds[0]);
+    ::close(fds[1]);
+    fs::remove_all(dir);
+}
+
 TEST_CASE("CommonCli: an output directory that cannot be created is found with the options",
           "[cli][common][wording]") {
     namespace fs = std::filesystem;

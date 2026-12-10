@@ -241,7 +241,7 @@ cmp -s "$W/bad_old_summary.json" "$W/bad_old/svlens_summary.json" || fail "an el
 # --- AM-R1: --top does not follow a slang option that lacks its value
 for opt in -I -f --timescale; do
     run "trail$opt" 255 all "${MS[@]}" -o "$W/trail" "$opt"
-    has "trail$opt" err "svlens all: error: no value provided for argument '$opt'"
+    all_error "trail$opt" "svlens all: error: $opt requires a value"
     lacks "trail$opt" err "'--top'"
 done
 absent "$W/trail"

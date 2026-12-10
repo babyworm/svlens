@@ -279,15 +279,17 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
         }
     }
 
-    // ifstream opens a directory on Linux and the read then throws an error
-    // that names neither the option nor the path; word it as cdc does.
+    // The input files, in the order they are loaded, before any is read: a
+    // missing or unreadable one (a directory, no permission) is worded as in
+    // every mode, with the OS reason.
     const std::pair<const char*, const std::string*> inputFiles[] = {
         {"--user-rules", &opts.userRulesFile}, {"--waiver", &opts.waiverFile},  {"--expect", &opts.expectFile},
         {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
     for (const auto& [option, path] : inputFiles) {
-        std::error_code ec;
-        if (!path->empty() && std::filesystem::is_directory(*path, ec)) {
-            printConnError(fmt::format("{} '{}': not a regular file (it is a directory)", option, *path));
+        if (path->empty())
+            continue;
+        if (const auto error = commoncli::inputFileError(option, *path); !error.empty()) {
+            printConnError(error);
             return false;
         }
     }

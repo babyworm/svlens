@@ -218,5 +218,6 @@ check_fixture "63_xor_uart_capture" "xor_uart_capture"
 check_fixture "64_xor_boundary_logic" "xor_boundary_logic"
 check_fixture "65_xor_comb_unsynced" "xor_comb_unsynced"
 check_fixture "66_xor_port_expr_sync" "xor_port_expr_sync"
+check_fixture "67_neg_struct_member_override" "struct_member_override"
 
 echo "=== All CDC golden tests passed ==="

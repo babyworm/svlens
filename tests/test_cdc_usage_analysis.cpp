@@ -1203,3 +1203,69 @@ TEST_CASE("CDC usage: a stage records the synchronous reset levels under which i
         CHECK(ffNamed(por, stage).copy_conditions.empty());
     }
 }
+
+TEST_CASE("CDC usage: a write to a struct member after the copy overrides the member",
+          "[cdc][sync][stages][usage]") {
+    // `s3 <= s2; s3.a <= 1'b0;` ties member a off as `s3[1] <= 1'b0` does,
+    // but the stage walk did not see member writes: s3 counted as a third
+    // stage (three_ff/3, no VIOLATION at --sync-stages 3) and the
+    // stage-transfer assertion claimed s3 == $past(s2). The same for a
+    // member copied from another flop.
+    constexpr const char* kDesigns = R"(
+        typedef struct packed { logic a; logic b; } mo_pair_t;
+        module mo_const (input logic clk_a, clk_b, input mo_pair_t d, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3.a <= 1'b0; end
+            assign q = s3;
+        endmodule
+        module mo_other (input logic clk_a, clk_b, input mo_pair_t d, e, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3, x;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) x <= e;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3 <= s2; s3.a <= x.a; end
+            assign q = s3;
+        endmodule
+        // Still a stage: the whole copy is the last write.
+        module mo_first (input logic clk_a, clk_b, input mo_pair_t d, output mo_pair_t q);
+            mo_pair_t a_q, s1, s2, s3;
+            always_ff @(posedge clk_a) a_q <= d;
+            always_ff @(posedge clk_b) begin s1 <= a_q; s2 <= s1; s3.a <= 1'b0; s3 <= s2; end
+            assign q = s3;
+        endmodule
+    )";
+    checkStageCount(kDesigns, "mo_const", 2);
+    checkStageCount(kDesigns, "mo_other", 2);
+    checkStageCount(kDesigns, "mo_first", 3);
+    for (const auto* top : {"mo_const", "mo_other"}) {
+        INFO(top);
+        StagePipeline run(kDesigns, top, 2);
+        CHECK_FALSE(ffNamed(run, std::string(top) + ".s3").plain_capture);
+    }
+}
+
+TEST_CASE("CDC usage: a stage in a block that writes many flops is walked to its end", "[cdc][sync][stages][usage]") {
+    // A flop's walk visited every statement of its block, the writes of
+    // every other flop included, and gave up at its step limit: s3 below,
+    // copied in a 1000-iteration loop next to 100 other flops, was no stage
+    // (two_ff/2), and a 2000-flop case statement took 30 s against 0.4 s.
+    // A flop's walk now visits only the statements of each statement list
+    // and case statement that may write it.
+    std::string sv = "module wide_loop(input logic clk_a, clk_b, input logic [99:0] d, output logic q);\n"
+                     "    logic a_q, s1, s2, s3;\n";
+    for (int k = 0; k < 100; ++k)
+        sv += "    logic f" + std::to_string(k) + ";\n";
+    sv += "    always_ff @(posedge clk_a) a_q <= d[0];\n"
+          "    always_ff @(posedge clk_b) begin\n"
+          "        s1 <= a_q;\n"
+          "        s2 <= s1;\n"
+          "        for (int i = 0; i < 1000; i++) begin\n"
+          "            s3 <= s2;\n";
+    for (int k = 0; k < 100; ++k)
+        sv += "            f" + std::to_string(k) + " <= d[" + std::to_string(k) + "];\n";
+    sv += "        end\n"
+          "    end\n"
+          "    assign q = s3;\n"
+          "endmodule\n";
+    checkStageCount(sv, "wide_loop", 3);
+}

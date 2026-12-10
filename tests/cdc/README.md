@@ -203,20 +203,22 @@ where the cautions are Ac_cdc03 reconvergence (multiple bits across
 the same domain pair, identical handling to fixture 23). The
 underlying data-path tracing remains end-to-end correct.
 
-## Stage counting and stage-transfer assertions (53-62)
+## Stage counting and stage-transfer assertions (53-62, 67)
 
 A flop is a synchronizer stage only if, on every pass through its always
 block outside its recognized asynchronous reset branch, every bit is
 written, the last write to each bit copies the same bits of the previous
 stage unchanged or sets a constant, and every bit is copied on some pass.
-Case items (with their default) and loops with constant bounds are walked;
-anything else that may write the flop (a dynamic loop, a break, a user task)
-makes it no stage. The stage-transfer assertion (`--emit-sva`) checks the
-counted chain on the clock edges where a 1-bit synchronous reset or clear is
-inactive (the antecedent before `|=>`); a condition it cannot state (a case
-item, a multi-bit test, a signal the block writes, another event of the
-sensitivity list such as `por_n`) shortens the assertion, and its id keeps
-the chain's `_<N>ff`.
+A write to a packed struct member writes the member's bits: a constant ties
+them off, any other value is not the stage's copy. Case items (with their
+default) and loops with constant bounds are walked; anything else that may
+write the flop (a dynamic loop, a break, a user task) makes it no stage. The
+stage-transfer assertion (`--emit-sva`) checks the counted chain on the
+clock edges where a 1-bit synchronous reset or clear is inactive (the
+antecedent before `|=>`); a condition it cannot state (a case item, a
+multi-bit test, a signal the block writes with a blocking assignment,
+another event of the sensitivity list such as `por_n`) shortens the
+assertion, and its id keeps the chain's `_<N>ff`.
 
 | Fixture | Pattern |
 |---------|---------|
@@ -230,6 +232,7 @@ the chain's `_<N>ff`.
 | `60_neg_last_write_override` | `s3 <= s2; s3[0] <= 1'b0;`: the last write wins, s3 is no stage (two_ff/2, no `s3 == $past(s2)`). |
 | `61_case_loop_sync_chain` | Stages written in a case statement and a constant-bound for loop: n_ff/4, stages 1-2 asserted (labels check). |
 | `62_case_loop_missing_sync` | Flops written only in a case item or a loop are found: 2 VIOL (used to be 0 crossings). |
+| `67_neg_struct_member_override` | `s3 <= s2; s3.a <= 1'b0;` on a packed struct: the member write overrides its bits as a bit select does, s3 is no stage (two_ff/2, no `s3 == $past(s2)`; used to be three_ff/3). |
 
 `18_internal_reset_cdc` and `30_neg_ac_cdc06_synced_reset` pin the
 `por_n` case: their 2-FF chain under an asynchronous control svlens does
@@ -256,7 +259,7 @@ front of a synchronizer is an Ac_cdc02 CAUTION.
 
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 67 onwards).
+1. Pick the next free number `NN` (currently 68 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <set>
@@ -232,9 +233,9 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     });
 }
 
-// Collect variable names assigned in a statement (the FF registers) with fanin info
-static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<std::string>& vars,
-                                std::vector<FFAssignInfo>& assign_infos, const std::vector<std::string>& guards) {
+// Collect the assignments of a statement (the FF registers) with fanin info
+static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<FFAssignInfo>& assign_infos,
+                                const std::vector<std::string>& guards) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
@@ -250,11 +251,9 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentTargets(assignment, [&vars, &assign_infos, &guards, &memberPath, memberWidth](
+                splitAssignmentTargets(assignment, [&assign_infos, &guards, &memberPath, memberWidth](
                                                        std::string lhs_name, std::vector<std::string> rhs_signals,
                                                        const slang::ast::Expression&, const slang::ast::Expression*) {
-                    if (std::find(vars.begin(), vars.end(), lhs_name) == vars.end())
-                        vars.push_back(lhs_name);
                     FFAssignInfo info;
                     info.lhs_name = std::move(lhs_name);
                     info.rhs_signals = std::move(rhs_signals);
@@ -268,19 +267,19 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
         }
         case slang::ast::StatementKind::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignedVars(timed.stmt, vars, assign_infos, guards);
+            collectAssignedVars(timed.stmt, assign_infos, guards);
             break;
         }
         case slang::ast::StatementKind::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignedVars(block.body, vars, assign_infos, guards);
+            collectAssignedVars(block.body, assign_infos, guards);
             break;
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
             for (auto* child : list.list)
                 if (child)
-                    collectAssignedVars(*child, vars, assign_infos, guards);
+                    collectAssignedVars(*child, assign_infos, guards);
             break;
         }
         case slang::ast::StatementKind::Conditional: {
@@ -288,9 +287,9 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
             auto conditionalGuards = guards;
             for (const auto& condition : cond.conditions)
                 collectReferencedSignals(*condition.expr, conditionalGuards);
-            collectAssignedVars(cond.ifTrue, vars, assign_infos, conditionalGuards);
+            collectAssignedVars(cond.ifTrue, assign_infos, conditionalGuards);
             if (cond.ifFalse)
-                collectAssignedVars(*cond.ifFalse, vars, assign_infos, conditionalGuards);
+                collectAssignedVars(*cond.ifFalse, assign_infos, conditionalGuards);
             break;
         }
         case slang::ast::StatementKind::Case: {
@@ -302,16 +301,16 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<s
                     if (expr)
                         collectReferencedSignals(*expr, caseGuards);
             for (const auto& item : caseStmt.items)
-                collectAssignedVars(*item.stmt, vars, assign_infos, caseGuards);
+                collectAssignedVars(*item.stmt, assign_infos, caseGuards);
             if (caseStmt.defaultCase)
-                collectAssignedVars(*caseStmt.defaultCase, vars, assign_infos, caseGuards);
+                collectAssignedVars(*caseStmt.defaultCase, assign_infos, caseGuards);
             break;
         }
         case slang::ast::StatementKind::ForLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForLoopStatement>().body, vars, assign_infos, guards);
+            collectAssignedVars(stmt.as<slang::ast::ForLoopStatement>().body, assign_infos, guards);
             break;
         case slang::ast::StatementKind::ForeachLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForeachLoopStatement>().body, vars, assign_infos, guards);
+            collectAssignedVars(stmt.as<slang::ast::ForeachLoopStatement>().body, assign_infos, guards);
             break;
         default: break;
     }
@@ -400,6 +399,7 @@ using PassCondition = std::optional<SignalLevel>;
 struct CapturePass {
     std::vector<PassCondition> conditions;
     PassBits bits;
+    bool operator==(const CapturePass&) const = default;
 };
 
 static void writeBits(PassBits& state, const BitIntervals& written, BitIntervals PassBits::*kind) {
@@ -525,13 +525,26 @@ static std::vector<std::string> blockingWriteRoots(const slang::ast::Statement& 
 class StatementWrites {
 public:
     bool mayChange(const slang::ast::Statement& stmt, std::string_view root) {
-        auto [entry, added] = cache_.try_emplace(&stmt);
-        if (added) {
-            Collector collector;
-            stmt.visit(collector);
-            entry->second = {std::move(collector.written), collector.any};
-        }
-        return entry->second.any || entry->second.written.contains(root);
+        const auto& facts = factsOf(stmt);
+        return facts.any || facts.written.contains(root);
+    }
+
+    // The statements of a statement list, or the item statements of a case
+    // statement, that may change `root`, in order. Indexed once per list or
+    // case statement, so in a block that writes many flops a flop's walk
+    // visits only the statements that may write it.
+    std::vector<const slang::ast::Statement*> changing(const slang::ast::Statement& owner, std::string_view root) {
+        const auto& index = indexOf(owner);
+        static const std::vector<size_t> kNone;
+        const auto own = index.by_root.find(root);
+        const auto& positions = own != index.by_root.end() ? own->second : kNone;
+        std::vector<size_t> merged;
+        std::merge(positions.begin(), positions.end(), index.any.begin(), index.any.end(), std::back_inserter(merged));
+        std::vector<const slang::ast::Statement*> statements;
+        statements.reserve(merged.size());
+        for (const auto position : merged)
+            statements.push_back(index.children[position]);
+        return statements;
     }
 
 private:
@@ -539,6 +552,48 @@ private:
         std::unordered_set<std::string_view> written;
         bool any = false;
     };
+    struct Index {
+        std::vector<const slang::ast::Statement*> children;
+        std::unordered_map<std::string_view, std::vector<size_t>> by_root; // root -> positions writing it
+        std::vector<size_t> any;                                           // positions that may change anything
+    };
+
+    const Facts& factsOf(const slang::ast::Statement& stmt) {
+        auto [entry, added] = cache_.try_emplace(&stmt);
+        if (added) {
+            Collector collector;
+            stmt.visit(collector);
+            entry->second = {std::move(collector.written), collector.any};
+        }
+        return entry->second;
+    }
+
+    const Index& indexOf(const slang::ast::Statement& owner) {
+        auto [entry, added] = index_.try_emplace(&owner);
+        auto& index = entry->second;
+        if (!added)
+            return index;
+        if (owner.kind == slang::ast::StatementKind::List) {
+            for (const auto* child : owner.as<slang::ast::StatementList>().list)
+                if (child)
+                    index.children.push_back(child);
+        } else if (owner.kind == slang::ast::StatementKind::Case) {
+            for (const auto& item : owner.as<slang::ast::CaseStatement>().items)
+                if (item.stmt)
+                    index.children.push_back(item.stmt);
+        }
+        for (size_t position = 0; position < index.children.size(); ++position) {
+            // factsOf may rehash cache_, but its references stay valid.
+            const auto& facts = factsOf(*index.children[position]);
+            if (facts.any) {
+                index.any.push_back(position);
+                continue;
+            }
+            for (const auto written : facts.written)
+                index.by_root[written].push_back(position);
+        }
+        return index;
+    }
     class Collector : public slang::ast::ASTVisitor<Collector, true, true> {
     public:
         std::unordered_set<std::string_view> written;
@@ -592,6 +647,7 @@ private:
         int loops_ = 0;
     };
     std::unordered_map<const slang::ast::Statement*, Facts> cache_;
+    std::unordered_map<const slang::ast::Statement*, Index> index_;
 };
 
 // A statement the pass walk does not model changes a flop only when it
@@ -672,8 +728,8 @@ private:
                 return walk(block.body, passes);
             }
             case SK::List:
-                for (const auto* child : stmt.as<slang::ast::StatementList>().list)
-                    if (child && !walk(*child, passes))
+                for (const auto* child : writes_.changing(stmt, root_))
+                    if (!walk(*child, passes))
                         return false;
                 return true;
             case SK::Conditional:
@@ -704,8 +760,11 @@ private:
         splitAssignmentTargets(assignment, [&](std::string lhs_name, std::vector<std::string> rhs_signals,
                                                const slang::ast::Expression& target,
                                                const slang::ast::Expression* rhs) {
-            if (lhs_name != var_)
+            if (lhs_name != var_) {
+                if (lhs_name.size() > var_.size() && lhs_name.starts_with(var_) && lhs_name[var_.size()] == '.')
+                    assignMember(target, rhs ? *rhs : assignment.right(), assignment.isCompound(), passes);
                 return;
+            }
             const auto bits = targetBits(target, eval_);
             if (bits.empty()) {
                 for (auto& pass : passes)
@@ -724,6 +783,63 @@ private:
             for (auto& pass : passes)
                 writeBits(pass.bits, bits, kind);
         });
+    }
+
+    // A write to a member of the flop (`s3.a <= 1'b0` after `s3 <= s2`)
+    // overrides the member's bits, as a bit select does: a constant ties
+    // them off, and any other value is not the stage's copy (it is the
+    // member's own fanin, not the flop's). A member svlens cannot place in
+    // the flop's bits (an unpacked struct, a dynamic index, a member of a
+    // member flop) may have changed any bit.
+    void assignMember(const slang::ast::Expression& target, const slang::ast::Expression& value, bool compound,
+                      std::vector<CapturePass>& passes) {
+        const auto bits = var_.find('.') == std::string::npos ? memberBits(target) : BitIntervals{};
+        if (bits.empty()) {
+            for (auto& pass : passes)
+                writeAnyBit(pass.bits);
+            return;
+        }
+        const auto kind = !compound && value.eval(eval_) ? &PassBits::constant : &PassBits::computed;
+        for (auto& pass : passes)
+            writeBits(pass.bits, bits, kind);
+    }
+
+    // The bits of the flop that `target` (a packed struct member of it, or a
+    // constant select of one) names; empty when svlens cannot place them.
+    BitIntervals memberBits(const slang::ast::Expression& target) {
+        using EK = slang::ast::ExpressionKind;
+        switch (target.kind) {
+            case EK::NamedValue:
+                if (!target.type || !target.type->isIntegral())
+                    return {};
+                return {{0, static_cast<int64_t>(target.type->getBitWidth())}};
+            case EK::MemberAccess: {
+                const auto& access = target.as<slang::ast::MemberAccessExpression>();
+                const auto outer = memberBits(access.value());
+                if (outer.size() != 1 || access.member.kind != slang::ast::SymbolKind::Field || !access.value().type ||
+                    !access.value().type->isIntegral() || !target.type || !target.type->isIntegral())
+                    return {};
+                const auto low =
+                    outer[0].first + static_cast<int64_t>(access.member.as<slang::ast::FieldSymbol>().bitOffset);
+                return {{low, low + static_cast<int64_t>(target.type->getBitWidth())}};
+            }
+            case EK::ElementSelect:
+            case EK::RangeSelect: {
+                // constantBitSpan places the select in the member it selects from.
+                const slang::ast::Expression* member = &target;
+                while (member->kind == EK::ElementSelect || member->kind == EK::RangeSelect)
+                    member = member->kind == EK::ElementSelect
+                                 ? &member->as<slang::ast::ElementSelectExpression>().value()
+                                 : &member->as<slang::ast::RangeSelectExpression>().value();
+                const auto outer = memberBits(*member);
+                const auto span = constantBitSpan(target, &eval_);
+                if (outer.size() != 1 || !span)
+                    return {};
+                return {{outer[0].first + span->lsb, outer[0].first + span->lsb + span->width}};
+            }
+            default:
+                return {};
+        }
     }
 
     // Adds a decision to a pass; false when it contradicts one the pass
@@ -759,10 +875,17 @@ private:
             out.push_back(CapturePass{pass.conditions, *first});
             return true;
         }
+        // Passes that took the same decisions and leave the flop the same
+        // are one pass.
         for (auto& branch : branches)
-            for (auto& taken : branch)
+            for (auto& taken : branch) {
+                if (std::find(out.begin(), out.end(), taken) != out.end())
+                    continue;
                 out.push_back(std::move(taken));
-        return out.size() <= kMaxPasses;
+                if (out.size() > kMaxPasses)
+                    return false;
+            }
+        return true;
     }
 
     // `stmt` run from `pass` after `decision`; empty when the decision
@@ -822,18 +945,25 @@ private:
         return true;
     }
 
-    // A case statement: each item, then the default or, without one, the
-    // pass on which no item matches and nothing is written.
+    // A case statement: each item that may change the flop, then the
+    // default or, without one, the pass on which no item matches and nothing
+    // is written. The items that cannot change the flop leave it as it is:
+    // one pass for all of them.
     bool caseStatement(const slang::ast::CaseStatement& stmt, std::vector<CapturePass>& passes) {
         if (const auto [taken, known] = stmt.getKnownBranch(eval_); known)
             return !taken || walk(*taken, passes);
+        const auto changing = writes_.changing(stmt, root_);
+        const bool defaultChanges = stmt.defaultCase && writes_.mayChange(*stmt.defaultCase, root_);
+        const bool holds = changing.size() < stmt.items.size() || !defaultChanges;
         std::vector<CapturePass> out;
         for (const auto& pass : passes) {
             std::vector<std::vector<CapturePass>> branches;
-            for (const auto& item : stmt.items)
-                if (!branch(pass, std::nullopt, item.stmt, branches))
+            for (const auto* item : changing)
+                if (!branch(pass, std::nullopt, item, branches))
                     return false;
-            if (!branch(pass, std::nullopt, stmt.defaultCase, branches) || !join(pass, branches, out))
+            if (defaultChanges && !branch(pass, std::nullopt, stmt.defaultCase, branches))
+                return false;
+            if ((holds && !branch(pass, std::nullopt, nullptr, branches)) || !join(pass, branches, out))
                 return false;
         }
         passes = std::move(out);
@@ -1188,6 +1318,13 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
                            std::vector<FFClassificationError>& errors) {
+    // The scope's variables by name, for the flops' widths (the first of a
+    // name, as a scan of the members finds it).
+    std::unordered_map<std::string_view, const slang::ast::VariableSymbol*> variables;
+    for (auto& sm : scope.members())
+        if (sm.kind == slang::ast::SymbolKind::Variable)
+            variables.emplace(sm.name, &sm.as<slang::ast::VariableSymbol>());
+
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
@@ -1358,8 +1495,17 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             std::vector<std::string> unstated;
             StatementWrites statementWrites;
             if (inner_stmt) {
-                collectAssignedVars(*inner_stmt, assigned_vars, assign_infos, {});
+                collectAssignedVars(*inner_stmt, assign_infos, {});
                 unstated = blockingWriteRoots(*inner_stmt);
+            }
+            // The assignments to each variable, in order; the variables in
+            // the order of their first assignment.
+            std::unordered_map<std::string_view, std::vector<const FFAssignInfo*>> infos_by_var;
+            for (const auto& info : assign_infos) {
+                auto& infos = infos_by_var[info.lhs_name];
+                if (infos.empty())
+                    assigned_vars.push_back(info.lhs_name);
+                infos.push_back(&info);
             }
             for (const auto& ev : events)
                 if (!ev.signal_path.empty() && ev.signal_path != sens.clock_path)
@@ -1404,44 +1550,39 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // Width feeds the wide-bus-CDC rule (Ac_cdc04) in
                     // sync_verifier.
                     const slang::ast::VariableSymbol* varSymbol = nullptr;
-                    for (auto& sm : scope.members()) {
-                        if (sm.kind != slang::ast::SymbolKind::Variable) continue;
-                        if (std::string(sm.name) != var_name) continue;
-                        auto& var = sm.as<slang::ast::VariableSymbol>();
-                        varSymbol = &var;
-                        ff->location = var.location;
-                        ff->declared_path = var.getHierarchicalPath();
-                        auto& type = var.getType();
+                    if (const auto var = variables.find(var_name); var != variables.end()) {
+                        varSymbol = var->second;
+                        ff->location = varSymbol->location;
+                        ff->declared_path = varSymbol->getHierarchicalPath();
+                        auto& type = varSymbol->getType();
                         if (type.isIntegral()) {
                             ff->width = static_cast<int>(type.getBitWidth());
                         }
-                        break;
                     }
+                    const auto& var_infos = infos_by_var[var_name];
                     if (ff->declared_path.empty()) {
-                        for (const auto& ai : assign_infos) {
-                            if (ai.lhs_name == var_name && !ai.declared_path.empty()) {
-                                ff->declared_path = ai.declared_path;
-                                ff->width = ai.lhs_width;
+                        for (const auto* ai : var_infos) {
+                            if (!ai->declared_path.empty()) {
+                                ff->declared_path = ai->declared_path;
+                                ff->width = ai->lhs_width;
                                 break;
                             }
                         }
                     }
 
                     // Populate fanin_signals from all assignments to this variable
-                    for (auto& ai : assign_infos) {
-                        if (ai.lhs_name == var_name) {
-                            for (auto& rhs : ai.rhs_signals) {
-                                if (std::find(ff->fanin_signals.begin(),
-                                              ff->fanin_signals.end(),
-                                              rhs) == ff->fanin_signals.end()) {
-                                    ff->fanin_signals.push_back(rhs);
-                                }
+                    for (const auto* ai : var_infos) {
+                        for (auto& rhs : ai->rhs_signals) {
+                            if (std::find(ff->fanin_signals.begin(),
+                                          ff->fanin_signals.end(),
+                                          rhs) == ff->fanin_signals.end()) {
+                                ff->fanin_signals.push_back(rhs);
                             }
-                            for (const auto& guard : ai.guard_signals) {
-                                if (std::find(ff->capture_conditions.begin(), ff->capture_conditions.end(), guard) ==
-                                    ff->capture_conditions.end())
-                                    ff->capture_conditions.push_back(guard);
-                            }
+                        }
+                        for (const auto& guard : ai->guard_signals) {
+                            if (std::find(ff->capture_conditions.begin(), ff->capture_conditions.end(), guard) ==
+                                ff->capture_conditions.end())
+                                ff->capture_conditions.push_back(guard);
                         }
                     }
                     // Mark that the always_ff body was walked. If

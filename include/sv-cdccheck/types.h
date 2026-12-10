@@ -168,10 +168,10 @@ struct FFNode {
     // synchronous reset or clear `srst` sets to a constant. One empty
     // alternative (the default): every edge outside the asynchronous reset.
     // No alternative: svlens cannot state when (a case item, a multi-bit or
-    // compound condition, a signal the block itself writes, or another
-    // event of its sensitivity list, such as an asynchronous reset svlens
-    // does not recognize by name, selects the copy), so no stage-transfer
-    // assertion covers this flop.
+    // compound condition, a signal the block writes with a blocking
+    // assignment, or another event of its sensitivity list, such as an
+    // asynchronous reset svlens does not recognize by name, selects the
+    // copy), so no stage-transfer assertion covers this flop.
     std::vector<std::vector<SignalLevel>> copy_conditions{{}};
     // Stages of a self-shift register synchronizer (`q <= {q[N-2:0], d}`,
     // per-element `q[i] <= q[i-1]`, or the reverse direction): N when it

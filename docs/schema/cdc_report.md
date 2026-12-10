@@ -4,18 +4,27 @@ This document records the **stable-now** Phase 1B contract.
 Additional confidence / rationale fields remain provisional until CDC analytical-trust
 milestones freeze them.
 
+`svlens cdc --format json` (or `all`) writes this file. svlens cdc analyzes
+only the design hierarchy under `--top`; flops, clocks and crossings of other
+modules in the sources are not reported.
+
 ## Top-level keys
 - `summary`
 - `domains`
 - `reset_usage`
 - `crossings`
+- `unused_waivers` -- waiver-file entries that matched no crossing (always
+  present; `[]` when none)
 
 ## `summary`
-- `violations`
-- `cautions`
-- `conventions`
-- `info`
-- `waived`
+- `violations` -- crossings with category `VIOLATION`
+- `cautions` -- crossings with category `CAUTION`
+- `conventions` -- crossings with category `CONVENTION`
+- `info` -- crossings with category `INFO`
+- `waived` -- crossings with category `WAIVED`
+
+The exit code is `violations` (plus `cautions` with `--strict`), capped at
+254; see [`cli-help.md`](../cli-help.md#exit-codes).
 
 ## `domains[*]`
 - `name`
@@ -85,6 +94,28 @@ milestones freeze them.
   4,096-node bound; candidate muxes or FF ancestors may be missing from this
   record.
 
+## `reset_usage[*].conditional_muxes[*]`
+- `output`, `input0`, `input1`, `select` -- hierarchical port paths of the mux
+- optional `selected_input` -- `0` or `1` when the selector is known at
+  elaboration
+- optional `input0_source`, `input1_source`, `select_source`
+- optional `input0_dependencies`, `input1_dependencies`,
+  `select_dependencies`
+- optional `input0_candidate_ffs`, `input1_candidate_ffs`
+
+## `reset_usage[*].conditional_muxes[*].input0_candidate_ffs[*]`
+- `path` -- hierarchical FF path
+- optional `domain` -- the FF's clock domain, when known
+- optional `inverted` -- inversion parity from the FF output to the mux input
+- optional `inversion_ambiguous` -- `true` in place of `inverted` when both
+  parities reach the FF
+
+## `reset_usage[*].conditional_muxes[*].input1_candidate_ffs[*]`
+- `path`
+- optional `domain`
+- optional `inverted`
+- optional `inversion_ambiguous`
+
 This is a sink-side reset inventory with limited registered-driver and mux
 topology evidence. It does not trace the full reset tree or classify all
 reset-domain crossings.
@@ -102,9 +133,13 @@ Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
-- `id`
+- `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
+  records read `VIOLATION-CLKMUX-<n>`). Waived crossings are renumbered
+  `WAIVED-<n>`; their former id is in `waiver.original_id`.
 - `source` -- for `Ac_cdc09` clock-as-data cautions, the resolved hierarchical
-  clock-net path when available, rather than an unscoped leaf name
+  clock-net path when available, rather than an unscoped leaf name. For
+  `Ac_cdc05` clock-mux records, the hierarchical clock net driven by the mux;
+  `source_domain` is then empty and `rationale` explains the finding.
 - `dest`
 - `source_domain`
 - `dest_domain`
@@ -117,20 +152,74 @@ unresolved; a selected bit does not establish timing or mode safety.
   synchronized or that source data is stable when captured. A conditional
   wide-bus async crossing can carry an `Ac_cdc08` recommendation while
   remaining a `VIOLATION`.
-- `path`
-- `category`
-- `severity`
-- `sync_type`
-- `rule`
+- `path` -- list of the combinational signals between source and
+  destination (`[]` for a direct flop-to-flop connection)
+- `category` -- `VIOLATION`, `CAUTION`, `CONVENTION`, `INFO`, or `WAIVED`
+- `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
+  keeps its severity.
+- `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
+- optional `sync_stages` -- integer; counted synchronizer stages. Stage 1 is
+  the recognized capture flop. Stage 2 is a flop on the destination clock
+  that the capture flop feeds directly, with no logic in between, whose data
+  is the capture flop alone (an `if` enable or a `case` selector aside). It
+  forms the recognized pair with the capture flop and need not be a plain
+  copy: it may be enabled, written in `case` items, or read only part of the
+  capture flop, and the capture flop may also feed other flops (that makes
+  the crossing an `Ac_cdc05` CAUTION). Each further stage (3 and up) is a
+  flop on the destination clock, fed directly by the previous stage at the
+  same width, with the previous stage driving no other flop, that is a plain
+  copy of it: on every pass through its always block, outside the branch its
+  recognized asynchronous reset runs, every bit is written; the last write to
+  each bit either copies the same bits of the previous stage unchanged or
+  sets a constant; and every bit is copied on some pass. The last write
+  wins: `s3 <= s2; s3[0] <= 1'b0;` is not a stage, and neither is
+  `s3 <= s2; s3.a <= 1'b0;` (a write to a packed struct member writes that
+  member's bits). svlens follows if/else, case items (with their default;
+  without one, the pass on which no item matches writes nothing), constant
+  conditions, for loops with constant start, stop and step, and foreach loops
+  over fixed ranges (up to 1024 iterations). A loop svlens cannot count,
+  break/continue/return/disable, or a user task or function called as a
+  statement makes the flop no stage; system tasks such as `$display` do not.
+  A flop left out of its recognized asynchronous reset branch still counts
+  (it holds only during that reset). A flop left out of a synchronous reset
+  or clear branch holds like an enabled flop and does not count. A
+  synchronous reset or clear to a constant in the stage's own writes is
+  allowed. A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`)
+  as the capture flop counts its N elements only when nothing but the
+  element shifted out last is read; the flop after it may then be one
+  element wide. A deserializer read in parallel, an enabled shift, XOR/LFSR
+  feedback or a shift register that is itself a port counts 2. From stage 3
+  on, an enabled flop, an observer flop on one bit of the synchronized
+  value, and an edge detector's delay flop are not stages. `--sync-stages N`
+  compares against this count. Present only when a chain was counted; absent
+  for `none`, `sync_cell` and `mux_sync`. `sync_type` and `sync_stages`
+  always agree for flop chains, including the `Ac_cdc12` quasi-static hint
+  record.
+- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc12`, or a convention rule).
+  When `--sync-stages` makes a short chain a VIOLATION, `rule` keeps a more
+  specific rule the crossing already had (`Ac_cdc02`, `Ac_cdc03`,
+  `Ac_cdc04`, ...); `Ac_cdc01` is used only when none applies. The
+  recommendation then starts with `[Ac_cdc01] Synchronizer has N stages but M
+  are required (--sync-stages M); ...`. An `Ac_cdc12` quasi-static hint record
+  repeats the crossing's `sync_type` and `sync_stages`, but `--sync-stages`
+  never makes it a VIOLATION; the crossing's own record carries the
+  requirement.
 - `recommendation` -- for an unsynchronized multi-bit async crossing, this points to a
   coherent bus-transfer scheme rather than independent per-bit 2FFs; it does
   not verify a bundled-data hold interval, Gray constraints, or FIFO protocol.
   For a single-bit unsynchronized crossing, it asks for clock-relationship and
   signal-semantics review before suggesting a level synchronizer or event
   transfer; neither capture assumptions nor mode-dependent timing are proven.
+  When combinational logic (including an `assign` alias) feeds a crossing
+  that has no synchronizer, the crossing stays an `Ac_cdc01` VIOLATION with
+  severity `high`, and its recommendation ends with `[Ac_cdc02, Ac_glitch01]
+  combinational logic also feeds this crossing: register the value in the
+  source domain before synchronizing it`. Only logic in front of a
+  recognized synchronizer makes an `Ac_cdc02` CAUTION.
 - `relationship` -- one of `asynchronous`, `inferred_asynchronous`,
-  `synchronous_same`, `divided`, `phase_offset`,
-  `physically_exclusive`, `logically_exclusive`, `gated`. An exclusive label
+  `same_source`, `divided`, `physically_exclusive`, `logically_exclusive`,
+  `gated`, or `not_applicable` (single-clock records such as `Ac_cdc05`
+  clock-mux findings). Never empty. An exclusive label
   by itself leaves an unsynchronized crossing at `CAUTION`; it is not a CDC
   waiver or proof that data cannot be captured across a mode change.
 - `rationale` -- human-readable string explaining why the relationship
@@ -156,21 +245,41 @@ unresolved; a selected bit does not establish timing or mode safety.
   either matched clock name resolves to multiple sources. No numeric bound
   is selected in that case. STA must resolve exception applicability and
   precedence, especially alongside false paths or clock groups.
-- optional `source_file`, `source_line`, `source_column`, `dest_file`,
-  `dest_line`, `dest_column` -- FF declaration locations when known
+- optional `source_file`, `source_line`, `source_column` -- source FF
+  declaration location when known (`source_file` is relative to the
+  directory svlens ran in when the file is below it)
+- optional `dest_file`, `dest_line`, `dest_column` -- destination FF
+  declaration location when known
+- optional `waiver` -- present only on `WAIVED` crossings; see below
 - optional `sva_assertion_id` -- emitted only when `--emit-sva` successfully
   writes an assertion for this crossing. It is the first assertion label in
-  the generated SVA file (2FF/3FF stage transfer takes precedence when both
-  styles apply).
+  the generated SVA file (flop-chain (`_<N>ff`) stage transfer takes
+  precedence when both styles apply).
 - optional `sva_assertion_ids` -- emitted when more than one assertion is
   written for the crossing; ordered stage-transfer, FIFO Gray encoding,
   FIFO no-step, req/ack ACK contract, then req/ack-data hold contract when applicable.
   Every label appears in the SVA file.
 
-A 2FF/3FF stage-transfer assertion requires equal widths between adjacent
-receiving FFs and no observed non-reset guard on a receiving stage. An FF
-with an enable can remain structurally classified as `two_ff` or `three_ff`
-without an unconditional stage-transfer assertion or JSON assertion ID.
+A flop-chain stage-transfer assertion (`cdc_<id>_<N>ff`, for `two_ff`,
+`three_ff` or `n_ff`) is labelled with N equal to `sync_stages`. It checks
+each counted stage up to the first one that is not a pure capture (an
+enable, logic on the data, a later write overriding part of the copy: a
+bit, a slice or a packed struct member), whose copy condition svlens cannot
+state (a case item, a multi-bit or compound test, a signal the block writes
+with a blocking assignment, or another event of the sensitivity list such
+as an asynchronous control not recognized as a reset, e.g. `por_n`), or
+that changes width or fans out. At least two stages must be asserted.
+Stages under a 1-bit synchronous reset or clear are checked on the clock
+edges where it is inactive, using an antecedent sampled at the edge:
+`!srst |=> (s2 == $past(s1) && s3 == $past(s2))` (`1'b1 |=> ...` when every
+stage copies on every edge). The recognized asynchronous reset stays a
+`disable iff`. An assertion that checks fewer stages than the chain has
+carries the comment `// Checks stages 1-K of this N-stage chain: stage K+1
+cannot be stated as a plain transfer (...)` above it in the SVA file, and its
+id keeps the chain's `_<N>ff`. A chain under an asynchronous control svlens
+does not recognize as a reset gets no stage-transfer assertion. A stage that
+cannot be stated keeps its structural `two_ff`/`three_ff`/`n_ff`
+classification, and the stages before it keep their assertion.
 The absence of an observed guard is not a proof of unconditional capture,
 especially for opaque library cells.
 
@@ -222,10 +331,51 @@ clock paths. The standalone assertion module should be compiled alongside the
 design top; successful elaboration does not establish simulation reachability
 or prove CDC safety.
 
+## `crossings[*].waiver`
+
+Present only on crossings with category `WAIVED`.
+
+- `id` -- the waiver entry's `id`; empty for `inline_comment`
+- `source` -- `waiver_file` (a `--waiver` entry) or `inline_comment` (a
+  `// svlens: waive` comment on the destination FF declaration)
+- optional `crossing` -- the entry's `crossing` glob, when given
+- optional `pattern` -- the entry's `pattern` glob, when given
+- `reason` -- the entry's `reason`; empty for `inline_comment`
+- `owner` -- empty when not given, and always for `inline_comment`
+- `date` -- empty when not given, and always for `inline_comment`
+- `original_id` -- the crossing's id before waiving (e.g. `VIOLATION-1`)
+- `original_category` -- the category before waiving
+
+An inline comment needs a non-empty `reason:` to waive anything, but the
+report does not copy it: for `source: inline_comment`, `id`, `reason`,
+`owner` and `date` are empty strings, and the reason stays in the source
+comment. (conn's inline waivers do record their reason; see
+[`connect_report.md`](connect_report.md).)
+
+## `unused_waivers[*]`
+
+Waiver-file entries that matched no crossing in this run (also warned about
+on stderr). Every entry that matches a crossing counts as used, even when an
+earlier entry already waived it.
+
+- `waiver_id`
+- `crossing` -- empty when the entry used `pattern`
+- `pattern` -- empty when the entry used `crossing`
+- `reason`
+- `owner`
+
 ### Recognized `sync_type` values
 - `none` -- no synchronizer recognized
-- `two_ff` -- 2-FF synchronizer chain
-- `three_ff` -- 3-FF synchronizer chain
+- `two_ff` -- flop-chain synchronizer of exactly 2 counted stages (see
+  `sync_stages`)
+- `three_ff` -- flop-chain synchronizer of exactly 3 counted stages
+- `n_ff` -- flop-chain synchronizer of 4 or more counted stages (also a
+  self-shift-register synchronizer of that width); `sync_stages` gives N
+- `sync_cell` -- the destination is inside an instance of a registered
+  synchronizer cell (`--sync-cell`, cdc-config `sync_cells`, or a built-in
+  name) below the top, and no flop chain is recognized inside it. A cell
+  whose flops form a visible chain is reported as `two_ff` / `three_ff` /
+  `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
 - `gray_code` -- gray-coded multi-bit chain (per-bit shift sync)
 - `johnson_counter` -- Johnson/twisted-ring shift register sync
 - `mux_sync` -- multiplexer-based synchronizer with synced select

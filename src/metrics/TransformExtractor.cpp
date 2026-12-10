@@ -185,6 +185,32 @@ bool partsCover(const std::vector<std::string>& selectors, int64_t lo, int64_t h
     return false;
 }
 
+// Whether parts of a `width`-bit signal, each a (selector, bit width) pair,
+// cover all of its bits. Its declared range is not at hand, so the indices
+// the one-dimension selectors name must run without a gap from the lowest
+// one written and hold `width` bits: [3:0] and [7:4] cover logic [7:0], as
+// [4:1] and [8:5] cover logic [8:1].
+bool partsCoverWidth(const std::vector<std::pair<std::string, uint32_t>>& parts,
+                     uint32_t width) {
+    std::vector<std::string> selectors;
+    int64_t lowest = 0;
+    uint64_t perIndex = 0; // bits of one index of the first dimension
+    for (const auto& [sel, bits] : parts) {
+        const auto range = wholeDimRange(sel);
+        if (!range)
+            continue;
+        const uint64_t indices = static_cast<uint64_t>(range->second - range->first) + 1;
+        if (bits == 0 || bits % indices != 0 || (perIndex && perIndex != bits / indices))
+            return false;
+        lowest = selectors.empty() ? range->first : std::min(lowest, range->first);
+        perIndex = bits / indices;
+        selectors.push_back(sel);
+    }
+    if (!perIndex || width % perIndex != 0)
+        return false;
+    return partsCover(selectors, lowest, lowest + static_cast<int64_t>(width / perIndex) - 1);
+}
+
 bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Symbol*>& symbols) {
     switch (expr.kind) {
         case ast::ExpressionKind::NamedValue: {
@@ -202,6 +228,91 @@ bool referencesAny(const ast::Expression& expr, const std::vector<const ast::Sym
         default:
             return false;
     }
+}
+
+// Calls fn(instance, path) for each instance of an instance array. The
+// elements are stored from the lower index of the declared range up; each
+// is named like a generate-array entry: u[0], u[1][2].
+template <typename Fn>
+void forEachArrayInstance(const ast::InstanceArraySymbol& array, const std::string& arrayPath,
+                          Fn&& fn) {
+    int32_t index = array.range.lower();
+    for (auto* elem : array.elements) {
+        const std::string elemPath = arrayPath + "[" + std::to_string(index++) + "]";
+        if (!elem)
+            continue;
+        if (elem->kind == ast::SymbolKind::Instance)
+            fn(elem->as<ast::InstanceSymbol>(), elemPath);
+        else if (elem->kind == ast::SymbolKind::InstanceArray)
+            forEachArrayInstance(elem->as<ast::InstanceArraySymbol>(), elemPath, fn);
+    }
+}
+
+// Visits what an assignment target reads: the indices that select the part
+// it writes (mem[addr] = d reads addr), not the signal it writes.
+template <typename Visitor>
+void visitTargetIndices(const ast::Expression& lhs, Visitor& visitor) {
+    switch (lhs.kind) {
+        case ast::ExpressionKind::ElementSelect: {
+            auto& sel = lhs.as<ast::ElementSelectExpression>();
+            sel.selector().visit(visitor);
+            visitTargetIndices(sel.value(), visitor);
+            return;
+        }
+        case ast::ExpressionKind::RangeSelect: {
+            auto& sel = lhs.as<ast::RangeSelectExpression>();
+            sel.left().visit(visitor);
+            sel.right().visit(visitor);
+            visitTargetIndices(sel.value(), visitor);
+            return;
+        }
+        case ast::ExpressionKind::MemberAccess:
+            visitTargetIndices(lhs.as<ast::MemberAccessExpression>().value(), visitor);
+            return;
+        case ast::ExpressionKind::Conversion:
+            visitTargetIndices(lhs.as<ast::ConversionExpression>().operand(), visitor);
+            return;
+        case ast::ExpressionKind::Concatenation:
+            for (auto* operand : lhs.as<ast::ConcatenationExpression>().operands())
+                visitTargetIndices(*operand, visitor);
+            return;
+        default:
+            return; // the written signal itself
+    }
+}
+
+// Whether `sym` is declared inside `sub`: an argument, the return value, or
+// a variable of its body or of a block in it.
+bool declaredIn(const ast::Symbol& sym, const ast::SubroutineSymbol& sub) {
+    for (const ast::Scope* s = sym.getParentScope(); s; s = s->asSymbol().getParentScope()) {
+        const ast::Symbol& scope = s->asSymbol();
+        if (&scope == &sub)
+            return true;
+        if (scope.kind == ast::SymbolKind::InstanceBody || scope.kind == ast::SymbolKind::Package ||
+            scope.kind == ast::SymbolKind::CompilationUnit || scope.kind == ast::SymbolKind::Root)
+            return false;
+    }
+    return false;
+}
+
+// Whether `sub` is a method of a class: its body reads class properties,
+// not signals of the design.
+bool isClassMethod(const ast::SubroutineSymbol& sub) {
+    for (const ast::Scope* s = sub.getParentScope(); s; s = s->asSymbol().getParentScope()) {
+        switch (s->asSymbol().kind) {
+            case ast::SymbolKind::ClassType:
+            case ast::SymbolKind::GenericClassDef:
+                return true;
+            case ast::SymbolKind::InstanceBody:
+            case ast::SymbolKind::Package:
+            case ast::SymbolKind::CompilationUnit:
+            case ast::SymbolKind::Root:
+                return false;
+            default:
+                break;
+        }
+    }
+    return false;
 }
 
 } // anonymous namespace
@@ -224,7 +335,9 @@ TransformGraph TransformExtractor::extract() {
     inlineFrame_ = nullptr;
     inlineFirstNode_ = 0;
     inlineCalls_ = 0;
+    inlineRunUsed_ = 0;
     subroutineWrites_.clear();
+    subroutineReads_.clear();
     inoutSlices_.clear();
 
     const ast::InstanceSymbol* topInst = nullptr;
@@ -254,6 +367,9 @@ TransformGraph TransformExtractor::extract() {
         graph_.roots.push_back(ref);
     }
 
+    instancePaths_.clear();
+    instancePaths_[&topInst->body] = "";
+    mapInstances(topInst->body, "");
     visitScope(topInst->body, "");
     resolveBlockingRegisters();
     finalizeFlipFlops();
@@ -310,18 +426,83 @@ void TransformExtractor::visitScope(const ast::Scope& scope, const std::string& 
 void TransformExtractor::visitInstanceArray(const ast::InstanceArraySymbol& array,
                                             const std::string& parentPath,
                                             const std::string& arrayPath) {
-    // Elements are stored from the lower index of the declared range up;
-    // each is named like a generate-array entry: u[0], u[1][2].
-    int32_t index = array.range.lower();
-    for (auto* elem : array.elements) {
-        const std::string elemPath = arrayPath + "[" + std::to_string(index++) + "]";
-        if (!elem)
-            continue;
-        if (elem->kind == ast::SymbolKind::Instance)
-            visitInstance(elem->as<ast::InstanceSymbol>(), parentPath, elemPath);
-        else if (elem->kind == ast::SymbolKind::InstanceArray)
-            visitInstanceArray(elem->as<ast::InstanceArraySymbol>(), parentPath, elemPath);
+    forEachArrayInstance(array, arrayPath,
+                         [&](const ast::InstanceSymbol& inst, const std::string& path) {
+                             visitInstance(inst, parentPath, path);
+                         });
+}
+
+void TransformExtractor::mapInstances(const ast::Scope& scope, const std::string& instPath) {
+    // The same walk and names as visitScope, before any logic is visited:
+    // a reference may name an instance declared further down.
+    auto mapOne = [&](const ast::InstanceSymbol& inst, const std::string& path) {
+        instancePaths_[&inst.body] = path;
+        mapInstances(inst.body, path);
+    };
+    for (auto& member : scope.members()) {
+        switch (member.kind) {
+            case ast::SymbolKind::Instance:
+                mapOne(member.as<ast::InstanceSymbol>(), symbolPath(member, instPath));
+                break;
+            case ast::SymbolKind::InstanceArray:
+                forEachArrayInstance(member.as<ast::InstanceArraySymbol>(),
+                                     symbolPath(member, instPath), mapOne);
+                break;
+            case ast::SymbolKind::GenerateBlock: {
+                auto& block = member.as<ast::GenerateBlockSymbol>();
+                if (!block.isUninstantiated)
+                    mapInstances(block, instPath);
+                break;
+            }
+            case ast::SymbolKind::GenerateBlockArray:
+                for (auto& elem : member.as<ast::GenerateBlockArraySymbol>().members())
+                    if (elem.kind == ast::SymbolKind::GenerateBlock &&
+                        !elem.as<ast::GenerateBlockSymbol>().isUninstantiated)
+                        mapInstances(elem.as<ast::GenerateBlockSymbol>(), instPath);
+                break;
+            default:
+                break;
+        }
     }
+}
+
+std::optional<std::string>
+TransformExtractor::declaringInstancePath(const ast::Symbol& sym,
+                                          const std::string& outsideInstances) const {
+    for (const ast::Scope* s = sym.getParentScope(); s; s = s->asSymbol().getParentScope()) {
+        const ast::Symbol& scope = s->asSymbol();
+        if (scope.kind == ast::SymbolKind::InstanceBody) {
+            auto it = instancePaths_.find(&scope);
+            if (it == instancePaths_.end())
+                return std::nullopt;
+            return it->second;
+        }
+        if (scope.kind == ast::SymbolKind::Package ||
+            scope.kind == ast::SymbolKind::CompilationUnit ||
+            scope.kind == ast::SymbolKind::Root)
+            break;
+    }
+    return outsideInstances;
+}
+
+std::optional<ValueRef> TransformExtractor::hierarchicalRef(const ast::Expression& expr) const {
+    if (expr.kind != ast::ExpressionKind::HierarchicalValue)
+        return std::nullopt;
+    const ast::Symbol* sym = &expr.as<ast::HierarchicalValueExpression>().symbol;
+    // An interface member reached through a modport names the member
+    // itself; a modport expression port (.p(expr)) has no single signal.
+    if (sym->kind == ast::SymbolKind::ModportPort)
+        sym = sym->as<ast::ModportPortSymbol>().internalSymbol;
+    if (!sym || (sym->kind != ast::SymbolKind::Variable && sym->kind != ast::SymbolKind::Net))
+        return std::nullopt;
+    const auto instPath = declaringInstancePath(*sym, "");
+    if (!instPath)
+        return std::nullopt;
+    ValueRef ref;
+    ref.hier_path = symbolPath(*sym, *instPath);
+    ref.base_name = std::string(sym->name);
+    ref.kind = ValueRef::Net;
+    return ref;
 }
 
 void TransformExtractor::visitInstance(const ast::InstanceSymbol& inst,
@@ -716,6 +897,8 @@ void TransformExtractor::processProceduralBlock(const ast::ProceduralBlockSymbol
                     if (e->kind == ast::ExpressionKind::NamedValue)
                         listed.insert(symbolPath(e->as<ast::NamedValueExpression>().symbol,
                                                  instPath));
+                    else if (auto hier = hierarchicalRef(*e))
+                        listed.insert(hier->hier_path); // @(b.data)
                 } else {
                     levelList = false; // a delay or another kind of event control
                 }
@@ -1074,25 +1257,34 @@ ValueRef TransformExtractor::readSignal(const ValueRef& ref, const ast::Expressi
 }
 
 ValueRef TransformExtractor::oldValue(const ValueRef& ref, const ast::Expression& read) {
-    InlineFrame* frame = inlineFrame_;
-    if (!frame || ref.hier_path.compare(0, frame->localPrefix.size(), frame->localPrefix) != 0) {
+    if (!isInlinedLocal(ref)) {
         proc_->externalReads.insert(ref.hier_path); // reads the value from before the block
         return ref;
     }
+    return staleValue(ref, read.type->getBitWidth());
+}
+
+bool TransformExtractor::isInlinedLocal(const ValueRef& ref) const {
+    return inlineFrame_ && ref.hier_path.compare(0, inlineFrame_->localPrefix.size(),
+                                                 inlineFrame_->localPrefix) == 0;
+}
+
+ValueRef TransformExtractor::staleValue(const ValueRef& ref, uint32_t width) {
     // A variable of the function being inlined that this call has not
     // written yet: what it holds is not a signal of the design. Its event
     // is recorded only if the call's value depends on it (linkStaleReads).
-    for (auto& [id, path] : frame->staleValues)
-        if (path == ref.hier_path)
+    InlineFrame* frame = inlineFrame_;
+    for (auto& [id, var] : frame->staleValues)
+        if (var == ref)
             return graph_.nodes[id].output;
     TransformNode node;
     node.op_kind = TransformNode::UnknownOp;
     node.op_detail = "unsupported:function_call";
-    node.bit_width = read.type->getBitWidth();
+    node.bit_width = width;
     node.source_loc = frame->loc;
     node.approximate = true;
     ValueRef value = emitTemp(std::move(node));
-    frame->staleValues.emplace(static_cast<uint32_t>(graph_.nodes.size() - 1), ref.hier_path);
+    frame->staleValues.emplace(static_cast<uint32_t>(graph_.nodes.size() - 1), ref);
     return value;
 }
 
@@ -1124,17 +1316,73 @@ void TransformExtractor::linkStaleReads(const InlineFrame& frame, const ValueRef
     const int32_t evt = static_cast<int32_t>(recordUnsupported(
         "function_call",
         "function " + frame.name + " inlined approximately: it reads " +
-            frame.staleValues.at(*reached.begin()) + " before writing it",
+            frame.staleValues.at(*reached.begin()).hier_path + " before writing it",
         frame.loc));
     for (uint32_t id : reached)
         graph_.nodes[id].unsupported_event = evt;
 }
 
-ValueRef TransformExtractor::holdValue(const ProcTarget& entry) const {
+ValueRef TransformExtractor::holdValue(const ProcTarget& entry, const ProcState& branch,
+                                       const std::string& loc) {
     // A path that does not assign the target keeps its current value: the
     // register output in a register block, the signal itself (a latch) in
-    // a combinational one.
-    return entry.target;
+    // a combinational one. A variable of the function being inlined holds
+    // no signal of the design: what the path assigned to those bits through
+    // the whole variable or other parts of it (f = x; if (en) f[0] = 0;),
+    // or, for bits this call never assigned, an unknown value (staleValue);
+    // never a primary input named after the variable.
+    if (!isInlinedLocal(entry.target))
+        return entry.target;
+    if (auto value = assignedValue(branch, entry, loc))
+        return *value;
+    return staleValue(entry.target, entry.width);
+}
+
+std::optional<ValueRef> TransformExtractor::assignedValue(const ProcState& state,
+                                                          const ProcTarget& entry,
+                                                          const std::string& loc) {
+    const ValueRef& target = entry.target;
+    const ProcTarget* whole = nullptr;
+    if (!target.selector.empty())
+        if (auto it = state.find(target.hier_path); it != state.end())
+            whole = &it->second;
+    // Part entries postdate the whole entry (assignTarget): those that may
+    // share bits with the target override the whole value there.
+    std::vector<ValueRef> parts;
+    std::vector<std::string> selectors;
+    std::vector<std::pair<std::string, uint32_t>> sized;
+    const std::string prefix = target.hier_path + "[";
+    for (auto it = state.lower_bound(prefix);
+         it != state.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+        const ProcTarget& part = it->second;
+        if (!target.selector.empty() && !mayOverlap(target.selector, part.target.selector))
+            continue;
+        parts.push_back(part.value);
+        selectors.push_back(part.target.selector);
+        sized.emplace_back(part.target.selector, part.width);
+    }
+    bool covered = false;
+    if (!parts.empty()) {
+        if (target.selector.empty())
+            covered = partsCoverWidth(sized, entry.width);
+        else if (const auto span = wholeDimRange(target.selector))
+            covered = partsCover(selectors, span->first, span->second);
+    }
+    if (covered && parts.size() == 1)
+        return parts.front();
+    if (!covered && !whole)
+        return std::nullopt; // some bits hold what an earlier call left
+    if (!covered && parts.empty())
+        return whole->value;
+    TransformNode merge;
+    merge.op_kind = TransformNode::Concat;
+    merge.op_detail = "part_merge";
+    if (!covered)
+        merge.inputs.push_back(whole->value);
+    merge.inputs.insert(merge.inputs.end(), parts.begin(), parts.end());
+    merge.bit_width = entry.width;
+    merge.source_loc = loc;
+    return emitTemp(std::move(merge));
 }
 
 void TransformExtractor::mergeBranches(const ValueRef& select, const ProcState& before,
@@ -1158,7 +1406,7 @@ void TransformExtractor::mergeBranches(const ValueRef& select, const ProcState& 
                 return it->second.value;
             if (auto it = before.find(key); it != before.end())
                 return it->second.value;
-            return holdValue(*any);
+            return holdValue(*any, branch, loc);
         };
         ProcTarget merged = *any;
         std::vector<ValueRef> values;
@@ -1546,6 +1794,10 @@ void TransformExtractor::execSubroutineCall(const ast::CallExpression& call,
     collectCallWrites(call, instPath, targets);
     if (targets.empty())
         return; // $display-only and other calls without data side effects
+    // What the body reads feeds what it writes (q = data in an interface
+    // task reads the interface instance's data).
+    const std::vector<ValueRef> reads = callReads(*std::get<0>(call.subroutine));
+    inputs.insert(inputs.end(), reads.begin(), reads.end());
 
     const uint32_t evt = recordUnsupported(
         task ? "task_call" : "function_call",
@@ -1718,11 +1970,23 @@ std::string TransformExtractor::foreignDeclaration(const ast::SubroutineSymbol& 
 
 std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpression& call,
                                                            const std::string& instPath,
-                                                           std::string& why) {
+                                                           std::string& why, std::string& kind) {
     const auto& sub = *std::get<0>(call.subroutine);
+    kind = "function_call";
     why = inlineBlocker(call, sub, instPath);
     if (!why.empty())
         return std::nullopt;
+    // The whole design shares one budget too: an exponential function
+    // called from many places would otherwise cost kInlineBudget per call
+    // site (about 80 MB each).
+    const size_t used =
+        inlineStack_.empty() ? 0 : graph_.nodes.size() - inlineFirstNode_ + inlineCalls_;
+    if (inlineRunUsed_ + used >= kInlineRunBudget) {
+        kind = "inline_budget";
+        why = "inlining budget exceeded (" + std::to_string(kInlineRunBudget) +
+              " nodes and calls for the whole design)";
+        return std::nullopt;
+    }
 
     const std::string name(call.getSubroutineName());
     const std::string loc = sourceLoc(call);
@@ -1790,6 +2054,8 @@ std::optional<ValueRef> TransformExtractor::inlineFunction(const ast::CallExpres
 
     inlineFrame_ = savedFrame;
     inlineStack_.pop_back();
+    if (inlineStack_.empty()) // the outermost call is done: charge the design
+        inlineRunUsed_ += graph_.nodes.size() - inlineFirstNode_ + inlineCalls_;
     compoundLhs_ = savedCompound;
     proc_ = caller;
 
@@ -2013,11 +2279,18 @@ void TransformExtractor::collectLhsTargets(const ast::Expression& lhs, const std
         case ast::ExpressionKind::MemberAccess:
             collectLhsTargets(lhs.as<ast::MemberAccessExpression>().value(), instPath, out);
             return;
-        case ast::ExpressionKind::NamedValue: {
-            auto& sym = lhs.as<ast::NamedValueExpression>().symbol;
+        case ast::ExpressionKind::NamedValue:
+        case ast::ExpressionKind::HierarchicalValue: {
+            auto& sym = lhs.as<ast::ValueExpressionBase>().symbol;
             TargetInfo info;
-            info.ref.hier_path = symbolPath(sym, instPath);
-            info.ref.base_name = std::string(sym.name);
+            if (lhs.kind == ast::ExpressionKind::NamedValue) {
+                info.ref.hier_path = symbolPath(sym, instPath);
+                info.ref.base_name = std::string(sym.name);
+            } else if (auto hier = hierarchicalRef(lhs)) {
+                info.ref = std::move(*hier); // b.data through an interface port
+            } else {
+                return; // a modport expression or outside the design
+            }
             info.width = sym.getType().getBitWidth();
             for (auto& existing : out)
                 if (existing.ref.hier_path == info.ref.hier_path)
@@ -2048,10 +2321,16 @@ void TransformExtractor::collectCallWrites(const ast::CallExpression& call,
 const std::vector<TransformExtractor::TargetInfo>&
 TransformExtractor::subroutineWrites(const ast::SubroutineSymbol& sub,
                                      const std::string& instPath) const {
-    auto [it, fresh] = subroutineWrites_.try_emplace({&sub, instPath});
+    // The body names the signals of the instance that declares it: an
+    // interface task called through a port writes the interface's signals.
+    static const std::vector<TargetInfo> outsideDesign;
+    const auto declPath = declaringInstancePath(sub, instPath);
+    if (!declPath)
+        return outsideDesign; // no signal of the design under --top
+    auto [it, fresh] = subroutineWrites_.try_emplace({&sub, *declPath});
     if (fresh) {
         std::vector<const ast::SubroutineSymbol*> seen;
-        collectSubroutineWrites(sub, instPath, it->second, seen);
+        collectSubroutineWrites(sub, *declPath, it->second, seen);
     }
     return it->second;
 }
@@ -2092,7 +2371,129 @@ void TransformExtractor::collectSubroutineWrites(
         out.push_back(std::move(t));
     }
     for (auto* callee : callees)
-        collectSubroutineWrites(*callee, instPath, out, seen);
+        if (const auto calleePath = declaringInstancePath(*callee, instPath))
+            collectSubroutineWrites(*callee, *calleePath, out, seen);
+}
+
+const std::vector<TransformExtractor::SubroutineRead>&
+TransformExtractor::subroutineReads(const ast::SubroutineSymbol& sub) {
+    auto [it, fresh] = subroutineReads_.try_emplace(&sub);
+    if (fresh) {
+        std::vector<const ast::SubroutineSymbol*> seen;
+        collectSubroutineReads(sub, it->second, seen);
+    }
+    return it->second;
+}
+
+void TransformExtractor::collectSubroutineReads(const ast::SubroutineSymbol& sub,
+                                                std::vector<SubroutineRead>& out,
+                                                std::vector<const ast::SubroutineSymbol*>& seen) {
+    if (std::find(seen.begin(), seen.end(), &sub) != seen.end())
+        return;
+    seen.push_back(&sub);
+    if (sub.flags.has(ast::MethodFlags::DPIImport) || isClassMethod(sub) || sub.getBody().bad())
+        return;
+
+    // A read of a signal declared outside the subroutine, named in the
+    // instance that declares it; with `partSel`, of that constant part only.
+    auto add = [&](const ast::Expression& read, const std::string& partSel) {
+        std::optional<ValueRef> ref;
+        if (read.kind == ast::ExpressionKind::HierarchicalValue) {
+            ref = hierarchicalRef(read);
+        } else if (read.kind == ast::ExpressionKind::NamedValue) {
+            const auto& sym = read.as<ast::NamedValueExpression>().symbol;
+            if ((sym.kind == ast::SymbolKind::Variable || sym.kind == ast::SymbolKind::Net) &&
+                !declaredIn(sym, sub)) {
+                if (const auto instPath = declaringInstancePath(sym, "")) {
+                    ref.emplace();
+                    ref->hier_path = symbolPath(sym, *instPath);
+                    ref->base_name = std::string(sym.name);
+                }
+            }
+        }
+        if (!ref)
+            return;
+        for (const auto& known : out)
+            if (known.ref == *ref && known.partSel == partSel)
+                return;
+        out.push_back({std::move(*ref), partSel, &read});
+    };
+    auto isSignal = [](const ast::Expression& e) {
+        return e.kind == ast::ExpressionKind::NamedValue ||
+               e.kind == ast::ExpressionKind::HierarchicalValue;
+    };
+    // A constant select of a signal reads that part, as decomposeExpr keys it.
+    auto constantPart = [&](const ast::Expression& select, const ast::Expression& base,
+                            const ast::Expression& index) {
+        if (!isSignal(base) || isConstantExpr(base) || !isConstantExpr(index))
+            return std::string();
+        std::string sel = selectorText(select);
+        return sel.find('?') == std::string::npos ? sel : std::string();
+    };
+
+    std::vector<const ast::SubroutineSymbol*> callees;
+    auto visitor = ast::makeVisitor(
+        [&](auto&, const ast::NamedValueExpression& e) { add(e, {}); },
+        [&](auto&, const ast::HierarchicalValueExpression& e) { add(e, {}); },
+        [&](auto& self, const ast::ElementSelectExpression& e) {
+            if (const std::string sel = constantPart(e, e.value(), e.selector()); !sel.empty())
+                add(e.value(), sel);
+            else
+                self.visitDefault(e);
+        },
+        [&](auto& self, const ast::RangeSelectExpression& e) {
+            if (const std::string sel = constantPart(e, e.value(), e.left()); !sel.empty())
+                add(e.value(), sel);
+            else
+                self.visitDefault(e);
+        },
+        [&](auto& self, const ast::MemberAccessExpression& e) {
+            auto* field = e.member.as_if<ast::FieldSymbol>();
+            if (field && isSignal(e.value()) && !isConstantExpr(e.value()) &&
+                e.value().type->getCanonicalType().kind == ast::SymbolKind::PackedStructType) {
+                const uint64_t offset = field->bitOffset;
+                const uint64_t width = field->getType().getBitWidth();
+                add(e.value(), "[" + std::to_string(offset + width - 1) + ":" +
+                                   std::to_string(offset) + "]");
+            } else {
+                self.visitDefault(e);
+            }
+        },
+        [&](auto& self, const ast::AssignmentExpression& assign) {
+            // A target is written, not read, except by a compound assignment
+            // (x += y) and through the indices that select its part.
+            if (assign.isCompound())
+                assign.left().visit(self);
+            else
+                visitTargetIndices(assign.left(), self);
+            assign.right().visit(self);
+        },
+        [&](auto& self, const ast::CallExpression& call) {
+            if (!call.isSystemCall())
+                callees.push_back(std::get<0>(call.subroutine));
+            self.visitDefault(call);
+        },
+        [&](auto& self, const ast::VariableDeclStatement& decl) {
+            if (const ast::Expression* init = decl.symbol.getInitializer())
+                init->visit(self);
+        },
+        // An event control (@(posedge clk) in a task) is not data.
+        [&](auto& self, const ast::TimedStatement& timed) { timed.stmt.visit(self); });
+    sub.getBody().visit(visitor);
+
+    for (auto* callee : callees)
+        collectSubroutineReads(*callee, out, seen);
+}
+
+std::vector<ValueRef> TransformExtractor::callReads(const ast::SubroutineSymbol& sub) {
+    std::vector<ValueRef> values;
+    for (const SubroutineRead& read : subroutineReads(sub)) {
+        ValueRef value = readSignal(read.ref, *read.read, read.partSel);
+        if (!read.partSel.empty() && value == read.ref)
+            value.selector = read.partSel;
+        values.push_back(std::move(value));
+    }
+    return values;
 }
 
 // ---------------------------------------------------------------------------
@@ -2280,6 +2681,14 @@ ValueRef TransformExtractor::makeNamedRef(const ast::Expression& expr,
                 "nested concatenation as an assignment target; its signals are not linked",
                 sourceLoc(expr)));
             break;
+        case ast::ExpressionKind::HierarchicalValue:
+            // Writing an interface member through a port (b.data = a), or a
+            // signal of another instance by its path, writes that signal.
+            if (auto hier = hierarchicalRef(expr)) {
+                ref = std::move(*hier);
+                break;
+            }
+            [[fallthrough]];
         default:
             ref.hier_path = "__expr";
             ref.base_name = "__expr";
@@ -2423,10 +2832,15 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             TransformNode node;
             node.op_kind = TransformNode::Slice;
             node.op_detail = (isElement ? "elem" : "range") + sel;
-            ValueRef baseRef = base.kind == ast::ExpressionKind::NamedValue && !isConstantExpr(base)
-                                   ? readSignal(makeNamedRef(base, instPath), base, sel)
-                                   : decomposeExpr(base, instPath);
             const bool constantIndex = isConstantExpr(index);
+            ValueRef baseRef;
+            if (base.kind == ast::ExpressionKind::NamedValue && !isConstantExpr(base))
+                baseRef = readSignal(makeNamedRef(base, instPath), base, sel);
+            else if (base.kind == ast::ExpressionKind::HierarchicalValue && constantIndex &&
+                     sel.find('?') == std::string::npos && !isConstantExpr(base))
+                baseRef = unsupportedExpression(base, sel); // b.data[7:4]: that part only
+            else
+                baseRef = decomposeExpr(base, instPath);
             // A constant select of a named signal (not of a value this block
             // computed for it) reads only that part, so per-lane and
             // per-element writes stay separate in the cone.
@@ -2459,9 +2873,15 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                     if (auto* entry = readState(part))
                         return entry->value;
                 }
-                ValueRef baseRef =
-                    named ? readSignal(makeNamedRef(access.value(), instPath), access.value(), range)
-                          : decomposeExpr(access.value(), instPath);
+                ValueRef baseRef;
+                if (named)
+                    baseRef =
+                        readSignal(makeNamedRef(access.value(), instPath), access.value(), range);
+                else if (access.value().kind == ast::ExpressionKind::HierarchicalValue &&
+                         !isConstantExpr(access.value()))
+                    baseRef = unsupportedExpression(access.value(), range); // b.req.addr
+                else
+                    baseRef = decomposeExpr(access.value(), instPath);
                 // Same part key a write to this field uses (see makeNamedRef).
                 if (named && baseRef.kind == ValueRef::Net &&
                     baseRef == makeNamedRef(access.value(), instPath))
@@ -2494,14 +2914,21 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             auto& call = expr.as<ast::CallExpression>();
             const std::string name(call.getSubroutineName());
             std::string why;
+            std::string kind = "function_call";
             if (!call.isSystemCall()) {
-                if (auto inlined = inlineFunction(call, instPath, why))
+                if (auto inlined = inlineFunction(call, instPath, why, kind))
                     return *inlined;
             }
             TransformNode node;
             for (auto* arg : call.arguments())
                 if (arg->kind != ast::ExpressionKind::Assignment)
                     node.inputs.push_back(decomposeExpr(*arg, instPath));
+            if (!call.isSystemCall()) {
+                // Its result depends on what its body reads as well: an
+                // interface function reads the interface instance's signals.
+                const std::vector<ValueRef> reads = callReads(*std::get<0>(call.subroutine));
+                node.inputs.insert(node.inputs.end(), reads.begin(), reads.end());
+            }
             node.bit_width = expr.type->getBitWidth();
             node.source_loc = sourceLoc(expr);
             if (call.isSystemCall() && (name == "$signed" || name == "$unsigned")) {
@@ -2512,7 +2939,7 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             }
             const std::string loc = node.source_loc;
             const uint32_t evt = recordUnsupported(
-                "function_call",
+                kind,
                 call.isSystemCall() ? "system function " + name + " is not modeled"
                                     : "function " + name + " is not inlined: " + why,
                 loc);
@@ -2533,12 +2960,28 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
         default:
             break;
     }
+    return unsupportedExpression(expr);
+}
 
+ValueRef TransformExtractor::unsupportedExpression(const ast::Expression& expr,
+                                                   const std::string& partSel) {
     const std::string loc = sourceLoc(expr);
     const uint32_t evt = recordUnsupported(
         "expression", std::string("unsupported expression kind: ") + std::string(toString(expr.kind)),
         loc);
-    return unknownValue(evt, expr.type ? expr.type->getBitWidth() : 0, loc);
+    // A hierarchical reference stays approximate, but its cone goes on at
+    // the signal it names, so the roots reading an interface member are
+    // linked to what drives it (an interface task's writes included). A
+    // constant select reads only its part: the writers of other parts stay
+    // out of the cone, which remains a lower bound.
+    std::vector<ValueRef> named;
+    if (auto hier = hierarchicalRef(expr)) {
+        ValueRef value = readSignal(*hier, expr, partSel);
+        if (!partSel.empty() && value == *hier)
+            value.selector = partSel;
+        named.push_back(std::move(value));
+    }
+    return unknownValue(evt, expr.type ? expr.type->getBitWidth() : 0, loc, std::move(named));
 }
 
 // ---------------------------------------------------------------------------

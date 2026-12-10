@@ -5,7 +5,8 @@
 //   ifc_fn_two     b0.masked() and b1.masked() run in interface instances,
 //                  not in u0 / u1: not inlined, y0 and y1 approximate, one
 //                  function_call event each ("it is declared in interface
-//                  bus2_if"); no invented u0.data / u0.valid signals
+//                  bus2_if"); each call reads its instance's data and valid
+//                  (source_inputs 2); no invented u0.data / u0.valid signals
 //   pkg_fn_user    a package function is inlined: raw 2, exact
 //   gen_fn_user    a function of a generate block of the caller is inlined:
 //                  raw 2, exact

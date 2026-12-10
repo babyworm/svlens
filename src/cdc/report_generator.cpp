@@ -21,6 +21,9 @@ struct SvaSyncAssertion {
     std::string label; // cdc_<id>_<N>ff, N = the chain's stage count (sync_stages)
     std::string clock;
     std::string disable_condition;
+    // When the asserted stages copy their prior stage: the synchronous resets
+    // or clears inactive at the sampled edge. Empty for every edge.
+    std::string antecedent;
     // first stage sampled on the prior clock, then the receiving stage
     std::vector<std::pair<std::string, std::string>> stage_pairs;
     size_t chain_stages = 0; // N; stage_pairs.size() + 1 stages are asserted
@@ -1029,6 +1032,37 @@ static const std::string& svaResetPath(const ResetSignal& reset) {
     return reset.declared_path.empty() ? reset.hier_path : reset.declared_path;
 }
 
+// When a clock edge copies every bit of `stage` (FFNode::copy_conditions),
+// as an SVA expression of values sampled at that edge: empty for every edge,
+// nullopt when it cannot be stated. An alternative naming a path that is not
+// a safe expression is left out, which only narrows when the check applies.
+static std::optional<std::string> svaCopyCondition(const FFNode& stage) {
+    std::vector<std::string> alternatives;
+    for (const auto& levels : stage.copy_conditions) {
+        if (levels.empty())
+            return std::string{};
+        std::string all;
+        bool safe = true;
+        for (const auto& level : levels) {
+            std::string signal;
+            safe = svaExpressionSafe(level.path, signal);
+            if (!safe)
+                break;
+            all += (all.empty() ? "" : " && ") + (level.high ? signal : "!" + signal);
+        }
+        if (safe)
+            alternatives.push_back(std::move(all));
+    }
+    if (alternatives.empty())
+        return std::nullopt;
+    if (alternatives.size() == 1)
+        return alternatives.front();
+    std::string any;
+    for (const auto& alternative : alternatives)
+        any += (any.empty() ? "(" : " || (") + alternative + ")";
+    return "(" + any + ")";
+}
+
 static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& crossings) {
     std::vector<std::string> names;
     names.reserve(crossings.size());
@@ -1084,46 +1118,39 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return next;
     };
 
-    auto hasNonResetGuard = [](const FFNode& stage) {
-        auto leafName = [](std::string_view path) {
-            const auto dot = path.rfind('.');
-            return path.substr(dot == std::string_view::npos ? 0 : dot + 1);
-        };
-        for (const auto& guard : stage.capture_conditions) {
-            if (!stage.reset)
-                return true;
-            const auto& resetPath = stage.reset->hier_path;
-            const auto& declaredReset = svaResetPath(*stage.reset);
-            const auto resetLeaf = leafName(resetPath);
-            const auto declaredLeaf = leafName(declaredReset);
-            if (guard != resetPath && guard != declaredReset && guard != resetLeaf && guard != declaredLeaf)
-                return true;
-        }
-        return false;
-    };
     // The assertion covers the counted chain up to the first stage it cannot
-    // state as a plain transfer: a guard other than its recognized reset (an
-    // enable, a synchronous reset), a width change, a fan-out, an unnamed or
-    // unsafe path, or a loop back (a self-shift register's own edge, a ring).
-    // The stages before it still transfer every clock, so they keep their
-    // check; fewer than two stages is none. The label always names the
-    // chain's length, so the id suffix never contradicts sync_stages;
-    // generateSVA() says in a comment when fewer stages are asserted.
+    // state as a transfer: one that is not a pure capture (an enable, logic
+    // on the data, a later write overriding part of the copy), one whose
+    // copy depends on a condition svlens cannot state (a case item, a
+    // multi-bit or compound condition), a width change, a fan-out, an
+    // unnamed or unsafe path, or a loop back (a self-shift register's own
+    // edge, a ring). A synchronous reset or clear is stated: the transfer is
+    // checked on the edges where it is inactive (the antecedent), as the
+    // asynchronous reset disables the check. The stages before it still
+    // transfer, so they keep their check; fewer than two stages is none. The
+    // label always names the chain's length, so the id suffix never
+    // contradicts sync_stages; generateSVA() says in a comment when fewer
+    // stages are asserted.
     std::vector<std::string> resetConditions;
+    std::vector<std::string> copyConditions;
     const FFNode* prior = first;
     std::vector<const FFNode*> stages{first};
     while (stages.size() < stageCount) {
         const FFNode* next = nextStage(prior);
         if (!next || std::find(stages.begin(), stages.end(), next) != stages.end() || next->declared_path.empty() ||
-            next->width <= 0 || prior->width != next->width || hasNonResetGuard(*next))
+            next->width <= 0 || prior->width != next->width || !next->plain_capture)
             break;
+        const auto copies = svaCopyCondition(*next);
         std::string priorExpr;
         std::string nextExpr;
         std::string reset;
-        if (!svaExpressionSafe(svaSignalPath(*prior), priorExpr) || !svaExpressionSafe(svaSignalPath(*next), nextExpr) ||
+        if (!copies || !svaExpressionSafe(svaSignalPath(*prior), priorExpr) ||
+            !svaExpressionSafe(svaSignalPath(*next), nextExpr) ||
             (next->reset && !svaExpressionSafe(svaResetPath(*next->reset), reset)))
             break;
         assertion.stage_pairs.emplace_back(std::move(priorExpr), std::move(nextExpr));
+        if (!copies->empty() && std::find(copyConditions.begin(), copyConditions.end(), *copies) == copyConditions.end())
+            copyConditions.push_back(*copies);
         if (next->reset) {
             const std::string active = next->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
             if (std::find(resetConditions.begin(), resetConditions.end(), active) == resetConditions.end())
@@ -1140,6 +1167,11 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         if (i)
             assertion.disable_condition += " || ";
         assertion.disable_condition += resetConditions[i];
+    }
+    for (size_t i = 0; i < copyConditions.size(); ++i) {
+        if (i)
+            assertion.antecedent += " && ";
+        assertion.antecedent += copyConditions[i];
     }
     return assertion;
 }
@@ -1328,7 +1360,9 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only;\n";
     out << "//       N is the chain's sync_stages. Where a stage cannot be stated as a\n";
     out << "//       plain transfer, the stages before it are checked, as the comment\n";
-    out << "//       above that assertion says.\n";
+    out << "//       above that assertion says. Stages with a synchronous reset or\n";
+    out << "//       clear are checked on clock edges where it is inactive (the\n";
+    out << "//       antecedent before |=>).\n";
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";
@@ -1412,13 +1446,14 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                 if (asserted < stageAssertion->chain_stages)
                     out << "// Checks stages 1-" << asserted << " of this " << stageAssertion->chain_stages
                         << "-stage chain: stage " << asserted + 1
-                        << " cannot be stated as a plain transfer (an enable or synchronous reset, a width "
-                           "change, fan-out or an unnamed path).\n";
+                        << " cannot be stated as a plain transfer (an enable, logic on the data, a condition "
+                           "svlens cannot state, a width change, fan-out or an unnamed path).\n";
                 out << "property p_" << stageAssertion->label << ";\n";
                 out << "    @(posedge " << stageAssertion->clock << ")";
                 if (!stageAssertion->disable_condition.empty())
                     out << " disable iff (" << stageAssertion->disable_condition << ")";
-                out << "\n        1'b1 |=> (";
+                out << "\n        " << (stageAssertion->antecedent.empty() ? "1'b1" : stageAssertion->antecedent)
+                    << " |=> (";
                 for (size_t stage = 0; stage < stageAssertion->stage_pairs.size(); ++stage) {
                     if (stage)
                         out << " && ";

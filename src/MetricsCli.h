@@ -5,6 +5,7 @@
 #include <charconv>
 #include <fmt/core.h>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -114,8 +115,15 @@ inline void printMetricsUsage() {
         "  returns only at its end, assigns only its own variables (also through the\n"
         "  subroutines it calls) and is declared in the calling module, a package or\n"
         "  $unit (not in an interface); one outermost call inlines at most 65536 nodes\n"
-        "  and calls. A task or function called as a statement that writes no signal\n"
-        "  is ignored.\n"
+        "  and calls, and the whole design at most 524288; later calls are not inlined\n"
+        "  (unsupported kind inline_budget). A call that is not inlined depends on its\n"
+        "  arguments and on the signals its body reads; an interface subroutine reads\n"
+        "  the interface instance's signals.\n"
+        "  A task or function called as a statement that writes no signal is ignored.\n"
+        "  A function variable that every path assigns, whole or by parts that together\n"
+        "  cover it (a default followed by a conditional override), stays exact; bits\n"
+        "  that some path leaves unassigned make the root approximate (function_call:\n"
+        "  'function F inlined approximately: it reads F.V before writing it').\n"
         "  A register's ff_d root is named after the register: a '<=' target of a\n"
         "  register block, or an '=' target whose held value is read. A synchronous\n"
         "  reset or an enable is a mux select; an asynchronous reset branch is not part\n"
@@ -137,7 +145,9 @@ inline void printMetricsUsage() {
         "  Approximate (lower-bound) cones: calls of functions that are not inlined,\n"
         "  system functions and task calls, always_latch, while/repeat/foreach loops,\n"
         "  for loops over --max-for-unroll or with run-time bounds, a sensitivity list\n"
-        "  that misses a signal the block reads, interface and hierarchical references,\n"
+        "  that misses a signal the block reads, reads through interface ports or\n"
+        "  hierarchical references (a constant part or packed-struct field select reads\n"
+        "  only that part; writes through them are linked to the signal they name),\n"
         "  unpacked struct members, inout nets that cannot be linked slice by slice, and\n"
         "  cones cut by --max-depth (kind depth_limit). Every approximate root is named\n"
         "  by an unsupported[] entry; its examples give file:line and the affected\n"
@@ -158,10 +168,6 @@ inline bool parseWholeInt(std::string_view text, int& out) {
     const char* last = text.data() + text.size();
     auto [ptr, ec] = std::from_chars(text.data(), last, out);
     return ec == std::errc() && ptr == last;
-}
-
-inline bool looksLikeOption(std::string_view value) {
-    return value.size() > 1 && value[0] == '-';
 }
 
 } // namespace detail
@@ -193,9 +199,27 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
     auto fail = [&opts](std::string message) {
         if (opts.parseError.empty()) opts.parseError = std::move(message);
     };
+    // An invalid number ("--topk 0") counts only when the command line has no
+    // syntax error (a missing, empty or repeated value, ...) anywhere: conn,
+    // cdc and the 'svlens all' router check the syntax first too.
+    std::string valueError;
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        // "--name=value": the value of a value option, whatever it starts
+        // with; an error for a flag. Anything else reaches slang as typed.
+        std::optional<std::string_view> inlineValue;
+        if (arg.starts_with("--")) {
+            if (const auto eq = arg.find('='); eq != std::string_view::npos) {
+                inlineValue = arg.substr(eq + 1);
+                arg = arg.substr(0, eq);
+            }
+        }
+        auto flag = [&](bool& dst, bool value) {
+            if (inlineValue)
+                fail(commoncli::flagValueError(arg));
+            dst = value;
+        };
         std::string_view name = (arg == "-o") ? std::string_view("--output") : arg;
 
         auto intIt = intOptions.find(name);
@@ -203,32 +227,32 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         if (intIt != intOptions.end() || strIt != stringOptions.end()) {
             int number = 0;
             const bool numeric = intIt != intOptions.end();
-            if (i + 1 >= argc) {
-                fail(fmt::format("{} requires a value", arg));
+            // A value given as "--name=value" is the value whatever it starts
+            // with. Otherwise the next argument is the value unless it is an
+            // option itself ("--topk -2" is a value, and then rejected as
+            // below 1). Then, as in conn, cdc and all: empty, repeated, valid.
+            std::string_view value;
+            if (inlineValue) {
+                value = *inlineValue;
+            } else if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
+                fail(commoncli::missingValueError(arg));
                 continue;
+            } else {
+                value = argv[++i];
             }
-            std::string_view value = argv[i + 1];
             if (value.empty()) {
-                ++i;
-                fail(fmt::format("{} requires a non-empty value", arg));
+                fail(commoncli::emptyValueError(arg));
                 continue;
             }
-            if (detail::looksLikeOption(value) &&
-                !(numeric && detail::parseWholeInt(value, number))) {
-                fail(fmt::format("{} requires a value, but the next argument is the option '{}'",
-                                 arg, value));
-                continue;
-            }
-            ++i;
             if (!given.emplace(std::string(name)).second) {
-                fail(fmt::format("{} given more than once",
-                                 name == "--output" ? std::string_view("-o/--output") : name));
+                fail(commoncli::duplicateOptionError(arg));
                 continue;
             }
             if (numeric) {
                 if (!detail::parseWholeInt(value, number) || number < intIt->second.minValue) {
-                    fail(fmt::format("{} requires a whole number >= {}, got '{}'", arg,
-                                     intIt->second.minValue, value));
+                    if (valueError.empty())
+                        valueError = fmt::format("{} requires a whole number >= {}, got '{}'", arg,
+                                                 intIt->second.minValue, value);
                     continue;
                 }
                 *intIt->second.dest = number;
@@ -244,43 +268,53 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
 
         commoncli::BasicCliState basic;
         if (commoncli::consumeBasicCliArg(arg, basic)) {
-            opts.showHelp = opts.showHelp || basic.showHelp;
-            opts.showVersion = opts.showVersion || basic.showVersion;
+            if (basic.showHelp)
+                flag(opts.showHelp, true);
+            if (basic.showVersion)
+                flag(opts.showVersion, true);
             continue;
         }
         if (arg == "-q" || arg == "--quiet") {
-            opts.quiet = true;
+            flag(opts.quiet, true);
             continue;
         }
         if (arg == "--normalize-bit-lanes") {
-            opts.normalizeBitLanes = true;
+            flag(opts.normalizeBitLanes, true);
             continue;
         }
         if (arg == "--no-normalize-bit-lanes") {
-            opts.normalizeBitLanes = false;
+            flag(opts.normalizeBitLanes, false);
             continue;
         }
         if (arg == "--fail-on-regression") {
-            opts.failOnRegression = true;
+            flag(opts.failOnRegression, true);
             continue;
         }
         if (arg == "--emit-cones") {
-            opts.emitCones = true;
+            flag(opts.emitCones, true);
             continue;
         }
         if (arg == "--emit-raw-graph") {
-            opts.emitRawGraph = true;
+            flag(opts.emitRawGraph, true);
+            continue;
+        }
+        if (arg == "-f" || arg == "-F") {
+            if (auto error = commoncli::passThroughFilelist(argc, argv, i, compilationArgs); !error.empty())
+                fail(std::move(error));
             continue;
         }
 
-        compilationArgs.push_back(std::string(arg));
+        compilationArgs.push_back(std::string(argv[i])); // as typed: "--std=1800-2017" stays whole
     }
 
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     return opts;
 }
 
-// Reports the first usage error as "svlens metrics: error: ..." and returns
-// false; prints warnings for flags that the chosen --format cannot carry.
+// Reports the first usage error in the options or -o as "svlens metrics:
+// error: ..." and returns false; prints warnings for flags that the chosen
+// --format cannot carry. checkMetricsInputFiles comes next.
 [[nodiscard]] inline bool validateMetricsOptions(const MetricsCliOptions& opts) {
     if (!opts.parseError.empty()) {
         printMetricsError(opts.parseError);
@@ -304,6 +338,12 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         printMetricsError("--fail-on-regression requires --baseline <metrics_report.json>");
         return false;
     }
+    // As in conn and cdc: an -o that cannot be a directory stops the run
+    // before anything is read or compiled.
+    if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
+        printMetricsError(conflict);
+        return false;
+    }
     if (!wantsJsonReport(opts)) {
         for (auto [flag, used] : {std::pair{"--emit-cones", opts.emitCones},
                                   std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {
@@ -312,6 +352,19 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                     "{} detail is written only to metrics_report.json; --format md "
                     "leaves it out (use --format all)", flag));
         }
+    }
+    return true;
+}
+
+// Then the input file: missing or unreadable (a directory, no permission) is
+// worded as in every mode, with the OS reason; its content is checked when
+// the baseline is loaded. 'svlens all' checks every analysis's options first.
+[[nodiscard]] inline bool checkMetricsInputFiles(const MetricsCliOptions& opts) {
+    if (opts.baselineFile.empty())
+        return true;
+    if (const auto error = commoncli::inputFileError("--baseline", opts.baselineFile); !error.empty()) {
+        printMetricsError(error);
+        return false;
     }
     return true;
 }

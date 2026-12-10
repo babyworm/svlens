@@ -40,12 +40,16 @@ struct ConnCliOptions {
 };
 
 void printConnUsage();
-// Never stops early: the first problem (missing or invalid value, repeated
-// single-value option) is recorded in `parseError` so --help still works.
+// Never stops early: the first problem (a missing, empty or repeated value,
+// else an invalid one) is recorded in `parseError` so --help still works.
 ConnCliOptions parseConnArgs(int argc, const char* const* argv,
                              std::vector<std::string>& compilationArgs);
-// Prints "svlens conn: error: ..." and returns false for any usage error.
+// Prints "svlens conn: error: ..." and returns false for any usage error in
+// the options or -o.
 [[nodiscard]] bool validateConnOptions(const ConnCliOptions& opts);
+// Then the input files named by options: "<option> '<path>': cannot open
+// file[: <reason>]". 'svlens all' checks every analysis's options first.
+[[nodiscard]] bool checkConnInputFiles(const ConnCliOptions& opts);
 // Exit code: commoncli::kToolErrorExit (255) on any error, otherwise the
 // number of counted findings capped at commoncli::kMaxFindingsExit (254).
 int runConnWithCompilation(slang::ast::Compilation& compilation,

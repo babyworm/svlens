@@ -2,16 +2,9 @@
 
 #include "CommonCli.h"
 #include "CdcRunnerUtils.h"
-#include "sv-cdccheck/filelist_parser.h"
 
-#include <slang/driver/Driver.h>
-#include <slang/util/OS.h>
-
-#include <cctype>
 #include <iostream>
 #include <optional>
-#include <span>
-#include <string_view>
 #include <unordered_set>
 
 namespace {
@@ -30,59 +23,6 @@ const std::unordered_set<std::string>& cdcValueOptions() {
 const std::unordered_set<std::string>& repeatableCdcOptions() {
     static const std::unordered_set<std::string> kOptions = {"--sync-cell", "--glitch-free-mux-cell"};
     return kOptions;
-}
-
-// The argument after a value option is its value unless it is an option
-// itself ("--sync-stages --help" must still show the help). "-" and a '-'
-// followed by a digit ("--sync-stages -1") are values, as in conn.
-bool looksLikeOption(std::string_view arg) {
-    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
-}
-
-// First command-line problem slang's driver would report for the arguments
-// cdc forwards to it (unknown option, missing value), without the "<program>:"
-// prefix. Filelists are expanded by CompilationSession, so -f/-F pairs are
-// skipped here.
-std::optional<std::string> slangArgumentError(const std::vector<std::string>& compilationArgs) {
-    slang::driver::Driver driver;
-    driver.addStandardArgs();
-    std::vector<std::string_view> args;
-    for (size_t i = 1; i < compilationArgs.size(); ++i) {
-        if ((compilationArgs[i] == "-f" || compilationArgs[i] == "-F") && i + 1 < compilationArgs.size()) {
-            ++i;
-            continue;
-        }
-        // slang words a trailing "-U=" as "no value provided for argument
-        // '-U='"; report it as CompilationSession does for conn and metrics.
-        if (const auto bare = sv_cdccheck::FilelistParser::emptyValueOption(compilationArgs[i]); !bare.empty())
-            return "option '" + std::string(bare) + "' is missing its value";
-        args.push_back(compilationArgs[i]);
-    }
-    constexpr std::string_view program = "svlens cdc";
-    driver.cmdLine.setProgramName(program);
-    slang::CommandLine::ParseOptions options;
-    options.ignoreProgramName = true;
-    bool parsed = false;
-    {
-        // Option callbacks print warnings ("include directory 'x': No such
-        // file or directory"); CompilationSession prints them once, prefixed.
-        auto quiet = slang::OS::captureOutput();
-        parsed = driver.cmdLine.parse(std::span<const std::string_view>(args), options);
-    }
-    slang::OS::capturedStdout.clear();
-    slang::OS::capturedStderr.clear();
-    if (parsed)
-        return std::nullopt;
-    const auto errors = driver.cmdLine.getErrors();
-    if (errors.empty())
-        return std::string("invalid command line");
-    std::string message = errors.front();
-    if (message.starts_with(std::string(program) + ": "))
-        message.erase(0, program.size() + 2);
-    if (message.starts_with("unknown command line argument"))
-        message = "unknown option" + message.substr(std::string_view("unknown command line argument").size()) +
-                  " (see 'svlens help cdc')";
-    return message;
 }
 
 } // namespace
@@ -134,7 +74,9 @@ void cdccli::printCdcUsage() {
         "                          for backward compatibility with older invocations\n"
         "  --no-check-clock-mux    Disable Ac_cdc05 clock-mux glitch detection\n"
         "  --sync-cell <name>      Trust instances of module <name> as synchronizers (repeatable);\n"
-        "                          crossings captured inside them are INFO (sync_type sync_cell)\n"
+        "                          a crossing captured inside one is INFO (sync_type sync_cell)\n"
+        "                          unless a flop chain is recognized inside it: that chain is\n"
+        "                          reported as two_ff/three_ff/n_ff and gated by --sync-stages\n"
         "  --glitch-free-mux-cell <name>\n"
         "                          Trust instances of module <name> as glitch-free clock muxes\n"
         "                          (repeatable); other clock muxes, including 'sel ? a : b'\n"
@@ -179,39 +121,52 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
         if (opts.parseError.empty())
             opts.parseError = message;
     };
+    // An invalid value ("--sync-stages x") counts only when the command line
+    // has no syntax error (a missing, empty or repeated value, ...) anywhere:
+    // conn, metrics and the 'svlens all' router check the syntax first too.
+    std::string valueError;
 
     for (int i = 1; i < argc; i++) {
+        // "--name=value": the value of a value option, whatever it starts
+        // with; an error for a flag. Anything else reaches slang as typed.
         std::string arg = argv[i];
         std::optional<std::string> inlineValue;
         if (arg.starts_with("--")) {
-            if (const auto eq = arg.find('='); eq != std::string::npos && cdcValueOptions().contains(arg.substr(0, eq))) {
+            if (const auto eq = arg.find('='); eq != std::string::npos) {
                 inlineValue = arg.substr(eq + 1);
                 arg.erase(eq);
             }
         }
+        auto flag = [&](bool& dst, bool value) {
+            if (inlineValue)
+                fail(commoncli::flagValueError(arg));
+            dst = value;
+        };
 
         if (arg == "-h" || arg == "--help") {
-            opts.showHelp = true;
+            flag(opts.showHelp, true);
             continue;
         }
         if (arg == "--version") {
-            opts.showVersion = true;
+            flag(opts.showVersion, true);
             continue;
         }
 
         if (cdcValueOptions().contains(arg)) {
             const std::string name = arg == "-o" ? "--output" : arg;
             std::string value;
+            // The next argument is the value unless it is an option itself
+            // ("--sync-stages --help" must still show the help).
             if (inlineValue) {
                 value = *inlineValue;
-            } else if (i + 1 < argc && !looksLikeOption(argv[i + 1])) {
+            } else if (i + 1 < argc && !commoncli::looksLikeOption(argv[i + 1])) {
                 value = argv[++i];
             } else {
-                fail(arg + " requires a value");
+                fail(commoncli::missingValueError(arg));
                 continue;
             }
             if (value.empty()) {
-                fail(arg + " requires a non-empty value");
+                fail(commoncli::emptyValueError(arg));
                 continue;
             }
             if (!repeatableCdcOptions().contains(name) && !seen.insert(name).second) {
@@ -243,10 +198,12 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 } catch (...) {
                     parsed = 0;
                 }
-                if (parsed == 0 || parsed != value.size())
-                    fail("--sync-stages requires an integer value");
-                else
+                if (parsed == 0 || parsed != value.size()) {
+                    if (valueError.empty())
+                        valueError = "--sync-stages requires an integer value";
+                } else {
                     opts.syncStages = stages;
+                }
             } else if (name == "--sync-cell") {
                 opts.userSyncCells.push_back(value);
             } else if (name == "--glitch-free-mux-cell") {
@@ -260,38 +217,62 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
         }
 
         if (arg == "--strict")
-            opts.strict = true;
+            flag(opts.strict, true);
         else if (arg == "--ignore-gated")
-            opts.ignoreGated = true;
+            flag(opts.ignoreGated, true);
         else if (arg == "--auto-clocks")
-            opts.autoClocks = true;
+            flag(opts.autoClocks, true);
         else if (arg == "--no-check-clock-mux")
-            opts.checkClockMux = false;
+            flag(opts.checkClockMux, false);
         else if (arg == "--check-clock-mux")
-            opts.checkClockMux = true;
+            flag(opts.checkClockMux, true);
         else if (arg == "-q" || arg == "--quiet")
-            opts.quiet = true;
+            flag(opts.quiet, true);
         else if (arg == "--verbose")
-            opts.verbose = true;
-        else
+            flag(opts.verbose, true);
+        else if (arg == "-f" || arg == "-F") {
+            if (auto error = commoncli::passThroughFilelist(argc, argv, i, compilationArgs); !error.empty())
+                fail(error);
+        } else
             compilationArgs.push_back(argv[i]); // slang option or source file (-v <lib> included)
     }
 
+    if (opts.parseError.empty())
+        opts.parseError = std::move(valueError);
     (void)opts.autoClocks; // no-op flag: auto-detection is always on
     return opts;
 }
 
 bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
-    if (!checkCdcOptionValues(opts))
-        return false;
-    if (opts.topModule.empty()) {
+    // The command-line errors, then --top, then the values: the order conn,
+    // metrics and all use.
+    if (opts.parseError.empty() && opts.topModule.empty()) {
         std::cerr << "svlens cdc: error: --top <module> is required (see 'svlens help cdc')\n";
         return false;
     }
+    if (!checkCdcOptionValues(opts))
+        return false;
     // As in conn: an -o that names a file stops the run before the compile.
     if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
         std::cerr << "svlens cdc: error: " << conflict << "\n";
         return false;
+    }
+    return true;
+}
+
+bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
+    // In the order they are loaded, before any is read.
+    const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
+                                                                     {"--sdc", &opts.sdcFile},
+                                                                     {"--clock-yaml", &opts.clockYamlFile},
+                                                                     {"--waiver", &opts.waiverFile}};
+    for (const auto& [option, path] : inputFiles) {
+        if (path->empty())
+            continue;
+        if (const auto error = commoncli::inputFileError(option, *path); !error.empty()) {
+            std::cerr << "svlens cdc: error: " << error << "\n";
+            return false;
+        }
     }
     return true;
 }
@@ -325,14 +306,11 @@ int runCdcMain(int argc, char** argv) {
         std::cout << "svlens cdc " << SVLENS_VERSION << "\n";
         return 0;
     }
-    if (!cdccli::validateCdcOptions(opts))
+    if (!cdccli::validateCdcOptions(opts) || !cdccli::checkCdcInputFiles(opts))
         return commoncli::kToolErrorExit;
-    if (auto error = slangArgumentError(compilationArgs)) {
-        std::cerr << "svlens cdc: error: " << *error << "\n";
-        return commoncli::kToolErrorExit;
-    }
 
-    // Input files are checked before the (possibly long) compile.
+    // Input files are read before the (possibly long) compile, which then
+    // reports slang's own options as conn, metrics and all do.
     cdccli::CdcInputs inputs;
     if (!cdccli::loadCdcInputs(opts, inputs))
         return commoncli::kToolErrorExit;

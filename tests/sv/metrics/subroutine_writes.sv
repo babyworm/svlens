@@ -1,9 +1,9 @@
 // Subroutine calls and the signals they write.
 //
 // Expected (test_metrics_extraction.sh):
-//   task_nested    outer() calls inner(), which writes x: x is an unknown
-//                  value, so y is approximate and the task_call event of
-//                  outer() names output:y
+//   task_nested    outer() calls inner(), which writes x from a: x is an
+//                  unknown value of a, so y is approximate, source_inputs
+//                  1, and the task_call event of outer() names output:y
 //   func_side      f() calls setx(), which writes x: f is not inlined
 //                  ("its call of setx assigns x"), y and z are approximate
 //                  and the one function_call event names both

@@ -102,22 +102,24 @@ SVLENS_T_RTL="$P/rtl" run conn "$WORK/out_env" -f "$P/rtl/env.f" --top soc_top
 expect_ok "conn -f filelist with \$VAR/\${VAR}/\$(VAR)"
 env -u SVLENS_T_RTL "$SVLENS" conn -f "$P/rtl/env.f" --top soc_top -o "$WORK/out_env2" > /dev/null 2> "$WORK/err"
 RC=$?
-expect_error "undefined filelist variable" "undefined environment variable 'SVLENS_T_RTL' in $P/rtl/env.f:1"
+expect_error "undefined filelist variable" \
+    "svlens conn: error: -f '$P/rtl/env.f': line 1: undefined environment variable 'SVLENS_T_RTL'"
 echo "PASS: environment variables in filelists"
 
 # --- unreadable filelists are hard errors ------------------------------------
 cd "$P" || fail "cd $P"
 for mode in conn cdc metrics; do
     run "$mode" "$WORK/out_missing_$mode" -f nope.f --top soc_top
-    expect_error "$mode missing filelist" "cannot open filelist 'nope.f'"
+    expect_error "$mode missing filelist" "svlens $mode: error: -f 'nope.f': cannot open file"
     [ ! -e "$WORK/out_missing_$mode" ] || fail "$mode missing filelist: report directory was written"
 
     run "$mode" "$WORK/out_extra_$mode" -f rtl/filelist.f -f rtl/typo_extra.f --top soc_top
-    expect_error "$mode missing extra filelist" "cannot open filelist 'rtl/typo_extra.f'"
+    expect_error "$mode missing extra filelist" "svlens $mode: error: -f 'rtl/typo_extra.f': cannot open file"
 done
 printf 'top/soc_top.sv\n-F does_not_exist.f\n' > "$P/rtl/missing_nested.f"
 run conn "$WORK/out_nested" -f rtl/missing_nested.f --top soc_top
-expect_error "missing nested filelist" "referenced from rtl/missing_nested.f:2"
+expect_error "missing nested filelist" \
+    "svlens conn: error: -F 'rtl/does_not_exist.f': cannot open file (referenced from rtl/missing_nested.f:2, resolved to '$P/rtl/does_not_exist.f')"
 echo "PASS: missing top-level and nested filelists are errors naming the file"
 
 # --- README layout mistake: root-relative paths inside rtl/filelist.f --------
@@ -129,10 +131,10 @@ echo "PASS: hint for paths that only exist relative to the current directory"
 # --- unknown filelist options are reported by slang under the svlens name ---
 printf -- '-sverilog\n+incdir+include +define+SYNTHESIS\npkg/soc_pkg.sv top/soc_top.sv sub/cpu.sv\n' > "$P/rtl/vendor.f"
 run conn "$WORK/out_vendor" -f rtl/vendor.f --top soc_top
-expect_error "unknown filelist option" "svlens conn: error: unknown command line argument '-sverilog'"
+expect_error "unknown filelist option" "svlens conn: error: unknown option '-sverilog' (see 'svlens help conn')"
 grep -qF -- "--cmd-ignore" "$WORK/err" || fail "unknown filelist option: no --cmd-ignore hint"
 run cdc "$WORK/out_vendor_cdc" -f rtl/vendor.f --top soc_top
-expect_error "unknown filelist option (cdc)" "svlens cdc: error: unknown command line argument '-sverilog'"
+expect_error "unknown filelist option (cdc)" "svlens cdc: error: unknown option '-sverilog' (see 'svlens help cdc')"
 run conn "$WORK/out_vendor_ok" --cmd-ignore -sverilog,0 -f rtl/vendor.f --top soc_top
 expect_ok "conn --cmd-ignore -sverilog,0 -f vendor.f"
 echo "PASS: unknown filelist options are forwarded and reported without internal names"
@@ -219,7 +221,7 @@ run conn "$WORK/out_badinc" -f rtl/fl_badinc.f --top soc_top
 expect_error "-I path relative to the current directory" "hint: 'rtl/include' (rtl/fl_badinc.f:1)"
 printf -- '--timescale 1ns/1ps\n-I include -D SYNTHESIS\npkg/soc_pkg.sv top/soc_top.sv sub/cpu.sv\n' > "$P/rtl/fl_ts.f"
 run conn "$WORK/out_bogus" -f rtl/fl_ts.f --top soc_top --bogus
-expect_error "unknown option on the command line" "unknown command line argument '--bogus'"
+expect_error "unknown option on the command line" "svlens conn: error: unknown option '--bogus' (see 'svlens help conn')"
 grep -qF -- "--cmd-ignore" "$WORK/err" && fail "command-line typo blamed on the filelist (--cmd-ignore hint)"
 echo "PASS: -I path hint and filelist-only --cmd-ignore hint"
 
@@ -235,12 +237,11 @@ for line in '-U= bad.sv w.sv' '--suppress-warnings= bad.sv w.sv' '--timescale= w
     for mode in conn cdc metrics; do
         run "$mode" "$WORK/out_ej_$mode" -f e.f --top w
         [ "$RC" -eq 255 ] || fail "$mode filelist '$line': expected exit 255, got $RC"
-        expect_error "$mode filelist '$line'" "svlens $mode: error: option '$option' in e.f:1 is missing its value"
+        expect_error "$mode filelist '$line'" "svlens $mode: error: -f 'e.f': line 1: $option requires a non-empty value"
     done
 done
-# cdc checks slang's options itself before compiling; with nothing after
-# '<option>=' it must word this the same way as conn and metrics, not as
-# slang's "no value provided for argument '-U='".
+# On the command line too, in every mode, and not as slang's "no value
+# provided for argument '-U='".
 for mode in conn cdc metrics; do
     for option in -U --timescale; do
         for placement in before after; do
@@ -251,7 +252,7 @@ for mode in conn cdc metrics; do
             fi
             what="$mode command-line $option= ($placement the sources)"
             [ "$RC" -eq 255 ] || fail "$what: expected exit 255, got $RC"
-            expect_error "$what" "svlens $mode: error: option '$option' is missing its value"
+            expect_error "$what" "svlens $mode: error: $option requires a non-empty value"
             [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$what: expected one stderr line"
         done
     done
@@ -265,9 +266,9 @@ for mode in conn cdc metrics; do
     expect_error "$mode missing source" "svlens $mode: error: 'nothere.sv': No such file or directory"
     [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$mode missing source: expected one stderr line"
 done
-for mode in conn metrics; do
+for mode in conn cdc metrics; do
     run "$mode" "$WORK/out_uo_$mode" w.sv --top w --no-such-flag
-    expect_error "$mode unknown option" "svlens $mode: error: unknown command line argument '--no-such-flag'"
+    expect_error "$mode unknown option" "svlens $mode: error: unknown option '--no-such-flag' (see 'svlens help $mode')"
     [ "$(wc -l < "$WORK/err")" -eq 1 ] || fail "$mode unknown option: expected one stderr line"
 done
 run metrics "$WORK/out_top_m" w.sv --top nosuch

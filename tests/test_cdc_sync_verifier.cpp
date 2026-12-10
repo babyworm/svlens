@@ -1048,8 +1048,10 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
           "[cdc][sync][comb_guard]") {
     // Pillar 2: even with the relaxed name check, an edge with
     // `has_comb_logic == true` (e.g., AND/XOR between two FFs)
-    // must NOT graduate to TwoFF. The crossing should be a
-    // CAUTION (comb-before-sync), not an INFO 2-FF chain.
+    // must NOT graduate to TwoFF. q_b is no synchronizer at all, so the
+    // crossing stays an Ac_cdc01 VIOLATION whose recommendation also names
+    // the logic (Ac_cdc02); it used to be downgraded to a CAUTION, which
+    // svlens cdc does not count in its exit code without --strict.
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module comb_block (input logic ca, cb, rstn, d, e);
             logic q_a, mid, q_b;
@@ -1072,6 +1074,15 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
     for (const auto& c : pipeline.crossings)
         if (isFlopChainSync(c.sync_type)) anyFlopChain = true;
     CHECK_FALSE(anyFlopChain);
+
+    REQUIRE(pipeline.crossings.size() == 1);
+    const auto& crossing = pipeline.crossings[0];
+    CHECK(crossing.category == ViolationCategory::Violation);
+    CHECK(crossing.severity == Severity::High);
+    CHECK(crossing.id == "VIOLATION-1");
+    CHECK(crossing.rule == "Ac_cdc01");
+    CHECK(crossing.recommendation.starts_with("[Ac_cdc01]"));
+    CHECK(crossing.recommendation.find("[Ac_cdc02, Ac_glitch01]") != std::string::npos);
 }
 
 TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync",

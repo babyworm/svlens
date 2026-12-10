@@ -4,37 +4,95 @@ This document records the **stable-now** contract frozen in Phase 1B.
 Fields added later for confidence / rationale / unsupported constructs remain provisional
 until analytical-trust milestones explicitly freeze them.
 
+`svlens conn --format json` (or `all`) writes this file. Paths in `file`
+fields are relative to the directory svlens ran in when the file is below it.
+
 ## Top-level keys
-- `version`
-- `top`
+- `version` -- report format version, currently `"1.0"`
+- `top` -- the `--top` module
 - `summary`
-- `issues`
+- `issues` -- active issues; these decide the exit code
+- `waived_issues` -- issues matched by a waiver (always present; `[]` when none)
 - `analysis`
 - `connections`
 - `bit_flow_gaps` (provisional)
+- optional `diff` -- present only with `--diff`
 
 ## `summary`
 - `connections_analyzed`
-- `errors`
-- `warnings`
-- `info`
+- `errors` -- active issues with severity `ERROR`
+- `warnings` -- active issues with severity `WARN`
+- `info` -- active issues with severity `INFO`
 - `bit_flow_gap_count` (provisional)
 - `bit_flow_gap_reasons` (provisional) — reason-to-count map whose values sum
   to `bit_flow_gap_count`
-- `waived`
+- `waived` -- number of entries in `waived_issues`
+
+The exit code counts the active issues at or above `--fail-on` (default:
+all), plus diff changes with `--fail-on-diff`, capped at 254; see
+[`cli-help.md`](../cli-help.md#exit-codes).
 
 ## `issues[*]`
-- `type`
+- `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
+  `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
+  `EXPECT_FORBIDDEN`, or `SYNTH_RISK`
 - optional `rule_id` (user-defined checker identifier)
+- `severity` -- `ERROR`, `WARN`, or `INFO`
+- `port` -- the issue's locator: a hierarchical port path, or
+  `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
+  entries match this value.
+- `detail`
+- optional `source`, `dest` -- for connection issues, objects describing the
+  two ends of the connection
+- optional `file` (source path of the finding or of the port declaration,
+  emitted only when a trusted location is available)
+- optional `line` (since v0.3.3, integer; emitted when known and non-zero)
+- optional `column` (since v0.3.3, integer; emitted when known and non-zero)
+
+## `issues[*].source`
+- `instance` -- hierarchical instance path
+- `port` -- port name
+- `width` -- port width in bits
+
+## `issues[*].dest`
+- `instance`
+- `port`
+- `width`
+
+## `waived_issues[*]`
+
+The fields of `issues[*]`, plus `waived` and `waiver`:
+- `type`
+- optional `rule_id`
 - `severity`
 - `port`
 - `detail`
-- optional `source`
-- optional `dest`
-- optional `file` (source path of the port declaration, emitted only when a
-  trusted port location is available and the issue has no separate line)
-- optional `line` (since v0.3.3, integer; emitted when known and non-zero)
-- optional `column` (since v0.3.3, integer; emitted when known and non-zero)
+- optional `source`, `dest`
+- optional `file`, `line`, `column`
+- `waived` -- always `true`
+- `waiver` -- the waiver that matched
+
+## `waived_issues[*].source`
+- `instance`
+- `port`
+- `width`
+
+## `waived_issues[*].dest`
+- `instance`
+- `port`
+- `width`
+
+## `waived_issues[*].waiver`
+- `kind` -- `yaml` (a `--waiver` file entry) or `inline` (a
+  `// svlens: waive` source comment)
+- `file` -- the waiver file, or the source file of the inline comment
+- optional `line` -- line of the inline comment (`inline` only)
+- optional `index` -- 1-based entry number in the waiver file (`yaml` only)
+- optional `id` -- the entry's `id`, when given
+- `type` -- the waiver's `type` (`*`, an issue type, or a checker id)
+- `match` -- the `pattern`, `source`, or inline `path=` that matched
+- `reason`
+- optional `owner`, `date` -- when given in the waiver file
 
 ## `analysis`
 - `overall_score`
@@ -44,6 +102,26 @@ until analytical-trust milestones explicitly freeze them.
 - `module_health`
 - `coupling`
 - `risks`
+
+## `analysis.module_health[*]`
+- `instance`
+- `name`
+- `total_ports`
+- `connected`
+- `errors`
+- `warnings`
+- `score`
+
+## `analysis.coupling[*]`
+- `source`
+- `dest`
+- `connections`
+
+## `analysis.risks[*]`
+- `level` -- `HIGH`, `MEDIUM`, or `LOW`
+- `type` -- the issue type
+- `port`
+- `reason`
 
 ## `connections[*]`
 - `source`
@@ -90,7 +168,15 @@ until analytical-trust milestones explicitly freeze them.
   ordinary packed vectors retain their existing exact mapping. Unsupported
   or wider arrays retain a gap. Interface-array selections remain subject to
   Slang's elaboration limits.
-- `status`
+- `status` -- `OK`, or the type of the first active issue on this connection
+
+## `connections[*].source_bits`
+- `low`
+- `high`
+
+## `connections[*].dest_bits`
+- `low`
+- `high`
 
 A full-width exact `direct` row replaces a redundant range-free `direct` row
 for the same source/destination pair. Partial exact rows and `approximate`
@@ -126,6 +212,69 @@ The positional graph currently caps individual assignments at 4,096 bits.
 This list does not enumerate every unsupported RTL construct; ordinary
 arithmetic and control-flow dependencies outside these bit-flow candidates
 can still be approximate or absent.
+
+## `diff` (with `--diff`)
+
+The comparison against the baseline `connect_report.json`. With
+`--fail-on-diff`, every added, removed or changed connection and every
+added issue counts toward the exit code.
+
+- `baseline` -- the `--diff` path as given
+- `counts`
+- `connections_added` -- connections in this run but not in the baseline
+- `connections_removed` -- connections in the baseline but not in this run
+- `connections_changed` -- connections present in both whose `status` changed
+- `issues_added` -- active issues not in the baseline
+- `issues_resolved` -- baseline issues no longer active
+
+Issues are matched by `type`, `rule_id`, `port`, `source` and `dest`, using
+`detail` only to pair duplicates. Source-text findings, whose `port` is
+`"<file>:<line>"` and which carry a `file` field, are matched by `type`,
+`rule_id`, `file` (the same trailing path components, so `a.sv`, `../a.sv`
+and `/work/a.sv` match) and `detail` without the leading `"<file>:<line>: "`
+echo, nearest line first. Inserting lines above a finding or running from
+another directory is therefore not a change.
+
+## `diff.counts`
+- `connections_added`
+- `connections_removed`
+- `connections_changed`
+- `issues_added`
+- `issues_resolved`
+
+## `diff.connections_added[*]`
+- `source`
+- `dest`
+- `status`
+
+## `diff.connections_removed[*]`
+- `source`
+- `dest`
+- `status`
+
+## `diff.connections_changed[*]`
+- `source`
+- `dest`
+- `old_status`
+- `new_status`
+
+## `diff.issues_added[*]`
+- `type`
+- `severity`
+- optional `rule_id`
+- `port`
+- optional `source`, `dest` -- full port paths (strings) of a connection issue
+- `detail`
+- optional `file`, `line`
+
+## `diff.issues_resolved[*]`
+- `type`
+- `severity`
+- optional `rule_id`
+- `port`
+- optional `source`, `dest`
+- `detail`
+- optional `file`, `line`
 
 ## Out of scope for Phase 1B freeze
 - confidence levels

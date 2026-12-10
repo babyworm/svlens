@@ -342,18 +342,27 @@ void SyncVerifier::detectCombBeforeSync() {
     for (auto& crossing : crossings_) {
         // Find the edge for this crossing
         const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
-        if (!edge) continue;
+        if (!edge || !edge->has_comb_logic)
+            continue;
 
-        // If the edge has combinational logic between source and dest FF
-        if (edge->has_comb_logic) {
-            crossing.category = ViolationCategory::Caution;
-            crossing.severity = Severity::Medium;
-            if (crossing.id.find("CAUTION") == std::string::npos)
-                crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
-            crossing.rule = "Ac_cdc02";
-            crossing.recommendation = "[Ac_cdc02, Ac_glitch01] Combinational logic before sync FF introduces "
-                "glitch risk. Drive synchronizer input directly from a source-domain FF.";
+        // Logic in front of a crossing with no synchronizer at all adds a
+        // glitch hazard to the missing synchronizer: the crossing stays an
+        // Ac_cdc01 VIOLATION and the recommendation names both.
+        if (crossing.sync_type == SyncType::None && crossing.category == ViolationCategory::Violation) {
+            crossing.recommendation += "; [Ac_cdc02, Ac_glitch01] combinational logic also feeds this crossing: "
+                                       "register the value in the source domain before synchronizing it";
+            continue;
         }
+
+        // Otherwise the logic is the finding: a synchronizer (or a crossing
+        // the detector did not call a VIOLATION) fed through logic.
+        crossing.category = ViolationCategory::Caution;
+        crossing.severity = Severity::Medium;
+        if (crossing.id.find("CAUTION") == std::string::npos)
+            crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
+        crossing.rule = "Ac_cdc02";
+        crossing.recommendation = "[Ac_cdc02, Ac_glitch01] Combinational logic before sync FF introduces "
+            "glitch risk. Drive synchronizer input directly from a source-domain FF.";
     }
 }
 

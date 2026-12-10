@@ -278,7 +278,7 @@ TEST_CASE("CompilationSession: missing filelist fails and names the path", "[com
     CHECK_FALSE(session.compile({"test", "-f", "/nonexistent/defines.f",
                                  testutils::resolveSvFixturePath("sv/clean_design.sv").string()},
                                 &error));
-    CHECK(error == "cannot open filelist '/nonexistent/defines.f': no such file");
+    CHECK(error == "-f '/nonexistent/defines.f': cannot open file");
     CHECK_FALSE(session.hasCompilation());
 }
 
@@ -370,7 +370,7 @@ TEST_CASE("CompilationSession: --cmd-ignore hint only for options that came from
     // The rejected option is on the command line, not in the filelist.
     CompilationSession cli;
     CHECK_FALSE(cli.compile({"svlens conn", "-f", timescale.string(), "--top", "w", "--bogus"}, &error));
-    CHECK(error == "unknown command line argument '--bogus'");
+    CHECK(error == "unknown option '--bogus' (see 'svlens help conn')");
     CHECK_FALSE(contains(cli.diagnostics(), "--cmd-ignore"));
 
     // slang's "did you mean '--timescale'?" does not blame the filelist either.
@@ -411,11 +411,11 @@ TEST_CASE("CompilationSession: '<option>=' with no value is an error, not a swal
 
     CompilationSession fromFilelist;
     CHECK_FALSE(fromFilelist.compile({"svlens conn", "-f", filelist.string(), "--top", "w"}, &error));
-    CHECK(error == "option '-U' in " + filelist.string() + ":1 is missing its value");
+    CHECK(error == "-f '" + filelist.string() + "': line 1: -U requires a non-empty value");
 
     CompilationSession fromCommandLine;
     CHECK_FALSE(fromCommandLine.compile({"svlens conn", "--timescale=", good.string(), "--top", "w"}, &error));
-    CHECK(error == "option '--timescale' is missing its value");
+    CHECK(error == "--timescale requires a non-empty value");
 
     CompilationSession defineWithEmptyValue;
     CHECK(defineWithEmptyValue.compile({"svlens conn", "-DFOO=", good.string(), "--top", "w"}, &error));
@@ -437,7 +437,7 @@ TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode
 
     CompilationSession unknownOption;
     CHECK_FALSE(unknownOption.compile({"svlens metrics", good.string(), "--no-check-widht"}, &error));
-    CHECK(error == "unknown command line argument '--no-check-widht'");
+    CHECK(error == "unknown option '--no-check-widht' (see 'svlens help metrics')");
 
     // Earlier errors are printed with the prefix; the last one is the message.
     CompilationSession twoMissing;
@@ -465,7 +465,8 @@ TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode
     CHECK_FALSE(fromFilelist.compile({"svlens conn", "-f", vendor.string(), "--top", "w"}, &error));
     CHECK(error == "invalid compiler option (slang's error is shown above)");
     CHECK(fromFilelist.diagnostics().starts_with(
-        "svlens conn: error: unknown command line argument '-sverilog'\nhint: '-sverilog' comes from a filelist"));
+        "svlens conn: error: unknown option '-sverilog' (see 'svlens help conn')\n"
+        "hint: '-sverilog' comes from a filelist"));
 }
 
 TEST_CASE("CompilationSession: a deleted current directory is a plain error, not a slang exception",

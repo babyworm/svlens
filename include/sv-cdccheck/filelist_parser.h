@@ -23,9 +23,12 @@ struct FilelistResult {
     /// Advice for the user (for example a path that only exists relative to
     /// the current directory). Worth printing when compilation then fails.
     std::vector<std::string> hints;
-    /// First hard error (unreadable filelist, undefined environment variable,
-    /// option without a value, nesting too deep). The lists above are partial
-    /// when this is set.
+    /// First hard error, worded as for any input file and naming the option
+    /// that named the filelist: "-f 'x.f': cannot open file[: <reason>]" (a
+    /// nested one adds where it was referenced), or for its content
+    /// "-f 'x.f': line 3: <reason>" (undefined environment variable,
+    /// unterminated quote, option without a value, nesting too deep). The
+    /// lists above are partial when this is set.
     std::string error;
 
     [[nodiscard]] bool ok() const { return error.empty(); }
@@ -44,8 +47,8 @@ struct FilelistResult {
 /// Understood directives: +incdir+, -I, +define+ (each '+'-separated macro is
 /// its own define), -D, --std, -y, -v, +libext+, -Y and nested -f/-F. Any other
 /// token starting with '-' or '+' is kept as a pass-through option. An option
-/// whose value is missing or empty ("--std=", -D "", "--timescale=", "-U=") is
-/// an error.
+/// whose value is missing ("-I" at the end) or empty ("--std=", -D "",
+/// "--timescale=", "-U=") is an error.
 ///
 /// Path rule: every relative path inside a filelist (sources, include and
 /// library paths, nested -f/-F targets) resolves from the directory of the
@@ -59,9 +62,11 @@ public:
 
     /// Parse a filelist file. A relative @p filelist_path is taken from the
     /// current directory; paths inside it resolve from its own directory.
-    static FilelistResult parse(const std::filesystem::path& filelist_path);
+    /// @p option ("-f" or "-F", as typed) names the filelist in errors.
+    static FilelistResult parse(const std::filesystem::path& filelist_path, std::string_view option = "-f");
 
-    /// Parse from string content (for testing); relative paths resolve from @p base_dir.
+    /// Parse from string content (for testing); relative paths resolve from
+    /// @p base_dir. Errors name it "-f '<filelist>'".
     static FilelistResult parseString(const std::string& content,
                                       const std::filesystem::path& base_dir = ".");
 
@@ -73,7 +78,7 @@ public:
 
     /// The option name when @p token is "<option>=" with nothing after the
     /// '=' and the option takes a value ("-U=" gives "-U"); empty otherwise.
-    /// Every mode reports it as "option '-U' is missing its value".
+    /// Every mode reports it as "-U requires a non-empty value".
     static std::string_view emptyValueOption(std::string_view token);
 };
 

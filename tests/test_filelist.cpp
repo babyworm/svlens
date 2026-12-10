@@ -165,7 +165,10 @@ TEST_CASE("Filelist parser: non-existent filelist is an error naming it", "[file
     auto result = FilelistParser::parse("/nonexistent/path/to/file.f");
 
     CHECK_FALSE(result.ok());
-    CHECK(result.error.find("cannot open filelist '/nonexistent/path/to/file.f'") != std::string::npos);
+    // Worded as for any input file, naming the option that named the filelist.
+    CHECK(result.error == "-f '/nonexistent/path/to/file.f': cannot open file");
+    CHECK(FilelistParser::parse("/nonexistent/path/to/file.f", "-F").error ==
+          "-F '/nonexistent/path/to/file.f': cannot open file");
     CHECK(result.source_files.empty());
     CHECK(result.include_dirs.empty());
     CHECK(result.defines.empty());
@@ -259,6 +262,25 @@ struct CwdGuard {
 
 } // namespace
 
+TEST_CASE("Filelist parser: a filelist that cannot be read gives the OS reason", "[filelist]") {
+    ScratchDir dir("filelist_unreadable");
+    fs::create_directories(dir.path / "adir");
+    fs::create_symlink("loop_b", dir.path / "loop_a");
+    fs::create_symlink("loop_a", dir.path / "loop_b");
+
+    CHECK(FilelistParser::parse(dir.path / "adir").error ==
+          "-f '" + (dir.path / "adir").string() + "': cannot open file: Is a directory");
+    CHECK(FilelistParser::parse(dir.path / "loop_a", "-F").error ==
+          "-F '" + (dir.path / "loop_a").string() + "': cannot open file: Too many levels of symbolic links");
+    if (::geteuid() != 0) { // root reads a mode-000 file
+        const auto locked = dir.path / "locked.f";
+        std::ofstream(locked) << "a.sv\n";
+        fs::permissions(locked, fs::perms::none);
+        CHECK(FilelistParser::parse(locked).error == "-f '" + locked.string() + "': cannot open file: Permission denied");
+        fs::permissions(locked, fs::perms::owner_all);
+    }
+}
+
 TEST_CASE("Filelist parser: -I and -D lines, spaced and joined", "[filelist]") {
     auto base = fs::temp_directory_path();
     auto result = FilelistParser::parseString(
@@ -335,7 +357,9 @@ TEST_CASE("Filelist parser: double quotes keep spaces in one token", "[filelist]
 
     auto open = FilelistParser::parseString("\"unterminated.sv\n");
     CHECK_FALSE(open.ok());
-    CHECK(open.error.find("unterminated double quote in <filelist>:1") != std::string::npos);
+    CHECK(open.error == "-f '<filelist>': line 1: unterminated double quote");
+    CHECK(FilelistParser::parseString("a.sv\n/* open\ncomment\n").error ==
+          "-f '<filelist>': line 2: unterminated /* comment");
 }
 
 TEST_CASE("Filelist parser: other options pass through instead of becoming sources", "[filelist]") {
@@ -359,9 +383,11 @@ TEST_CASE("Filelist parser: other options pass through instead of becoming sourc
 }
 
 TEST_CASE("Filelist parser: option without a value is an error", "[filelist]") {
+    // "<option> '<filelist>': line <n>: " and then the command-line wording.
     auto result = FilelistParser::parseString("top.sv\n-I\n");
     CHECK_FALSE(result.ok());
-    CHECK(result.error == "option '-I' in <filelist>:2 is missing its value");
+    CHECK(result.error == "-f '<filelist>': line 2: -I requires a value");
+    CHECK(FilelistParser::parseString("top.sv\n\n-f\n").error == "-f '<filelist>': line 3: -f requires a value");
 }
 
 TEST_CASE("Filelist parser: environment variables expand in every form", "[filelist]") {
@@ -394,8 +420,7 @@ TEST_CASE("Filelist parser: undefined environment variable names variable and li
         "${SVLENS_FL_UNDEFINED}/cpu.sv\n");
 
     CHECK_FALSE(result.ok());
-    CHECK(result.error ==
-          "undefined environment variable 'SVLENS_FL_UNDEFINED' in <filelist>:3");
+    CHECK(result.error == "-f '<filelist>': line 3: undefined environment variable 'SVLENS_FL_UNDEFINED'");
 }
 
 TEST_CASE("Filelist parser: UTF-8 BOM and CRLF line endings", "[filelist]") {
@@ -446,11 +471,13 @@ TEST_CASE("Filelist parser: missing nested filelist names it and its parent line
     ScratchDir dir("filelist_missing_nested");
     std::ofstream(dir.path / "top.f") << "top.sv\n\n-F does_not_exist.f\n";
 
+    CwdGuard guard(dir.path);
     auto result = FilelistParser::parse(dir.path / "top.f");
     CHECK_FALSE(result.ok());
-    CHECK(result.error.find("cannot open filelist") != std::string::npos);
-    CHECK(result.error.find("does_not_exist.f") != std::string::npos);
-    CHECK(result.error.find((dir.path / "top.f").string() + ":3") != std::string::npos);
+    // Named by the option written in the parent filelist.
+    CHECK(result.error == "-F 'does_not_exist.f': cannot open file (referenced from " +
+                              (dir.path / "top.f").string() + ":3, resolved to '" +
+                              (dir.path / "does_not_exist.f").string() + "')");
 }
 
 TEST_CASE("Filelist parser: nesting deeper than the limit is an error", "[filelist]") {
@@ -460,9 +487,12 @@ TEST_CASE("Filelist parser: nesting deeper than the limit is an error", "[fileli
         std::ofstream(dir.path / ("l" + std::to_string(i) + ".f")) << "-f l" << (i + 1) << ".f\n";
     std::ofstream(dir.path / ("l" + std::to_string(levels) + ".f")) << "leaf.sv\n";
 
-    auto result = FilelistParser::parse(dir.path / "l0.f");
+    CwdGuard guard(dir.path);
+    auto result = FilelistParser::parse("l0.f");
     CHECK_FALSE(result.ok());
-    CHECK(result.error.find("nesting is deeper than") != std::string::npos);
+    const std::string deepest = "l" + std::to_string(FilelistParser::MAX_RECURSION) + ".f";
+    CHECK(result.error == "-f '" + deepest + "': line 1: filelist nesting is deeper than " +
+                              std::to_string(FilelistParser::MAX_RECURSION) + " levels");
 }
 
 TEST_CASE("Filelist parser: hint when a path only exists relative to the current directory",
@@ -601,18 +631,20 @@ TEST_CASE("Filelist parser: a deleted current directory does not throw", "[filel
     CHECK(result.hints.empty());
 
     REQUIRE_NOTHROW(result = FilelistParser::parse(dir.path / "nested.f"));
-    CHECK(result.error.find("cannot open filelist") != std::string::npos);
-    CHECK(result.error.find("no such file") != std::string::npos);
+    const std::string missing = (dir.path / "missing_nested.f").string();
+    CHECK(result.error == "-f '" + missing + "': cannot open file (referenced from " +
+                              (dir.path / "nested.f").string() + ":2, resolved to '" + missing + "')");
 
     REQUIRE_NOTHROW(result = FilelistParser::parse("relative.f"));
-    CHECK(result.error.find("cannot open filelist 'relative.f': cannot resolve it from the current "
-                            "directory") != std::string::npos);
+    CHECK(result.error == "-f 'relative.f': cannot open file: the current directory is not accessible "
+                          "(No such file or directory)");
 }
 
 TEST_CASE("Filelist parser: an empty filelist path is an error, not a crash", "[filelist]") {
     FilelistResult result;
     REQUIRE_NOTHROW(result = FilelistParser::parse(""));
-    CHECK(result.error == "cannot open filelist '': the path is empty");
+    CHECK(result.error == "-f requires a non-empty value");
+    CHECK(FilelistParser::parse("", "-F").error == "-F requires a non-empty value");
 }
 
 TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's directory",
@@ -636,16 +668,16 @@ TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's
 
     // "-f ." names a directory; the path rule is not the problem.
     auto dot = FilelistParser::parse("rtl/dot.f");
-    CHECK(dot.error.find("is a directory") != std::string::npos);
+    CHECK(dot.error.find("-f 'rtl/': cannot open file: Is a directory (referenced from rtl/dot.f:1") == 0);
     CHECK(dot.hints.empty());
 
     // "other" exists from the current directory, but only as a directory.
     auto other = FilelistParser::parse("rtl/other.f");
-    CHECK(other.error.find("no such file") != std::string::npos);
+    CHECK(other.error.find("-f 'rtl/other': cannot open file (referenced from rtl/other.f:1") == 0);
     CHECK(other.hints.empty());
 
     auto empty = FilelistParser::parse("rtl/empty.f");
-    CHECK(empty.error == "option '-f' in rtl/empty.f:1 is missing its value");
+    CHECK(empty.error == "-f 'rtl/empty.f': line 1: -f requires a non-empty value");
     CHECK(empty.hints.empty());
 }
 
@@ -686,7 +718,7 @@ TEST_CASE("Filelist parser: an empty option value is reported as missing", "[fil
     for (const auto& [content, option] : cases) {
         INFO(content);
         auto result = FilelistParser::parseString(content);
-        CHECK(result.error == "option '" + option + "' in <filelist>:1 is missing its value");
+        CHECK(result.error == "-f '<filelist>': line 1: " + option + " requires a non-empty value");
     }
 }
 
@@ -708,7 +740,7 @@ TEST_CASE("Filelist parser: '<option>=' with nothing after '=' is a missing valu
     for (const auto& [content, option] : cases) {
         INFO(content);
         auto result = FilelistParser::parseString(content);
-        CHECK(result.error == "option '" + option + "' in <filelist>:1 is missing its value");
+        CHECK(result.error == "-f '<filelist>': line 1: " + option + " requires a non-empty value");
         CHECK(result.source_files.empty());
     }
 

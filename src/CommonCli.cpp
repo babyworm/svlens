@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
+#include <system_error>
+#include <unistd.h>
 #include <utility>
 
 namespace commoncli {
@@ -22,8 +25,61 @@ bool consumeBasicCliArg(std::string_view arg, BasicCliState& state) {
     return false;
 }
 
+bool looksLikeOption(std::string_view arg) {
+    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
+}
+
 std::string duplicateOptionError(std::string_view option) {
     return std::string(option) + " given more than once";
+}
+
+std::string missingValueError(std::string_view option) {
+    return std::string(option) + " requires a value";
+}
+
+// An empty value (`--waiver "$FILE"` with FILE unset) is an error, not
+// "option off": failing open would skip the check the option asks for.
+std::string emptyValueError(std::string_view option) {
+    return std::string(option) + " requires a non-empty value";
+}
+
+std::string flagValueError(std::string_view option) {
+    return std::string(option) + " does not take a value";
+}
+
+std::string unknownOptionError(std::string_view option, std::string_view mode) {
+    const std::string help = mode.empty() ? std::string("svlens --help") : "svlens help " + std::string(mode);
+    return "unknown option '" + std::string(option) + "' (see '" + help + "')";
+}
+
+std::optional<std::string> cannotOpenReason(const std::string& path) {
+    namespace fs = std::filesystem;
+    // status() follows symlinks; "not found" covers a missing parent too
+    // ("dir/missing.yaml", "file/x"). Any other error is the reason the path
+    // cannot be opened (no search permission on a parent, a symlink loop).
+    std::error_code ec;
+    const auto status = fs::status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory)
+        return std::string();
+    if (ec)
+        return ec.message();
+    if (fs::is_directory(status))
+        return std::make_error_code(std::errc::is_a_directory).message();
+    if (::access(path.c_str(), R_OK) != 0)
+        return std::error_code(errno, std::generic_category()).message();
+    return std::nullopt;
+}
+
+std::string cannotOpenError(std::string_view option, std::string_view path, std::string_view reason) {
+    std::string message = std::string(option) + " '" + std::string(path) + "': cannot open file";
+    if (!reason.empty())
+        message += ": " + std::string(reason);
+    return message;
+}
+
+std::string inputFileError(std::string_view option, const std::string& path) {
+    const auto reason = cannotOpenReason(path);
+    return reason ? cannotOpenError(option, path, *reason) : std::string();
 }
 
 std::string outputDirectoryError(std::string_view dir, std::string_view reason) {
@@ -31,16 +87,43 @@ std::string outputDirectoryError(std::string_view dir, std::string_view reason) 
 }
 
 std::string outputDirectoryConflict(const std::string& dir) {
+    namespace fs = std::filesystem;
     // status() keeps the error it met, where exists() reports ENOTDIR as "not
     // found": a parent that is a file ("file/sub") or a file named with a
     // trailing slash ("file/"). Every error but "no such file" means the
     // directory cannot be created.
     std::error_code ec;
-    const auto status = std::filesystem::status(dir, ec);
+    const auto status = fs::status(dir, ec);
     if (ec && ec != std::errc::no_such_file_or_directory)
         return outputDirectoryError(dir, ec.message());
-    if (std::filesystem::exists(status) && !std::filesystem::is_directory(status))
-        return outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
+    if (fs::exists(status))
+        return fs::is_directory(status)
+                   ? std::string()
+                   : outputDirectoryError(dir, std::make_error_code(std::errc::not_a_directory).message());
+
+    // A missing directory is created under its nearest existing parent, which
+    // must let us add entries; otherwise (/proc, a read-only directory)
+    // create_directories() would fail only after the compile. A dangling
+    // symlink on the way is "missing" to status() but mkdir() fails on it.
+    fs::path missing = dir;
+    fs::path parent = missing.parent_path();
+    while (true) {
+        if (fs::is_symlink(fs::symlink_status(missing, ec)))
+            return outputDirectoryError(dir, std::make_error_code(std::errc::file_exists).message());
+        if (parent.empty() || parent == missing)
+            break;
+        const auto parentStatus = fs::status(parent, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return outputDirectoryError(dir, ec.message());
+        if (fs::exists(parentStatus))
+            break;
+        missing = parent;
+        parent = parent.parent_path();
+    }
+    if (parent.empty())
+        parent = ".";
+    if (::access(parent.c_str(), W_OK | X_OK) != 0)
+        return outputDirectoryError(dir, std::error_code(errno, std::generic_category()).message());
     return {};
 }
 
@@ -56,6 +139,18 @@ std::string createOutputDirectory(const std::string& dir) {
     if (!std::filesystem::is_directory(dir, ec))
         return outputDirectoryError(dir, (ec ? ec : std::make_error_code(std::errc::not_a_directory)).message());
     return {};
+}
+
+std::string passThroughFilelist(int argc, const char* const* argv, int& i, std::vector<std::string>& compilationArgs) {
+    // The option is kept even without a value, so probeOption() still sees
+    // -f/-F as slang's, not the mode's.
+    const std::string option = argv[i];
+    compilationArgs.push_back(option);
+    if (i + 1 >= argc || looksLikeOption(argv[i + 1]))
+        return missingValueError(option);
+    const std::string value = argv[++i];
+    compilationArgs.push_back(value);
+    return value.empty() ? emptyValueError(option) : std::string();
 }
 
 std::string usageLine(std::string_view mode) {
@@ -92,11 +187,6 @@ constexpr const char* kProbeValue = "1";
 
 bool contains(const std::vector<std::string>& args, const std::string& arg) {
     return std::find(args.begin(), args.end(), arg) != args.end();
-}
-
-// "-x" and "--x" are options; "-" (stdin) and "-1" (a negative number) are values.
-bool looksLikeOption(std::string_view arg) {
-    return arg.size() > 1 && arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]));
 }
 
 // Options 'svlens all' handles itself and every analysis shares.
@@ -136,30 +226,6 @@ OptionInfo probeOption(const ModeParser& parse, const std::string& option) {
         info.repeatable = parse({option, option}).error.empty();
     }
     return info;
-}
-
-std::vector<std::string> splitInlineValues(const std::vector<std::string>& args, const ModeParser& parse) {
-    std::vector<std::string> out;
-    out.reserve(args.size());
-    std::map<std::string, bool> takesValue;
-    for (const auto& arg : args) {
-        const auto eq = arg.find('=');
-        if (!arg.starts_with("--") || eq == std::string::npos) {
-            out.push_back(arg);
-            continue;
-        }
-        const std::string name = arg.substr(0, eq);
-        auto it = takesValue.find(name);
-        if (it == takesValue.end())
-            it = takesValue.emplace(name, probeOption(parse, name).takesValue).first;
-        if (it->second) {
-            out.push_back(name);
-            out.push_back(arg.substr(eq + 1));
-        } else {
-            out.push_back(arg);
-        }
-    }
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -205,14 +271,14 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             if (inlineValue)
                 return inlineValue;
             if (i + 1 >= args.size() || looksLikeOption(args[i + 1])) {
-                fail(spelling + " requires a value");
+                fail(missingValueError(spelling));
                 return std::nullopt;
             }
             return args[++i];
         };
         auto noValue = [&](const std::string& spelling) {
             if (inlineValue)
-                fail(spelling + " does not take a value");
+                fail(flagValueError(spelling));
         };
 
         if (name == "-h" || name == "--help") {
@@ -230,20 +296,27 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             quiet = {"-q"};
             continue;
         }
+        // As every mode's parser checks a single-value option: a missing
+        // value, an empty value, then a repeat ("-o r -o" is missing its
+        // value, not given twice). `key` names the option however it is spelled.
+        auto singleValue = [&](const std::string& key) -> std::optional<std::string> {
+            auto value = takeValue(name);
+            if (!value)
+                return std::nullopt;
+            if (value->empty())
+                fail(emptyValueError(name));
+            else
+                once(key, name);
+            return value;
+        };
+
         if (name == "--top") {
-            once("--top", "--top");
-            if (auto value = takeValue(name)) {
-                if (value->empty())
-                    fail("--top requires a value (got an empty string)");
+            if (auto value = singleValue("--top"))
                 out.top = *value;
-            }
             continue;
         }
         if (name == "-o" || name == "--output") {
-            once("--output", name);
-            if (auto value = takeValue(name)) {
-                if (value->empty())
-                    fail(name + " requires a value (got an empty string)");
+            if (auto value = singleValue("--output")) {
                 out.outputRoot = *value;
                 out.explicitOutput = true;
             }
@@ -293,21 +366,39 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
                      ")");
                 continue;
             }
-            if (!info.repeatable)
-                once(mode.name + ":" + option, name);
+            const std::string key = mode.name + ":" + option;
             auto& target = out.modeArgs[*owner];
             if (info.takesValue) {
-                if (auto value = takeValue(name)) {
-                    target.push_back(option);
-                    target.push_back(*value);
-                }
+                auto value = takeValue(name);
+                if (value && value->empty())
+                    fail(emptyValueError(name));
+                else if (value && !info.repeatable)
+                    once(key, name);
+                // One "--name=value" argument: the mode's parser takes it as
+                // the value even when it starts with '-' ("--conn-waiver=-w").
+                if (value)
+                    target.push_back(option + "=" + *value);
             } else {
+                if (!info.repeatable)
+                    once(key, name);
                 noValue(name);
                 target.push_back(option);
             }
             continue;
         }
 
+        // A filelist, checked as every mode's parser checks it
+        // (passThroughFilelist): "-f --top t a.sv" is missing its value, and
+        // must not take a.sv as the list once --top goes first in the compile.
+        if (arg == "-f" || arg == "-F") {
+            if (auto value = takeValue(arg)) {
+                if (value->empty())
+                    fail(emptyValueError(arg));
+                out.passThrough.push_back(arg);
+                out.passThrough.push_back(*value);
+            }
+            continue;
+        }
         if (looksLikeOption(name)) {
             std::vector<std::string> owners;
             std::vector<std::string> prefixed;
@@ -336,7 +427,7 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
     for (auto& modeArgs : out.modeArgs) {
         std::vector<std::string> common;
         if (!out.top.empty())
-            common = {"--top", out.top};
+            common = {"--top=" + out.top};
         common.insert(common.end(), quiet.begin(), quiet.end());
         modeArgs.insert(modeArgs.begin(), common.begin(), common.end());
     }
@@ -354,6 +445,21 @@ std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode) {
         return it->second;
     };
     auto isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; };
+    auto isAlnum = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    // The quote that closes the quoted text opening at `open` on the same
+    // line, or npos. A quote after a letter is an apostrophe ("cdc's"), and
+    // a closing quote is not followed by a letter, so 'it's --roots' stays
+    // one quoted text.
+    auto closingQuote = [&](size_t open) -> size_t {
+        if (text[open] != '\'' || (open > 0 && isAlnum(text[open - 1])))
+            return std::string_view::npos;
+        const size_t lineEnd = std::min(text.find('\n', open), text.size());
+        for (size_t close = text.find('\'', open + 1); close < lineEnd; close = text.find('\'', close + 1)) {
+            if (close + 1 == text.size() || !isAlnum(text[close + 1]))
+                return close;
+        }
+        return std::string_view::npos;
+    };
 
     std::string out;
     out.reserve(text.size() + 32);
@@ -363,6 +469,12 @@ std::string toAllModeMessage(std::string_view text, const AnalysisMode& mode) {
         if (lineStart && text.substr(pos).starts_with(linePrefix)) {
             out += "svlens all: ";
             pos += linePrefix.size();
+            continue;
+        }
+        // A path or value the user typed is shown as typed.
+        if (const size_t close = closingQuote(pos); close != std::string_view::npos) {
+            out += text.substr(pos, close + 1 - pos);
+            pos = close + 1;
             continue;
         }
         const bool boundary = pos == 0 || !(isWordChar(text[pos - 1]) || text[pos - 1] == '/');

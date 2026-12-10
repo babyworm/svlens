@@ -121,21 +121,28 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
     };
 
     for (int i = 1; i < argc; i++) {
+        // "--name=value": the value of a value option, whatever it starts
+        // with; an error for a flag. Anything else reaches slang as typed.
         std::string arg = argv[i];
         std::optional<std::string> inlineValue;
         if (arg.starts_with("--")) {
-            if (const auto eq = arg.find('='); eq != std::string::npos && cdcValueOptions().contains(arg.substr(0, eq))) {
+            if (const auto eq = arg.find('='); eq != std::string::npos) {
                 inlineValue = arg.substr(eq + 1);
                 arg.erase(eq);
             }
         }
+        auto flag = [&](bool& dst, bool value) {
+            if (inlineValue)
+                fail(commoncli::flagValueError(arg));
+            dst = value;
+        };
 
         if (arg == "-h" || arg == "--help") {
-            opts.showHelp = true;
+            flag(opts.showHelp, true);
             continue;
         }
         if (arg == "--version") {
-            opts.showVersion = true;
+            flag(opts.showVersion, true);
             continue;
         }
 
@@ -202,20 +209,23 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
         }
 
         if (arg == "--strict")
-            opts.strict = true;
+            flag(opts.strict, true);
         else if (arg == "--ignore-gated")
-            opts.ignoreGated = true;
+            flag(opts.ignoreGated, true);
         else if (arg == "--auto-clocks")
-            opts.autoClocks = true;
+            flag(opts.autoClocks, true);
         else if (arg == "--no-check-clock-mux")
-            opts.checkClockMux = false;
+            flag(opts.checkClockMux, false);
         else if (arg == "--check-clock-mux")
-            opts.checkClockMux = true;
+            flag(opts.checkClockMux, true);
         else if (arg == "-q" || arg == "--quiet")
-            opts.quiet = true;
+            flag(opts.quiet, true);
         else if (arg == "--verbose")
-            opts.verbose = true;
-        else
+            flag(opts.verbose, true);
+        else if (arg == "-f" || arg == "-F") {
+            if (auto error = commoncli::passThroughFilelist(argc, argv, i, compilationArgs); !error.empty())
+                fail(error);
+        } else
             compilationArgs.push_back(argv[i]); // slang option or source file (-v <lib> included)
     }
 

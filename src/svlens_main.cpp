@@ -250,9 +250,10 @@ int runSingleMode(size_t index, int (*run)(int, char**), const std::vector<std::
         printError(program, "no input given (see 'svlens help " + mode.name + "')");
         return kToolErrorExit;
     }
+    // Each parser reads "--name=value" itself, so a value that starts with
+    // '-' given that way stays a value.
     std::vector<std::string> argv = {program};
-    for (auto& arg : commoncli::splitInlineValues(args, mode.parse))
-        argv.push_back(std::move(arg));
+    argv.insert(argv.end(), args.begin(), args.end());
     return invoke(run, std::move(argv));
 }
 

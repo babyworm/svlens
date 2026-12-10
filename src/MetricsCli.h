@@ -5,6 +5,7 @@
 #include <charconv>
 #include <fmt/core.h>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -192,6 +193,20 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        // "--name=value": the value of a value option, whatever it starts
+        // with; an error for a flag. Anything else reaches slang as typed.
+        std::optional<std::string_view> inlineValue;
+        if (arg.starts_with("--")) {
+            if (const auto eq = arg.find('='); eq != std::string_view::npos) {
+                inlineValue = arg.substr(eq + 1);
+                arg = arg.substr(0, eq);
+            }
+        }
+        auto flag = [&](bool& dst, bool value) {
+            if (inlineValue)
+                fail(commoncli::flagValueError(arg));
+            dst = value;
+        };
         std::string_view name = (arg == "-o") ? std::string_view("--output") : arg;
 
         auto intIt = intOptions.find(name);
@@ -199,13 +214,19 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         if (intIt != intOptions.end() || strIt != stringOptions.end()) {
             int number = 0;
             const bool numeric = intIt != intOptions.end();
-            // The next argument is the value unless it is an option itself
-            // ("--topk -2" is a value, and then rejected as below 1).
-            if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
+            // A value given as "--name=value" is the value whatever it starts
+            // with. Otherwise the next argument is the value unless it is an
+            // option itself ("--topk -2" is a value, and then rejected as
+            // below 1). Then, as in conn, cdc and all: empty, repeated, valid.
+            std::string_view value;
+            if (inlineValue) {
+                value = *inlineValue;
+            } else if (i + 1 >= argc || commoncli::looksLikeOption(argv[i + 1])) {
                 fail(commoncli::missingValueError(arg));
                 continue;
+            } else {
+                value = argv[++i];
             }
-            std::string_view value = argv[++i];
             if (value.empty()) {
                 fail(commoncli::emptyValueError(arg));
                 continue;
@@ -233,36 +254,43 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
 
         commoncli::BasicCliState basic;
         if (commoncli::consumeBasicCliArg(arg, basic)) {
-            opts.showHelp = opts.showHelp || basic.showHelp;
-            opts.showVersion = opts.showVersion || basic.showVersion;
+            if (basic.showHelp)
+                flag(opts.showHelp, true);
+            if (basic.showVersion)
+                flag(opts.showVersion, true);
             continue;
         }
         if (arg == "-q" || arg == "--quiet") {
-            opts.quiet = true;
+            flag(opts.quiet, true);
             continue;
         }
         if (arg == "--normalize-bit-lanes") {
-            opts.normalizeBitLanes = true;
+            flag(opts.normalizeBitLanes, true);
             continue;
         }
         if (arg == "--no-normalize-bit-lanes") {
-            opts.normalizeBitLanes = false;
+            flag(opts.normalizeBitLanes, false);
             continue;
         }
         if (arg == "--fail-on-regression") {
-            opts.failOnRegression = true;
+            flag(opts.failOnRegression, true);
             continue;
         }
         if (arg == "--emit-cones") {
-            opts.emitCones = true;
+            flag(opts.emitCones, true);
             continue;
         }
         if (arg == "--emit-raw-graph") {
-            opts.emitRawGraph = true;
+            flag(opts.emitRawGraph, true);
+            continue;
+        }
+        if (arg == "-f" || arg == "-F") {
+            if (auto error = commoncli::passThroughFilelist(argc, argv, i, compilationArgs); !error.empty())
+                fail(std::move(error));
             continue;
         }
 
-        compilationArgs.push_back(std::string(arg));
+        compilationArgs.push_back(std::string(argv[i])); // as typed: "--std=1800-2017" stays whole
     }
 
     return opts;

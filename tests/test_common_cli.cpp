@@ -6,6 +6,7 @@
 #include "MetricsCli.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -41,15 +42,14 @@ const Args& connArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[0]; }
 const Args& cdcArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[1]; }
 const Args& metricsArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[2]; }
 
-bool hasPair(const Args& args, const std::string& option, const std::string& value) {
-    for (size_t i = 0; i + 1 < args.size(); ++i)
-        if (args[i] == option && args[i + 1] == value)
-            return true;
-    return false;
-}
-
 bool has(const Args& args, const std::string& arg) {
     return std::find(args.begin(), args.end(), arg) != args.end();
+}
+
+// The router forwards a value option to its mode as one "--name=value"
+// argument, so the mode's parser never takes a value for an option.
+bool hasPair(const Args& args, const std::string& option, const std::string& value) {
+    return has(args, option + "=" + value);
 }
 
 } // namespace
@@ -265,6 +265,22 @@ TEST_CASE("CommonCli: every mode's parser and the all router word an option erro
         {{"--top", ""}, "--top requires a non-empty value"},
         {{"--top", "t", "-o", ""}, "-o requires a non-empty value"},
         {{"--top", "t", "--output", ""}, "--output requires a non-empty value"},
+        // Given again without a value, or with an empty one: the value is
+        // checked before the repeat, in every mode.
+        {{"--top", "t", "-o", "a", "-o"}, "-o requires a value"},
+        {{"--top", "t", "-o", "a", "-o", "--top", "t"}, "-o requires a value"},
+        {{"--top", "t", "-o", "a", "-o", ""}, "-o requires a non-empty value"},
+        {{"--top", "t", "-o", "a", "--output="}, "--output requires a non-empty value"},
+        {{"--top", "t", "--top"}, "--top requires a value"},
+        {{"--top", "t", "--top", ""}, "--top requires a non-empty value"},
+        {{"--top", "t", "--top="}, "--top requires a non-empty value"},
+        // A filelist's value is the next argument as typed, though the mode
+        // takes the option after it and a.sv would follow -f in the compile.
+        {{"--top", "t", "-f", "-o", "out", "a.sv"}, "-f requires a value"},
+        {{"--top", "t", "-F", "-q", "a.sv"}, "-F requires a value"},
+        {{"-f", "--top", "t", "a.sv"}, "-f requires a value"},
+        {{"--top", "t", "a.sv", "-F"}, "-F requires a value"},
+        {{"--top", "t", "-f", ""}, "-f requires a non-empty value"},
     };
     for (const auto& c : cases) {
         for (const auto& m : realModes()) {
@@ -274,19 +290,124 @@ TEST_CASE("CommonCli: every mode's parser and the all router word an option erro
         CAPTURE(c.args);
         CHECK(route(c.args).error == c.error);
     }
+    // The same for each mode's own options, prefixed in 'svlens all'.
+    const std::vector<std::array<std::string, 3>> own = {
+        {"conn", "--format", "json"}, {"cdc", "--sdc", "s.sdc"}, {"metrics", "--topk", "1"}};
+    for (const auto& [name, option, value] : own) {
+        const std::string prefixed = "--" + name + "-" + option.substr(2);
+        CAPTURE(name, option);
+        CHECK(mode(name).parse({"--top", "t", option, value, option}).error == option + " requires a value");
+        CHECK(route({"--top", "t", prefixed, value, prefixed}).error == prefixed + " requires a value");
+        CHECK(mode(name).parse({"--top", "t", option, value, option, "-q"}).error == option + " requires a value");
+        CHECK(route({"--top", "t", prefixed, value, prefixed, "-q"}).error == prefixed + " requires a value");
+        CHECK(mode(name).parse({"--top", "t", option, value, option, ""}).error ==
+              option + " requires a non-empty value");
+        CHECK(route({"--top", "t", prefixed, value, prefixed, ""}).error == prefixed + " requires a non-empty value");
+        CHECK(mode(name).parse({"--top", "t", option, value, option + "="}).error ==
+              option + " requires a non-empty value");
+        CHECK(route({"--top", "t", prefixed, value, prefixed + "="}).error == prefixed + " requires a non-empty value");
+        CHECK(mode(name).parse({"--top", "t", option, value, option, value}).error ==
+              option + " given more than once");
+        CHECK(route({"--top", "t", prefixed, value, prefixed, value}).error == prefixed + " given more than once");
+    }
     // A value that starts with '-' and a digit is a value in every mode.
     for (const auto& m : realModes()) {
         CAPTURE(m.name);
         CHECK(m.parse({"--top", "t", "-o", "-1"}).error.empty());
     }
+    // A filelist reaches the compile with its value, in the order given; -f
+    // stays slang's option, not the mode's.
+    for (const auto& m : realModes()) {
+        CAPTURE(m.name);
+        const auto r = m.parse({"-f", "a.f", "--top", "t", "-F", "b.f", "-q", "c.sv"});
+        CHECK(r.error.empty());
+        CHECK(r.passThrough == Args{"-f", "a.f", "--top", "t", "-F", "b.f", "c.sv"});
+        CHECK_FALSE(commoncli::probeOption(m.parse, "-f").known);
+        CHECK_FALSE(commoncli::probeOption(m.parse, "-F").known);
+    }
+    CHECK(route({"-f", "a.f", "--top", "t", "-F", "b.f", "-q", "c.sv"}).passThrough ==
+          Args{"-f", "a.f", "-F", "b.f", "c.sv"});
 }
 
-TEST_CASE("CommonCli: splitInlineValues splits only the mode's value options", "[cli][common][gap-09]") {
-    CHECK(commoncli::splitInlineValues({"--top=x", "--format=json", "--std=1800-2017", "a.sv"}, mode("conn").parse) ==
-          Args{"--top", "x", "--format", "json", "--std=1800-2017", "a.sv"});
-    CHECK(commoncli::splitInlineValues({"--output=o", "--topk=2", "--emit-cones=1"}, mode("metrics").parse) ==
-          Args{"--output", "o", "--topk", "2", "--emit-cones=1"});
-    CHECK(commoncli::splitInlineValues({"--top=", "a.sv"}, mode("cdc").parse) == Args{"--top", "", "a.sv"});
+TEST_CASE("CommonCli: every mode's parser reads --name=value for its own value options", "[cli][common][gap-09]") {
+    // The value after '=' is the value, whatever it starts with: '-o -x' is
+    // missing its value, '--output=-x' is not.
+    for (const auto& m : realModes()) {
+        CAPTURE(m.name);
+        CHECK(m.parse({"--top=-t", "--output=-x"}).error.empty());
+        CHECK(m.parse({"--top=-t", "--output=-x"}).passThrough == Args{"--top", "-t"});
+        CHECK(m.parse({"--top", "t", "--output", "-x"}).error == "--output requires a value");
+        CHECK(m.parse({"--top=t", "--output=", "a.sv"}).error == "--output requires a non-empty value");
+        // Other "--x=y" (slang's own) reach slang as typed.
+        CHECK(m.parse({"--top=t", "--std=1800-2017", "a.sv"}).passThrough ==
+              Args{"--top", "t", "--std=1800-2017", "a.sv"});
+    }
+    // Every value option the mode's own parser knows, given with '=' and a
+    // value that starts with '-': the parser takes it (a numeric option then
+    // rejects it as a number, not as a missing value).
+    const std::vector<std::pair<std::string, Args>> valueOptions = {
+        {"conn",
+         {"--output", "--top", "--format", "--waiver", "--depth", "--convention", "--user-rules", "--expect", "--diff",
+          "--fail-on", "--trace"}},
+        {"cdc",
+         {"--output", "--top", "--format", "--sdc", "--clock-yaml", "--waiver", "--dump-graph", "--sync-stages",
+          "--sync-cell", "--glitch-free-mux-cell", "--cdc-config", "--emit-sva"}},
+        {"metrics",
+         {"--output", "--top", "--format", "--roots", "--baseline", "--max-depth", "--lane-min-width", "--topk",
+          "--max-for-unroll"}},
+    };
+    for (const auto& [name, options] : valueOptions) {
+        for (const auto& option : options) {
+            CAPTURE(name, option);
+            REQUIRE(commoncli::probeOption(mode(name).parse, option).takesValue);
+            const auto result = mode(name).parse({option + "=-x"});
+            CHECK(result.error.find("requires a value") == std::string::npos);
+            CHECK_FALSE(has(result.passThrough, option + "=-x"));
+        }
+    }
+}
+
+TEST_CASE("CommonCli: a flag given a value is an error in every mode and in all", "[cli][common][wording]") {
+    CHECK(commoncli::flagValueError("--quiet") == "--quiet does not take a value");
+    // Every flag each mode's parser knows ("--quiet=1" used to reach slang
+    // in conn and metrics, which then reported it in its own words).
+    const std::vector<std::pair<std::string, Args>> flags = {
+        {"conn",
+         {"--help", "--version", "--quiet", "--no-check-width", "--no-check-type", "--no-check-dangling",
+          "--no-check-undriven", "--check-protocol", "--check-synth", "--check-convention", "--check-clock-reset",
+          "--fail-on-diff", "--ignore-tie-off", "--ignore-nc"}},
+        {"cdc",
+         {"--help", "--version", "--quiet", "--strict", "--ignore-gated", "--auto-clocks", "--no-check-clock-mux",
+          "--check-clock-mux", "--verbose"}},
+        {"metrics",
+         {"--help", "--version", "--quiet", "--normalize-bit-lanes", "--no-normalize-bit-lanes",
+          "--fail-on-regression", "--emit-cones", "--emit-raw-graph"}},
+    };
+    for (const auto& [name, options] : flags) {
+        for (const auto& flag : options) {
+            CAPTURE(name, flag);
+            const auto info = commoncli::probeOption(mode(name).parse, flag);
+            REQUIRE(info.known);
+            REQUIRE_FALSE(info.takesValue);
+            const auto result = mode(name).parse({"--top", "t", flag + "=1", "a.sv"});
+            CHECK(result.error == flag + " does not take a value");
+            CHECK(result.passThrough == Args{"--top", "t", "a.sv"});
+            if (flag == "--help" || flag == "--version" || flag == "--quiet")
+                continue; // shared by every mode: unprefixed in 'svlens all'
+            const std::string prefixed = "--" + name + "-" + flag.substr(2);
+            CHECK(route({"--top", "t", prefixed + "=1", "a.sv"}).error == prefixed + " does not take a value");
+        }
+    }
+    CHECK(route({"--top", "t", "--quiet=1", "a.sv"}).error == "--quiet does not take a value");
+    // --help still wins, as it does over every other problem.
+    const char* help[] = {"svlens", "--help=1"};
+    std::vector<std::string> ignored;
+    CHECK(connect::parseConnArgs(2, help, ignored).showHelp);
+    ignored.clear();
+    CHECK(cdccli::parseCdcArgs(2, help, ignored).showHelp);
+    ignored.clear();
+    CHECK(metrics::parseMetricsArgs(2, help, ignored).showHelp);
+    CHECK(route({"--help=1"}).showHelp);
 }
 
 TEST_CASE("CommonCli: one wording for unknown options and input files that cannot be read",

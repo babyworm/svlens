@@ -106,6 +106,13 @@ struct ResetMuxInputs {
     std::vector<std::string> select_dependencies;
 };
 
+// ─── A 1-bit signal at one level ───
+struct SignalLevel {
+    std::string path; // declaring-scope path, as FFNode::clock_path
+    bool high = true; // the level: 1 when true, 0 when false
+    bool operator==(const SignalLevel&) const = default;
+};
+
 // ─── Flip-flop node in connectivity graph ───
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
@@ -139,17 +146,33 @@ struct FFNode {
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
     std::string declared_path; // AST variable path for emitted signal references
-    // True when every bit of the flop is written on every clock, each write
-    // that reads a signal copies it unchanged (a whole value or one fixed
-    // bit of one, or bits from the same positions of an equally wide value,
-    // as in `q[1] <= d[1]`), and every bit is copied by some write. A reset
-    // or clear to a constant is allowed, and so is a flop left out of the
-    // branch of its block's asynchronous reset: it holds only while that
-    // reset is asserted. An enable (a pass that holds a bit), logic on the
-    // data (~q, q + 1, a ternary), moved bits or a bit tied to a constant
+    // True when, on every pass through its always block (outside the branch
+    // its asynchronous reset runs), every bit of the flop is written and the
+    // last write to each bit either copies it unchanged (a whole value or one
+    // fixed bit of one, or bits from the same positions of an equally wide
+    // value, as in `q[1] <= d[1]`) or sets a constant, and every bit is
+    // copied on some pass. The last write wins: `q <= d; q[0] <= 1'b0;`
+    // ties bit 0 off. if/else, case items with a default, and for/foreach
+    // loops with constant bounds are followed. A reset or clear to a
+    // constant is allowed, and so is a flop left out of the branch of its
+    // block's asynchronous reset: it holds only while that reset is
+    // asserted. An enable (a pass that holds a bit, including a flop left
+    // out of a synchronous reset branch), logic on the data (~q, q + 1, a
+    // ternary), moved bits, a dynamic index or a bit tied to a constant
     // leave it false. Library flip-flop cells are plain. Only such a flop
     // can extend a synchronizer chain past its first two stages.
     bool plain_capture = false;
+    // For a plain_capture flop: when a clock edge copies every bit at once,
+    // as alternatives (any one suffices) of 1-bit signal levels sampled at
+    // that edge, all of which must hold: {{srst low}} for a flop that a
+    // synchronous reset or clear `srst` sets to a constant. One empty
+    // alternative (the default): every edge outside the asynchronous reset.
+    // No alternative: svlens cannot state when (a case item, a multi-bit or
+    // compound condition, a signal the block itself writes, or another
+    // event of its sensitivity list, such as an asynchronous reset svlens
+    // does not recognize by name, selects the copy), so no stage-transfer
+    // assertion covers this flop.
+    std::vector<std::vector<SignalLevel>> copy_conditions{{}};
     // Stages of a self-shift register synchronizer (`q <= {q[N-2:0], d}`,
     // per-element `q[i] <= q[i-1]`, or the reverse direction): N when it
     // shifts on every clock and its module reads only the element shifted

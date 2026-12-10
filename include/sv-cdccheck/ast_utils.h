@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+namespace slang::ast {
+class EvalContext;
+}
+
 namespace sv_cdccheck {
 
 /// Extract signal name from a NamedValueExpression
@@ -28,7 +32,8 @@ struct AssignInfo {
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
-/// records which signals the RHS references.
+/// records which signals the RHS references. Follows blocks, if/else, case
+/// items (and default) and for/foreach loop bodies.
 void collectAssignments(const slang::ast::Statement& stmt,
                         std::vector<AssignInfo>& assignments);
 
@@ -60,8 +65,9 @@ void splitAssignmentTargets(
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through
 /// width-preserving conversions only. Any operator, slice or dynamic index
-/// is logic and gives false.
-bool isPlainCopy(const slang::ast::Expression& expr);
+/// is logic and gives false. With @p eval, an index is constant when it
+/// evaluates there (a loop variable the caller has bound counts).
+bool isPlainCopy(const slang::ast::Expression& expr, slang::ast::EvalContext* eval = nullptr);
 
 /// Bits [lsb, lsb + width) of a `total`-bit packed value, counted from its
 /// least significant bit.
@@ -76,13 +82,16 @@ struct BitSpan {
 /// struct member reference, or the part a constant-index bit, element or
 /// simple constant slice of one selects (selects may nest). nullopt for a
 /// dynamic index, an indexed part-select, an operator or an unpacked type.
-std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr);
+/// @p eval as for isPlainCopy.
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr,
+                                       slang::ast::EvalContext* eval = nullptr);
 
 /// True when writing @p rhs to @p target copies one signal unchanged: a
 /// whole variable or member fed by a plain copy (isPlainCopy), or bits of a
 /// variable fed by the bits at the same positions of an equally wide value
 /// (`q[1] <= d[1]`, `q[3:2] <= d[3:2]`). A bit swap, a shift or a resize is
-/// not a copy.
-bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs);
+/// not a copy. @p eval as for isPlainCopy.
+bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs,
+                     slang::ast::EvalContext* eval = nullptr);
 
 } // namespace sv_cdccheck

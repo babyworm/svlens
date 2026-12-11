@@ -2574,7 +2574,10 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         REQUIRE(v.issues.size() == 1);
         CHECK(v.issues[0].severity == Issue::Severity::ERROR);
         CHECK(v.issues[0].detail.starts_with("Truncation: 8 bits → 4 bits through "));
-        CHECK(v.issues[0].detail.ends_with("net '" + std::string(net) + "', bits [7:4] lost"));
+        CHECK(v.issues[0].detail.ends_with(
+            "net '" + std::string(net) + "'" +
+            (v.conn->narrowing->cast ? " into '" + std::string(top) + ".u_k.i_data'" : std::string()) +
+            ", bits [7:4] lost"));
         REQUIRE(v.risks.size() == 1);
         CHECK(v.risks[0].level == RiskItem::Level::HIGH);
     }
@@ -2590,6 +2593,15 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         REQUIRE(issues.size() == 1);
         CHECK(issues[0].detail ==
               fmt::format("Truncation: 8 bits → 4 bits through net '{}.n', bits [7:4] lost", top));
+    }
+    {
+        ConnectionExtractor extractor(*result.compilation, "narrow_net_two_casts_top");
+        std::vector<std::string> details;
+        for (const auto& issue : WidthChecker().check(extractor.extract()))
+            details.push_back(issue.detail);
+        const std::string cast = "Truncation: 8 bits → 4 bits through a 4-bit cast of net 'narrow_net_two_casts_top.n'";
+        CHECK(details == std::vector<std::string>{cast + " into 'narrow_net_two_casts_top.u_k.i_data', bits [7:4] lost",
+                                                  cast + " into 'narrow_net_two_casts_top.u_j.i_data', bits [7:4] lost"});
     }
     const auto bit = run("narrow_net_bit_top");
     REQUIRE(bit.issues.size() == 1);

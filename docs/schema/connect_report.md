@@ -191,7 +191,8 @@ earlier entry already waived it. Each has the fields of
   `{0, width - 1}`, and an `ERROR` `WIDTH_MISMATCH` truncation is reported
   once per narrow net and loss: further rows through the same net (another
   sink, the other direction of an inout) carry `narrowing` but no issue of
-  their own, so their `status` can be `OK`. The row stays `direct`: it is
+  their own, so their `status` can be `OK`. Each cast is its own finding,
+  naming the input it is written in. The row stays `direct`: it is
   exact for the bits that flow.
 - `status` -- `OK`, or the type of the first active issue on this connection
 

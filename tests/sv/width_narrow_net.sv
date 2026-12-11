@@ -65,6 +65,14 @@ module narrow_net_inout_top;
     narrow_net_io8 u_b(.io_d(n));
 endmodule
 
+// Each cast is its own finding: two inputs cast the same 8-bit net to 4 bits.
+module narrow_net_two_casts_top;
+    logic [7:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(4'(n)));
+    narrow_net_snk8 u_j(.i_data(4'(n)));
+endmodule
+
 // A one-bit net: "8 bits -> 1 bit".
 module narrow_net_bit_top;
     logic n;

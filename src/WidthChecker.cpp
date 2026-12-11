@@ -23,12 +23,15 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
         // Ports joined through a narrower net: the source bits above it never
         // reach the destination, whatever the two port widths are.
         // One finding per narrow net and loss: another sink, or the other
-        // direction of an inout, through the same net adds none.
+        // direction of an inout, through the same net adds none. A cast is
+        // written in one input connection, so each cast is its own finding.
         if (const auto& narrowing = conn.narrowing) {
-            auto detail = fmt::format("Truncation: {} → {} through {}net '{}', bits [{}:{}] lost",
+            auto detail = fmt::format("Truncation: {} → {} through {}net '{}'{}, bits [{}:{}] lost",
                                       bits(conn.source.width), bits(narrowing->width),
                                       narrowing->cast ? fmt::format("a {}-bit cast of ", narrowing->width) : "",
-                                      narrowing->net, conn.source.width - 1, narrowing->width);
+                                      narrowing->net,
+                                      narrowing->cast ? fmt::format(" into '{}'", conn.dest.fullPath()) : "",
+                                      conn.source.width - 1, narrowing->width);
             if (narrowings.insert(detail).second)
                 report(conn, Issue::Severity::ERROR, std::move(detail));
             continue;

@@ -28,26 +28,26 @@ require_token "$ROOT_HELP" "https://github.com/babyworm/svlens/tree/main/docs" "
 require_token "$ROOT_HELP" "Product boundary:" "root help"
 
 CONN_HELP="$($SVLENS_BINARY help conn)"
-for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:"; do
+for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$CONN_HELP" "$token" "conn help"
 done
 require_token "$CONN_HELP" "docs/schema/connect_report.md" "conn help"
 
 CDC_HELP="$($SVLENS_BINARY help cdc)"
-for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:"; do
+for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$CDC_HELP" "$token" "cdc help"
 done
 require_token "$CDC_HELP" "docs/schema/cdc_report.md" "cdc help"
 
 METRICS_HELP="$($SVLENS_BINARY help metrics)"
-for token in "Required:" "Common:" "Metrics-specific:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:"; do
+for token in "Required:" "Common:" "Metrics-specific:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$METRICS_HELP" "$token" "metrics help"
 done
 require_token "$METRICS_HELP" "docs/schema/metrics_report.md" "metrics help"
 require_token "$METRICS_HELP" "svlens metrics v0.4.0" "metrics help"
 
 ALL_HELP="$($SVLENS_BINARY all --help)"
-for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:"; do
+for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$ALL_HELP" "$token" "all help"
 done
 require_token "$ALL_HELP" "svlens all v0.4.0" "all help"

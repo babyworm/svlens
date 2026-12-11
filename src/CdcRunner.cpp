@@ -108,7 +108,9 @@ void cdccli::printCdcUsage() {
         "\n\n"
         "Notes:\n"
         "  Stable report fields are documented in docs/schema/cdc_report.md.\n"
-        "  Use 'svlens help all' for combined-run behavior.\n";
+        "  Use 'svlens help all' for combined-run behavior.\n\n"
+        "Docs:\n"
+        "  " + commoncli::docsHint() + "\n\n";
     std::cout << usage;
 }
 

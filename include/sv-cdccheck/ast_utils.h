@@ -14,12 +14,18 @@
 namespace slang::ast {
 class CallExpression;
 class EvalContext;
+class GenerateBlockSymbol;
 }
 
 namespace sv_cdccheck {
 
 /// Extract signal name from a NamedValueExpression
 std::string extractSignalName(const slang::ast::Expression& expr);
+
+/// The path segment of an instantiated generate block, spelled as slang's
+/// getHierarchicalPath() spells it: the label (`g_a`), a loop entry's label
+/// and index (`g_a[0]`), or the LRM's `genblk<n>` for an unlabeled block.
+std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 
 /// The arguments whose values a function call reads: all of them, or none
 /// for a system function that only asks about its argument's type or shape

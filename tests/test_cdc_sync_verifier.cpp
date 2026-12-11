@@ -1295,12 +1295,7 @@ TEST_CASE("CDC: hier-ref into generate-array (gen_blk[i].sub.q) is detected",
     // cb on the dest side after clock unification.
     bool found = false;
     for (const auto& c : pipeline.crossings) {
-        // svlens flattens labeled-genvar entries to "genblk<N>"
-        // (no underscore, no brackets) in the FFNode hier_path.
-        // The test accepts both forms in case slang's
-        // getExternalName() behavior changes in a future version.
-        bool src_is_gen = c.source_signal.find("genblk") != std::string::npos ||
-                          c.source_signal.find("gen_blk") != std::string::npos;
+        bool src_is_gen = c.source_signal.ends_with(".u_sub.gen_blk[1].q_inner");
         bool dst_is_q_dst = c.dest_signal.find(".q_dst") != std::string::npos;
         if (src_is_gen && dst_is_q_dst) found = true;
     }

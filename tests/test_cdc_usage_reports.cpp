@@ -171,7 +171,7 @@ TEST_CASE("CDC usage: waived crossings carry provenance; Markdown shows the sync
     fs::remove(path);
     CHECK(md.find("### VIOLATION-1") == std::string::npos);
     CHECK(md.find("### WAIVED-1: clk_a -> clk_b") != std::string::npos);
-    CHECK(md.find("- Waived by: W-7: quasi-static (alice); was VIOLATION VIOLATION-1") != std::string::npos);
+    CHECK(md.find("- Waived by: W-7: quasi-static (alice); was VIOLATION-1\n") != std::string::npos);
     CHECK(md.find("- Synchronizer: two_ff (recognized)") != std::string::npos);
     CHECK(md.find("- Synchronizer: none recognized") != std::string::npos);
     CHECK(md.find("## Unused Waivers") != std::string::npos);

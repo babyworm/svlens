@@ -528,6 +528,37 @@ TEST_CASE("CDC ClockTreeAnalyzer: sibling RTL dividers keep scoped masters and p
     CHECK(*relation == DomainRelationship::Type::Asynchronous);
 }
 
+TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider's clock is named after its register",
+          "[cdc][clock_tree][divider]") {
+    // The sensitivity scan registered clk_div2 as a clock first; the divider
+    // then added a second source, clk_div2_div2, beside an empty clk_div2
+    // domain.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module divider_name_top(input logic clk, d, output logic q);
+            logic clk_div2;
+            always_ff @(posedge clk) clk_div2 <= ~clk_div2;
+            always_ff @(posedge clk_div2) q <= d;
+        endmodule
+    )",
+                                                    "divider_name_top");
+    REQUIRE(compiled);
+
+    ClockDatabase db;
+    ClockTreeAnalyzer analyzer(*compiled.compilation, db);
+    analyzer.analyze();
+
+    const auto net = db.net_by_path.find("divider_name_top.clk_div2");
+    REQUIRE(net != db.net_by_path.end());
+    const auto* divided = net->second->source;
+    REQUIRE(divided);
+    CHECK(divided->name == "clk_div2");
+    CHECK(divided->type == ClockSource::Type::Generated);
+    CHECK(divided->divide_by == 2);
+    REQUIRE(divided->master);
+    CHECK(divided->master->name == "clk");
+    CHECK(db.sources.size() == 2);
+}
+
 TEST_CASE("CDC ClockTreeAnalyzer: enabled toggle is not a fixed-ratio divider", "[cdc][clock_tree][divider][timing]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module enabled_toggle_top(input logic clk_i, en_i, d_i, output logic q_o);

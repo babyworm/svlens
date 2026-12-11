@@ -438,7 +438,7 @@ std::string ReportGenerator::relationshipFor(const CrossingReport& crossing) con
         return "not_applicable";
     if (auto relationship = result_.clock_db.relationshipBetween(crossing.source_domain, crossing.dest_domain))
         return relationshipToString(*relationship);
-    return "inferred_asynchronous";
+    return "asynchronous";
 }
 
 std::string ReportGenerator::jsonEscape(const std::string& s) {
@@ -556,11 +556,11 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             out << " (" << c.rule << ")";
         out << "\n";
         if (c.waiver) {
+            // The former id already starts with its category (VIOLATION-1).
             out << "- Waived by: " << mdEscape(waiverSummary(*c.waiver)) << "; was "
-                << categoryToString(c.waiver->original_category);
-            if (!c.waiver->original_id.empty())
-                out << " " << c.waiver->original_id;
-            out << "\n";
+                << (c.waiver->original_id.empty() ? categoryToString(c.waiver->original_category)
+                                                  : c.waiver->original_id)
+                << "\n";
         }
         out << "- Source: " << mdEscape(c.source_signal) << "\n";
         out << "- Dest: " << mdEscape(c.dest_signal) << "\n";

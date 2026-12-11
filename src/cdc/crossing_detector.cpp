@@ -128,9 +128,9 @@ void CrossingDetector::analyze() {
             edge.source->domain, edge.dest->domain);
         bool is_async = clock_db_.isAsynchronous(
             edge.source->domain, edge.dest->domain);
-        report.relationship = relationship
-            ? relationshipToString(*relationship)
-            : "inferred_asynchronous";
+        // A clock found only from a flop's event control (not named like a
+        // clock) gets no inferred record; it is as asynchronous as any other.
+        report.relationship = relationship ? relationshipToString(*relationship) : "asynchronous";
         report.timing_basis_ns = timingBasis(report);
 
         // A false path cuts timing analysis, not metastability. Preserve the
@@ -314,16 +314,17 @@ void CrossingDetector::analyze() {
         const std::string& dst_clk_name = report.dest_domain->source->origin_signal.empty()
             ? report.dest_domain->source->name
             : report.dest_domain->source->origin_signal;
-        bool src_standard = ClockTreeAnalyzer::isClockName(src_clk_name);
-        bool dst_standard = ClockTreeAnalyzer::isClockName(dst_clk_name);
+        bool src_standard = ClockTreeAnalyzer::isClockName(leafSignalName(src_clk_name));
+        bool dst_standard = ClockTreeAnalyzer::isClockName(leafSignalName(dst_clk_name));
 
         if (!src_standard || !dst_standard) {
             std::string bad_names;
             if (!src_standard) bad_names += src_clk_name;
             if (!src_standard && !dst_standard) bad_names += ", ";
             if (!dst_standard) bad_names += dst_clk_name;
-            report.recommendation += ". Also: non-standard clock naming convention (" +
-                bad_names + "). Use *clk*/*clock*/*ck* naming convention";
+            report.recommendation += ". Also: non-standard clock naming convention (" + bad_names +
+                                     "): name a clock with clk, clock or ck as a word of its own, set off by "
+                                     "'_' (clk_a, a_clk, sys_clock; not aclk or clka)";
         }
 
         if (report.timing_basis_ns.has_value() && report.category != ViolationCategory::Violation) {

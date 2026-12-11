@@ -1,4 +1,5 @@
 #include "sv-cdccheck/clock_tree.h"
+#include "sv-cdccheck/ast_utils.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -965,10 +966,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 for (const auto* entry : array.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    std::string name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(array.name);
-                    self(self, *entry, path + "." + name, path, nullptr);
+                    self(self, *entry, path + "." + generateBlockName(*entry), path, nullptr);
                 }
             }
         }
@@ -1233,10 +1231,7 @@ void ClockTreeAnalyzer::propagateChildren(
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (!entry || entry->isUninstantiated) continue;
-                std::string entry_name = entry->getExternalName();
-                if (entry_name.empty())
-                    entry_name = std::string(arr.name);
-                std::string entry_path = inst_path + "." + entry_name;
+                std::string entry_path = inst_path + "." + generateBlockName(*entry);
                 propagateChildren(*entry, local_nets, entry_path);
             }
         }
@@ -1632,6 +1627,17 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                             if (src->type == ClockSource::Type::Generated)
                                 break;
                         }
+                        // The sensitivity scan registers a flop's clock by its
+                        // unqualified name; when that source is this net's
+                        // alone, it is the divided clock (not a second
+                        // `<lhs>_div2` source beside an empty `<lhs>` domain).
+                        if (auto net = clock_db_.net_by_path.find(divided_path);
+                            !divided_src && net != clock_db_.net_by_path.end() && net->second->source &&
+                            net->second->source->type == ClockSource::Type::AutoDetected &&
+                            std::count_if(clock_db_.nets.begin(), clock_db_.nets.end(), [&](const auto& other) {
+                                return other->source == net->second->source;
+                            }) == 1)
+                            divided_src = net->second->source;
                         if (divided_src && divided_src->type != ClockSource::Type::AutoDetected)
                             break;
                         if (master_src == divided_src)

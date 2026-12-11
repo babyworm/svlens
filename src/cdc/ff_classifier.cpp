@@ -1714,10 +1714,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (entry && !entry->isUninstantiated) {
-                    std::string entry_name = entry->getExternalName();
-                    if (entry_name.empty())
-                        entry_name = std::string(arr.name);
-                    std::string entry_path = inst_path + "." + entry_name;
+                    std::string entry_path = inst_path + "." + generateBlockName(*entry);
                     processMembers(*entry, entry_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings,
                                    errors);
                 }

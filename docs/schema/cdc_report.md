@@ -134,13 +134,26 @@ unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
 - `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
-  records read `VIOLATION-CLKMUX-<n>`). Waived crossings are renumbered
-  `WAIVED-<n>`; their former id is in `waiver.original_id`.
+  records read `VIOLATION-CLKMUX-<n>`, named req/ack reviews
+  `CAUTION-REQACK-<n>`). Each series is numbered from 1 in report order,
+  without gaps (`--ignore-gated` removes its records after numbering).
+  Waived crossings are then renumbered `WAIVED-<n>`; their former id is in
+  `waiver.original_id`.
 - `source` -- for `Ac_cdc09` clock-as-data cautions, the resolved hierarchical
   clock-net path when available, rather than an unscoped leaf name. For
   `Ac_cdc05` clock-mux records, the hierarchical clock net driven by the mux;
   `source_domain` is then empty and `rationale` explains the finding.
 - `dest`
+
+A flop's path in `source` and `dest` is the hierarchical path of the scope
+whose always block writes it, then the variable name. Generate scopes are
+named as in SystemVerilog hierarchical names: the block label (`g_a`), a loop
+entry's label and index (`g_ch[0]`), and `genblk<n>` for an unlabeled block
+(`genblk2[0]` for an entry of an unlabeled loop). A variable declared outside
+the generate scope that writes it is one flop per writing scope: `q[i]`
+written in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`, and so on. Before
+v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
+
 - `source_domain`
 - `dest_domain`
 - `source_root_domain`, `dest_root_domain` -- top-level clock provenance when
@@ -216,10 +229,14 @@ unresolved; a selected bit does not establish timing or mode safety.
   combinational logic also feeds this crossing: register the value in the
   source domain before synchronizing it`. Only logic in front of a
   recognized synchronizer makes an `Ac_cdc02` CAUTION.
-- `relationship` -- one of `asynchronous`, `inferred_asynchronous`,
-  `same_source`, `divided`, `physically_exclusive`, `logically_exclusive`,
-  `gated`, or `not_applicable` (single-clock records such as `Ac_cdc05`
-  clock-mux findings). Never empty. An exclusive label
+- `relationship` -- one of `asynchronous`, `same_source`, `divided`,
+  `physically_exclusive`, `logically_exclusive`, `gated`, or
+  `not_applicable` (single-clock records such as `Ac_cdc05` clock-mux
+  findings). Never empty. `asynchronous` is declared (SDC
+  `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
+  clocks with different root sources that nothing relates; the clocks' names
+  do not change it (before v0.4.0 a clock not named like one read
+  `inferred_asynchronous`). An exclusive label
   by itself leaves an unsynchronized crossing at `CAUTION`; it is not a CDC
   waiver or proof that data cannot be captured across a mode change.
 - `rationale` -- human-readable string explaining why the relationship

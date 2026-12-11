@@ -259,6 +259,10 @@ added issue counts toward the exit code.
 - `issues_added` -- active issues not in the baseline
 - `issues_resolved` -- baseline issues no longer active
 
+Entries taken from the baseline (`connections_removed`, `issues_resolved`)
+are copied as the baseline wrote them, paths included: a baseline written
+before v0.4.0 can still show `../` in their `file`, `port` and `detail`.
+
 Connections are matched by `source` and `dest` without their `[msb:lsb]`
 range. The ranges and the `source_bits` / `dest_bits` of all rows between the
 same two ports are compared as a set, so a width change on the same

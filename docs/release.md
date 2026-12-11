@@ -6,6 +6,47 @@ This document records the Phase 3 distribution / CI polish path for `svlens`.
 improves installation ergonomics and repeatability; it does not change the
 product boundary.
 
+## 0. Cutting a release
+
+A release is a pushed `v<version>` tag, for example `v0.4.0`. The tag
+starts three workflows: `release.yml` (archives and the Homebrew formula,
+attached to the GitHub release), `docker.yml` (the GHCR image) and
+`portability.yml` (per-OS smoke runs).
+
+1. Set the version in both places, without the `v`:
+   `project(svlens VERSION X.Y.Z ...)` in `CMakeLists.txt` and
+   `version = "X.Y.Z"` in `pyproject.toml`. The tag must be exactly
+   `vX.Y.Z`: the rendered formula's `brew test` expects `svlens --version`
+   to print the tag's version, and a locally packaged archive links its
+   docs to `v<project version>`.
+2. Update what names the version: the `svlens ... vX.Y.Z` help headers that
+   `tests/test_help_contract.sh` and `tests/test_svlens_integration.sh`
+   check, and the "current release notes" link in `README.md`.
+3. Write the release notes as `docs/releases/vX.Y.Z.md`, named exactly
+   like the tag, and commit them **before** tagging. Both release jobs
+   read that file from the tagged commit as the GitHub release description
+   (`body_path: docs/releases/<tag>.md`). When it is missing,
+   `softprops/action-gh-release` only logs a warning and the release is
+   published with an empty description; committing the file later does not
+   change that release, so its text then has to be edited on GitHub.
+4. Run `make build && make test`; it must print `100% tests passed`.
+5. Commit, then tag that commit and push the tag:
+
+   ```bash
+   git tag -a vX.Y.Z -m "svlens vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+6. Check the GitHub release for `vX.Y.Z`: `svlens-linux-x86_64` and
+   `svlens-macos-arm64` as `.tar.gz`, `.zip` and `.sha256`, plus
+   `svlens.rb`. The `homebrew-formula` job log prints the formula's
+   `sha256` line.
+
+To try the archive build without releasing, run the `release-artifacts`
+workflow by hand (`workflow_dispatch`) on a branch: it builds and uploads
+the archives as workflow artifacts, but attaches nothing and skips the
+formula, because those steps run only for a `refs/tags/v*` ref.
+
 ## 1. Release archive production path
 
 Phase 3 standardizes a release archive flow driven by:

@@ -280,6 +280,42 @@ TEST_CASE("GraphDiff: an issue whose severity changes is resolved-plus-new", "[d
     CHECK(computeDiff(baseline, current).issuesAdded.size() == 1);
 }
 
+TEST_CASE("GraphDiff: a 1.0 baseline's built-in CONVENTION findings without rule_id still pair", "[diff][rr-conn]") {
+    auto convention = [](const std::string& port, const std::string& ruleId, const std::string& detail) {
+        auto issue = diffIssue("CONVENTION", port, detail);
+        issue.severity = "INFO";
+        issue.ruleId = ruleId;
+        return issue;
+    };
+    DiffInput baseline, current;
+    baseline.issues.push_back(convention("itop.core0", "", "instance 'core0' does not follow naming convention"));
+    baseline.issues.push_back(textIssue("lit.sv", 5, "bare integer literal '5' has no explicit width"));
+    current.issues.push_back(
+        convention("itop.core0", "instance_prefix", "instance 'core0' does not follow naming convention"));
+    current.issues.push_back(textIssue("lit.sv", 5, "bare integer literal '5' has no explicit width"));
+    current.issues.back().ruleId = "require_sized_literals";
+    CHECK(computeDiff(baseline, current).empty());
+
+    // A finding the old baseline does not have is still new.
+    current.issues.push_back(convention("itop.u_x", "instance_prefix", "instance 'u_x' ..."));
+    auto diff = computeDiff(baseline, current);
+    REQUIRE(diff.issuesAdded.size() == 1);
+    CHECK(diff.issuesAdded[0].port == "itop.u_x");
+    CHECK(diff.issuesResolved.empty());
+
+    // An exact rule id still wins: a 1.1 baseline pairs by rule id first.
+    baseline.issues.push_back(convention("itop.u_x", "instance_prefix", "instance 'u_x' ..."));
+    CHECK(computeDiff(baseline, current).empty());
+
+    // Only CONVENTION findings get the wildcard.
+    DiffInput other, otherNow;
+    auto user = diffIssue("USR_RULE", "itop.u_y", "user rule");
+    other.issues.push_back(user);
+    user.ruleId = "USR-001";
+    otherNow.issues.push_back(user);
+    CHECK(computeDiff(other, otherNow).issuesAdded.size() == 1);
+}
+
 TEST_CASE("GraphDiff: regressionCount counts connection changes and new issues", "[diff][conn-03][rs-01]") {
     auto diff = computeDiff(makeBaseline(), makeCurrent()); // 1 added, 1 removed, 1 changed
     CHECK(diff.regressionCount() == 3);
@@ -337,6 +373,13 @@ TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect
     auto badBits = loadError("test_diff_bad_bits.json",
                              R"({"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]", "source_bits": 3}]})");
     CHECK(badBits.find("a malformed 'source_bits' in connections") != std::string::npos);
+    for (const auto* bits : {R"({"high": 3})", R"({"low": "x", "high": "y"})", R"({"low": -1, "high": 3})"}) {
+        INFO(bits);
+        auto error = loadError("test_diff_bad_bits.json",
+                               std::string(R"({"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]",)") +
+                                   R"( "dest_bits": )" + bits + "}]}");
+        CHECK(error.find("a malformed 'dest_bits' in connections") != std::string::npos);
+    }
 
     auto missing = std::string();
     try {

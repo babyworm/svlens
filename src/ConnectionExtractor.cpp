@@ -628,6 +628,10 @@ std::string hierarchicalNetName(const std::string& key) {
 struct ConnectionWidths {
     uint32_t net = 0;
     uint32_t narrowest = 0;
+    // The net's hierarchical path when it is a named or hierarchical
+    // reference. A hierarchical reference (`u_if.d`) keeps a scope-relative
+    // netMap_ key whose name is already a full path.
+    std::string name;
 };
 
 std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& expr, uint32_t portWidth) {
@@ -640,8 +644,12 @@ std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& e
         if (!current->type || !current->type->isIntegral() || current->type->getBitWidth() == 0)
             return std::nullopt;
         narrowest = std::min(narrowest, static_cast<uint32_t>(current->type->getBitWidth()));
-        if (current->kind != EK::Conversion)
-            return ConnectionWidths{static_cast<uint32_t>(current->type->getBitWidth()), narrowest};
+        if (current->kind != EK::Conversion) {
+            std::string name;
+            if (current->kind == EK::NamedValue || current->kind == EK::HierarchicalValue)
+                name = current->as<slang::ast::ValueExpressionBase>().symbol.getHierarchicalPath();
+            return ConnectionWidths{static_cast<uint32_t>(current->type->getBitWidth()), narrowest, std::move(name)};
+        }
         current = &current->as<slang::ast::ConversionExpression>().operand();
     }
 }
@@ -2051,7 +2059,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
 
             NetBinding binding{pinfo, false, kind};
             if (widths) {
-                binding.net = hierarchicalNetName(netKey);
+                binding.net = widths->name.empty() ? hierarchicalNetName(netKey) : widths->name;
                 binding.netWidth = widths->net;
                 binding.narrowestWidth = widths->narrowest;
             }

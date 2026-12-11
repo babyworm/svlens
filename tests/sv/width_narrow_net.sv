@@ -36,6 +36,50 @@ module narrow_net_cast_top;
     narrow_net_snk8 u_k(.i_data(4'(n)));
 endmodule
 
+// An interface member as the narrow net: named by its own path, once.
+interface narrow_net_if;
+    logic [3:0] d;
+endinterface
+
+module narrow_net_if_top;
+    narrow_net_if u_if();
+    narrow_net_src8 u_s(.o_data(u_if.d));
+    narrow_net_snk8 u_k(.i_data(u_if.d));
+endmodule
+
+// One narrow net is one finding: two sinks, or both directions of two
+// inouts, carry `narrowing` but report it once.
+module narrow_net_io8(inout wire [7:0] io_d);
+endmodule
+
+module narrow_net_two_sinks_top;
+    logic [3:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+    narrow_net_snk16 u_j(.i_data(n));
+endmodule
+
+module narrow_net_inout_top;
+    wire [3:0] n;
+    narrow_net_io8 u_a(.io_d(n));
+    narrow_net_io8 u_b(.io_d(n));
+endmodule
+
+// Each cast is its own finding: two inputs cast the same 8-bit net to 4 bits.
+module narrow_net_two_casts_top;
+    logic [7:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(4'(n)));
+    narrow_net_snk8 u_j(.i_data(4'(n)));
+endmodule
+
+// A one-bit net: "8 bits -> 1 bit".
+module narrow_net_bit_top;
+    logic n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+endmodule
+
 // Neighbours: a net as wide as both ports is a plain direct connection.
 module narrow_net_equal_top;
     logic [7:0] n;

@@ -91,6 +91,8 @@ printf 'checkers:\n  - id: U1\n    description: d\n    target: port\n    pattern
     >"$T/typo_rules.yaml"
 printf '{"connections": [\n' >"$T/not_json.json"
 printf '{"version": "1.0", "crossings": []}\n' >"$T/not_report.json"
+printf '{"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]", "source_bits": {"high": 3}}]}\n' \
+    >"$T/bad_bits.json"
 
 expect_error "missing waiver" "--waiver '$T/nope.yaml': cannot open file" "$SV" --top $TOP --waiver "$T/nope.yaml"
 expect_error "waiver typo" "--waiver '$T/typo_waiver.yaml': waiver #1 has unknown key 'patern'" \
@@ -145,6 +147,8 @@ expect_error "baseline not JSON" "--diff '$T/not_json.json': not valid JSON" \
 expect_error "baseline not a connect report" \
     "--diff '$T/not_report.json': not a connect_report.json (no 'connections' array)" \
     "$SV" --top $TOP --diff "$T/not_report.json"
+expect_error "baseline bits without low" "--diff '$T/bad_bits.json': a malformed 'source_bits' in connections" \
+    "$SV" --top $TOP --diff "$T/bad_bits.json"
 
 run tests/sv/no_such_file.sv --top $TOP --format json -o "$T/never"
 [ "$RC" -eq 255 ] || fail "missing source file: exit $RC, want 255"
@@ -334,6 +338,51 @@ grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "inserted l
 run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --format json -o ../other -q \
     --diff ../base/connect_report.json --fail-on none --fail-on-diff
 [ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+
+# A source named with "../" is written like every report path (absolute when
+# outside the run directory) in `port`, the detail, markdown and HTML, not as
+# typed (L7). It still pairs with the baseline written from $T/src, and with
+# a baseline that kept the "../" spelling (svlens before this fix).
+run_in "$T/src/sub" ../a.sv --top width_lit_bad --convention "$LOWRISC" --format all -o ../dotdot -q \
+    --diff ../base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "../ source: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+json "$T/src/dotdot/connect_report.json" '[i for i in r["issues"] if ":" in i["port"] and not (
+    i["port"] == i["file"] + ":" + str(i["line"]) and i["file"].startswith("/"))] == []'
+json "$T/src/dotdot/connect_report.json" 'any(i["detail"].startswith(i["port"] + ": ") for i in r["issues"])'
+if grep -qF "../a.sv" "$T/src/dotdot/connect_report.json" "$T/src/dotdot/connect_report.md" \
+    "$T/src/dotdot/connect_report.html"; then
+    fail "../ source: a report still names ../a.sv"
+fi
+python3 - "$T/src/dotdot/connect_report.json" "$T/src/sub/typed.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+for i in r["issues"]:
+    if ":" in i["port"]:
+        i["port"] = i["port"].replace(i["file"], "../a.sv")
+        i["detail"] = i["detail"].replace(i["file"], "../a.sv")
+        i["file"] = "../a.sv"
+json.dump(r, open(sys.argv[2], "w"))
+PY
+run_in "$T/src/sub" ../a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o ../dotdot2 -q \
+    --diff typed.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "baseline with ../ ports: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+
+# A report-format 1.0 baseline has no rule_id on built-in convention findings
+# (port-anchored and source-text); an unchanged design still diffs empty (M3).
+python3 - "$T/src/next/connect_report.json" "$T/src/old_format.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["version"] = "1.0"
+conventions = [i for i in r["issues"] if i["type"] == "CONVENTION"]
+assert any(":" in i["port"] for i in conventions) and any(":" not in i["port"] for i in conventions)
+for i in conventions:
+    i.pop("rule_id")
+json.dump(r, open(sys.argv[2], "w"))
+PY
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o old_format_cur -q \
+    --diff old_format.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "1.0 baseline: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "1.0 baseline: $(cat "$T/out")"
 
 # --- the convention file decides which style rules run (conn-06) -----------
 cat >"$T/legacy.sv" <<'SV'

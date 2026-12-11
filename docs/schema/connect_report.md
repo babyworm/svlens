@@ -5,7 +5,8 @@ Fields added later for confidence / rationale / unsupported constructs remain pr
 until analytical-trust milestones explicitly freeze them.
 
 `svlens conn --format json` (or `all`) writes this file. Paths in `file`
-fields are relative to the directory svlens ran in when the file is below it
+fields, and the file in a source-text finding's `port` and `detail`, are
+relative to the directory svlens ran in when the file is below it
 (`rtl/top.sv`), and absolute otherwise (`/ip/uart/uart.sv`), never `../`.
 
 ## Top-level keys
@@ -187,8 +188,12 @@ earlier entry already waived it. Each has the fields of
 - optional `narrowing` -- set when the net joining the two ports, or an
   explicit size cast of it in one port connection, is narrower than both
   ports. Only the net's low bits flow, so `source_bits` and `dest_bits` are
-  `{0, width - 1}` and the connection carries an `ERROR` `WIDTH_MISMATCH`
-  truncation. The row stays `direct`: it is exact for the bits that flow.
+  `{0, width - 1}`, and an `ERROR` `WIDTH_MISMATCH` truncation is reported
+  once per narrow net and loss: further rows through the same net (another
+  sink, the other direction of an inout) carry `narrowing` but no issue of
+  their own, so their `status` can be `OK`. Each cast is its own finding,
+  naming the input it is written in. The row stays `direct`: it is
+  exact for the bits that flow.
 - `status` -- `OK`, or the type of the first active issue on this connection
 
 ## `connections[*].narrowing`
@@ -255,6 +260,10 @@ added issue counts toward the exit code.
 - `issues_added` -- active issues not in the baseline
 - `issues_resolved` -- baseline issues no longer active
 
+Entries taken from the baseline (`connections_removed`, `issues_resolved`)
+are copied as the baseline wrote them, paths included: a baseline written
+before v0.4.0 can still show `../` in their `file`, `port` and `detail`.
+
 Connections are matched by `source` and `dest` without their `[msb:lsb]`
 range. The ranges and the `source_bits` / `dest_bits` of all rows between the
 same two ports are compared as a set, so a width change on the same
@@ -320,7 +329,9 @@ above a finding or running from another directory is therefore not a change.
   `new_widths` on changed connections), `connections[*].narrowing`, and a
   `rule_id` on every built-in `CONVENTION` finding; and a source-text
   finding's `port` is `<file>:<line>`. `--diff` still reads a `1.0`
-  baseline.
+  baseline: its built-in `CONVENTION` findings, which have no `rule_id`,
+  pair with the current findings on the other fields, so an unchanged
+  design shows no change.
 - `1.0` -- the Phase 1B contract.
 
 ## Out of scope for Phase 1B freeze

@@ -175,8 +175,8 @@ svlens conn -F filelist.f --top soc_top --format json -o reports/conn \
 - A missing, unreadable or malformed baseline exits 255; the gate never
   passes on a baseline it could not read.
 - Line shifts and a different working directory do not count as changes for
-  source-text convention findings: they are matched by type, rule id, file
-  (trailing path components) and message, nearest line first.
+  source-text convention findings: they are matched by type, severity, rule
+  id, file (trailing path components) and message, nearest line first.
 - After reviewing the reported changes, refresh the baseline with the new
   `connect_report.json`.
 

@@ -1330,8 +1330,8 @@ static bool writesWholeRegister(const AssignInfo& write, const slang::ast::Varia
 }
 
 // FFNode::twisted_ring for `reg`, from the writes of its block. Only the
-// asynchronous reset branch may load a constant: a synchronous load or clear
-// changes several bits in one clock.
+// asynchronous reset branch may load a constant (it must): a synchronous load
+// or clear changes several bits in one clock.
 static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var,
                           const slang::ast::VariableSymbol& reg) {
     using EK = slang::ast::ExpressionKind;
@@ -1380,10 +1380,19 @@ static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var
             changes += bits[i].value != bits[i - 1].value;
         return changes <= 1;
     };
+    // Without a reset to a Johnson state the ring may start in, and keep, a
+    // state that changes several bits per clock.
     slang::ast::EvalContext eval(reg);
-    for (const auto& write : writes.reset)
-        if (write.lhs_name == var && (!writesWholeRegister(write, reg) || !johnsonState(write.value->eval(eval))))
+    bool loadsState = false;
+    for (const auto& write : writes.reset) {
+        if (write.lhs_name != var)
+            continue;
+        if (!writesWholeRegister(write, reg) || !johnsonState(write.value->eval(eval)))
             return false;
+        loadsState = true;
+    }
+    if (!loadsState)
+        return false;
     bool steps = false;
     for (const auto& write : writes.running) {
         if (write.lhs_name != var)

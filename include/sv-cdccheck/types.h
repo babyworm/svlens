@@ -190,8 +190,9 @@ struct FFNode {
     // feeds the bit shifted out back in inverted (`q <= {q[N-2:0], ~q[N-1]}`
     // or `{~q[0], q[N-1:1]}`, possibly under an enable), and that reset loads
     // a Johnson state (0..01..1 or 1..10..0). Each clock then changes at most
-    // one bit. A binary counter, a synchronous load or clear, a ring built
-    // from separate flops or bit writes, and any other write leave it false.
+    // one bit. A binary counter, a ring without such a reset, a synchronous
+    // load or clear, a ring built from separate flops or bit writes, and any
+    // other write leave it false.
     bool twisted_ring = false;
     // A gray-coded register: outside its block's asynchronous reset branch
     // (which may load a constant), every write loads the whole flop with a

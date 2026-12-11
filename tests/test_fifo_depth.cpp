@@ -286,6 +286,30 @@ TEST_CASE("Johnson counter: a ring with a synchronous clear is not a Johnson cou
     }
 }
 
+// Without a reset the ring may power up in, and keep, a state that changes
+// several bits per clock (0101 -> 1010).
+TEST_CASE("Johnson counter: a ring without a reset is not a Johnson counter", "[fifo][johnson]") {
+    auto compilation = compileSV(R"(
+        module jc_norst(input logic clk_a, clk_b, output logic [3:0] q);
+            logic [3:0] jc, s1, s2;
+            always_ff @(posedge clk_a) jc <= {jc[2:0], ~jc[3]};
+            for (genvar i = 0; i < 4; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= jc[i]; s2[i] <= s1[i]; end
+            end
+            assign q = s2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (const auto& c : pipeline.crossings) {
+        CHECK(c.sync_type != SyncType::JohnsonCounter);
+        CHECK(c.category == ViolationCategory::Caution);
+    }
+}
+
 TEST_CASE("FIFO depth: JohnsonCounter enum value in syncTypeToString", "[fifo][johnson]") {
     // Verify the new enum value exists and is distinct
     CHECK(SyncType::JohnsonCounter != SyncType::None);

@@ -61,7 +61,7 @@ std::string baselineComparabilityError(const BaselineReport& baseline, std::stri
 
 // One-line warnings about a comparable baseline that cannot be fully trusted:
 // another svlens or report version wrote it (cone rules change between
-// versions), or it does not record some of `runOptions`.
+// versions), or it does not record --roots or some of `runOptions`.
 std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const std::vector<RunOption>& runOptions);
 
 struct RootDiff {

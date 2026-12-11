@@ -308,7 +308,9 @@ One entry per root in `roots[]`, in the same order.
   `root_diffs[*].became_approximate`, `regression` and `improvement`. Root
   ids and cone rules also changed. `--baseline` still reads a `1.x` report;
   one in another version is compared with a warning.
-- `1.1` -- written by svlens 0.3.x.
+- `1.1` -- written by svlens 0.3.x and by 0.4.0 development builds before
+  `1.2`. A `1.1` report without `options` cannot have its `--roots` or the
+  measured options checked; the warning names them.
 
 ## Out of scope for MVP
 - per-module aggregate scoring / CI threshold profiles

@@ -180,6 +180,19 @@ run no_opts "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/no_opts" --baseline "$OUTDIR/
 expect_exit no_opts 2
 grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_opts.json' does not record --max-depth, --max-for-unroll, --normalize-bit-lanes, --lane-min-width" \
     "$OUTDIR/no_opts.err" || fail "no_opts warning: $(cat "$OUTDIR/no_opts.err")"
+# Without `options` at all (the v0.3.7 shape) --roots cannot be checked
+# either: a baseline of --roots outputs makes every ff_d root look new.
+"$SVLENS_BINARY" metrics "$OUTDIR/v1.sv" --top rg --roots outputs -o "$OUTDIR/base_outputs" >/dev/null
+python3 - "$OUTDIR/base_outputs/metrics_report.json" "$OUTDIR/no_options.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["options"]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+run no_options "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/no_options" --baseline "$OUTDIR/no_options.json" --fail-on-regression
+expect_exit no_options 2
+grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_options.json' does not record --roots, --max-depth, --max-for-unroll, --normalize-bit-lanes, --lane-min-width" \
+    "$OUTDIR/no_options.err" || fail "no_options warning: $(cat "$OUTDIR/no_options.err")"
 echo "PASS: a baseline with other measured options is rejected, one without them warns"
 
 # A baseline of another --top compares unrelated roots: rejected.

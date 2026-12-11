@@ -491,7 +491,8 @@ std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const 
         warnings.push_back(differs + "; cone rules can change between versions, so a delta can "
                                      "come from the tool rather than the design; regenerate "
                                      "the baseline with this version");
-    std::string missing;
+    // A report without options.roots (v0.3.x) cannot have its --roots checked.
+    std::string missing = baseline.root_selection.empty() ? "--roots" : "";
     for (auto& o : runOptions)
         if (!baseline.options.count(o.key))
             missing += (missing.empty() ? "" : ", ") + o.option;

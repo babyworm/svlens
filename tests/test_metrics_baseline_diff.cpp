@@ -271,8 +271,9 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
     CHECK(metrics::baselineComparabilityError(l.report, "all", {}, "core_top") ==
           "was written with --top soc_top but this run uses --top core_top; "
           "compare runs of the same --top");
+    // Like v0.3.7 reports, these record no `options`: --roots is not checked.
     auto warnings = metrics::baselineWarnings(l.report, {});
-    REQUIRE(warnings.size() == 1);
+    REQUIRE(warnings.size() == 2);
     CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION
                            ", and is in report version 1.0, not 1.2; ") == 0);
 
@@ -280,14 +281,14 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
     auto toolOnly = load(R"({"version": "1.2", "tool_version": "0.3.7", "summary": {}, "roots": []})");
     REQUIRE(toolOnly.ok);
     warnings = metrics::baselineWarnings(toolOnly.report, {});
-    REQUIRE(warnings.size() == 1);
+    REQUIRE(warnings.size() == 2);
     CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION "; ") == 0);
     // A 1.1 report from an earlier 0.4.0 build: only the report version differs.
     auto formatOnly = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
         "summary": {}, "roots": []})");
     REQUIRE(formatOnly.ok);
     warnings = metrics::baselineWarnings(formatOnly.report, {});
-    REQUIRE(warnings.size() == 1);
+    REQUIRE(warnings.size() == 2);
     CHECK(warnings[0].find("is in report version 1.1, not 1.2; ") == 0);
 
     // A report that does not name its top or its writer.
@@ -295,8 +296,10 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
     REQUIRE(bare.ok);
     CHECK(metrics::baselineComparabilityError(bare.report, "all", {}, "core_top").empty());
     warnings = metrics::baselineWarnings(bare.report, {});
-    REQUIRE(warnings.size() == 1);
+    REQUIRE(warnings.size() == 2);
     CHECK(warnings[0].find("was written by an unknown svlens version") == 0);
+    CHECK(warnings[1] == "does not record --roots (written by an older svlens), so they are not "
+                         "checked; regenerate the baseline with this version");
 }
 
 TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {

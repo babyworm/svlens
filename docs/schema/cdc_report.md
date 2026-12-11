@@ -153,7 +153,9 @@ named as in SystemVerilog hierarchical names: the block label (`g_a`), a loop
 entry's label and index (`g_ch[0]`), and `genblk<n>` for an unlabeled block
 (`genblk2[0]` for an entry of an unlabeled loop). A variable declared outside
 the generate scope that writes it is one flop per writing scope: `q[i]`
-written in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`, and so on. Before
+written in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`, and so on. A read
+of `q` outside those scopes is fed by the flops that write the bits it reads:
+`z <= q` crosses from both, `z <= q[1]` from `top.g_ch[1].q` only. Before
 v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 
 - `source_domain`

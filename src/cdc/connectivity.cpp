@@ -789,8 +789,8 @@ std::vector<BitRange> feedRanges(const std::vector<const slang::ast::Expression*
 namespace {
 
 // One driver of some bits of a net or variable of an instance: an assign, a
-// write in a combinational always block, a net declaration assignment, or a
-// child instance's output port.
+// write in a combinational always block, a net declaration assignment, a
+// child instance's output port, or a flop written in a generate block.
 struct Driver {
     BitRange target;          // the bits of the net it drives
     bool exact = true;        // false: a dynamic index picks which of `target`
@@ -801,6 +801,9 @@ struct Driver {
     const slang::ast::InstanceSymbol* child = nullptr; // a child output: the child,
     const slang::ast::ValueSymbol* port = nullptr;     // the port's net or variable inside it,
     std::string child_path;                            // and the child's path below the instance
+    // A clocked write in a generate block to a variable declared outside it:
+    // the flop's path below the instance (the writing scope, then the name).
+    std::string flop_path;
 };
 
 // Facts about one instance that do not depend on its hierarchical path.
@@ -928,6 +931,19 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 if (combinational) {
                     DriverCollector collector(facts);
                     body.visit(collector);
+                } else if (!rel_path.empty() &&
+                           (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always)) {
+                    // The flop is named by this scope, so a reader of the
+                    // variable outside it finds the flop here, by bits.
+                    std::vector<AssignInfo> writes;
+                    collectAssignments(body, writes);
+                    for (const auto& write : writes) {
+                        if (!write.target || write.lhs_name.empty())
+                            continue;
+                        Driver driver;
+                        driver.flop_path = rel_path + "." + write.lhs_name;
+                        addDriver(*write.target, 0, driver, facts);
+                    }
                 }
                 break;
             }
@@ -1200,6 +1216,13 @@ private:
                 bool logic = driver->logic || !driver->exact;
                 for (const auto* other : active)
                     logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
+                if (!driver->flop_path.empty()) {
+                    if (const auto it = output_map_.find(frame.path + driver->flop_path);
+                        it != output_map_.end() &&
+                        std::find(task.feed.flops.begin(), task.feed.flops.end(), it->second) == task.feed.flops.end())
+                        task.feed.flops.push_back(it->second);
+                    continue;
+                }
                 const auto value_bits =
                     driver->exact
                         ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)

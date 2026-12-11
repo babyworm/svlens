@@ -303,6 +303,9 @@ void SyncVerifier::detectReconvergence() {
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
+        // Data captured under a synchronized enable does not cross
+        // independently of that enable (detectSyncedEnableCapture).
+        if (c.sync_type == SyncType::MuxSync) continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -531,6 +534,10 @@ void SyncVerifier::analyze() {
     // Phase 2: Detect combinational logic before sync FF
     detectCombBeforeSync();
 
+    // Phase 2b: Data captured under a synchronized enable (before
+    // reconvergence, which does not count it as an independent crossing).
+    detectSyncedEnableCapture();
+
     // Phase 3: Detect reconvergence
     detectReconvergence();
 
@@ -592,6 +599,9 @@ void SyncVerifier::analyze() {
         auto src_it = ff_by_path_.find(c.source_signal);
         if (src_it == ff_by_path_.end()) continue;
         if (src_it->second->width < 2) continue;
+        // A Johnson counter or a gray-coded register changes one bit per
+        // clock (detectJohnsonCounter, detectGrayCodePattern).
+        if (src_it->second->twisted_ring || src_it->second->gray_coded) continue;
         if (looks_like_gray_or_handshake(c.source_signal)) continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -717,7 +727,11 @@ static std::string extractPrefix(const std::string& sig) {
 }
 
 void SyncVerifier::detectGrayCodePattern() {
-    // Group synced crossings by (source_domain, dest_domain) pair
+    // The encoding, not a name, makes a gray code: the source flop loads a
+    // binary-to-gray conversion (FFNode::gray_coded). Its bits change one at
+    // a time, so they may cross on separate synchronizers without a
+    // reconvergence finding. A finding the encoding does not answer stands.
+    // Group those synced crossings by (source_domain, dest_domain) pair
     // Key: source_domain_name + "|" + dest_domain_name
     std::unordered_map<std::string, std::vector<size_t>> domain_pair_crossings;
 
@@ -725,6 +739,10 @@ void SyncVerifier::detectGrayCodePattern() {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
         if (!isFlopChainSync(c.sync_type)) continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03") continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !src->second->gray_coded)
+            continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -770,8 +788,15 @@ void SyncVerifier::detectGrayCodePattern() {
                 : "Gray code synchronizer detected.";
 
             for (auto idx : group_indices) {
-                crossings_[idx].sync_type = type;
-                crossings_[idx].recommendation = rec;
+                auto& c = crossings_[idx];
+                c.sync_type = type;
+                c.category = ViolationCategory::Info;
+                c.severity = Severity::Info;
+                c.rule = "Ac_cdc01";
+                // As in Phase 1, a chain short of --sync-stages keeps its id for enforceRequiredStages.
+                if (!missesRequiredStages(c) && !c.id.starts_with("INFO-"))
+                    c.id = "INFO-" + std::to_string(++info_counter_);
+                c.recommendation = rec;
             }
         }
     }
@@ -944,6 +969,95 @@ void SyncVerifier::detectPulseSyncPattern() {
     }
 }
 
+void SyncVerifier::detectSyncedEnableCapture() {
+    // An unsynchronized data crossing whose destination loads only under an
+    // enable (FFNode::load_enables) read from a later stage of a recognized
+    // synchronizer chain, which carries a signal from the data's own source
+    // domain into the destination domain, is a MUX synchronizer: the
+    // protocol holds the data while the enable crosses, and the enable's own
+    // crossing carries the stage requirement. An enable from another domain,
+    // the chain's first (metastable) stage, and any enable signal read from
+    // a flop outside the destination domain leave the VIOLATION.
+
+    // Chain stages after the first, with the chain's source domain (nullptr
+    // when two chains from different domains share a stage).
+    std::unordered_map<const FFNode*, const ClockDomain*> synced_stage_source;
+    for (const auto& c : crossings_) {
+        if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
+            continue;
+        const auto first = ff_by_path_.find(c.dest_signal);
+        if (first == ff_by_path_.end())
+            continue;
+        std::unordered_set<const FFNode*> seen{first->second};
+        for (const FFNode* stage = findNextFF(first->second); stage && seen.insert(stage).second;
+             stage = findNextFF(stage)) {
+            const auto [it, inserted] = synced_stage_source.emplace(stage, c.source_domain);
+            if (!inserted && it->second && !it->second->isSameDomain(*c.source_domain))
+                it->second = nullptr;
+        }
+    }
+
+    // The flop path a load-enable signal names, searched from the
+    // destination's scope up to its module, as detectClockAsData resolves
+    // clock nets.
+    // shortcut: an enable reaching the flop through a port or a net is not
+    // followed, so such a capture stays a VIOLATION; follow connectivity's
+    // wire/port maps if that shows up in real designs.
+    auto resolve = [this](const FFNode& ff, const std::string& name) -> std::optional<std::string> {
+        const auto last_dot = ff.hier_path.rfind('.');
+        if (last_dot == std::string::npos)
+            return std::nullopt;
+        std::string scope = ff.hier_path.substr(0, last_dot);
+        const std::string& module_scope = ff.module_path.empty() ? scope : ff.module_path;
+        while (true) {
+            if (ff_by_path_.contains(scope + "." + name))
+                return scope + "." + name;
+            const auto dot = scope.rfind('.');
+            if (scope == module_scope || dot == std::string::npos)
+                return std::nullopt;
+            scope.resize(dot);
+        }
+    };
+
+    for (auto& c : crossings_) {
+        if (c.sync_type != SyncType::None || c.category != ViolationCategory::Violation || !c.source_domain ||
+            !c.dest_domain)
+            continue;
+        const auto dest = ff_by_path_.find(c.dest_signal);
+        if (dest == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        const FFNode* enable = nullptr;
+        bool foreign = false;
+        for (const auto& name : dest->second->load_enables) {
+            const auto path = resolve(*dest->second, name);
+            if (!path)
+                continue; // a port or net, such as a reset input
+            const FFNode* signal = ff_by_path_.at(*path);
+            if (ambiguous_ff_paths_.contains(*path) || !signal->domain ||
+                !signal->domain->isSameDomain(*c.dest_domain)) {
+                foreign = true;
+                break;
+            }
+            const auto stage = synced_stage_source.find(signal);
+            if (!enable && stage != synced_stage_source.end() && stage->second &&
+                stage->second->isSameDomain(*c.source_domain))
+                enable = signal;
+        }
+        if (foreign || !enable)
+            continue;
+        c.sync_type = SyncType::MuxSync;
+        c.sync_stages.reset();
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.rule = "Ac_cdc01";
+        c.recommendation =
+            "MUX synchronizer detected: data captured under synchronized enable " + enable->hier_path + ".";
+        c.rationale = "The destination loads only under an enable synchronized from the source domain; the "
+                      "protocol must hold the data stable until that enable is seen.";
+    }
+}
+
 void SyncVerifier::detectMuxSyncPattern() {
     // Build a set of synced source signals per dest domain for quick lookup.
     // Key: "source_leaf|dest_domain_name"
@@ -1109,97 +1223,30 @@ void SyncVerifier::detectNonPow2FIFO() {
 }
 
 void SyncVerifier::detectJohnsonCounter() {
-    // Johnson counter heuristic:
-    // A Johnson counter with N states uses 2*N bits. The register shifts with
-    // feedback: {~q[MSB], q[MSB:1]}. Only 1 bit changes per clock cycle.
-    //
-    // Detection approach:
-    // 1. For multi-bit crossings (AsyncFIFO/GrayCode), check if bit_width
-    //    is unusually large (>= 2x expected for the depth).
-    // 2. Check if the source FF's fanin includes its own shifted version
-    //    (suggesting a shift register with feedback).
-    //
-    // Limitation: fanin-based detection is heuristic and may produce
-    // false positives on other shift-register patterns.
-
-    // Group AsyncFIFO/GrayCode crossings by source prefix
-    std::unordered_map<std::string, std::vector<size_t>> prefix_groups;
-    for (size_t i = 0; i < crossings_.size(); ++i) {
-        auto& c = crossings_[i];
-        if (c.sync_type != SyncType::AsyncFIFO &&
-            c.sync_type != SyncType::GrayCode &&
-            !isFlopChainSync(c.sync_type))
+    // A Johnson counter (FFNode::twisted_ring) changes at most one bit per
+    // clock, so its bits may cross on separate synchronizers or as one bus,
+    // and those crossings do not reconverge harmfully. Only that structure
+    // counts: a binary counter or accumulator also reads its own bits. A
+    // finding the encoding does not answer (logic before the synchronizer,
+    // fan-out of its first stage, ...) stands.
+    for (auto& c : crossings_) {
+        if (c.sync_type != SyncType::AsyncFIFO && c.sync_type != SyncType::GrayCode && !isFlopChainSync(c.sync_type))
             continue;
-
-        std::string prefix = extractPrefix(c.source_signal);
-        prefix_groups[prefix].push_back(i);
-    }
-
-    for (auto& [prefix, indices] : prefix_groups) {
-        uint64_t bit_width = indices.size();
-        if (bit_width < 4) continue;  // Johnson counter needs at least 4 bits (2 states)
-
-        // Check if source FFs show shift-register-with-negated-feedback pattern.
-        // In a Johnson counter, each FF's fanin includes the previous FF in the
-        // chain, and the first FF's fanin includes a negated version of the last.
-        bool has_shift_pattern = false;
-        for (auto idx : indices) {
-            auto ff_it = ff_by_path_.find(crossings_[idx].source_signal);
-            if (ff_it == ff_by_path_.end()) continue;
-            const FFNode* src_ff = ff_it->second;
-
-            // Check if fanin contains another signal from the same prefix group
-            // (shift register characteristic)
-            for (auto& fanin : src_ff->fanin_signals) {
-                std::string fanin_prefix = extractPrefix(fanin);
-                // Check if fanin is from the same register group (leaf name match)
-                std::string leaf_prefix = prefix;
-                auto last_dot = leaf_prefix.rfind('.');
-                if (last_dot != std::string::npos)
-                    leaf_prefix = leaf_prefix.substr(last_dot + 1);
-
-                std::string fanin_leaf = fanin;
-                auto fanin_dot = fanin_leaf.rfind('.');
-                if (fanin_dot != std::string::npos)
-                    fanin_leaf = fanin_leaf.substr(fanin_dot + 1);
-
-                // Strip index from fanin leaf for comparison
-                auto fanin_bracket = fanin_leaf.rfind('[');
-                if (fanin_bracket != std::string::npos)
-                    fanin_leaf = fanin_leaf.substr(0, fanin_bracket);
-                // Strip trailing digits
-                auto fpos = fanin_leaf.size();
-                while (fpos > 0 && std::isdigit(static_cast<unsigned char>(fanin_leaf[fpos - 1])))
-                    --fpos;
-                if (fpos < fanin_leaf.size() && fpos > 0)
-                    fanin_leaf = fanin_leaf.substr(0, fpos);
-
-                if (fanin_leaf == leaf_prefix) {
-                    has_shift_pattern = true;
-                    break;
-                }
-            }
-            if (has_shift_pattern) break;
-        }
-
-        // Johnson counter: bit_width should be even, and if we can determine
-        // expected depth, bit_width >= 2 * depth.
-        // Without explicit depth parameter, use the even-width + shift pattern heuristic.
-        bool is_even = (bit_width % 2 == 0);
-
-        if (has_shift_pattern && is_even && bit_width >= 4) {
-            for (auto idx : indices) {
-                auto& c = crossings_[idx];
-                c.sync_type = SyncType::JohnsonCounter;
-                c.category = ViolationCategory::Info;
-                c.severity = Severity::Info;
-                c.id = "INFO-" + std::to_string(++info_counter_);
-                c.recommendation = "Johnson counter synchronizer detected (" +
-                    std::to_string(bit_width) + "-bit for " +
-                    std::to_string(bit_width / 2) + " states). "
-                    "Valid single-bit-change encoding for non-power-of-2 depths.";
-            }
-        }
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !src->second->twisted_ring)
+            continue;
+        const int bits = src->second->width;
+        c.sync_type = SyncType::JohnsonCounter;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.rule = "Ac_cdc01";
+        // As in Phase 1, a chain short of --sync-stages keeps its id for enforceRequiredStages.
+        if (!missesRequiredStages(c) && !c.id.starts_with("INFO-"))
+            c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "Johnson counter synchronizer detected (" + std::to_string(bits) + "-bit, " +
+                           std::to_string(2 * bits) + " states): one bit changes per clock.";
     }
 }
 

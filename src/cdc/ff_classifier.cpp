@@ -6,6 +6,7 @@
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/types/Type.h"
 #include "slang/ast/symbols/AttributeSymbol.h"
 #include "slang/ast/TimingControl.h"
@@ -223,6 +224,7 @@ struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
+    std::vector<std::string> select_signals; // read by the select of a `c ? a : b` right-hand side
     std::string declared_path;
     int lhs_width = 0;
 };
@@ -251,13 +253,29 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentTargets(assignment, [&assign_infos, &guards, &memberPath, memberWidth](
+                std::vector<std::string> selects;
+                const slang::ast::Expression* rhs = &assignment.right();
+                while (rhs->kind == slang::ast::ExpressionKind::Conversion)
+                    rhs = &rhs->as<slang::ast::ConversionExpression>().operand();
+                // A select between two signal-reading arms; one with a constant arm
+                // (`clr ? '0 : d`) clears rather than enables.
+                if (rhs->kind == slang::ast::ExpressionKind::ConditionalOp) {
+                    const auto& select = rhs->as<slang::ast::ConditionalExpression>();
+                    std::vector<std::string> left, right;
+                    collectReferencedSignals(select.left(), left);
+                    collectReferencedSignals(select.right(), right);
+                    if (!left.empty() && !right.empty())
+                        for (const auto& condition : select.conditions)
+                            collectReferencedSignals(*condition.expr, selects);
+                }
+                splitAssignmentTargets(assignment, [&assign_infos, &guards, &selects, &memberPath, memberWidth](
                                                        std::string lhs_name, std::vector<std::string> rhs_signals,
                                                        const slang::ast::Expression&, const slang::ast::Expression*) {
                     FFAssignInfo info;
                     info.lhs_name = std::move(lhs_name);
                     info.rhs_signals = std::move(rhs_signals);
                     info.guard_signals = guards;
+                    info.select_signals = selects;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
                     assign_infos.push_back(std::move(info));
@@ -1285,6 +1303,198 @@ static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const 
     return missing == 1 && tailOnly ? static_cast<int>(range.width()) : 0;
 }
 
+// The writes of a block statement `body` whose asynchronous reset is
+// `reset`: those in the branch that reset selects, and every other one.
+struct ResetSplitWrites {
+    std::vector<AssignInfo> reset;
+    std::vector<AssignInfo> running;
+};
+
+static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const AsyncReset* reset) {
+    ResetSplitWrites writes;
+    const slang::ast::Statement* running = &body;
+    while (running->kind == slang::ast::StatementKind::Block)
+        running = &running->as<slang::ast::BlockStatement>().body;
+    if (reset && running->kind == slang::ast::StatementKind::Conditional) {
+        const auto& cond = running->as<slang::ast::ConditionalStatement>();
+        const auto inReset = cond.conditions.size() == 1 && !cond.conditions[0].pattern
+                                 ? valueWhileReset(*cond.conditions[0].expr, *reset)
+                                 : std::nullopt;
+        if (inReset) {
+            if (const auto* branch = *inReset ? &cond.ifTrue : cond.ifFalse)
+                collectAssignments(*branch, writes.reset);
+            running = *inReset ? cond.ifFalse : &cond.ifTrue;
+        }
+    }
+    if (running)
+        collectAssignments(*running, writes.running);
+    return writes;
+}
+
+// True when `write` sets all of `reg` at once.
+static bool writesWholeRegister(const AssignInfo& write, const slang::ast::VariableSymbol& reg) {
+    return write.target && write.value && write.target->kind == slang::ast::ExpressionKind::NamedValue &&
+           &write.target->as<slang::ast::NamedValueExpression>().symbol == &reg;
+}
+
+// FFNode::twisted_ring for `reg`, from the writes of its block. Only the
+// asynchronous reset branch may load a constant (it must): a synchronous load
+// or clear changes several bits in one clock.
+static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var,
+                          const slang::ast::VariableSymbol& reg) {
+    using EK = slang::ast::ExpressionKind;
+    // The bits of `reg` an expression names, when it is `reg` or a constant select of it.
+    auto bitsOfReg = [&reg](const slang::ast::Expression& expr) -> std::optional<BitSpan> {
+        const slang::ast::Expression* base = &expr;
+        while (base->kind == EK::ElementSelect || base->kind == EK::RangeSelect)
+            base = base->kind == EK::ElementSelect ? &base->as<slang::ast::ElementSelectExpression>().value()
+                                                   : &base->as<slang::ast::RangeSelectExpression>().value();
+        if (base->kind != EK::NamedValue || &base->as<slang::ast::NamedValueExpression>().symbol != &reg)
+            return std::nullopt;
+        return constantBitSpan(expr);
+    };
+    auto invertedOperand = [](const slang::ast::Expression& expr) -> const slang::ast::Expression* {
+        if (expr.kind != EK::UnaryOp)
+            return nullptr;
+        const auto& unary = expr.as<slang::ast::UnaryExpression>();
+        return unary.op == slang::ast::UnaryOperator::BitwiseNot || unary.op == slang::ast::UnaryOperator::LogicalNot
+                   ? &unary.operand()
+                   : nullptr;
+    };
+    // {q[N-2:0], ~q[N-1]} shifts left, {~q[0], q[N-1:1]} shifts right.
+    auto twistedStep = [&](const slang::ast::Expression& value) {
+        if (value.kind != EK::Concatenation)
+            return false;
+        const auto operands = value.as<slang::ast::ConcatenationExpression>().operands();
+        if (operands.size() != 2 || !operands[0] || !operands[1])
+            return false;
+        const auto* headInverted = invertedOperand(*operands[0]);
+        const auto* inverted = headInverted ? headInverted : invertedOperand(*operands[1]);
+        if (!inverted)
+            return false;
+        const auto bit = bitsOfReg(*inverted);
+        const auto rest = bitsOfReg(headInverted ? *operands[1] : *operands[0]);
+        if (!bit || !rest || bit->width != 1 || rest->width + 1 != rest->total)
+            return false;
+        return headInverted ? bit->lsb == 0 && rest->lsb == 1 : bit->lsb == rest->total - 1 && rest->lsb == 0;
+    };
+    // At most one place where neighbouring bits differ.
+    auto johnsonState = [](const slang::ConstantValue& value) {
+        if (!value.isInteger() || value.integer().hasUnknown())
+            return false;
+        const auto& bits = value.integer();
+        int changes = 0;
+        for (int32_t i = 1; i < static_cast<int32_t>(bits.getBitWidth()); ++i)
+            changes += bits[i].value != bits[i - 1].value;
+        return changes <= 1;
+    };
+    // Without a reset to a Johnson state the ring may start in, and keep, a
+    // state that changes several bits per clock.
+    slang::ast::EvalContext eval(reg);
+    bool loadsState = false;
+    for (const auto& write : writes.reset) {
+        if (write.lhs_name != var)
+            continue;
+        if (!writesWholeRegister(write, reg) || !johnsonState(write.value->eval(eval)))
+            return false;
+        loadsState = true;
+    }
+    if (!loadsState)
+        return false;
+    bool steps = false;
+    for (const auto& write : writes.running) {
+        if (write.lhs_name != var)
+            continue;
+        if (!writesWholeRegister(write, reg) || !twistedStep(*write.value))
+            return false;
+        steps = true;
+    }
+    return steps;
+}
+
+// FFNode::gray_coded for `reg`, written in `scope`, from the writes of its
+// block. As for a twisted ring, only the asynchronous reset may load a
+// constant.
+static bool isGrayCoded(const ResetSplitWrites& writes, const std::string& var, const slang::ast::VariableSymbol& reg,
+                        const slang::ast::Scope& scope) {
+    using EK = slang::ast::ExpressionKind;
+    slang::ast::EvalContext eval(reg);
+    auto unconverted = [](const slang::ast::Expression& expr) {
+        const slang::ast::Expression* e = &expr;
+        while (e->kind == EK::Conversion) {
+            const auto& operand = e->as<slang::ast::ConversionExpression>().operand();
+            if (!e->type || !operand.type || e->type->getBitWidth() != operand.type->getBitWidth())
+                break;
+            e = &operand;
+        }
+        return e;
+    };
+    auto symbolOf = [&](const slang::ast::Expression& expr) -> const slang::ast::Symbol* {
+        const auto* e = unconverted(expr);
+        return e->kind == EK::NamedValue ? &e->as<slang::ast::NamedValueExpression>().symbol : nullptr;
+    };
+    // b ^ (b >> 1) or (b >> 1) ^ b.
+    auto binaryToGray = [&](const slang::ast::Expression& expr) {
+        const auto* e = unconverted(expr);
+        if (e->kind != EK::BinaryOp || e->as<slang::ast::BinaryExpression>().op != slang::ast::BinaryOperator::BinaryXor)
+            return false;
+        const auto& x = e->as<slang::ast::BinaryExpression>();
+        auto halfOf = [&](const slang::ast::Expression& shifted, const slang::ast::Expression& value) {
+            const auto* s = unconverted(shifted);
+            if (s->kind != EK::BinaryOp)
+                return false;
+            const auto& shift = s->as<slang::ast::BinaryExpression>();
+            const auto amount = shift.right().eval(eval);
+            const auto* b = symbolOf(value);
+            return shift.op == slang::ast::BinaryOperator::LogicalShiftRight && amount.isInteger() &&
+                   amount.integer().as<int64_t>() == 1 && b && b == symbolOf(shift.left());
+        };
+        return halfOf(x.right(), x.left()) || halfOf(x.left(), x.right());
+    };
+    // The conversion itself, or a net or variable that one continuous
+    // assignment in this module drives with it.
+    auto loadsGray = [&](const slang::ast::Expression& value) {
+        if (binaryToGray(value))
+            return true;
+        const auto* symbol = symbolOf(value);
+        if (!symbol)
+            return false;
+        if (symbol->kind == slang::ast::SymbolKind::Net) {
+            if (const auto* init = symbol->as<slang::ast::NetSymbol>().getInitializer())
+                return binaryToGray(*init);
+        }
+        for (const auto* s = &scope; s; s = s->asSymbol().kind == slang::ast::SymbolKind::InstanceBody
+                                                ? nullptr
+                                                : s->asSymbol().getParentScope()) {
+            for (const auto& member : s->members()) {
+                if (member.kind != slang::ast::SymbolKind::ContinuousAssign)
+                    continue;
+                const auto& assign = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
+                if (assign.kind == EK::Assignment &&
+                    symbolOf(assign.as<slang::ast::AssignmentExpression>().left()) == symbol)
+                    return binaryToGray(assign.as<slang::ast::AssignmentExpression>().right());
+            }
+        }
+        return false;
+    };
+    for (const auto& write : writes.reset) {
+        if (write.lhs_name != var)
+            continue;
+        const auto constant = writesWholeRegister(write, reg) ? write.value->eval(eval) : slang::ConstantValue();
+        if (!constant.isInteger() || constant.integer().hasUnknown())
+            return false;
+    }
+    bool loads = false;
+    for (const auto& write : writes.running) {
+        if (write.lhs_name != var)
+            continue;
+        if (!writesWholeRegister(write, reg) || !loadsGray(*write.value))
+            return false;
+        loads = true;
+    }
+    return loads;
+}
+
 // Forward declarations
 static void processInstance(const slang::ast::InstanceSymbol& inst,
                             const std::string& prefix,
@@ -1535,6 +1745,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->location = block.location;
                 ff_nodes.push_back(std::move(ff));
             } else {
+                std::optional<ResetSplitWrites> blockWrites; // split once per block, on first use
                 for (auto& var_name : assigned_vars) {
                     auto ff = std::make_unique<FFNode>();
                     ff->hier_path = inst_path + "." + var_name;
@@ -1585,6 +1796,31 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->capture_conditions.push_back(guard);
                         }
                     }
+                    // FFNode::load_enables: the controls every signal-reading write shares,
+                    // less those of a constant write: a reset or clear, which leaves
+                    // the data loading on every other clock.
+                    std::optional<std::vector<std::string>> enables;
+                    std::vector<std::string> clears;
+                    for (const auto* ai : var_infos) {
+                        if (ai->rhs_signals.empty()) {
+                            clears.insert(clears.end(), ai->guard_signals.begin(), ai->guard_signals.end());
+                            continue;
+                        }
+                        auto controls = ai->guard_signals;
+                        controls.insert(controls.end(), ai->select_signals.begin(), ai->select_signals.end());
+                        if (!enables)
+                            enables = std::move(controls);
+                        else
+                            std::erase_if(*enables, [&](const std::string& signal) {
+                                return std::find(controls.begin(), controls.end(), signal) == controls.end();
+                            });
+                    }
+                    if (enables) {
+                        std::erase_if(*enables, [&](const std::string& signal) {
+                            return std::find(clears.begin(), clears.end(), signal) != clears.end();
+                        });
+                        ff->load_enables = std::move(*enables);
+                    }
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its
@@ -1610,6 +1846,14 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), var_name) !=
                             ff->fanin_signals.end())
                         ff->shift_stages = shiftSynchronizerStages(*varSymbol, scope);
+                    // A twisted ring reads only itself, a gray conversion only its binary value or net.
+                    if (inner_stmt && varSymbol && ff->fanin_signals.size() == 1) {
+                        if (!blockWrites)
+                            blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                        ff->twisted_ring =
+                            ff->fanin_signals[0] == var_name && isTwistedRing(*blockWrites, var_name, *varSymbol);
+                        ff->gray_coded = !ff->twisted_ring && isGrayCoded(*blockWrites, var_name, *varSymbol, scope);
+                    }
 
                     ff_nodes.push_back(std::move(ff));
                 }

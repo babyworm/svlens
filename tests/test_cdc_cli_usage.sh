@@ -103,11 +103,47 @@ run shift3_4 1 --top stage_count_shift3 "$SC" -o "$W/sh34" --format json --sync-
 file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required"
 # Gray-code / async-FIFO pointer chains are held to the same requirement, and a
 # handshake VIOLATION still says why (the shortfall) next to what was found.
-run gray_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
-# These pointer crossings are Ac_cdc04 without --sync-stages and keep that rule.
-has gray_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
-file_has "$W/g24/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
-file_has "$W/g24/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+SR="$U/sync_recognition.sv"
+run gray_s2 0 --top gray_ptr_bitwise "$SR" -o "$W/gp2" --format json --strict
+file_has "$W/gp2/cdc_report.json" '"sync_type": "async_fifo", "sync_stages": 2'
+file_has "$W/gp2/cdc_report.json" "Async FIFO gray-coded pointer synchronizer detected."
+run gray_s3 4 --top gray_ptr_bitwise "$SR" -o "$W/gp3" --format json --sync-stages 3 -q
+file_has "$W/gp3/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+# A plain bus named like a pointer (fixture 24) is not gray-coded: Ac_cdc04
+# without --sync-stages, and it keeps that rule and its two_ff label with it.
+run bus24_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
+has bus24_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
+file_has "$W/g24/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+file_has "$W/g24/cdc_report.json" "Wide-bus crossing without gray code or handshake."
+file_lacks "$W/g24/cdc_report.json" "gray-coded"
+# So is a binary counter synchronized bit by bit: 8 Ac_cdc04 CAUTIONs fail
+# --strict, as the same counter synchronized as a vector does.
+run cnt_bits 8 --top cnt_bitwise "$SR" -o "$W/cnt" --format json --strict -q
+has cnt_bits out "[Ac_cdc04] cnt_bitwise.wr_count"
+file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
+file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
+# Data captured under an enable synchronized from its own domain is a
+# mux_sync INFO (if, ternary, bundled req/ack); the enable's stage requirement
+# stays on the enable's own crossing.
+for top in en_capture_if en_capture_ternary en_capture_reqack; do
+    run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
+    file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
+done
+run en_capture_s3 1 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
+has en_capture_s3 out "VIOLATION-1 [Ac_cdc01] en_capture_if.v_a"
+file_has "$W/en_s3/cdc_report.json" '"sync_type": "mux_sync"'
+# An unsynchronized enable, or one synchronized from a third domain, does not
+# qualify the data.
+run en_unsynced 1 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
+has en_unsynced out "VIOLATION-1 [Ac_cdc01] en_capture_unsynced.data_a"
+run en_other 1 --top en_capture_other_domain "$SR" -o "$W/en_oth" --format json -q
+has en_other out "VIOLATION-1 [Ac_cdc01] en_capture_other_domain.data_a"
+file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
+# A synchronized clear is not a load enable.
+run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
+has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
+file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

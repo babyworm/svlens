@@ -142,6 +142,13 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
+    // Signals that control every write of this FF that reads a signal: read
+    // by the if/case conditions around the write or by the select of a
+    // `c ? a : b` right-hand side whose arms both read a signal. A condition
+    // that also guards a constant write of the FF is a reset or clear, not an
+    // enable, and is left out. Empty when some such write is unconditional.
+    // Which value of the condition loads is not tracked.
+    std::vector<std::string> load_enables;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
@@ -180,6 +187,22 @@ struct FFNode {
     // deserializer read in parallel, an enabled shift, or feedback through
     // logic (q <= q ^ d). Each stage is width / N bits wide.
     int shift_stages = 0;
+    // A Johnson (twisted-ring) counter: outside its block's asynchronous reset
+    // branch, every write to the flop shifts the whole flop one place and
+    // feeds the bit shifted out back in inverted (`q <= {q[N-2:0], ~q[N-1]}`
+    // or `{~q[0], q[N-1:1]}`, possibly under an enable), and that reset loads
+    // a Johnson state (0..01..1 or 1..10..0). Each clock then changes at most
+    // one bit. A binary counter, a ring without such a reset, a synchronous
+    // load or clear, a ring built from separate flops or bit writes, and any
+    // other write leave it false.
+    bool twisted_ring = false;
+    // A gray-coded register: outside its block's asynchronous reset branch
+    // (which may load a constant), every write loads the whole flop with a
+    // binary-to-gray conversion `b ^ (b >> 1)`, directly or through a net or
+    // variable that one continuous assignment in the module drives with it.
+    // svlens does not check that `b` steps by one. A function call
+    // (`bin2gray(b)`), an always_comb driver or any other write leave it false.
+    bool gray_coded = false;
 };
 
 /// Synchronizer type

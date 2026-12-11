@@ -87,7 +87,8 @@ private:
     /// Post-processing: check async resets crossing domains without reset sync
     void detectResetSyncIssues();
 
-    /// Post-processing: detect gray-code synchronizer pattern
+    /// Post-processing: crossings of three or more bits of a gray-coded register
+    /// (FFNode::gray_coded) are INFO gray_code, or async_fifo for a pointer name
     void detectGrayCodePattern();
 
     /// Post-processing: detect handshake (req/ack) synchronizer pattern
@@ -99,6 +100,10 @@ private:
     /// Post-processing: detect MUX synchronizer pattern
     void detectMuxSyncPattern();
 
+    /// Post-processing: unsynchronized data captured under a synchronized
+    /// enable from its own source domain is INFO mux_sync
+    void detectSyncedEnableCapture();
+
     /// Post-processing: detect fan-out before sync completion
     void detectFanoutBeforeSync();
 
@@ -108,11 +113,9 @@ private:
     /// Limitation: parameters in parent modules are not detected.
     void detectNonPow2FIFO();
 
-    /// Post-processing: detect Johnson counter synchronizer pattern
-    /// Johnson counters use 2*N bits for N states and maintain single-bit-change.
-    /// Heuristic: if bit_width >= 2 * depth_parameter, classify as JohnsonCounter.
-    /// Limitation: fanin-based shift/negate detection is heuristic and may have
-    /// false positives/negatives.
+    /// Post-processing: a synchronized crossing whose source flop is a Johnson
+    /// (twisted-ring) counter (FFNode::twisted_ring) is INFO johnson_counter,
+    /// whether its bits cross one by one or as a bus.
     void detectJohnsonCounter();
 
     /// Post-processing: detect clock signal used as data input [Ac_cdc09]

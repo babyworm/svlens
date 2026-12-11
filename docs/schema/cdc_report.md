@@ -393,13 +393,45 @@ earlier entry already waived it.
   name) below the top, and no flop chain is recognized inside it. A cell
   whose flops form a visible chain is reported as `two_ff` / `three_ff` /
   `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
-- `gray_code` -- gray-coded multi-bit chain (per-bit shift sync)
-- `johnson_counter` -- Johnson/twisted-ring shift register sync
-- `mux_sync` -- multiplexer-based synchronizer with synced select
+- `gray_code` -- three or more bits of one gray-coded register, each
+  crossing on its own flop chain into the same domain. The register is
+  gray-coded when, outside its asynchronous reset (which may load a
+  constant), every write loads the whole register with a binary-to-gray
+  conversion `b ^ (b >> 1)`, directly or through a net or variable one
+  continuous assignment drives with it. svlens does not check that `b` steps
+  by one; a function call (`bin2gray(b)`), an `always_comb` driver, a
+  synchronous load or clear is not recognized, and a name alone never is.
+  Such a crossing is INFO and not an `Ac_cdc03` / `Ac_cdc04` finding; a
+  gray-coded register synchronized as one bus keeps its flop-chain
+  `sync_type` and is not an `Ac_cdc04` finding either
+- `johnson_counter` -- a synchronized crossing (bit by bit or as one bus)
+  from a Johnson (twisted-ring) counter: a register whose every write shifts
+  it one place and feeds the bit shifted out back in inverted
+  (`q <= {q[N-2:0], ~q[N-1]}` or `q <= {~q[0], q[N-1:1]}`, possibly under an
+  enable), and whose asynchronous reset loads a Johnson state (`0..01..1`
+  or `1..10..0`). One bit changes per clock, so the crossing is INFO and not
+  an `Ac_cdc03` / `Ac_cdc04` finding. A binary counter, a ring without an
+  asynchronous reset, a synchronous reset, load or clear, or a ring built
+  from separate flops is not recognized
+- `mux_sync` -- data captured under a synchronized enable: an
+  unsynchronized crossing whose destination flop loads only under an enable
+  (an if/case condition around every load, or the select of a `c ? a : b`
+  right-hand side whose arms both read a signal; a condition that also
+  guards a constant load of the flop, such as a synchronized clear, is not
+  an enable) that reads a later stage (not the first) of a recognized
+  synchronizer chain carrying a signal from the data's own source domain,
+  and no enable signal is read from a flop of another domain. svlens does
+  not check that the protocol holds the data stable until the enable is
+  seen, nor which enable value loads. The crossing is INFO with no
+  `sync_stages` and is not counted for `Ac_cdc03` reconvergence; the
+  enable's own crossing carries the stage requirement. An enable that
+  reaches the flop through a port or a net is not followed. A flop chain
+  whose capture flop also reads the source of another synchronized crossing
+  into the same domain is labeled `mux_sync` too
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
 - `handshake` -- 4-phase req/ack handshake pair
-- `async_fifo` -- gray-code asynchronous FIFO with synchronized
-  read/write pointers
+- `async_fifo` -- a `gray_code` crossing whose register name contains
+  `ptr`, `addr` or `fifo` (a FIFO pointer)
 
 ## Out of scope for Phase 1B freeze
 - confidence levels

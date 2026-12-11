@@ -150,27 +150,39 @@ def _names_file(args: Sequence[str], path: Path) -> bool:
     return False
 
 
-def _file_state(path: Path) -> tuple[int, int, int, int]:
-    info = path.stat()
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+# mtime given to the private copy of a report that extra_args name (see
+# _remove_previous_reports); 2000-01-01 fits every filesystem's range, and a
+# write by svlens sets the current time, however coarse the clock.
+_KEPT_MTIME_NS = 946_684_800 * 10**9
 
 
 def _remove_previous_reports(mode: str, reports: dict[str, Path],
-                             args: Sequence[str]) -> dict[Path, tuple]:
+                             args: Sequence[str]) -> dict[Path, int]:
     """Delete reports an earlier run left in output_dir.
 
     Otherwise a run that fails without writing a report (for example an svlens
     that still exits 1 on an elaboration error) would hand back the earlier
     run's report as if it were this run's result. A report that args name as
-    an input (a --baseline from the last run) is kept instead; its state is
-    returned so the caller can tell whether this run rewrote it.
+    an input (a --baseline from the last run) is replaced by a private copy
+    instead: svlens rewrites a report in place, which must not go through a
+    hard link or symlink to the user's file. The copy's mtime is returned;
+    the report counts as written by this run only if its mtime changed.
     """
     kept = {}
     for path in reports.values():
         if not (path.is_file() or path.is_symlink()):
             continue
         if _names_file(args, path):
-            kept[path] = _file_state(path)
+            copy = path.with_name(f".{path.name}.svlens-input")
+            try:
+                shutil.copyfile(path, copy)
+                os.utime(copy, ns=(_KEPT_MTIME_NS, _KEPT_MTIME_NS))
+                os.replace(copy, path)
+            except OSError as error:
+                copy.unlink(missing_ok=True)
+                raise SvlensError(f"svlens {mode}: cannot copy the report {path} that "
+                                  f"extra_args name: {error.strerror or error}") from error
+            kept[path] = path.stat().st_mtime_ns
             continue
         try:
             path.unlink()
@@ -221,7 +233,7 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
                            f"failed (exit {TOOL_ERROR_EXIT})")
 
         missing = [str(path) for path in reports.values() if not path.is_file()
-                   or (path in inputs and _file_state(path) == inputs[path])]
+                   or path.stat().st_mtime_ns == inputs.get(path)]
         if missing:
             raise _failure(mode, process, command,
                            f"exited {process.returncode} without writing "

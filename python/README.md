@@ -87,6 +87,8 @@ All four functions take the same arguments:
   this run's baseline (`extra_args=["--baseline",
   "reports/metrics_report.json"]`, or `--metrics-baseline` / `--conn-diff`
   with `all_modes()`); the run must rewrite it, or `SvlensError` is raised.
+  It is kept as a private copy, so when it is a hard link or symlink to your
+  baseline, the new report never overwrites the baseline.
   Other files in the directory are not touched. Without `output_dir`,
   svlens writes to a temporary directory that is deleted before the call
   returns. In that case `all_modes()` sets every path in

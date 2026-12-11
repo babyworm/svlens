@@ -2065,9 +2065,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             }
             if (pinfo.direction == slang::ast::ArgumentDirection::InOut) {
                 binding.isDriver = true;
-                netMap_[netKey].push_back(binding);   // driver
+                netMap_[netKey].push_back(binding); // driver
                 binding.isDriver = false;
-                netMap_[netKey].push_back(binding);   // load
+                netMap_[netKey].push_back(binding); // load
             } else {
                 binding.isDriver = pinfo.direction == slang::ast::ArgumentDirection::Out;
                 netMap_[netKey].push_back(std::move(binding));
@@ -3471,7 +3471,6 @@ void ConnectionExtractor::scanClockedArrayWrites(const slang::ast::Statement& st
     }
 }
 
-
 // --trace: which input/inout ports each output port of `inst` can depend on.
 // Every assign, net/variable initializer and always block (clocked or not)
 // is one unit whose writes depend on all of its reads; a child instance
@@ -3545,15 +3544,15 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         auto visitor = makeVisitor(
             [&](auto&, const NamedValueExpression& ref) {
                 switch (ref.symbol.kind) {
-                    case SymbolKind::Parameter:
-                    case SymbolKind::TypeParameter:
-                    case SymbolKind::EnumValue:
-                    case SymbolKind::Specparam:
-                    case SymbolKind::Genvar:
-                        return;
-                    default:
-                        if (!isBlockLocal(ref.symbol))
-                            dependents[nodeOf(ref.symbol)].push_back(reader);
+                case SymbolKind::Parameter:
+                case SymbolKind::TypeParameter:
+                case SymbolKind::EnumValue:
+                case SymbolKind::Specparam:
+                case SymbolKind::Genvar:
+                    return;
+                default:
+                    if (!isBlockLocal(ref.symbol))
+                        dependents[nodeOf(ref.symbol)].push_back(reader);
                 }
             },
             [&](auto&, const HierarchicalValueExpression&) { unknown[reader] = 1; },
@@ -3568,27 +3567,27 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     // The signals an lvalue writes: selects and members write their base.
     std::function<void(const Expression&, uint32_t)> addWrites = [&](const Expression& lhs, uint32_t writer) {
         switch (lhs.kind) {
-            case ExpressionKind::NamedValue:
-                if (const auto& sym = lhs.as<NamedValueExpression>().symbol; !isBlockLocal(sym)) {
-                    const auto node = nodeOf(sym);
-                    dependents[writer].push_back(node);
-                    driven[node] = 1;
-                }
-                return;
-            case ExpressionKind::ElementSelect:
-                return addWrites(lhs.as<ElementSelectExpression>().value(), writer);
-            case ExpressionKind::RangeSelect:
-                return addWrites(lhs.as<RangeSelectExpression>().value(), writer);
-            case ExpressionKind::MemberAccess:
-                return addWrites(lhs.as<MemberAccessExpression>().value(), writer);
-            case ExpressionKind::Conversion:
-                return addWrites(lhs.as<ConversionExpression>().operand(), writer);
-            case ExpressionKind::Concatenation:
-                for (const auto* operand : lhs.as<ConcatenationExpression>().operands())
-                    addWrites(*operand, writer);
-                return;
-            default:
-                unknown[writer] = 1; // e.g. a streaming concatenation
+        case ExpressionKind::NamedValue:
+            if (const auto& sym = lhs.as<NamedValueExpression>().symbol; !isBlockLocal(sym)) {
+                const auto node = nodeOf(sym);
+                dependents[writer].push_back(node);
+                driven[node] = 1;
+            }
+            return;
+        case ExpressionKind::ElementSelect:
+            return addWrites(lhs.as<ElementSelectExpression>().value(), writer);
+        case ExpressionKind::RangeSelect:
+            return addWrites(lhs.as<RangeSelectExpression>().value(), writer);
+        case ExpressionKind::MemberAccess:
+            return addWrites(lhs.as<MemberAccessExpression>().value(), writer);
+        case ExpressionKind::Conversion:
+            return addWrites(lhs.as<ConversionExpression>().operand(), writer);
+        case ExpressionKind::Concatenation:
+            for (const auto* operand : lhs.as<ConcatenationExpression>().operands())
+                addWrites(*operand, writer);
+            return;
+        default:
+            unknown[writer] = 1; // e.g. a streaming concatenation
         }
     };
     auto addUnit = [&](const auto& tree) {
@@ -3663,42 +3662,41 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
         for (const auto& member : scope.members()) {
             switch (member.kind) {
-                case SymbolKind::ContinuousAssign:
-                    addUnit(member.as<ContinuousAssignSymbol>().getAssignment());
-                    break;
-                case SymbolKind::ProceduralBlock:
-                    addUnit(member.as<ProceduralBlockSymbol>().getBody());
-                    break;
-                case SymbolKind::Net:
-                case SymbolKind::Variable:
-                    if (const auto* init = member.as<ValueSymbol>().getInitializer()) {
-                        const auto unit = addUnit(*init);
-                        const auto node = nodeOf(member);
-                        dependents[unit].push_back(node);
-                        driven[node] = 1;
-                    }
-                    break;
-                case SymbolKind::GenerateBlock:
-                    if (!member.as<GenerateBlockSymbol>().isUninstantiated)
-                        walk(member.as<GenerateBlockSymbol>());
-                    break;
-                case SymbolKind::GenerateBlockArray:
-                    for (const auto& block : member.as<GenerateBlockArraySymbol>().members())
-                        if (block.kind == SymbolKind::GenerateBlock &&
-                            !block.as<GenerateBlockSymbol>().isUninstantiated)
-                            walk(block.as<GenerateBlockSymbol>());
-                    break;
-                case SymbolKind::Instance:
-                    addChild(member.as<InstanceSymbol>());
-                    break;
-                case SymbolKind::InstanceArray:
-                case SymbolKind::PrimitiveInstance:
-                case SymbolKind::CheckerInstance:
-                case SymbolKind::UninstantiatedDef: // e.g. an unknown module under --ignore-unknown-modules
-                    supported = false;
-                    break;
-                default:
-                    break;
+            case SymbolKind::ContinuousAssign:
+                addUnit(member.as<ContinuousAssignSymbol>().getAssignment());
+                break;
+            case SymbolKind::ProceduralBlock:
+                addUnit(member.as<ProceduralBlockSymbol>().getBody());
+                break;
+            case SymbolKind::Net:
+            case SymbolKind::Variable:
+                if (const auto* init = member.as<ValueSymbol>().getInitializer()) {
+                    const auto unit = addUnit(*init);
+                    const auto node = nodeOf(member);
+                    dependents[unit].push_back(node);
+                    driven[node] = 1;
+                }
+                break;
+            case SymbolKind::GenerateBlock:
+                if (!member.as<GenerateBlockSymbol>().isUninstantiated)
+                    walk(member.as<GenerateBlockSymbol>());
+                break;
+            case SymbolKind::GenerateBlockArray:
+                for (const auto& block : member.as<GenerateBlockArraySymbol>().members())
+                    if (block.kind == SymbolKind::GenerateBlock && !block.as<GenerateBlockSymbol>().isUninstantiated)
+                        walk(block.as<GenerateBlockSymbol>());
+                break;
+            case SymbolKind::Instance:
+                addChild(member.as<InstanceSymbol>());
+                break;
+            case SymbolKind::InstanceArray:
+            case SymbolKind::PrimitiveInstance:
+            case SymbolKind::CheckerInstance:
+            case SymbolKind::UninstantiatedDef: // e.g. an unknown module under --ignore-unknown-modules
+                supported = false;
+                break;
+            default:
+                break;
             }
         }
     };

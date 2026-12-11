@@ -305,7 +305,8 @@ void SyncVerifier::detectReconvergence() {
         if (!c.source_domain || !c.dest_domain) continue;
         // Data captured under a synchronized enable does not cross
         // independently of that enable (detectSyncedEnableCapture).
-        if (c.sync_type == SyncType::MuxSync) continue;
+        if (c.sync_type == SyncType::MuxSync)
+            continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -609,7 +610,8 @@ void SyncVerifier::analyze() {
         if (src_it->second->width < 2) continue;
         // A Johnson counter or a gray-coded register changes one bit per
         // clock (detectJohnsonCounter, detectGrayCodePattern).
-        if (src_it->second->twisted_ring || isGrayCounter(*src_it->second)) continue;
+        if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
+            continue;
         if (looks_like_gray_or_handshake(c.source_signal)) continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -755,7 +757,8 @@ void SyncVerifier::detectGrayCodePattern() {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
         if (!isFlopChainSync(c.sync_type)) continue;
-        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03") continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+            continue;
         const auto src = ff_by_path_.find(c.source_signal);
         if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !isGrayCounter(*src->second))
             continue;
@@ -1033,14 +1036,13 @@ void SyncVerifier::detectSyncedEnableCapture() {
         const FFNode& ff = *dest->second;
         if (ff.load_gates.empty())
             continue;
-        const bool local = std::all_of(ff.load_condition_reads.begin(), ff.load_condition_reads.end(),
-                                       [&](const std::string& path) {
-                                           if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
-                                               return true;
-                                           const FFNode* signal = flopAt(path);
-                                           return signal && signal->domain &&
-                                                  signal->domain->isSameDomain(*c.dest_domain);
-                                       });
+        const bool local =
+            std::all_of(ff.load_condition_reads.begin(), ff.load_condition_reads.end(), [&](const std::string& path) {
+                if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
+                    return true;
+                const FFNode* signal = flopAt(path);
+                return signal && signal->domain && signal->domain->isSameDomain(*c.dest_domain);
+            });
         if (!local)
             continue;
         auto synced = [&](const FFNode* stage) {

@@ -527,17 +527,29 @@ TEST_CASE("ConventionChecker: every built-in finding carries its own rule_id", "
     graph.allPorts.push_back(makePort("top.cpu0", "pad", ArgumentDirection::InOut));  // inout suffix
     graph.parameters.push_back({"top.cpu0", "width", {}});
     graph.typedefs.push_back({"top.cpu0", "state", {}});
-    const K kinds[] = {K::LegacyAlwaysBlock,  K::AnonymousEnum,     K::UnnamedGenerateBlock,
-                       K::ParameterNameViolation, K::TypedefSuffixViolation, K::ResetPolarityBad,
-                       K::MissingDSuffix,     K::WildcardPortConnection, K::BareIntegerLiteral,
-                       K::MissingQSuffix,     K::BannedStateType,   K::MissingCaseDefault,
-                       K::MissingUniqueCase,  K::LineTooLong,       K::HardTab,
-                       K::TrailingWhitespace, K::MultipleModulesPerFile, K::FileNameMismatch};
+    const K kinds[] = {K::LegacyAlwaysBlock,
+                       K::AnonymousEnum,
+                       K::UnnamedGenerateBlock,
+                       K::ParameterNameViolation,
+                       K::TypedefSuffixViolation,
+                       K::ResetPolarityBad,
+                       K::MissingDSuffix,
+                       K::WildcardPortConnection,
+                       K::BareIntegerLiteral,
+                       K::MissingQSuffix,
+                       K::BannedStateType,
+                       K::MissingCaseDefault,
+                       K::MissingUniqueCase,
+                       K::LineTooLong,
+                       K::HardTab,
+                       K::TrailingWhitespace,
+                       K::MultipleModulesPerFile,
+                       K::FileNameMismatch};
     for (const auto kind : kinds)
         graph.styleObservations.push_back(styleObs(kind, "top.cpu0", "x", 3));
 
     ConventionRules rules;
-    rules.clockPattern = "(";  // invalid: reported once under its key
+    rules.clockPattern = "("; // invalid: reported once under its key
     rules.activeLowSuffix = "_n";
     rules.lowercasePortNames = true;
     rules.rejectDigitOnlySuffix = true;

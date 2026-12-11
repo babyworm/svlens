@@ -53,7 +53,9 @@ inline void printMetricsUsage() {
         std::string("svlens metrics v") + SVLENS_VERSION +
         " -- RTL transformation complexity analysis\n\n"
         "Usage:\n"
-        "  " + commoncli::usageLine("metrics") + "\n\n"
+        "  " +
+        commoncli::usageLine("metrics") +
+        "\n\n"
         "Required:\n"
         "  --top <module>                 Top-level module name\n"
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"

@@ -119,8 +119,7 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
             const auto& edge = analysis.coupling[i];
             std::string label = (i == 0) ? "  (highest)" : "";
             // Edges are directed (source -> dest), so a two-way pair is two lines.
-            out << fmt::format("  {} \xe2\x86\x92 {}    {} signal{}{}\n",
-                               edge.srcModule, edge.dstModule,
+            out << fmt::format("  {} \xe2\x86\x92 {}    {} signal{}{}\n", edge.srcModule, edge.dstModule,
                                edge.connectionCount, edge.connectionCount == 1 ? "" : "s", label);
         }
         if (analysis.coupling.size() > maxShow) {

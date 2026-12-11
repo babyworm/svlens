@@ -606,8 +606,9 @@ TEST_CASE("Phase4: clock-name advice states the rule it applies, and the name do
         const bool advised = c.recommendation.find("non-standard clock naming") != std::string::npos;
         if (c.dest_signal == "clock_words.q1") {
             CHECK(advised);
-            CHECK(c.recommendation.find("(clock_words.aclk): name a clock with clk, clock or ck as a word of its own") !=
-                  std::string::npos);
+            CHECK(
+                c.recommendation.find("(clock_words.aclk): name a clock with clk, clock or ck as a word of its own") !=
+                std::string::npos);
         } else {
             CHECK_FALSE(advised);
         }

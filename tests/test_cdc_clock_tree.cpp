@@ -528,8 +528,7 @@ TEST_CASE("CDC ClockTreeAnalyzer: sibling RTL dividers keep scoped masters and p
     CHECK(*relation == DomainRelationship::Type::Asynchronous);
 }
 
-TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider's clock is named after its register",
-          "[cdc][clock_tree][divider]") {
+TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider's clock is named after its register", "[cdc][clock_tree][divider]") {
     // The sensitivity scan registered clk_div2 as a clock first; the divider
     // then added a second source, clk_div2_div2, beside an empty clk_div2
     // domain.

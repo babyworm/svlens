@@ -21,7 +21,9 @@ void connect::printConnUsage() {
         std::string("svlens conn v") + SVLENS_VERSION +
         " -- Module interconnect verification and analysis\n\n"
         "Usage:\n"
-        "  " + commoncli::usageLine("conn") + "\n\n"
+        "  " +
+        commoncli::usageLine("conn") +
+        "\n\n"
         "Required:\n"
         "  --top <module>                 Top-level module name\n"
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
@@ -124,9 +126,11 @@ void connect::printConnUsage() {
         "  Use docs/schema/connect_report.md for the stable JSON contract.\n"
         "  Use 'svlens help all' for combined-run output behavior.\n"
         "  " +
-        commoncli::productBoundaryNote() + "\n\n"
+        commoncli::productBoundaryNote() +
+        "\n\n"
         "Docs:\n"
-        "  " + commoncli::docsHint() + "\n\n";
+        "  " +
+        commoncli::docsHint() + "\n\n";
     fmt::print("{}", usage);
 }
 
@@ -376,9 +380,9 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     auto waiverResult = inputs.waivers.apply(issues, compilation.getSourceManager());
     for (const auto& unused : waiverResult.unused) {
         const auto label = unused.id.empty() ? fmt::format("#{}", unused.index) : unused.id;
-        printConnWarning(fmt::format(
-            "--waiver '{}': waiver {} matched no issue; remove it or update its pattern/source/type",
-            opts.waiverFile, label));
+        printConnWarning(
+            fmt::format("--waiver '{}': waiver {} matched no issue; remove it or update its pattern/source/type",
+                        opts.waiverFile, label));
     }
 
     ReportData reportData{opts.topModule, std::move(graph), std::move(waiverResult.active),

@@ -595,24 +595,42 @@ bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules)
 const char* styleRuleId(StyleObservation::Kind kind) {
     using K = StyleObservation::Kind;
     switch (kind) {
-        case K::LegacyAlwaysBlock:      return "prohibit_legacy_always";
-        case K::AnonymousEnum:          return "prohibit_anonymous_enums";
-        case K::UnnamedGenerateBlock:   return "require_named_generate_blocks";
-        case K::ParameterNameViolation: return "parameter_case_pattern";
-        case K::TypedefSuffixViolation: return "typedef_suffix_pattern";
-        case K::ResetPolarityBad:       return "enforce_reset_style";
-        case K::MissingDSuffix:         return "comb_input_suffix";
-        case K::WildcardPortConnection: return "prohibit_wildcard_port_connections";
-        case K::BareIntegerLiteral:     return "require_sized_literals";
-        case K::MissingQSuffix:         return "reg_output_suffix";
-        case K::BannedStateType:        return "prohibit_two_state_types";
-        case K::MissingCaseDefault:     return "require_case_default";
-        case K::MissingUniqueCase:      return "require_unique_case";
-        case K::LineTooLong:            return "max_line_length";
-        case K::HardTab:                return "prohibit_hard_tabs";
-        case K::TrailingWhitespace:     return "prohibit_trailing_whitespace";
-        case K::MultipleModulesPerFile: return "prohibit_multiple_modules_per_file";
-        case K::FileNameMismatch:       return "enforce_file_module_match";
+    case K::LegacyAlwaysBlock:
+        return "prohibit_legacy_always";
+    case K::AnonymousEnum:
+        return "prohibit_anonymous_enums";
+    case K::UnnamedGenerateBlock:
+        return "require_named_generate_blocks";
+    case K::ParameterNameViolation:
+        return "parameter_case_pattern";
+    case K::TypedefSuffixViolation:
+        return "typedef_suffix_pattern";
+    case K::ResetPolarityBad:
+        return "enforce_reset_style";
+    case K::MissingDSuffix:
+        return "comb_input_suffix";
+    case K::WildcardPortConnection:
+        return "prohibit_wildcard_port_connections";
+    case K::BareIntegerLiteral:
+        return "require_sized_literals";
+    case K::MissingQSuffix:
+        return "reg_output_suffix";
+    case K::BannedStateType:
+        return "prohibit_two_state_types";
+    case K::MissingCaseDefault:
+        return "require_case_default";
+    case K::MissingUniqueCase:
+        return "require_unique_case";
+    case K::LineTooLong:
+        return "max_line_length";
+    case K::HardTab:
+        return "prohibit_hard_tabs";
+    case K::TrailingWhitespace:
+        return "prohibit_trailing_whitespace";
+    case K::MultipleModulesPerFile:
+        return "prohibit_multiple_modules_per_file";
+    case K::FileNameMismatch:
+        return "enforce_file_module_match";
     }
     return "";
 }
@@ -620,15 +638,33 @@ const char* styleRuleId(StyleObservation::Kind kind) {
 } // namespace
 
 const std::vector<std::string>& conventionRuleIds() {
-    static const std::vector<std::string> ids = {
-        "input_naming", "output_naming", "inout_suffix", "instance_prefix", "lowercase_port_names",
-        "active_low_suffix", "reject_digit_only_suffix", "clock_pattern", "reset_pattern",
-        "parameter_case_pattern", "typedef_suffix_pattern", "prohibit_legacy_always", "prohibit_anonymous_enums",
-        "require_named_generate_blocks", "enforce_reset_style", "comb_input_suffix",
-        "prohibit_wildcard_port_connections", "require_sized_literals", "reg_output_suffix",
-        "prohibit_two_state_types", "require_case_default", "require_unique_case", "max_line_length",
-        "prohibit_hard_tabs", "prohibit_trailing_whitespace", "prohibit_multiple_modules_per_file",
-        "enforce_file_module_match"};
+    static const std::vector<std::string> ids = {"input_naming",
+                                                 "output_naming",
+                                                 "inout_suffix",
+                                                 "instance_prefix",
+                                                 "lowercase_port_names",
+                                                 "active_low_suffix",
+                                                 "reject_digit_only_suffix",
+                                                 "clock_pattern",
+                                                 "reset_pattern",
+                                                 "parameter_case_pattern",
+                                                 "typedef_suffix_pattern",
+                                                 "prohibit_legacy_always",
+                                                 "prohibit_anonymous_enums",
+                                                 "require_named_generate_blocks",
+                                                 "enforce_reset_style",
+                                                 "comb_input_suffix",
+                                                 "prohibit_wildcard_port_connections",
+                                                 "require_sized_literals",
+                                                 "reg_output_suffix",
+                                                 "prohibit_two_state_types",
+                                                 "require_case_default",
+                                                 "require_unique_case",
+                                                 "max_line_length",
+                                                 "prohibit_hard_tabs",
+                                                 "prohibit_trailing_whitespace",
+                                                 "prohibit_multiple_modules_per_file",
+                                                 "enforce_file_module_match"};
     return ids;
 }
 

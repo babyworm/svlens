@@ -110,18 +110,18 @@ TEST_CASE("Metrics baseline: malformed JSON is not valid JSON") {
 }
 
 TEST_CASE("Metrics baseline: valid JSON that is not a metrics report is rejected") {
-    for (const char* text : {"[1, 2]", "{\"summary\": {}, \"crossings\": []}",
-                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": {}}",
-                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\"}]}",
-                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
-                             "\"root_kind\": \"output\", \"raw_node_count\": -1, \"logic_depth_est\": 0, "
-                             "\"normalized_transform_count\": 0}]}",
-                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
-                             "\"root_kind\": \"output\", \"raw_node_count\": 1.5, \"logic_depth_est\": 0, "
-                             "\"normalized_transform_count\": 0}]}",
-                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
-                             "\"root_kind\": \"output\", \"raw_node_count\": 1, \"logic_depth_est\": 0, "
-                             "\"normalized_transform_count\": 0, \"approximate\": \"true\"}]}"}) {
+    for (const char* text :
+         {"[1, 2]", "{\"summary\": {}, \"crossings\": []}", "{\"version\": \"1.1\", \"summary\": {}, \"roots\": {}}",
+          "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\"}]}",
+          "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+          "\"root_kind\": \"output\", \"raw_node_count\": -1, \"logic_depth_est\": 0, "
+          "\"normalized_transform_count\": 0}]}",
+          "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+          "\"root_kind\": \"output\", \"raw_node_count\": 1.5, \"logic_depth_est\": 0, "
+          "\"normalized_transform_count\": 0}]}",
+          "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+          "\"root_kind\": \"output\", \"raw_node_count\": 1, \"logic_depth_est\": 0, "
+          "\"normalized_transform_count\": 0, \"approximate\": \"true\"}]}"}) {
         INFO(text);
         auto l = load(text);
         CHECK_FALSE(l.ok);
@@ -225,10 +225,9 @@ TEST_CASE("Metrics baseline: --topk and --roots mismatches make a baseline incom
 }
 
 TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are warned about") {
-    const std::vector<metrics::RunOption> run = {
-        {"max_depth", "--max-depth", "65536"},
-        {"max_for_unroll", "--max-for-unroll", "2"},
-        {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
+    const std::vector<metrics::RunOption> run = {{"max_depth", "--max-depth", "65536"},
+                                                 {"max_for_unroll", "--max-for-unroll", "2"},
+                                                 {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
 
     auto recorded = load(R"({"version": "1.2", "tool_version": ")" SVLENS_VERSION R"(",
         "options": {"roots": "all", "topk": 0,

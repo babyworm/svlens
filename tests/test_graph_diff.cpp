@@ -213,10 +213,8 @@ static DiffIssue textIssue(const std::string& file, uint32_t line, const std::st
 
 TEST_CASE("GraphDiff: a port width change is a changed connection", "[diff][rr-conn]") {
     DiffInput baseline, current;
-    baseline.connections.push_back(
-        diffConnection("wtop.u_p.o_x[7:0]", "wtop.u_c.i_x[15:0]", "WIDTH_MISMATCH", "", ""));
-    current.connections.push_back(
-        diffConnection("wtop.u_p.o_x[31:0]", "wtop.u_c.i_x[15:0]", "WIDTH_MISMATCH", "", ""));
+    baseline.connections.push_back(diffConnection("wtop.u_p.o_x[7:0]", "wtop.u_c.i_x[15:0]", "WIDTH_MISMATCH", "", ""));
+    current.connections.push_back(diffConnection("wtop.u_p.o_x[31:0]", "wtop.u_c.i_x[15:0]", "WIDTH_MISMATCH", "", ""));
 
     auto diff = computeDiff(baseline, current);
     CHECK(diff.added.empty());

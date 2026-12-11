@@ -127,7 +127,7 @@ TEST_CASE("TableReport: coupling lines are directed and count signals correctly"
     auto data = makeTestData();
     auto back = data.graph.connections[0];
     std::swap(back.source, back.dest);
-    data.graph.connections.push_back(back);              // u_bus -> u_core: 1
+    data.graph.connections.push_back(back);                      // u_bus -> u_core: 1
     data.graph.connections.push_back(data.graph.connections[0]); // u_core -> u_bus: 2
     data.analysis = AnalysisEngine{}.analyze(data);
     std::ostringstream out;

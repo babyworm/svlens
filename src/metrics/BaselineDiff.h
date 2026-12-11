@@ -19,15 +19,15 @@ struct RootMetrics {
     uint32_t raw_node_count = 0;
     uint32_t logic_depth_est = 0;
     uint32_t normalized_transform_count = 0;
-    bool approximate = false;   // the counts are (or, unrecorded, may be) lower bounds
+    bool approximate = false; // the counts are (or, unrecorded, may be) lower bounds
 };
 
 // A run option that changes the measured numbers, as the report's `options`
 // records it. A baseline must have been written with the same value.
 struct RunOption {
-    std::string key;     // member of `options`, e.g. "max_depth"
-    std::string option;  // command-line option, e.g. "--max-depth"
-    std::string value;   // JSON text, e.g. "65536" or "true"
+    std::string key;    // member of `options`, e.g. "max_depth"
+    std::string option; // command-line option, e.g. "--max-depth"
+    std::string value;  // JSON text, e.g. "65536" or "true"
 };
 
 // A previous metrics_report.json, validated and reduced to what the diff needs.
@@ -56,16 +56,13 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
 // so every other root would look new; one written with another --max-depth,
 // say, measured other cones. An option or top the baseline does not record,
 // or an empty `top`, is not checked.
-std::string baselineComparabilityError(const BaselineReport& baseline,
-                                       std::string_view rootSelection,
-                                       const std::vector<RunOption>& runOptions = {},
-                                       std::string_view top = {});
+std::string baselineComparabilityError(const BaselineReport& baseline, std::string_view rootSelection,
+                                       const std::vector<RunOption>& runOptions = {}, std::string_view top = {});
 
 // One-line warnings about a comparable baseline that cannot be fully trusted:
 // another svlens or report version wrote it (cone rules change between
 // versions), or it does not record some of `runOptions`.
-std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
-                                          const std::vector<RunOption>& runOptions);
+std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const std::vector<RunOption>& runOptions);
 
 struct RootDiff {
     std::string root_id;

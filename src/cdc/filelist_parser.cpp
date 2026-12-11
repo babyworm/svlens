@@ -622,10 +622,11 @@ public:
                     for (size_t k = i + 1; k <= end; ++k)
                         joined += *tokens[k].glue + tokens[k].text;
                     splitHintGiven = true;
-                    result_.hints.push_back(
-                        "'" + joined + "' (" + location + ") was read as " + std::to_string(end - i + 1) +
-                        " paths because blanks separate filelist entries; if it is one path "
-                        "that contains spaces, quote it (\"" + joined + "\") or write each space as '\\ '");
+                    result_.hints.push_back("'" + joined + "' (" + location + ") was read as " +
+                                            std::to_string(end - i + 1) +
+                                            " paths because blanks separate filelist entries; if it is one path "
+                                            "that contains spaces, quote it (\"" +
+                                            joined + "\") or write each space as '\\ '");
                 }
             }
 

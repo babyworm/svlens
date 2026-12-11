@@ -1652,9 +1652,8 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                         if (auto net = clock_db_.net_by_path.find(divided_path);
                             !divided_src && net != clock_db_.net_by_path.end() && net->second->source &&
                             net->second->source->type == ClockSource::Type::AutoDetected &&
-                            std::count_if(clock_db_.nets.begin(), clock_db_.nets.end(), [&](const auto& other) {
-                                return other->source == net->second->source;
-                            }) == 1)
+                            std::count_if(clock_db_.nets.begin(), clock_db_.nets.end(),
+                                          [&](const auto& other) { return other->source == net->second->source; }) == 1)
                             divided_src = net->second->source;
                         if (divided_src && divided_src->type != ClockSource::Type::AutoDetected)
                             break;

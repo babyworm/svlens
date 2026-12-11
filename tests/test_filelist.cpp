@@ -597,8 +597,7 @@ TEST_CASE("Filelist parser: two ordinary paths with one missing get no quoting h
     CHECK(result.hints[0].find("quote it (\"a.sv missing.sv\")") != std::string::npos);
 }
 
-TEST_CASE("Filelist parser: the quoting hint names only the path that holds the blank",
-          "[filelist][NEW-4]") {
+TEST_CASE("Filelist parser: the quoting hint names only the path that holds the blank", "[filelist][NEW-4]") {
     // The hint used to quote the whole line ("my dir/spc.sv ytop.sv"), which
     // fails too, and was missing on a line that also holds an option.
     ScratchDir dir("filelist_space_hint_span");
@@ -620,8 +619,7 @@ TEST_CASE("Filelist parser: the quoting hint names only the path that holds the 
         auto fixed = FilelistParser::parseString(quoted + "\n", dir.path);
         REQUIRE(fixed.ok());
         CHECK(fixed.hints.empty());
-        CHECK(std::count(fixed.source_files.begin(), fixed.source_files.end(),
-                         under(dir.path, "my dir/spc.sv")) == 1);
+        CHECK(std::count(fixed.source_files.begin(), fixed.source_files.end(), under(dir.path, "my dir/spc.sv")) == 1);
     }
 
     // L1: a path with two blanks is hinted whole, not up to its first

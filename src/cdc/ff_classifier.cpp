@@ -258,8 +258,9 @@ static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std
         if (std::find(paths.begin(), paths.end(), path) == paths.end())
             paths.push_back(std::move(path));
     };
-    expr.visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) { add(named); },
-                                       [&](auto&, const slang::ast::HierarchicalValueExpression& named) { add(named); }));
+    expr.visit(
+        slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) { add(named); },
+                                [&](auto&, const slang::ast::HierarchicalValueExpression& named) { add(named); }));
 }
 
 // The terms a true condition implies (LoadGate): the condition itself when
@@ -1482,14 +1483,11 @@ static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var
     slang::ast::EvalContext eval(reg);
     const auto& resets = writesOf(writes.resetOf, var);
     const auto& steps = writesOf(writes.runningOf, var);
-    return !resets.empty() && !steps.empty() &&
-           std::all_of(resets.begin(), resets.end(),
-                       [&](const AssignInfo* write) {
-                           return writesWholeRegister(*write, reg) && johnsonState(write->value->eval(eval));
-                       }) &&
-           std::all_of(steps.begin(), steps.end(), [&](const AssignInfo* write) {
-               return writesWholeRegister(*write, reg) && twistedStep(*write->value);
-           });
+    return !resets.empty() && !steps.empty() && std::all_of(resets.begin(), resets.end(), [&](const AssignInfo* write) {
+        return writesWholeRegister(*write, reg) && johnsonState(write->value->eval(eval));
+    }) && std::all_of(steps.begin(), steps.end(), [&](const AssignInfo* write) {
+        return writesWholeRegister(*write, reg) && twistedStep(*write->value);
+    });
 }
 
 // The right-hand side of the one continuous assignment that drives each
@@ -1587,15 +1585,15 @@ static bool isUnitCounter(const ResetSplitWrites& writes, const std::string& var
     const auto& resets = writesOf(writes.resetOf, var);
     const auto& steps = writesOf(writes.runningOf, var);
     return !steps.empty() && std::all_of(resets.begin(), resets.end(), [&](const AssignInfo* write) {
-               const auto value = writesWholeRegister(*write, reg) ? write->value->eval(eval) : slang::ConstantValue();
-               return value.isInteger() && !value.integer().hasUnknown();
-           }) && std::all_of(steps.begin(), steps.end(), [&](const AssignInfo* write) {
-               if (!writesWholeRegister(*write, reg))
-                   return false;
-               const auto* next = namedSymbol(*write->value);
-               const auto* driver = next ? driverOf(*next, drivers) : nullptr;
-               return unitIncrementOf(driver ? *driver : *write->value, eval) == &reg;
-           });
+        const auto value = writesWholeRegister(*write, reg) ? write->value->eval(eval) : slang::ConstantValue();
+        return value.isInteger() && !value.integer().hasUnknown();
+    }) && std::all_of(steps.begin(), steps.end(), [&](const AssignInfo* write) {
+        if (!writesWholeRegister(*write, reg))
+            return false;
+        const auto* next = namedSymbol(*write->value);
+        const auto* driver = next ? driverOf(*next, drivers) : nullptr;
+        return unitIncrementOf(driver ? *driver : *write->value, eval) == &reg;
+    });
 }
 
 // FFNode::gray_counter for `reg`: the counter every write outside the
@@ -1613,8 +1611,8 @@ static std::string grayCounterOf(const ResetSplitWrites& writes, const std::stri
         if (e.kind != EK::BinaryOp || e.as<slang::ast::BinaryExpression>().op != slang::ast::BinaryOperator::BinaryXor)
             return nullptr;
         const auto& x = e.as<slang::ast::BinaryExpression>();
-        auto halfOf = [&](const slang::ast::Expression& shifted, const slang::ast::Expression& value)
-            -> const slang::ast::Symbol* {
+        auto halfOf = [&](const slang::ast::Expression& shifted,
+                          const slang::ast::Expression& value) -> const slang::ast::Symbol* {
             const auto& sh = withoutConversions(shifted);
             if (sh.kind != EK::BinaryOp)
                 return nullptr;

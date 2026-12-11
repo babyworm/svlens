@@ -193,8 +193,8 @@ void writeDiff(std::ostream& out, const ReportData::Diff& diff) {
         out << (i ? ",\n      " : "\n      ");
         out << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\", \"old_status\": \"{}\", \"new_status\": \"{}\", "
                            "\"old_widths\": \"{}\", \"new_widths\": \"{}\"}}",
-                           escapeJson(c.source), escapeJson(c.dest), escapeJson(c.oldStatus),
-                           escapeJson(c.newStatus), escapeJson(c.oldWidths), escapeJson(c.newWidths));
+                           escapeJson(c.source), escapeJson(c.dest), escapeJson(c.oldStatus), escapeJson(c.newStatus),
+                           escapeJson(c.oldWidths), escapeJson(c.newWidths));
     }
     out << (r.changed.empty() ? "],\n" : "\n    ],\n");
     writeDiffIssues(out, "issues_added", r.issuesAdded, false);

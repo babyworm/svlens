@@ -2591,8 +2591,7 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
                             [](const Connection& conn) { return conn.narrowing.has_value(); }) == 2);
         const auto issues = WidthChecker().check(graph);
         REQUIRE(issues.size() == 1);
-        CHECK(issues[0].detail ==
-              fmt::format("Truncation: 8 bits → 4 bits through net '{}.n', bits [7:4] lost", top));
+        CHECK(issues[0].detail == fmt::format("Truncation: 8 bits → 4 bits through net '{}.n', bits [7:4] lost", top));
     }
     {
         ConnectionExtractor extractor(*result.compilation, "narrow_net_two_casts_top");
@@ -2600,8 +2599,9 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         for (const auto& issue : WidthChecker().check(extractor.extract()))
             details.push_back(issue.detail);
         const std::string cast = "Truncation: 8 bits → 4 bits through a 4-bit cast of net 'narrow_net_two_casts_top.n'";
-        CHECK(details == std::vector<std::string>{cast + " into 'narrow_net_two_casts_top.u_k.i_data', bits [7:4] lost",
-                                                  cast + " into 'narrow_net_two_casts_top.u_j.i_data', bits [7:4] lost"});
+        CHECK(details ==
+              std::vector<std::string>{cast + " into 'narrow_net_two_casts_top.u_k.i_data', bits [7:4] lost",
+                                       cast + " into 'narrow_net_two_casts_top.u_j.i_data', bits [7:4] lost"});
     }
     const auto bit = run("narrow_net_bit_top");
     REQUIRE(bit.issues.size() == 1);
@@ -2615,8 +2615,8 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
     CHECK_FALSE(equal.conn->sourceBits);
     CHECK(equal.issues.empty());
 
-    for (const auto& [top, from, to] : {std::tuple{"narrow_net_zext_top", 8, 16},
-                                        std::tuple{"narrow_net_source_width_top", 4, 8}}) {
+    for (const auto& [top, from, to] :
+         {std::tuple{"narrow_net_zext_top", 8, 16}, std::tuple{"narrow_net_source_width_top", 4, 8}}) {
         INFO(top);
         const auto v = run(top);
         REQUIRE(v.conn);

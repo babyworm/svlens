@@ -26,12 +26,11 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
         // direction of an inout, through the same net adds none. A cast is
         // written in one input connection, so each cast is its own finding.
         if (const auto& narrowing = conn.narrowing) {
-            auto detail = fmt::format("Truncation: {} → {} through {}net '{}'{}, bits [{}:{}] lost",
-                                      bits(conn.source.width), bits(narrowing->width),
-                                      narrowing->cast ? fmt::format("a {}-bit cast of ", narrowing->width) : "",
-                                      narrowing->net,
-                                      narrowing->cast ? fmt::format(" into '{}'", conn.dest.fullPath()) : "",
-                                      conn.source.width - 1, narrowing->width);
+            auto detail = fmt::format(
+                "Truncation: {} → {} through {}net '{}'{}, bits [{}:{}] lost", bits(conn.source.width),
+                bits(narrowing->width), narrowing->cast ? fmt::format("a {}-bit cast of ", narrowing->width) : "",
+                narrowing->net, narrowing->cast ? fmt::format(" into '{}'", conn.dest.fullPath()) : "",
+                conn.source.width - 1, narrowing->width);
             if (narrowings.insert(detail).second)
                 report(conn, Issue::Severity::ERROR, std::move(detail));
             continue;
@@ -48,7 +47,8 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             report(conn, Issue::Severity::INFO,
                    fmt::format("Sign-extension: {} → {} (likely intentional)", bits(sourceWidth), bits(destWidth)));
         else
-            report(conn, Issue::Severity::WARN, fmt::format("Zero-extension: {} → {}", bits(sourceWidth), bits(destWidth)));
+            report(conn, Issue::Severity::WARN,
+                   fmt::format("Zero-extension: {} → {}", bits(sourceWidth), bits(destWidth)));
     }
     return issues;
 }

@@ -83,8 +83,8 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         const auto reachedOut = fanOut ? known.outputs.end() : known.outputs.find(reached->portName);
         for (const auto* conn : it->second) {
             const auto out = fanOut ? known.outputs.find(conn->source.portName) : reachedOut;
-            const auto bit = fanOut || out == known.outputs.end() ? reachedBit
-                                                                    : known.inputBit.find(conn->dest.portName);
+            const auto bit =
+                fanOut || out == known.outputs.end() ? reachedBit : known.inputBit.find(conn->dest.portName);
             if (out == known.outputs.end() ||
                 (bit != known.inputBit.end() && PortDependencies::has(out->second, bit->second)))
                 add(*conn, depth, hop);

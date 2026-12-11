@@ -441,13 +441,11 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
     return true;
 }
 
-std::string baselineComparabilityError(const BaselineReport& baseline,
-                                       std::string_view rootSelection,
-                                       const std::vector<RunOption>& runOptions,
-                                       std::string_view top) {
+std::string baselineComparabilityError(const BaselineReport& baseline, std::string_view rootSelection,
+                                       const std::vector<RunOption>& runOptions, std::string_view top) {
     if (!top.empty() && !baseline.top.empty() && baseline.top != top) {
-        return "was written with --top " + baseline.top + " but this run uses --top " +
-               std::string(top) + "; compare runs of the same --top";
+        return "was written with --top " + baseline.top + " but this run uses --top " + std::string(top) +
+               "; compare runs of the same --top";
     }
     if (baseline.roots_truncated) {
         std::string how = baseline.topk > 0 ? "--topk " + std::to_string(baseline.topk) : "--topk";
@@ -462,21 +460,22 @@ std::string baselineComparabilityError(const BaselineReport& baseline,
     }
     // "--max-depth 1"; a boolean option is the flag or its --no- form.
     auto shown = [](const RunOption& o, const std::string& value) {
-        if (value == "true") return o.option;
-        if (value == "false") return "--no-" + o.option.substr(2);
+        if (value == "true")
+            return o.option;
+        if (value == "false")
+            return "--no-" + o.option.substr(2);
         return o.option + " " + value;
     };
     for (auto& o : runOptions) {
         auto it = baseline.options.find(o.key);
         if (it != baseline.options.end() && it->second != o.value)
-            return "was written with " + shown(o, it->second) + " but this run uses " +
-                   shown(o, o.value) + "; compare runs that use the same " + o.option;
+            return "was written with " + shown(o, it->second) + " but this run uses " + shown(o, o.value) +
+                   "; compare runs that use the same " + o.option;
     }
     return {};
 }
 
-std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
-                                          const std::vector<RunOption>& runOptions) {
+std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const std::vector<RunOption>& runOptions) {
     std::vector<std::string> warnings;
     // Names only what differs: the svlens version, the report version, or both.
     std::string differs;
@@ -486,8 +485,8 @@ std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
                                                  : "svlens " + baseline.tool_version) +
                   ", not this svlens " SVLENS_VERSION;
     if (baseline.version != kReportVersion)
-        differs += (differs.empty() ? "is" : ", and is") + std::string(" in report version ") +
-                   baseline.version + ", not " + kReportVersion;
+        differs += (differs.empty() ? "is" : ", and is") + std::string(" in report version ") + baseline.version +
+                   ", not " + kReportVersion;
     if (!differs.empty())
         warnings.push_back(differs + "; cone rules can change between versions, so a delta can "
                                      "come from the tool rather than the design; regenerate "
@@ -542,8 +541,7 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
             diff.became_approximate = cur.approximate && !base.approximate;
             diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0 || diff.became_approximate;
             // Lower bounds cannot show that a root shrank.
-            diff.improvement = !diff.regression && !cur.approximate &&
-                               (diff.raw_delta < 0 || diff.depth_delta < 0);
+            diff.improvement = !diff.regression && !cur.approximate && (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }
         if (diff.regression) ++result.regressions;

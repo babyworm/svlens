@@ -214,11 +214,10 @@ TEST_CASE("WaiverFilter: source-text findings are waived by their file:line loca
 }
 
 TEST_CASE("WaiverFilter: a built-in convention rule id is a waiver type", "[waiver][rs-07]") {
-    WaiverFile file("test_waiver_rule_id.yaml",
-                    "waivers:\n"
-                    "  - pattern: \"top.*\"\n"
-                    "    type: input_naming\n"
-                    "    reason: legacy block\n");
+    WaiverFile file("test_waiver_rule_id.yaml", "waivers:\n"
+                                                "  - pattern: \"top.*\"\n"
+                                                "    type: input_naming\n"
+                                                "    reason: legacy block\n");
     Issue input = makeIssue(Issue::Type::CONVENTION, "top.u_a", "data");
     input.ruleId = "input_naming";
     Issue output = makeIssue(Issue::Type::CONVENTION, "top.u_a", "res");

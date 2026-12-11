@@ -168,7 +168,18 @@ The fields of `issues[*]`, plus `waived` and `waiver`:
   ordinary packed vectors retain their existing exact mapping. Unsupported
   or wider arrays retain a gap. Interface-array selections remain subject to
   Slang's elaboration limits.
+- optional `narrowing` -- set when the net joining the two ports, or an
+  explicit size cast of it in one port connection, is narrower than both
+  ports. Only the net's low bits flow, so `source_bits` and `dest_bits` are
+  `{0, width - 1}` and the connection carries an `ERROR` `WIDTH_MISMATCH`
+  truncation. The row stays `direct`: it is exact for the bits that flow.
 - `status` -- `OK`, or the type of the first active issue on this connection
+
+## `connections[*].narrowing`
+- `net` -- the connected net, e.g. `top.n`
+- `width` -- the number of low bits that flow
+- `cast` -- `true` when an explicit size cast of the net, not the net
+  itself, is this narrow
 
 ## `connections[*].source_bits`
 - `low`

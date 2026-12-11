@@ -357,6 +357,9 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (conn.destBits)
             out << fmt::format("      \"dest_bits\": {{\"low\": {}, \"high\": {}}},\n", conn.destBits->low,
                                conn.destBits->high);
+        if (const auto& narrowing = conn.narrowing)
+            out << fmt::format("      \"narrowing\": {{\"net\": \"{}\", \"width\": {}, \"cast\": {}}},\n",
+                               escapeJson(narrowing->net), narrowing->width, narrowing->cast);
         out << fmt::format("      \"status\": \"{}\"\n", escapeJson(status));
         out << "    }";
         if (i + 1 < data.graph.connections.size()) out << ",";

@@ -205,6 +205,21 @@ json "$T/waived/connect_report.json" \
 json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waiver"]["reason"] == "debug only" and r["waived_issues"][0]["waiver"]["id"] == "W1"'
 
+# --- a net narrower than both ports is a truncation, not an alias (A NEW-1) --
+NARROW=tests/sv/width_narrow_net.sv
+run "$NARROW" --top narrow_net_top --format all -o "$T/narrow"
+[ "$RC" -eq 1 ] || fail "narrow net: exit $RC, want 1 (one ERROR truncation)"
+json "$T/narrow/connect_report.json" '[(c["source_bits"], c["dest_bits"], c["narrowing"]) for c in r["connections"]] == [
+    ({"low": 0, "high": 3}, {"low": 0, "high": 3}, {"net": "narrow_net_top.n", "width": 4, "cast": False})]'
+json "$T/narrow/connect_report.json" '[(i["severity"], i["detail"]) for i in r["issues"]] == [
+    ("ERROR", "Truncation: 8 bits → 4 bits through net '"'"'narrow_net_top.n'"'"', bits [7:4] lost")]'
+json "$T/narrow/connect_report.json" '[k["level"] for k in r["analysis"]["risks"]] == ["HIGH"]'
+grep -qF "| ERROR | WIDTH_MISMATCH | narrow_net_top.u_s.o_data | Truncation: 8 bits → 4 bits through net 'narrow_net_top.n', bits [7:4] lost |" \
+    "$T/narrow/connect_report.md" || fail "narrow net: markdown row: $(grep WIDTH "$T/narrow/connect_report.md")"
+run "$NARROW" --top narrow_net_equal_top --format json -o "$T/narrow_equal"
+[ "$RC" -eq 0 ] || fail "net as wide as both ports: exit $RC, want 0"
+json "$T/narrow_equal/connect_report.json" '[("narrowing" in c, c["kind"]) for c in r["connections"]] == [(False, "direct")]'
+
 # --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
 # Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one
 # connection (-> added), change one status (-> changed), add an issue that

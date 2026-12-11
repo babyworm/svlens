@@ -1,0 +1,58 @@
+// A net (or a cast) narrower than both ports it joins passes only its low
+// bits: an ERROR truncation, not a full-width alias. The other tops are the
+// neighbouring cases that keep their verdict.
+module narrow_net_src8(output logic [7:0] o_data);
+    assign o_data = 8'hAB;
+endmodule
+
+module narrow_net_src4(output logic [3:0] o_data);
+    assign o_data = 4'hA;
+endmodule
+
+module narrow_net_snk8(input logic [7:0] i_data);
+endmodule
+
+module narrow_net_snk16(input logic [15:0] i_data);
+endmodule
+
+// 8-bit output -> 4-bit net -> 8-bit input: bits [7:4] are lost.
+module narrow_net_top;
+    logic [3:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+endmodule
+
+// 8-bit output -> 4-bit net -> 16-bit input: still a truncation.
+module narrow_net_wide_sink_top;
+    logic [3:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk16 u_k(.i_data(n));
+endmodule
+
+// An explicit 4-bit cast of an 8-bit net into an 8-bit input.
+module narrow_net_cast_top;
+    logic [7:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(4'(n)));
+endmodule
+
+// Neighbours: a net as wide as both ports is a plain direct connection.
+module narrow_net_equal_top;
+    logic [7:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+endmodule
+
+// 8-bit output into a 16-bit input stays a WARN zero-extension.
+module narrow_net_zext_top;
+    logic [7:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk16 u_k(.i_data(n));
+endmodule
+
+// A net as wide as the narrower (source) port is an ordinary extension.
+module narrow_net_source_width_top;
+    logic [3:0] n;
+    narrow_net_src4 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+endmodule

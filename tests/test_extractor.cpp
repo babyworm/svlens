@@ -1,17 +1,22 @@
 #include <catch2/catch_test_macros.hpp>
+#include "AnalysisEngine.h"
 #include "ConnectionExtractor.h"
 #include "TestUtils.h"
 #include "WidthChecker.h"
+
+#include <fmt/format.h>
 
 #include <slang/ast/symbols/InstanceSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/ast/symbols/ParameterSymbols.h>
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 using namespace connect;
 using testutils::compileFile;
@@ -2519,6 +2524,78 @@ TEST_CASE("Extractor: explicit size casts map concatenated source lanes", "[extr
         }
     }
     CHECK(graph.bitFlowGapReasons.find("width_changing_conversion") == graph.bitFlowGapReasons.end());
+}
+
+TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full alias",
+          "[extractor][width][narrowing]") {
+    auto result = compileFile("sv/width_narrow_net.sv");
+    REQUIRE(result);
+    struct Verdict {
+        size_t connections = 0;
+        std::optional<Connection> conn;
+        std::vector<Issue> issues;
+        std::vector<RiskItem> risks;
+    };
+    auto run = [&](const std::string& top) {
+        ConnectionExtractor extractor(*result.compilation, top);
+        const auto graph = extractor.extract();
+        Verdict v;
+        v.connections = graph.connections.size();
+        for (const auto& conn : graph.connections)
+            if (conn.source.fullPath() == top + ".u_s.o_data" && conn.dest.fullPath() == top + ".u_k.i_data")
+                v.conn = conn;
+        v.issues = WidthChecker().check(graph);
+        ReportData data;
+        data.graph = graph;
+        data.active = v.issues;
+        v.risks = AnalysisEngine().analyze(data).risks;
+        return v;
+    };
+
+    for (const auto* top : {"narrow_net_top", "narrow_net_wide_sink_top", "narrow_net_cast_top"}) {
+        INFO(top);
+        const auto v = run(top);
+        CHECK(v.connections == 1);
+        REQUIRE(v.conn);
+        CHECK(v.conn->kind == ConnectionKind::Direct);
+        REQUIRE(v.conn->sourceBits);
+        REQUIRE(v.conn->destBits);
+        CHECK(v.conn->sourceBits->low == 0);
+        CHECK(v.conn->sourceBits->high == 3);
+        CHECK(v.conn->destBits->low == 0);
+        CHECK(v.conn->destBits->high == 3);
+        REQUIRE(v.conn->narrowing);
+        CHECK(v.conn->narrowing->net == std::string(top) + ".n");
+        CHECK(v.conn->narrowing->width == 4);
+        CHECK(v.conn->narrowing->cast == (std::string(top) == "narrow_net_cast_top"));
+        REQUIRE(v.issues.size() == 1);
+        CHECK(v.issues[0].severity == Issue::Severity::ERROR);
+        CHECK(v.issues[0].detail.starts_with("Truncation: 8 bits → 4 bits through "));
+        CHECK(v.issues[0].detail.ends_with("net '" + std::string(top) + ".n', bits [7:4] lost"));
+        REQUIRE(v.risks.size() == 1);
+        CHECK(v.risks[0].level == RiskItem::Level::HIGH);
+    }
+
+    // Neighbours keep their verdicts.
+    const auto equal = run("narrow_net_equal_top");
+    REQUIRE(equal.conn);
+    CHECK(equal.conn->kind == ConnectionKind::Direct);
+    CHECK_FALSE(equal.conn->narrowing);
+    CHECK_FALSE(equal.conn->sourceBits);
+    CHECK(equal.issues.empty());
+
+    for (const auto& [top, from, to] : {std::tuple{"narrow_net_zext_top", 8, 16},
+                                        std::tuple{"narrow_net_source_width_top", 4, 8}}) {
+        INFO(top);
+        const auto v = run(top);
+        REQUIRE(v.conn);
+        CHECK_FALSE(v.conn->narrowing);
+        REQUIRE(v.issues.size() == 1);
+        CHECK(v.issues[0].severity == Issue::Severity::WARN);
+        CHECK(v.issues[0].detail == fmt::format("Zero-extension: {} bits → {} bits", from, to));
+        REQUIRE(v.risks.size() == 1);
+        CHECK(v.risks[0].level == RiskItem::Level::LOW);
+    }
 }
 
 TEST_CASE("Extractor: sign-changing type cast stays approximate", "[extractor][slice][conversion]") {

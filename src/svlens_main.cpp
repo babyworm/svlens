@@ -556,14 +556,11 @@ int runAllMode(const std::vector<std::string>& args) {
     if (metricsOpts.format != "json") {
         // Only a valid metrics format is worth suggesting to 'svlens metrics'.
         const std::string& format = metricsOpts.format;
-        const std::string jsonOnly =
-            "all mode always writes the metrics report as JSON (metrics/metrics_report.json)";
+        std::string message = commoncli::invalidChoiceError("--metrics-format", format, {"json"}) +
+                              "; svlens all writes the metrics report as JSON only (metrics/metrics_report.json)";
         if (metrics::wantsJsonReport(metricsOpts) || metrics::wantsMarkdownReport(metricsOpts))
-            printError("svlens all", "--metrics-format '" + format + "': " + jsonOnly +
-                                         "; use 'svlens metrics --format " + format + "' for other formats");
-        else
-            printError("svlens all", "invalid --metrics-format '" + format + "': " + jsonOnly +
-                                         ", so json is the only value accepted here");
+            message += "; use 'svlens metrics --format " + format + "' for other formats";
+        printError("svlens all", message);
         return kToolErrorExit;
     }
     // The root before the analyses: a file there must be named as the root,
@@ -676,7 +673,7 @@ int dispatch(const std::vector<std::string>& args) {
         else if (topic == "all" || topic == "both")
             printAllUsage(stdout);
         else {
-            printError("svlens", "unknown help topic '" + topic + "' (use conn, cdc, metrics, or all)");
+            printError("svlens", "unknown help topic '" + topic + "' (expected conn, cdc, metrics, or all)");
             printUsage(stderr);
             return kToolErrorExit;
         }
@@ -691,7 +688,7 @@ int dispatch(const std::vector<std::string>& args) {
     if (mode == "all" || mode == "both")
         return runAllMode(rest);
 
-    printError("svlens", "unknown mode '" + mode + "' (use conn, cdc, metrics, or all)");
+    printError("svlens", "unknown mode '" + mode + "' (expected conn, cdc, metrics, or all)");
     printUsage(stderr);
     return kToolErrorExit;
 }

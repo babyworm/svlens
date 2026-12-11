@@ -145,7 +145,8 @@ worded the same way in every mode:
 | No `--top` | `svlens <mode>: error: --top <module> is required (see 'svlens help <mode>')` |
 | A number that is not a whole number, or is below the option's minimum (`--depth`, `--sync-stages`, `--topk`, ...) | `svlens <mode>: error: <option> requires an integer >= <minimum>, got '<value>'` |
 | A whole number above 2147483647 for one of those options | `svlens <mode>: error: <option> '<value>' is out of range (maximum 2147483647)` |
-| A value outside the option's fixed set (`--format`, conn's `--fail-on`, metrics' `--roots`) | `svlens <mode>: error: invalid <option> '<value>' (expected <a>, <b>, or <c>)` |
+| A value outside the option's fixed set (`--format`, conn's `--fail-on`, metrics' `--roots`) | `svlens <mode>: error: invalid <option> '<value>' (expected <a>, <b>, or <c>)`; `svlens all` adds why for `--metrics-format`: `invalid --metrics-format 'md' (expected json); svlens all writes the metrics report as JSON only (...)` |
+| An unknown mode or help topic | `svlens: error: unknown mode '<name>' (expected conn, cdc, metrics, or all)`, or `unknown help topic '<name>' (...)`, followed by the usage |
 | An input file that does not exist | `svlens <mode>: error: <option> '<path>': cannot open file` |
 | An input file that exists but cannot be read | `svlens <mode>: error: <option> '<path>': cannot open file: <OS reason>`, for example `cannot open file: Permission denied` or `cannot open file: Is a directory` |
 | An input file with bad content | `svlens <mode>: error: <option> '<path>': <reason>` |

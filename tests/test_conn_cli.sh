@@ -349,16 +349,17 @@ json "$T/rules.sarif" "[x['id'] for x in r['runs'][0]['tool']['driver']['rules']
 
 # --- require_sized_literals also checks nonblocking and compound assignments (N5)
 cat >"$T/lit.sv" <<'SV'
-module lit(input logic clk_i, input logic [7:0] a_i, output logic [7:0] b_q, c_q, d_o);
+module lit(input logic clk_i, input logic [7:0] a_i, output logic [7:0] b_q, c_q, d_o, e_o);
   always_ff @(posedge clk_i) b_q <= a_i + 4;
   always_ff @(posedge clk_i) c_q <= a_i + 8'd4;
   always_comb begin d_o = a_i; d_o += 3; end
+  always_comb e_o = a_i + 7;
 SV
 printf 'endmodule\n' >>"$T/lit.sv"
 printf 'require_sized_literals: true\ninput_prefix: ""\noutput_prefix: ""\n' >"$T/lit.yaml"
 run "$T/lit.sv" --top lit --convention "$T/lit.yaml" --format json -o "$T/lit"
 json "$T/lit/connect_report.json" \
-    "sorted((i['line'], i['detail'].split(\"'\")[1]) for i in r['issues']) == [(2, '4'), (4, '3')]"
+    "sorted((i['line'], i['detail'].split(\"'\")[1]) for i in r['issues']) == [(2, '4'), (4, '3'), (5, '7')]"
 
 # --- --check-synth: register-file latches are ERRORs, comb latches WARNs (N4) -
 run tests/fixtures/latch_incomplete_comb.sv --top latch_incomplete_comb --check-synth --fail-on error \

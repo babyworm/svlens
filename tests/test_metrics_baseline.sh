@@ -198,8 +198,14 @@ sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.1"/"ver
     "$BASE" >"$OUTDIR/stale.json"
 run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
 expect_exit stale 2
-grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7 (report version 1.0), not by this svlens" \
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.0, not 1.1; " \
     "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
+# Only the report version differs: the warning names only that.
+sed 's/"version": "1.1"/"version": "1.0"/' "$BASE" >"$OUTDIR/stale_v.json"
+run stale_v "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/stale_v" --baseline "$OUTDIR/stale_v.json"
+expect_exit stale_v 0
+[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.0, not 1.1; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
+    fail "stale_v warning: $(cat "$OUTDIR/stale_v.err")"
 echo "PASS: a baseline of another svlens version warns"
 
 # all mode goes through the same baseline check.
@@ -310,7 +316,55 @@ run ap_same "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_same" \
 expect_exit ap_same 0
 grep -q "^Baseline comparison: 0 regressions, 0 improvements" "$OUTDIR/ap_same.out" ||
     fail "ap_same stdout: $(cat "$OUTDIR/ap_same.out")"
-echo "PASS: a root that turns approximate is a regression"
+# A baseline root without "approximate" (hand-written) may be a lower bound:
+# the unchanged latch design does not "become approximate". A non-boolean
+# "approximate" is malformed input.
+python3 - "$OUTDIR/ap_lbase/metrics_report.json" "$OUTDIR/ap_noflag.json" "$OUTDIR/ap_strflag.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["roots"][0]["approximate"]
+json.dump(d, open(sys.argv[2], "w"))
+d["roots"][0]["approximate"] = "true"
+json.dump(d, open(sys.argv[3], "w"))
+PY
+run ap_noflag "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_noflag" \
+    --baseline "$OUTDIR/ap_noflag.json" --fail-on-regression
+expect_exit ap_noflag 0
+run ap_strflag "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_strflag" \
+    --baseline "$OUTDIR/ap_strflag.json" --fail-on-regression
+expect_exit ap_strflag 255
+grep -q "not a metrics report (roots\[0\] has a non-boolean \"approximate\")" "$OUTDIR/ap_strflag.err" ||
+    fail "ap_strflag: $(cat "$OUTDIR/ap_strflag.err")"
+[ ! -e "$OUTDIR/ap_strflag" ] || fail "ap_strflag: output directory was created"
+
+# Approximate in both, cut by the same --max-depth: the new design's logic
+# grew, but its lower bound dropped (raw 4 -> 3). Not an improvement.
+cat >"$OUTDIR/cut_old.sv" <<'SV'
+module dtop(input logic [7:0] a, b, c, d, output logic [7:0] y);
+  logic [7:0] s1, s2;
+  assign s1 = a + b;
+  assign s2 = s1 + c;
+  assign y = s2;
+endmodule
+SV
+cat >"$OUTDIR/cut_new.sv" <<'SV'
+module dtop(input logic [7:0] a, b, c, d, output logic [7:0] y);
+  logic [7:0] s1, s2, s3;
+  assign s1 = a + b;
+  assign s2 = s1 + c;
+  assign s3 = s2 * d;
+  assign y = s3 ^ a;
+endmodule
+SV
+"$SVLENS_BINARY" metrics "$OUTDIR/cut_old.sv" --top dtop --max-depth 1 -o "$OUTDIR/cut_base" >/dev/null
+run cut_drop "$OUTDIR/cut_new.sv" --top dtop --max-depth 1 -o "$OUTDIR/cut_drop" --format all \
+    --baseline "$OUTDIR/cut_base/metrics_report.json" --fail-on-regression
+expect_exit cut_drop 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements, raw delta -1" "$OUTDIR/cut_drop.out" ||
+    fail "cut_drop stdout: $(cat "$OUTDIR/cut_drop.out")"
+grep -q "| y | output | changed | -1 |" "$OUTDIR/cut_drop/metrics_report.md" ||
+    fail "cut_drop md: $(cat "$OUTDIR/cut_drop/metrics_report.md")"
+echo "PASS: a root that turns approximate is a regression; one approximate in both never improves"
 
 # without --fail-on-regression a regression is reported but exits 0
 run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "$BASE"

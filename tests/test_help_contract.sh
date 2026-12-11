@@ -45,6 +45,9 @@ for token in "Required:" "Common:" "Metrics-specific:" "Outputs:" "Examples:" "E
 done
 require_token "$METRICS_HELP" "docs/schema/metrics_report.md" "metrics help"
 require_token "$METRICS_HELP" "svlens metrics v0.4.0" "metrics help"
+# Both baseline warnings that cli-help.md and the schema describe.
+require_token "$METRICS_HELP" "by another svlens version is compared with a warning" "metrics help"
+require_token "$METRICS_HELP" "not record those options" "metrics help"
 
 ALL_HELP="$($SVLENS_BINARY all --help)"
 for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do

@@ -118,7 +118,10 @@ TEST_CASE("Metrics baseline: valid JSON that is not a metrics report is rejected
                              "\"normalized_transform_count\": 0}]}",
                              "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
                              "\"root_kind\": \"output\", \"raw_node_count\": 1.5, \"logic_depth_est\": 0, "
-                             "\"normalized_transform_count\": 0}]}"}) {
+                             "\"normalized_transform_count\": 0}]}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+                             "\"root_kind\": \"output\", \"raw_node_count\": 1, \"logic_depth_est\": 0, "
+                             "\"normalized_transform_count\": 0, \"approximate\": \"true\"}]}"}) {
         INFO(text);
         auto l = load(text);
         CHECK_FALSE(l.ok);
@@ -271,7 +274,21 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
           "compare runs of the same --top");
     auto warnings = metrics::baselineWarnings(l.report, {});
     REQUIRE(warnings.size() == 1);
-    CHECK(warnings[0].find("was written by svlens 0.3.7 (report version 1.0), not by this svlens " SVLENS_VERSION) == 0);
+    CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION
+                           ", and is in report version 1.0, not 1.1; ") == 0);
+
+    // Only what differs is named.
+    auto toolOnly = load(R"({"version": "1.1", "tool_version": "0.3.7", "summary": {}, "roots": []})");
+    REQUIRE(toolOnly.ok);
+    warnings = metrics::baselineWarnings(toolOnly.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION "; ") == 0);
+    auto formatOnly = load(R"({"version": "1.0", "tool_version": ")" SVLENS_VERSION R"(",
+        "summary": {}, "roots": []})");
+    REQUIRE(formatOnly.ok);
+    warnings = metrics::baselineWarnings(formatOnly.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("is in report version 1.0, not 1.1; ") == 0);
 
     // A report that does not name its top or its writer.
     auto bare = load(R"({"version": "1.1", "summary": {}, "roots": []})");
@@ -351,11 +368,20 @@ TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresse
     CHECK(both.regressions == 0);
     CHECK(both.improvements == 0);
 
+    // Approximate in both with a lower bound that drops: not an improvement.
+    auto smaller = root("y", "output", 1, 0, 1);
+    smaller.approximate = true;
+    auto drop = metrics::computeBaselineDiff(baselineOf({approx}), {smaller});
+    CHECK_FALSE(diffFor(drop, "y").regression);
+    CHECK_FALSE(diffFor(drop, "y").improvement);
+    CHECK(drop.improvements == 0);
+
     // Exact again with fewer nodes: an improvement.
     auto back = metrics::computeBaselineDiff(baselineOf({approx}), {root("y", "output", 1, 1, 1)});
     CHECK(diffFor(back, "y").improvement);
 
-    // The loader reads roots[*].approximate; a report without it reads as exact.
+    // The loader reads roots[*].approximate. Without it the counts may be
+    // lower bounds, so a root approximate now did not "become" approximate.
     auto l = load(R"({"version": "1.1", "summary": {}, "roots": [
         {"root_id": "y", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
          "normalized_transform_count": 1, "approximate": true},
@@ -363,7 +389,12 @@ TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresse
          "normalized_transform_count": 1}]})");
     REQUIRE(l.ok);
     CHECK(l.report.roots[0].approximate);
-    CHECK_FALSE(l.report.roots[1].approximate);
+    CHECK(l.report.roots[1].approximate);
+    auto sameZ = root("z", "output", 1, 0, 1);
+    sameZ.approximate = true;
+    auto unknown = metrics::computeBaselineDiff(l.report, {sameZ});
+    CHECK_FALSE(diffFor(unknown, "z").became_approximate);
+    CHECK_FALSE(diffFor(unknown, "z").regression);
 }
 
 TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is rejected") {

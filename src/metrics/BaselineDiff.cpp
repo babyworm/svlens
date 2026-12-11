@@ -299,9 +299,16 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
         }
         *f.dest = static_cast<uint32_t>(n);
     }
-    // Absent (a hand-written report) reads as exact, the stricter choice.
-    if (auto* a = item.member("approximate"); a && a->kind == JsonValue::Kind::Bool)
+    // Absent (a hand-written report): the counts may be lower bounds, so a
+    // root approximate now is not said to have become approximate.
+    root.approximate = true;
+    if (auto* a = item.member("approximate")) {
+        if (a->kind != JsonValue::Kind::Bool) {
+            error = where + " has a non-boolean \"approximate\"";
+            return false;
+        }
         root.approximate = a->boolean;
+    }
     return true;
 }
 
@@ -471,15 +478,20 @@ std::string baselineComparabilityError(const BaselineReport& baseline,
 std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
                                           const std::vector<RunOption>& runOptions) {
     std::vector<std::string> warnings;
-    if (baseline.tool_version != SVLENS_VERSION || baseline.version != kReportVersion) {
-        std::string by = baseline.tool_version.empty() ? "an unknown svlens version"
-                                                       : "svlens " + baseline.tool_version;
-        warnings.push_back("was written by " + by + " (report version " + baseline.version +
-                           "), not by this svlens " SVLENS_VERSION " (report version " +
-                           kReportVersion + "); cone rules can change between versions, so "
-                           "a delta can come from the tool rather than the design; "
-                           "regenerate the baseline with this version");
-    }
+    // Names only what differs: the svlens version, the report version, or both.
+    std::string differs;
+    if (baseline.tool_version != SVLENS_VERSION)
+        differs = "was written by " +
+                  (baseline.tool_version.empty() ? std::string("an unknown svlens version")
+                                                 : "svlens " + baseline.tool_version) +
+                  ", not this svlens " SVLENS_VERSION;
+    if (baseline.version != kReportVersion)
+        differs += (differs.empty() ? "is" : ", and is") + std::string(" in report version ") +
+                   baseline.version + ", not " + kReportVersion;
+    if (!differs.empty())
+        warnings.push_back(differs + "; cone rules can change between versions, so a delta can "
+                                     "come from the tool rather than the design; regenerate "
+                                     "the baseline with this version");
     std::string missing;
     for (auto& o : runOptions)
         if (!baseline.options.count(o.key))
@@ -529,7 +541,9 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
                               static_cast<int32_t>(base.normalized_transform_count);
             diff.became_approximate = cur.approximate && !base.approximate;
             diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0 || diff.became_approximate;
-            diff.improvement = !diff.regression && (diff.raw_delta < 0 || diff.depth_delta < 0);
+            // Lower bounds cannot show that a root shrank.
+            diff.improvement = !diff.regression && !cur.approximate &&
+                               (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }
         if (diff.regression) ++result.regressions;

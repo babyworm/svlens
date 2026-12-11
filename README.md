@@ -393,8 +393,10 @@ svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
   regresses when `raw_node_count` or `logic_depth_est` grows or when it
   becomes approximate (exact in the baseline, a lower bound now); a new root
   regresses when its `raw_node_count` > 0 (the baseline cannot vouch for it);
-  shrinking and removed roots are improvements. `--fail-on-regression`
-  (requires `--baseline`) exits 2 when any root regresses. The baseline may be
+  shrinking and removed roots are improvements. A root approximate in both
+  runs is compared by lower bounds, so the gate cannot prove it unchanged or
+  improved: a dropping lower bound is not an improvement.
+  `--fail-on-regression` (requires `--baseline`) exits 2 when any root regresses. The baseline may be
   a file or a pipe (`<(...)`, `/dev/stdin`). A missing, unreadable, empty,
   non-JSON or non-metrics baseline, a device such as `/dev/zero`, a baseline
   written with `--topk`, or one written for another `--top` or with a

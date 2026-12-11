@@ -19,7 +19,7 @@ struct RootMetrics {
     uint32_t raw_node_count = 0;
     uint32_t logic_depth_est = 0;
     uint32_t normalized_transform_count = 0;
-    bool approximate = false;   // the counts are lower bounds
+    bool approximate = false;   // the counts are (or, unrecorded, may be) lower bounds
 };
 
 // A run option that changes the measured numbers, as the report's `options`
@@ -84,7 +84,8 @@ struct RootDiff {
 //   matched root: regression when raw_delta > 0 or depth_delta > 0, or when
 //                 it became approximate (a lower bound cannot show it did
 //                 not grow), otherwise improvement when raw_delta < 0 or
-//                 depth_delta < 0;
+//                 depth_delta < 0 and it is exact now (a lower bound that
+//                 drops proves nothing);
 //   new root:     regression when its raw transform count is > 0;
 //   removed root: improvement.
 struct BaselineDiffResult {

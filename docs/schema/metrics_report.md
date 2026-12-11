@@ -215,7 +215,14 @@ Roots are matched by `root_kind` + `root_id`. A matched root regresses when
 that it did not grow); a new root regresses when its `raw_node_count` > 0
 (the baseline cannot vouch for it); shrinking and removed roots are
 improvements. `--fail-on-regression` exits 2 when
-`regressions` > 0.
+`regressions` > 0. A baseline root without `approximate` (a hand-written
+report) never "becomes approximate"; a non-boolean `approximate` makes the
+baseline invalid (exit 255).
+
+A root approximate in both runs is compared by lower bounds, so the gate
+cannot prove it unchanged or improved: it regresses when `raw_node_count` or
+`logic_depth_est` grows, but a drop is not an improvement (`regression` and
+`improvement` are both `false`).
 
 The baseline must be a complete `metrics_report.json`: a report written with
 `--topk`, for another `--top`, with a different `--roots` selection, with a
@@ -249,7 +256,7 @@ before svlens recorded it) is not checked; a warning names it.
 - `became_approximate` -- a matched root that is approximate now but was not
   in the baseline; always a regression
 - `regression`
-- `improvement`
+- `improvement` -- never for a root that is approximate now
 
 ## `cone_detail[*]` (with `--emit-cones`)
 

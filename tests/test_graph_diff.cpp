@@ -373,6 +373,13 @@ TEST_CASE("GraphDiff: loadDiffInputFromJson rejects files that are not a connect
     auto badBits = loadError("test_diff_bad_bits.json",
                              R"({"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]", "source_bits": 3}]})");
     CHECK(badBits.find("a malformed 'source_bits' in connections") != std::string::npos);
+    for (const auto* bits : {R"({"high": 3})", R"({"low": "x", "high": "y"})", R"({"low": -1, "high": 3})"}) {
+        INFO(bits);
+        auto error = loadError("test_diff_bad_bits.json",
+                               std::string(R"({"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]",)") +
+                                   R"( "dest_bits": )" + bits + "}]}");
+        CHECK(error.find("a malformed 'dest_bits' in connections") != std::string::npos);
+    }
 
     auto missing = std::string();
     try {

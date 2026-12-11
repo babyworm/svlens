@@ -91,6 +91,8 @@ printf 'checkers:\n  - id: U1\n    description: d\n    target: port\n    pattern
     >"$T/typo_rules.yaml"
 printf '{"connections": [\n' >"$T/not_json.json"
 printf '{"version": "1.0", "crossings": []}\n' >"$T/not_report.json"
+printf '{"connections": [{"source": "t.a.o[7:0]", "dest": "t.b.i[7:0]", "source_bits": {"high": 3}}]}\n' \
+    >"$T/bad_bits.json"
 
 expect_error "missing waiver" "--waiver '$T/nope.yaml': cannot open file" "$SV" --top $TOP --waiver "$T/nope.yaml"
 expect_error "waiver typo" "--waiver '$T/typo_waiver.yaml': waiver #1 has unknown key 'patern'" \
@@ -145,6 +147,8 @@ expect_error "baseline not JSON" "--diff '$T/not_json.json': not valid JSON" \
 expect_error "baseline not a connect report" \
     "--diff '$T/not_report.json': not a connect_report.json (no 'connections' array)" \
     "$SV" --top $TOP --diff "$T/not_report.json"
+expect_error "baseline bits without low" "--diff '$T/bad_bits.json': a malformed 'source_bits' in connections" \
+    "$SV" --top $TOP --diff "$T/bad_bits.json"
 
 run tests/sv/no_such_file.sv --top $TOP --format json -o "$T/never"
 [ "$RC" -eq 255 ] || fail "missing source file: exit $RC, want 255"

@@ -325,14 +325,18 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
             if (source.empty() || dest.empty())
                 continue;
 
+            // `{low, high}`, both non-negative integers, as "high:low".
             auto bits = [&](const char* key) -> std::string {
                 const auto value = conn[key];
                 if (!value)
                     return {};
-                if (!value.IsMap())
-                    badBaseline(jsonPath, "a malformed '" + std::string(key) + "' in connections");
-                return scalarOr(value, "high", jsonPath, "connections") + ":" +
-                       scalarOr(value, "low", jsonPath, "connections");
+                auto bound = [&](const char* end) {
+                    const auto text = value.IsMap() ? scalarOr(value, end, jsonPath, "connections") : std::string();
+                    if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos)
+                        badBaseline(jsonPath, "a malformed '" + std::string(key) + "' in connections");
+                    return text;
+                };
+                return bound("high") + ":" + bound("low");
             };
             input.connections.push_back(
                 diffConnection(source, dest, std::move(status), bits("source_bits"), bits("dest_bits")));

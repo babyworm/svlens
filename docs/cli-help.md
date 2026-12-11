@@ -414,7 +414,11 @@ output port); its `reason:` is required:
 
 Waived issues never count toward the exit code. They stay in
 `connect_report.json` under `waived_issues`, each with the waiver that
-matched.
+matched. A waiver-file entry that matches no issue is warned about on stderr
+(`svlens conn: warning: --waiver '<file>': waiver <id or #N> matched no
+issue; ...`) and listed under `unused_waivers` and in the Markdown report.
+Every entry that matches an issue counts as used, even when an earlier entry
+already waived it.
 
 ### Convention rules
 

@@ -53,7 +53,8 @@ void connect::printConnUsage() {
         "  --ignore-tie-off        Exclude ports tied to compile-time constants\n"
         "  --ignore-nc             Exclude ports named as no-connect / unused\n"
         "  --waiver <file>         YAML waiver file (format below); waived issues never count toward\n"
-        "                          the exit code and stay in connect_report.json under waived_issues\n\n"
+        "                          the exit code and stay in connect_report.json under waived_issues;\n"
+        "                          entries that match no issue are warned about and listed in unused_waivers\n\n"
         "Waivers (--waiver YAML; unknown keys and unknown types are errors):\n"
         "  waivers:\n"
         "    - pattern: \"soc_top.u_dbg.*\"   glob over the issue's 'port' locator (port path, or file:line)\n"
@@ -377,9 +378,13 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     }
 
     auto waiverResult = inputs.waivers.apply(issues, compilation.getSourceManager());
+    for (const auto& unused : waiverResult.unused)
+        printConnWarning(fmt::format("--waiver '{}': waiver {} matched no issue; remove it or update its "
+                                     "pattern/source/type",
+                                     opts.waiverFile, unused.id.empty() ? fmt::format("#{}", unused.index) : unused.id));
 
     ReportData reportData{opts.topModule, std::move(graph), std::move(waiverResult.active),
-                          std::move(waiverResult.waived)};
+                          std::move(waiverResult.waived), std::move(waiverResult.unused)};
     reportData.sourceManager = compilation.getSourceManager();
     AnalysisEngine analysisEngine;
     reportData.analysis = analysisEngine.analyze(reportData);

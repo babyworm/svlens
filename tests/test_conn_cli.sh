@@ -204,6 +204,22 @@ json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waived"] is True and r["waived_issues"][0]["waiver"]["kind"] == "yaml"'
 json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waiver"]["reason"] == "debug only" and r["waived_issues"][0]["waiver"]["id"] == "W1"'
+json "$T/waived/connect_report.json" 'r["unused_waivers"] == []'
+if grep -q "matched no issue" "$T/err"; then fail "a used waiver was reported unused"; fi
+
+# --- unused waivers are warned about and listed, as in cdc (N6) -------------
+# #2 shadows W1 (both match o_debug): it is used too. #3 matches nothing.
+printf 'waivers:\n  - id: W1\n    pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason: r\n' >"$T/unused.yaml"
+printf '  - pattern: "*.u_prod.*"\n    type: "*"\n    reason: r\n' >>"$T/unused.yaml"
+printf '  - pattern: "%s.u_nothing.*"\n    type: "*"\n    reason: r\n' "$TOP" >>"$T/unused.yaml"
+run "$SV" --top $TOP --format all -o "$T/unused" --waiver "$T/unused.yaml"
+[ "$RC" -eq 1 ] || fail "unused waiver changed the exit code: $RC, want 1"
+[ "$(grep -c "matched no issue" "$T/err")" -eq 1 ] || fail "unused waiver warnings: $(cat "$T/err")"
+grep -qF "svlens conn: warning: --waiver '$T/unused.yaml': waiver #3 matched no issue; remove it or update its pattern/source/type" \
+    "$T/err" || fail "no unused-waiver warning: $(cat "$T/err")"
+json "$T/unused/connect_report.json" \
+    "[(w['index'], w['match']) for w in r['unused_waivers']] == [(3, '$TOP.u_nothing.*')]"
+grep -qF "## Unused Waivers" "$T/unused/connect_report.md" || fail "markdown lacks Unused Waivers"
 
 # --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
 # Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one

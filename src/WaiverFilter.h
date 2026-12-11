@@ -23,6 +23,9 @@ public:
     struct WaiverResult {
         std::vector<Issue> active;
         std::vector<Issue> waived; // each carries Issue::waiver provenance
+        // Waiver-file entries that matched no issue. Every entry that matches
+        // counts as used, even when an earlier entry already waived the issue.
+        std::vector<WaiverRef> unused;
     };
 
     WaiverResult apply(const std::vector<Issue>& issues, const slang::SourceManager* sourceManager = nullptr) const;

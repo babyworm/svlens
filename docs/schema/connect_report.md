@@ -13,6 +13,8 @@ fields are relative to the directory svlens ran in when the file is below it.
 - `summary`
 - `issues` -- active issues; these decide the exit code
 - `waived_issues` -- issues matched by a waiver (always present; `[]` when none)
+- `unused_waivers` -- `--waiver` file entries that matched no issue (always
+  present; `[]` when none)
 - `analysis`
 - `connections`
 - `bit_flow_gaps` (provisional)
@@ -96,6 +98,15 @@ The fields of `issues[*]`, plus `waived` and `waiver`:
 - `match` -- the `pattern`, `source`, or inline `path=` that matched
 - `reason`
 - optional `owner`, `date` -- when given in the waiver file
+
+## `unused_waivers[*]`
+
+`--waiver` file entries that matched no issue in this run (also warned about
+on stderr). Every entry that matches an issue counts as used, even when an
+earlier entry already waived it. Each has the fields of
+`waived_issues[*].waiver` for a `yaml` entry: `kind` (`yaml`), `file`,
+`index`, optional `id`, `type`, `match` (the entry's `pattern` or `source`),
+`reason`, optional `owner`, `date`.
 
 ## `analysis`
 - `overall_score`

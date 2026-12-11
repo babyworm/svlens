@@ -220,6 +220,10 @@ waivers:
 - Waived issues never count toward the exit code. They are listed in
   `connect_report.json` under `waived_issues`, each with the `waiver` that
   matched (file and entry index, or the inline comment's file and line).
+- An entry that matches no issue is warned about on stderr and listed in
+  `connect_report.json` under `unused_waivers`, as in cdc. Every entry that
+  matches an issue counts as used, even when an earlier entry already waived
+  it.
 
 An inline waiver is a source comment on, or on the line above, the
 declaration of the issue's port (for connection issues, the driving output

@@ -141,6 +141,10 @@ for top in en_capture_if en_capture_ternary en_capture_reqack; do
 done
 # With --sync-stages 3 the 2-stage enable chain is short, and its 2nd stage
 # no longer qualifies the data either.
+# The SVA file does not call a mux_sync capture verified: the data hold is not checked.
+run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
+file_has "$W/en_sva.sva" "Recognized mux_sync capture under a synchronized enable; the data hold until that enable is seen is not checked"
+file_lacks "$W/en_sva.sva" "Verified mux_sync"
 run en_capture_s3 2 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
 has en_capture_s3 out "en_capture_if.v_a"
 has en_capture_s3 out "VIOLATION-2 [Ac_cdc01] en_capture_if.data_a"

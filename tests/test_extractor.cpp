@@ -2579,6 +2579,22 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         CHECK(v.risks[0].level == RiskItem::Level::HIGH);
     }
 
+    // One narrow net is one finding, however many rows pass through it.
+    for (const auto* top : {"narrow_net_two_sinks_top", "narrow_net_inout_top"}) {
+        INFO(top);
+        ConnectionExtractor extractor(*result.compilation, top);
+        const auto graph = extractor.extract();
+        CHECK(std::count_if(graph.connections.begin(), graph.connections.end(),
+                            [](const Connection& conn) { return conn.narrowing.has_value(); }) == 2);
+        const auto issues = WidthChecker().check(graph);
+        REQUIRE(issues.size() == 1);
+        CHECK(issues[0].detail ==
+              fmt::format("Truncation: 8 bits → 4 bits through net '{}.n', bits [7:4] lost", top));
+    }
+    const auto bit = run("narrow_net_bit_top");
+    REQUIRE(bit.issues.size() == 1);
+    CHECK(bit.issues[0].detail == "Truncation: 8 bits → 1 bit through net 'narrow_net_bit_top.n', bits [7:1] lost");
+
     // Neighbours keep their verdicts.
     const auto equal = run("narrow_net_equal_top");
     REQUIRE(equal.conn);

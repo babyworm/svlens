@@ -187,8 +187,11 @@ earlier entry already waived it. Each has the fields of
 - optional `narrowing` -- set when the net joining the two ports, or an
   explicit size cast of it in one port connection, is narrower than both
   ports. Only the net's low bits flow, so `source_bits` and `dest_bits` are
-  `{0, width - 1}` and the connection carries an `ERROR` `WIDTH_MISMATCH`
-  truncation. The row stays `direct`: it is exact for the bits that flow.
+  `{0, width - 1}`, and an `ERROR` `WIDTH_MISMATCH` truncation is reported
+  once per narrow net and loss: further rows through the same net (another
+  sink, the other direction of an inout) carry `narrowing` but no issue of
+  their own, so their `status` can be `OK`. The row stays `direct`: it is
+  exact for the bits that flow.
 - `status` -- `OK`, or the type of the first active issue on this connection
 
 ## `connections[*].narrowing`

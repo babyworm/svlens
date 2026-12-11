@@ -84,7 +84,8 @@ struct RootDiff {
 //   matched root: regression when raw_delta > 0 or depth_delta > 0, or when
 //                 it became approximate (a lower bound cannot show it did
 //                 not grow), otherwise improvement when raw_delta < 0 or
-//                 depth_delta < 0;
+//                 depth_delta < 0 and it is exact now (a lower bound that
+//                 drops proves nothing);
 //   new root:     regression when its raw transform count is > 0;
 //   removed root: improvement.
 struct BaselineDiffResult {

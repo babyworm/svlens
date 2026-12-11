@@ -529,7 +529,9 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
                               static_cast<int32_t>(base.normalized_transform_count);
             diff.became_approximate = cur.approximate && !base.approximate;
             diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0 || diff.became_approximate;
-            diff.improvement = !diff.regression && (diff.raw_delta < 0 || diff.depth_delta < 0);
+            // Lower bounds cannot show that a root shrank.
+            diff.improvement = !diff.regression && !cur.approximate &&
+                               (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }
         if (diff.regression) ++result.regressions;

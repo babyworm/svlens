@@ -351,6 +351,14 @@ TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresse
     CHECK(both.regressions == 0);
     CHECK(both.improvements == 0);
 
+    // Approximate in both with a lower bound that drops: not an improvement.
+    auto smaller = root("y", "output", 1, 0, 1);
+    smaller.approximate = true;
+    auto drop = metrics::computeBaselineDiff(baselineOf({approx}), {smaller});
+    CHECK_FALSE(diffFor(drop, "y").regression);
+    CHECK_FALSE(diffFor(drop, "y").improvement);
+    CHECK(drop.improvements == 0);
+
     // Exact again with fewer nodes: an improvement.
     auto back = metrics::computeBaselineDiff(baselineOf({approx}), {root("y", "output", 1, 1, 1)});
     CHECK(diffFor(back, "y").improvement);

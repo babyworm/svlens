@@ -310,7 +310,34 @@ run ap_same "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_same" \
 expect_exit ap_same 0
 grep -q "^Baseline comparison: 0 regressions, 0 improvements" "$OUTDIR/ap_same.out" ||
     fail "ap_same stdout: $(cat "$OUTDIR/ap_same.out")"
-echo "PASS: a root that turns approximate is a regression"
+# Approximate in both, cut by the same --max-depth: the new design's logic
+# grew, but its lower bound dropped (raw 4 -> 3). Not an improvement.
+cat >"$OUTDIR/cut_old.sv" <<'SV'
+module dtop(input logic [7:0] a, b, c, d, output logic [7:0] y);
+  logic [7:0] s1, s2;
+  assign s1 = a + b;
+  assign s2 = s1 + c;
+  assign y = s2;
+endmodule
+SV
+cat >"$OUTDIR/cut_new.sv" <<'SV'
+module dtop(input logic [7:0] a, b, c, d, output logic [7:0] y);
+  logic [7:0] s1, s2, s3;
+  assign s1 = a + b;
+  assign s2 = s1 + c;
+  assign s3 = s2 * d;
+  assign y = s3 ^ a;
+endmodule
+SV
+"$SVLENS_BINARY" metrics "$OUTDIR/cut_old.sv" --top dtop --max-depth 1 -o "$OUTDIR/cut_base" >/dev/null
+run cut_drop "$OUTDIR/cut_new.sv" --top dtop --max-depth 1 -o "$OUTDIR/cut_drop" --format all \
+    --baseline "$OUTDIR/cut_base/metrics_report.json" --fail-on-regression
+expect_exit cut_drop 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements, raw delta -1" "$OUTDIR/cut_drop.out" ||
+    fail "cut_drop stdout: $(cat "$OUTDIR/cut_drop.out")"
+grep -q "| y | output | changed | -1 |" "$OUTDIR/cut_drop/metrics_report.md" ||
+    fail "cut_drop md: $(cat "$OUTDIR/cut_drop/metrics_report.md")"
+echo "PASS: a root that turns approximate is a regression; one approximate in both never improves"
 
 # without --fail-on-regression a regression is reported but exits 0
 run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "$BASE"

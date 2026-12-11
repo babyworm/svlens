@@ -718,6 +718,10 @@ a `--baseline`.
   now; stdout says `became approximate`). A **new** root regresses when its `raw_node_count` is above 0 (the
   baseline cannot vouch for it). Shrinking and removed roots are
   improvements.
+- A root approximate in both runs is compared by lower bounds, so the gate
+  cannot prove it unchanged or improved: it regresses when a lower bound
+  grows, but a lower bound that drops is not an improvement (the Markdown
+  status is `changed`; `regression` and `improvement` are both `false`).
 - `--fail-on-regression` (requires `--baseline`) exits 2 when any root
   regresses.
 - stdout prints `Baseline comparison: ... vs <path> (N matched, N new, N

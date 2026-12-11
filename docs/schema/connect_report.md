@@ -234,17 +234,24 @@ added issue counts toward the exit code.
 - `counts`
 - `connections_added` -- connections in this run but not in the baseline
 - `connections_removed` -- connections in the baseline but not in this run
-- `connections_changed` -- connections present in both whose `status` changed
+- `connections_changed` -- connections present in both whose `status`, port
+  widths or connected bits changed
 - `issues_added` -- active issues not in the baseline
 - `issues_resolved` -- baseline issues no longer active
 
-Issues are matched by `type`, `rule_id`, `port`, `source` and `dest`, using
-`detail` only to pair duplicates. Source-text findings, whose `port` is
-`"<file>:<line>"` and which carry a `file` field, are matched by `type`,
-`rule_id`, `file` (the same trailing path components, so `a.sv`, `../a.sv`
-and `/work/a.sv` match) and `detail` without the leading `"<file>:<line>: "`
-echo, nearest line first. Inserting lines above a finding or running from
-another directory is therefore not a change.
+Connections are matched by `source` and `dest` without their `[msb:lsb]`
+range. The ranges and the `source_bits` / `dest_bits` of all rows between the
+same two ports are compared as a set, so a width change on the same
+connection is one changed connection and a reordering of its rows is none.
+
+Issues are matched by `type`, `severity`, `rule_id`, `port`, `source` and
+`dest`, using `detail` only to pair duplicates: a reworded detail is not a
+change, but a severity change is a resolved issue plus a new one. Source-text
+findings, whose `port` is `"<file>:<line>"` and which carry a `file` field,
+are matched by `type`, `severity`, `rule_id`, `file` (the same trailing path
+components, so `a.sv`, `../a.sv` and `/work/a.sv` match) and `detail` without
+the leading `"<file>:<line>: "` echo, nearest line first. Inserting lines
+above a finding or running from another directory is therefore not a change.
 
 ## `diff.counts`
 - `connections_added`
@@ -268,6 +275,9 @@ another directory is therefore not a change.
 - `dest`
 - `old_status`
 - `new_status`
+- `old_widths`, `new_widths` -- each row's declared ranges and connected bits,
+  e.g. `[7:0] -> [15:0]` or `[7:0] bits 3:0 -> [7:0] bits 3:0` (`1 bit` for a
+  port without a range), joined with `, `
 
 ## `diff.issues_added[*]`
 - `type`

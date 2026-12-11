@@ -89,8 +89,11 @@ void MarkdownReportGenerator::generate(const ReportData& data, std::ostream& out
         for (const auto& c : r.removed)
             out << fmt::format("- REMOVED connection `{}` -> `{}` [was {}]\n", c.source, c.dest, c.status);
         for (const auto& c : r.changed)
-            out << fmt::format("- CHANGED connection `{}` -> `{}`: {} -> {}\n", c.source, c.dest, c.oldStatus,
-                               c.newStatus);
+            out << fmt::format("- CHANGED connection `{}` -> `{}`: {} -> {}{}\n", c.source, c.dest, c.oldStatus,
+                               c.newStatus,
+                               c.oldWidths == c.newWidths
+                                   ? ""
+                                   : fmt::format("; widths `{}`, now `{}`", c.oldWidths, c.newWidths));
         for (const auto& d : r.issuesAdded)
             out << fmt::format("- NEW {} {} `{}`: {}\n", d.severity, d.type, d.port, d.detail);
         for (const auto& d : r.issuesResolved)

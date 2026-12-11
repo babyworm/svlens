@@ -250,6 +250,41 @@ run "$SV" --top $TOP --format json -o "$T/same" --diff "$T/baseline.json" --fail
 [ "$RC" -eq 3 ] || fail "unchanged diff: exit $RC, want 3 (issues only)"
 grep -qF "Diff: no connectivity or issue changes" "$T/out" || fail "empty diff not reported"
 
+# A width change on the same connection, and the issue severity it changes,
+# both count (B N1); an unchanged design still diffs empty, including
+# one-bit ports, generate-indexed paths and partial (slice) rows.
+mkdir -p "$T/w_old" "$T/w_new"
+cat >"$T/w_old/w.sv" <<'SV'
+module p(output logic [7:0] o_x); assign o_x = 8'h5; endmodule
+module c(input logic [15:0] i_x, output logic o_z); assign o_z = ^i_x; endmodule
+module wtop(output logic o_z);
+  logic [7:0] x;
+  p u_p(.o_x(x));
+  c u_c(.i_x(x), .o_z(o_z));
+endmodule
+SV
+sed 's/\[7:0\]/[31:0]/' "$T/w_old/w.sv" >"$T/w_new/w.sv"
+run "$T/w_old/w.sv" --top wtop --format json -o "$T/w_base"
+[ "$RC" -eq 1 ] || fail "width baseline: exit $RC, want 1 (one WARN zero-extension)"
+run "$T/w_new/w.sv" --top wtop --format json -o "$T/w_cur" --diff "$T/w_base/connect_report.json" --fail-on none \
+    --fail-on-diff
+[ "$RC" -eq 2 ] || fail "width change: --fail-on-diff exit $RC, want 2 (1 changed + 1 new issue): $(cat "$T/out")"
+grep -qF "~ CHANGED:  wtop.u_p.o_x -> wtop.u_c.i_x  status: WIDTH_MISMATCH -> WIDTH_MISMATCH  widths: [7:0] -> [15:0], now [31:0] -> [15:0]" \
+    "$T/out" || fail "width change not printed: $(cat "$T/out")"
+json "$T/w_cur/connect_report.json" '[(c["old_widths"], c["new_widths"]) for c in r["diff"]["connections_changed"]] == [
+    ("[7:0] -> [15:0]", "[31:0] -> [15:0]")]'
+json "$T/w_cur/connect_report.json" '([i["severity"] for i in r["diff"]["issues_added"]],
+    [i["severity"] for i in r["diff"]["issues_resolved"]]) == (["ERROR"], ["WARN"])'
+for case in "$T/w_old/w.sv wtop" "$SV $TOP" "tests/sv/width_conversion_flow.sv width_conversion_flow_top" \
+    "tests/sv/interface_array_generate.sv interface_array_generate" "tests/sv/slice_overlap_ports.sv slice_overlap_top"; do
+    read -r file top <<<"$case"
+    run "$file" --top "$top" --format json -o "$T/self_base" -q
+    run "$file" --top "$top" --format json -o "$T/self_cur" -q --diff "$T/self_base/connect_report.json" \
+        --fail-on none --fail-on-diff
+    [ "$RC" -eq 0 ] || fail "unchanged $top: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+    grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "unchanged $top: $(cat "$T/out")"
+done
+
 # The baseline may live in -o: it is read before this run overwrites it.
 mkdir -p "$T/inplace"
 cp "$T/edited.json" "$T/inplace/connect_report.json"

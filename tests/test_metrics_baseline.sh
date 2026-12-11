@@ -193,18 +193,20 @@ expect_exit other_top 255
 echo "PASS: a baseline of another --top is rejected"
 
 # A baseline another svlens wrote is compared, with a warning: cone rules
-# change between versions.
-sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.1"/"version": "1.0"/' \
+# change between versions. svlens 0.3.7 wrote report version 1.1.
+grep -q '"version": "1.2"' "$BASE" || fail "report version is not 1.2: $(head -3 "$BASE")"
+sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.2"/"version": "1.1"/' \
     "$BASE" >"$OUTDIR/stale.json"
 run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
 expect_exit stale 2
-grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.0, not 1.1; " \
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.1, not 1.2; " \
     "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
-# Only the report version differs: the warning names only that.
-sed 's/"version": "1.1"/"version": "1.0"/' "$BASE" >"$OUTDIR/stale_v.json"
+# Only the report version differs (a 1.1 report from an earlier 0.4.0
+# build): the warning names only that, and it is the only warning.
+sed 's/"version": "1.2"/"version": "1.1"/' "$BASE" >"$OUTDIR/stale_v.json"
 run stale_v "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/stale_v" --baseline "$OUTDIR/stale_v.json"
 expect_exit stale_v 0
-[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.0, not 1.1; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
+[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.1, not 1.2; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
     fail "stale_v warning: $(cat "$OUTDIR/stale_v.err")"
 echo "PASS: a baseline of another svlens version warns"
 

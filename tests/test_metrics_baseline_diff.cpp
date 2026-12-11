@@ -230,7 +230,7 @@ TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are wa
         {"max_for_unroll", "--max-for-unroll", "2"},
         {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
 
-    auto recorded = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+    auto recorded = load(R"({"version": "1.2", "tool_version": ")" SVLENS_VERSION R"(",
         "options": {"roots": "all", "topk": 0,
         "max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": true},
         "summary": {"cones_analyzed": 0}, "roots": []})");
@@ -251,7 +251,7 @@ TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are wa
 
     // A report written before the options were recorded is compared, but the
     // options it lacks are named.
-    auto older = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+    auto older = load(R"({"version": "1.2", "tool_version": ")" SVLENS_VERSION R"(",
         "options": {"roots": "all", "topk": 0},
         "summary": {"cones_analyzed": 0}, "roots": []})");
     REQUIRE(older.ok);
@@ -275,20 +275,21 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
     auto warnings = metrics::baselineWarnings(l.report, {});
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION
-                           ", and is in report version 1.0, not 1.1; ") == 0);
+                           ", and is in report version 1.0, not 1.2; ") == 0);
 
     // Only what differs is named.
-    auto toolOnly = load(R"({"version": "1.1", "tool_version": "0.3.7", "summary": {}, "roots": []})");
+    auto toolOnly = load(R"({"version": "1.2", "tool_version": "0.3.7", "summary": {}, "roots": []})");
     REQUIRE(toolOnly.ok);
     warnings = metrics::baselineWarnings(toolOnly.report, {});
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION "; ") == 0);
-    auto formatOnly = load(R"({"version": "1.0", "tool_version": ")" SVLENS_VERSION R"(",
+    // A 1.1 report from an earlier 0.4.0 build: only the report version differs.
+    auto formatOnly = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
         "summary": {}, "roots": []})");
     REQUIRE(formatOnly.ok);
     warnings = metrics::baselineWarnings(formatOnly.report, {});
     REQUIRE(warnings.size() == 1);
-    CHECK(warnings[0].find("is in report version 1.0, not 1.1; ") == 0);
+    CHECK(warnings[0].find("is in report version 1.1, not 1.2; ") == 0);
 
     // A report that does not name its top or its writer.
     auto bare = load(R"({"version": "1.1", "summary": {}, "roots": []})");

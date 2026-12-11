@@ -7,6 +7,9 @@
 
 namespace sv_cdccheck {
 
+// cdc_report.json "version"; docs/schema/cdc_report.md lists what each one changed.
+inline constexpr const char* kCdcReportVersion = "1.0";
+
 /// Pass 6: Report generation
 class ReportGenerator {
 public:

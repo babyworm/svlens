@@ -24,6 +24,15 @@ METRICS_UNSUP_EXIT=$?
 set -e
 
 "$SVLENS_BINARY" conn tests/sv/bit_flow_gaps.sv --top bit_flow_gaps_top --format json -o "$OUTDIR/conn_gaps"
+# N7: the same fixtures from outside the run directory (the repo root).
+OUTSIDE="$OUTDIR/outside"
+mkdir -p "$OUTSIDE"
+cp tests/sv/bit_flow_gaps.sv tests/cdc/basic/02_missing_sync.sv tests/sv/metrics/unsupported_construct.sv "$OUTSIDE/"
+set +e
+"$SVLENS_BINARY" conn "$OUTSIDE/bit_flow_gaps.sv" --top bit_flow_gaps_top --format json -o "$OUTDIR/conn_out" -q
+"$SVLENS_BINARY" cdc "$OUTSIDE/02_missing_sync.sv" --top missing_sync --format json -o "$OUTDIR/cdc_out" -q
+"$SVLENS_BINARY" metrics "$OUTSIDE/unsupported_construct.sv" --top unsupported_construct -o "$OUTDIR/metrics_out" -q
+set -e
 
 if [ "$CONN_EXIT" -eq 0 ]; then
   echo "FAIL: expected conn canary to report at least one issue" >&2
@@ -84,6 +93,15 @@ assert isinstance(conn['connections'], list), type(conn['connections'])
 if conn['connections']:
     assert conn_connection.issubset(conn['connections'][0].keys()), conn['connections'][0].keys()
 assert conn['top'] == 'dangling_top', conn['top']
+# rs-16: every report names its format version and the svlens that wrote it.
+version_line = next(line for line in pathlib.Path('CMakeLists.txt').read_text().splitlines()
+                    if line.startswith('project(svlens VERSION '))
+tool_version = version_line.split()[2]
+for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.0'),
+                              ('svlens_summary', both, '1.0')):
+    assert report.get('version') == version, (name, report.get('version'))
+    assert report.get('tool_version') == tool_version, (name, report.get('tool_version'))
+    assert list(report)[:2] == ['version', 'tool_version'], (name, list(report)[:2])
 assert conn['summary']['warnings'] >= 1 or conn['summary']['errors'] >= 1, conn['summary']
 assert conn_gaps['summary']['bit_flow_gap_count'] == 1, conn_gaps['summary']
 assert conn_gaps['summary']['bit_flow_gap_reasons'] == {'width_limit': 1}
@@ -134,6 +152,23 @@ assert isinstance(metrics['ff_paths'], list), type(metrics['ff_paths'])
 assert metrics_norm.issubset(metrics['normalization'].keys()), f"norm keys: {metrics['normalization'].keys()}"
 assert isinstance(metrics['unsupported'], list), type(metrics['unsupported'])
 assert metrics['summary']['outputs_analyzed'] >= 1, metrics['summary']
+
+# --- N7: report paths are relative below the run directory, absolute outside it ---
+import os
+outside = os.path.realpath(outdir / 'outside')
+conn_out = json.loads((outdir / 'conn_out' / 'connect_report.json').read_text())
+cdc_out = json.loads((outdir / 'cdc_out' / 'cdc_report.json').read_text())
+metrics_out = json.loads((outdir / 'metrics_out' / 'metrics_report.json').read_text())
+inside_paths = ([g['file'] for g in conn_gaps['bit_flow_gaps']]
+                + [c[k] for c in cdc['crossings'] for k in ('source_file', 'dest_file') if k in c])
+outside_paths = ([g['file'] for g in conn_out['bit_flow_gaps']]
+                 + [c[k] for c in cdc_out['crossings'] for k in ('source_file', 'dest_file') if k in c]
+                 + [loc.rsplit(':', 1)[0] for u in metrics_out['unsupported'] for loc in u['source_locs']])
+assert len(inside_paths) >= 2 and all(p.startswith('tests/') for p in inside_paths), inside_paths
+assert len(outside_paths) >= 3, outside_paths
+for path in outside_paths:
+    assert os.path.isabs(path) and '..' not in pathlib.PurePath(path).parts, path
+    assert os.path.realpath(os.path.dirname(path)) == outside, path
 
 # --- metrics unsupported schema ---
 m_unsup = json.loads((outdir / 'metrics_unsup' / 'metrics_report.json').read_text())

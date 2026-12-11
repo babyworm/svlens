@@ -526,6 +526,30 @@ TEST_CASE("CommonCli: an output directory that cannot be created is found with t
     fs::remove_all(dir);
 }
 
+TEST_CASE("CommonCli: report paths are relative below the run directory, else absolute", "[cli][common][N7]") {
+    namespace fs = std::filesystem;
+    const auto root = fs::weakly_canonical(fs::temp_directory_path()) /
+                      ("svlens_common_cli_report_path_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "run" / "rtl");
+    fs::create_directories(root / "ip");
+    fs::create_directory_symlink(root / "ip", root / "run" / "ip_link");
+    const auto saved = fs::current_path();
+    fs::current_path(root / "run");
+    const std::string outside = (root / "ip" / "b.sv").generic_string();
+    CHECK(commoncli::reportPath("rtl/a.sv") == "rtl/a.sv");
+    CHECK(commoncli::reportPath((root / "run" / "rtl" / "a.sv").string()) == "rtl/a.sv");
+    CHECK(commoncli::reportPath("./rtl/../rtl/a.sv") == "rtl/a.sv");
+    // Outside: absolute, never "../" (N7), however it was given.
+    CHECK(commoncli::reportPath(outside) == outside);
+    CHECK(commoncli::reportPath("../ip/b.sv") == outside);
+    // A symlink below the run directory keeps its in-tree spelling.
+    CHECK(commoncli::reportPath("ip_link/b.sv") == "ip_link/b.sv");
+    CHECK(commoncli::reportPath("").empty());
+    fs::current_path(saved);
+    fs::remove_all(root);
+}
+
 TEST_CASE("CommonCli: a bad option value is worded once for every mode", "[cli][common][NEW-3]") {
     CHECK(commoncli::invalidChoiceError("--format", "x", {"json", "md", "all"}) ==
           "invalid --format 'x' (expected json, md, or all)");

@@ -19,7 +19,7 @@ python3 scripts/report_convert.py \
   --cdc reports/cdc/cdc_report.json \
   --format pr-comment --max-items 50 --output reports/pr-summary.md
 
-# svlens ran inside build/ (cd build && svlens all ../rtl/top.sv ... -o ../reports)
+# svlens ran inside build/ (cd build && svlens all gen/top.sv ... -o ../reports)
 python3 scripts/report_convert.py --svlens-cwd build \
   --conn reports/conn/connect_report.json \
   --cdc reports/cdc/cdc_report.json \
@@ -42,11 +42,12 @@ for the line and diff requirements.
 ## Source paths
 
 svlens writes `file`, `dest_file` and `source_file` paths relative to the
-directory it ran in. The converter resolves them against `--svlens-cwd`
-(default: `--repo-root`, which defaults to the current directory) and writes
-them relative to `--repo-root`. If svlens ran in another directory, for
-example `cd build && svlens conn ../rtl/top.sv ...`, pass that directory with
-`--svlens-cwd`. Like every other path option, a relative `--svlens-cwd` is
+directory it ran in when the file is below it, and absolute otherwise. The
+converter resolves relative ones against `--svlens-cwd` (default:
+`--repo-root`, which defaults to the current directory) and writes them
+relative to `--repo-root`. If svlens ran in another directory and read files
+below it, for example `cd build && svlens conn gen/top.sv ...`, pass that
+directory with `--svlens-cwd`. Like every other path option, a relative `--svlens-cwd` is
 relative to the converter's current directory, not to `--repo-root`. From
 the repository root, use `--svlens-cwd build`. When the converter runs
 elsewhere, pass absolute paths, for example

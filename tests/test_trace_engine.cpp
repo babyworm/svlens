@@ -300,6 +300,8 @@ TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEng
     CHECK(deps.count("trace_port_deps.u_prim.o_b") == 0);
     // A net a child drives through an inout is not fully modeled.
     CHECK(deps.count("trace_port_deps.u_iow.o_a") == 0);
+    // The module's own inout, written from i_a inside (a pad loopback).
+    CHECK(inputsOf("u_iox.o_a") == Set{"trace_port_deps.u_iox.i_a", "trace_port_deps.u_iox.io_x"});
 }
 
 TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached input", "[TraceEngine][N3]") {
@@ -314,12 +316,17 @@ TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached i
     CHECK_FALSE(has("  trace_port_deps.u_wrap.o_b -> trace_port_deps.u_w2.i_x"));
     CHECK(has("  trace_port_deps.u_prim.o_a -> trace_port_deps.u_p1.i_x"));
     CHECK(has("  trace_port_deps.u_prim.o_b -> trace_port_deps.u_p2.i_x"));
+    CHECK(has("  trace_port_deps.u_iox.o_a -> trace_port_deps.u_ix.i_x"));
 
     // Fan-in from u_r2 goes back through u_reg.i_b only, not i_a or clk.
     std::set<std::string> fanIn;
     for (const auto& hop : TraceEngine(graph).traceFanIn("trace_port_deps.u_r2.i_x"))
         fanIn.insert(hop.connection.dest.fullPath());
     CHECK(fanIn == std::set<std::string>{"trace_port_deps.u_r2.i_x", "trace_port_deps.u_reg.i_b"});
+    fanIn.clear();
+    for (const auto& hop : TraceEngine(graph).traceFanIn("trace_port_deps.u_ix.i_x"))
+        fanIn.insert(hop.connection.dest.fullPath());
+    CHECK(fanIn.count("trace_port_deps.u_iox.i_a") == 1);
 }
 
 TEST_CASE("TraceEngine lists each hop right after the hop that reached it", "[TraceEngine][N3]") {

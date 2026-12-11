@@ -51,17 +51,24 @@ module tpd_iow(input logic i_a, input logic i_b, output logic o_a);
   assign o_a = n;
 endmodule
 
+// o_a depends on i_a through the module's own inout (a pad-cell loopback).
+module tpd_iox(input logic i_a, inout wire io_x, output logic o_a);
+  assign io_x = i_a;
+  assign o_a = ~io_x;
+endmodule
+
 module tpd_sink(input logic i_x);
 endmodule
 
 module trace_port_deps(input logic clk, input logic i_b);
-  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw;
+  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw, ix;
   tpd_src  u_src (.o_a(a), .o_c(c));
   tpd_mid  u_mid (.i_a(a), .i_b(i_b), .o_b1(m1), .o_b2(m2));
   tpd_reg  u_reg (.clk(clk), .i_a(a), .i_b(c), .o_b1(r1), .o_b2(r2));
   tpd_wrap u_wrap(.i_a(a), .i_b(c), .o_a(w1), .o_b(w2));
   tpd_prim u_prim(.i_a(a), .i_b(c), .o_a(p1), .o_b(p2));
   tpd_iow  u_iow (.i_a(a), .i_b(c), .o_a(iw));
+  tpd_iox  u_iox (.i_a(a), .io_x(), .o_a(ix));
   tpd_sink u_m1(.i_x(m1));
   tpd_sink u_m2(.i_x(m2));
   tpd_sink u_r1(.i_x(r1));
@@ -70,4 +77,5 @@ module trace_port_deps(input logic clk, input logic i_b);
   tpd_sink u_w2(.i_x(w2));
   tpd_sink u_p1(.i_x(p1));
   tpd_sink u_p2(.i_x(p2));
+  tpd_sink u_ix(.i_x(ix));
 endmodule

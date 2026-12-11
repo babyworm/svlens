@@ -3671,15 +3671,17 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             }
             const auto* sym = stack.back();
             stack.pop_back();
-            if (auto in = inputOf.find(sym); in != inputOf.end()) {
+            const auto in = inputOf.find(sym);
+            if (in != inputOf.end())
                 inputs.push_back(in->second);
-                continue;
-            }
             const auto driven = writers.find(sym);
             if (driven == writers.end()) {
+                if (in != inputOf.end())
+                    continue; // driven from outside only
                 known = false; // undriven here, or driven by something not modeled
                 break;
             }
+            // An inout written here (a pad loopback) also depends on what writes it.
             for (const auto unit : driven->second) {
                 if (!seenUnits.insert(unit).second)
                     continue;

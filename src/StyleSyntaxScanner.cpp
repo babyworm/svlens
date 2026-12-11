@@ -1,4 +1,5 @@
 #include "StyleSyntaxScanner.h"
+#include "CommonCli.h"
 #include "StyleReachability.h"
 
 #include <slang/syntax/AllSyntax.h>
@@ -245,7 +246,9 @@ void StyleSyntaxScanner::scan(const slang::ast::Compilation& compilation,
     for (const auto& tree : compilation.getSyntaxTrees()) {
         if (!tree) continue;
         slang::SourceLocation rootLoc = tree->root().getFirstToken().location();
-        scanner.filePath = globalSm ? std::string(globalSm->getRawFileName(rootLoc.buffer())) : std::string{};
+        // As the reports write paths (see SourceTextScanner): never "../".
+        scanner.filePath =
+            globalSm ? commoncli::reportPath(std::string(globalSm->getRawFileName(rootLoc.buffer()))) : std::string{};
         scanner.sm = globalSm;
         tree->root().visit(scanner);
     }

@@ -339,6 +339,34 @@ run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --
     --diff ../base/connect_report.json --fail-on none --fail-on-diff
 [ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
 
+# A source named with "../" is written like every report path (absolute when
+# outside the run directory) in `port`, the detail, markdown and HTML, not as
+# typed (L7). It still pairs with the baseline written from $T/src, and with
+# a baseline that kept the "../" spelling (svlens before this fix).
+run_in "$T/src/sub" ../a.sv --top width_lit_bad --convention "$LOWRISC" --format all -o ../dotdot -q \
+    --diff ../base/connect_report.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "../ source: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+json "$T/src/dotdot/connect_report.json" '[i for i in r["issues"] if ":" in i["port"] and not (
+    i["port"] == i["file"] + ":" + str(i["line"]) and i["file"].startswith("/"))] == []'
+json "$T/src/dotdot/connect_report.json" 'any(i["detail"].startswith(i["port"] + ": ") for i in r["issues"])'
+if grep -qF "../a.sv" "$T/src/dotdot/connect_report.json" "$T/src/dotdot/connect_report.md" \
+    "$T/src/dotdot/connect_report.html"; then
+    fail "../ source: a report still names ../a.sv"
+fi
+python3 - "$T/src/dotdot/connect_report.json" "$T/src/sub/typed.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+for i in r["issues"]:
+    if ":" in i["port"]:
+        i["port"] = i["port"].replace(i["file"], "../a.sv")
+        i["detail"] = i["detail"].replace(i["file"], "../a.sv")
+        i["file"] = "../a.sv"
+json.dump(r, open(sys.argv[2], "w"))
+PY
+run_in "$T/src/sub" ../a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o ../dotdot2 -q \
+    --diff typed.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "baseline with ../ ports: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+
 # A report-format 1.0 baseline has no rule_id on built-in convention findings
 # (port-anchored and source-text); an unchanged design still diffs empty (M3).
 python3 - "$T/src/next/connect_report.json" "$T/src/old_format.json" <<'PY'

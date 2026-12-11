@@ -5,7 +5,8 @@ Fields added later for confidence / rationale / unsupported constructs remain pr
 until analytical-trust milestones explicitly freeze them.
 
 `svlens conn --format json` (or `all`) writes this file. Paths in `file`
-fields are relative to the directory svlens ran in when the file is below it
+fields, and the file in a source-text finding's `port` and `detail`, are
+relative to the directory svlens ran in when the file is below it
 (`rtl/top.sv`), and absolute otherwise (`/ip/uart/uart.sv`), never `../`.
 
 ## Top-level keys

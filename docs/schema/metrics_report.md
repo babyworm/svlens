@@ -17,7 +17,7 @@ when the file is below it, and absolute otherwise, never `../`.
 - Same input + same options => identical JSON output
 
 ## Top-level keys
-- `version` -- report format version, `"1.1"`
+- `version` -- report format version, `"1.2"` (see [Versions](#versions))
 - `tool_version` -- svlens version, e.g. `"0.4.0"`
 - `top` -- the `--top` module
 - `options` -- run options a baseline must share
@@ -297,6 +297,18 @@ One entry per root in `roots[]`, in the same order.
 |---|---|
 | `partial_slice` | The destination's D cone is approximate (unsupported constructs or `--max-depth`) |
 | `provenance_backed` | Full backward cone extracted with provenance-preserving transform graph |
+
+## Versions
+- `1.2`, first written by svlens 0.4.0. Differs from `1.1` by the
+  `options` object (`roots`, `topk`, `max_depth`, `max_for_unroll`,
+  `normalize_bit_lanes`, `lane_min_width`), `summary.roots_listed` and
+  `summary.roots_truncated`, `unsupported[*].source_locs` and
+  `unsupported[*].roots` (and examples that name their location and roots),
+  `baseline_diff.baseline` and `baseline_diff.matched_roots`, and
+  `root_diffs[*].became_approximate`, `regression` and `improvement`. Root
+  ids and cone rules also changed. `--baseline` still reads a `1.x` report;
+  one in another version is compared with a warning.
+- `1.1` -- written by svlens 0.3.x.
 
 ## Out of scope for MVP
 - per-module aggregate scoring / CI threshold profiles

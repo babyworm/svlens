@@ -9,7 +9,7 @@
 namespace metrics {
 
 // metrics_report.json format version written by this svlens.
-inline constexpr const char* kReportVersion = "1.1";
+inline constexpr const char* kReportVersion = "1.2";
 
 // Per-root numbers that the baseline comparison looks at. Roots are matched
 // on (root_kind, root_id); repeated keys are paired in report order.

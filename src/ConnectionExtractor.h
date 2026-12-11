@@ -22,6 +22,9 @@ public:
 
     ConnectionGraph extract();
 
+    // Fill ConnectionGraph::portDependencies for --trace.
+    void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
+
 private:
     struct ResolvedExpr {
         std::vector<std::string> netNames;
@@ -189,6 +192,13 @@ private:
     // Directed signal dependencies from combinational procedural assignments.
     // Unlike aliases, multiple mux inputs must not merge into one net.
     std::vector<std::pair<std::string, std::string>> proceduralDependencies_;
+
+    // --trace: output port -> input ports it can depend on, per instance
+    // already visited; an output that is absent is unknown.
+    using PortSummary = std::unordered_map<const slang::ast::Symbol*, std::vector<const slang::ast::Symbol*>>;
+    void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
+    bool recordPortDependencies_ = false;
+    std::unordered_map<const slang::ast::InstanceSymbol*, PortSummary> portSummaries_;
 };
 
 } // namespace connect

@@ -79,6 +79,14 @@ void MarkdownReportGenerator::generate(const ReportData& data, std::ostream& out
         out << "\n";
     }
 
+    if (!data.unusedWaivers.empty()) {
+        out << "## Unused Waivers\n\n";
+        out << "These waiver entries matched no issue in this run; delete them or update their patterns.\n\n";
+        for (const auto& w : data.unusedWaivers)
+            out << fmt::format("- {}: type `{}`, match `{}`\n", cell(waiverLabel(w)), cell(w.type), cell(w.match));
+        out << "\n";
+    }
+
     if (data.diff) {
         const auto& r = data.diff->result;
         out << fmt::format("## Diff vs {}\n\n", data.diff->baselinePath);

@@ -393,7 +393,7 @@ See [`waiver-baselines.md`](waiver-baselines.md) for the rollout recipe.
 waivers:
   - id: CONN-001                   # optional
     pattern: "soc_top.u_dbg.*"     # glob over the issue's port locator
-    type: DANGLING_OUTPUT          # '*', a --user-rules id, or an issue type
+    type: DANGLING_OUTPUT          # '*', a rule_id, or an issue type
     reason: "debug-only port"      # recommended (optional for conn YAML)
     owner: soc-infra               # optional
     date: "2026-12-10"             # optional
@@ -417,7 +417,11 @@ output port); its `reason:` is required:
 
 Waived issues never count toward the exit code. They stay in
 `connect_report.json` under `waived_issues`, each with the waiver that
-matched.
+matched. A waiver-file entry that matches no issue is warned about on stderr
+(`svlens conn: warning: --waiver '<file>': waiver <id or #N> matched no
+issue; ...`) and listed under `unused_waivers` and in the Markdown report.
+Every entry that matches an issue counts as used, even when an earlier entry
+already waived it.
 
 ### Convention rules
 
@@ -475,10 +479,49 @@ on a long name, so avoid them. It refuses some safe patterns:
 | `prohibit_hard_tabs`, `prohibit_trailing_whitespace` | bool | source-text rules |
 | `prohibit_multiple_modules_per_file`, `enforce_file_module_match` | bool | file / module naming |
 
+Each `CONVENTION` finding has a `rule_id` in `connect_report.json`, so SARIF
+lists every rule separately (`CONN/<rule_id>`). The id is the key above that
+enables the rule, with two exceptions: `input_naming` and `output_naming`
+cover the prefix-or-suffix contract of input and output ports
+(`input_prefix` / `input_suffix`, `output_prefix` / `output_suffix`). A
+`--user-rules` finding has the checker's `id`. A waiver `type` and an inline `// svlens: waive <rule_id>`
+accept these ids.
+
+### --trace
+
+`--trace <glob>` prints, on stdout, the fan-out of the matching ports
+(connections they drive, then onward) and their fan-in. Each hop is
+indented under the hop that reached it. When a trace reaches an input of an
+instance, it continues only with the outputs that can depend on that input
+through the instance's assigns, always blocks (clocked or not) and child
+instances; the fan-in does the same in reverse. An output whose dependence
+svlens cannot work out is always followed: one that reads a hierarchical or
+interface reference, calls a user function or task, or has a signal with no
+driver in its cone, and every output of an instance that contains a gate
+primitive or an instance array.
+
+### --check-synth
+
+`--check-synth` reports `SYNTH_RISK` issues for inferred latches, at two
+severities:
+
+- `ERROR`: a register file whose elements are written by a clocked partial
+  write (a variable index under a data-dependent condition) and read
+  combinationally. Synthesis infers latches for it.
+- `WARN`: an `always_comb` signal that is assigned on some branches only (an
+  `if` without `else` or a `case` without `default`, and no default
+  assignment).
+
+`--fail-on error` therefore counts only the register-file latches.
+
 ### Other inputs
 
 - `--expect <yaml>` takes `expected:` and `forbidden:` lists of `from` / `to`
-  glob pairs. A file with no rule in either list is an error.
+  glob pairs. A file with no rule in either list is an error. A `forbidden`
+  rule whose `from` or `to` pattern matches no port can never fail, so it
+  prints a warning (`svlens conn: warning: --expect '<file>': 'forbidden'
+  entry #N 'from' pattern '...' matched no ports, ...`); the exit code does
+  not change.
 - `--user-rules <yaml>` registers name checkers; see
   [`user-rules.md`](user-rules.md).
 

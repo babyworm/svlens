@@ -13,6 +13,8 @@ fields are relative to the directory svlens ran in when the file is below it.
 - `summary`
 - `issues` -- active issues; these decide the exit code
 - `waived_issues` -- issues matched by a waiver (always present; `[]` when none)
+- `unused_waivers` -- `--waiver` file entries that matched no issue (always
+  present; `[]` when none)
 - `analysis`
 - `connections`
 - `bit_flow_gaps` (provisional)
@@ -36,7 +38,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
   `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
   `EXPECT_FORBIDDEN`, or `SYNTH_RISK`
-- optional `rule_id` (user-defined checker identifier)
+- optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
+  `--user-rules` checker id, or a built-in convention rule id (see
+  [`cli-help.md`](../cli-help.md#convention-rules)). Each built-in
+  `CONVENTION` finding has one since v0.4.0.
 - `severity` -- `ERROR`, `WARN`, or `INFO`
 - `port` -- the issue's locator: a hierarchical port path, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
@@ -93,6 +98,15 @@ The fields of `issues[*]`, plus `waived` and `waiver`:
 - `match` -- the `pattern`, `source`, or inline `path=` that matched
 - `reason`
 - optional `owner`, `date` -- when given in the waiver file
+
+## `unused_waivers[*]`
+
+`--waiver` file entries that matched no issue in this run (also warned about
+on stderr). Every entry that matches an issue counts as used, even when an
+earlier entry already waived it. Each has the fields of
+`waived_issues[*].waiver` for a `yaml` entry: `kind` (`yaml`), `file`,
+`index`, optional `id`, `type`, `match` (the entry's `pattern` or `source`),
+`reason`, optional `owner`, `date`.
 
 ## `analysis`
 - `overall_score`

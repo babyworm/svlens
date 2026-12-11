@@ -236,6 +236,9 @@ svlens conn -f rtl/filelist.f --top soc_top --no-check-dangling --waiver waivers
 # Protocol and convention checking
 svlens conn -f rtl/filelist.f --top soc_top --check-protocol --check-convention
 
+# Latch inference: register-file latches are ERRORs, incomplete always_comb assignments WARNs
+svlens conn -f rtl/filelist.f --top soc_top --check-synth --fail-on error
+
 # Ignore intentional NC / tie-off ports
 svlens conn -f rtl/filelist.f --top soc_top --ignore-nc --ignore-tie-off
 
@@ -509,7 +512,9 @@ forbidden:
 svlens conn -f rtl/filelist.f --top soc_top --expect connectivity_spec.yaml
 ```
 
-A spec with no rule in either list is an error (exit 255).
+A spec with no rule in either list is an error (exit 255). A `forbidden`
+rule whose `from` or `to` pattern matches no port, such as a misspelled port
+name, prints a warning but does not change the exit code.
 
 ### Custom convention rules
 

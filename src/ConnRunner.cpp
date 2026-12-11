@@ -41,7 +41,8 @@ void connect::printConnUsage() {
         "  --no-check-undriven     Disable undriven input checking\n\n"
         "Optional checks (off by default):\n"
         "  --check-protocol        Protocol completeness of flat AXI4 / AXI4-Lite / AXI-Stream / AHB / APB ports\n"
-        "  --check-synth           Synthesizability / latch-inference checking (ERROR-gating)\n"
+        "  --check-synth           Latch-inference checking: a register-file latch (clocked partial write,\n"
+        "                          combinational read) is an ERROR; an incomplete always_comb assignment is a WARN\n"
         "  --check-convention      Naming convention checking (built-in i_/o_/u_ prefix rules)\n"
         "  --convention <file>     Convention rules YAML (implies --check-convention; keys below)\n"
         "  --user-rules <file>     Register YAML name checkers\n"
@@ -52,19 +53,22 @@ void connect::printConnUsage() {
         "  --ignore-tie-off        Exclude ports tied to compile-time constants\n"
         "  --ignore-nc             Exclude ports named as no-connect / unused\n"
         "  --waiver <file>         YAML waiver file (format below); waived issues never count toward\n"
-        "                          the exit code and stay in connect_report.json under waived_issues\n\n"
+        "                          the exit code and stay in connect_report.json under waived_issues;\n"
+        "                          entries that match no issue are warned about and listed in unused_waivers\n\n"
         "Waivers (--waiver YAML; unknown keys and unknown types are errors):\n"
         "  waivers:\n"
         "    - pattern: \"soc_top.u_dbg.*\"   glob over the issue's 'port' locator (port path, or file:line)\n"
-        "      type: DANGLING_OUTPUT        '*', a --user-rules checker id, or one of WIDTH_MISMATCH,\n"
-        "                                   TYPE_MISMATCH, DANGLING_OUTPUT, UNDRIVEN_INPUT, PROTOCOL_INCOMPLETE,\n"
-        "                                   CONVENTION, EXPECT_MISSING, EXPECT_FORBIDDEN, SYNTH_RISK\n"
+        "      type: DANGLING_OUTPUT        '*', a rule_id (convention rule or --user-rules checker), or one of\n"
+        "                                   WIDTH_MISMATCH, TYPE_MISMATCH, DANGLING_OUTPUT, UNDRIVEN_INPUT,\n"
+        "                                   PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
+        "                                   EXPECT_FORBIDDEN, SYNTH_RISK\n"
         "      reason: \"debug-only port\"    optional: id, owner, date (all copied into waived_issues)\n"
         "  Use 'source: <exact locator>' instead of 'pattern' for an exact match.\n"
         "  Inline: '// svlens: waive <TYPE> path=<port path> reason: <text>' on (or on the line above)\n"
         "  the declaration of the issue's port -- for connection issues, the driving output port.\n\n"
         "Tracing:\n"
-        "  --trace <pattern>       Print fan-out and fan-in of ports matching a glob (stdout only)\n\n"
+        "  --trace <pattern>       Print fan-out and fan-in of ports matching a glob (stdout only). Through an\n"
+        "                          instance it follows the ports that can depend on (or feed) the port reached\n\n"
         "Comparison and CI gating:\n"
         "  --diff <file>           Compare connections and issues against a baseline connect_report.json;\n"
         "                          printed and written to connect_report.json under \"diff\"\n"
@@ -374,9 +378,15 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     }
 
     auto waiverResult = inputs.waivers.apply(issues, compilation.getSourceManager());
+    for (const auto& unused : waiverResult.unused) {
+        const auto label = unused.id.empty() ? fmt::format("#{}", unused.index) : unused.id;
+        printConnWarning(fmt::format(
+            "--waiver '{}': waiver {} matched no issue; remove it or update its pattern/source/type",
+            opts.waiverFile, label));
+    }
 
     ReportData reportData{opts.topModule, std::move(graph), std::move(waiverResult.active),
-                          std::move(waiverResult.waived)};
+                          std::move(waiverResult.waived), std::move(waiverResult.unused)};
     reportData.sourceManager = compilation.getSourceManager();
     AnalysisEngine analysisEngine;
     reportData.analysis = analysisEngine.analyze(reportData);

@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
+#include "ConnectionExtractor.h"
 #include "TraceEngine.h"
 #include "TestUtils.h"
 
+#include <algorithm>
 #include <set>
 
 using namespace connect;
@@ -254,4 +256,87 @@ TEST_CASE("TraceEngine formatTrace produces correct output", "[TraceEngine]") {
     // Check width mismatch warning (32b source through 24b dest chain)
     CHECK(output.find("32b") != std::string::npos);
     CHECK(output.find("24b") != std::string::npos);
+}
+
+namespace {
+ConnectionGraph extractTracePortDeps() {
+    auto compiled = testutils::compileFile("sv/trace_port_deps.sv");
+    REQUIRE(static_cast<bool>(compiled));
+    ConnectionExtractor extractor(*compiled.compilation, "trace_port_deps");
+    extractor.setRecordPortDependencies(true);
+    return extractor.extract();
+}
+
+std::vector<std::string> fanOutLines(const ConnectionGraph& graph, const std::string& pattern) {
+    std::vector<std::string> lines;
+    for (const auto& hop : TraceEngine(graph).traceFanOut(pattern))
+        lines.push_back(std::string(static_cast<size_t>(hop.depth) * 2, ' ') + hop.connection.source.fullPath() +
+                        " -> " + hop.connection.dest.fullPath());
+    return lines;
+}
+} // namespace
+
+TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEngine][N3]") {
+    const auto graph = extractTracePortDeps();
+    const auto& deps = graph.portDependencies;
+    auto inputsOf = [&](const std::string& output) {
+        const auto it = deps.find("trace_port_deps." + output);
+        REQUIRE(it != deps.end());
+        std::set<std::string> inputs(it->second.begin(), it->second.end());
+        return inputs;
+    };
+    using Set = std::set<std::string>;
+    CHECK(inputsOf("u_mid.o_b1") == Set{"trace_port_deps.u_mid.i_a"});
+    CHECK(inputsOf("u_mid.o_b2") == Set{"trace_port_deps.u_mid.i_b"});
+    CHECK(inputsOf("u_reg.o_b1").count("trace_port_deps.u_reg.i_a") == 1);
+    CHECK(inputsOf("u_reg.o_b1").count("trace_port_deps.u_reg.i_b") == 0);
+    CHECK(inputsOf("u_reg.o_b2") == Set{"trace_port_deps.u_reg.i_b"});
+    CHECK(inputsOf("u_wrap.u_in.o_y") == Set{"trace_port_deps.u_wrap.u_in.i_x"});
+    CHECK(inputsOf("u_wrap.o_a") == Set{"trace_port_deps.u_wrap.i_a"});
+    CHECK(inputsOf("u_wrap.o_b") == Set{"trace_port_deps.u_wrap.i_b"});
+    CHECK(inputsOf("u_src.o_a").empty());
+    // Not modeled (gate primitive): unknown, so the trace follows them.
+    CHECK(deps.count("trace_port_deps.u_prim.o_a") == 0);
+    CHECK(deps.count("trace_port_deps.u_prim.o_b") == 0);
+    // A net a child drives through an inout is not fully modeled.
+    CHECK(deps.count("trace_port_deps.u_iow.o_a") == 0);
+}
+
+TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached input", "[TraceEngine][N3]") {
+    const auto graph = extractTracePortDeps();
+    const auto lines = fanOutLines(graph, "*.u_src.o_a");
+    auto has = [&](const std::string& line) { return std::find(lines.begin(), lines.end(), line) != lines.end(); };
+    CHECK(has("  trace_port_deps.u_mid.o_b1 -> trace_port_deps.u_m1.i_x"));
+    CHECK_FALSE(has("  trace_port_deps.u_mid.o_b2 -> trace_port_deps.u_m2.i_x"));
+    CHECK(has("  trace_port_deps.u_reg.o_b1 -> trace_port_deps.u_r1.i_x"));
+    CHECK_FALSE(has("  trace_port_deps.u_reg.o_b2 -> trace_port_deps.u_r2.i_x"));
+    CHECK(has("  trace_port_deps.u_wrap.o_a -> trace_port_deps.u_w1.i_x"));
+    CHECK_FALSE(has("  trace_port_deps.u_wrap.o_b -> trace_port_deps.u_w2.i_x"));
+    CHECK(has("  trace_port_deps.u_prim.o_a -> trace_port_deps.u_p1.i_x"));
+    CHECK(has("  trace_port_deps.u_prim.o_b -> trace_port_deps.u_p2.i_x"));
+
+    // Fan-in from u_r2 goes back through u_reg.i_b only, not i_a or clk.
+    std::set<std::string> fanIn;
+    for (const auto& hop : TraceEngine(graph).traceFanIn("trace_port_deps.u_r2.i_x"))
+        fanIn.insert(hop.connection.dest.fullPath());
+    CHECK(fanIn == std::set<std::string>{"trace_port_deps.u_r2.i_x", "trace_port_deps.u_reg.i_b"});
+}
+
+TEST_CASE("TraceEngine lists each hop right after the hop that reached it", "[TraceEngine][N3]") {
+    ConnectionGraph graph;
+    graph.topModule = "top";
+    const auto aOut = makePort("top.a", "o_x", ArgumentDirection::Out);
+    const auto bIn = makePort("top.b", "i_x", ArgumentDirection::In);
+    const auto bOut = makePort("top.b", "o_y", ArgumentDirection::Out);
+    const auto cIn = makePort("top.c", "i_y", ArgumentDirection::In);
+    const auto dIn = makePort("top.d", "i_x", ArgumentDirection::In);
+    // a.o_x feeds b and d; b's output is connected first, before a -> d.
+    graph.connections = {{bOut, cIn}, {aOut, bIn}, {aOut, dIn}};
+    graph.allPorts = {aOut, bIn, bOut, cIn, dIn};
+
+    CHECK(fanOutLines(graph, "top.a.o_x") == std::vector<std::string>{
+                                                 "top.a.o_x -> top.b.i_x",
+                                                 "  top.b.o_y -> top.c.i_y",
+                                                 "top.a.o_x -> top.d.i_x",
+                                             });
 }

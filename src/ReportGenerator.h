@@ -18,6 +18,7 @@ struct ReportData {
     ConnectionGraph graph;
     std::vector<Issue> active;
     std::vector<Issue> waived;
+    std::vector<WaiverRef> unusedWaivers; // --waiver entries that matched no issue
     std::optional<AnalysisResult> analysis; // populated when AnalysisEngine is run
     const slang::SourceManager* sourceManager = nullptr;
 

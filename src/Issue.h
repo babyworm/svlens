@@ -53,7 +53,7 @@ struct Issue {
     // Zero means "not available".
     uint32_t lineNumber = 0;
     uint32_t columnNumber = 0;
-    std::string ruleId; // optional user-defined checker ID
+    std::string ruleId; // CONVENTION rule: a --user-rules checker id or a built-in convention rule id
     // Source file that `lineNumber` refers to, for findings that are
     // anchored to source text rather than to a port (line length,
     // bare literals, file naming). Empty for port-anchored findings.

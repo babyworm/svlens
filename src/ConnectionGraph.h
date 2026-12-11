@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -153,6 +154,9 @@ struct ConnectionGraph {
     std::vector<DeclarationCapture> instances;
     std::vector<DeclarationCapture> signals;
     std::vector<SynthRisk> synthRisks;
+    // --trace only: output port path -> the input/inout port paths of the
+    // same instance it can depend on. An output that is absent is unknown.
+    std::unordered_map<std::string, std::vector<std::string>> portDependencies;
 };
 
 } // namespace connect

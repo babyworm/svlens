@@ -204,6 +204,22 @@ json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waived"] is True and r["waived_issues"][0]["waiver"]["kind"] == "yaml"'
 json "$T/waived/connect_report.json" \
     'r["waived_issues"][0]["waiver"]["reason"] == "debug only" and r["waived_issues"][0]["waiver"]["id"] == "W1"'
+json "$T/waived/connect_report.json" 'r["unused_waivers"] == []'
+if grep -q "matched no issue" "$T/err"; then fail "a used waiver was reported unused"; fi
+
+# --- unused waivers are warned about and listed, as in cdc (N6) -------------
+# #2 shadows W1 (both match o_debug): it is used too. #3 matches nothing.
+printf 'waivers:\n  - id: W1\n    pattern: "*.o_debug"\n    type: DANGLING_OUTPUT\n    reason: r\n' >"$T/unused.yaml"
+printf '  - pattern: "*.u_prod.*"\n    type: "*"\n    reason: r\n' >>"$T/unused.yaml"
+printf '  - pattern: "%s.u_nothing.*"\n    type: "*"\n    reason: r\n' "$TOP" >>"$T/unused.yaml"
+run "$SV" --top $TOP --format all -o "$T/unused" --waiver "$T/unused.yaml"
+[ "$RC" -eq 1 ] || fail "unused waiver changed the exit code: $RC, want 1"
+[ "$(grep -c "matched no issue" "$T/err")" -eq 1 ] || fail "unused waiver warnings: $(cat "$T/err")"
+grep -qF "svlens conn: warning: --waiver '$T/unused.yaml': waiver #3 matched no issue; remove it or update its pattern/source/type" \
+    "$T/err" || fail "no unused-waiver warning: $(cat "$T/err")"
+json "$T/unused/connect_report.json" \
+    "[(w['index'], w['match']) for w in r['unused_waivers']] == [(3, '$TOP.u_nothing.*')]"
+grep -qF "## Unused Waivers" "$T/unused/connect_report.md" || fail "markdown lacks Unused Waivers"
 
 # --- a net narrower than both ports is a truncation, not an alias (A NEW-1) --
 NARROW=tests/sv/width_narrow_net.sv
@@ -356,6 +372,54 @@ run "$SV" --top $TOP --format table --trace '*.o_valid'
 if grep -q "matched no ports" "$T/out" "$T/err"; then fail "--trace with a match reported no match"; fi
 grep -qF "mixed_top.u_cons.i_valid" "$T/out" || fail "--trace fan-out missing"
 
+# --- an --expect forbidden pattern that names no port is warned about (N2) ---
+printf 'forbidden:\n  - from: "*.u_prod.o_vlid"\n    to: "*.u_cons.*"\n' >"$T/typo_expect.yaml"
+run "$SV" --top $TOP --format json -o "$T/typo_expect" --expect "$T/typo_expect.yaml"
+[ "$RC" -eq 3 ] || fail "forbidden typo changed the exit code: $RC"
+grep -qF "svlens conn: warning: --expect '$T/typo_expect.yaml': 'forbidden' entry #1 'from' pattern '*.u_prod.o_vlid' matched no ports, so the rule can never fail" \
+    "$T/err" || fail "no forbidden-typo warning: $(cat "$T/err")"
+if grep -qF "'to' pattern" "$T/err"; then fail "forbidden typo: the matching 'to' side was warned about"; fi
+printf 'forbidden:\n  - from: "*.u_prod.o_valid"\n    to: "*.u_cons.*"\n' >"$T/hit_expect.yaml"
+run "$SV" --top $TOP --format json -o "$T/hit_expect" --expect "$T/hit_expect.yaml"
+[ "$RC" -eq 4 ] || fail "matching forbidden rule: exit $RC, want 4"
+if grep -q "matched no ports" "$T/err"; then fail "matching forbidden rule was warned about"; fi
+
+# --- each built-in convention rule is its own SARIF rule (rs-07) -------------
+printf 'module leaf(input logic data, output logic res); assign res = data; endmodule\n' >"$T/rules.sv"
+printf 'module rtop(input logic i_a, output logic o_b); leaf core0(.data(i_a), .res(o_b)); endmodule\n' >>"$T/rules.sv"
+run "$T/rules.sv" --top rtop --check-convention --format json -o "$T/rules"
+json "$T/rules/connect_report.json" \
+    "sorted(i.get('rule_id') for i in r['issues']) == ['input_naming', 'instance_prefix', 'output_naming']"
+# The instance-naming finding points at the instance (N8).
+json "$T/rules/connect_report.json" \
+    "[(i.get('file', '').endswith('rules.sv'), i.get('line')) for i in r['issues'] if i['rule_id'] == 'instance_prefix'] == [(True, 2)]"
+python3 scripts/report_convert.py --conn "$T/rules/connect_report.json" --format sarif --output "$T/rules.sarif"
+json "$T/rules.sarif" "[x['id'] for x in r['runs'][0]['tool']['driver']['rules']] == \
+['CONN/input_naming', 'CONN/instance_prefix', 'CONN/output_naming']"
+
+# --- require_sized_literals also checks nonblocking and compound assignments (N5)
+cat >"$T/lit.sv" <<'SV'
+module lit(input logic clk_i, input logic [7:0] a_i, output logic [7:0] b_q, c_q, d_o, e_o);
+  always_ff @(posedge clk_i) b_q <= a_i + 4;
+  always_ff @(posedge clk_i) c_q <= a_i + 8'd4;
+  always_comb begin d_o = a_i; d_o += 3; end
+  always_comb e_o = a_i + 7;
+SV
+printf 'endmodule\n' >>"$T/lit.sv"
+printf 'require_sized_literals: true\ninput_prefix: ""\noutput_prefix: ""\n' >"$T/lit.yaml"
+run "$T/lit.sv" --top lit --convention "$T/lit.yaml" --format json -o "$T/lit"
+json "$T/lit/connect_report.json" \
+    "sorted((i['line'], i['detail'].split(\"'\")[1]) for i in r['issues']) == [(2, '4'), (4, '3'), (5, '7')]"
+
+# --- --check-synth: register-file latches are ERRORs, comb latches WARNs (N4) -
+run tests/fixtures/latch_incomplete_comb.sv --top latch_incomplete_comb --check-synth --fail-on error \
+    --format json -o "$T/synth_comb"
+[ "$RC" -eq 0 ] || fail "--check-synth comb latch counted under --fail-on error: exit $RC"
+json "$T/synth_comb/connect_report.json" "[i['severity'] for i in r['issues'] if i['type'] == 'SYNTH_RISK'] == ['WARN']"
+run tests/fixtures/latch_regfile_bug.sv --top latch_regfile_bug --check-synth --fail-on error --format json \
+    -o "$T/synth_rf"
+[ "$RC" -eq 1 ] || fail "--check-synth register-file latch: exit $RC, want 1"
+
 # --- slang pass-through options still work -----------------------------------
 run "$SV" --top $TOP --format table -DUNUSED_DEFINE=1 -I tests/sv
 [ "$RC" -eq 3 ] || fail "slang pass-through: exit $RC, want 3 ($(cat "$T/err"))"
@@ -373,7 +437,8 @@ run --help
 if grep -qi "sv-conncheck" "$T/out"; then fail "legacy name in help"; fi
 for needle in "--fail-on <level>" "--fail-on-diff" "-q, --quiet" "Exit Codes:" "1-254" "255     Error" \
     "Default checks" "Optional checks" "svlens help all" "Docs:" "SV interface/modport ports" "waived_issues" \
-    "EXPECT_FORBIDDEN, SYNTH_RISK" "// svlens: waive <TYPE> path=" "require_sized_literals"; do
+    "EXPECT_FORBIDDEN, SYNTH_RISK" "// svlens: waive <TYPE> path=" "require_sized_literals" \
+    "an incomplete always_comb assignment is a WARN"; do
     grep -qF -- "$needle" "$T/out" || fail "help lacks '$needle'"
 done
 

@@ -40,6 +40,22 @@ void printConnWarning(const std::string& message) {
     fmt::print(stderr, "svlens conn: warning: {}\n", message);
 }
 
+namespace {
+
+// True when the glob names at least one port of the design. A pattern
+// that names none is almost always a typo.
+bool patternMatchesPort(const ConnectionGraph& graph, const std::string& pattern) {
+    for (const auto& port : graph.allPorts)
+        if (globMatch(pattern, port.fullPath()))
+            return true;
+    for (const auto& conn : graph.connections)
+        if (globMatch(pattern, conn.source.fullPath()) || globMatch(pattern, conn.dest.fullPath()))
+            return true;
+    return false;
+}
+
+} // namespace
+
 bool loadConnInputs(const ConnCliOptions& opts, ConnInputs& inputs) {
     try {
         std::set<std::string> userRuleIds;
@@ -69,6 +85,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
+    extractor.setRecordPortDependencies(!opts.traceSignal.empty());
     graph = extractor.extract();
 
     if (graph.allPorts.empty())
@@ -96,8 +113,19 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
         runner.addChecker(std::make_unique<ConventionChecker>(*inputs.convention));
     if (inputs.userRules)
         runner.addChecker(std::make_unique<UserChecker>(*inputs.userRules));
-    if (inputs.expect)
+    if (inputs.expect) {
         runner.addChecker(std::make_unique<ExpectChecker>(*inputs.expect));
+        // A forbidden rule passes when nothing matches, so a typo in it
+        // would pass silently; say so, like --trace does.
+        for (size_t i = 0; i < inputs.expect->forbidden.size(); ++i) {
+            const auto& rule = inputs.expect->forbidden[i];
+            for (const auto& [key, pattern] : {std::pair{"from", &rule.from}, std::pair{"to", &rule.to}})
+                if (!patternMatchesPort(graph, *pattern))
+                    printConnWarning(fmt::format("--expect '{}': 'forbidden' entry #{} '{}' pattern '{}' matched "
+                                                 "no ports, so the rule can never fail",
+                                                 opts.expectFile, i + 1, key, *pattern));
+        }
+    }
 
     return runner.runAll(graph);
 }
@@ -258,19 +286,9 @@ void runConnSignalTrace(const ConnCliOptions& opts, const ReportData& data) {
     if (opts.traceSignal.empty())
         return;
 
-    // A pattern that names no port is almost always a typo; say so instead
-    // of printing the same "(no connections found)" a real leaf port gets.
-    bool matchesPort = false;
-    for (const auto& port : data.graph.allPorts)
-        if ((matchesPort = globMatch(opts.traceSignal, port.fullPath())))
-            break;
-    for (const auto& conn : data.graph.connections) {
-        if (matchesPort)
-            break;
-        matchesPort = globMatch(opts.traceSignal, conn.source.fullPath()) ||
-                      globMatch(opts.traceSignal, conn.dest.fullPath());
-    }
-    if (!matchesPort) {
+    // Say so instead of printing the same "(no connections found)" a real
+    // leaf port gets.
+    if (!patternMatchesPort(data.graph, opts.traceSignal)) {
         printConnWarning(fmt::format("--trace pattern '{}' matched no ports", opts.traceSignal));
         fmt::print("\n=== Trace: {} ===\n  (pattern matched no ports)\n", opts.traceSignal);
         return;

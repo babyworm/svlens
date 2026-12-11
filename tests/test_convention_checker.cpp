@@ -2,10 +2,12 @@
 #include "ConventionChecker.h"
 #include "TestUtils.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <unistd.h>
 
 using namespace connect;
@@ -513,4 +515,54 @@ TEST_CASE("ConventionChecker: instance naming issue is anchored on the instance 
     REQUIRE(issues.size() == 1);
     CHECK(issues[0].subject() == "soc_top.cpu0");
     CHECK(issues[0].detail.find("instance 'cpu0'") != std::string::npos);
+}
+
+TEST_CASE("ConventionChecker: every built-in finding carries its own rule_id", "[convention][rs-07]") {
+    using K = StyleObservation::Kind;
+    ConnectionGraph graph;
+    graph.topModule = "top";
+    graph.allPorts.push_back(makePort("top.cpu0", "Data", ArgumentDirection::In));    // instance, case, input
+    graph.allPorts.push_back(makePort("top.cpu0", "valid_n", ArgumentDirection::In)); // active-low
+    graph.allPorts.push_back(makePort("top.cpu0", "res_1", ArgumentDirection::Out));  // digit suffix, output
+    graph.allPorts.push_back(makePort("top.cpu0", "pad", ArgumentDirection::InOut));  // inout suffix
+    graph.parameters.push_back({"top.cpu0", "width", {}});
+    graph.typedefs.push_back({"top.cpu0", "state", {}});
+    const K kinds[] = {K::LegacyAlwaysBlock,  K::AnonymousEnum,     K::UnnamedGenerateBlock,
+                       K::ParameterNameViolation, K::TypedefSuffixViolation, K::ResetPolarityBad,
+                       K::MissingDSuffix,     K::WildcardPortConnection, K::BareIntegerLiteral,
+                       K::MissingQSuffix,     K::BannedStateType,   K::MissingCaseDefault,
+                       K::MissingUniqueCase,  K::LineTooLong,       K::HardTab,
+                       K::TrailingWhitespace, K::MultipleModulesPerFile, K::FileNameMismatch};
+    for (const auto kind : kinds)
+        graph.styleObservations.push_back(styleObs(kind, "top.cpu0", "x", 3));
+
+    ConventionRules rules;
+    rules.clockPattern = "(";  // invalid: reported once under its key
+    rules.activeLowSuffix = "_n";
+    rules.lowercasePortNames = true;
+    rules.rejectDigitOnlySuffix = true;
+    rules.inoutSuffixes = {"_io"};
+    rules.parameterCasePattern = "[A-Z_]+";
+    rules.typedefSuffixPattern = "_t$";
+    rules.regOutputSuffix = "_q";
+    rules.combInputSuffix = "_d";
+    rules.requireSizedLiterals = rules.prohibitLegacyAlways = rules.prohibitAnonymousEnums = true;
+    rules.prohibitTwoStateTypes = rules.requireNamedGenerateBlocks = rules.enforceResetStyle = true;
+    rules.requireUniqueCase = rules.requireCaseDefault = rules.prohibitWildcardPortConnections = true;
+    rules.maxLineLength = 80;
+    rules.prohibitHardTabs = rules.prohibitTrailingWhitespace = true;
+    rules.prohibitMultipleModulesPerFile = rules.enforceFileModuleMatch = true;
+
+    const auto& known = conventionRuleIds();
+    std::set<std::string> seen;
+    for (const auto& issue : ConventionChecker(rules).check(graph)) {
+        INFO(issue.detail);
+        CHECK(issue.type == Issue::Type::CONVENTION);
+        CHECK(std::find(known.begin(), known.end(), issue.ruleId) != known.end());
+        seen.insert(issue.ruleId);
+    }
+    // Every id is reachable; reset_pattern only reports a bad regex, as clock_pattern does here.
+    std::set<std::string> expected(known.begin(), known.end());
+    expected.erase("reset_pattern");
+    CHECK(seen == expected);
 }

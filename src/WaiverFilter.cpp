@@ -1,4 +1,5 @@
 #include "WaiverFilter.h"
+#include "ConventionChecker.h"
 #include "GlobUtil.h"
 #include "InlineWaiver.h"
 #include <algorithm>
@@ -76,12 +77,15 @@ WaiverFilter::WaiverFilter(const std::string& yamlPath, const std::set<std::stri
         if (rule.pattern.empty() && rule.source.empty())
             badWaiver(yamlPath, where + " needs a 'pattern' or 'source'");
         const auto& builtins = Issue::allTypeNames();
-        const bool knownType = rule.type == "*" ||
-                               std::find(builtins.begin(), builtins.end(), rule.type) != builtins.end() ||
-                               userRuleIds.contains(rule.type);
+        const auto& conventionIds = conventionRuleIds();
+        const bool knownType =
+            rule.type == "*" || std::find(builtins.begin(), builtins.end(), rule.type) != builtins.end() ||
+            std::find(conventionIds.begin(), conventionIds.end(), rule.type) != conventionIds.end() ||
+            userRuleIds.contains(rule.type);
         if (!knownType)
             badWaiver(yamlPath, fmt::format("{} has unknown type '{}' (use '*', a built-in issue type such as "
-                                            "DANGLING_OUTPUT, or a --user-rules checker id)",
+                                            "DANGLING_OUTPUT, a convention rule id such as input_naming, or a "
+                                            "--user-rules checker id)",
                                             where, rule.type));
         rules_.push_back(std::move(rule));
     }
@@ -91,10 +95,12 @@ WaiverFilter::WaiverResult WaiverFilter::apply(const std::vector<Issue>& issues,
                                                const slang::SourceManager* sourceManager) const {
     WaiverResult result;
     svlens::InlineWaiver inlineWaiver;
+    std::vector<bool> used(rules_.size(), false);
 
     for (auto issue : issues) {
         const std::string subject = issue.subject();
-        for (auto& rule : rules_) {
+        for (size_t r = 0; r < rules_.size(); ++r) {
+            const auto& rule = rules_[r];
             bool typeMatch = (rule.type == "*") || (rule.type == Issue::typeToString(issue.type)) ||
                              (!issue.ruleId.empty() && rule.type == issue.ruleId);
             bool pathMatch;
@@ -102,7 +108,10 @@ WaiverFilter::WaiverResult WaiverFilter::apply(const std::vector<Issue>& issues,
                 pathMatch = (subject == rule.source);
             else
                 pathMatch = globMatch(rule.pattern, subject);
-            if (typeMatch && pathMatch) {
+            if (!typeMatch || !pathMatch)
+                continue;
+            used[r] = true;
+            if (!issue.waiver)
                 issue.waiver = WaiverRef{.kind = "yaml",
                                          .file = file_,
                                          .index = rule.index,
@@ -112,8 +121,6 @@ WaiverFilter::WaiverResult WaiverFilter::apply(const std::vector<Issue>& issues,
                                          .reason = rule.reason,
                                          .owner = rule.owner,
                                          .date = rule.date};
-                break;
-            }
         }
         if (!issue.waiver) {
             const auto match = inlineWaiver.find(
@@ -131,6 +138,20 @@ WaiverFilter::WaiverResult WaiverFilter::apply(const std::vector<Issue>& issues,
             result.waived.push_back(std::move(issue));
         else
             result.active.push_back(std::move(issue));
+    }
+    for (size_t r = 0; r < rules_.size(); ++r) {
+        if (used[r])
+            continue;
+        const auto& rule = rules_[r];
+        result.unused.push_back(WaiverRef{.kind = "yaml",
+                                          .file = file_,
+                                          .index = rule.index,
+                                          .id = rule.id,
+                                          .match = rule.source.empty() ? rule.pattern : rule.source,
+                                          .type = rule.type,
+                                          .reason = rule.reason,
+                                          .owner = rule.owner,
+                                          .date = rule.date});
     }
     return result;
 }

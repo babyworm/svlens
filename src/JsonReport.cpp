@@ -78,6 +78,26 @@ IssueLocation locate(const Issue& issue, const ReportData& data) {
     return loc;
 }
 
+void writeWaiver(std::ostream& out, const WaiverRef& w) {
+    out << "{";
+    out << fmt::format("\"kind\": \"{}\"", escapeJson(w.kind));
+    out << fmt::format(", \"file\": \"{}\"", escapeJson(relativeToCwd(w.file)));
+    if (w.line)
+        out << fmt::format(", \"line\": {}", w.line);
+    if (w.index)
+        out << fmt::format(", \"index\": {}", w.index);
+    if (!w.id.empty())
+        out << fmt::format(", \"id\": \"{}\"", escapeJson(w.id));
+    out << fmt::format(", \"type\": \"{}\"", escapeJson(w.type));
+    out << fmt::format(", \"match\": \"{}\"", escapeJson(w.match));
+    out << fmt::format(", \"reason\": \"{}\"", escapeJson(w.reason));
+    if (!w.owner.empty())
+        out << fmt::format(", \"owner\": \"{}\"", escapeJson(w.owner));
+    if (!w.date.empty())
+        out << fmt::format(", \"date\": \"{}\"", escapeJson(w.date));
+    out << "}";
+}
+
 void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     out << "    {\n";
     out << fmt::format("      \"type\": \"{}\",\n", Issue::typeToString(issue.type));
@@ -110,25 +130,9 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
         out << fmt::format(",\n      \"column\": {}", loc.column);
 
     if (issue.waiver) {
-        const auto& w = *issue.waiver;
         out << ",\n      \"waived\": true";
-        out << ",\n      \"waiver\": {";
-        out << fmt::format("\"kind\": \"{}\"", escapeJson(w.kind));
-        out << fmt::format(", \"file\": \"{}\"", escapeJson(relativeToCwd(w.file)));
-        if (w.line)
-            out << fmt::format(", \"line\": {}", w.line);
-        if (w.index)
-            out << fmt::format(", \"index\": {}", w.index);
-        if (!w.id.empty())
-            out << fmt::format(", \"id\": \"{}\"", escapeJson(w.id));
-        out << fmt::format(", \"type\": \"{}\"", escapeJson(w.type));
-        out << fmt::format(", \"match\": \"{}\"", escapeJson(w.match));
-        out << fmt::format(", \"reason\": \"{}\"", escapeJson(w.reason));
-        if (!w.owner.empty())
-            out << fmt::format(", \"owner\": \"{}\"", escapeJson(w.owner));
-        if (!w.date.empty())
-            out << fmt::format(", \"date\": \"{}\"", escapeJson(w.date));
-        out << "}";
+        out << ",\n      \"waiver\": ";
+        writeWaiver(out, *issue.waiver);
     }
     out << "\n    }";
 }
@@ -279,6 +283,12 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
     // ones are kept with their waiver provenance for re-review.
     writeIssueArray(out, "issues", data.active, data);
     writeIssueArray(out, "waived_issues", data.waived, data);
+    out << "  \"unused_waivers\": [";
+    for (size_t i = 0; i < data.unusedWaivers.size(); ++i) {
+        out << (i ? ",\n    " : "\n    ");
+        writeWaiver(out, data.unusedWaivers[i]);
+    }
+    out << (data.unusedWaivers.empty() ? "],\n" : "\n  ],\n");
 
     // Analysis (optional)
     if (data.analysis.has_value()) {

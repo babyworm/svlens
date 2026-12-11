@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace connect {
@@ -590,7 +591,46 @@ bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules)
     return false;
 }
 
+// The rule_id of a style observation: the key styleRuleEnabled reads.
+const char* styleRuleId(StyleObservation::Kind kind) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+        case K::LegacyAlwaysBlock:      return "prohibit_legacy_always";
+        case K::AnonymousEnum:          return "prohibit_anonymous_enums";
+        case K::UnnamedGenerateBlock:   return "require_named_generate_blocks";
+        case K::ParameterNameViolation: return "parameter_case_pattern";
+        case K::TypedefSuffixViolation: return "typedef_suffix_pattern";
+        case K::ResetPolarityBad:       return "enforce_reset_style";
+        case K::MissingDSuffix:         return "comb_input_suffix";
+        case K::WildcardPortConnection: return "prohibit_wildcard_port_connections";
+        case K::BareIntegerLiteral:     return "require_sized_literals";
+        case K::MissingQSuffix:         return "reg_output_suffix";
+        case K::BannedStateType:        return "prohibit_two_state_types";
+        case K::MissingCaseDefault:     return "require_case_default";
+        case K::MissingUniqueCase:      return "require_unique_case";
+        case K::LineTooLong:            return "max_line_length";
+        case K::HardTab:                return "prohibit_hard_tabs";
+        case K::TrailingWhitespace:     return "prohibit_trailing_whitespace";
+        case K::MultipleModulesPerFile: return "prohibit_multiple_modules_per_file";
+        case K::FileNameMismatch:       return "enforce_file_module_match";
+    }
+    return "";
+}
+
 } // namespace
+
+const std::vector<std::string>& conventionRuleIds() {
+    static const std::vector<std::string> ids = {
+        "input_naming", "output_naming", "inout_suffix", "instance_prefix", "lowercase_port_names",
+        "active_low_suffix", "reject_digit_only_suffix", "clock_pattern", "reset_pattern",
+        "parameter_case_pattern", "typedef_suffix_pattern", "prohibit_legacy_always", "prohibit_anonymous_enums",
+        "require_named_generate_blocks", "enforce_reset_style", "comb_input_suffix",
+        "prohibit_wildcard_port_connections", "require_sized_literals", "reg_output_suffix",
+        "prohibit_two_state_types", "require_case_default", "require_unique_case", "max_line_length",
+        "prohibit_hard_tabs", "prohibit_trailing_whitespace", "prohibit_multiple_modules_per_file",
+        "enforce_file_module_match"};
+    return ids;
+}
 
 ConventionRules loadConventionRules(const std::string& yamlPath) {
     // yaml-cpp throws on malformed/adversarial YAML (deep nesting, anchor
@@ -721,6 +761,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
+            issue.ruleId = label;
             issue.detail = fmt::format("convention rule '{}' rejected (length {} or "
                                        "nested-quantifier ReDoS signature) -- skipping",
                                        label, pattern.size());
@@ -734,6 +775,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
+            issue.ruleId = label;
             issue.detail = fmt::format(
                 "convention rule '{}' has invalid regex '{}': {}",
                 label, pattern, e.what());
@@ -760,6 +802,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "lowercase_port_names";
                     issue.detail = fmt::format(
                         "port '{}' is not lowercase (lowRISC-style requires "
                         "snake_case)", port.portName);
@@ -785,6 +828,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
             issue.port = port;
+            issue.ruleId = "active_low_suffix";
             issue.detail = fmt::format(
                 "input port '{}' has active-low suffix '{}' but does not "
                 "match the configured reset/clock pattern -- verify intent",
@@ -812,6 +856,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "reject_digit_only_suffix";
                     issue.detail = fmt::format(
                         "port '{}' has `_<digit>` suffix (lowRISC prohibits "
                         "this; use `_q2`/`_q3` for pipeline stages)",
@@ -869,6 +914,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 issue.type = Issue::Type::CONVENTION;
                 issue.severity = Issue::Severity::INFO;
                 issue.port = port;
+                issue.ruleId = "input_naming";
                 issue.detail = fmt::format(
                     "input port '{}' does not follow naming convention ({})",
                     port.portName, contract);
@@ -882,6 +928,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 issue.type = Issue::Type::CONVENTION;
                 issue.severity = Issue::Severity::INFO;
                 issue.port = port;
+                issue.ruleId = "output_naming";
                 issue.detail = fmt::format(
                     "output port '{}' does not follow naming convention ({})",
                     port.portName, contract);
@@ -908,6 +955,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "inout_suffix";
                     issue.detail = fmt::format(
                         "inout port '{}' does not follow naming convention "
                         "(expected suffix {})",
@@ -922,6 +970,10 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
     // module path because the top is the user-named DUT, not an
     // instantiation site subject to the `u_` prefix rule.
     std::set<std::string> checkedInstances;
+    std::unordered_map<std::string, slang::SourceLocation> instanceLocations; // "<parent>.<inst>" -> location
+    if (!rules_.instancePrefix.empty())
+        for (const auto& inst : graph.instances)
+            instanceLocations.emplace(inst.scopePath + "." + inst.name, inst.location);
     for (auto& port : graph.allPorts) {
         const auto& path = port.instancePath;
         if (checkedInstances.contains(path))
@@ -947,12 +999,9 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             issue.port.instancePath = dotPos != std::string::npos ? path.substr(0, dotPos) : std::string{};
             issue.port.portName = instName;
             issue.port.direction = port.direction;
-            for (const auto& inst : graph.instances) {
-                if (inst.scopePath == issue.port.instancePath && inst.name == instName) {
-                    issue.port.location = inst.location;
-                    break;
-                }
-            }
+            if (const auto it = instanceLocations.find(path); it != instanceLocations.end())
+                issue.port.location = it->second;
+            issue.ruleId = "instance_prefix";
             issue.detail = fmt::format(
                 "instance '{}' does not follow naming convention (expected prefix '{}')",
                 instName, rules_.instancePrefix);
@@ -976,6 +1025,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 p.portName = cap.name;
                 p.location = cap.location;
                 issue.port = std::move(p);
+                issue.ruleId = "parameter_case_pattern";
                 issue.detail = fmt::format(
                     "parameter '{}' does not follow naming convention "
                     "(expected pattern '{}')",
@@ -1000,6 +1050,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 p.portName = cap.name;
                 p.location = cap.location;
                 issue.port = std::move(p);
+                issue.ruleId = "typedef_suffix_pattern";
                 issue.detail = fmt::format(
                     "typedef '{}' does not follow naming convention "
                     "(expected suffix pattern '{}')",
@@ -1034,6 +1085,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             issue.port.instancePath = obs.scopePath;
             issue.port.portName = obs.name.empty() ? std::string("<no-name>") : obs.name;
         }
+        issue.ruleId = styleRuleId(obs.kind);
         issue.detail = obs.detail;
         // Propagate line/column so JSON consumers get structured
         // fields instead of having to regex-parse detail.

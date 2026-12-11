@@ -2,6 +2,7 @@
 #include "StyleReachability.h"
 
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxFacts.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceLocation.h>
@@ -82,10 +83,11 @@ static bool isInRtlContext(const slang::syntax::SyntaxNode& node) {
     using slang::syntax::SyntaxKind;
     const slang::syntax::SyntaxNode* cur = node.parent;
     for (int depth = 0; depth < kAncestorWalkDepth && cur; ++depth, cur = cur->parent) {
+        // `=`, `<=` (nonblocking) and the compound forms such as `+=`.
+        if (slang::syntax::SyntaxFacts::isAssignmentOperator(cur->kind))
+            return true;
         switch (cur->kind) {
             case SyntaxKind::ContinuousAssign:
-                return true;
-            case SyntaxKind::AssignmentExpression:
                 return true;
             case SyntaxKind::NamedPortConnection:
             case SyntaxKind::OrderedPortConnection:

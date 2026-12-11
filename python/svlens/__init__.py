@@ -140,21 +140,45 @@ def _report_paths(mode: str, root: Path) -> dict[str, Path]:
     return {mode: root / _REPORT_NAMES[mode]}
 
 
-def _remove_previous_reports(mode: str, reports: dict[str, Path]) -> None:
+def _names_file(args: Sequence[str], path: Path) -> bool:
+    """True when an argument ("x" or "--opt=x") names the existing file path."""
+    for arg in args:
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        with contextlib.suppress(OSError, ValueError):
+            if os.path.samefile(value, path):
+                return True
+    return False
+
+
+def _file_state(path: Path) -> tuple[int, int, int, int]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _remove_previous_reports(mode: str, reports: dict[str, Path],
+                             args: Sequence[str]) -> dict[Path, tuple]:
     """Delete reports an earlier run left in output_dir.
 
     Otherwise a run that fails without writing a report (for example an svlens
     that still exits 1 on an elaboration error) would hand back the earlier
-    run's report as if it were this run's result.
+    run's report as if it were this run's result. A report that args name as
+    an input (a --baseline from the last run) is kept instead; its state is
+    returned so the caller can tell whether this run rewrote it.
     """
+    kept = {}
     for path in reports.values():
-        if path.is_file() or path.is_symlink():
-            try:
-                path.unlink()
-            except OSError as error:
-                raise SvlensError(f"svlens {mode}: cannot remove the previous report "
-                                  f"{path} from output_dir: {error.strerror or error}"
-                                  ) from error
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        if _names_file(args, path):
+            kept[path] = _file_state(path)
+            continue
+        try:
+            path.unlink()
+        except OSError as error:
+            raise SvlensError(f"svlens {mode}: cannot remove the previous report "
+                              f"{path} from output_dir: {error.strerror or error}"
+                              ) from error
+    return kept
 
 
 def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
@@ -174,8 +198,7 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
     with directory as location:
         root = Path(location)
         reports = _report_paths(mode, root)
-        if output_dir is not None:
-            _remove_previous_reports(mode, reports)
+        inputs = {} if output_dir is None else _remove_previous_reports(mode, reports, extra)
         command = [executable, mode, "--top", top, "-o", str(root)]
         if mode == "all":
             command += ["--conn-format", "json", "--cdc-format", "json"]
@@ -197,7 +220,8 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
             raise _failure(mode, process, command,
                            f"failed (exit {TOOL_ERROR_EXIT})")
 
-        missing = [str(path) for path in reports.values() if not path.is_file()]
+        missing = [str(path) for path in reports.values() if not path.is_file()
+                   or (path in inputs and _file_state(path) == inputs[path])]
         if missing:
             raise _failure(mode, process, command,
                            f"exited {process.returncode} without writing "

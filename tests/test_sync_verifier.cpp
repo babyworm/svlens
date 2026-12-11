@@ -295,10 +295,9 @@ TEST_CASE("SyncVerifier: findNextFF follows chain not data consumer", "[sync]") 
     CHECK(found_synced_not_three);
 }
 
-TEST_CASE("SyncVerifier: gray code via SyncVerifier pipeline", "[sync]") {
-    // Gray code detection requires >= 3 individual crossings with the same
-    // signal prefix. Use separate single-bit FFs to generate enough crossings.
-    // Avoid ptr/addr/fifo naming to not trigger AsyncFIFO classification.
+TEST_CASE("SyncVerifier: gray names alone are not a gray code", "[sync][gray]") {
+    // Four independent input bits share a "gray_enc_" prefix but nothing
+    // encodes them: the label must come from the encoding, not the name.
     auto compilation = compileSV(R"(
         module gray_sync (
             input  logic clk_a, clk_b, rst_n,
@@ -344,15 +343,40 @@ TEST_CASE("SyncVerifier: gray code via SyncVerifier pipeline", "[sync]") {
     bool has_crossings = !pipeline.crossings.empty();
     CHECK(has_crossings);
 
-    // Gray code detection groups multi-bit crossings with same prefix.
-    // With 4 individual signals sharing "gray_enc_" prefix, the detector
-    // should classify them as GrayCode (not AsyncFIFO since no ptr/addr name).
-    bool found_gray = false;
     for (auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::GrayCode)
-            found_gray = true;
+        CHECK(c.sync_type != SyncType::GrayCode);
+        CHECK(c.sync_type != SyncType::AsyncFIFO);
     }
-    CHECK(found_gray);
+}
+
+TEST_CASE("SyncVerifier: a binary-to-gray register synced bit by bit is gray_code", "[sync][gray]") {
+    // cnt_q loads bnext ^ (bnext >> 1) through a continuous assignment; its
+    // name says nothing about gray. Its bits cross one by one.
+    auto compilation = compileSV(R"(
+        module gray_bits (input logic clk_a, clk_b, rst_n, inc, output logic [3:0] q);
+            logic [3:0] bin, bnext, cnt_q, cnext, s1, s2;
+            assign bnext = bin + inc;
+            assign cnext = bnext ^ (bnext >> 1);
+            always_ff @(posedge clk_a or negedge rst_n)
+                if (!rst_n) begin bin <= '0; cnt_q <= '0; end
+                else begin bin <= bnext; cnt_q <= cnext; end
+            for (genvar i = 0; i < 4; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= cnt_q[i]; s2[i] <= s1[i]; end
+            end
+            assign q = s2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (auto& c : pipeline.crossings) {
+        CHECK(c.sync_type == SyncType::GrayCode);
+        CHECK(c.category == ViolationCategory::Info);
+        CHECK(c.rule == "Ac_cdc01");
+        CHECK(c.recommendation == "Gray code synchronizer detected.");
+    }
 }
 
 TEST_CASE("SyncVerifier: 2-FF sync detected as TwoFF", "[sync]") {

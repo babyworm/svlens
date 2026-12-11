@@ -46,50 +46,34 @@ struct FullPipeline {
 // =============================================================================
 
 TEST_CASE("AsyncFIFO: gray-coded FIFO pointer detected", "[sync][fifo]") {
+    // A Cummings-style write pointer: wr_ptr loads the gray conversion of the
+    // next binary value, and its bits cross on separate 2-FF synchronizers.
     auto compilation = compileSV(R"(
-        module fifo_sync (input logic clk_wr, clk_rd, rst_n);
-            logic wr_ptr_0, wr_ptr_1, wr_ptr_2;
-            logic sync1_0, sync2_0;
-            logic sync1_1, sync2_1;
-            logic sync1_2, sync2_2;
-
+        module fifo_sync (input logic clk_wr, clk_rd, rst_n, inc, output logic [2:0] q);
+            logic [2:0] wr_bin, wr_ptr, s1, s2;
+            wire  [2:0] wr_bin_next = wr_bin + inc;
             always_ff @(posedge clk_wr or negedge rst_n)
-                if (!rst_n) begin
-                    wr_ptr_0 <= 0; wr_ptr_1 <= 0; wr_ptr_2 <= 0;
-                end else begin
-                    wr_ptr_0 <= ~wr_ptr_0;
-                    wr_ptr_1 <= wr_ptr_0;
-                    wr_ptr_2 <= wr_ptr_1;
+                if (!rst_n) begin wr_bin <= '0; wr_ptr <= '0; end
+                else begin
+                    wr_bin <= wr_bin_next;
+                    wr_ptr <= (wr_bin_next >> 1) ^ wr_bin_next;
                 end
-
-            always_ff @(posedge clk_rd or negedge rst_n)
-                if (!rst_n) begin
-                    sync1_0 <= 0; sync2_0 <= 0;
-                    sync1_1 <= 0; sync2_1 <= 0;
-                    sync1_2 <= 0; sync2_2 <= 0;
-                end else begin
-                    sync1_0 <= wr_ptr_0; sync2_0 <= sync1_0;
-                    sync1_1 <= wr_ptr_1; sync2_1 <= sync1_1;
-                    sync1_2 <= wr_ptr_2; sync2_2 <= sync1_2;
-                end
+            for (genvar i = 0; i < 3; i++) begin : g_sync
+                always_ff @(posedge clk_rd) begin s1[i] <= wr_ptr[i]; s2[i] <= s1[i]; end
+            end
+            assign q = s2;
         endmodule
     )");
 
     FullPipeline pipeline;
     pipeline.run(*compilation);
 
-    REQUIRE(!pipeline.crossings.empty());
-
-    int fifo_count = 0;
-    int gray_count = 0;
+    REQUIRE(pipeline.crossings.size() == 3);
     for (auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::AsyncFIFO) fifo_count++;
-        if (c.sync_type == SyncType::GrayCode) gray_count++;
+        CHECK(c.sync_type == SyncType::AsyncFIFO);
+        CHECK(c.category == ViolationCategory::Info);
+        CHECK(c.recommendation.find("FIFO") != std::string::npos);
     }
-    // wr_ptr naming should trigger AsyncFIFO instead of GrayCode
-    CHECK((fifo_count >= 3 || gray_count >= 3));
-    if (fifo_count > 0)
-        CHECK(fifo_count >= 3);
 }
 
 TEST_CASE("AsyncFIFO: rd_ptr also detected", "[sync][fifo]") {

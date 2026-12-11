@@ -6,6 +6,7 @@
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/types/Type.h"
 #include "slang/ast/symbols/AttributeSymbol.h"
 #include "slang/ast/TimingControl.h"
@@ -1285,9 +1286,44 @@ static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const 
     return missing == 1 && tailOnly ? static_cast<int>(range.width()) : 0;
 }
 
-// FFNode::twisted_ring for `reg`, written by the block statement `body`
-// whose asynchronous reset is `reset`.
-static bool isTwistedRing(const slang::ast::Statement& body, const AsyncReset* reset, const std::string& var,
+// The writes of a block statement `body` whose asynchronous reset is
+// `reset`: those in the branch that reset selects, and every other one.
+struct ResetSplitWrites {
+    std::vector<AssignInfo> reset;
+    std::vector<AssignInfo> running;
+};
+
+static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const AsyncReset* reset) {
+    ResetSplitWrites writes;
+    const slang::ast::Statement* running = &body;
+    while (running->kind == slang::ast::StatementKind::Block)
+        running = &running->as<slang::ast::BlockStatement>().body;
+    if (reset && running->kind == slang::ast::StatementKind::Conditional) {
+        const auto& cond = running->as<slang::ast::ConditionalStatement>();
+        const auto inReset = cond.conditions.size() == 1 && !cond.conditions[0].pattern
+                                 ? valueWhileReset(*cond.conditions[0].expr, *reset)
+                                 : std::nullopt;
+        if (inReset) {
+            if (const auto* branch = *inReset ? &cond.ifTrue : cond.ifFalse)
+                collectAssignments(*branch, writes.reset);
+            running = *inReset ? cond.ifFalse : &cond.ifTrue;
+        }
+    }
+    if (running)
+        collectAssignments(*running, writes.running);
+    return writes;
+}
+
+// True when `write` sets all of `reg` at once.
+static bool writesWholeRegister(const AssignInfo& write, const slang::ast::VariableSymbol& reg) {
+    return write.target && write.value && write.target->kind == slang::ast::ExpressionKind::NamedValue &&
+           &write.target->as<slang::ast::NamedValueExpression>().symbol == &reg;
+}
+
+// FFNode::twisted_ring for `reg`, from the writes of its block. Only the
+// asynchronous reset branch may load a constant: a synchronous load or clear
+// changes several bits in one clock.
+static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var,
                           const slang::ast::VariableSymbol& reg) {
     using EK = slang::ast::ExpressionKind;
     // The bits of `reg` an expression names, when it is `reg` or a constant select of it.
@@ -1335,43 +1371,102 @@ static bool isTwistedRing(const slang::ast::Statement& body, const AsyncReset* r
             changes += bits[i].value != bits[i - 1].value;
         return changes <= 1;
     };
-    auto writesReg = [&](const AssignInfo& write) {
-        return write.target && write.value && write.target->kind == EK::NamedValue &&
-               &write.target->as<slang::ast::NamedValueExpression>().symbol == &reg;
-    };
-    // Only the asynchronous reset branch may load a constant: a synchronous
-    // load or clear changes several bits in one clock.
-    const slang::ast::Statement* running = &body;
-    while (running->kind == slang::ast::StatementKind::Block)
-        running = &running->as<slang::ast::BlockStatement>().body;
-    std::vector<AssignInfo> resetWrites;
-    if (reset && running->kind == slang::ast::StatementKind::Conditional) {
-        const auto& cond = running->as<slang::ast::ConditionalStatement>();
-        const auto inReset = cond.conditions.size() == 1 && !cond.conditions[0].pattern
-                                 ? valueWhileReset(*cond.conditions[0].expr, *reset)
-                                 : std::nullopt;
-        if (inReset) {
-            if (const auto* branch = *inReset ? &cond.ifTrue : cond.ifFalse)
-                collectAssignments(*branch, resetWrites);
-            running = *inReset ? cond.ifFalse : &cond.ifTrue;
-        }
-    }
     slang::ast::EvalContext eval(reg);
-    for (const auto& write : resetWrites)
-        if (write.lhs_name == var && (!writesReg(write) || !johnsonState(write.value->eval(eval))))
+    for (const auto& write : writes.reset)
+        if (write.lhs_name == var && (!writesWholeRegister(write, reg) || !johnsonState(write.value->eval(eval))))
             return false;
-    std::vector<AssignInfo> writes;
-    if (running)
-        collectAssignments(*running, writes);
     bool steps = false;
-    for (const auto& write : writes) {
+    for (const auto& write : writes.running) {
         if (write.lhs_name != var)
             continue;
-        if (!writesReg(write) || !twistedStep(*write.value))
+        if (!writesWholeRegister(write, reg) || !twistedStep(*write.value))
             return false;
         steps = true;
     }
     return steps;
+}
+
+// FFNode::gray_coded for `reg`, written in `scope`, from the writes of its
+// block. As for a twisted ring, only the asynchronous reset may load a
+// constant.
+static bool isGrayCoded(const ResetSplitWrites& writes, const std::string& var, const slang::ast::VariableSymbol& reg,
+                        const slang::ast::Scope& scope) {
+    using EK = slang::ast::ExpressionKind;
+    slang::ast::EvalContext eval(reg);
+    auto unconverted = [](const slang::ast::Expression& expr) {
+        const slang::ast::Expression* e = &expr;
+        while (e->kind == EK::Conversion) {
+            const auto& operand = e->as<slang::ast::ConversionExpression>().operand();
+            if (!e->type || !operand.type || e->type->getBitWidth() != operand.type->getBitWidth())
+                break;
+            e = &operand;
+        }
+        return e;
+    };
+    auto symbolOf = [&](const slang::ast::Expression& expr) -> const slang::ast::Symbol* {
+        const auto* e = unconverted(expr);
+        return e->kind == EK::NamedValue ? &e->as<slang::ast::NamedValueExpression>().symbol : nullptr;
+    };
+    // b ^ (b >> 1) or (b >> 1) ^ b.
+    auto binaryToGray = [&](const slang::ast::Expression& expr) {
+        const auto* e = unconverted(expr);
+        if (e->kind != EK::BinaryOp || e->as<slang::ast::BinaryExpression>().op != slang::ast::BinaryOperator::BinaryXor)
+            return false;
+        const auto& x = e->as<slang::ast::BinaryExpression>();
+        auto halfOf = [&](const slang::ast::Expression& shifted, const slang::ast::Expression& value) {
+            const auto* s = unconverted(shifted);
+            if (s->kind != EK::BinaryOp)
+                return false;
+            const auto& shift = s->as<slang::ast::BinaryExpression>();
+            const auto amount = shift.right().eval(eval);
+            const auto* b = symbolOf(value);
+            return shift.op == slang::ast::BinaryOperator::LogicalShiftRight && amount.isInteger() &&
+                   amount.integer().as<int64_t>() == 1 && b && b == symbolOf(shift.left());
+        };
+        return halfOf(x.right(), x.left()) || halfOf(x.left(), x.right());
+    };
+    // The conversion itself, or a net or variable that one continuous
+    // assignment in this module drives with it.
+    auto loadsGray = [&](const slang::ast::Expression& value) {
+        if (binaryToGray(value))
+            return true;
+        const auto* symbol = symbolOf(value);
+        if (!symbol)
+            return false;
+        if (symbol->kind == slang::ast::SymbolKind::Net) {
+            if (const auto* init = symbol->as<slang::ast::NetSymbol>().getInitializer())
+                return binaryToGray(*init);
+        }
+        for (const auto* s = &scope; s; s = s->asSymbol().kind == slang::ast::SymbolKind::InstanceBody
+                                                ? nullptr
+                                                : s->asSymbol().getParentScope()) {
+            for (const auto& member : s->members()) {
+                if (member.kind != slang::ast::SymbolKind::ContinuousAssign)
+                    continue;
+                const auto& assign = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
+                if (assign.kind == EK::Assignment &&
+                    symbolOf(assign.as<slang::ast::AssignmentExpression>().left()) == symbol)
+                    return binaryToGray(assign.as<slang::ast::AssignmentExpression>().right());
+            }
+        }
+        return false;
+    };
+    for (const auto& write : writes.reset) {
+        if (write.lhs_name != var)
+            continue;
+        const auto constant = writesWholeRegister(write, reg) ? write.value->eval(eval) : slang::ConstantValue();
+        if (!constant.isInteger() || constant.integer().hasUnknown())
+            return false;
+    }
+    bool loads = false;
+    for (const auto& write : writes.running) {
+        if (write.lhs_name != var)
+            continue;
+        if (!writesWholeRegister(write, reg) || !loadsGray(*write.value))
+            return false;
+        loads = true;
+    }
+    return loads;
 }
 
 // Forward declarations
@@ -1699,11 +1794,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), var_name) !=
                             ff->fanin_signals.end())
                         ff->shift_stages = shiftSynchronizerStages(*varSymbol, scope);
-                    // A twisted ring reads only itself.
-                    ff->twisted_ring = inner_stmt && varSymbol && ff->fanin_signals.size() == 1 &&
-                                       ff->fanin_signals[0] == var_name &&
-                                       isTwistedRing(*inner_stmt, asyncReset ? &*asyncReset : nullptr, var_name,
-                                                     *varSymbol);
+                    // A twisted ring reads only itself, a gray conversion only its binary value or net.
+                    if (inner_stmt && varSymbol && ff->fanin_signals.size() == 1) {
+                        const auto writes = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                        ff->twisted_ring = ff->fanin_signals[0] == var_name && isTwistedRing(writes, var_name, *varSymbol);
+                        ff->gray_coded = !ff->twisted_ring && isGrayCoded(writes, var_name, *varSymbol, scope);
+                    }
 
                     ff_nodes.push_back(std::move(ff));
                 }

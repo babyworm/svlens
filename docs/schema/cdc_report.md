@@ -376,7 +376,17 @@ earlier entry already waived it.
   name) below the top, and no flop chain is recognized inside it. A cell
   whose flops form a visible chain is reported as `two_ff` / `three_ff` /
   `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
-- `gray_code` -- gray-coded multi-bit chain (per-bit shift sync)
+- `gray_code` -- three or more bits of one gray-coded register, each
+  crossing on its own flop chain into the same domain. The register is
+  gray-coded when, outside its asynchronous reset (which may load a
+  constant), every write loads the whole register with a binary-to-gray
+  conversion `b ^ (b >> 1)`, directly or through a net or variable one
+  continuous assignment drives with it. svlens does not check that `b` steps
+  by one; a function call (`bin2gray(b)`), an `always_comb` driver, a
+  synchronous load or clear is not recognized, and a name alone never is.
+  Such a crossing is INFO and not an `Ac_cdc03` / `Ac_cdc04` finding; a
+  gray-coded register synchronized as one bus keeps its flop-chain
+  `sync_type` and is not an `Ac_cdc04` finding either
 - `johnson_counter` -- a synchronized crossing (bit by bit or as one bus)
   from a Johnson (twisted-ring) counter: a register whose every write shifts
   it one place and feeds the bit shifted out back in inverted
@@ -389,8 +399,8 @@ earlier entry already waived it.
 - `mux_sync` -- multiplexer-based synchronizer with synced select
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
 - `handshake` -- 4-phase req/ack handshake pair
-- `async_fifo` -- gray-code asynchronous FIFO with synchronized
-  read/write pointers
+- `async_fifo` -- a `gray_code` crossing whose register name contains
+  `ptr`, `addr` or `fifo` (a FIFO pointer)
 
 ## Out of scope for Phase 1B freeze
 - confidence levels

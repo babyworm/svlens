@@ -87,7 +87,8 @@ private:
     /// Post-processing: check async resets crossing domains without reset sync
     void detectResetSyncIssues();
 
-    /// Post-processing: detect gray-code synchronizer pattern
+    /// Post-processing: crossings of three or more bits of a gray-coded register
+    /// (FFNode::gray_coded) are INFO gray_code, or async_fifo for a pointer name
     void detectGrayCodePattern();
 
     /// Post-processing: detect handshake (req/ack) synchronizer pattern

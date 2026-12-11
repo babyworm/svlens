@@ -592,8 +592,9 @@ void SyncVerifier::analyze() {
         auto src_it = ff_by_path_.find(c.source_signal);
         if (src_it == ff_by_path_.end()) continue;
         if (src_it->second->width < 2) continue;
-        // A Johnson counter changes one bit per clock (detectJohnsonCounter).
-        if (src_it->second->twisted_ring) continue;
+        // A Johnson counter or a gray-coded register changes one bit per
+        // clock (detectJohnsonCounter, detectGrayCodePattern).
+        if (src_it->second->twisted_ring || src_it->second->gray_coded) continue;
         if (looks_like_gray_or_handshake(c.source_signal)) continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -719,7 +720,11 @@ static std::string extractPrefix(const std::string& sig) {
 }
 
 void SyncVerifier::detectGrayCodePattern() {
-    // Group synced crossings by (source_domain, dest_domain) pair
+    // The encoding, not a name, makes a gray code: the source flop loads a
+    // binary-to-gray conversion (FFNode::gray_coded). Its bits change one at
+    // a time, so they may cross on separate synchronizers without a
+    // reconvergence finding. A finding the encoding does not answer stands.
+    // Group those synced crossings by (source_domain, dest_domain) pair
     // Key: source_domain_name + "|" + dest_domain_name
     std::unordered_map<std::string, std::vector<size_t>> domain_pair_crossings;
 
@@ -727,6 +732,10 @@ void SyncVerifier::detectGrayCodePattern() {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
         if (!isFlopChainSync(c.sync_type)) continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03") continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !src->second->gray_coded)
+            continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -772,8 +781,15 @@ void SyncVerifier::detectGrayCodePattern() {
                 : "Gray code synchronizer detected.";
 
             for (auto idx : group_indices) {
-                crossings_[idx].sync_type = type;
-                crossings_[idx].recommendation = rec;
+                auto& c = crossings_[idx];
+                c.sync_type = type;
+                c.category = ViolationCategory::Info;
+                c.severity = Severity::Info;
+                c.rule = "Ac_cdc01";
+                // As in Phase 1, a chain short of --sync-stages keeps its id for enforceRequiredStages.
+                if (!missesRequiredStages(c) && !c.id.starts_with("INFO-"))
+                    c.id = "INFO-" + std::to_string(++info_counter_);
+                c.recommendation = rec;
             }
         }
     }

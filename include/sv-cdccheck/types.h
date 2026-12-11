@@ -188,6 +188,13 @@ struct FFNode {
     // one bit. A binary counter, a synchronous load or clear, a ring built
     // from separate flops or bit writes, and any other write leave it false.
     bool twisted_ring = false;
+    // A gray-coded register: outside its block's asynchronous reset branch
+    // (which may load a constant), every write loads the whole flop with a
+    // binary-to-gray conversion `b ^ (b >> 1)`, directly or through a net or
+    // variable that one continuous assignment in the module drives with it.
+    // svlens does not check that `b` steps by one. A function call
+    // (`bin2gray(b)`), an always_comb driver or any other write leave it false.
+    bool gray_coded = false;
 };
 
 /// Synchronizer type

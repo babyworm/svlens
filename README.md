@@ -512,7 +512,9 @@ forbidden:
 svlens conn -f rtl/filelist.f --top soc_top --expect connectivity_spec.yaml
 ```
 
-A spec with no rule in either list is an error (exit 255).
+A spec with no rule in either list is an error (exit 255). A `forbidden`
+rule whose `from` or `to` pattern matches no port, such as a misspelled port
+name, prints a warning but does not change the exit code.
 
 ### Custom convention rules
 

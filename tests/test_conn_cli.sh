@@ -306,6 +306,18 @@ run "$SV" --top $TOP --format table --trace '*.o_valid'
 if grep -q "matched no ports" "$T/out" "$T/err"; then fail "--trace with a match reported no match"; fi
 grep -qF "mixed_top.u_cons.i_valid" "$T/out" || fail "--trace fan-out missing"
 
+# --- an --expect forbidden pattern that names no port is warned about (N2) ---
+printf 'forbidden:\n  - from: "*.u_prod.o_vlid"\n    to: "*.u_cons.*"\n' >"$T/typo_expect.yaml"
+run "$SV" --top $TOP --format json -o "$T/typo_expect" --expect "$T/typo_expect.yaml"
+[ "$RC" -eq 3 ] || fail "forbidden typo changed the exit code: $RC"
+grep -qF "svlens conn: warning: --expect '$T/typo_expect.yaml': 'forbidden' entry #1 'from' pattern '*.u_prod.o_vlid' matched no ports, so the rule can never fail" \
+    "$T/err" || fail "no forbidden-typo warning: $(cat "$T/err")"
+if grep -qF "'to' pattern" "$T/err"; then fail "forbidden typo: the matching 'to' side was warned about"; fi
+printf 'forbidden:\n  - from: "*.u_prod.o_valid"\n    to: "*.u_cons.*"\n' >"$T/hit_expect.yaml"
+run "$SV" --top $TOP --format json -o "$T/hit_expect" --expect "$T/hit_expect.yaml"
+[ "$RC" -eq 4 ] || fail "matching forbidden rule: exit $RC, want 4"
+if grep -q "matched no ports" "$T/err"; then fail "matching forbidden rule was warned about"; fi
+
 # --- --check-synth: register-file latches are ERRORs, comb latches WARNs (N4) -
 run tests/fixtures/latch_incomplete_comb.sv --top latch_incomplete_comb --check-synth --fail-on error \
     --format json -o "$T/synth_comb"

@@ -489,7 +489,11 @@ severities:
 ### Other inputs
 
 - `--expect <yaml>` takes `expected:` and `forbidden:` lists of `from` / `to`
-  glob pairs. A file with no rule in either list is an error.
+  glob pairs. A file with no rule in either list is an error. A `forbidden`
+  rule whose `from` or `to` pattern matches no port can never fail, so it
+  prints a warning (`svlens conn: warning: --expect '<file>': 'forbidden'
+  entry #N 'from' pattern '...' matched no ports, ...`); the exit code does
+  not change.
 - `--user-rules <yaml>` registers name checkers; see
   [`user-rules.md`](user-rules.md).
 

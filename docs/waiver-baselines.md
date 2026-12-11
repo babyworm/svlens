@@ -210,7 +210,8 @@ waivers:
 ```
 
 - `pattern` is a glob; `source` is an exact locator.
-- `type` is `"*"`, a `--user-rules` checker id, or one of `WIDTH_MISMATCH`,
+- `type` is `"*"`, a `--user-rules` checker id, a built-in convention rule
+  id such as `input_naming`, or one of `WIDTH_MISMATCH`,
   `TYPE_MISMATCH`, `DANGLING_OUTPUT`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`,
   `CONVENTION`, `EXPECT_MISSING`, `EXPECT_FORBIDDEN`, `SYNTH_RISK`.
 - `id`, `owner` and `date` are optional and are copied into the report.

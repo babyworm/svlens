@@ -390,7 +390,7 @@ See [`waiver-baselines.md`](waiver-baselines.md) for the rollout recipe.
 waivers:
   - id: CONN-001                   # optional
     pattern: "soc_top.u_dbg.*"     # glob over the issue's port locator
-    type: DANGLING_OUTPUT          # '*', a --user-rules id, or an issue type
+    type: DANGLING_OUTPUT          # '*', a rule_id, or an issue type
     reason: "debug-only port"      # recommended (optional for conn YAML)
     owner: soc-infra               # optional
     date: "2026-12-10"             # optional
@@ -471,6 +471,14 @@ on a long name, so avoid them. It refuses some safe patterns:
 | `max_line_length` | integer | source-text line length |
 | `prohibit_hard_tabs`, `prohibit_trailing_whitespace` | bool | source-text rules |
 | `prohibit_multiple_modules_per_file`, `enforce_file_module_match` | bool | file / module naming |
+
+Each `CONVENTION` finding has a `rule_id` in `connect_report.json`, so SARIF
+lists every rule separately (`CONN/<rule_id>`). The id is the key above that
+enables the rule, with two exceptions: `input_naming` and `output_naming`
+cover the prefix-or-suffix contract of input and output ports
+(`input_prefix` / `input_suffix`, `output_prefix` / `output_suffix`). A
+`--user-rules` finding has the checker's `id`. A waiver `type` and an inline `// svlens: waive <rule_id>`
+accept these ids.
 
 ### --check-synth
 

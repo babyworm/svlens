@@ -318,6 +318,16 @@ run "$SV" --top $TOP --format json -o "$T/hit_expect" --expect "$T/hit_expect.ya
 [ "$RC" -eq 4 ] || fail "matching forbidden rule: exit $RC, want 4"
 if grep -q "matched no ports" "$T/err"; then fail "matching forbidden rule was warned about"; fi
 
+# --- each built-in convention rule is its own SARIF rule (rs-07) -------------
+printf 'module leaf(input logic data, output logic res); assign res = data; endmodule\n' >"$T/rules.sv"
+printf 'module rtop(input logic i_a, output logic o_b); leaf core0(.data(i_a), .res(o_b)); endmodule\n' >>"$T/rules.sv"
+run "$T/rules.sv" --top rtop --check-convention --format json -o "$T/rules"
+json "$T/rules/connect_report.json" \
+    "sorted(i.get('rule_id') for i in r['issues']) == ['input_naming', 'instance_prefix', 'output_naming']"
+python3 scripts/report_convert.py --conn "$T/rules/connect_report.json" --format sarif --output "$T/rules.sarif"
+json "$T/rules.sarif" "[x['id'] for x in r['runs'][0]['tool']['driver']['rules']] == \
+['CONN/input_naming', 'CONN/instance_prefix', 'CONN/output_naming']"
+
 # --- --check-synth: register-file latches are ERRORs, comb latches WARNs (N4) -
 run tests/fixtures/latch_incomplete_comb.sv --top latch_incomplete_comb --check-synth --fail-on error \
     --format json -o "$T/synth_comb"

@@ -84,6 +84,11 @@ struct ConventionRules {
 // missing or malformed file, an unknown key, or a value of the wrong type.
 ConventionRules loadConventionRules(const std::string& yamlPath);
 
+// Every rule_id a built-in convention finding carries: the convention YAML
+// key that enables the rule, or input_naming / output_naming for the
+// prefix-or-suffix contract of input and output ports.
+const std::vector<std::string>& conventionRuleIds();
+
 class ConventionChecker : public IChecker {
 public:
     ConventionChecker() = default;

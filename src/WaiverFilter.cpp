@@ -1,4 +1,5 @@
 #include "WaiverFilter.h"
+#include "ConventionChecker.h"
 #include "GlobUtil.h"
 #include "InlineWaiver.h"
 #include <algorithm>
@@ -76,12 +77,15 @@ WaiverFilter::WaiverFilter(const std::string& yamlPath, const std::set<std::stri
         if (rule.pattern.empty() && rule.source.empty())
             badWaiver(yamlPath, where + " needs a 'pattern' or 'source'");
         const auto& builtins = Issue::allTypeNames();
-        const bool knownType = rule.type == "*" ||
-                               std::find(builtins.begin(), builtins.end(), rule.type) != builtins.end() ||
-                               userRuleIds.contains(rule.type);
+        const auto& conventionIds = conventionRuleIds();
+        const bool knownType =
+            rule.type == "*" || std::find(builtins.begin(), builtins.end(), rule.type) != builtins.end() ||
+            std::find(conventionIds.begin(), conventionIds.end(), rule.type) != conventionIds.end() ||
+            userRuleIds.contains(rule.type);
         if (!knownType)
             badWaiver(yamlPath, fmt::format("{} has unknown type '{}' (use '*', a built-in issue type such as "
-                                            "DANGLING_OUTPUT, or a --user-rules checker id)",
+                                            "DANGLING_OUTPUT, a convention rule id such as input_naming, or a "
+                                            "--user-rules checker id)",
                                             where, rule.type));
         rules_.push_back(std::move(rule));
     }

@@ -36,7 +36,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
   `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
   `EXPECT_FORBIDDEN`, or `SYNTH_RISK`
-- optional `rule_id` (user-defined checker identifier)
+- optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
+  `--user-rules` checker id, or a built-in convention rule id (see
+  [`cli-help.md`](../cli-help.md#convention-rules)). Each built-in
+  `CONVENTION` finding has one since v0.4.0.
 - `severity` -- `ERROR`, `WARN`, or `INFO`
 - `port` -- the issue's locator: a hierarchical port path, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`

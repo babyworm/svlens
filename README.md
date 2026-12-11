@@ -236,6 +236,9 @@ svlens conn -f rtl/filelist.f --top soc_top --no-check-dangling --waiver waivers
 # Protocol and convention checking
 svlens conn -f rtl/filelist.f --top soc_top --check-protocol --check-convention
 
+# Latch inference: register-file latches are ERRORs, incomplete always_comb assignments WARNs
+svlens conn -f rtl/filelist.f --top soc_top --check-synth --fail-on error
+
 # Ignore intentional NC / tie-off ports
 svlens conn -f rtl/filelist.f --top soc_top --ignore-nc --ignore-tie-off
 

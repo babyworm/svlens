@@ -306,6 +306,15 @@ run "$SV" --top $TOP --format table --trace '*.o_valid'
 if grep -q "matched no ports" "$T/out" "$T/err"; then fail "--trace with a match reported no match"; fi
 grep -qF "mixed_top.u_cons.i_valid" "$T/out" || fail "--trace fan-out missing"
 
+# --- --check-synth: register-file latches are ERRORs, comb latches WARNs (N4) -
+run tests/fixtures/latch_incomplete_comb.sv --top latch_incomplete_comb --check-synth --fail-on error \
+    --format json -o "$T/synth_comb"
+[ "$RC" -eq 0 ] || fail "--check-synth comb latch counted under --fail-on error: exit $RC"
+json "$T/synth_comb/connect_report.json" "[i['severity'] for i in r['issues'] if i['type'] == 'SYNTH_RISK'] == ['WARN']"
+run tests/fixtures/latch_regfile_bug.sv --top latch_regfile_bug --check-synth --fail-on error --format json \
+    -o "$T/synth_rf"
+[ "$RC" -eq 1 ] || fail "--check-synth register-file latch: exit $RC, want 1"
+
 # --- slang pass-through options still work -----------------------------------
 run "$SV" --top $TOP --format table -DUNUSED_DEFINE=1 -I tests/sv
 [ "$RC" -eq 3 ] || fail "slang pass-through: exit $RC, want 3 ($(cat "$T/err"))"
@@ -323,7 +332,8 @@ run --help
 if grep -qi "sv-conncheck" "$T/out"; then fail "legacy name in help"; fi
 for needle in "--fail-on <level>" "--fail-on-diff" "-q, --quiet" "Exit Codes:" "1-254" "255     Error" \
     "Default checks" "Optional checks" "svlens help all" "Docs:" "SV interface/modport ports" "waived_issues" \
-    "EXPECT_FORBIDDEN, SYNTH_RISK" "// svlens: waive <TYPE> path=" "require_sized_literals"; do
+    "EXPECT_FORBIDDEN, SYNTH_RISK" "// svlens: waive <TYPE> path=" "require_sized_literals" \
+    "an incomplete always_comb assignment is a WARN"; do
     grep -qF -- "$needle" "$T/out" || fail "help lacks '$needle'"
 done
 

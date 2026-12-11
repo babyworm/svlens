@@ -472,6 +472,20 @@ on a long name, so avoid them. It refuses some safe patterns:
 | `prohibit_hard_tabs`, `prohibit_trailing_whitespace` | bool | source-text rules |
 | `prohibit_multiple_modules_per_file`, `enforce_file_module_match` | bool | file / module naming |
 
+### --check-synth
+
+`--check-synth` reports `SYNTH_RISK` issues for inferred latches, at two
+severities:
+
+- `ERROR`: a register file whose elements are written by a clocked partial
+  write (a variable index under a data-dependent condition) and read
+  combinationally. Synthesis infers latches for it.
+- `WARN`: an `always_comb` signal that is assigned on some branches only (an
+  `if` without `else` or a `case` without `default`, and no default
+  assignment).
+
+`--fail-on error` therefore counts only the register-file latches.
+
 ### Other inputs
 
 - `--expect <yaml>` takes `expected:` and `forbidden:` lists of `from` / `to`

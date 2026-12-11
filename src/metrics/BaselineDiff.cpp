@@ -299,9 +299,16 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
         }
         *f.dest = static_cast<uint32_t>(n);
     }
-    // Absent (a hand-written report) reads as exact, the stricter choice.
-    if (auto* a = item.member("approximate"); a && a->kind == JsonValue::Kind::Bool)
+    // Absent (a hand-written report): the counts may be lower bounds, so a
+    // root approximate now is not said to have become approximate.
+    root.approximate = true;
+    if (auto* a = item.member("approximate")) {
+        if (a->kind != JsonValue::Kind::Bool) {
+            error = where + " has a non-boolean \"approximate\"";
+            return false;
+        }
         root.approximate = a->boolean;
+    }
     return true;
 }
 

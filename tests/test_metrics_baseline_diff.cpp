@@ -118,7 +118,10 @@ TEST_CASE("Metrics baseline: valid JSON that is not a metrics report is rejected
                              "\"normalized_transform_count\": 0}]}",
                              "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
                              "\"root_kind\": \"output\", \"raw_node_count\": 1.5, \"logic_depth_est\": 0, "
-                             "\"normalized_transform_count\": 0}]}"}) {
+                             "\"normalized_transform_count\": 0}]}",
+                             "{\"version\": \"1.1\", \"summary\": {}, \"roots\": [{\"root_id\": \"y\", "
+                             "\"root_kind\": \"output\", \"raw_node_count\": 1, \"logic_depth_est\": 0, "
+                             "\"normalized_transform_count\": 0, \"approximate\": \"true\"}]}"}) {
         INFO(text);
         auto l = load(text);
         CHECK_FALSE(l.ok);
@@ -363,7 +366,8 @@ TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresse
     auto back = metrics::computeBaselineDiff(baselineOf({approx}), {root("y", "output", 1, 1, 1)});
     CHECK(diffFor(back, "y").improvement);
 
-    // The loader reads roots[*].approximate; a report without it reads as exact.
+    // The loader reads roots[*].approximate. Without it the counts may be
+    // lower bounds, so a root approximate now did not "become" approximate.
     auto l = load(R"({"version": "1.1", "summary": {}, "roots": [
         {"root_id": "y", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
          "normalized_transform_count": 1, "approximate": true},
@@ -371,7 +375,12 @@ TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresse
          "normalized_transform_count": 1}]})");
     REQUIRE(l.ok);
     CHECK(l.report.roots[0].approximate);
-    CHECK_FALSE(l.report.roots[1].approximate);
+    CHECK(l.report.roots[1].approximate);
+    auto sameZ = root("z", "output", 1, 0, 1);
+    sameZ.approximate = true;
+    auto unknown = metrics::computeBaselineDiff(l.report, {sameZ});
+    CHECK_FALSE(diffFor(unknown, "z").became_approximate);
+    CHECK_FALSE(diffFor(unknown, "z").regression);
 }
 
 TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is rejected") {

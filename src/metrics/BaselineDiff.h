@@ -19,7 +19,7 @@ struct RootMetrics {
     uint32_t raw_node_count = 0;
     uint32_t logic_depth_est = 0;
     uint32_t normalized_transform_count = 0;
-    bool approximate = false;   // the counts are lower bounds
+    bool approximate = false;   // the counts are (or, unrecorded, may be) lower bounds
 };
 
 // A run option that changes the measured numbers, as the report's `options`

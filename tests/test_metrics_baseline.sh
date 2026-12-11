@@ -310,6 +310,27 @@ run ap_same "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_same" \
 expect_exit ap_same 0
 grep -q "^Baseline comparison: 0 regressions, 0 improvements" "$OUTDIR/ap_same.out" ||
     fail "ap_same stdout: $(cat "$OUTDIR/ap_same.out")"
+# A baseline root without "approximate" (hand-written) may be a lower bound:
+# the unchanged latch design does not "become approximate". A non-boolean
+# "approximate" is malformed input.
+python3 - "$OUTDIR/ap_lbase/metrics_report.json" "$OUTDIR/ap_noflag.json" "$OUTDIR/ap_strflag.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["roots"][0]["approximate"]
+json.dump(d, open(sys.argv[2], "w"))
+d["roots"][0]["approximate"] = "true"
+json.dump(d, open(sys.argv[3], "w"))
+PY
+run ap_noflag "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_noflag" \
+    --baseline "$OUTDIR/ap_noflag.json" --fail-on-regression
+expect_exit ap_noflag 0
+run ap_strflag "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_strflag" \
+    --baseline "$OUTDIR/ap_strflag.json" --fail-on-regression
+expect_exit ap_strflag 255
+grep -q "not a metrics report (roots\[0\] has a non-boolean \"approximate\")" "$OUTDIR/ap_strflag.err" ||
+    fail "ap_strflag: $(cat "$OUTDIR/ap_strflag.err")"
+[ ! -e "$OUTDIR/ap_strflag" ] || fail "ap_strflag: output directory was created"
+
 # Approximate in both, cut by the same --max-depth: the new design's logic
 # grew, but its lower bound dropped (raw 4 -> 3). Not an improvement.
 cat >"$OUTDIR/cut_old.sv" <<'SV'

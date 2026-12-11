@@ -135,6 +135,53 @@ expect_exit roots_mismatch 255
 grep -q -- "--roots all" "$OUTDIR/roots_mismatch.err" || fail "roots mismatch message"
 echo "PASS: --roots mismatch rejected"
 
+# Options that change the measured numbers must match the baseline's. A
+# shallower --max-depth cuts the deeper new logic of depth.sv, so its y
+# regression would read as an improvement and exit 0.
+grep -q '"max_depth": 65536' "$BASE" && grep -q '"max_for_unroll": 1024' "$BASE" &&
+    grep -q '"normalize_bit_lanes": true' "$BASE" && grep -q '"lane_min_width": 2' "$BASE" ||
+    fail "report options do not record the measured options: $(head -15 "$BASE")"
+for case in "depth_cut:--max-depth 1:--max-depth 65536 but this run uses --max-depth 1" \
+            "unroll:--max-for-unroll 2:--max-for-unroll 1024 but this run uses --max-for-unroll 2" \
+            "nonorm:--no-normalize-bit-lanes:--normalize-bit-lanes but this run uses --no-normalize-bit-lanes" \
+            "lanes:--lane-min-width 4:--lane-min-width 2 but this run uses --lane-min-width 4"; do
+    IFS=: read -r name args reason <<<"$case"
+    # shellcheck disable=SC2086 # args holds an option and its value
+    run "opt_$name" "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/opt_$name" $args \
+        --baseline "$BASE" --fail-on-regression
+    expect_exit "opt_$name" 255
+    grep -q -- "^svlens metrics: error: --baseline '$BASE' was written with $reason; compare runs" \
+        "$OUTDIR/opt_$name.err" || fail "opt_$name: $(cat "$OUTDIR/opt_$name.err")"
+    [ ! -e "$OUTDIR/opt_$name" ] || fail "opt_$name: output directory was created"
+done
+# The same values given explicitly still compare (and regress).
+run opt_same "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/opt_same" --max-depth 65536 \
+    --max-for-unroll 1024 --normalize-bit-lanes --lane-min-width 2 --baseline "$BASE" --fail-on-regression
+expect_exit opt_same 2
+! grep -q "warning" "$OUTDIR/opt_same.err" || fail "opt_same: unexpected warning: $(cat "$OUTDIR/opt_same.err")"
+# all mode names its own option.
+set +e
+"$SVLENS_BINARY" all "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/all_opt" --metrics-max-depth 1 \
+    --metrics-baseline "$BASE" >/dev/null 2>"$OUTDIR/all_opt.err"
+E=$?
+set -e
+[ "$E" -eq 255 ] || fail "all mode with another --metrics-max-depth should exit 255, got $E"
+grep -q -- "--metrics-max-depth 65536 but this run uses --metrics-max-depth 1" "$OUTDIR/all_opt.err" ||
+    fail "all mode option mismatch message: $(cat "$OUTDIR/all_opt.err")"
+# A baseline written before the options were recorded is compared, with a
+# warning that names what cannot be checked.
+python3 - "$BASE" "$OUTDIR/no_opts.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["options"] = {"roots": "all", "topk": 0}
+json.dump(d, open(sys.argv[2], "w"))
+PY
+run no_opts "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/no_opts" --baseline "$OUTDIR/no_opts.json" --fail-on-regression
+expect_exit no_opts 2
+grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_opts.json' does not record --max-depth, --max-for-unroll, --normalize-bit-lanes, --lane-min-width" \
+    "$OUTDIR/no_opts.err" || fail "no_opts warning: $(cat "$OUTDIR/no_opts.err")"
+echo "PASS: a baseline with other measured options is rejected, one without them warns"
+
 # all mode goes through the same baseline check.
 set +e
 "$SVLENS_BINARY" all "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/all_bad" \

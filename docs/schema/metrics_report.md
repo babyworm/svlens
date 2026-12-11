@@ -32,6 +32,13 @@ file; `svlens all` always writes it as `metrics/metrics_report.json`.
 ## `options`
 - `roots` -- the `--roots` selection: `outputs`, `ffd`, or `all`
 - `topk` -- the `--topk` value; `0` means every root is listed
+- `max_depth` -- the `--max-depth` value
+- `max_for_unroll` -- the `--max-for-unroll` value
+- `normalize_bit_lanes` -- `false` with `--no-normalize-bit-lanes`
+- `lane_min_width` -- the `--lane-min-width` value
+
+The last four change the measured numbers, so a `--baseline` must have been
+written with the same values.
 
 ## `summary`
 
@@ -207,8 +214,11 @@ removed roots are improvements. `--fail-on-regression` exits 2 when
 `regressions` > 0.
 
 The baseline must be a complete `metrics_report.json`: a report written with
-`--topk`, with a different `--roots` selection, or by svlens 0.3.x (which
-lists a root key twice) is rejected with exit 255.
+`--topk`, with a different `--roots` selection, with a different
+`--max-depth`, `--max-for-unroll`, `--lane-min-width` or bit-lane
+normalization (`options`), or by svlens 0.3.x (which lists a root key twice)
+is rejected with exit 255. An option the baseline does not record (a report
+written before svlens recorded it) is not checked; a warning names it.
 
 - `baseline` -- the path as given on the command line; for a pipe this is,
   e.g., `/dev/fd/63` or `/dev/stdin`

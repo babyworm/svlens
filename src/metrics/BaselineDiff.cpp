@@ -416,12 +416,20 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         uint64_t topk = 0;
         if (readCount(*opts, "topk", std::numeric_limits<int32_t>::max(), topk))
             out.topk = static_cast<int64_t>(topk);
+        for (auto& [key, v] : opts->members) {
+            uint64_t n = 0;
+            if (v.kind == JsonValue::Kind::Bool)
+                out.options[key] = v.boolean ? "true" : "false";
+            else if (readCount(*opts, key, std::numeric_limits<int32_t>::max(), n))
+                out.options[key] = std::to_string(n);
+        }
     }
     return true;
 }
 
 std::string baselineComparabilityError(const BaselineReport& baseline,
-                                       std::string_view rootSelection) {
+                                       std::string_view rootSelection,
+                                       const std::vector<RunOption>& runOptions) {
     if (baseline.roots_truncated) {
         std::string how = baseline.topk > 0 ? "--topk " + std::to_string(baseline.topk) : "--topk";
         return "lists only " + std::to_string(baseline.roots.size()) + " of " +
@@ -433,7 +441,33 @@ std::string baselineComparabilityError(const BaselineReport& baseline,
                " but this run uses --roots " + std::string(rootSelection) +
                "; compare runs that use the same --roots";
     }
+    // "--max-depth 1"; a boolean option is the flag or its --no- form.
+    auto shown = [](const RunOption& o, const std::string& value) {
+        if (value == "true") return o.option;
+        if (value == "false") return "--no-" + o.option.substr(2);
+        return o.option + " " + value;
+    };
+    for (auto& o : runOptions) {
+        auto it = baseline.options.find(o.key);
+        if (it != baseline.options.end() && it->second != o.value)
+            return "was written with " + shown(o, it->second) + " but this run uses " +
+                   shown(o, o.value) + "; compare runs that use the same " + o.option;
+    }
     return {};
+}
+
+std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
+                                          const std::vector<RunOption>& runOptions) {
+    std::vector<std::string> warnings;
+    std::string missing;
+    for (auto& o : runOptions)
+        if (!baseline.options.count(o.key))
+            missing += (missing.empty() ? "" : ", ") + o.option;
+    if (!missing.empty())
+        warnings.push_back("does not record " + missing +
+                           " (written by an older svlens), so they are not checked; "
+                           "regenerate the baseline with this version");
+    return warnings;
 }
 
 BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,

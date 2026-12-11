@@ -52,6 +52,15 @@ struct FfPathResult {
 
 std::string jsonBool(bool v) { return v ? "true" : "false"; }
 
+// The options that change the measured numbers, recorded in the report's
+// `options` and checked against a --baseline's.
+std::vector<RunOption> measuredRunOptions(const MetricsCliOptions& opts) {
+    return {{"max_depth", "--max-depth", std::to_string(opts.maxDepth)},
+            {"max_for_unroll", "--max-for-unroll", std::to_string(opts.maxForUnroll)},
+            {"normalize_bit_lanes", "--normalize-bit-lanes", jsonBool(opts.normalizeBitLanes)},
+            {"lane_min_width", "--lane-min-width", std::to_string(opts.laneMinWidth)}};
+}
+
 using svlens::jsonStr;
 
 // Everything a report writer needs. `results` holds every analyzed root and
@@ -178,11 +187,14 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     ofs << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
     ofs << "  \"top\": " << jsonStr(ctx.topModule) << ",\n";
 
-    // run options that decide which roots a report can be compared against
+    // run options a baseline must share: the root selection and listing,
+    // then every option that changes the measured numbers
     ofs << "  \"options\": {\n";
     ofs << "    \"roots\": " << jsonStr(opts.roots) << ",\n";
-    ofs << "    \"topk\": " << std::max(opts.topK, 0) << "\n";
-    ofs << "  },\n";
+    ofs << "    \"topk\": " << std::max(opts.topK, 0);
+    for (auto& o : measuredRunOptions(opts))
+        ofs << ",\n    \"" << o.key << "\": " << o.value;
+    ofs << "\n  },\n";
 
     // summary (whole design, independent of --topk)
     ofs << "  \"summary\": {\n";
@@ -791,10 +803,13 @@ bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline)
         printMetricsError(fmt::format("--baseline '{}': {}", opts.baselineFile, error));
         return false;
     }
-    if (auto why = baselineComparabilityError(baseline, opts.roots); !why.empty()) {
+    const auto runOptions = measuredRunOptions(opts);
+    if (auto why = baselineComparabilityError(baseline, opts.roots, runOptions); !why.empty()) {
         printMetricsError(fmt::format("--baseline '{}' {}", opts.baselineFile, why));
         return false;
     }
+    for (auto& warning : baselineWarnings(baseline, runOptions))
+        printMetricsWarning(fmt::format("--baseline '{}' {}", opts.baselineFile, warning));
     return true;
 }
 

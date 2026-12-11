@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,11 +18,20 @@ struct RootMetrics {
     uint32_t normalized_transform_count = 0;
 };
 
+// A run option that changes the measured numbers, as the report's `options`
+// records it. A baseline must have been written with the same value.
+struct RunOption {
+    std::string key;     // member of `options`, e.g. "max_depth"
+    std::string option;  // command-line option, e.g. "--max-depth"
+    std::string value;   // JSON text, e.g. "65536" or "true"
+};
+
 // A previous metrics_report.json, validated and reduced to what the diff needs.
 struct BaselineReport {
     std::string path;
     std::string root_selection;     // options.roots; empty for reports that predate it
     int64_t topk = 0;               // options.topk; 0 = every root was listed
+    std::map<std::string, std::string> options; // integer and boolean options.* as JSON text
     bool roots_truncated = false;   // summary.roots_truncated, or fewer roots than cones_analyzed
     uint64_t cones_analyzed = 0;    // summary.cones_analyzed (whole design)
     std::vector<RootMetrics> roots;
@@ -34,10 +44,18 @@ struct BaselineReport {
 bool loadBaselineReport(const std::string& path, BaselineReport& out, std::string& error);
 
 // Returns a one-line reason why `baseline` cannot be compared with a run that
-// uses `--roots rootSelection`, or an empty string when it can. A baseline
-// written with --topk lists only some roots, so every other root would look new.
+// uses `--roots rootSelection` and `runOptions`, or an empty string when it
+// can. A baseline written with --topk lists only some roots, so every other
+// root would look new; one written with another --max-depth, say, measured
+// other cones. An option the baseline does not record is not checked.
 std::string baselineComparabilityError(const BaselineReport& baseline,
-                                       std::string_view rootSelection);
+                                       std::string_view rootSelection,
+                                       const std::vector<RunOption>& runOptions = {});
+
+// One-line warnings about a comparable baseline that cannot be fully checked:
+// it does not record some of `runOptions` (written before svlens recorded them).
+std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
+                                          const std::vector<RunOption>& runOptions);
 
 struct RootDiff {
     std::string root_id;

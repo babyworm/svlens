@@ -221,6 +221,41 @@ TEST_CASE("Metrics baseline: --topk and --roots mismatches make a baseline incom
           std::string::npos);
 }
 
+TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are warned about") {
+    const std::vector<metrics::RunOption> run = {
+        {"max_depth", "--max-depth", "65536"},
+        {"max_for_unroll", "--max-for-unroll", "2"},
+        {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
+
+    auto recorded = load(R"({"version": "1.1", "options": {"roots": "all", "topk": 0,
+        "max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": true},
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(recorded.ok);
+    CHECK(recorded.report.options.at("max_depth") == "65536");
+    CHECK(recorded.report.options.at("normalize_bit_lanes") == "true");
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", run) ==
+          "was written with --max-for-unroll 1024 but this run uses --max-for-unroll 2; "
+          "compare runs that use the same --max-for-unroll");
+    auto sameUnroll = run;
+    sameUnroll[1].value = "1024";
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", sameUnroll) ==
+          "was written with --normalize-bit-lanes but this run uses --no-normalize-bit-lanes; "
+          "compare runs that use the same --normalize-bit-lanes");
+    sameUnroll[2].value = "true";
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", sameUnroll).empty());
+    CHECK(metrics::baselineWarnings(recorded.report, sameUnroll).empty());
+
+    // A report written before the options were recorded is compared, but the
+    // options it lacks are named.
+    auto older = load(R"({"version": "1.1", "options": {"roots": "all", "topk": 0},
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(older.ok);
+    CHECK(metrics::baselineComparabilityError(older.report, "all", run).empty());
+    auto warnings = metrics::baselineWarnings(older.report, run);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("does not record --max-depth, --max-for-unroll, --normalize-bit-lanes") == 0);
+}
+
 TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {
     auto base = baselineOf({root("y", "output", 6, 4, 4), root("z", "output", 2, 2, 2),
                             root("d", "output", 3, 2, 3), root("n", "output", 5, 3, 5)});

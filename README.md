@@ -393,8 +393,9 @@ svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
   (requires `--baseline`) exits 2 when any root regresses. The baseline may be
   a file or a pipe (`<(...)`, `/dev/stdin`). A missing, unreadable, empty,
   non-JSON or non-metrics baseline, a device such as `/dev/zero`, a baseline
-  written with `--topk`, or one written with a different `--roots` selection
-  is an error (exit 255). stdout always prints a `Baseline comparison:` line
+  written with `--topk`, or one written with a different `--roots`,
+  `--max-depth`, `--max-for-unroll`, `--lane-min-width` or bit-lane
+  normalization is an error (exit 255). stdout always prints a `Baseline comparison:` line
   with the baseline path and the matched/new/removed counts.
 - Exit codes: 0 ok, 2 regression with `--fail-on-regression`, 255 on any
   error. `-q` prints only the summary lines; the reports are still written.

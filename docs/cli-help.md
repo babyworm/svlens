@@ -676,8 +676,14 @@ a `--baseline`.
 - These baselines are errors (exit 255): missing, unreadable, empty, not
   JSON, not a metrics report, a device such as `/dev/zero` (or a terminal on
   `/dev/stdin`), a report written with `--topk`, a report written with a
-  different `--roots` selection, and a report that lists the same
-  (`root_kind`, `root_id`) twice (written by 0.3.x; regenerate it).
+  different `--roots` selection, a report written with a different
+  `--max-depth`, `--max-for-unroll`, `--lane-min-width` or
+  `--no-normalize-bit-lanes` (these change the measured numbers; the message
+  names the option), and a report that lists the same (`root_kind`,
+  `root_id`) twice (written by 0.3.x; regenerate it).
+- A baseline that does not record one of those options (written before
+  svlens recorded them) is compared with a warning naming the options it
+  cannot check.
 - Cone semantics changed in v0.4.0; regenerate baselines written by earlier
   versions before gating on them. Roots fed by calls that are not inlined
   (interface subroutines, tasks) now count the signals those bodies read, so

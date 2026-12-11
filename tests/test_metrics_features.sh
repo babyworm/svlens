@@ -409,8 +409,10 @@ for key in ("outputs_analyzed", "ff_d_roots_analyzed", "cones_analyzed", "approx
 assert top["analysis"] == full["analysis"], (top["analysis"], full["analysis"])
 assert top["summary"]["roots_listed"] == 2 and top["summary"]["roots_truncated"] is True, top["summary"]
 assert full["summary"]["roots_listed"] == 4 and full["summary"]["roots_truncated"] is False, full["summary"]
-assert top["options"] == {"roots": "all", "topk": 2}, top["options"]
-assert full["options"] == {"roots": "all", "topk": 0}, full["options"]
+measured = {"max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": True,
+            "lane_min_width": 2}
+assert top["options"] == {"roots": "all", "topk": 2, **measured}, top["options"]
+assert full["options"] == {"roots": "all", "topk": 0, **measured}, full["options"]
 # the three ff_d roots, named after their registers, tie at raw 2; ties
 # break by root_kind, then root_id
 assert [r["root_id"] for r in top["roots"]] == ["data_out", "s1_q"], top["roots"]

@@ -299,6 +299,9 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
         }
         *f.dest = static_cast<uint32_t>(n);
     }
+    // Absent (a hand-written report) reads as exact, the stricter choice.
+    if (auto* a = item.member("approximate"); a && a->kind == JsonValue::Kind::Bool)
+        root.approximate = a->boolean;
     return true;
 }
 
@@ -357,7 +360,7 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
 
     JsonValue doc;
     JsonReader reader(json);
-    if (!reader.readDocument(doc, {"version", "summary", "options", "roots"})) {
+    if (!reader.readDocument(doc, {"version", "tool_version", "top", "summary", "options", "roots"})) {
         error = "not valid JSON (" + reader.error() + ")";
         return false;
     }
@@ -380,6 +383,10 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         error = "unsupported metrics report version \"" + version->text + "\" (expected 1.x)";
         return false;
     }
+    out.version = version->text;
+    for (auto [key, dest] : {std::pair{"tool_version", &out.tool_version}, std::pair{"top", &out.top}})
+        if (auto* v = doc.member(key); v && v->kind == JsonValue::Kind::String)
+            *dest = v->text;
 
     // Roots are matched on (root_kind, root_id), so each must be listed
     // once. Reports of svlens 0.3.x named roots by leaf signal and could
@@ -416,12 +423,25 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         uint64_t topk = 0;
         if (readCount(*opts, "topk", std::numeric_limits<int32_t>::max(), topk))
             out.topk = static_cast<int64_t>(topk);
+        for (auto& [key, v] : opts->members) {
+            uint64_t n = 0;
+            if (v.kind == JsonValue::Kind::Bool)
+                out.options[key] = v.boolean ? "true" : "false";
+            else if (readCount(*opts, key, std::numeric_limits<int32_t>::max(), n))
+                out.options[key] = std::to_string(n);
+        }
     }
     return true;
 }
 
 std::string baselineComparabilityError(const BaselineReport& baseline,
-                                       std::string_view rootSelection) {
+                                       std::string_view rootSelection,
+                                       const std::vector<RunOption>& runOptions,
+                                       std::string_view top) {
+    if (!top.empty() && !baseline.top.empty() && baseline.top != top) {
+        return "was written with --top " + baseline.top + " but this run uses --top " +
+               std::string(top) + "; compare runs of the same --top";
+    }
     if (baseline.roots_truncated) {
         std::string how = baseline.topk > 0 ? "--topk " + std::to_string(baseline.topk) : "--topk";
         return "lists only " + std::to_string(baseline.roots.size()) + " of " +
@@ -433,7 +453,42 @@ std::string baselineComparabilityError(const BaselineReport& baseline,
                " but this run uses --roots " + std::string(rootSelection) +
                "; compare runs that use the same --roots";
     }
+    // "--max-depth 1"; a boolean option is the flag or its --no- form.
+    auto shown = [](const RunOption& o, const std::string& value) {
+        if (value == "true") return o.option;
+        if (value == "false") return "--no-" + o.option.substr(2);
+        return o.option + " " + value;
+    };
+    for (auto& o : runOptions) {
+        auto it = baseline.options.find(o.key);
+        if (it != baseline.options.end() && it->second != o.value)
+            return "was written with " + shown(o, it->second) + " but this run uses " +
+                   shown(o, o.value) + "; compare runs that use the same " + o.option;
+    }
     return {};
+}
+
+std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
+                                          const std::vector<RunOption>& runOptions) {
+    std::vector<std::string> warnings;
+    if (baseline.tool_version != SVLENS_VERSION || baseline.version != kReportVersion) {
+        std::string by = baseline.tool_version.empty() ? "an unknown svlens version"
+                                                       : "svlens " + baseline.tool_version;
+        warnings.push_back("was written by " + by + " (report version " + baseline.version +
+                           "), not by this svlens " SVLENS_VERSION " (report version " +
+                           kReportVersion + "); cone rules can change between versions, so "
+                           "a delta can come from the tool rather than the design; "
+                           "regenerate the baseline with this version");
+    }
+    std::string missing;
+    for (auto& o : runOptions)
+        if (!baseline.options.count(o.key))
+            missing += (missing.empty() ? "" : ", ") + o.option;
+    if (!missing.empty())
+        warnings.push_back("does not record " + missing +
+                           " (written by an older svlens), so they are not checked; "
+                           "regenerate the baseline with this version");
+    return warnings;
 }
 
 BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
@@ -472,7 +527,8 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
                                static_cast<int32_t>(base.logic_depth_est);
             diff.norm_delta = static_cast<int32_t>(cur.normalized_transform_count) -
                               static_cast<int32_t>(base.normalized_transform_count);
-            diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0;
+            diff.became_approximate = cur.approximate && !base.approximate;
+            diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0 || diff.became_approximate;
             diff.improvement = !diff.regression && (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }

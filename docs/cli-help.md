@@ -709,7 +709,8 @@ a `--baseline`.
 
 - Roots are matched by `root_kind` + `root_id`.
 - A matched root **regresses** when its `raw_node_count` or `logic_depth_est`
-  grows. A **new** root regresses when its `raw_node_count` is above 0 (the
+  grows, or when it becomes approximate (exact in the baseline, a lower bound
+  now; stdout says `became approximate`). A **new** root regresses when its `raw_node_count` is above 0 (the
   baseline cannot vouch for it). Shrinking and removed roots are
   improvements.
 - `--fail-on-regression` (requires `--baseline`) exits 2 when any root
@@ -721,9 +722,18 @@ a `--baseline`.
   `--baseline /dev/stdin`. It is checked before compiling.
 - These baselines are errors (exit 255): missing, unreadable, empty, not
   JSON, not a metrics report, a device such as `/dev/zero` (or a terminal on
-  `/dev/stdin`), a report written with `--topk`, a report written with a
-  different `--roots` selection, and a report that lists the same
-  (`root_kind`, `root_id`) twice (written by 0.3.x; regenerate it).
+  `/dev/stdin`), a report written with `--topk`, a report of another
+  `--top`, a report written with a different `--roots` selection, a report
+  written with a different
+  `--max-depth`, `--max-for-unroll`, `--lane-min-width` or
+  `--no-normalize-bit-lanes` (these change the measured numbers; the message
+  names the option), and a report that lists the same (`root_kind`,
+  `root_id`) twice (written by 0.3.x; regenerate it).
+- A baseline written by another svlens version (its `tool_version`) or in
+  another report version is compared with a warning: cone rules can change
+  between versions, so a delta can come from the tool. A baseline that does
+  not record one of those options (written before svlens recorded them) is
+  compared with a warning naming the options it cannot check.
 - Cone semantics changed in v0.4.0; regenerate baselines written by earlier
   versions before gating on them. Roots fed by calls that are not inlined
   (interface subroutines, tasks) now count the signals those bodies read, so

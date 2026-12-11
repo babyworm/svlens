@@ -52,6 +52,15 @@ struct FfPathResult {
 
 std::string jsonBool(bool v) { return v ? "true" : "false"; }
 
+// The options that change the measured numbers, recorded in the report's
+// `options` and checked against a --baseline's.
+std::vector<RunOption> measuredRunOptions(const MetricsCliOptions& opts) {
+    return {{"max_depth", "--max-depth", std::to_string(opts.maxDepth)},
+            {"max_for_unroll", "--max-for-unroll", std::to_string(opts.maxForUnroll)},
+            {"normalize_bit_lanes", "--normalize-bit-lanes", jsonBool(opts.normalizeBitLanes)},
+            {"lane_min_width", "--lane-min-width", std::to_string(opts.laneMinWidth)}};
+}
+
 using svlens::jsonStr;
 
 // Everything a report writer needs. `results` holds every analyzed root and
@@ -174,15 +183,18 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     const auto unsupportedAgg = aggregateUnsupported(graph);
 
     ofs << "{\n";
-    ofs << "  \"version\": \"1.1\",\n";
+    ofs << "  \"version\": \"" << kReportVersion << "\",\n";
     ofs << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
     ofs << "  \"top\": " << jsonStr(ctx.topModule) << ",\n";
 
-    // run options that decide which roots a report can be compared against
+    // run options a baseline must share: the root selection and listing,
+    // then every option that changes the measured numbers
     ofs << "  \"options\": {\n";
     ofs << "    \"roots\": " << jsonStr(opts.roots) << ",\n";
-    ofs << "    \"topk\": " << std::max(opts.topK, 0) << "\n";
-    ofs << "  },\n";
+    ofs << "    \"topk\": " << std::max(opts.topK, 0);
+    for (auto& o : measuredRunOptions(opts))
+        ofs << ",\n    \"" << o.key << "\": " << o.value;
+    ofs << "\n  },\n";
 
     // summary (whole design, independent of --topk)
     ofs << "  \"summary\": {\n";
@@ -324,6 +336,7 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
                 << ", \"norm_delta\": " << rd.norm_delta
                 << ", \"is_new\": " << jsonBool(rd.is_new)
                 << ", \"is_removed\": " << jsonBool(rd.is_removed)
+                << ", \"became_approximate\": " << jsonBool(rd.became_approximate)
                 << ", \"regression\": " << jsonBool(rd.regression)
                 << ", \"improvement\": " << jsonBool(rd.improvement) << "}";
             if (i + 1 < diff.root_diffs.size()) ofs << ",";
@@ -394,6 +407,7 @@ std::string signedDelta(int32_t v) { return fmt::format("{:+d}", v); }
 const char* diffStatus(const RootDiff& rd) {
     if (rd.is_new) return rd.regression ? "new (regression)" : "new";
     if (rd.is_removed) return "removed (improvement)";
+    if (rd.became_approximate) return "regression (became approximate)";
     if (rd.regression) return "regression";
     if (rd.improvement) return "improvement";
     return "changed";
@@ -411,7 +425,7 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
         return false;
 
     ofs << "# Metrics Report: " << ctx.topModule << "\n\n";
-    ofs << "Schema version: 1.1 | Tool: svlens " << SVLENS_VERSION << "\n\n";
+    ofs << "Schema version: " << kReportVersion << " | Tool: svlens " << SVLENS_VERSION << "\n\n";
 
     // Summary (whole design, independent of --topk)
     uint32_t totalRaw = 0, totalNorm = 0, approxCones = 0;
@@ -466,8 +480,8 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
 
         size_t changed = 0;
         for (auto& rd : diff.root_diffs) {
-            if (!rd.is_new && !rd.is_removed && rd.raw_delta == 0 && rd.depth_delta == 0 &&
-                rd.norm_delta == 0)
+            if (!rd.is_new && !rd.is_removed && !rd.became_approximate && rd.raw_delta == 0 &&
+                rd.depth_delta == 0 && rd.norm_delta == 0)
                 continue;
             if (changed++ == 0) {
                 ofs << "| Root | Kind | Status | Raw delta | Depth delta | Normalized delta |\n";
@@ -583,8 +597,10 @@ void printRunSummary(const MetricsCliOptions& opts,
                     break;
                 }
                 fmt::print("  regression: {} {}: {}raw {}, depth {}\n", rd.root_kind, rd.root_id,
-                           rd.is_new ? "new root, " : "", signedDelta(rd.raw_delta),
-                           signedDelta(rd.depth_delta));
+                           rd.is_new               ? "new root, "
+                           : rd.became_approximate ? "became approximate (counts are lower bounds), "
+                                                   : "",
+                           signedDelta(rd.raw_delta), signedDelta(rd.depth_delta));
             }
         }
     }
@@ -738,7 +754,8 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
         currentRoots.reserve(results.size());
         for (auto& r : results)
             currentRoots.push_back({r.root_id, r.root_kind, r.cone.raw_node_count,
-                                    r.cone.logic_depth_est, r.norm.normalized_count});
+                                    r.cone.logic_depth_est, r.norm.normalized_count,
+                                    r.cone.approximate});
         diff = computeBaselineDiff(*baseline, currentRoots);
     }
 
@@ -791,10 +808,14 @@ bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline)
         printMetricsError(fmt::format("--baseline '{}': {}", opts.baselineFile, error));
         return false;
     }
-    if (auto why = baselineComparabilityError(baseline, opts.roots); !why.empty()) {
+    const auto runOptions = measuredRunOptions(opts);
+    if (auto why = baselineComparabilityError(baseline, opts.roots, runOptions, opts.topModule);
+        !why.empty()) {
         printMetricsError(fmt::format("--baseline '{}' {}", opts.baselineFile, why));
         return false;
     }
+    for (auto& warning : baselineWarnings(baseline, runOptions))
+        printMetricsWarning(fmt::format("--baseline '{}' {}", opts.baselineFile, warning));
     return true;
 }
 

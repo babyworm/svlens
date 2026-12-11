@@ -221,6 +221,67 @@ TEST_CASE("Metrics baseline: --topk and --roots mismatches make a baseline incom
           std::string::npos);
 }
 
+TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are warned about") {
+    const std::vector<metrics::RunOption> run = {
+        {"max_depth", "--max-depth", "65536"},
+        {"max_for_unroll", "--max-for-unroll", "2"},
+        {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
+
+    auto recorded = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+        "options": {"roots": "all", "topk": 0,
+        "max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": true},
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(recorded.ok);
+    CHECK(recorded.report.options.at("max_depth") == "65536");
+    CHECK(recorded.report.options.at("normalize_bit_lanes") == "true");
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", run) ==
+          "was written with --max-for-unroll 1024 but this run uses --max-for-unroll 2; "
+          "compare runs that use the same --max-for-unroll");
+    auto sameUnroll = run;
+    sameUnroll[1].value = "1024";
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", sameUnroll) ==
+          "was written with --normalize-bit-lanes but this run uses --no-normalize-bit-lanes; "
+          "compare runs that use the same --normalize-bit-lanes");
+    sameUnroll[2].value = "true";
+    CHECK(metrics::baselineComparabilityError(recorded.report, "all", sameUnroll).empty());
+    CHECK(metrics::baselineWarnings(recorded.report, sameUnroll).empty());
+
+    // A report written before the options were recorded is compared, but the
+    // options it lacks are named.
+    auto older = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+        "options": {"roots": "all", "topk": 0},
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(older.ok);
+    CHECK(metrics::baselineComparabilityError(older.report, "all", run).empty());
+    auto warnings = metrics::baselineWarnings(older.report, run);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("does not record --max-depth, --max-for-unroll, --normalize-bit-lanes") == 0);
+}
+
+TEST_CASE("Metrics baseline: another --top is rejected, another svlens version is warned about") {
+    auto l = load(R"({"version": "1.0", "tool_version": "0.3.7", "top": "soc_top",
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(l.ok);
+    CHECK(l.report.version == "1.0");
+    CHECK(l.report.tool_version == "0.3.7");
+    CHECK(l.report.top == "soc_top");
+    CHECK(metrics::baselineComparabilityError(l.report, "all", {}, "soc_top").empty());
+    CHECK(metrics::baselineComparabilityError(l.report, "all", {}, "core_top") ==
+          "was written with --top soc_top but this run uses --top core_top; "
+          "compare runs of the same --top");
+    auto warnings = metrics::baselineWarnings(l.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by svlens 0.3.7 (report version 1.0), not by this svlens " SVLENS_VERSION) == 0);
+
+    // A report that does not name its top or its writer.
+    auto bare = load(R"({"version": "1.1", "summary": {}, "roots": []})");
+    REQUIRE(bare.ok);
+    CHECK(metrics::baselineComparabilityError(bare.report, "all", {}, "core_top").empty());
+    warnings = metrics::baselineWarnings(bare.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by an unknown svlens version") == 0);
+}
+
 TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {
     auto base = baselineOf({root("y", "output", 6, 4, 4), root("z", "output", 2, 2, 2),
                             root("d", "output", 3, 2, 3), root("n", "output", 5, 3, 5)});
@@ -269,6 +330,40 @@ TEST_CASE("Metrics baseline diff: new roots with logic regress, removed roots im
     CHECK(gone.improvement);
     CHECK(gone.raw_delta == -3);
     CHECK(diffFor(r, "y").improvement);
+}
+
+TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresses") {
+    auto exact = root("y", "output", 6, 4, 4);
+    auto approx = root("y", "output", 2, 1, 2);
+    approx.approximate = true;
+
+    auto turned = metrics::computeBaselineDiff(baselineOf({exact}), {approx});
+    auto& y = diffFor(turned, "y");
+    CHECK(y.became_approximate);
+    CHECK(y.regression);
+    CHECK_FALSE(y.improvement);
+    CHECK(turned.regressions == 1);
+    CHECK(turned.improvements == 0);
+
+    // Approximate in both: the usual rule, so an unchanged root is neither.
+    auto both = metrics::computeBaselineDiff(baselineOf({approx}), {approx});
+    CHECK_FALSE(diffFor(both, "y").became_approximate);
+    CHECK(both.regressions == 0);
+    CHECK(both.improvements == 0);
+
+    // Exact again with fewer nodes: an improvement.
+    auto back = metrics::computeBaselineDiff(baselineOf({approx}), {root("y", "output", 1, 1, 1)});
+    CHECK(diffFor(back, "y").improvement);
+
+    // The loader reads roots[*].approximate; a report without it reads as exact.
+    auto l = load(R"({"version": "1.1", "summary": {}, "roots": [
+        {"root_id": "y", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
+         "normalized_transform_count": 1, "approximate": true},
+        {"root_id": "z", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
+         "normalized_transform_count": 1}]})");
+    REQUIRE(l.ok);
+    CHECK(l.report.roots[0].approximate);
+    CHECK_FALSE(l.report.roots[1].approximate);
 }
 
 TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is rejected") {

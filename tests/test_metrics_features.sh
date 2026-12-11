@@ -41,25 +41,17 @@ assert d.get('total_raw_delta', -1) == 0, f'expected 0 delta, got {d}'
 echo "PASS: --baseline same input"
 
 # ============================================================
-# Test 2: --fail-on-regression with different design => exit 2
+# Test 2: a baseline of another --top module is rejected (exit 255)
 # ============================================================
-# Use alias_only (small) as baseline, simple_cone (larger) as current
 "$SVLENS_BINARY" metrics tests/sv/metrics/alias_only.sv --top alias_only -o "$OUTDIR/base_small" >/dev/null 2>&1
 set +e
 "$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/cur2" \
-  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>&1
+  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>"$OUTDIR/cur2.err"
 EXIT2=$?
 set -e
-# Different top modules => all roots are "new", regression count depends on implementation
-# Just verify baseline_diff section exists
-python3 -c "
-import json
-r = json.load(open('$OUTDIR/cur2/metrics_report.json'))
-assert 'baseline_diff' in r, 'baseline_diff section missing'
-assert 'total_raw_delta' in r['baseline_diff'], 'baseline_diff missing total_raw_delta'
-assert 'regressions' in r['baseline_diff'], 'baseline_diff missing regressions'
-" || { echo "FAIL: baseline diff section missing" >&2; exit 1; }
-echo "PASS: --fail-on-regression baseline_diff present"
+[ "$EXIT2" -eq 255 ] && grep -q -- "--top alias_only but this run uses --top simple_cone" "$OUTDIR/cur2.err" ||
+    { echo "FAIL: baseline of another --top: exit $EXIT2, $(cat "$OUTDIR/cur2.err")" >&2; exit 1; }
+echo "PASS: --baseline of another --top rejected"
 
 # ============================================================
 # Test 3: --topk limits root output
@@ -409,8 +401,10 @@ for key in ("outputs_analyzed", "ff_d_roots_analyzed", "cones_analyzed", "approx
 assert top["analysis"] == full["analysis"], (top["analysis"], full["analysis"])
 assert top["summary"]["roots_listed"] == 2 and top["summary"]["roots_truncated"] is True, top["summary"]
 assert full["summary"]["roots_listed"] == 4 and full["summary"]["roots_truncated"] is False, full["summary"]
-assert top["options"] == {"roots": "all", "topk": 2}, top["options"]
-assert full["options"] == {"roots": "all", "topk": 0}, full["options"]
+measured = {"max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": True,
+            "lane_min_width": 2}
+assert top["options"] == {"roots": "all", "topk": 2, **measured}, top["options"]
+assert full["options"] == {"roots": "all", "topk": 0, **measured}, full["options"]
 # the three ff_d roots, named after their registers, tie at raw 2; ties
 # break by root_kind, then root_id
 assert [r["root_id"] for r in top["roots"]] == ["data_out", "s1_q"], top["roots"]

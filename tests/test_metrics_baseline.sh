@@ -135,6 +135,73 @@ expect_exit roots_mismatch 255
 grep -q -- "--roots all" "$OUTDIR/roots_mismatch.err" || fail "roots mismatch message"
 echo "PASS: --roots mismatch rejected"
 
+# Options that change the measured numbers must match the baseline's. A
+# shallower --max-depth cuts the deeper new logic of depth.sv, so its y
+# regression would read as an improvement and exit 0.
+grep -q '"max_depth": 65536' "$BASE" && grep -q '"max_for_unroll": 1024' "$BASE" &&
+    grep -q '"normalize_bit_lanes": true' "$BASE" && grep -q '"lane_min_width": 2' "$BASE" ||
+    fail "report options do not record the measured options: $(head -15 "$BASE")"
+for case in "depth_cut:--max-depth 1:--max-depth 65536 but this run uses --max-depth 1" \
+            "unroll:--max-for-unroll 2:--max-for-unroll 1024 but this run uses --max-for-unroll 2" \
+            "nonorm:--no-normalize-bit-lanes:--normalize-bit-lanes but this run uses --no-normalize-bit-lanes" \
+            "lanes:--lane-min-width 4:--lane-min-width 2 but this run uses --lane-min-width 4"; do
+    IFS=: read -r name args reason <<<"$case"
+    # shellcheck disable=SC2086 # args holds an option and its value
+    run "opt_$name" "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/opt_$name" $args \
+        --baseline "$BASE" --fail-on-regression
+    expect_exit "opt_$name" 255
+    grep -q -- "^svlens metrics: error: --baseline '$BASE' was written with $reason; compare runs" \
+        "$OUTDIR/opt_$name.err" || fail "opt_$name: $(cat "$OUTDIR/opt_$name.err")"
+    [ ! -e "$OUTDIR/opt_$name" ] || fail "opt_$name: output directory was created"
+done
+# The same values given explicitly still compare (and regress).
+run opt_same "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/opt_same" --max-depth 65536 \
+    --max-for-unroll 1024 --normalize-bit-lanes --lane-min-width 2 --baseline "$BASE" --fail-on-regression
+expect_exit opt_same 2
+! grep -q "warning" "$OUTDIR/opt_same.err" || fail "opt_same: unexpected warning: $(cat "$OUTDIR/opt_same.err")"
+# all mode names its own option.
+set +e
+"$SVLENS_BINARY" all "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/all_opt" --metrics-max-depth 1 \
+    --metrics-baseline "$BASE" >/dev/null 2>"$OUTDIR/all_opt.err"
+E=$?
+set -e
+[ "$E" -eq 255 ] || fail "all mode with another --metrics-max-depth should exit 255, got $E"
+grep -q -- "--metrics-max-depth 65536 but this run uses --metrics-max-depth 1" "$OUTDIR/all_opt.err" ||
+    fail "all mode option mismatch message: $(cat "$OUTDIR/all_opt.err")"
+# A baseline written before the options were recorded is compared, with a
+# warning that names what cannot be checked.
+python3 - "$BASE" "$OUTDIR/no_opts.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["options"] = {"roots": "all", "topk": 0}
+json.dump(d, open(sys.argv[2], "w"))
+PY
+run no_opts "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/no_opts" --baseline "$OUTDIR/no_opts.json" --fail-on-regression
+expect_exit no_opts 2
+grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_opts.json' does not record --max-depth, --max-for-unroll, --normalize-bit-lanes, --lane-min-width" \
+    "$OUTDIR/no_opts.err" || fail "no_opts warning: $(cat "$OUTDIR/no_opts.err")"
+echo "PASS: a baseline with other measured options is rejected, one without them warns"
+
+# A baseline of another --top compares unrelated roots: rejected.
+sed 's/^module rg /module rg2 /' "$OUTDIR/v1.sv" >"$OUTDIR/rg2.sv"
+run other_top "$OUTDIR/rg2.sv" --top rg2 -o "$OUTDIR/other_top" --baseline "$BASE"
+expect_exit other_top 255
+[ "$(cat "$OUTDIR/other_top.err")" = \
+  "svlens metrics: error: --baseline '$BASE' was written with --top rg but this run uses --top rg2; compare runs of the same --top" ] ||
+    fail "other_top: $(cat "$OUTDIR/other_top.err")"
+[ ! -e "$OUTDIR/other_top" ] || fail "other_top: output directory was created"
+echo "PASS: a baseline of another --top is rejected"
+
+# A baseline another svlens wrote is compared, with a warning: cone rules
+# change between versions.
+sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.1"/"version": "1.0"/' \
+    "$BASE" >"$OUTDIR/stale.json"
+run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
+expect_exit stale 2
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7 (report version 1.0), not by this svlens" \
+    "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
+echo "PASS: a baseline of another svlens version warns"
+
 # all mode goes through the same baseline check.
 set +e
 "$SVLENS_BINARY" all "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/all_bad" \
@@ -207,6 +274,43 @@ assert d["removed_roots"] == 1 and d["improvements"] == 2 and d["regressions"] =
 assert d["baseline"].endswith("base/metrics_report.json"), d
 PY
 echo "PASS: shrinking and removed roots are improvements"
+
+# A root whose count turns approximate (a lower bound) cannot show that it
+# did not grow: a regression, although its raw count fell.
+cat >"$OUTDIR/ap_exact.sv" <<'SV'
+module ap (input logic [7:0] a, b, c, output logic [7:0] y);
+    assign y = a + b;
+endmodule
+SV
+cat >"$OUTDIR/ap_latch.sv" <<'SV'
+module ap (input logic [7:0] a, b, c, output logic [7:0] y);
+    always_latch if (c[0]) y = a*b + a*c + b*c;
+endmodule
+SV
+"$SVLENS_BINARY" metrics "$OUTDIR/ap_exact.sv" --top ap -o "$OUTDIR/ap_base" >/dev/null
+"$SVLENS_BINARY" metrics "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_lbase" >/dev/null
+run ap_turn "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_turn" --format all \
+    --baseline "$OUTDIR/ap_base/metrics_report.json" --fail-on-regression
+expect_exit ap_turn 2
+grep -q "^  regression: output y: became approximate (counts are lower bounds), raw -" "$OUTDIR/ap_turn.out" ||
+    fail "ap_turn stdout: $(cat "$OUTDIR/ap_turn.out")"
+grep -q "| y | output | regression (became approximate) |" "$OUTDIR/ap_turn/metrics_report.md" ||
+    fail "ap_turn md: $(cat "$OUTDIR/ap_turn/metrics_report.md")"
+python3 - "$OUTDIR/ap_turn/metrics_report.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["baseline_diff"]
+y = d["root_diffs"][0]
+assert y["became_approximate"] and y["regression"] and not y["improvement"], y
+assert y["raw_delta"] < 0, y
+assert d["regressions"] == 1 and d["improvements"] == 0, d
+PY
+# Approximate in both: compared as usual, so an unchanged design passes.
+run ap_same "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_same" \
+    --baseline "$OUTDIR/ap_lbase/metrics_report.json" --fail-on-regression
+expect_exit ap_same 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements" "$OUTDIR/ap_same.out" ||
+    fail "ap_same stdout: $(cat "$OUTDIR/ap_same.out")"
+echo "PASS: a root that turns approximate is a regression"
 
 # without --fail-on-regression a regression is reported but exits 0
 run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "$BASE"

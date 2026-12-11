@@ -180,6 +180,14 @@ struct FFNode {
     // deserializer read in parallel, an enabled shift, or feedback through
     // logic (q <= q ^ d). Each stage is width / N bits wide.
     int shift_stages = 0;
+    // A Johnson (twisted-ring) counter: outside its block's asynchronous reset
+    // branch, every write to the flop shifts the whole flop one place and
+    // feeds the bit shifted out back in inverted (`q <= {q[N-2:0], ~q[N-1]}`
+    // or `{~q[0], q[N-1:1]}`, possibly under an enable), and that reset loads
+    // a Johnson state (0..01..1 or 1..10..0). Each clock then changes at most
+    // one bit. A binary counter, a synchronous load or clear, a ring built
+    // from separate flops or bit writes, and any other write leave it false.
+    bool twisted_ring = false;
 };
 
 /// Synchronizer type

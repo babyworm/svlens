@@ -377,7 +377,15 @@ earlier entry already waived it.
   whose flops form a visible chain is reported as `two_ff` / `three_ff` /
   `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
 - `gray_code` -- gray-coded multi-bit chain (per-bit shift sync)
-- `johnson_counter` -- Johnson/twisted-ring shift register sync
+- `johnson_counter` -- a synchronized crossing (bit by bit or as one bus)
+  from a Johnson (twisted-ring) counter: a register whose every write shifts
+  it one place and feeds the bit shifted out back in inverted
+  (`q <= {q[N-2:0], ~q[N-1]}` or `q <= {~q[0], q[N-1:1]}`, possibly under an
+  enable), and whose asynchronous reset, if any, loads a Johnson state
+  (`0..01..1` or `1..10..0`). One bit changes per clock, so the crossing is
+  INFO and not an `Ac_cdc03` / `Ac_cdc04` finding. A binary counter, a
+  synchronous reset, load or clear, or a ring built from separate flops is
+  not recognized
 - `mux_sync` -- multiplexer-based synchronizer with synced select
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
 - `handshake` -- 4-phase req/ack handshake pair

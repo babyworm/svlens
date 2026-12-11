@@ -108,11 +108,9 @@ private:
     /// Limitation: parameters in parent modules are not detected.
     void detectNonPow2FIFO();
 
-    /// Post-processing: detect Johnson counter synchronizer pattern
-    /// Johnson counters use 2*N bits for N states and maintain single-bit-change.
-    /// Heuristic: if bit_width >= 2 * depth_parameter, classify as JohnsonCounter.
-    /// Limitation: fanin-based shift/negate detection is heuristic and may have
-    /// false positives/negatives.
+    /// Post-processing: a synchronized crossing whose source flop is a Johnson
+    /// (twisted-ring) counter (FFNode::twisted_ring) is INFO johnson_counter,
+    /// whether its bits cross one by one or as a bus.
     void detectJohnsonCounter();
 
     /// Post-processing: detect clock signal used as data input [Ac_cdc09]

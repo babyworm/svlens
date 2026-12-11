@@ -539,6 +539,15 @@ TEST_CASE("CommonCli: a bad option value is worded once for every mode", "[cli][
     }
     CHECK(commoncli::parseIntValue("--depth", "-1", -1, value).empty());
     CHECK(value == -1);
+    // NEW-2: a whole number too large for the option is out of range, not
+    // "not a number"; one too small is below the minimum.
+    CHECK(commoncli::parseIntValue("--topk", "99999999999", 1, value) ==
+          "--topk '99999999999' is out of range (maximum 2147483647)");
+    CHECK(commoncli::parseIntValue("--depth", "-99999999999", -1, value) ==
+          "--depth requires an integer >= -1, got '-99999999999'");
+    CHECK(value == -1);
+    CHECK(commoncli::parseIntValue("--topk", "2147483647", 1, value).empty());
+    CHECK(value == 2147483647);
 }
 
 TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common][root-06][all-02]") {

@@ -200,6 +200,12 @@ expect all "--cdc-sync-stages requires an integer >= 2, got 'x'" "$SV" -o out --
 expect metrics "--topk requires an integer >= 1, got '0'" "$SV" -o out --topk 0
 expect all "--metrics-topk requires an integer >= 1, got '0'" "$SV" -o out --metrics-topk 0
 expect cdc "--sync-stages requires an integer >= 2, got '1'" "$SV" -o out --sync-stages 1
+# A whole number above the maximum is out of range, in every mode.
+expect conn "--depth '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --depth 99999999999
+expect cdc "--sync-stages '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --sync-stages 99999999999
+expect metrics "--topk '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --topk 99999999999
+expect all "--metrics-max-for-unroll '99999999999' is out of range (maximum 2147483647)" \
+    "$SV" -o out --metrics-max-for-unroll 99999999999
 # A value outside an option's fixed set, worded the same in every mode.
 expect conn "invalid --format 'bogus' (expected json, md, csv, table, dot, html, or all)" \
     --top "$TOP" "$SV" -o out --format bogus

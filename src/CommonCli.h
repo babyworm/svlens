@@ -47,7 +47,8 @@ std::string invalidChoiceError(std::string_view option, std::string_view value,
                                const std::vector<std::string>& choices);
 // Reads `text` as a decimal integer >= `minValue` into `value`. Returns ""
 // or, leaving `value` alone, "<option> requires an integer >= <min>, got
-// '<text>'".
+// '<text>'", or "<option> '<text>' is out of range (maximum <INT_MAX>)" for
+// a whole number above INT_MAX.
 std::string parseIntValue(std::string_view option, std::string_view text, int minValue, int& value);
 // "unknown option '<option>' (see 'svlens help <mode>')"; `mode` is conn,
 // cdc, metrics or all, or empty for the root command ('svlens --help').

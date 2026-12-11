@@ -156,7 +156,7 @@ usage_case depth_zero "--max-depth requires an integer >= 1" --max-depth 0
 usage_case topk_junk "--topk requires an integer" --topk 1x
 usage_case topk_zero "--topk requires an integer >= 1" --topk 0
 usage_case topk_negative "--topk requires an integer >= 1" --topk -3
-usage_case topk_overflow "--topk requires an integer" --topk 99999999999
+usage_case topk_overflow "--topk '99999999999' is out of range (maximum 2147483647)" --topk 99999999999
 usage_case unroll_zero "--max-for-unroll requires an integer >= 1" --max-for-unroll 0
 usage_case lane_junk "--lane-min-width requires an integer" --lane-min-width x
 usage_case topk_twice "--topk given more than once" --topk 1 --topk 2

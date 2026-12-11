@@ -77,7 +77,7 @@ summary "$W/explicit/svlens_summary.json" 'd["explicit_output"] is True'
 run topk_abc 255 all "${MS[@]}" -o "$W/tk" --metrics-topk abc
 all_error topk_abc "--metrics-topk requires an integer >= 1, got 'abc'"
 run unroll_big 255 all "${MS[@]}" -o "$W/tk" --metrics-max-for-unroll 99999999999
-all_error unroll_big "--metrics-max-for-unroll requires an integer >= 1"
+all_error unroll_big "--metrics-max-for-unroll '99999999999' is out of range (maximum 2147483647)"
 run topk_last 255 all "${MS[@]}" -o "$W/tk" --metrics-topk
 all_error topk_last "--metrics-topk requires a value"
 absent "$W/tk"

@@ -82,11 +82,16 @@ All four functions take the same arguments:
   `cdc_report.json`, or `metrics_report.json`; for `all_modes()`,
   `svlens_summary.json` and the JSON report in each of `conn/`, `cdc/`, and
   `metrics/`). A failed run therefore raises `SvlensError` instead of
-  returning a report left over from an earlier run. Other files in the
-  directory are not touched. Without `output_dir`, svlens writes to a
-  temporary directory that is deleted before the call returns. In that case
-  `all_modes()` sets every path in `summary["outputs"]` and
-  `summary["reports"]` to `None` instead of returning dangling paths.
+  returning a report left over from an earlier run. A report that
+  `extra_args` names as an input is kept, so the last run's report can be
+  this run's baseline (`extra_args=["--baseline",
+  "reports/metrics_report.json"]`, or `--metrics-baseline` / `--conn-diff`
+  with `all_modes()`); the run must rewrite it, or `SvlensError` is raised.
+  Other files in the directory are not touched. Without `output_dir`,
+  svlens writes to a temporary directory that is deleted before the call
+  returns. In that case `all_modes()` sets every path in
+  `summary["outputs"]` and `summary["reports"]` to `None` instead of
+  returning dangling paths.
 
 The API always requests JSON reports. For Markdown, HTML, SDC, or waiver
 template outputs, run the CLI directly.

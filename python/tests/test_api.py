@@ -15,13 +15,16 @@ import svlens
 # Stand-in for the svlens executable: writes FAKE_CONTENT (default
 # {"summary": {}}) to each comma-separated report path in FAKE_REPORT under
 # the -o directory, echoes FAKE_STDERR, records its argv in FAKE_ARGV, and
-# exits with FAKE_EXIT.
+# exits with FAKE_EXIT. Like svlens with a missing input file, it exits 255
+# first when the file FAKE_INPUT names does not exist.
 FAKE_SVLENS = textwrap.dedent(f"""\
     #!{sys.executable}
     import json, os, sys
     from pathlib import Path
     args = sys.argv[1:]
     Path(os.environ["FAKE_ARGV"]).write_text(json.dumps(args))
+    if os.environ.get("FAKE_INPUT") and not Path(os.environ["FAKE_INPUT"]).is_file():
+        sys.exit("input: cannot open file")
     out = Path(args[args.index("-o") + 1])
     out.mkdir(parents=True, exist_ok=True)
     for name in filter(None, os.environ.get("FAKE_REPORT", "").split(",")):
@@ -80,6 +83,18 @@ class ApiTests(unittest.TestCase):
                                  output_dir=keep)
             self.assertTrue((Path(keep) / "connect_report.json").is_file())
             self.assertEqual(report.output_dir, Path(keep))
+
+    def test_baseline_from_the_last_run_in_output_dir_is_read_not_deleted(self):
+        fixture = ROOT / "tests/sv/metrics/simple_cone.sv"
+        with tempfile.TemporaryDirectory() as keep:
+            svlens.metrics([fixture], top="simple_cone", binary=self.binary, output_dir=keep)
+            baseline = str(Path(keep) / "metrics_report.json")
+            report = svlens.metrics([fixture], top="simple_cone", binary=self.binary,
+                                    output_dir=keep, extra_args=["--baseline", baseline,
+                                                                 "--fail-on-regression"])
+            self.assertEqual(report.exit_code, 0)
+            self.assertEqual(report["baseline_diff"]["baseline"], baseline)
+            self.assertEqual(report["baseline_diff"]["regressions"], 0)
 
     def test_reserved_extra_args_raise_value_error(self):
         for flag in ("-o", "--output", "--format", "--top"):
@@ -192,6 +207,41 @@ class ExitCodeContractTests(unittest.TestCase):
         for name in ("connect_report.json", "cdc_report.json", "metrics_report.json"):
             self.assertIn(name, first_line)
         self.assertNotIn("svlens_summary.json", first_line)
+
+    def test_report_named_as_an_input_is_kept_for_the_run(self):
+        # A baseline from the last run, given as "--opt path" or "--opt=path".
+        cases = (
+            (svlens.metrics, "metrics_report.json", ["--baseline", "{}"]),
+            (svlens.conn, "connect_report.json", ["--diff={}"]),
+            (svlens.all_modes, "metrics/metrics_report.json", ["--metrics-baseline", "{}"]),
+        )
+        for run, name, args in cases:
+            with self.subTest(report=name, args=args):
+                output = Path(self.work.name) / run.__name__
+                reports = ALL_REPORTS if run is svlens.all_modes else name
+                self.fake(0, report=reports, content='{"previous": true}')
+                run(["a.sv"], top="top", binary=self.binary, output_dir=output)
+                baseline = output / name
+                os.environ["FAKE_INPUT"] = str(baseline)
+                self.fake(0, report=reports, content='{"summary": {}}')
+                result = run(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                             extra_args=[arg.format(baseline) for arg in args])
+                self.assertEqual(result.exit_code, 0)
+                self.assertEqual(json.loads(baseline.read_text()), {"summary": {}})
+
+    def test_kept_input_report_that_the_run_does_not_rewrite_is_an_error(self):
+        output = Path(self.work.name) / "reports"
+        self.fake(0, report=ALL_REPORTS, content='{"previous": true}')
+        svlens.all_modes(["a.sv"], top="top", binary=self.binary, output_dir=output)
+        baseline = output / "metrics" / "metrics_report.json"
+        self.fake(1, stderr="Error: elaboration reported 1 error(s)\n")
+        with self.assertRaises(svlens.SvlensError) as caught:
+            svlens.all_modes(["bad.sv"], top="top", binary=self.binary, output_dir=output,
+                             extra_args=["--metrics-baseline", str(baseline)])
+        self.assertRegex(str(caught.exception).splitlines()[0],
+                         r"exited 1 without writing .*metrics_report\.json")
+        self.assertEqual(json.loads(baseline.read_text()), {"previous": True})
+        self.assertFalse((output / "conn" / "connect_report.json").exists())
 
     def test_unreadable_report_is_an_error(self):
         self.fake(0, report="cdc_report.json", content="{")

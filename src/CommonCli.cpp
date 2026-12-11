@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -210,6 +212,26 @@ std::string joinNames(const std::vector<std::string>& names, std::string_view la
 }
 
 } // namespace
+
+std::string invalidChoiceError(std::string_view option, std::string_view value,
+                               const std::vector<std::string>& choices) {
+    return "invalid " + std::string(option) + " '" + std::string(value) + "' (expected " +
+           joinNames(choices, choices.size() > 2 ? ", or " : " or ") + ")";
+}
+
+std::string parseIntValue(std::string_view option, std::string_view text, int minValue, int& value) {
+    int parsed = 0;
+    const char* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, parsed);
+    if (ec == std::errc::result_out_of_range && ptr == end && !text.starts_with('-'))
+        return std::string(option) + " '" + std::string(text) + "' is out of range (maximum " +
+               std::to_string(std::numeric_limits<int>::max()) + ")";
+    if (ec != std::errc() || ptr != end || parsed < minValue)
+        return std::string(option) + " requires an integer >= " + std::to_string(minValue) + ", got '" +
+               std::string(text) + "'";
+    value = parsed;
+    return {};
+}
 
 OptionInfo probeOption(const ModeParser& parse, const std::string& option) {
     OptionInfo info;

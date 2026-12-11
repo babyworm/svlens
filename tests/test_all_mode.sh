@@ -75,9 +75,9 @@ summary "$W/explicit/svlens_summary.json" 'd["explicit_output"] is True'
 
 # --- root-05 / all-03 / metrics-15: bad metrics numbers are usage errors, not aborts
 run topk_abc 255 all "${MS[@]}" -o "$W/tk" --metrics-topk abc
-all_error topk_abc "--metrics-topk requires a whole number >= 1, got 'abc'"
+all_error topk_abc "--metrics-topk requires an integer >= 1, got 'abc'"
 run unroll_big 255 all "${MS[@]}" -o "$W/tk" --metrics-max-for-unroll 99999999999
-all_error unroll_big "--metrics-max-for-unroll requires a whole number >= 1"
+all_error unroll_big "--metrics-max-for-unroll '99999999999' is out of range (maximum 2147483647)"
 run topk_last 255 all "${MS[@]}" -o "$W/tk" --metrics-topk
 all_error topk_last "--metrics-topk requires a value"
 absent "$W/tk"
@@ -90,9 +90,9 @@ run cdc_fmt 255 all tests/cdc/basic/13_three_domain_chain.sv --top three_domain_
 all_error cdc_fmt "invalid --cdc-format 'jsn'"
 cmp -s "$W/cdc_before.json" "$W/stale/cdc/cdc_report.json" || fail "a rejected run touched the old cdc report"
 run stages_abc 255 all "${MS[@]}" -o "$W/st" --cdc-sync-stages abc
-all_error stages_abc "--cdc-sync-stages requires an integer value"
+all_error stages_abc "--cdc-sync-stages requires an integer >= 2, got 'abc'"
 run stages_one 255 all "${MS[@]}" -o "$W/st" --cdc-sync-stages 1
-all_error stages_one "--cdc-sync-stages must be at least 2 (got 1)"
+all_error stages_one "--cdc-sync-stages requires an integer >= 2, got '1'"
 absent "$W/st"
 
 # --- root-07 / all-04: every documented cdc value option keeps its value

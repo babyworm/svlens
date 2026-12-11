@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <filesystem>
@@ -594,6 +595,34 @@ TEST_CASE("Filelist parser: two ordinary paths with one missing get no quoting h
     result = FilelistParser::parse(dir.path / "list.f");
     REQUIRE(result.hints.size() == 1);
     CHECK(result.hints[0].find("quote it (\"a.sv missing.sv\")") != std::string::npos);
+}
+
+TEST_CASE("Filelist parser: the quoting hint names only the path that holds the blank",
+          "[filelist][NEW-4]") {
+    // The hint used to quote the whole line ("my dir/spc.sv ytop.sv"), which
+    // fails too, and was missing on a line that also holds an option.
+    ScratchDir dir("filelist_space_hint_span");
+    fs::create_directories(dir.path / "my dir");
+    fs::create_directories(dir.path / "lib");
+    std::ofstream(dir.path / "my dir" / "spc.sv") << "module spc; endmodule\n";
+    std::ofstream(dir.path / "ytop.sv") << "module ytop; endmodule\n";
+    for (const std::string line : {"my dir/spc.sv ytop.sv", "ytop.sv my dir/spc.sv", "+incdir+lib my dir/spc.sv"}) {
+        CAPTURE(line);
+        auto result = FilelistParser::parseString(line + "\n", dir.path);
+        REQUIRE(result.ok());
+        REQUIRE(result.hints.size() == 1);
+        CHECK(result.hints[0].find("'my dir/spc.sv' (<filelist>:1) was read as 2 paths") != std::string::npos);
+        CHECK(result.hints[0].find("quote it (\"my dir/spc.sv\")") != std::string::npos);
+
+        // Quoting just that path, as the hint says, reads the line right.
+        std::string quoted = line;
+        quoted.replace(quoted.find("my dir/spc.sv"), 13, "\"my dir/spc.sv\"");
+        auto fixed = FilelistParser::parseString(quoted + "\n", dir.path);
+        REQUIRE(fixed.ok());
+        CHECK(fixed.hints.empty());
+        CHECK(std::count(fixed.source_files.begin(), fixed.source_files.end(),
+                         under(dir.path, "my dir/spc.sv")) == 1);
+    }
 }
 
 TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole",

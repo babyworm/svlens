@@ -61,7 +61,7 @@ TEST_CASE("CdcCli parser: invalid sync-stages is captured as parse error", "[cli
     auto opts = cdccli::parseCdcArgs(4, argv, compilationArgs);
 
     CHECK(opts.syncStages == 2);
-    CHECK(opts.parseError == "--sync-stages requires an integer value");
+    CHECK(opts.parseError == "--sync-stages requires an integer >= 2, got 'abc'");
 }
 
 namespace {
@@ -86,10 +86,8 @@ TEST_CASE("CdcCli parser: --help after a value option is still a help request", 
     auto help = parseCdc({"--sync-stages", "--help"});
     CHECK(help.showHelp);
     CHECK(help.parseError == "--sync-stages requires a value");
-    // A negative number is still a value (and later rejected as below 2).
-    auto negative = parseCdc({"--sync-stages", "-1"});
-    CHECK(negative.parseError.empty());
-    CHECK(negative.syncStages == -1);
+    // A negative number is still a value, rejected as below 2, not a missing one.
+    CHECK(parseCdc({"--sync-stages", "-1"}).parseError == "--sync-stages requires an integer >= 2, got '-1'");
     CHECK(parseCdc({"--top", "--help"}).showHelp);
 }
 

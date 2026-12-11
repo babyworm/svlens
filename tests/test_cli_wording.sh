@@ -195,19 +195,35 @@ expect all "--metrics-roots requires a value" --top "$TOP" "$SV" -o out --metric
 # comes before the other values.
 expect conn "--depth requires an integer >= -1, got 'x'" "$SV" -o out --depth x
 expect all "--conn-depth requires an integer >= -1, got 'x'" "$SV" -o out --conn-depth x
-expect cdc "--sync-stages requires an integer value" "$SV" -o out --sync-stages x
-expect all "--cdc-sync-stages requires an integer value" "$SV" -o out --cdc-sync-stages x
-expect metrics "--topk requires a whole number >= 1, got '0'" "$SV" -o out --topk 0
-expect all "--metrics-topk requires a whole number >= 1, got '0'" "$SV" -o out --metrics-topk 0
+expect cdc "--sync-stages requires an integer >= 2, got 'x'" "$SV" -o out --sync-stages x
+expect all "--cdc-sync-stages requires an integer >= 2, got 'x'" "$SV" -o out --cdc-sync-stages x
+expect metrics "--topk requires an integer >= 1, got '0'" "$SV" -o out --topk 0
+expect all "--metrics-topk requires an integer >= 1, got '0'" "$SV" -o out --metrics-topk 0
+expect cdc "--sync-stages requires an integer >= 2, got '1'" "$SV" -o out --sync-stages 1
+# A whole number above the maximum is out of range, in every mode.
+expect conn "--depth '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --depth 99999999999
+expect cdc "--sync-stages '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --sync-stages 99999999999
+expect metrics "--topk '99999999999' is out of range (maximum 2147483647)" "$SV" -o out --topk 99999999999
+expect all "--metrics-max-for-unroll '99999999999' is out of range (maximum 2147483647)" \
+    "$SV" -o out --metrics-max-for-unroll 99999999999
+# A value outside an option's fixed set, worded the same in every mode.
+expect conn "invalid --format 'bogus' (expected json, md, csv, table, dot, html, or all)" \
+    --top "$TOP" "$SV" -o out --format bogus
+expect cdc "invalid --format 'bogus' (expected md, json, html, sdc, waiver, or all)" \
+    --top "$TOP" "$SV" -o out --format bogus
+expect metrics "invalid --format 'bogus' (expected json, md, or all)" --top "$TOP" "$SV" -o out --format bogus
+expect conn "invalid --fail-on 'bogus' (expected error, warn, info, or none)" \
+    --top "$TOP" "$SV" -o out --fail-on bogus
+expect metrics "invalid --roots 'bogus' (expected outputs, ffd, or all)" --top "$TOP" "$SV" -o out --roots bogus
 expect cdc "--top <module> is required (see 'svlens help cdc')" "$SV" -o out --format bogus
 expect all "--top <module> is required (see 'svlens help all')" "$SV" -o out --cdc-format bogus
 
 # --- 'svlens all' checks every analysis's options before any input file -------
 expect all "invalid --cdc-format 'bogus' (expected md, json, html, sdc, waiver, or all)" \
     --top "$TOP" "$SV" -o out --conn-waiver "$NOPE" --cdc-format bogus
-expect all "--metrics-roots must be one of: outputs, ffd, all (got 'bogus')" \
+expect all "invalid --metrics-roots 'bogus' (expected outputs, ffd, or all)" \
     --top "$TOP" "$SV" -o out --conn-waiver "$NOPE" --metrics-roots bogus
-expect all "--metrics-topk requires a whole number >= 1, got '0'" \
+expect all "--metrics-topk requires an integer >= 1, got '0'" \
     --top "$TOP" "$SV" -o out --cdc-sdc "$NOPE" --metrics-topk 0
 expect all "cannot create output directory (-o) '$F/plain/sub': Not a directory" \
     --top "$TOP" "$SV" -o "$F/plain/sub" --conn-waiver "$NOPE" --metrics-baseline "$NOPE"

@@ -258,18 +258,30 @@ def to_pr_comment(conn: dict | None, cdc: dict | None, max_items: int = 50,
     def cell(value: str) -> str:
         return str(value).replace("|", "\\|").replace("\n", " ")
 
-    lines = ["## svlens report", "",
-             f"{len(rows)} findings; showing the first {min(len(rows), max_items)}.", ""]
+    def count(number: int, noun: str) -> str:
+        return f"{number} {noun}{'' if number == 1 else 's'}"
+
+    if not rows:
+        summary = "No findings."
+    elif len(rows) > max_items:
+        summary = f"{count(len(rows), 'finding')}; showing the first {max_items}."
+    else:
+        summary = f"{count(len(rows), 'finding')}."
+    lines = ["## svlens report", "", summary, ""]
     omitted = _omitted_info(cdc, include_info)
     if omitted:
-        lines += [f"{omitted} informational CDC crossings (INFO), such as recognized "
-                  "synchronizers, are not listed; pass --include-info to list them.", ""]
-    lines += ["| Mode | Severity | Rule | Signal / location | Detail |",
-              "|---|---|---|---|---|"]
-    for row in rows[:max_items]:
-        lines.append("| " + " | ".join(cell(value) for value in row) + " |")
-    lines += ["", "Inline PR comments require a source file and line;",
-              "findings without them are included in this summary only.", ""]
+        one = omitted == 1
+        lines += [f"{count(omitted, 'informational CDC crossing')} (INFO), such as recognized "
+                  f"synchronizers, {'is' if one else 'are'} not listed; pass --include-info "
+                  f"to list {'it' if one else 'them'}.", ""]
+    shown = rows[:max_items]
+    if shown:
+        lines += ["| Mode | Severity | Rule | Signal / location | Detail |",
+                  "|---|---|---|---|---|"]
+        for row in shown:
+            lines.append("| " + " | ".join(cell(value) for value in row) + " |")
+        lines += ["", "Inline PR comments require a source file and line;",
+                  "findings without them are included in this summary only.", ""]
     return "\n".join(lines)
 
 

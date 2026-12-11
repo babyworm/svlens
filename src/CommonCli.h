@@ -41,6 +41,15 @@ std::string duplicateOptionError(std::string_view option); // "<option> given mo
 std::string missingValueError(std::string_view option);    // "<option> requires a value"
 std::string emptyValueError(std::string_view option);      // "<option> requires a non-empty value"
 std::string flagValueError(std::string_view option);       // "<option> does not take a value"
+// A value outside the option's fixed set: "invalid <option> '<value>'
+// (expected <a>, <b>, or <c>)".
+std::string invalidChoiceError(std::string_view option, std::string_view value,
+                               const std::vector<std::string>& choices);
+// Reads `text` as a decimal integer >= `minValue` into `value`. Returns ""
+// or, leaving `value` alone, "<option> requires an integer >= <min>, got
+// '<text>'", or "<option> '<text>' is out of range (maximum <INT_MAX>)" for
+// a whole number above INT_MAX.
+std::string parseIntValue(std::string_view option, std::string_view text, int minValue, int& value);
 // "unknown option '<option>' (see 'svlens help <mode>')"; `mode` is conn,
 // cdc, metrics or all, or empty for the root command ('svlens --help').
 std::string unknownOptionError(std::string_view option, std::string_view mode);

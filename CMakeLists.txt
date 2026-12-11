@@ -7,10 +7,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# slang 10.0 or newer (scripts/setup-deps.sh installs v10.0). Checked here,
+# not with find_package(slang 10.0): slang's config version file is
+# SameMajorVersion, so that would also reject 11.x.
 find_package(slang QUIET)
+if(slang_FOUND AND slang_VERSION VERSION_LESS 10.0)
+    set(slang_FOUND FALSE)
+    set(_svlens_slang_found " (found slang ${slang_VERSION} at ${slang_CONFIG})")
+endif()
 if(NOT slang_FOUND)
     message(FATAL_ERROR
-        "slang not found. Install it first:\n"
+        "slang 10.0 or newer not found${_svlens_slang_found}. Install it first:\n"
         "  ./scripts/setup-deps.sh --prefix \$HOME/.local\n"
         "Then re-run cmake with:\n"
         "  cmake -B build -DCMAKE_PREFIX_PATH=\$HOME/.local\n"

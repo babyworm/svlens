@@ -319,8 +319,8 @@ TEST_CASE("CommonCli: every mode's parser and the all router word an option erro
     };
     const std::vector<BadValue> badValues = {
         {"conn", "--depth", "x", "1", "--format", "--depth requires an integer >= -1, got 'x'"},
-        {"cdc", "--sync-stages", "x", "2", "--format", "--sync-stages requires an integer value"},
-        {"metrics", "--topk", "0", "1", "--roots", "--topk requires a whole number >= 1, got '0'"},
+        {"cdc", "--sync-stages", "x", "2", "--format", "--sync-stages requires an integer >= 2, got 'x'"},
+        {"metrics", "--topk", "0", "1", "--roots", "--topk requires an integer >= 1, got '0'"},
     };
     for (const auto& v : badValues) {
         const std::string prefixed = "--" + v.mode + "-" + v.option.substr(2);
@@ -524,6 +524,30 @@ TEST_CASE("CommonCli: an output directory that cannot be created is found with t
         CHECK(fs::is_empty(dir / "ro"));
     }
     fs::remove_all(dir);
+}
+
+TEST_CASE("CommonCli: a bad option value is worded once for every mode", "[cli][common][NEW-3]") {
+    CHECK(commoncli::invalidChoiceError("--format", "x", {"json", "md", "all"}) ==
+          "invalid --format 'x' (expected json, md, or all)");
+    CHECK(commoncli::invalidChoiceError("--x", "y", {"a", "b"}) == "invalid --x 'y' (expected a or b)");
+    int value = 7;
+    for (const char* text : {"0", "x", "1.5", "2x", "", " 3", "+3"}) {
+        CAPTURE(text);
+        CHECK(commoncli::parseIntValue("--topk", text, 1, value) ==
+              "--topk requires an integer >= 1, got '" + std::string(text) + "'");
+        CHECK(value == 7);
+    }
+    CHECK(commoncli::parseIntValue("--depth", "-1", -1, value).empty());
+    CHECK(value == -1);
+    // NEW-2: a whole number too large for the option is out of range, not
+    // "not a number"; one too small is below the minimum.
+    CHECK(commoncli::parseIntValue("--topk", "99999999999", 1, value) ==
+          "--topk '99999999999' is out of range (maximum 2147483647)");
+    CHECK(commoncli::parseIntValue("--depth", "-99999999999", -1, value) ==
+          "--depth requires an integer >= -1, got '-99999999999'");
+    CHECK(value == -1);
+    CHECK(commoncli::parseIntValue("--topk", "2147483647", 1, value).empty());
+    CHECK(value == 2147483647);
 }
 
 TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common][root-06][all-02]") {

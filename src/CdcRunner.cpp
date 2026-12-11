@@ -108,7 +108,9 @@ void cdccli::printCdcUsage() {
         "\n\n"
         "Notes:\n"
         "  Stable report fields are documented in docs/schema/cdc_report.md.\n"
-        "  Use 'svlens help all' for combined-run behavior.\n";
+        "  Use 'svlens help all' for combined-run behavior.\n\n"
+        "Docs:\n"
+        "  " + commoncli::docsHint() + "\n\n";
     std::cout << usage;
 }
 
@@ -191,19 +193,9 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             } else if (name == "--dump-graph") {
                 opts.dumpGraphFile = value;
             } else if (name == "--sync-stages") {
-                size_t parsed = 0;
-                int stages = 0;
-                try {
-                    stages = std::stoi(value, &parsed);
-                } catch (...) {
-                    parsed = 0;
-                }
-                if (parsed == 0 || parsed != value.size()) {
-                    if (valueError.empty())
-                        valueError = "--sync-stages requires an integer value";
-                } else {
-                    opts.syncStages = stages;
-                }
+                auto error = commoncli::parseIntValue(arg, value, 2, opts.syncStages);
+                if (!error.empty() && valueError.empty())
+                    valueError = std::move(error);
             } else if (name == "--sync-cell") {
                 opts.userSyncCells.push_back(value);
             } else if (name == "--glitch-free-mux-cell") {

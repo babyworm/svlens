@@ -63,9 +63,25 @@ class ReportConvertTests(unittest.TestCase):
             {"category": "WAIVED", "rule": "Ac_cdc01", "dest": "top.q0"},
             {"category": "CAUTION", "rule": "Ac_cdc10", "dest": "top.q1"},
         ]})
-        self.assertIn("1 findings", text)
+        self.assertIn("1 finding.", text)
         self.assertIn("Ac_cdc10", text)
         self.assertNotIn("top.q0", text)
+
+    def test_pr_summary_counts_read_right(self):
+        # N6: "0 findings; showing the first 0." over an empty table, and
+        # "1 findings".
+        def crossings(number):
+            return {"crossings": [{"category": "VIOLATION", "rule": "Ac_cdc01",
+                                   "dest": f"top.q{index}"} for index in range(number)]}
+        empty = to_pr_comment(None, crossings(0))
+        self.assertIn("\nNo findings.\n", empty)
+        self.assertNotIn("showing", empty)
+        self.assertNotIn("| Mode |", empty)
+        self.assertIn("\n1 finding.\n", to_pr_comment(None, crossings(1)))
+        self.assertIn("\n2 findings.\n", to_pr_comment(None, crossings(2)))
+        cut = to_pr_comment(None, crossings(3), max_items=2)
+        self.assertIn("\n3 findings; showing the first 2.\n", cut)
+        self.assertEqual(sum(line.startswith("| cdc") for line in cut.splitlines()), 2)
 
     def test_review_comment_candidates_require_source_location(self):
         conn = {"issues": [
@@ -162,9 +178,10 @@ class InfoCrossingTests(unittest.TestCase):
         self.assertEqual(to_sarif(None, cdc, Path.cwd())["runs"][0]["results"], [])
         self.assertEqual(to_pr_comments(None, cdc, Path.cwd()), [])
         text = to_pr_comment(None, cdc)
-        self.assertIn("0 findings", text)
-        self.assertIn("1 informational CDC crossings (INFO)", text)
-        self.assertIn("--include-info", text)
+        self.assertIn("No findings.", text)
+        self.assertIn("1 informational CDC crossing (INFO), such as recognized synchronizers, "
+                      "is not listed; pass --include-info to list it.", text)
+        self.assertNotIn("| Mode |", text)
 
     def test_included_info_crossings_never_say_synchronization_is_required(self):
         cdc = {"crossings": [SYNCHRONIZED]}

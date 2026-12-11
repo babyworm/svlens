@@ -68,7 +68,7 @@ stderr; requested help goes to stdout.
   digit (`-o -1`, `--depth -1`) is a value.
 - Numeric values must be whole numbers in range: `--sync-stages` at least 2;
   metrics `--max-depth`, `--lane-min-width`, `--max-for-unroll` and `--topk`
-  at least 1.
+  at least 1; conn `--depth` at least -1; none above 2147483647.
 - Options svlens does not know are passed to slang (`-I`, `-D`, `--std`,
   `-v`, `-y`, `--timescale`, `--ignore-unknown-modules`, ...). An option that
   slang does not know either is an unknown option, so a typo still stops the
@@ -143,6 +143,9 @@ worded the same way in every mode:
 | An empty value (`--top ""`, `--top=`, `-o ""`) | `svlens <mode>: error: <option> requires a non-empty value` |
 | An option neither svlens nor slang knows | `svlens <mode>: error: unknown option '<option>' (see 'svlens help <mode>')` |
 | No `--top` | `svlens <mode>: error: --top <module> is required (see 'svlens help <mode>')` |
+| A number that is not a whole number, or is below the option's minimum (`--depth`, `--sync-stages`, `--topk`, ...) | `svlens <mode>: error: <option> requires an integer >= <minimum>, got '<value>'` |
+| A whole number above 2147483647 for one of those options | `svlens <mode>: error: <option> '<value>' is out of range (maximum 2147483647)` |
+| A value outside the option's fixed set (`--format`, conn's `--fail-on`, metrics' `--roots`) | `svlens <mode>: error: invalid <option> '<value>' (expected <a>, <b>, or <c>)` |
 | An input file that does not exist | `svlens <mode>: error: <option> '<path>': cannot open file` |
 | An input file that exists but cannot be read | `svlens <mode>: error: <option> '<path>': cannot open file: <OS reason>`, for example `cannot open file: Permission denied` or `cannot open file: Is a directory` |
 | An input file with bad content | `svlens <mode>: error: <option> '<path>': <reason>` |
@@ -293,9 +296,11 @@ svlens conn -f rtl/filelist.f --top soc_top
   plain paths whose blank-separated pieces do not all exist, but which names
   an existing file as a whole, is read as that one path. Quoting is the
   reliable form: blanks inside `-I` / `-v` / `-y` / `+incdir+` values, or on
-  a line that also holds an option, always split. When a split line names a
-  missing piece and the joined line (or a directory in it that contains the
-  blank) exists, svlens adds a hint to quote the path.
+  a line that also holds an option, always split. When a path split at its
+  blanks leaves a missing piece and its pieces joined again (or a directory
+  in them that contains the blank) exist, svlens adds a hint that names just
+  that path and how to quote it, on any line: `my dir/a.sv b.sv` and
+  `+incdir+lib my dir/a.sv` both get `quote it ("my dir/a.sv")`.
 - Comments: `//` or `#` at the start of a line or after whitespace (so
   `a.sv//x` and `+define+URL=http://host` are not cut), and `/* ... */`.
 - Environment variables: `$VAR`, `${VAR}` and `$(VAR)` expand from the

@@ -3529,15 +3529,25 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                     const auto summary = portSummaries_.find(&child);
                     std::unordered_map<const Symbol*, Unit> inputReads; // child input port -> what it reads
                     std::vector<std::pair<const PortSymbol*, const Expression*>> childOutputs;
+                    // An output or inout connection is an implied assignment to the net.
+                    auto connectedNet = [](const Expression& expr) -> const Expression& {
+                        return expr.kind == ExpressionKind::Assignment ? expr.as<AssignmentExpression>().left() : expr;
+                    };
                     for (const auto* conn : child.getPortConnections()) {
                         const auto* expr = conn->getExpression();
                         if (conn->port.kind != SymbolKind::Port || !expr)
                             continue;
                         const auto& port = conn->port.as<PortSymbol>();
-                        if (port.direction == ArgumentDirection::Out)
+                        if (port.direction == ArgumentDirection::Out) {
                             childOutputs.emplace_back(&port, expr);
-                        else
-                            collectReads(*expr, inputReads[&port]);
+                            continue;
+                        }
+                        collectReads(*expr, inputReads[&port]);
+                        if (port.direction != ArgumentDirection::In) { // inout / ref: the child may drive it too
+                            units.emplace_back();
+                            units.back().opaque = true;
+                            addWrites(connectedNet(*expr), units.size() - 1);
+                        }
                     }
                     for (const auto& [port, expr] : childOutputs) {
                         units.emplace_back();
@@ -3552,16 +3562,14 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                             units[index].reads.insert(units[index].reads.end(), from.reads.begin(), from.reads.end());
                             units[index].opaque = units[index].opaque || from.opaque;
                         }
-                        // An output connection is an implied assignment to the net.
-                        addWrites(expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left()
-                                                                           : *expr,
-                                  index);
+                        addWrites(connectedNet(*expr), index);
                     }
                     break;
                 }
                 case SymbolKind::InstanceArray:
                 case SymbolKind::PrimitiveInstance:
                 case SymbolKind::CheckerInstance:
+                case SymbolKind::UninstantiatedDef: // e.g. an unknown module under --ignore-unknown-modules
                     supported = false;
                     break;
                 default:

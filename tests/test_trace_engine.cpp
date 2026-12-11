@@ -298,6 +298,8 @@ TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEng
     // Not modeled (gate primitive): unknown, so the trace follows them.
     CHECK(deps.count("trace_port_deps.u_prim.o_a") == 0);
     CHECK(deps.count("trace_port_deps.u_prim.o_b") == 0);
+    // A net a child drives through an inout is not fully modeled.
+    CHECK(deps.count("trace_port_deps.u_iow.o_a") == 0);
 }
 
 TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached input", "[TraceEngine][N3]") {

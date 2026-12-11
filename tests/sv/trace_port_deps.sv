@@ -40,16 +40,28 @@ module tpd_prim(input logic i_a, input logic i_b, output logic o_a, output logic
   assign o_b = i_b;
 endmodule
 
+// A child's inout may drive the net too, so o_a is unknown.
+module tpd_io(input logic i_a, inout wire io_x);
+  assign io_x = i_a ? 1'bz : 1'b0;
+endmodule
+module tpd_iow(input logic i_a, input logic i_b, output logic o_a);
+  wire n;
+  assign n = i_b;
+  tpd_io u_io(.i_a(i_a), .io_x(n));
+  assign o_a = n;
+endmodule
+
 module tpd_sink(input logic i_x);
 endmodule
 
 module trace_port_deps(input logic clk, input logic i_b);
-  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2;
+  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw;
   tpd_src  u_src (.o_a(a), .o_c(c));
   tpd_mid  u_mid (.i_a(a), .i_b(i_b), .o_b1(m1), .o_b2(m2));
   tpd_reg  u_reg (.clk(clk), .i_a(a), .i_b(c), .o_b1(r1), .o_b2(r2));
   tpd_wrap u_wrap(.i_a(a), .i_b(c), .o_a(w1), .o_b(w2));
   tpd_prim u_prim(.i_a(a), .i_b(c), .o_a(p1), .o_b(p2));
+  tpd_iow  u_iow (.i_a(a), .i_b(c), .o_a(iw));
   tpd_sink u_m1(.i_x(m1));
   tpd_sink u_m2(.i_x(m2));
   tpd_sink u_r1(.i_x(r1));

@@ -581,16 +581,29 @@ public:
                     i = lineEnd - 1;
                     continue;
                 }
-                // Only a line that names something when joined is worth the
-                // hint; two ordinary paths with one missing are not.
-                if (!splitHintGiven && joinedPathExists(baseDir, whole, t.size())) {
+            }
+
+            // A path with blanks that was split, on any line: when this piece
+            // or the next is missing, hint at the shortest run of pieces from
+            // here that names something joined ("my dir/a.sv" in "my dir/a.sv
+            // b.sv" or "+incdir+lib my dir/a.sv"). Two ordinary paths with one
+            // missing name nothing joined and get no hint.
+            auto missing = [&](const Token& token) {
+                return !looksLikeGlob(token.text) && !pathExists(resolvePath(baseDir, token.text));
+            };
+            const bool hasNext = i + 1 < tokens.size() && tokens[i + 1].glue && isPlainPath(tokens[i + 1].text);
+            if (!splitHintGiven && hasNext && (missing(tokens[i]) || missing(tokens[i + 1]))) {
+                std::string joined = t;
+                for (size_t k = i + 1; k < tokens.size() && tokens[k].glue && isPlainPath(tokens[k].text); ++k) {
+                    joined += *tokens[k].glue + tokens[k].text;
+                    if (!joinedPathExists(baseDir, joined, t.size()))
+                        continue;
                     splitHintGiven = true;
                     result_.hints.push_back(
-                        "'" + whole + "' (" + location + ") was read as " +
-                        std::to_string(lineEnd - i) +
+                        "'" + joined + "' (" + location + ") was read as " + std::to_string(k - i + 1) +
                         " paths because blanks separate filelist entries; if it is one path "
-                        "that contains spaces, quote it (\"" + whole +
-                        "\") or write each space as '\\ '");
+                        "that contains spaces, quote it (\"" + joined + "\") or write each space as '\\ '");
+                    break;
                 }
             }
 

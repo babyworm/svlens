@@ -296,9 +296,11 @@ svlens conn -f rtl/filelist.f --top soc_top
   plain paths whose blank-separated pieces do not all exist, but which names
   an existing file as a whole, is read as that one path. Quoting is the
   reliable form: blanks inside `-I` / `-v` / `-y` / `+incdir+` values, or on
-  a line that also holds an option, always split. When a split line names a
-  missing piece and the joined line (or a directory in it that contains the
-  blank) exists, svlens adds a hint to quote the path.
+  a line that also holds an option, always split. When a path split at its
+  blanks leaves a missing piece and its pieces joined again (or a directory
+  in them that contains the blank) exist, svlens adds a hint that names just
+  that path and how to quote it, on any line: `my dir/a.sv b.sv` and
+  `+incdir+lib my dir/a.sv` both get `quote it ("my dir/a.sv")`.
 - Comments: `//` or `#` at the start of a line or after whitespace (so
   `a.sv//x` and `+define+URL=http://host` are not cut), and `/* ... */`.
 - Environment variables: `$VAR`, `${VAR}` and `$(VAR)` expand from the

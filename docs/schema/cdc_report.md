@@ -413,10 +413,12 @@ earlier entry already waived it.
   driven with `cnt + 1` / `cnt + en` that the counter itself loads
   (`cnt <= cnt_next`, so both take the same step). The register must update
   in the same if/case branches as the counter: both unconditionally, or
-  under the same `if` in one `always_ff`. The gray code of a data register,
-  of a counter stepping by more than one, of an input port, of a next-value
-  net the counter does not load, or a gray register that samples the
-  counter only now and then is a plain bus.
+  under the same `if` in one `always_ff`. Both must reset asynchronously
+  to constants, the register to the gray code of the counter's reset value
+  (both 0, for example). The gray code of a data register, of a counter
+  stepping by more than one, of an input port, of a next-value net the
+  counter does not load, a gray register that samples the counter only now
+  and then, or one whose reset does not match is a plain bus.
   A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
   load or clear is not recognized, and a name alone never is. A counter
   that wraps early (a non-power-of-2 depth) is not a unit-step counter.

@@ -237,6 +237,10 @@ struct FFNode {
     // A gray register matches its counter only with the same key, so it
     // updates in step with the counter instead of sampling it now and then.
     std::optional<std::string> update_guard;
+    // For a unit_counter or a gray_counter flop: the one constant its
+    // asynchronous reset loads (at most 64 bits). A gray register matches its
+    // counter only when it resets to the gray code of the counter's reset.
+    std::optional<uint64_t> reset_value;
 };
 
 /// Synchronizer type

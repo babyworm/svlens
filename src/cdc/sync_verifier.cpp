@@ -710,11 +710,12 @@ void SyncVerifier::enforceRequiredStages() {
 bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
     if (ff.gray_counter.empty() || !ff.domain)
         return false;
-    const auto counter = ff_by_declared_path_.find(ff.gray_counter);
-    return counter != ff_by_declared_path_.end() && counter->second && counter->second->unit_counter &&
-           counter->second->domain && counter->second->domain->isSameDomain(*ff.domain) && ff.update_guard &&
-           ff.update_guard == counter->second->update_guard &&
-           (ff.gray_next.empty() || ff.gray_next == counter->second->counter_next);
+    const auto it = ff_by_declared_path_.find(ff.gray_counter);
+    const FFNode* counter = it == ff_by_declared_path_.end() ? nullptr : it->second;
+    return counter && counter->unit_counter && counter->domain && counter->domain->isSameDomain(*ff.domain) &&
+           ff.update_guard && ff.update_guard == counter->update_guard &&
+           (ff.gray_next.empty() || ff.gray_next == counter->counter_next) && ff.reset_value && counter->reset_value &&
+           *ff.reset_value == (*counter->reset_value ^ (*counter->reset_value >> 1));
 }
 
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {

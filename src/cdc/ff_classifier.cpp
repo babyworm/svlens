@@ -1657,6 +1657,23 @@ static bool isUnitCounter(const ResetSplitWrites& writes, const std::string& var
     });
 }
 
+// FFNode::reset_value for `var`: the one constant its asynchronous-reset
+// writes load into the whole of `reg`.
+static std::optional<uint64_t> resetValueOf(const ResetSplitWrites& writes, const std::string& var,
+                                            const slang::ast::VariableSymbol& reg) {
+    slang::ast::EvalContext eval(reg);
+    std::optional<uint64_t> value;
+    for (const auto* write : writesOf(writes.resetOf, var)) {
+        const auto constant = writesWholeRegister(*write, reg) ? write->value->eval(eval) : slang::ConstantValue();
+        const auto bits =
+            constant.isInteger() && !constant.integer().hasUnknown() ? constant.integer().as<uint64_t>() : std::nullopt;
+        if (!bits || (value && *value != *bits))
+            return std::nullopt;
+        value = bits;
+    }
+    return value;
+}
+
 // FFNode::counter_next for `var`: the net or variable every running write
 // loads, when they all load the same one.
 static std::string counterNextOf(const ResetSplitWrites& writes, const std::string& var) {
@@ -2085,8 +2102,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         ff->unit_counter = isUnitCounter(*blockWrites, var_name, *varSymbol, drivers);
                         if (ff->unit_counter)
                             ff->counter_next = counterNextOf(*blockWrites, var_name);
-                        if (ff->unit_counter || !ff->gray_counter.empty())
+                        if (ff->unit_counter || !ff->gray_counter.empty()) {
                             ff->update_guard = updateGuard(*blockWrites, var_name);
+                            ff->reset_value = resetValueOf(*blockWrites, var_name, *varSymbol);
+                        }
                     }
 
                     ff_nodes.push_back(std::move(ff));

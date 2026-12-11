@@ -220,11 +220,12 @@ module gray_of_port (input logic clk_a, clk_b, input logic [3:0] din, output log
     assign q = s2;
 endmodule
 
-// The gray code of a counter stepping by one (reset to a non-zero code): INFO gray_code.
+// The gray code of a counter stepping by one, reset to the gray code of the
+// counter's reset (0101 -> 0111): INFO gray_code.
 module gray_of_counter (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
     logic [3:0] b, g, s1, s2;
-    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
-    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0110; else g <= b ^ (b >> 1);
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= 4'b0101; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0111; else g <= b ^ (b >> 1);
     for (genvar i = 0; i < 4; i++) begin : g_bit
         always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
     end
@@ -303,6 +304,18 @@ module gray_other_step (input logic clk_a, clk_b, rst_n, inc, inc2, output logic
     assign bn = b + inc2;
     always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + inc;
     always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= bn ^ (bn >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// The gray register resets to 0110 while its counter resets to 0, so its
+// first update changes several bits: a wide bus (Ac_cdc04).
+module gray_reset_mismatch (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0110; else g <= b ^ (b >> 1);
     for (genvar i = 0; i < 4; i++) begin : g_bit
         always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
     end

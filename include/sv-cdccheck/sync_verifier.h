@@ -143,8 +143,9 @@ private:
     /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
     /// the same branches as that counter (FFNode::update_guard) and, for the
     /// gray code of a next-value net, from the net the counter loads
-    /// (FFNode::gray_next, FFNode::counter_next), so one bit changes per
-    /// clock.
+    /// (FFNode::gray_next, FFNode::counter_next), and resets to the gray code
+    /// of the counter's reset value (FFNode::reset_value), so one bit changes
+    /// per clock.
     bool isGrayCounter(const FFNode& ff) const;
 
     int info_counter_ = 0;

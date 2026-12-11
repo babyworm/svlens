@@ -143,6 +143,9 @@ file_has "$W/gray_en/cdc_report.json" '"sync_type": "gray_code"'
 # A gray code of a next-value net counts only when the counter loads that net.
 run gray_other_step 4 --top gray_other_step "$SR" -o "$W/gray_step" --format json --strict -q
 has gray_other_step out "[Ac_cdc04] gray_other_step.g"
+# ... and only when it resets to the gray code of the counter's reset value.
+run gray_reset_mismatch 4 --top gray_reset_mismatch "$SR" -o "$W/gray_rst" --format json --strict -q
+has gray_reset_mismatch out "[Ac_cdc04] gray_reset_mismatch.g"
 # Data captured under an enable synchronized from its own domain is a
 # mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do

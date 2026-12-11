@@ -143,6 +143,23 @@ std::string createOutputDirectory(const std::string& dir) {
     return {};
 }
 
+std::string reportPath(const std::string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto cwd = fs::current_path(ec);
+    if (ec || path.empty())
+        return path;
+    const auto absolute = (cwd / path).lexically_normal();
+    auto below = [](const fs::path& relative) { return !relative.empty() && *relative.begin() != ".."; };
+    // As spelled first, so a symlink below the run directory keeps its
+    // in-tree path; then with symlinks resolved, for a cwd reached by one.
+    if (const auto lexical = absolute.lexically_relative(cwd); below(lexical))
+        return lexical.generic_string();
+    if (const auto resolved = fs::relative(absolute, cwd, ec); !ec && below(resolved))
+        return resolved.generic_string();
+    return absolute.generic_string();
+}
+
 std::string passThroughFilelist(int argc, const char* const* argv, int& i, std::vector<std::string>& compilationArgs) {
     // The option is kept even without a value, so probeOption() still sees
     // -f/-F as slang's, not the mode's.

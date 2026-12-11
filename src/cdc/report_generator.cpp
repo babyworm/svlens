@@ -1,4 +1,5 @@
 #include "sv-cdccheck/report_generator.h"
+#include "CommonCli.h"
 #include "cdc_html_template.h"
 #include <slang/text/SourceManager.h>
 #include <fstream>
@@ -782,10 +783,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         const std::string filename(result_.sourceManager->getFileName(location));
         if (filename.empty())
             return;
-        std::error_code ec;
-        const auto relative = std::filesystem::relative(filename, std::filesystem::current_path(), ec);
-        const auto path = !ec && !relative.empty() ? relative.generic_string() : filename;
-        out << ", \"" << prefix << "_file\": \"" << jsonEscape(path) << "\"";
+        out << ", \"" << prefix << "_file\": \"" << jsonEscape(commoncli::reportPath(filename)) << "\"";
         out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
         out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
     };

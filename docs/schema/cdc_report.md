@@ -266,7 +266,8 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   precedence, especially alongside false paths or clock groups.
 - optional `source_file`, `source_line`, `source_column` -- source FF
   declaration location when known (`source_file` is relative to the
-  directory svlens ran in when the file is below it)
+  directory svlens ran in when the file is below it, and absolute
+  otherwise, never `../`; `dest_file` likewise)
 - optional `dest_file`, `dest_line`, `dest_column` -- destination FF
   declaration location when known
 - optional `waiver` -- present only on `WAIVED` crossings; see below

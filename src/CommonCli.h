@@ -75,6 +75,12 @@ std::string outputDirectoryConflict(const std::string& dir);
 // Creates `dir` and its parents: "" on success, else outputDirectoryError.
 std::string createOutputDirectory(const std::string& dir);
 
+// A source path as the reports write it: relative to the current directory
+// when the file is below it ("rtl/a.sv"), else absolute and normalized
+// ("/ip/b.sv"), never with "../". `path` itself when the current directory
+// cannot be read.
+std::string reportPath(const std::string& path);
+
 // A filelist option ("-f" or "-F") at argv[i], kept for the compile with its
 // value. The value is the next argument as typed, checked like any value
 // option's: "-f -o out a.sv" is missing it, though the mode takes -o and a.sv

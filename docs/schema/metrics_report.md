@@ -5,7 +5,9 @@ The schema defines deterministic, quantitative guardrails for RTL complexity
 based on backward transformation cones and repeated bit-lane normalization.
 
 `svlens metrics --format json` (the default) or `--format all` writes this
-file; `svlens all` always writes it as `metrics/metrics_report.json`.
+file; `svlens all` always writes it as `metrics/metrics_report.json`. The
+file in a `file:line` location is relative to the directory svlens ran in
+when the file is below it, and absolute otherwise, never `../`.
 
 ## Determinism rules
 

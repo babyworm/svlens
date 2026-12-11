@@ -1,6 +1,6 @@
 #include "JsonReport.h"
+#include "CommonCli.h"
 #include <slang/text/SourceManager.h>
-#include <filesystem>
 #include <fmt/format.h>
 #include <string>
 #include <unordered_map>
@@ -38,13 +38,6 @@ std::string portRange(const PortInfo& p) {
     return fmt::format("{}[{}:0]", p.fullPath(), p.width - 1);
 }
 
-std::string relativeToCwd(const std::string& filename) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const auto relative = fs::relative(filename, fs::current_path(), ec);
-    return !ec && !relative.empty() ? relative.generic_string() : filename;
-}
-
 struct IssueLocation {
     std::string file;
     uint32_t line = 0;
@@ -59,7 +52,7 @@ struct IssueLocation {
 IssueLocation locate(const Issue& issue, const ReportData& data) {
     IssueLocation loc{{}, issue.lineNumber, issue.columnNumber};
     if (!issue.file.empty()) {
-        loc.file = relativeToCwd(issue.file);
+        loc.file = commoncli::reportPath(issue.file);
         return loc;
     }
     if (!data.sourceManager || !issue.port.location.valid())
@@ -70,7 +63,7 @@ IssueLocation locate(const Issue& issue, const ReportData& data) {
         return loc;
     const std::string filename(manager.getFileName(issue.port.location));
     if (!filename.empty())
-        loc.file = relativeToCwd(filename);
+        loc.file = commoncli::reportPath(filename);
     if (loc.line == 0)
         loc.line = portLine;
     if (loc.column == 0)
@@ -81,7 +74,7 @@ IssueLocation locate(const Issue& issue, const ReportData& data) {
 void writeWaiver(std::ostream& out, const WaiverRef& w) {
     out << "{";
     out << fmt::format("\"kind\": \"{}\"", escapeJson(w.kind));
-    out << fmt::format(", \"file\": \"{}\"", escapeJson(relativeToCwd(w.file)));
+    out << fmt::format(", \"file\": \"{}\"", escapeJson(commoncli::reportPath(w.file)));
     if (w.line)
         out << fmt::format(", \"line\": {}", w.line);
     if (w.index)
@@ -394,7 +387,7 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
             const auto& manager = *data.sourceManager;
             const std::string filename(manager.getFileName(gap.location));
             if (!filename.empty())
-                out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(relativeToCwd(filename)));
+                out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(commoncli::reportPath(filename)));
             out << fmt::format(",\n      \"line\": {}", manager.getLineNumber(gap.location));
         }
         out << "\n    }";

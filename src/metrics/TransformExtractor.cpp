@@ -1,10 +1,10 @@
 #include "TransformExtractor.h"
 
 #include "ConeAnalyzer.h"
+#include "CommonCli.h"
 
 #include <algorithm>
 #include <charconv>
-#include <filesystem>
 #include <memory>
 #include <system_error>
 #include <unordered_set>
@@ -3043,18 +3043,12 @@ std::string TransformExtractor::sourceLoc(slang::SourceLocation loc) const {
         return "";
 
     // Paths relative to the working directory keep reports portable across
-    // machines ("tests/sv/metrics/simple_cone.sv:12"); the raw path is used
-    // when that is not possible. Resolved once per file: it costs syscalls.
+    // machines ("tests/sv/metrics/simple_cone.sv:12"); a file outside it is
+    // absolute. Resolved once per file: it costs syscalls.
     std::string key(fileName);
     auto it = relativeFileNames_.find(key);
-    if (it == relativeFileNames_.end()) {
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        auto rel = fs::relative(fs::path(key), fs::current_path(ec), ec);
-        it = relativeFileNames_
-                 .emplace(key, (!ec && !rel.empty()) ? rel.generic_string() : key)
-                 .first;
-    }
+    if (it == relativeFileNames_.end())
+        it = relativeFileNames_.emplace(key, commoncli::reportPath(key)).first;
     return it->second + ":" + std::to_string(lineNum);
 }
 

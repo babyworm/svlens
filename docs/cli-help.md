@@ -500,14 +500,31 @@ accept these ids.
 
 `--trace <glob>` prints, on stdout, the fan-out of the matching ports
 (connections they drive, then onward) and their fan-in. Each hop is
-indented under the hop that reached it. When a trace reaches an input of an
-instance, it continues only with the outputs that can depend on that input
-through the instance's assigns, always blocks (clocked or not) and child
-instances; the fan-in does the same in reverse. An output whose dependence
-svlens cannot work out is always followed: one that reads a hierarchical or
-interface reference, calls a user function or task, or has a signal with no
-driver in its cone, and every output of an instance that contains a gate
-primitive or an instance array.
+indented under the hop that reached it.
+
+When a trace reaches an input or inout of an instance, it continues only
+with the outputs that can depend on that port; the fan-in does the same in
+reverse. The dependence is coarse: each `assign`, each net or variable
+initializer and each whole `always` block (clocked or not) is one unit, and
+every signal the unit writes depends on every signal it reads. So an
+`always_comb` that writes `o_b1 = i_a` and `o_b2 = i_b` makes both outputs
+depend on both inputs, and a trace from `i_a` lists both; separate `assign`s
+or blocks keep them apart. Dependence passes through child instances, and
+through an inout the module also writes.
+
+svlens follows every output whose dependence it cannot work out:
+
+- one that reads a hierarchical or interface reference, calls a user
+  function or task, or has a signal in its cone with no driver in the
+  instance;
+- one that reads a net a child instance drives through an inout or `ref`
+  port, or that a child without a summary drives;
+- every output of an instance that contains a gate primitive, an instance
+  array, a checker or an instance of an undefined module
+  (`--ignore-unknown-modules`), or that has a non-ANSI port made of several
+  signals, such as `.p({a, b})` in its header;
+- every output of the instances left once a design-wide work limit for this
+  analysis is used up (2^28 64-bit set-union steps).
 
 ### --check-synth
 

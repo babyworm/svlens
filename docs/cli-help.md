@@ -372,9 +372,12 @@ Defaults: output directory `./connect_reports/`, `--format all`
   baseline is an error (exit 255).
 - `--fail-on-diff` (with `--diff`) counts each added, removed or changed
   connection and each new issue. Resolved issues do not count.
-- Issues are matched across runs by type, rule id, port, source and dest,
-  with the detail text used only to pair duplicates. Source-text findings
-  (port `<file>:<line>`) are matched by type, rule id, file (the same
+- A connection is changed when its status, its ports' widths or its
+  connected bits change.
+- Issues are matched across runs by type, severity, rule id, port, source and
+  dest, with the detail text used only to pair duplicates, so a severity
+  change is a resolved issue plus a new one. Source-text findings
+  (port `<file>:<line>`) are matched by type, severity, rule id, file (the same
   trailing path components, so `a.sv`, `../a.sv` and `/work/a.sv` match) and
   message, nearest line first. Inserting lines above a finding or running
   from another directory is therefore not a change.

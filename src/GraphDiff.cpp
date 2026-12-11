@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -136,7 +137,8 @@ struct Matcher {
             auto tail = pathTail(issue.file);
             if (tail.empty())
                 return;
-            const auto key = issue.type + '|' + issue.ruleId + '|' + tail.back() + '|' + messageWithoutLocator(issue);
+            const auto key = issue.type + '|' + issue.severity + '|' + issue.ruleId + '|' + tail.back() + '|' +
+                             messageWithoutLocator(issue);
             auto& side = isCurrent ? groups[key].first : groups[key].second;
             side.push_back({index, issue.line, std::move(tail)});
         };
@@ -198,7 +200,18 @@ void diffIssues(const std::vector<DiffIssue>& baseline, const std::vector<DiffIs
 } // anonymous namespace
 
 std::string DiffIssue::key() const {
-    return type + '|' + ruleId + '|' + port + '|' + source + '|' + dest;
+    return type + '|' + severity + '|' + ruleId + '|' + port + '|' + source + '|' + dest;
+}
+
+DiffConnection diffConnection(const std::string& source, const std::string& dest, std::string status,
+                              const std::string& sourceBits, const std::string& destBits) {
+    DiffConnection c{stripWidth(source), stripWidth(dest), std::move(status), {}};
+    auto side = [](const std::string& text, size_t pathSize, const std::string& bits) {
+        auto range = pathSize < text.size() ? text.substr(pathSize) : std::string("1 bit");
+        return bits.empty() ? range : range + " bits " + bits;
+    };
+    c.widths = side(source, c.source.size(), sourceBits) + " -> " + side(dest, c.dest.size(), destBits);
+    return c;
 }
 
 bool DiffIssue::fileAnchored() const {
@@ -213,27 +226,44 @@ bool DiffIssue::fileAnchored() const {
 DiffResult computeDiff(const DiffInput& baseline, const DiffInput& current) {
     DiffResult result;
 
-    // Index baseline connections by (source, dest) -> status
-    std::map<Key, std::string> baseMap;
-    for (const auto& c : baseline.connections) {
-        baseMap[{c.source, c.dest}] = c.status;
-    }
+    // (source, dest) -> status (last row wins) and the widths of all its
+    // rows, so partial rows compare as a set, whatever their order.
+    struct Pair {
+        std::string status;
+        std::set<std::string> widths;
+    };
+    auto index = [](const std::vector<DiffConnection>& connections) {
+        std::map<Key, Pair> pairs;
+        for (const auto& c : connections) {
+            auto& pair = pairs[{c.source, c.dest}];
+            pair.status = c.status;
+            pair.widths.insert(c.widths);
+        }
+        return pairs;
+    };
+    auto joined = [](const std::set<std::string>& widths) {
+        std::string text;
+        for (const auto& w : widths)
+            text += (text.empty() ? "" : ", ") + w;
+        return text;
+    };
+    const auto baseMap = index(baseline.connections);
+    const auto currMap = index(current.connections);
 
-    // Index current connections by (source, dest) -> status
-    std::map<Key, std::string> currMap;
-    for (const auto& c : current.connections) {
-        currMap[{c.source, c.dest}] = c.status;
-    }
-
-    // Find added and changed
+    // Find added and changed (once per source/dest pair)
+    std::set<Key> reported;
     for (const auto& c : current.connections) {
         Key key{c.source, c.dest};
         auto it = baseMap.find(key);
         if (it == baseMap.end()) {
             result.added.push_back(c);
-        } else if (it->second != c.status) {
-            result.changed.push_back({c.source, c.dest, it->second, c.status});
+            continue;
         }
+        const auto& was = it->second;
+        const auto& now = currMap.at(key);
+        if ((was.status != now.status || was.widths != now.widths) && reported.insert(key).second)
+            result.changed.push_back(
+                {c.source, c.dest, was.status, now.status, joined(was.widths), joined(now.widths)});
     }
 
     // Find removed
@@ -276,7 +306,17 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
             if (source.empty() || dest.empty())
                 continue;
 
-            input.connections.push_back({stripWidth(source), stripWidth(dest), status});
+            auto bits = [&](const char* key) -> std::string {
+                const auto value = conn[key];
+                if (!value)
+                    return {};
+                if (!value.IsMap())
+                    badBaseline(jsonPath, "a malformed '" + std::string(key) + "' in connections");
+                return scalarOr(value, "high", jsonPath, "connections") + ":" +
+                       scalarOr(value, "low", jsonPath, "connections");
+            };
+            input.connections.push_back(
+                diffConnection(source, dest, std::move(status), bits("source_bits"), bits("dest_bits")));
         }
 
         if (const auto issues = root["issues"]) {

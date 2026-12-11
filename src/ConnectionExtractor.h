@@ -156,6 +156,12 @@ private:
         PortInfo port;
         bool isDriver;
         ConnectionKind kind = ConnectionKind::Direct;
+        // Direct module-port connections only (0 otherwise): the connected
+        // net as written, its width, and the narrowest width between it and
+        // the port (smaller than the net's when an explicit cast narrows it).
+        std::string net;
+        uint32_t netWidth = 0;
+        uint32_t narrowestWidth = 0;
     };
     std::unordered_map<std::string, std::vector<NetBinding>> netMap_;
     struct RangeBinding {

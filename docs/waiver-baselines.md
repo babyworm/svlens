@@ -165,14 +165,18 @@ svlens conn -F filelist.f --top soc_top --format json -o reports/conn \
 - `--fail-on-diff` counts each added, removed or changed connection and each
   new issue, so the job exits 0 on an unchanged design and with the number of
   changes (capped at 254) otherwise. Resolved issues do not count.
+- A connection changes when its status, its ports' declared widths or its
+  connected bits change. An issue whose severity changes (a `WARN`
+  zero-extension that becomes an `ERROR` truncation) is a new issue plus a
+  resolved one, so it counts too, even when the severity goes down.
 - The comparison is printed and written to `connect_report.json` under
   `diff` (`counts`, `connections_added` / `_removed` / `_changed`,
   `issues_added`, `issues_resolved`).
 - A missing, unreadable or malformed baseline exits 255; the gate never
   passes on a baseline it could not read.
 - Line shifts and a different working directory do not count as changes for
-  source-text convention findings: they are matched by type, rule id, file
-  (trailing path components) and message, nearest line first.
+  source-text convention findings: they are matched by type, severity, rule
+  id, file (trailing path components) and message, nearest line first.
 - After reviewing the reported changes, refresh the baseline with the new
   `connect_report.json`.
 

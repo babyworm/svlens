@@ -202,7 +202,8 @@ void printConnDiff(const ReportData& data) {
     for (const auto& c : diff.removed)
         fmt::print("  - REMOVED:  {} -> {}  [was: {}]\n", c.source, c.dest, c.status);
     for (const auto& c : diff.changed)
-        fmt::print("  ~ CHANGED:  {} -> {}  status: {} -> {}\n", c.source, c.dest, c.oldStatus, c.newStatus);
+        fmt::print("  ~ CHANGED:  {} -> {}  status: {} -> {}{}\n", c.source, c.dest, c.oldStatus, c.newStatus,
+                   c.oldWidths == c.newWidths ? "" : fmt::format("  widths: {}, now {}", c.oldWidths, c.newWidths));
     for (const auto& d : diff.issuesAdded)
         fmt::print("  + NEW:      {} {} {}  {}\n", d.severity, d.type, d.port, d.detail);
     for (const auto& d : diff.issuesResolved)

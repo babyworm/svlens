@@ -194,9 +194,10 @@ void writeDiff(std::ostream& out, const ReportData::Diff& diff) {
     for (size_t i = 0; i < r.changed.size(); ++i) {
         const auto& c = r.changed[i];
         out << (i ? ",\n      " : "\n      ");
-        out << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\", \"old_status\": \"{}\", \"new_status\": \"{}\"}}",
+        out << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\", \"old_status\": \"{}\", \"new_status\": \"{}\", "
+                           "\"old_widths\": \"{}\", \"new_widths\": \"{}\"}}",
                            escapeJson(c.source), escapeJson(c.dest), escapeJson(c.oldStatus),
-                           escapeJson(c.newStatus));
+                           escapeJson(c.newStatus), escapeJson(c.oldWidths), escapeJson(c.newWidths));
     }
     out << (r.changed.empty() ? "],\n" : "\n    ],\n");
     writeDiffIssues(out, "issues_added", r.issuesAdded, false);
@@ -221,10 +222,14 @@ std::unordered_map<std::string, std::string> connectionStatusMap(const std::vect
 DiffInput diffInputFromReport(const ReportData& data) {
     DiffInput input;
     const auto statusMap = connectionStatusMap(data.active);
+    auto bits = [](const std::optional<BitRange>& range) {
+        return range ? fmt::format("{}:{}", range->high, range->low) : std::string();
+    };
     for (const auto& conn : data.graph.connections) {
         auto it = statusMap.find(conn.source.fullPath() + "|" + conn.dest.fullPath());
-        input.connections.push_back(
-            {conn.source.fullPath(), conn.dest.fullPath(), it != statusMap.end() ? it->second : "OK"});
+        input.connections.push_back(diffConnection(portRange(conn.source), portRange(conn.dest),
+                                                   it != statusMap.end() ? it->second : "OK", bits(conn.sourceBits),
+                                                   bits(conn.destBits)));
     }
     for (const auto& issue : data.active) {
         DiffIssue d;
@@ -357,6 +362,9 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (conn.destBits)
             out << fmt::format("      \"dest_bits\": {{\"low\": {}, \"high\": {}}},\n", conn.destBits->low,
                                conn.destBits->high);
+        if (const auto& narrowing = conn.narrowing)
+            out << fmt::format("      \"narrowing\": {{\"net\": \"{}\", \"width\": {}, \"cast\": {}}},\n",
+                               escapeJson(narrowing->net), narrowing->width, narrowing->cast);
         out << fmt::format("      \"status\": \"{}\"\n", escapeJson(status));
         out << "    }";
         if (i + 1 < data.graph.connections.size()) out << ",";

@@ -1,4 +1,5 @@
 #include "sv-cdccheck/clock_tree.h"
+#include "sv-cdccheck/ast_utils.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -965,10 +966,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 for (const auto* entry : array.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    std::string name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(array.name);
-                    self(self, *entry, path + "." + name, path, nullptr);
+                    self(self, *entry, path + "." + generateBlockName(*entry), path, nullptr);
                 }
             }
         }
@@ -1233,10 +1231,7 @@ void ClockTreeAnalyzer::propagateChildren(
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (!entry || entry->isUninstantiated) continue;
-                std::string entry_name = entry->getExternalName();
-                if (entry_name.empty())
-                    entry_name = std::string(arr.name);
-                std::string entry_path = inst_path + "." + entry_name;
+                std::string entry_path = inst_path + "." + generateBlockName(*entry);
                 propagateChildren(*entry, local_nets, entry_path);
             }
         }

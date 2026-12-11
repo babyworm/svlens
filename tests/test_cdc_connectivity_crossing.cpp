@@ -874,14 +874,94 @@ TEST_CASE("CDC Connectivity: same-named nets of two generate blocks are two nets
     checkCrossings(pipeline, {
                                  {"gs_scope.g0.r", {"gs_scope.a_q"}},
                                  {"gs_scope.g1.r", {}},
+                                 {"gs_scope.g_bit[0].r", {"gs_scope.a_q"}},
+                                 {"gs_scope.g_bit[1].r", {}},
                              });
-    // Of the generate-for entries (reported under their genblk<N> names),
-    // only the one whose t is a_q crosses: 2 crossings, both from a_q.
     REQUIRE(pipeline.crossings.size() == 2);
-    for (const auto& crossing : pipeline.crossings) {
-        INFO(crossing.dest_signal);
-        CHECK(crossing.source_signal == "gs_scope.a_q");
+}
+
+TEST_CASE("CDC Connectivity: generate loop entries are named by their label and index",
+          "[cdc][connectivity][hierarchy][scope]") {
+    // A loop entry's path segment was slang's external name for it,
+    // genblk<slot>, which every loop shares: g_a[0].r and g_b[0].r were one
+    // flop, so oa read a clk_b flop (a false Ac_cdc01 VIOLATION); g_dst[0].r
+    // read its own path, so its crossing from g_src[0].r was missed; and
+    // hierarchical reads of g_s[2].r and g_s[3].r (entries in slots 0 and 1)
+    // found nothing.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module gl_names(input logic clk_a, clk_b, da, db, output logic oa, ob,
+                        output logic [1:0] q);
+            logic [0:0] wa, wb, w;
+            for (genvar i = 0; i < 1; i++) begin : g_a
+                logic r;
+                always_ff @(posedge clk_a) r <= da;
+                assign wa[i] = r;
+            end
+            for (genvar i = 0; i < 1; i++) begin : g_b
+                logic r;
+                always_ff @(posedge clk_b) r <= db;
+                assign wb[i] = r;
+            end
+            always_ff @(posedge clk_a) oa <= wa[0];
+            always_ff @(posedge clk_b) ob <= wb[0];
+
+            for (genvar i = 0; i < 1; i++) begin : g_src
+                logic r;
+                always_ff @(posedge clk_a) r <= da;
+                assign w[i] = r;
+            end
+            for (genvar i = 0; i < 1; i++) begin : g_dst
+                logic r;
+                always_ff @(posedge clk_b) r <= w[i];
+            end
+
+            for (genvar i = 2; i < 4; i++) begin : g_s
+                logic r;
+                always_ff @(posedge clk_a) r <= da;
+            end
+            for (genvar j = 0; j < 1; j++) begin
+                logic u;
+                always_ff @(posedge clk_b) u <= g_s[3].r;
+                for (genvar k = 1; k < 2; k++) begin : g_in
+                    logic v;
+                    always_ff @(posedge clk_b) v <= g_s[2].r;
+                end
+            end
+            // A module-scope port written in a loop entry: one flop per
+            // entry, under that entry's path.
+            for (genvar i = 0; i < 2; i++) begin : g_ch
+                always_ff @(posedge clk_b) q[i] <= g_s[i + 2].r;
+            end
+        endmodule
+    )",
+                                                    "cdc_generate_loop_names");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    checkCrossings(pipeline, {
+                                 {"gl_names.oa", {}},
+                                 {"gl_names.ob", {}},
+                                 {"gl_names.g_dst[0].r", {"gl_names.g_src[0].r"}},
+                                 {"gl_names.genblk6[0].u", {"gl_names.g_s[3].r"}},
+                                 {"gl_names.genblk6[0].g_in[1].v", {"gl_names.g_s[2].r"}},
+                                 {"gl_names.g_ch[0].q", {"gl_names.g_s[2].r"}},
+                                 {"gl_names.g_ch[1].q", {"gl_names.g_s[3].r"}},
+                             });
+    REQUIRE(pipeline.crossings.size() == 5);
+
+    // A flop declared in its own scope is named as slang's hierarchical path
+    // names it.
+    size_t q_flops = 0;
+    for (const auto& ff : pipeline.classifier->getFFNodes()) {
+        INFO(ff->hier_path);
+        if (ff->hier_path.starts_with("gl_names.g_ch[")) {
+            ++q_flops;
+            continue;
+        }
+        CHECK(ff->hier_path == ff->declared_path);
     }
+    CHECK(q_flops == 2);
 }
 
 TEST_CASE("CDC Connectivity: the hierarchy walk resolves wide and deep cones shared by many readers",

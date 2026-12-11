@@ -2,6 +2,7 @@
 #include "CommonCli.h"
 #include "InlineWaiver.h"
 
+#include "sv-cdccheck/ast_utils.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/sdc_parser.h"
 #include "sv-cdccheck/ff_classifier.h"
@@ -170,8 +171,8 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    appendNamedReqackReviews(*entry, parentPath + "." + entry->getExternalName(), clocks, crossings,
-                                             sequence);
+                    appendNamedReqackReviews(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), clocks,
+                                             crossings, sequence);
         }
     }
 }
@@ -221,7 +222,8 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    annotateFifoTransferContracts(*entry, parentPath + "." + entry->getExternalName(), crossings);
+                    annotateFifoTransferContracts(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry),
+                                                  crossings);
         }
     }
 }
@@ -313,10 +315,7 @@ void collectSyncCellInstances(const slang::ast::Scope& scope, const std::string&
             for (const auto* entry : array.entries) {
                 if (!entry || entry->isUninstantiated)
                     continue;
-                std::string name = entry->getExternalName();
-                if (name.empty())
-                    name = std::string(array.name);
-                collectSyncCellInstances(*entry, parentPath + "." + name, cells, out);
+                collectSyncCellInstances(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), cells, out);
             }
         }
     }

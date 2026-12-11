@@ -70,11 +70,12 @@ direct dotted-path lookup. Fixtures 45-46.
 
 `u_sub.gen_blk[1].q_inner` (`getHierarchicalPath` syntax) vs
 `genblk1.q_inner` (`getExternalName` flattened form) format
-mismatch. `findFFByName` now tries dual-variant lookup
-(no-brackets + flattened) plus a parent-prefix + idx + leaf-suffix
-scan with dot-count guard for digit-medial-underscore labels.
-Fixtures 47-49 (positive coverage) plus 52 (paired negative for
-the digit-medial-underscore label corner).
+mismatch. Superseded in v0.4.0: cdc names a loop entry by its
+label and index, as `getHierarchicalPath` does, so the reference
+resolves by direct lookup and the normalization is gone (two loops'
+entries used to share `genblk<slot>` and collide). Fixtures 47-49
+(positive coverage) plus 52 (paired negative for the
+digit-medial-underscore label corner), 72-73 for the collision.
 
 ### A8. Multi-pattern integration + multi-hop pulse-sync -- `landed`
 

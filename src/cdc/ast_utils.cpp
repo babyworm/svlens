@@ -10,6 +10,7 @@
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/LoopStatements.h"
 #include "slang/ast/EvalContext.h"
+#include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/types/Type.h"
 
 #include <algorithm>
@@ -23,6 +24,15 @@ std::string extractSignalName(const slang::ast::Expression& expr) {
         return std::string(named.symbol.name);
     }
     return "";
+}
+
+std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block) {
+    // A loop entry's own external name is genblk<slot>, which every loop
+    // reuses, so two loops' entries would share one path.
+    if (!block.arrayIndex)
+        return block.getExternalName();
+    const auto& array = block.getParentScope()->asSymbol().as<slang::ast::GenerateBlockArraySymbol>();
+    return array.getExternalName() + "[" + block.arrayIndex->toString(slang::LiteralBase::Decimal, false) + "]";
 }
 
 // Like extractSignalName but resolves ElementSelect / RangeSelect to

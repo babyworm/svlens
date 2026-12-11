@@ -560,7 +560,6 @@ TEST_CASE("GenerateBlock: elaborated generate-for FFs detected", "[ff][generate]
     classifier.analyze();
 
     // Should find FFs from all 4 generate iterations
-    // slang names generate blocks as genblk0..genblk3 or gen_sync[0]..gen_sync[3]
     int ff_count = 0;
     for (auto& ff : classifier.getFFNodes()) {
         if (ff->hier_path.find("sync1") != std::string::npos ||
@@ -594,15 +593,13 @@ TEST_CASE("GenerateBlock: generate FFs have correct clock domain", "[ff][generat
     classifier.analyze();
 
     // All generate FFs should be in clk_b domain
-    // slang names generate blocks as genblk0..genblkN
     int gen_ffs = 0;
     for (auto& ff : classifier.getFFNodes()) {
-        if (ff->hier_path.find("genblk") != std::string::npos ||
-            ff->hier_path.find("gen_blk") != std::string::npos) {
+        if (ff->hier_path == "gen_clk.gen_blk[0].q" || ff->hier_path == "gen_clk.gen_blk[1].q") {
             gen_ffs++;
             REQUIRE(ff->domain != nullptr);
             CHECK(ff->domain->source->name.find("clk_b") != std::string::npos);
         }
     }
-    CHECK(gen_ffs >= 2);
+    CHECK(gen_ffs == 2);
 }

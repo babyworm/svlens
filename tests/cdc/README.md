@@ -268,10 +268,12 @@ Ac_cdc02 CAUTION.
 | `69_bus_slice_sync` | Each bit of a clk_a bus synchronized on its own: 2 CAUT Ac_cdc03 two_ff/2, each synchronizer from its own bit (used to be 4 crossings). |
 | `70_xor_comb_netdecl_func` | XOR in an always_comb that sets a default first (in the UART and in the parent), in a net declaration assignment, and in a function call on a port: 8 VIOL (used to be 2). |
 | `71_neg_generate_scope_nets` | Two generate blocks each declare a net `t`, one from clk_a, one from clk_b; g1's clk_b flop reads g1.t: no crossing (used to be 1 false VIOL). |
+| `72_neg_generate_loop_same_names` | Two generate loops each declare a flop `r`, g_a's on clk_a and g_b's on clk_b, each read in its own domain: no crossing (used to be 1 false VIOL: both entries were `genblk0.r`, one flop). |
+| `73_generate_loop_same_names_xdom` | Loop g_src's clk_a flop `r` feeds loop g_dst's clk_b flop `r`: 1 VIOL `g_src[0].r -> g_dst[0].r` (used to be 0 crossings: both were `genblk0.r`). |
 
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 72 onwards).
+1. Pick the next free number `NN` (currently 74 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.

@@ -297,7 +297,10 @@ waivers:
 - `crossing` is `"<source> -> <dest>"`; `pattern` matches either end. Both
   sides of `crossing` and `pattern` are **globs** (`*`, `?`); without a glob
   character the match is exact. Write `top.u_dbg.*`, not `top.u_dbg.` -- a
-  trailing dot is not a prefix match.
+  trailing dot is not a prefix match. `[` and `]` match themselves, so a
+  generate loop entry is written as reported: `top.g_ch[0].q`. A waiver that
+  names a loop entry `genblk<slot>` (the form before v0.4.0) no longer
+  matches; see the path form in `docs/schema/cdc_report.md` (`crossings[*]`).
 - An empty file, or one that holds only comments or an empty YAML document,
   is an error; write `waivers: []` to waive nothing.
 - A waived crossing is renumbered `WAIVED-n` and carries a `waiver` object

@@ -230,120 +230,6 @@ static FFNode* findFFByName(
     if (it != output_map.end())
         return it->second;
 
-    // Try normalized forms for generate-array hier-refs:
-    // slang's `getHierarchicalPath()` uses `gen_blk[1]` syntax, but
-    // ff_classifier's `getExternalName()` flattens labeled genvar
-    // entries to `genblk1` (drop label-internal underscores AND
-    // brackets). Without this normalization, hierarchical reads
-    // into labeled generate-array entries fall through to the slow
-    // suffix scan or are lost entirely.
-    if (sig_name.find('[') != std::string::npos) {
-        // Variant A: drop brackets only -> "gen_blk1"
-        std::string no_brackets;
-        no_brackets.reserve(sig_name.size());
-        for (char c : sig_name) {
-            if (c != '[' && c != ']')
-                no_brackets.push_back(c);
-        }
-        // Variant B: ALSO drop underscores inside any alphanumeric
-        // segment that ends in digits -> "gen_blk1" -> "genblk1".
-        // We process per-segment (split by '.') so module-level
-        // underscores like "gar_top" or "u_sub" are preserved.
-        std::string flattened;
-        flattened.reserve(no_brackets.size());
-        size_t seg_start = 0;
-        for (size_t i = 0; i <= no_brackets.size(); ++i) {
-            if (i == no_brackets.size() || no_brackets[i] == '.') {
-                std::string seg = no_brackets.substr(seg_start, i - seg_start);
-                bool ends_in_digit = !seg.empty() &&
-                    std::isdigit(static_cast<unsigned char>(seg.back()));
-                if (ends_in_digit) {
-                    // Strip underscores between letters in this segment
-                    std::string compact;
-                    compact.reserve(seg.size());
-                    for (size_t j = 0; j < seg.size(); ++j) {
-                        char c = seg[j];
-                        if (c == '_' && j > 0 && j + 1 < seg.size() &&
-                            std::isalpha(static_cast<unsigned char>(seg[j - 1])) &&
-                            std::isalpha(static_cast<unsigned char>(seg[j + 1]))) {
-                            continue;
-                        }
-                        compact.push_back(c);
-                    }
-                    flattened += compact;
-                } else {
-                    flattened += seg;
-                }
-                if (i < no_brackets.size()) flattened.push_back('.');
-                seg_start = i + 1;
-            }
-        }
-        it = output_map.find(no_brackets);
-        if (it != output_map.end()) return it->second;
-        it = output_map.find(flattened);
-        if (it != output_map.end()) return it->second;
-
-        // Last resort: parent-prefix + index-N + leaf suffix scan.
-        // Slang's `getExternalName()` may reuse `genblk<N>` even when
-        // the source label is `: gen_2stage` (digit-medial label
-        // names trigger this fallback). Walk output_map for entries
-        // whose path = `<parent>.<anything><N>.<leaf>`.
-        size_t bracket_open = sig_name.find('[');
-        size_t bracket_close = sig_name.find(']', bracket_open);
-        if (bracket_open != std::string::npos &&
-            bracket_close != std::string::npos &&
-            bracket_close > bracket_open + 1) {
-            // Parent prefix: everything up to the dot before the
-            // generate label that owns the index.
-            size_t label_dot = sig_name.rfind('.', bracket_open);
-            if (label_dot != std::string::npos) {
-                std::string parent_prefix = sig_name.substr(0, label_dot + 1);
-                std::string idx = sig_name.substr(
-                    bracket_open + 1, bracket_close - bracket_open - 1);
-                std::string suffix = sig_name.substr(bracket_close + 1);
-                // Pattern: starts with parent_prefix, ends with
-                // `<idx>` + suffix (e.g., "1.q_inner"), with any
-                // alphanumeric label in between.
-                std::string idx_suffix = idx + suffix;
-                // Round 31 US-31A: collect all matching paths and
-                // return the lexicographically-smallest one. The
-                // prior `return ff` inside the loop returned the
-                // first hit in unordered_map iteration order, which
-                // is implementation-defined when two sibling labels
-                // (e.g. "top.a1.x" and "top.b1.x") share the same
-                // parent_prefix + idx_suffix. Lexicographic tie-
-                // break gives a deterministic, debuggable result.
-                std::vector<std::pair<const std::string*, FFNode*>> matches;
-                matches.reserve(4);
-                for (auto& [path, ff] : output_map) {
-                    if (!path.starts_with(parent_prefix)) continue;
-                    if (!path.ends_with(idx_suffix)) continue;
-                    // Architect Round 11 hardening: ensure the
-                    // matched path has exactly ONE label segment
-                    // between parent_prefix and idx_suffix. Without
-                    // this guard, a nested generate at a deeper
-                    // scope could collide via the same suffix
-                    // pattern.
-                    size_t middle_start = parent_prefix.size();
-                    size_t middle_end = path.size() - idx_suffix.size();
-                    if (middle_end <= middle_start) continue;
-                    auto middle = std::string_view(path).substr(
-                        middle_start, middle_end - middle_start);
-                    if (middle.find('.') != std::string_view::npos) continue;
-                    matches.emplace_back(&path, ff);
-                }
-                if (!matches.empty()) {
-                    auto best = std::min_element(
-                        matches.begin(), matches.end(),
-                        [](const auto& a, const auto& b) {
-                            return *a.first < *b.first;
-                        });
-                    return best->second;
-                }
-            }
-        }
-    }
-
     // Resolve through port connection: sig_name is a port, trace to actual signal.
     // Walk up the parent_port_chain so that a port wired to another port at
     // the next level is also resolved (multi-level submodule traversal).
@@ -1079,10 +965,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 for (const auto* entry : array.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    auto name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(array.name);
-                    collectScopeFacts(*entry, rel_path + "." + name, facts);
+                    collectScopeFacts(*entry, rel_path + "." + generateBlockName(*entry), facts);
                 }
                 break;
             }
@@ -1504,10 +1387,7 @@ static void processGenerateBlocks(
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (!entry || entry->isUninstantiated) continue;
-                std::string entry_name = entry->getExternalName();
-                if (entry_name.empty())
-                    entry_name = std::string(arr.name);
-                std::string entry_path = inst_path + "." + entry_name;
+                std::string entry_path = inst_path + "." + generateBlockName(*entry);
                 processScopeForEdges(*entry, enclosing_inst, entry_path,
                                      output_map, combined_wire_map, edges,
                                      parent_port_chain, enclosing_port_map,

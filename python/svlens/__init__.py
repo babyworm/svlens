@@ -157,16 +157,17 @@ _KEPT_MTIME_NS = 946_684_800 * 10**9
 
 
 def _remove_previous_reports(mode: str, reports: dict[str, Path],
-                             args: Sequence[str]) -> dict[Path, int]:
+                             args: Sequence[str]) -> dict[Path, Path]:
     """Delete reports an earlier run left in output_dir.
 
     Otherwise a run that fails without writing a report (for example an svlens
     that still exits 1 on an elaboration error) would hand back the earlier
     run's report as if it were this run's result. A report that args name as
-    an input (a --baseline from the last run) is replaced by a private copy
-    instead: svlens rewrites a report in place, which must not go through a
-    hard link or symlink to the user's file. The copy's mtime is returned;
-    the report counts as written by this run only if its mtime changed.
+    an input (a --baseline from the last run) is moved aside instead and a
+    private copy, with its mode and an mtime of _KEPT_MTIME_NS, takes its
+    place: svlens rewrites a report in place, which must not go through a
+    hard link or symlink to the user's file. Returns {report: moved-aside
+    entry} for _settle_kept_reports.
     """
     kept = {}
     for path in reports.values():
@@ -174,15 +175,20 @@ def _remove_previous_reports(mode: str, reports: dict[str, Path],
             continue
         if _names_file(args, path):
             copy = path.with_name(f".{path.name}.svlens-input")
+            aside = path.with_name(f".{path.name}.svlens-original")
             try:
                 shutil.copyfile(path, copy)
+                shutil.copymode(path, copy)
                 os.utime(copy, ns=(_KEPT_MTIME_NS, _KEPT_MTIME_NS))
+                os.replace(path, aside)
                 os.replace(copy, path)
             except OSError as error:
                 copy.unlink(missing_ok=True)
+                if aside.exists() or aside.is_symlink():
+                    os.replace(aside, path)
                 raise SvlensError(f"svlens {mode}: cannot copy the report {path} that "
                                   f"extra_args name: {error.strerror or error}") from error
-            kept[path] = path.stat().st_mtime_ns
+            kept[path] = aside
             continue
         try:
             path.unlink()
@@ -191,6 +197,21 @@ def _remove_previous_reports(mode: str, reports: dict[str, Path],
                               f"{path} from output_dir: {error.strerror or error}"
                               ) from error
     return kept
+
+
+def _rewritten(path: Path) -> bool:
+    """True when path is a file this run wrote (not the untouched private copy)."""
+    return path.is_file() and path.stat().st_mtime_ns != _KEPT_MTIME_NS
+
+
+def _settle_kept_reports(kept: dict[Path, Path]) -> None:
+    """Drop the moved-aside original of each report this run rewrote; put it
+    back, exactly as it was (symlink, mode, mtime, inode), otherwise."""
+    for path, aside in kept.items():
+        if _rewritten(path):
+            aside.unlink()
+        else:
+            os.replace(aside, path)
 
 
 def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
@@ -220,32 +241,35 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
         command += ["-F", os.fsdecode(filelist)] if filelist else sources
 
         try:
-            process = subprocess.run(command, capture_output=True, text=True,
-                                     check=False, timeout=timeout)
-        except subprocess.TimeoutExpired as error:
-            raise SvlensError(f"svlens {mode} timed out after {timeout} s",
-                              command=command) from error
-        if process.returncode < 0:
-            raise _failure(mode, process, command,
-                           f"was killed by signal {-process.returncode}")
-        if process.returncode == TOOL_ERROR_EXIT:
-            raise _failure(mode, process, command,
-                           f"failed (exit {TOOL_ERROR_EXIT})")
-
-        missing = [str(path) for path in reports.values() if not path.is_file()
-                   or path.stat().st_mtime_ns == inputs.get(path)]
-        if missing:
-            raise _failure(mode, process, command,
-                           f"exited {process.returncode} without writing "
-                           f"{', '.join(missing)}")
-        data = {}
-        for name, path in reports.items():
             try:
-                data[name] = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
+                process = subprocess.run(command, capture_output=True, text=True,
+                                         check=False, timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                raise SvlensError(f"svlens {mode} timed out after {timeout} s",
+                                  command=command) from error
+            if process.returncode < 0:
                 raise _failure(mode, process, command,
-                               f"exited {process.returncode} with an unreadable "
-                               f"report {path} ({error})") from error
+                               f"was killed by signal {-process.returncode}")
+            if process.returncode == TOOL_ERROR_EXIT:
+                raise _failure(mode, process, command,
+                               f"failed (exit {TOOL_ERROR_EXIT})")
+
+            missing = [str(path) for path in reports.values()
+                       if not (_rewritten(path) if path in inputs else path.is_file())]
+            if missing:
+                raise _failure(mode, process, command,
+                               f"exited {process.returncode} without writing "
+                               f"{', '.join(missing)}")
+            data = {}
+            for name, path in reports.items():
+                try:
+                    data[name] = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as error:
+                    raise _failure(mode, process, command,
+                                   f"exited {process.returncode} with an unreadable "
+                                   f"report {path} ({error})") from error
+        finally:
+            _settle_kept_reports(inputs)
 
     kept = root if output_dir is not None else None
     if mode == "all":

@@ -88,7 +88,11 @@ All four functions take the same arguments:
   "reports/metrics_report.json"]`, or `--metrics-baseline` / `--conn-diff`
   with `all_modes()`); the run must rewrite it, or `SvlensError` is raised.
   It is kept as a private copy, so when it is a hard link or symlink to your
-  baseline, the new report never overwrites the baseline.
+  baseline, the new report never overwrites the baseline. The copy keeps the
+  report's mode, so a write-protected report stops the run as it does on the
+  command line (`cannot write report`). When the run writes no new report,
+  the original entry is put back as it was (the same file, mode and mtime,
+  or the symlink).
   Other files in the directory are not touched. Without `output_dir`,
   svlens writes to a temporary directory that is deleted before the call
   returns. In that case `all_modes()` sets every path in

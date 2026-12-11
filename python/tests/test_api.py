@@ -254,6 +254,50 @@ class ExitCodeContractTests(unittest.TestCase):
                 self.assertFalse(report.is_symlink())
                 self.assertEqual(sorted(p.name for p in output.iterdir()), ["metrics_report.json"])
 
+    def test_a_run_that_does_not_write_the_kept_report_leaves_it_as_it_was(self):
+        # L11: the private copy must not outlive a run that did not write the
+        # report: the user's entry comes back with its inode, mode and mtime,
+        # or as the symlink it was.
+        for kind in ("plain", "symlink"):
+            for exit_code in (255, 1):
+                with self.subTest(kind=kind, exit_code=exit_code):
+                    work = Path(self.work.name) / f"{kind}{exit_code}"
+                    output = work / "reports"
+                    output.mkdir(parents=True)
+                    report = output / "metrics_report.json"
+                    if kind == "plain":
+                        baseline = report
+                        report.write_text('{"previous": true}')
+                        report.chmod(0o444)
+                        os.utime(report, ns=(1_600_000_000 * 10**9,) * 2)
+                    else:
+                        baseline = work / "gold.json"
+                        baseline.write_text('{"previous": true}')
+                        report.symlink_to(baseline)
+                    before = os.lstat(report)
+                    self.fake(exit_code, stderr="Error: elaboration failed\n")
+                    with self.assertRaises(svlens.SvlensError):
+                        svlens.metrics(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                                       extra_args=["--baseline", str(baseline)])
+                    after = os.lstat(report)
+                    self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                                     (before.st_ino, before.st_mode, before.st_mtime_ns))
+                    self.assertEqual(json.loads(report.read_text()), {"previous": True})
+                    self.assertEqual([p.name for p in output.iterdir()], ["metrics_report.json"])
+
+    def test_a_rewritten_kept_report_keeps_its_mode(self):
+        output = Path(self.work.name) / "reports"
+        output.mkdir()
+        report = output / "metrics_report.json"
+        report.write_text('{"previous": true}')
+        report.chmod(0o640)
+        self.fake(0, report="metrics_report.json", content='{"summary": {}}')
+        svlens.metrics(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                       extra_args=["--baseline", str(report)])
+        self.assertEqual(json.loads(report.read_text()), {"summary": {}})
+        self.assertEqual(report.stat().st_mode & 0o777, 0o640)
+        self.assertEqual([p.name for p in output.iterdir()], ["metrics_report.json"])
+
     def test_kept_input_report_that_the_run_does_not_rewrite_is_an_error(self):
         output = Path(self.work.name) / "reports"
         self.fake(0, report=ALL_REPORTS, content='{"previous": true}')

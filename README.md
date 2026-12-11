@@ -575,7 +575,7 @@ For the detailed install guide, including offline / preinstalled dependency flow
 |------------|---------|---------|
 | C++ compiler | C++20 support (GCC 13+, Clang 16+) | system package |
 | CMake | 3.20+ | system package |
-| [slang](https://github.com/MikePopoloski/slang) | v10+ | see below |
+| [slang](https://github.com/MikePopoloski/slang) | 10.0.x (`v10.0`; CMake rejects other versions) | see below |
 
 By default, CMake can fetch missing `yaml-cpp` and `Catch2` dependencies.
 For preinstalled / no-network builds, configure with `-DSVLENS_FETCH_DEPS=OFF`.

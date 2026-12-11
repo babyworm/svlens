@@ -329,6 +329,32 @@ for line in bad:
 sys.exit(1 if bad else 0)
 PY
 
+# --- inst-14: CMake requires the slang version setup-deps.sh pins and names a wrong one
+# A fake slang 9.1.0 install is the only one CMake may search; configure must
+# stop at the version check, naming what it found, before anything else fails.
+SLANG_FAKE="$TMP/slang-9.1/lib/cmake/slang"
+mkdir -p "$SLANG_FAKE"
+echo 'set(slang_FOUND TRUE)' >"$SLANG_FAKE/slangConfig.cmake"
+printf 'set(PACKAGE_VERSION "9.1.0")\nset(PACKAGE_VERSION_COMPATIBLE FALSE)\n' \
+    >"$SLANG_FAKE/slangConfigVersion.cmake"
+cache_value() { sed -n "s/^$1:[A-Z]*=//p" "$BUILD_DIR/CMakeCache.txt"; }
+if cmake -S "$ROOT_DIR" -B "$TMP/slang-version-build" -G "$(cache_value CMAKE_GENERATOR)" \
+        -DCMAKE_MAKE_PROGRAM="$(cache_value CMAKE_MAKE_PROGRAM)" \
+        -DCMAKE_CXX_COMPILER="$(cache_value CMAKE_CXX_COMPILER)" \
+        -DCMAKE_PREFIX_PATH="$TMP/slang-9.1" \
+        -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF \
+        -DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=OFF -DCMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF \
+        -DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF -DCMAKE_FIND_USE_PACKAGE_ROOT_PATH=OFF \
+        >"$TMP/slang-version.log" 2>&1; then
+    fail "CMake accepted slang 9.1.0"
+fi
+SLANG_MESSAGE="$(tr -s ' \n' ' ' <"$TMP/slang-version.log")"
+grep -qF "slang 10.0.x not found (found slang 9.1.0 at $SLANG_FAKE/slangConfig.cmake)" <<<"$SLANG_MESSAGE" \
+    || fail "CMake did not name the slang 9.1.0 it rejected: $(cat "$TMP/slang-version.log")"
+grep -qF "setup-deps.sh --prefix" <<<"$SLANG_MESSAGE" || fail "CMake slang message lost the setup-deps.sh hint"
+grep -q '^SLANG_TAG="v10.0"$' scripts/setup-deps.sh \
+    || fail "setup-deps.sh no longer pins v10.0; update find_package(slang ...) in CMakeLists.txt with it"
+
 if [ "$FAILS" -ne 0 ]; then
     echo "test_packaging: $FAILS check(s) failed" >&2
     exit 1

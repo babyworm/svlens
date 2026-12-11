@@ -664,9 +664,10 @@ domain_groups:
 ```
 
 Unknown keys, wrong types and bad frequencies are errors. A file that defines
-neither `clock_sources` nor `domain_groups` is an error. Groups name clocks
-as the report's domains do: a YAML or SDC clock, a clock-named port, or a
-clock found only on a flop's event control (`aclk`). A group overrides the
+neither `clock_sources` nor `domain_groups` is an error. Groups match clocks
+by source name (the report's `Source` column): a YAML or SDC clock, a
+clock-named port, or a clock found only on a flop's event control (`aclk`).
+When two sources share a name, a group takes the first. A group overrides the
 relationship svlens infers; a name that matches no clock prints a warning
 and that name's pairs are ignored.
 

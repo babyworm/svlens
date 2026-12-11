@@ -645,6 +645,19 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
     }
 
+    // Each phase numbers the records it makes or reclassifies, so a crossing
+    // that sync verification turned from VIOLATION-1 into INFO-1 left a gap and
+    // the only violation could read VIOLATION-3. Number each id series
+    // (VIOLATION-, CAUTION-REQACK-, ...) anew in report order.
+    std::unordered_map<std::string, int> idSequence;
+    for (auto& c : crossings) {
+        const auto dash = c.id.rfind('-');
+        if (dash == std::string::npos)
+            continue;
+        const auto series = c.id.substr(0, dash + 1);
+        c.id = series + std::to_string(++idSequence[series]);
+    }
+
     // Apply waivers. A waived crossing keeps its original id and category in
     // its waiver record and is renumbered WAIVED-n so no report lists it as an
     // open VIOLATION-n.

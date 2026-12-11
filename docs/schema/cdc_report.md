@@ -134,8 +134,11 @@ unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
 - `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
-  records read `VIOLATION-CLKMUX-<n>`). Waived crossings are renumbered
-  `WAIVED-<n>`; their former id is in `waiver.original_id`.
+  records read `VIOLATION-CLKMUX-<n>`, named req/ack reviews
+  `CAUTION-REQACK-<n>`). Each series is numbered from 1 in report order,
+  without gaps (`--ignore-gated` removes its records after numbering).
+  Waived crossings are then renumbered `WAIVED-<n>`; their former id is in
+  `waiver.original_id`.
 - `source` -- for `Ac_cdc09` clock-as-data cautions, the resolved hierarchical
   clock-net path when available, rather than an unscoped leaf name. For
   `Ac_cdc05` clock-mux records, the hierarchical clock net driven by the mux;

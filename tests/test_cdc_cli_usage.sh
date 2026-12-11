@@ -475,4 +475,9 @@ run top_named_sync 1 --top sync "$U/top_named_sync.sv" -o "$W/tns" --format json
 has top_named_sync out "VIOLATION-1 [Ac_cdc01] sync.a_q (clk_a) -> sync.q (clk_b)"
 file_lacks "$W/tns/cdc_report.json" '"sync_type": "sync_cell"'
 
+# --- Each id series is numbered in report order, with no gaps
+run id_series 1 --top id_series "$U/id_series.sv" -o "$W/ids" --format json -q
+has id_series out "VIOLATION-1 [Ac_cdc01] id_series.a3 (clk_a) -> id_series.o3 (clk_b)"
+file_lacks "$W/ids/cdc_report.json" 'VIOLATION-3'
+
 echo "PASS: cdc cli usage"

@@ -91,6 +91,13 @@ std::string messageWithoutLocator(const DiffIssue& issue) {
     return issue.detail;
 }
 
+// A report-format 1.0 baseline has no rule_id on built-in CONVENTION
+// findings. In the legacy pass such a baseline finding pairs with a current
+// CONVENTION finding whatever its rule id; `isCurrent` says which side.
+bool legacyRuleIdCandidate(const DiffIssue& issue, bool isCurrent) {
+    return issue.type == "CONVENTION" && issue.ruleId.empty() != isCurrent;
+}
+
 struct Matcher {
     const std::vector<DiffIssue>& baseline;
     const std::vector<DiffIssue>& current;
@@ -98,17 +105,27 @@ struct Matcher {
     std::vector<bool> currUsed = std::vector<bool>(current.size(), false);
 
     // Port-anchored findings: same `key()`, exact detail first so
-    // duplicates on one port are paired precisely.
-    void pairByKey() {
+    // duplicates on one port are paired precisely. With `legacyRuleId`,
+    // only a 1.0 baseline's rule-less CONVENTION findings, by key without
+    // rule id.
+    void pairByKey(bool legacyRuleId) {
+        auto keyOf = [&](const DiffIssue& issue) {
+            if (!legacyRuleId)
+                return issue.key();
+            auto ruleless = issue;
+            ruleless.ruleId.clear();
+            return ruleless.key();
+        };
         std::multimap<std::string, size_t> baseByKey;
         for (size_t b = 0; b < baseline.size(); ++b)
-            if (!baseline[b].fileAnchored())
+            if (!baseline[b].fileAnchored() && (!legacyRuleId || legacyRuleIdCandidate(baseline[b], false)))
                 baseByKey.emplace(baseline[b].key(), b);
         for (bool requireSameDetail : {true, false}) {
             for (size_t c = 0; c < current.size(); ++c) {
-                if (currUsed[c] || current[c].fileAnchored())
+                if (currUsed[c] || current[c].fileAnchored() ||
+                    (legacyRuleId && !legacyRuleIdCandidate(current[c], true)))
                     continue;
-                auto [first, last] = baseByKey.equal_range(current[c].key());
+                auto [first, last] = baseByKey.equal_range(keyOf(current[c]));
                 for (auto it = first; it != last; ++it) {
                     const size_t b = it->second;
                     if (baseUsed[b] || (requireSameDetail && baseline[b].detail != current[c].detail))
@@ -124,8 +141,8 @@ struct Matcher {
     // Source-text findings: same type, rule id, message and file (path
     // tail), nearest line first, so inserting lines or running from
     // another directory changes nothing and a finding added next to old
-    // ones is the one reported as new.
-    void pairBySourceText() {
+    // ones is the one reported as new. `legacyRuleId` as in pairByKey.
+    void pairBySourceText(bool legacyRuleId) {
         struct Anchor {
             size_t index;
             uint32_t line;
@@ -135,10 +152,10 @@ struct Matcher {
         std::map<std::string, std::pair<std::vector<Anchor>, std::vector<Anchor>>> groups;
         auto add = [&](const DiffIssue& issue, size_t index, bool isCurrent) {
             auto tail = pathTail(issue.file);
-            if (tail.empty())
+            if (tail.empty() || (legacyRuleId && !legacyRuleIdCandidate(issue, isCurrent)))
                 return;
-            const auto key = issue.type + '|' + issue.severity + '|' + issue.ruleId + '|' + tail.back() + '|' +
-                             messageWithoutLocator(issue);
+            const auto key = issue.type + '|' + issue.severity + '|' + (legacyRuleId ? "" : issue.ruleId) + '|' +
+                             tail.back() + '|' + messageWithoutLocator(issue);
             auto& side = isCurrent ? groups[key].first : groups[key].second;
             side.push_back({index, issue.line, std::move(tail)});
         };
@@ -187,8 +204,10 @@ struct Matcher {
 
 void diffIssues(const std::vector<DiffIssue>& baseline, const std::vector<DiffIssue>& current, DiffResult& result) {
     Matcher matcher{baseline, current};
-    matcher.pairByKey();
-    matcher.pairBySourceText();
+    for (bool legacyRuleId : {false, true}) {
+        matcher.pairByKey(legacyRuleId);
+        matcher.pairBySourceText(legacyRuleId);
+    }
     for (size_t c = 0; c < current.size(); ++c)
         if (!matcher.currUsed[c])
             result.issuesAdded.push_back(current[c]);

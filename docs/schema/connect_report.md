@@ -320,7 +320,9 @@ above a finding or running from another directory is therefore not a change.
   `new_widths` on changed connections), `connections[*].narrowing`, and a
   `rule_id` on every built-in `CONVENTION` finding; and a source-text
   finding's `port` is `<file>:<line>`. `--diff` still reads a `1.0`
-  baseline.
+  baseline: its built-in `CONVENTION` findings, which have no `rule_id`,
+  pair with the current findings on the other fields, so an unchanged
+  design shows no change.
 - `1.0` -- the Phase 1B contract.
 
 ## Out of scope for Phase 1B freeze

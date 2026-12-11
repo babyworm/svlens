@@ -335,6 +335,23 @@ run_in "$T/src/sub" "$T/src/a.sv" --top width_lit_bad --convention "$LOWRISC" --
     --diff ../base/connect_report.json --fail-on none --fail-on-diff
 [ "$RC" -eq 0 ] || fail "other working directory: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
 
+# A report-format 1.0 baseline has no rule_id on built-in convention findings
+# (port-anchored and source-text); an unchanged design still diffs empty (M3).
+python3 - "$T/src/next/connect_report.json" "$T/src/old_format.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["version"] = "1.0"
+conventions = [i for i in r["issues"] if i["type"] == "CONVENTION"]
+assert any(":" in i["port"] for i in conventions) and any(":" not in i["port"] for i in conventions)
+for i in conventions:
+    i.pop("rule_id")
+json.dump(r, open(sys.argv[2], "w"))
+PY
+run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -o old_format_cur -q \
+    --diff old_format.json --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "1.0 baseline: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
+grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "1.0 baseline: $(cat "$T/out")"
+
 # --- the convention file decides which style rules run (conn-06) -----------
 cat >"$T/legacy.sv" <<'SV'
 module leg (input logic i_clk, output logic o_q);

@@ -17,7 +17,7 @@ trap 'rm -rf "$OUTDIR"' EXIT
 FIXTURE=tests/sv/metrics/budget/inline_run_budget.sv
 
 python3 - "$SVLENS_BINARY" "$FIXTURE" "$OUTDIR" <<'PY'
-import json, resource, subprocess, sys, time
+import json, os, resource, subprocess, sys, time
 
 binary, fixture, outdir = sys.argv[1:4]
 
@@ -41,7 +41,10 @@ r, elapsed = run("run_budget", timeout=300)
 rss_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 if sys.platform == "darwin":
     rss_kib //= 1024  # bytes there, KiB on Linux
-assert rss_kib < 1024 * 1024, f"run_budget peak RSS {rss_kib} KiB is not under 1 GiB"
+# ASan's shadow memory more than doubles the peak (1.3 GiB for 590 MiB), so
+# the bound holds for uninstrumented builds only.
+if not os.environ.get("SVLENS_TEST_ASAN"):
+    assert rss_kib < 1024 * 1024, f"run_budget peak RSS {rss_kib} KiB is not under 1 GiB"
 [y] = [x for x in r["roots"] if (x["root_kind"], x["root_id"]) == ("output", "y")]
 assert y["approximate"] is True, y
 budget = [u for u in r["unsupported"] if u["kind"] == "inline_budget"]

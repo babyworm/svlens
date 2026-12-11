@@ -269,3 +269,6 @@ add_test(NAME metrics_inline_budget
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_inline_budget.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+if(_svlens_all_cxx_flags MATCHES "fsanitize=address")
+    set_tests_properties(metrics_inline_budget PROPERTIES ENVIRONMENT SVLENS_TEST_ASAN=1)
+endif()

@@ -1737,6 +1737,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->location = block.location;
                 ff_nodes.push_back(std::move(ff));
             } else {
+                std::optional<ResetSplitWrites> blockWrites; // split once per block, on first use
                 for (auto& var_name : assigned_vars) {
                     auto ff = std::make_unique<FFNode>();
                     ff->hier_path = inst_path + "." + var_name;
@@ -1830,9 +1831,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         ff->shift_stages = shiftSynchronizerStages(*varSymbol, scope);
                     // A twisted ring reads only itself, a gray conversion only its binary value or net.
                     if (inner_stmt && varSymbol && ff->fanin_signals.size() == 1) {
-                        const auto writes = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
-                        ff->twisted_ring = ff->fanin_signals[0] == var_name && isTwistedRing(writes, var_name, *varSymbol);
-                        ff->gray_coded = !ff->twisted_ring && isGrayCoded(writes, var_name, *varSymbol, scope);
+                        if (!blockWrites)
+                            blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                        ff->twisted_ring =
+                            ff->fanin_signals[0] == var_name && isTwistedRing(*blockWrites, var_name, *varSymbol);
+                        ff->gray_coded = !ff->twisted_ring && isGrayCoded(*blockWrites, var_name, *varSymbol, scope);
                     }
 
                     ff_nodes.push_back(std::move(ff));

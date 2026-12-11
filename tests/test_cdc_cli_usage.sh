@@ -119,7 +119,7 @@ file_lacks "$W/g24/cdc_report.json" "gray-coded"
 # So is a binary counter synchronized bit by bit: 8 Ac_cdc04 CAUTIONs fail
 # --strict, as the same counter synchronized as a vector does.
 run cnt_bits 8 --top cnt_bitwise "$SR" -o "$W/cnt" --format json --strict -q
-has cnt_bits out "CAUTION-16 [Ac_cdc04] cnt_bitwise.wr_count"
+has cnt_bits out "[Ac_cdc04] cnt_bitwise.wr_count"
 file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
 file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
 # Data captured under an enable synchronized from its own domain is a

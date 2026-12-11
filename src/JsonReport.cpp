@@ -258,7 +258,8 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
     int totalConnections = static_cast<int>(data.graph.connections.size());
 
     out << "{\n";
-    out << fmt::format("  \"version\": \"1.0\",\n");
+    out << fmt::format("  \"version\": \"{}\",\n", kConnectReportVersion);
+    out << fmt::format("  \"tool_version\": \"{}\",\n", SVLENS_VERSION);
     out << fmt::format("  \"top\": \"{}\",\n", escapeJson(data.topModule));
 
     // Summary

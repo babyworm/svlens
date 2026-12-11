@@ -388,6 +388,9 @@ std::vector<std::string> spelledSourceFiles(const svlens::CompilationSession& se
 // ---------------------------------------------------------------------------
 // svlens_summary.json
 
+// "version"; docs/schema/svlens_summary.md lists what each one changed.
+constexpr const char* kSummaryVersion = "1.0";
+
 struct AllRunRecord {
     std::string top;
     std::string connFormat;
@@ -442,6 +445,8 @@ bool writeSummary(const fs::path& root, const AllRunRecord& run) {
     const auto correlations = connJson && cdcJson ? correlateReports(connReport, cdcReport) : CorrelationResult{};
 
     std::string json = "{\n";
+    json += fmt::format("  \"version\": \"{}\",\n", kSummaryVersion);
+    json += "  \"tool_version\": " + svlens::jsonStr(SVLENS_VERSION) + ",\n";
     json += "  \"mode\": \"all\",\n";
     json += "  \"top\": " + svlens::jsonStr(run.top) + ",\n";
     json += "  \"conn_format\": " + svlens::jsonStr(run.connFormat) + ",\n";

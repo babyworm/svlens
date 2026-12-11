@@ -8,7 +8,8 @@ until analytical-trust milestones explicitly freeze them.
 fields are relative to the directory svlens ran in when the file is below it.
 
 ## Top-level keys
-- `version` -- report format version, currently `"1.0"`
+- `version` -- report format version, `"1.1"` (see [Versions](#versions))
+- `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `top` -- the `--top` module
 - `summary`
 - `issues` -- active issues; these decide the exit code
@@ -310,6 +311,16 @@ above a finding or running from another directory is therefore not a change.
 - optional `source`, `dest`
 - `detail`
 - optional `file`, `line`
+
+## Versions
+- `1.1`, first written by svlens 0.4.0. Differs from `1.0` by the
+  `tool_version`, `waived_issues` (and `summary.waived`) and
+  `unused_waivers` keys, the optional `diff` (with `old_widths` /
+  `new_widths` on changed connections), `connections[*].narrowing`, and a
+  `rule_id` on every built-in `CONVENTION` finding; and a source-text
+  finding's `port` is `<file>:<line>`. `--diff` still reads a `1.0`
+  baseline.
+- `1.0` -- the Phase 1B contract.
 
 ## Out of scope for Phase 1B freeze
 - confidence levels

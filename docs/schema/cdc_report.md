@@ -9,6 +9,8 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
+- `version` -- report format version, `"1.0"` (see [Versions](#versions))
+- `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `domains`
 - `reset_usage`
@@ -432,6 +434,10 @@ earlier entry already waived it.
 - `handshake` -- 4-phase req/ack handshake pair
 - `async_fifo` -- a `gray_code` crossing whose register name contains
   `ptr`, `addr` or `fifo` (a FIFO pointer)
+
+## Versions
+- `1.0`, first written by svlens 0.4.0. Reports from earlier svlens
+  versions have no `version` or `tool_version`.
 
 ## Out of scope for Phase 1B freeze
 - confidence levels

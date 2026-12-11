@@ -84,6 +84,15 @@ assert isinstance(conn['connections'], list), type(conn['connections'])
 if conn['connections']:
     assert conn_connection.issubset(conn['connections'][0].keys()), conn['connections'][0].keys()
 assert conn['top'] == 'dangling_top', conn['top']
+# rs-16: every report names its format version and the svlens that wrote it.
+version_line = next(line for line in pathlib.Path('CMakeLists.txt').read_text().splitlines()
+                    if line.startswith('project(svlens VERSION '))
+tool_version = version_line.split()[2]
+for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.0'),
+                              ('svlens_summary', both, '1.0')):
+    assert report.get('version') == version, (name, report.get('version'))
+    assert report.get('tool_version') == tool_version, (name, report.get('tool_version'))
+    assert list(report)[:2] == ['version', 'tool_version'], (name, list(report)[:2])
 assert conn['summary']['warnings'] >= 1 or conn['summary']['errors'] >= 1, conn['summary']
 assert conn_gaps['summary']['bit_flow_gap_count'] == 1, conn_gaps['summary']
 assert conn_gaps['summary']['bit_flow_gap_reasons'] == {'width_limit': 1}

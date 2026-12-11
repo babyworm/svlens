@@ -648,6 +648,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         return {};
     };
     out << "{\n";
+    out << "  \"version\": \"" << kCdcReportVersion << "\",\n";
+    out << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
     out << "  \"summary\": {\n";
     out << "    \"violations\": " << result_.violation_count() << ",\n";
     out << "    \"cautions\": " << result_.caution_count() << ",\n";

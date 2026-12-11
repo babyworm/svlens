@@ -11,6 +11,8 @@ previous run's summary and reports; check the exit code before reading the
 summary.
 
 ## Top-level keys
+- `version` -- summary format version, `"1.0"` (see [Versions](#versions))
+- `tool_version` -- svlens version that wrote the summary, e.g. `"0.4.0"`
 - `mode` -- always `"all"`, including when invoked through the `both` alias
 - `top` -- the `--top` module
 - `conn_format` -- the `--conn-format` value (default `all`)
@@ -81,6 +83,10 @@ in a reused root is never listed.
 `unavailable` means one of the two JSON reports was not written by this run
 or cannot be read. The array never uses module-prefix or name-similarity
 guesses.
+
+## Versions
+- `1.0`, first written by svlens 0.4.0. Summaries from earlier svlens
+  versions have no `version` or `tool_version`.
 
 ## Notes
 - The report and output fields are paths. Exact-path links between conn issues

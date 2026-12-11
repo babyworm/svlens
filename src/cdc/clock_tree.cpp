@@ -1627,6 +1627,17 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                             if (src->type == ClockSource::Type::Generated)
                                 break;
                         }
+                        // The sensitivity scan registers a flop's clock by its
+                        // unqualified name; when that source is this net's
+                        // alone, it is the divided clock (not a second
+                        // `<lhs>_div2` source beside an empty `<lhs>` domain).
+                        if (auto net = clock_db_.net_by_path.find(divided_path);
+                            !divided_src && net != clock_db_.net_by_path.end() &&
+                            net->second->source->type == ClockSource::Type::AutoDetected &&
+                            std::count_if(clock_db_.nets.begin(), clock_db_.nets.end(), [&](const auto& other) {
+                                return other->source == net->second->source;
+                            }) == 1)
+                            divided_src = net->second->source;
                         if (divided_src && divided_src->type != ClockSource::Type::AutoDetected)
                             break;
                         if (master_src == divided_src)

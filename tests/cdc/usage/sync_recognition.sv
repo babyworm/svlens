@@ -295,3 +295,16 @@ module gray_same_enable (input logic clk_a, clk_b, rst_n, en, output logic [3:0]
     end
     assign q = s2;
 endmodule
+
+// The gray conversion reads a next-value net with a different step than the
+// counter takes (b + inc2 against b + inc): a wide bus (Ac_cdc04).
+module gray_other_step (input logic clk_a, clk_b, rst_n, inc, inc2, output logic [3:0] q);
+    logic [3:0] b, bn, g, s1, s2;
+    assign bn = b + inc2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + inc;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= bn ^ (bn >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule

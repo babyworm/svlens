@@ -140,6 +140,9 @@ run gray_sampled_vec 1 --top gray_sampled_vec "$SR" -o "$W/gray_smpv" --format j
 has gray_sampled_vec out "[Ac_cdc04] gray_sampled_vec.g"
 run gray_same_enable 0 --top gray_same_enable "$SR" -o "$W/gray_en" --format json --strict -q
 file_has "$W/gray_en/cdc_report.json" '"sync_type": "gray_code"'
+# A gray code of a next-value net counts only when the counter loads that net.
+run gray_other_step 4 --top gray_other_step "$SR" -o "$W/gray_step" --format json --strict -q
+has gray_other_step out "[Ac_cdc04] gray_other_step.g"
 # Data captured under an enable synchronized from its own domain is a
 # mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do

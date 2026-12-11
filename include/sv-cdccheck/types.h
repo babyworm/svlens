@@ -222,6 +222,14 @@ struct FFNode {
     // domain (SyncVerifier checks). A function call (`bin2gray(b)`) or an
     // always_comb driver is not followed.
     std::string gray_counter;
+    // For a unit_counter: the next-value net or variable it loads
+    // (`q <= q_next`), by declared path; empty when it loads `q + step`
+    // itself. For a gray_counter flop: b when b is such a next-value net
+    // rather than the counter. A gray register of a next-value net matches
+    // its counter only when the counter loads that same net, so both take
+    // the same step.
+    std::string counter_next;
+    std::string gray_next;
     // For a unit_counter or a gray_counter flop: the if/case branches every
     // write outside its asynchronous reset sits in, as a key that is equal
     // only for the same branches of the same statements ("" when the writes

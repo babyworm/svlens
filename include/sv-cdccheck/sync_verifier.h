@@ -141,8 +141,10 @@ private:
 
     /// True when `ff` holds the gray code of a unit-step counter flop of its
     /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
-    /// the same branches as that counter (FFNode::update_guard), so one bit
-    /// changes per clock.
+    /// the same branches as that counter (FFNode::update_guard) and, for the
+    /// gray code of a next-value net, from the net the counter loads
+    /// (FFNode::gray_next, FFNode::counter_next), so one bit changes per
+    /// clock.
     bool isGrayCounter(const FFNode& ff) const;
 
     int info_counter_ = 0;

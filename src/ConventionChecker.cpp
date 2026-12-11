@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace connect {
@@ -969,6 +970,10 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
     // module path because the top is the user-named DUT, not an
     // instantiation site subject to the `u_` prefix rule.
     std::set<std::string> checkedInstances;
+    std::unordered_map<std::string, slang::SourceLocation> instanceLocations; // "<parent>.<inst>" -> location
+    if (!rules_.instancePrefix.empty())
+        for (const auto& inst : graph.instances)
+            instanceLocations.emplace(inst.scopePath + "." + inst.name, inst.location);
     for (auto& port : graph.allPorts) {
         const auto& path = port.instancePath;
         if (checkedInstances.contains(path))
@@ -994,12 +999,8 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             issue.port.instancePath = dotPos != std::string::npos ? path.substr(0, dotPos) : std::string{};
             issue.port.portName = instName;
             issue.port.direction = port.direction;
-            for (const auto& inst : graph.instances) {
-                if (inst.scopePath == issue.port.instancePath && inst.name == instName) {
-                    issue.port.location = inst.location;
-                    break;
-                }
-            }
+            if (const auto it = instanceLocations.find(path); it != instanceLocations.end())
+                issue.port.location = it->second;
             issue.ruleId = "instance_prefix";
             issue.detail = fmt::format(
                 "instance '{}' does not follow naming convention (expected prefix '{}')",

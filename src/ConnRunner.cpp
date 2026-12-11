@@ -378,10 +378,12 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     }
 
     auto waiverResult = inputs.waivers.apply(issues, compilation.getSourceManager());
-    for (const auto& unused : waiverResult.unused)
-        printConnWarning(fmt::format("--waiver '{}': waiver {} matched no issue; remove it or update its "
-                                     "pattern/source/type",
-                                     opts.waiverFile, unused.id.empty() ? fmt::format("#{}", unused.index) : unused.id));
+    for (const auto& unused : waiverResult.unused) {
+        const auto label = unused.id.empty() ? fmt::format("#{}", unused.index) : unused.id;
+        printConnWarning(fmt::format(
+            "--waiver '{}': waiver {} matched no issue; remove it or update its pattern/source/type",
+            opts.waiverFile, label));
+    }
 
     ReportData reportData{opts.topModule, std::move(graph), std::move(waiverResult.active),
                           std::move(waiverResult.waived), std::move(waiverResult.unused)};

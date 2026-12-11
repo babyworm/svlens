@@ -3521,7 +3521,8 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                     break;
                 case SymbolKind::GenerateBlockArray:
                     for (const auto& block : member.as<GenerateBlockArraySymbol>().members())
-                        if (block.kind == SymbolKind::GenerateBlock && !block.as<GenerateBlockSymbol>().isUninstantiated)
+                        if (block.kind == SymbolKind::GenerateBlock &&
+                            !block.as<GenerateBlockSymbol>().isUninstantiated)
                             walk(block.as<GenerateBlockSymbol>());
                     break;
                 case SymbolKind::Instance: {

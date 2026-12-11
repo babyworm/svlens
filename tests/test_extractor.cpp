@@ -2552,7 +2552,10 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         return v;
     };
 
-    for (const auto* top : {"narrow_net_top", "narrow_net_wide_sink_top", "narrow_net_cast_top"}) {
+    for (const auto& [top, net] : {std::pair{"narrow_net_top", "narrow_net_top.n"},
+                                   std::pair{"narrow_net_wide_sink_top", "narrow_net_wide_sink_top.n"},
+                                   std::pair{"narrow_net_cast_top", "narrow_net_cast_top.n"},
+                                   std::pair{"narrow_net_if_top", "narrow_net_if_top.u_if.d"}}) {
         INFO(top);
         const auto v = run(top);
         CHECK(v.connections == 1);
@@ -2565,13 +2568,13 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         CHECK(v.conn->destBits->low == 0);
         CHECK(v.conn->destBits->high == 3);
         REQUIRE(v.conn->narrowing);
-        CHECK(v.conn->narrowing->net == std::string(top) + ".n");
+        CHECK(v.conn->narrowing->net == net);
         CHECK(v.conn->narrowing->width == 4);
         CHECK(v.conn->narrowing->cast == (std::string(top) == "narrow_net_cast_top"));
         REQUIRE(v.issues.size() == 1);
         CHECK(v.issues[0].severity == Issue::Severity::ERROR);
         CHECK(v.issues[0].detail.starts_with("Truncation: 8 bits → 4 bits through "));
-        CHECK(v.issues[0].detail.ends_with("net '" + std::string(top) + ".n', bits [7:4] lost"));
+        CHECK(v.issues[0].detail.ends_with("net '" + std::string(net) + "', bits [7:4] lost"));
         REQUIRE(v.risks.size() == 1);
         CHECK(v.risks[0].level == RiskItem::Level::HIGH);
     }

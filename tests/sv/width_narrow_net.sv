@@ -36,6 +36,17 @@ module narrow_net_cast_top;
     narrow_net_snk8 u_k(.i_data(4'(n)));
 endmodule
 
+// An interface member as the narrow net: named by its own path, once.
+interface narrow_net_if;
+    logic [3:0] d;
+endinterface
+
+module narrow_net_if_top;
+    narrow_net_if u_if();
+    narrow_net_src8 u_s(.o_data(u_if.d));
+    narrow_net_snk8 u_k(.i_data(u_if.d));
+endmodule
+
 // Neighbours: a net as wide as both ports is a plain direct connection.
 module narrow_net_equal_top;
     logic [7:0] n;

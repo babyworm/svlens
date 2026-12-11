@@ -34,6 +34,11 @@ module tpd_wrap(input logic i_a, input logic i_b, output logic o_a, output logic
   assign o_b = i_b;
 endmodule
 
+// A wrapper passes each child output's own input set through.
+module tpd_wmid(input logic i_a, input logic i_b, output logic o_1, output logic o_2);
+  tpd_mid u_mid(.i_a(i_a), .i_b(i_b), .o_b1(o_1), .o_b2(o_2));
+endmodule
+
 // A gate primitive is not modeled, so every output stays unknown.
 module tpd_prim(input logic i_a, input logic i_b, output logic o_a, output logic o_b);
   and g1(o_a, i_a, i_a);
@@ -61,7 +66,7 @@ module tpd_sink(input logic i_x);
 endmodule
 
 module trace_port_deps(input logic clk, input logic i_b);
-  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw, ix;
+  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw, ix, v1, v2;
   tpd_src  u_src (.o_a(a), .o_c(c));
   tpd_mid  u_mid (.i_a(a), .i_b(i_b), .o_b1(m1), .o_b2(m2));
   tpd_reg  u_reg (.clk(clk), .i_a(a), .i_b(c), .o_b1(r1), .o_b2(r2));
@@ -69,6 +74,7 @@ module trace_port_deps(input logic clk, input logic i_b);
   tpd_prim u_prim(.i_a(a), .i_b(c), .o_a(p1), .o_b(p2));
   tpd_iow  u_iow (.i_a(a), .i_b(c), .o_a(iw));
   tpd_iox  u_iox (.i_a(a), .io_x(), .o_a(ix));
+  tpd_wmid u_wmid(.i_a(a), .i_b(c), .o_1(v1), .o_2(v2));
   tpd_sink u_m1(.i_x(m1));
   tpd_sink u_m2(.i_x(m2));
   tpd_sink u_r1(.i_x(r1));

@@ -322,6 +322,9 @@ TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEng
     CHECK_FALSE(dependsOn(graph, "trace_port_deps.u_iow.o_a"));
     // The module's own inout, written from i_a inside (a pad loopback).
     CHECK(inputsOf("u_iox.o_a") == Set{"trace_port_deps.u_iox.i_a", "trace_port_deps.u_iox.io_x"});
+    // Two child outputs with different input sets stay apart in the wrapper.
+    CHECK(inputsOf("u_wmid.o_1") == Set{"trace_port_deps.u_wmid.i_a"});
+    CHECK(inputsOf("u_wmid.o_2") == Set{"trace_port_deps.u_wmid.i_b"});
 }
 
 TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached input", "[TraceEngine][N3]") {
@@ -429,4 +432,12 @@ TEST_CASE("Port dependence summaries of a wide always_comb stay small", "[TraceE
     if (!kAsan)
         CHECK(growthKb < 64 * 1024);
     CHECK(graph.portDependencies.size() == 2);
+    // Every output of the one always_comb, and of the wrapper through it, can
+    // depend on every input.
+    for (const auto* output : {"tpd_wide_top.u_wrap.u_wide.o_5", "tpd_wide_top.u_wrap.o_5"}) {
+        INFO(output);
+        const auto inputs = dependsOn(graph, output);
+        REQUIRE(inputs);
+        CHECK(inputs->size() == static_cast<size_t>(kPorts));
+    }
 }

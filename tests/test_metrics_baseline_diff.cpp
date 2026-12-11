@@ -332,6 +332,40 @@ TEST_CASE("Metrics baseline diff: new roots with logic regress, removed roots im
     CHECK(diffFor(r, "y").improvement);
 }
 
+TEST_CASE("Metrics baseline diff: a matched root that turns approximate regresses") {
+    auto exact = root("y", "output", 6, 4, 4);
+    auto approx = root("y", "output", 2, 1, 2);
+    approx.approximate = true;
+
+    auto turned = metrics::computeBaselineDiff(baselineOf({exact}), {approx});
+    auto& y = diffFor(turned, "y");
+    CHECK(y.became_approximate);
+    CHECK(y.regression);
+    CHECK_FALSE(y.improvement);
+    CHECK(turned.regressions == 1);
+    CHECK(turned.improvements == 0);
+
+    // Approximate in both: the usual rule, so an unchanged root is neither.
+    auto both = metrics::computeBaselineDiff(baselineOf({approx}), {approx});
+    CHECK_FALSE(diffFor(both, "y").became_approximate);
+    CHECK(both.regressions == 0);
+    CHECK(both.improvements == 0);
+
+    // Exact again with fewer nodes: an improvement.
+    auto back = metrics::computeBaselineDiff(baselineOf({approx}), {root("y", "output", 1, 1, 1)});
+    CHECK(diffFor(back, "y").improvement);
+
+    // The loader reads roots[*].approximate; a report without it reads as exact.
+    auto l = load(R"({"version": "1.1", "summary": {}, "roots": [
+        {"root_id": "y", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
+         "normalized_transform_count": 1, "approximate": true},
+        {"root_id": "z", "root_kind": "output", "raw_node_count": 1, "logic_depth_est": 0,
+         "normalized_transform_count": 1}]})");
+    REQUIRE(l.ok);
+    CHECK(l.report.roots[0].approximate);
+    CHECK_FALSE(l.report.roots[1].approximate);
+}
+
 TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is rejected") {
     // svlens 0.3.x named roots by leaf signal, so two instances' registers
     // were both 'nxt'; pairing them by position hid real regressions.

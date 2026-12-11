@@ -299,6 +299,9 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
         }
         *f.dest = static_cast<uint32_t>(n);
     }
+    // Absent (a hand-written report) reads as exact, the stricter choice.
+    if (auto* a = item.member("approximate"); a && a->kind == JsonValue::Kind::Bool)
+        root.approximate = a->boolean;
     return true;
 }
 
@@ -524,7 +527,8 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
                                static_cast<int32_t>(base.logic_depth_est);
             diff.norm_delta = static_cast<int32_t>(cur.normalized_transform_count) -
                               static_cast<int32_t>(base.normalized_transform_count);
-            diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0;
+            diff.became_approximate = cur.approximate && !base.approximate;
+            diff.regression = diff.raw_delta > 0 || diff.depth_delta > 0 || diff.became_approximate;
             diff.improvement = !diff.regression && (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }

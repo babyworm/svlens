@@ -275,6 +275,43 @@ assert d["baseline"].endswith("base/metrics_report.json"), d
 PY
 echo "PASS: shrinking and removed roots are improvements"
 
+# A root whose count turns approximate (a lower bound) cannot show that it
+# did not grow: a regression, although its raw count fell.
+cat >"$OUTDIR/ap_exact.sv" <<'SV'
+module ap (input logic [7:0] a, b, c, output logic [7:0] y);
+    assign y = a + b;
+endmodule
+SV
+cat >"$OUTDIR/ap_latch.sv" <<'SV'
+module ap (input logic [7:0] a, b, c, output logic [7:0] y);
+    always_latch if (c[0]) y = a*b + a*c + b*c;
+endmodule
+SV
+"$SVLENS_BINARY" metrics "$OUTDIR/ap_exact.sv" --top ap -o "$OUTDIR/ap_base" >/dev/null
+"$SVLENS_BINARY" metrics "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_lbase" >/dev/null
+run ap_turn "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_turn" --format all \
+    --baseline "$OUTDIR/ap_base/metrics_report.json" --fail-on-regression
+expect_exit ap_turn 2
+grep -q "^  regression: output y: became approximate (counts are lower bounds), raw -" "$OUTDIR/ap_turn.out" ||
+    fail "ap_turn stdout: $(cat "$OUTDIR/ap_turn.out")"
+grep -q "| y | output | regression (became approximate) |" "$OUTDIR/ap_turn/metrics_report.md" ||
+    fail "ap_turn md: $(cat "$OUTDIR/ap_turn/metrics_report.md")"
+python3 - "$OUTDIR/ap_turn/metrics_report.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["baseline_diff"]
+y = d["root_diffs"][0]
+assert y["became_approximate"] and y["regression"] and not y["improvement"], y
+assert y["raw_delta"] < 0, y
+assert d["regressions"] == 1 and d["improvements"] == 0, d
+PY
+# Approximate in both: compared as usual, so an unchanged design passes.
+run ap_same "$OUTDIR/ap_latch.sv" --top ap -o "$OUTDIR/ap_same" \
+    --baseline "$OUTDIR/ap_lbase/metrics_report.json" --fail-on-regression
+expect_exit ap_same 0
+grep -q "^Baseline comparison: 0 regressions, 0 improvements" "$OUTDIR/ap_same.out" ||
+    fail "ap_same stdout: $(cat "$OUTDIR/ap_same.out")"
+echo "PASS: a root that turns approximate is a regression"
+
 # without --fail-on-regression a regression is reported but exits 0
 run report_only "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/report_only" --baseline "$BASE"
 expect_exit report_only 0

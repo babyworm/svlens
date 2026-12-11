@@ -336,6 +336,7 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
                 << ", \"norm_delta\": " << rd.norm_delta
                 << ", \"is_new\": " << jsonBool(rd.is_new)
                 << ", \"is_removed\": " << jsonBool(rd.is_removed)
+                << ", \"became_approximate\": " << jsonBool(rd.became_approximate)
                 << ", \"regression\": " << jsonBool(rd.regression)
                 << ", \"improvement\": " << jsonBool(rd.improvement) << "}";
             if (i + 1 < diff.root_diffs.size()) ofs << ",";
@@ -406,6 +407,7 @@ std::string signedDelta(int32_t v) { return fmt::format("{:+d}", v); }
 const char* diffStatus(const RootDiff& rd) {
     if (rd.is_new) return rd.regression ? "new (regression)" : "new";
     if (rd.is_removed) return "removed (improvement)";
+    if (rd.became_approximate) return "regression (became approximate)";
     if (rd.regression) return "regression";
     if (rd.improvement) return "improvement";
     return "changed";
@@ -478,8 +480,8 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
 
         size_t changed = 0;
         for (auto& rd : diff.root_diffs) {
-            if (!rd.is_new && !rd.is_removed && rd.raw_delta == 0 && rd.depth_delta == 0 &&
-                rd.norm_delta == 0)
+            if (!rd.is_new && !rd.is_removed && !rd.became_approximate && rd.raw_delta == 0 &&
+                rd.depth_delta == 0 && rd.norm_delta == 0)
                 continue;
             if (changed++ == 0) {
                 ofs << "| Root | Kind | Status | Raw delta | Depth delta | Normalized delta |\n";
@@ -595,8 +597,10 @@ void printRunSummary(const MetricsCliOptions& opts,
                     break;
                 }
                 fmt::print("  regression: {} {}: {}raw {}, depth {}\n", rd.root_kind, rd.root_id,
-                           rd.is_new ? "new root, " : "", signedDelta(rd.raw_delta),
-                           signedDelta(rd.depth_delta));
+                           rd.is_new               ? "new root, "
+                           : rd.became_approximate ? "became approximate (counts are lower bounds), "
+                                                   : "",
+                           signedDelta(rd.raw_delta), signedDelta(rd.depth_delta));
             }
         }
     }
@@ -750,7 +754,8 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
         currentRoots.reserve(results.size());
         for (auto& r : results)
             currentRoots.push_back({r.root_id, r.root_kind, r.cone.raw_node_count,
-                                    r.cone.logic_depth_est, r.norm.normalized_count});
+                                    r.cone.logic_depth_est, r.norm.normalized_count,
+                                    r.cone.approximate});
         diff = computeBaselineDiff(*baseline, currentRoots);
     }
 

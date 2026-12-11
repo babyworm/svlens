@@ -19,6 +19,7 @@ struct RootMetrics {
     uint32_t raw_node_count = 0;
     uint32_t logic_depth_est = 0;
     uint32_t normalized_transform_count = 0;
+    bool approximate = false;   // the counts are lower bounds
 };
 
 // A run option that changes the measured numbers, as the report's `options`
@@ -74,13 +75,16 @@ struct RootDiff {
     int32_t norm_delta = 0;
     bool is_new = false;         // root didn't exist in baseline
     bool is_removed = false;     // root no longer exists
+    bool became_approximate = false; // matched root: exact in the baseline, approximate now
     bool regression = false;     // counts toward --fail-on-regression
     bool improvement = false;
 };
 
 // Regression rule (keep in sync with `svlens help metrics`):
-//   matched root: regression when raw_delta > 0 or depth_delta > 0,
-//                 otherwise improvement when raw_delta < 0 or depth_delta < 0;
+//   matched root: regression when raw_delta > 0 or depth_delta > 0, or when
+//                 it became approximate (a lower bound cannot show it did
+//                 not grow), otherwise improvement when raw_delta < 0 or
+//                 depth_delta < 0;
 //   new root:     regression when its raw transform count is > 0;
 //   removed root: improvement.
 struct BaselineDiffResult {

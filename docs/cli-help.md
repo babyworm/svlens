@@ -663,7 +663,8 @@ a `--baseline`.
 
 - Roots are matched by `root_kind` + `root_id`.
 - A matched root **regresses** when its `raw_node_count` or `logic_depth_est`
-  grows. A **new** root regresses when its `raw_node_count` is above 0 (the
+  grows, or when it becomes approximate (exact in the baseline, a lower bound
+  now; stdout says `became approximate`). A **new** root regresses when its `raw_node_count` is above 0 (the
   baseline cannot vouch for it). Shrinking and removed roots are
   improvements.
 - `--fail-on-regression` (requires `--baseline`) exits 2 when any root

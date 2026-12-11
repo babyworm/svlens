@@ -387,7 +387,8 @@ svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
   `summary` and `analysis` still cover every root. A `--topk` report records
   `summary.roots_truncated: true` and cannot be used as a `--baseline`.
 - `--baseline`: roots are matched by `root_kind` + `root_id`. A matched root
-  regresses when `raw_node_count` or `logic_depth_est` grows; a new root
+  regresses when `raw_node_count` or `logic_depth_est` grows or when it
+  becomes approximate (exact in the baseline, a lower bound now); a new root
   regresses when its `raw_node_count` > 0 (the baseline cannot vouch for it);
   shrinking and removed roots are improvements. `--fail-on-regression`
   (requires `--baseline`) exits 2 when any root regresses. The baseline may be
@@ -438,7 +439,7 @@ Key fields and how to interpret them:
 - **Deep cone** (`logic_depth_est` > 15): Potential timing risk. Review the transformation chain.
 - **High fan-in** (`source_inputs` + `source_ffs` > 20): Complex convergence point. Consider whether this is intentional.
 - **Approximate cones**: Every approximate root is named by an `unsupported[]` entry, whose examples give file:line and the affected roots. Expand support or accept as lower-bound estimate.
-- **Baseline regression** (`--baseline`): a matched root regresses when its raw count or depth grows; a new root regresses when it has any logic. Use `--fail-on-regression` in CI to catch unintended growth.
+- **Baseline regression** (`--baseline`): a matched root regresses when its raw count or depth grows or it becomes approximate; a new root regresses when it has any logic. Use `--fail-on-regression` in CI to catch unintended growth.
 
 ---
 

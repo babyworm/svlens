@@ -368,8 +368,8 @@ svlens metrics -F filelist.f --top soc_top -o reports \
   --baseline <(git show origin/main:reports/metrics_report.json) --fail-on-regression
 ```
 
-The job exits 2 when a matched root's raw node count or logic depth grows,
-or when a new root has any logic. The baseline must be a complete report
+The job exits 2 when a matched root's raw node count or logic depth grows or
+the root becomes approximate, or when a new root has any logic. The baseline must be a complete report
 written with the same `--roots`, `--max-depth`, `--max-for-unroll` and
 lane-normalization options, and without `--topk`. Regenerate baselines
 after upgrading svlens: cone semantics changed in v0.4.0. See

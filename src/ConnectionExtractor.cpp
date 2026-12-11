@@ -608,6 +608,41 @@ std::string netKeyForExpression(const slang::ast::Expression& expr, const std::s
     return scopePath + "::" + name;
 }
 
+// A netMap_ key ("scope::name") as a hierarchical name ("scope.name").
+std::string hierarchicalNetName(const std::string& key) {
+    const auto separator = key.find("::");
+    if (separator == std::string::npos)
+        return key;
+    return key.substr(0, separator) + "." + key.substr(separator + 2);
+}
+
+// Widths on the net side of a module-port connection. slang wraps an input's
+// expression in conversions toward the port type, and an output's in an
+// implied assignment whose target is the net. `net` is the net expression's
+// own width; `narrowest` also counts the port and every conversion between
+// them, since an explicit size cast can be narrower than both. A nonintegral
+// step gives nullopt.
+struct ConnectionWidths {
+    uint32_t net = 0;
+    uint32_t narrowest = 0;
+};
+
+std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& expr, uint32_t portWidth) {
+    using EK = slang::ast::ExpressionKind;
+    const slang::ast::Expression* current = &expr;
+    if (current->kind == EK::Assignment)
+        current = &current->as<slang::ast::AssignmentExpression>().left();
+    uint32_t narrowest = portWidth;
+    while (true) {
+        if (!current->type || !current->type->isIntegral() || current->type->getBitWidth() == 0)
+            return std::nullopt;
+        narrowest = std::min(narrowest, static_cast<uint32_t>(current->type->getBitWidth()));
+        if (current->kind != EK::Conversion)
+            return ConnectionWidths{static_cast<uint32_t>(current->type->getBitWidth()), narrowest};
+        current = &current->as<slang::ast::ConversionExpression>().operand();
+    }
+}
+
 } // namespace
 
 ConnectionExtractor::ConnectionExtractor(slang::ast::Compilation& compilation, const std::string& topModule,
@@ -1961,11 +1996,21 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             ? ConnectionKind::Approximate
             : ConnectionKind::Direct;
 
+        // Keep the width of the net a direct port connection names, so that a
+        // net narrower than both ports it joins is not read as a full alias.
+        std::optional<ConnectionWidths> widths;
+        if (portSym.kind == slang::ast::SymbolKind::Port && kind == ConnectionKind::Direct &&
+            resolved.netNames.size() == 1 && pinfo.width > 0)
+            widths = connectionWidths(*expr, pinfo.width);
+
         for (const auto& netName : resolved.netNames) {
             std::string netKey = netKeyForExpression(*expr, netName, resolved.is_absolute, scopePath);
 
+            // resolveWireRange looks through every conversion, so a cast
+            // narrower than the port (`.i(4'(n))` on an 8-bit port) would
+            // otherwise map all the port's bits onto the net.
             if (portSym.kind == slang::ast::SymbolKind::Port && kind == ConnectionKind::Direct &&
-                resolved.netNames.size() == 1) {
+                resolved.netNames.size() == 1 && (!widths || widths->narrowest == pinfo.width)) {
                 if (auto wireRange = resolveWireRange(*expr, scopePath, pinfo.width)) {
                     if (pinfo.direction == slang::ast::ArgumentDirection::InOut) {
                         rangeBindings_.push_back({pinfo, true, *wireRange, netKey});
@@ -1999,12 +2044,20 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 }
             }
 
+            NetBinding binding{pinfo, false, kind};
+            if (widths) {
+                binding.net = hierarchicalNetName(netKey);
+                binding.netWidth = widths->net;
+                binding.narrowestWidth = widths->narrowest;
+            }
             if (pinfo.direction == slang::ast::ArgumentDirection::InOut) {
-                netMap_[netKey].push_back({pinfo, true, kind});   // driver
-                netMap_[netKey].push_back({pinfo, false, kind});  // load
+                binding.isDriver = true;
+                netMap_[netKey].push_back(binding);   // driver
+                binding.isDriver = false;
+                netMap_[netKey].push_back(binding);   // load
             } else {
-                bool isDriver = (pinfo.direction == slang::ast::ArgumentDirection::Out);
-                netMap_[netKey].push_back({pinfo, isDriver, kind});
+                binding.isDriver = pinfo.direction == slang::ast::ArgumentDirection::Out;
+                netMap_[netKey].push_back(std::move(binding));
             }
         }
     }
@@ -2921,6 +2974,20 @@ void ConnectionExtractor::resolveConnections() {
         }
     }
 
+    // A net narrower than both ports it joins (or a cast in one connection
+    // that is) passes only its low bits: record those bits and the net, not
+    // a full-width alias.
+    auto narrowThroughNet = [](Connection& conn, const NetBinding& driver, const NetBinding& load) {
+        if (!driver.narrowestWidth || !load.narrowestWidth || driver.port.fullPath() == load.port.fullPath())
+            return;
+        const auto& narrow = load.narrowestWidth < driver.narrowestWidth ? load : driver;
+        if (narrow.narrowestWidth >= std::min(conn.source.width, conn.dest.width))
+            return;
+        conn.narrowing = Narrowing{narrow.net, narrow.narrowestWidth, narrow.narrowestWidth < narrow.netWidth};
+        conn.sourceBits = BitRange{0, static_cast<int64_t>(narrow.narrowestWidth) - 1};
+        conn.destBits = conn.sourceBits;
+    };
+
     for (auto& [canon, bindings] : canonicalGroups) {
         // Collect drivers and loads
         std::vector<const NetBinding*> drivers;
@@ -2942,6 +3009,8 @@ void ConnectionExtractor::resolveConnections() {
                 conn.dest = load->port;
                 if (driver->kind == ConnectionKind::Approximate || load->kind == ConnectionKind::Approximate) {
                     conn.kind = ConnectionKind::Approximate;
+                } else {
+                    narrowThroughNet(conn, *driver, *load);
                 }
                 graph_.connections.push_back(conn);
             }

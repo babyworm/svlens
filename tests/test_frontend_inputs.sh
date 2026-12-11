@@ -198,6 +198,27 @@ expect_error "two paths, one missing" "nothere.sv': No such file or directory"
 if grep -qF "quote it" "$WORK/err"; then fail "two paths, one missing: quoting hint given"; fi
 echo "PASS: unquoted one-per-line paths with spaces keep working"
 
+# --- H1: a long filelist line with missing paths fails fast ----------------
+# The quoting-hint search once grew with the cube of the line length: 250
+# paths took 2 s, 2000 more than 5 minutes. Now it is bounded per path.
+mkdir -p "$WORK/long/sub"
+{ printf 'sub/missing.sv'; for i in $(seq 1 2000); do printf ' sub/m%d.sv' "$i"; done; echo; } > "$WORK/long/long.f"
+"$SVLENS" conn -f "$WORK/long/long.f" --top top -o "$WORK/out_long" > /dev/null 2> "$WORK/err" &
+pid=$!
+for _ in $(seq 1 100); do
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 0.1
+done
+if kill -0 "$pid" 2> /dev/null; then
+    kill "$pid"
+    wait "$pid" 2> /dev/null
+    fail "a filelist line of 2000 paths, one missing, took more than 10 s"
+fi
+wait "$pid"
+RC=$?
+expect_error "long line with missing paths" "sub/missing.sv': No such file or directory"
+echo "PASS: a long filelist line with missing paths fails fast"
+
 # --- a deleted current directory ends in a normal error, not an abort ------
 printf 'w.sv\nmissing.sv\n' > "$WORK/gone.f"
 mkdir -p "$WORK/gone/d"

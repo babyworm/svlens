@@ -979,19 +979,19 @@ void SyncVerifier::detectPulseSyncPattern() {
 
 void SyncVerifier::detectSyncedEnableCapture() {
     // An unsynchronized data crossing whose destination loads only while a
-    // later stage of a recognized synchronizer chain, carrying a signal from
-    // the data's own source domain into the destination domain, is true
-    // (FFNode::load_gates), or on an edge of it (`s != t`, t the stage after
-    // s), is a MUX synchronizer: the protocol holds the data while the
-    // enable crosses, and the enable's own crossing carries the stage
-    // requirement. Every other signal the load conditions read must be a
+    // stage of a recognized synchronizer chain at least --sync-stages deep
+    // (never the first), carrying a signal from the data's own source domain
+    // into the destination domain, is true (FFNode::load_gates), or on an
+    // edge of it (`s != t`, t the stage after s), is a MUX synchronizer: the
+    // protocol holds the data while the enable crosses, and the enable's own
+    // crossing carries the stage requirement. Every other signal the load conditions read must be a
     // flop of the destination domain (the destination's own asynchronous
     // reset aside): one from another domain, or a net or port svlens cannot
     // place, may load some bits and not others. Anything else, including the
     // chain's first (metastable) stage, leaves the VIOLATION.
 
-    // Chain stages after the first, with the chain's source domain (nullptr
-    // when two chains from different domains share a stage).
+    // Chain stages from --sync-stages on, with the chain's source domain
+    // (nullptr when two chains from different domains share a stage).
     std::unordered_map<const FFNode*, const ClockDomain*> synced_stage_source;
     for (const auto& c : crossings_) {
         if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
@@ -1000,8 +1000,11 @@ void SyncVerifier::detectSyncedEnableCapture() {
         if (first == ff_by_path_.end())
             continue;
         std::unordered_set<const FFNode*> seen{first->second};
+        int depth = 2;
         for (const FFNode* stage = findNextFF(first->second); stage && seen.insert(stage).second;
-             stage = findNextFF(stage)) {
+             stage = findNextFF(stage), ++depth) {
+            if (depth < required_stages_)
+                continue;
             const auto [it, inserted] = synced_stage_source.emplace(stage, c.source_domain);
             if (!inserted && it->second && !it->second->isSameDomain(*c.source_domain))
                 it->second = nullptr;

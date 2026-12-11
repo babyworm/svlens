@@ -123,16 +123,19 @@ has cnt_bits out "[Ac_cdc04] cnt_bitwise.wr_count"
 file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
 file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
 # Data captured under an enable synchronized from its own domain is a
-# mux_sync INFO (if, ternary, bundled req/ack); the enable's stage requirement
-# stays on the enable's own crossing.
+# mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do
     run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
     file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
     file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
 done
-run en_capture_s3 1 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
-has en_capture_s3 out "VIOLATION-1 [Ac_cdc01] en_capture_if.v_a"
-file_has "$W/en_s3/cdc_report.json" '"sync_type": "mux_sync"'
+# With --sync-stages 3 the 2-stage enable chain is short, and its 2nd stage
+# no longer qualifies the data either.
+run en_capture_s3 2 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
+has en_capture_s3 out "en_capture_if.v_a"
+has en_capture_s3 out "VIOLATION-2 [Ac_cdc01] en_capture_if.data_a"
+file_has "$W/en_s3/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+file_lacks "$W/en_s3/cdc_report.json" "mux_sync"
 # An unsynchronized enable, or one synchronized from a third domain, does not
 # qualify the data.
 run en_unsynced 1 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
@@ -160,6 +163,11 @@ for top in en_pulse en_in_generate; do
     run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
     file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
 done
+# The enable must sit at least --sync-stages deep in its chain.
+run en_mid_s2 0 --top en_mid_stage "$SR" -o "$W/mid2" --format json -q
+file_has "$W/mid2/cdc_report.json" '"sync_type": "mux_sync"'
+run en_mid_s3 1 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
+has en_mid_s3 out "VIOLATION-1 [Ac_cdc01] en_mid_stage.data_a"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

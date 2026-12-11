@@ -175,3 +175,15 @@ module en_in_generate (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, o
         always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
     end
 endmodule
+
+// The enable is the 2nd stage of a 3-stage chain: enough for the default
+// --sync-stages 2, not for --sync-stages 3.
+module en_mid_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout,
+                     output logic vo);
+    logic v_a, v_s1, v_s2, v_s3;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
+    always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    assign vo = v_s3;
+endmodule

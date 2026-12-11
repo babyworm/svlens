@@ -419,8 +419,9 @@ earlier entry already waived it.
 - `mux_sync` -- data captured under a synchronized enable: an
   unsynchronized crossing where every load of the destination flop (a write
   of a value other than the flop itself or a constant) happens only while a
-  later stage (not the first) of a recognized synchronizer chain, carrying a
-  signal from the data's own source domain, is 1, or on an edge of it
+  stage at least `--sync-stages` deep (never the first) of a recognized
+  synchronizer chain, carrying a signal from the data's own source domain,
+  is 1, or on an edge of it
   (`s != t` or `s ^ t`, t the stage after s). That stage must be the
   condition of an `if` whose true branch holds the load, or the select of a
   `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
@@ -431,7 +432,7 @@ earlier entry already waived it.
   check that the protocol holds the data stable until the enable is seen.
   The crossing is INFO with no `sync_stages` and is not counted for
   `Ac_cdc03` reconvergence; the enable's own crossing carries the stage
-  requirement. A flop chain whose capture flop also reads the source of
+  requirement, so with `--sync-stages 3` a 2-stage enable qualifies no data. A flop chain whose capture flop also reads the source of
   another synchronized crossing into the same domain is labeled `mux_sync`
   too
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer

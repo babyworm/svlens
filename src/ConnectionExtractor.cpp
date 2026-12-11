@@ -1710,8 +1710,8 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
 void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol& childInst,
                                                 const std::string& scopePath) {
     std::string childPath = scopePath + "." + std::string(childInst.name);
-    if (captureDeclarations_)
-        graph_.instances.push_back({scopePath, std::string(childInst.name), childInst.location});
+    // Always kept (one per instance): instance-naming findings take their location from it.
+    graph_.instances.push_back({scopePath, std::string(childInst.name), childInst.location});
 
     struct PortBridge {
         WireRange parent;

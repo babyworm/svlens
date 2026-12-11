@@ -324,6 +324,9 @@ printf 'module rtop(input logic i_a, output logic o_b); leaf core0(.data(i_a), .
 run "$T/rules.sv" --top rtop --check-convention --format json -o "$T/rules"
 json "$T/rules/connect_report.json" \
     "sorted(i.get('rule_id') for i in r['issues']) == ['input_naming', 'instance_prefix', 'output_naming']"
+# The instance-naming finding points at the instance (N8).
+json "$T/rules/connect_report.json" \
+    "[(i.get('file', '').endswith('rules.sv'), i.get('line')) for i in r['issues'] if i['rule_id'] == 'instance_prefix'] == [(True, 2)]"
 python3 scripts/report_convert.py --conn "$T/rules/connect_report.json" --format sarif --output "$T/rules.sarif"
 json "$T/rules.sarif" "[x['id'] for x in r['runs'][0]['tool']['driver']['rules']] == \
 ['CONN/input_naming', 'CONN/instance_prefix', 'CONN/output_naming']"

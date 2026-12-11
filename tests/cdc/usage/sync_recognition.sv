@@ -81,3 +81,13 @@ module en_capture_other_domain (input logic clk_a, clk_b, clk_c, v_in, input log
     always_ff @(posedge clk_b) begin v_s1 <= v_c; v_s2 <= v_s1; end
     always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
 endmodule
+
+// A synchronized clear is not a load enable: data_a loads on every clock
+// the clear is low, so the crossing stays a VIOLATION.
+module en_capture_clear (input logic clk_a, clk_b, c_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic clr_a, clr_s1, clr_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin clr_a <= c_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin clr_s1 <= clr_a; clr_s2 <= clr_s1; end
+    always_ff @(posedge clk_b) if (clr_s2) dout <= '0; else dout <= data_a;
+endmodule

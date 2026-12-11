@@ -399,7 +399,9 @@ earlier entry already waived it.
 - `mux_sync` -- data captured under a synchronized enable: an
   unsynchronized crossing whose destination flop loads only under an enable
   (an if/case condition around every load, or the select of a `c ? a : b`
-  right-hand side) that reads a later stage (not the first) of a recognized
+  right-hand side whose arms both read a signal; a condition that also
+  guards a constant load of the flop, such as a synchronized clear, is not
+  an enable) that reads a later stage (not the first) of a recognized
   synchronizer chain carrying a signal from the data's own source domain,
   and no enable signal is read from a flop of another domain. svlens does
   not check that the protocol holds the data stable until the enable is

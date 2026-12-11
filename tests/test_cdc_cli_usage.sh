@@ -140,6 +140,10 @@ has en_unsynced out "VIOLATION-1 [Ac_cdc01] en_capture_unsynced.data_a"
 run en_other 1 --top en_capture_other_domain "$SR" -o "$W/en_oth" --format json -q
 has en_other out "VIOLATION-2 [Ac_cdc01] en_capture_other_domain.data_a"
 file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
+# A synchronized clear is not a load enable.
+run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
+has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
+file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

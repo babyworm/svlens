@@ -22,8 +22,8 @@ Required for all source-based flows:
 
 - C++20 compiler
 - CMake 3.20+
-- [`slang`](https://github.com/MikePopoloski/slang) 10.0.x, the `v10.0` that
-  `scripts/setup-deps.sh` pins; CMake rejects other versions
+- [`slang`](https://github.com/MikePopoloski/slang) v10+ (10.0 or newer;
+  `scripts/setup-deps.sh` installs `v10.0`); CMake rejects older versions
 
 Additional dependencies:
 
@@ -323,7 +323,7 @@ cmake -B build-offline -DCMAKE_PREFIX_PATH="$HOME/.local" -DSVLENS_FETCH_DEPS=OF
   so a shared yaml-cpp installed into the same prefix is found without
   `LD_LIBRARY_PATH`.
 
-### `slang 10.0.x not found`
+### `slang 10.0 or newer not found`
 
 - bootstrap it with:
 
@@ -331,10 +331,10 @@ cmake -B build-offline -DCMAKE_PREFIX_PATH="$HOME/.local" -DSVLENS_FETCH_DEPS=OF
 ./scripts/setup-deps.sh --prefix "$HOME/.local"
 ```
 
-- when CMake found a slang of another version, the message names it and
-  its config file, for example `slang 10.0.x not found (found slang 9.1.0
-  at /opt/slang/lib/cmake/slang/slangConfig.cmake)`. Install 10.0.x into
-  its own prefix and pass that prefix in `CMAKE_PREFIX_PATH`.
+- when CMake found an older slang, the message names its version and config
+  file, for example `slang 10.0 or newer not found (found slang 9.1.0 at
+  /opt/slang/lib/cmake/slang/slangConfig.cmake)`. Install slang 10.0 or
+  newer into its own prefix and pass that prefix in `CMAKE_PREFIX_PATH`.
 
 ### Offline mode fails immediately
 

@@ -7,19 +7,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# The version scripts/setup-deps.sh pins (v10.0, any 10.0.x); svlens follows
-# slang's API and command-line options, which change between minor releases.
-find_package(slang 10.0...<10.1 QUIET)
+# slang 10.0 or newer (scripts/setup-deps.sh installs v10.0). Checked here,
+# not with find_package(slang 10.0): slang's config version file is
+# SameMajorVersion, so that would also reject 11.x.
+find_package(slang QUIET)
+if(slang_FOUND AND slang_VERSION VERSION_LESS 10.0)
+    set(slang_FOUND FALSE)
+    set(_svlens_slang_found " (found slang ${slang_VERSION} at ${slang_CONFIG})")
+endif()
 if(NOT slang_FOUND)
-    set(_svlens_slang_problem "slang 10.0.x not found")
-    if(slang_CONSIDERED_VERSIONS)
-        list(JOIN slang_CONSIDERED_VERSIONS ", " _svlens_slang_versions)
-        list(JOIN slang_CONSIDERED_CONFIGS ", " _svlens_slang_configs)
-        string(APPEND _svlens_slang_problem
-            " (found slang ${_svlens_slang_versions} at ${_svlens_slang_configs})")
-    endif()
     message(FATAL_ERROR
-        "${_svlens_slang_problem}. Install it first:\n"
+        "slang 10.0 or newer not found${_svlens_slang_found}. Install it first:\n"
         "  ./scripts/setup-deps.sh --prefix \$HOME/.local\n"
         "Then re-run cmake with:\n"
         "  cmake -B build -DCMAKE_PREFIX_PATH=\$HOME/.local\n"

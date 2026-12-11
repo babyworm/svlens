@@ -1212,10 +1212,6 @@ private:
                 if (!intersect(bits, driver.target).empty())
                     active.push_back(&driver);
             for (const auto* driver : active) {
-                // Another driver of some of the same bits makes a multiplexer.
-                bool logic = driver->logic || !driver->exact;
-                for (const auto* other : active)
-                    logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
                 if (!driver->flop_path.empty()) {
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
                         it != output_map_.end() &&
@@ -1223,6 +1219,10 @@ private:
                         task.feed.flops.push_back(it->second);
                     continue;
                 }
+                // Another driver of some of the same bits makes a multiplexer.
+                bool logic = driver->logic || !driver->exact;
+                for (const auto* other : active)
+                    logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
                 const auto value_bits =
                     driver->exact
                         ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)

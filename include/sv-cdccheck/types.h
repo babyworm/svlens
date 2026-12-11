@@ -142,6 +142,11 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
+    // Signals that control every write of this FF that reads a signal: read
+    // by the if/case conditions around the write or by the select of a
+    // `c ? a : b` right-hand side. Empty when some such write is
+    // unconditional. Which value of the condition loads is not tracked.
+    std::vector<std::string> load_enables;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;

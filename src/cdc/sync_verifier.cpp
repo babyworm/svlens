@@ -303,6 +303,9 @@ void SyncVerifier::detectReconvergence() {
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
+        // Data captured under a synchronized enable does not cross
+        // independently of that enable (detectSyncedEnableCapture).
+        if (c.sync_type == SyncType::MuxSync) continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
                           c.dest_domain->canonical_name;
@@ -530,6 +533,10 @@ void SyncVerifier::analyze() {
 
     // Phase 2: Detect combinational logic before sync FF
     detectCombBeforeSync();
+
+    // Phase 2b: Data captured under a synchronized enable (before
+    // reconvergence, which does not count it as an independent crossing).
+    detectSyncedEnableCapture();
 
     // Phase 3: Detect reconvergence
     detectReconvergence();
@@ -959,6 +966,95 @@ void SyncVerifier::detectPulseSyncPattern() {
             crossing.recommendation = "Pulse synchronizer detected.";
             break;
         }
+    }
+}
+
+void SyncVerifier::detectSyncedEnableCapture() {
+    // An unsynchronized data crossing whose destination loads only under an
+    // enable (FFNode::load_enables) read from a later stage of a recognized
+    // synchronizer chain, which carries a signal from the data's own source
+    // domain into the destination domain, is a MUX synchronizer: the
+    // protocol holds the data while the enable crosses, and the enable's own
+    // crossing carries the stage requirement. An enable from another domain,
+    // the chain's first (metastable) stage, and any enable signal read from
+    // a flop outside the destination domain leave the VIOLATION.
+
+    // Chain stages after the first, with the chain's source domain (nullptr
+    // when two chains from different domains share a stage).
+    std::unordered_map<const FFNode*, const ClockDomain*> synced_stage_source;
+    for (const auto& c : crossings_) {
+        if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
+            continue;
+        const auto first = ff_by_path_.find(c.dest_signal);
+        if (first == ff_by_path_.end())
+            continue;
+        std::unordered_set<const FFNode*> seen{first->second};
+        for (const FFNode* stage = findNextFF(first->second); stage && seen.insert(stage).second;
+             stage = findNextFF(stage)) {
+            const auto [it, inserted] = synced_stage_source.emplace(stage, c.source_domain);
+            if (!inserted && it->second && !it->second->isSameDomain(*c.source_domain))
+                it->second = nullptr;
+        }
+    }
+
+    // The flop path a load-enable signal names, searched from the
+    // destination's scope up to its module, as detectClockAsData resolves
+    // clock nets.
+    // shortcut: an enable reaching the flop through a port or a net is not
+    // followed, so such a capture stays a VIOLATION; follow connectivity's
+    // wire/port maps if that shows up in real designs.
+    auto resolve = [this](const FFNode& ff, const std::string& name) -> std::optional<std::string> {
+        const auto last_dot = ff.hier_path.rfind('.');
+        if (last_dot == std::string::npos)
+            return std::nullopt;
+        std::string scope = ff.hier_path.substr(0, last_dot);
+        const std::string& module_scope = ff.module_path.empty() ? scope : ff.module_path;
+        while (true) {
+            if (ff_by_path_.contains(scope + "." + name))
+                return scope + "." + name;
+            const auto dot = scope.rfind('.');
+            if (scope == module_scope || dot == std::string::npos)
+                return std::nullopt;
+            scope.resize(dot);
+        }
+    };
+
+    for (auto& c : crossings_) {
+        if (c.sync_type != SyncType::None || c.category != ViolationCategory::Violation || !c.source_domain ||
+            !c.dest_domain)
+            continue;
+        const auto dest = ff_by_path_.find(c.dest_signal);
+        if (dest == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        const FFNode* enable = nullptr;
+        bool foreign = false;
+        for (const auto& name : dest->second->load_enables) {
+            const auto path = resolve(*dest->second, name);
+            if (!path)
+                continue; // a port or net, such as a reset input
+            const FFNode* signal = ff_by_path_.at(*path);
+            if (ambiguous_ff_paths_.contains(*path) || !signal->domain ||
+                !signal->domain->isSameDomain(*c.dest_domain)) {
+                foreign = true;
+                break;
+            }
+            const auto stage = synced_stage_source.find(signal);
+            if (!enable && stage != synced_stage_source.end() && stage->second &&
+                stage->second->isSameDomain(*c.source_domain))
+                enable = signal;
+        }
+        if (foreign || !enable)
+            continue;
+        c.sync_type = SyncType::MuxSync;
+        c.sync_stages.reset();
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.rule = "Ac_cdc01";
+        c.recommendation =
+            "MUX synchronizer detected: data captured under synchronized enable " + enable->hier_path + ".";
+        c.rationale = "The destination loads only under an enable synchronized from the source domain; the "
+                      "protocol must hold the data stable until that enable is seen.";
     }
 }
 

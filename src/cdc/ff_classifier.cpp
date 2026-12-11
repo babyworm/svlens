@@ -224,6 +224,7 @@ struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
+    std::vector<std::string> select_signals; // read by the select of a `c ? a : b` right-hand side
     std::string declared_path;
     int lhs_width = 0;
 };
@@ -252,13 +253,21 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                splitAssignmentTargets(assignment, [&assign_infos, &guards, &memberPath, memberWidth](
+                std::vector<std::string> selects;
+                const slang::ast::Expression* rhs = &assignment.right();
+                while (rhs->kind == slang::ast::ExpressionKind::Conversion)
+                    rhs = &rhs->as<slang::ast::ConversionExpression>().operand();
+                if (rhs->kind == slang::ast::ExpressionKind::ConditionalOp)
+                    for (const auto& condition : rhs->as<slang::ast::ConditionalExpression>().conditions)
+                        collectReferencedSignals(*condition.expr, selects);
+                splitAssignmentTargets(assignment, [&assign_infos, &guards, &selects, &memberPath, memberWidth](
                                                        std::string lhs_name, std::vector<std::string> rhs_signals,
                                                        const slang::ast::Expression&, const slang::ast::Expression*) {
                     FFAssignInfo info;
                     info.lhs_name = std::move(lhs_name);
                     info.rhs_signals = std::move(rhs_signals);
                     info.guard_signals = guards;
+                    info.select_signals = selects;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
                     assign_infos.push_back(std::move(info));
@@ -1769,6 +1778,22 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->capture_conditions.push_back(guard);
                         }
                     }
+                    // FFNode::load_enables: the controls every signal-reading write shares.
+                    std::optional<std::vector<std::string>> enables;
+                    for (const auto* ai : var_infos) {
+                        if (ai->rhs_signals.empty())
+                            continue;
+                        auto controls = ai->guard_signals;
+                        controls.insert(controls.end(), ai->select_signals.begin(), ai->select_signals.end());
+                        if (!enables)
+                            enables = std::move(controls);
+                        else
+                            std::erase_if(*enables, [&](const std::string& signal) {
+                                return std::find(controls.begin(), controls.end(), signal) == controls.end();
+                            });
+                    }
+                    if (enables)
+                        ff->load_enables = std::move(*enables);
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its

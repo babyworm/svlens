@@ -122,6 +122,24 @@ run cnt_bits 8 --top cnt_bitwise "$SR" -o "$W/cnt" --format json --strict -q
 has cnt_bits out "CAUTION-16 [Ac_cdc04] cnt_bitwise.wr_count"
 file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
 file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
+# Data captured under an enable synchronized from its own domain is a
+# mux_sync INFO (if, ternary, bundled req/ack); the enable's stage requirement
+# stays on the enable's own crossing.
+for top in en_capture_if en_capture_ternary en_capture_reqack; do
+    run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
+    file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
+done
+run en_capture_s3 1 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
+has en_capture_s3 out "VIOLATION-1 [Ac_cdc01] en_capture_if.v_a"
+file_has "$W/en_s3/cdc_report.json" '"sync_type": "mux_sync"'
+# An unsynchronized enable, or one synchronized from a third domain, does not
+# qualify the data.
+run en_unsynced 1 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
+has en_unsynced out "VIOLATION-1 [Ac_cdc01] en_capture_unsynced.data_a"
+run en_other 1 --top en_capture_other_domain "$SR" -o "$W/en_oth" --format json -q
+has en_other out "VIOLATION-2 [Ac_cdc01] en_capture_other_domain.data_a"
+file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

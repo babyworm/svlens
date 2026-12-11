@@ -396,7 +396,19 @@ earlier entry already waived it.
   INFO and not an `Ac_cdc03` / `Ac_cdc04` finding. A binary counter, a
   synchronous reset, load or clear, or a ring built from separate flops is
   not recognized
-- `mux_sync` -- multiplexer-based synchronizer with synced select
+- `mux_sync` -- data captured under a synchronized enable: an
+  unsynchronized crossing whose destination flop loads only under an enable
+  (an if/case condition around every load, or the select of a `c ? a : b`
+  right-hand side) that reads a later stage (not the first) of a recognized
+  synchronizer chain carrying a signal from the data's own source domain,
+  and no enable signal is read from a flop of another domain. svlens does
+  not check that the protocol holds the data stable until the enable is
+  seen, nor which enable value loads. The crossing is INFO with no
+  `sync_stages` and is not counted for `Ac_cdc03` reconvergence; the
+  enable's own crossing carries the stage requirement. An enable that
+  reaches the flop through a port or a net is not followed. A flop chain
+  whose capture flop also reads the source of another synchronized crossing
+  into the same domain is labeled `mux_sync` too
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
 - `handshake` -- 4-phase req/ack handshake pair
 - `async_fifo` -- a `gray_code` crossing whose register name contains

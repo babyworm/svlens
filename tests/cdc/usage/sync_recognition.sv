@@ -25,3 +25,59 @@ module gray_ptr_bitwise (input logic clk_a, clk_b, rst_n, inc, output logic [3:0
     end
     assign q = s2;
 endmodule
+
+// Data captured under an enable synchronized from the data's own domain:
+// INFO mux_sync, and the enable crossing is not a reconvergence finding.
+module en_capture_if (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+endmodule
+
+module en_capture_ternary (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) dout <= v_s2 ? data_a : dout;
+endmodule
+
+// Bundled data with a toggle req/ack handshake.
+module en_capture_reqack (input logic clk_a, clk_b, rst_n, send, input logic [7:0] d_in,
+                          output logic [7:0] dout);
+    logic req_a, req_s1, req_s2, ack_b, ack_s1, ack_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin req_a <= 1'b0; data_a <= '0; end
+        else if (send && req_a == ack_s2) begin req_a <= ~req_a; data_a <= d_in; end
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) begin req_s1 <= 1'b0; req_s2 <= 1'b0; end
+        else begin req_s1 <= req_a; req_s2 <= req_s1; end
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) begin ack_b <= 1'b0; dout <= '0; end
+        else if (req_s2 != ack_b) begin ack_b <= req_s2; dout <= data_a; end
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin ack_s1 <= 1'b0; ack_s2 <= 1'b0; end
+        else begin ack_s1 <= ack_b; ack_s2 <= ack_s1; end
+endmodule
+
+// The enable is not synchronized: still an Ac_cdc01 VIOLATION.
+module en_capture_unsynced (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) if (v_a) dout <= data_a;
+endmodule
+
+// The enable is synchronized from a third domain: still a VIOLATION.
+module en_capture_other_domain (input logic clk_a, clk_b, clk_c, v_in, input logic [7:0] d_in,
+                                output logic [7:0] dout);
+    logic v_c, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_c) v_c <= v_in;
+    always_ff @(posedge clk_a) data_a <= d_in;
+    always_ff @(posedge clk_b) begin v_s1 <= v_c; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+endmodule

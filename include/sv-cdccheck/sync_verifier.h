@@ -100,6 +100,10 @@ private:
     /// Post-processing: detect MUX synchronizer pattern
     void detectMuxSyncPattern();
 
+    /// Post-processing: unsynchronized data captured under a synchronized
+    /// enable from its own source domain is INFO mux_sync
+    void detectSyncedEnableCapture();
+
     /// Post-processing: detect fan-out before sync completion
     void detectFanoutBeforeSync();
 

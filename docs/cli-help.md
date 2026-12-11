@@ -410,7 +410,8 @@ waivers:
 
 Use `source: <exact locator>` instead of `pattern` for an exact match. The
 port locator is the issue's `port` field: a hierarchical port path, or
-`<file>:<line>` for source-text findings. Issue
+`<file>:<line>` for source-text findings, with the file relative below the
+run directory and absolute otherwise, never `../` as typed. Issue
 types are `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
 `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
 `EXPECT_FORBIDDEN` and `SYNTH_RISK`. Unknown keys and unknown types are

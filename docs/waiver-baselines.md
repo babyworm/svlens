@@ -193,7 +193,10 @@ svlens conn -F filelist.f --top soc_top --format json -o reports/conn \
 ## Connectivity waiver format
 
 Connectivity waivers use glob-style matching on the issue's `port` locator:
-a hierarchical port path, or `<file>:<line>` for source-text findings.
+a hierarchical port path, or `<file>:<line>` for source-text findings. The
+file is written as the reports write every path (relative below the run
+directory, else absolute, never `../`), so match that form, e.g.
+`/ip/uart/uart.sv:*`, not the `../ip/uart/uart.sv` you passed.
 
 ```yaml
 waivers:

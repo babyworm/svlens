@@ -2582,7 +2582,7 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         CHECK(v.risks[0].level == RiskItem::Level::HIGH);
     }
 
-    // One narrow net is one finding, however many rows pass through it.
+    // One driver through a narrow net is one finding, however many sinks it reaches.
     for (const auto* top : {"narrow_net_two_sinks_top", "narrow_net_inout_top"}) {
         INFO(top);
         ConnectionExtractor extractor(*result.compilation, top);
@@ -2592,6 +2592,17 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         const auto issues = WidthChecker().check(graph);
         REQUIRE(issues.size() == 1);
         CHECK(issues[0].detail == fmt::format("Truncation: 8 bits → 4 bits through net '{}.n', bits [7:4] lost", top));
+    }
+    {
+        ConnectionExtractor extractor(*result.compilation, "narrow_net_two_drivers_top");
+        std::vector<std::string> ports;
+        for (const auto& issue : WidthChecker().check(extractor.extract())) {
+            CHECK(issue.detail ==
+                  "Truncation: 8 bits → 4 bits through net 'narrow_net_two_drivers_top.n', bits [7:4] lost");
+            ports.push_back(issue.port.fullPath());
+        }
+        CHECK(ports == std::vector<std::string>{"narrow_net_two_drivers_top.u_d1.o_data",
+                                                "narrow_net_two_drivers_top.u_d2.o_data"});
     }
     {
         ConnectionExtractor extractor(*result.compilation, "narrow_net_two_casts_top");

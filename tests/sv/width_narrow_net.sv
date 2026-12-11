@@ -47,8 +47,8 @@ module narrow_net_if_top;
     narrow_net_snk8 u_k(.i_data(u_if.d));
 endmodule
 
-// One narrow net is one finding: two sinks, or both directions of two
-// inouts, carry `narrowing` but report it once.
+// One driver through a narrow net is one finding: two sinks, or both
+// directions of two inouts, carry `narrowing` but report it once.
 module narrow_net_io8(inout wire [7:0] io_d);
 endmodule
 
@@ -71,6 +71,19 @@ module narrow_net_two_casts_top;
     narrow_net_src8 u_s(.o_data(n));
     narrow_net_snk8 u_k(.i_data(4'(n)));
     narrow_net_snk8 u_j(.i_data(4'(n)));
+endmodule
+
+// Each driver's loss is its own finding: two 8-bit tri-state outputs on one
+// 4-bit wire.
+module narrow_net_tsrc8(input logic i_en, output wire [7:0] o_data);
+    assign o_data = i_en ? 8'hAB : 'z;
+endmodule
+
+module narrow_net_two_drivers_top(input logic i_e1, input logic i_e2);
+    wire [3:0] n;
+    narrow_net_tsrc8 u_d1(.i_en(i_e1), .o_data(n));
+    narrow_net_tsrc8 u_d2(.i_en(i_e2), .o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
 endmodule
 
 // A one-bit net: "8 bits -> 1 bit".

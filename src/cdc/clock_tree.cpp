@@ -1629,7 +1629,13 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                                 master_src = nullptr;
                         }
 
-                        const std::string divided_path = inst_path + "." + lhs;
+                        // The register's own scope: a module-level register
+                        // toggled inside a generate block is not under it.
+                        const auto& target = assign.left();
+                        const std::string divided_path =
+                            target.kind == EK::NamedValue
+                                ? target.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath()
+                                : inst_path + "." + lhs;
                         ClockSource* divided_src = nullptr;
                         for (const auto& src : clock_db_.sources) {
                             if (src->origin_signal != divided_path)

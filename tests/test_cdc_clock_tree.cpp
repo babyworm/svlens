@@ -563,9 +563,16 @@ TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider inside a generate block is a 
           "[cdc][clock_tree][divider]") {
     // The divider scan and its used-as-clock evidence walked instance bodies
     // only: dq stayed an unrelated auto-detected clock, and the flop reading
-    // it got an Ac_cdc10 data-as-clock caution.
+    // it got an Ac_cdc10 data-as-clock caution. A module-level register
+    // toggled inside a generate block (mq) is the module's net, not one
+    // under the block.
     auto compiled = testutils::cdc::compileInlineSV(R"(
-        module gen_divider_top(input logic clk, d, output logic q, p);
+        module gen_divider_top(input logic clk, d, output logic q, p, m);
+            logic mq;
+            if (1) begin : g_m
+                always_ff @(posedge clk) mq <= ~mq;
+            end
+            always_ff @(posedge mq) m <= d;
             for (genvar i = 0; i < 1; i++) begin : g_div
                 logic dq, r1;
                 always_ff @(posedge clk) dq <= ~dq;
@@ -587,7 +594,8 @@ TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider inside a generate block is a 
     ClockTreeAnalyzer analyzer(*compiled.compilation, db);
     analyzer.analyze();
 
-    for (const std::string path : {"gen_divider_top.g_div[0].dq", "gen_divider_top.g_if.eq"}) {
+    CHECK(db.net_by_path.find("gen_divider_top.g_m.mq") == db.net_by_path.end());
+    for (const std::string path : {"gen_divider_top.g_div[0].dq", "gen_divider_top.g_if.eq", "gen_divider_top.mq"}) {
         INFO(path);
         const auto net = db.net_by_path.find(path);
         REQUIRE(net != db.net_by_path.end());

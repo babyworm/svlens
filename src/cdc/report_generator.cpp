@@ -1510,7 +1510,11 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             }
             if (!stageAssertion && !fifoAssertion && !fifoTransferAssertion && !reqAckAssertion && !dataHoldAssertion) {
                 if (c.sync_type != SyncType::None) {
-                    if (c.category == ViolationCategory::Info)
+                    // A mux_sync capture is recognized from its enable; the data hold it relies on is not checked.
+                    if (c.category == ViolationCategory::Info && c.sync_type == SyncType::MuxSync)
+                        out << "// Recognized mux_sync capture under a synchronized enable; the data hold until "
+                               "that enable is seen is not checked; no safe generic assertion for this record.\n";
+                    else if (c.category == ViolationCategory::Info)
                         out << "// Verified " << sync_type
                             << " synchronizer; no safe generic assertion for this record.\n";
                     else

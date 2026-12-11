@@ -91,3 +91,142 @@ module en_capture_clear (input logic clk_a, clk_b, c_in, input logic [7:0] d_in,
     always_ff @(posedge clk_b) begin clr_s1 <= clr_a; clr_s2 <= clr_s1; end
     always_ff @(posedge clk_b) if (clr_s2) dout <= '0; else dout <= data_a;
 endmodule
+
+// The enable must gate every load: OR-ed with an input port or a local
+// free-running flop, active low, or a select whose two arms both load the
+// data, it does not, and the crossing stays a VIOLATION.
+module en_or_port (input logic clk_a, clk_b, v_in, force_ld, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2 || force_ld) dout <= data_a;
+endmodule
+
+module en_or_tick (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, tick;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; tick <= ~tick; end
+    always_ff @(posedge clk_b) if (v_s2 || tick) dout <= data_a;
+endmodule
+
+module en_active_low (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (!v_s2) dout <= data_a;
+endmodule
+
+module en_select_both (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) dout <= v_s2 ? data_a : data_a + 8'd1;
+endmodule
+
+// An edge-detected enable (v_s2 & ~v_s3) gates every load: INFO mux_sync.
+module en_pulse (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, v_s3;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
+    always_ff @(posedge clk_b) if (v_s2 & ~v_s3) dout <= data_a;
+endmodule
+
+// A third-domain term reaching the enable through a net is not a
+// destination-domain flop: the crossing stays a VIOLATION.
+module en_net_third_domain (input logic clk_a, clk_b, clk_c, v_in, e_in, input logic [7:0] d_in,
+                            output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, en_c, en_x;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_c) en_c <= e_in;
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    assign en_x = en_c;
+    always_ff @(posedge clk_b) if (v_s2 && en_x) dout <= data_a;
+endmodule
+
+// The enable a generate block reads is the one it declares (a raw copy of
+// v_a), not the module's synchronized v_s2 of the same name.
+module en_shadowed (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout,
+                    output logic vo);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    assign vo = v_s2;
+    if (1) begin : g
+        logic v_s2;
+        assign v_s2 = v_a;
+        always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    end
+endmodule
+
+// A generate block reading the module's synchronized v_s2: INFO mux_sync.
+module en_in_generate (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    if (1) begin : g
+        always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    end
+endmodule
+
+// The enable is the 2nd stage of a 3-stage chain: enough for the default
+// --sync-stages 2, not for --sync-stages 3.
+module en_mid_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout,
+                     output logic vo);
+    logic v_a, v_s1, v_s2, v_s3;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
+    always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    assign vo = v_s3;
+endmodule
+
+// A gray conversion only gives one-bit steps of a counter stepping by one:
+// the gray code of a data register, of a counter stepping by two, or of an
+// input port is a plain wide bus (Ac_cdc04).
+module gray_of_data (input logic clk_a, clk_b, rst_n, input logic [3:0] din, output logic [3:0] q);
+    logic [3:0] x, g, s1, s2;
+    always_ff @(posedge clk_a) x <= din;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= x ^ (x >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_step2 (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 4'd2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_of_port (input logic clk_a, clk_b, input logic [3:0] din, output logic [3:0] q);
+    logic [3:0] g, s1, s2;
+    always_ff @(posedge clk_a) g <= din ^ (din >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// The gray code of a counter stepping by one (reset to a non-zero code): INFO gray_code.
+module gray_of_counter (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0110; else g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule

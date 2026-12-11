@@ -114,6 +114,14 @@ struct SignalLevel {
 };
 
 // ─── Flip-flop node in connectivity graph ───
+// A term that is true whenever a flop loads (FFNode::load_gates): the
+// signal `signal` is non-zero, or, with `partner`, `signal != partner` (or
+// `signal ^ partner`). Both by declared path.
+struct LoadGate {
+    std::string signal;
+    std::string partner;
+};
+
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
     ClockDomain* domain;
@@ -142,13 +150,17 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
-    // Signals that control every write of this FF that reads a signal: read
-    // by the if/case conditions around the write or by the select of a
-    // `c ? a : b` right-hand side whose arms both read a signal. A condition
-    // that also guards a constant write of the FF is a reset or clear, not an
-    // enable, and is left out. Empty when some such write is unconditional.
-    // Which value of the condition loads is not tracked.
-    std::vector<std::string> load_enables;
+    // The loads of this FF: its writes that read a signal other than the FF
+    // itself (a constant write or a plain hold is not a load).
+    // load_condition_reads: declared paths of every signal read by the
+    // if/case conditions around a load, or by the select of a `c ? a : q`
+    // hold on its right-hand side.
+    // load_gates: per load, the terms that are true whenever it happens: the
+    // condition of each if whose true branch holds the load, and the select
+    // of a `c ? a : q` hold, split at `&&` / `&` (LoadGate). An else branch,
+    // a case item, `||` or `!` gives none. Empty when the FF has no load.
+    std::vector<std::string> load_condition_reads;
+    std::vector<std::vector<LoadGate>> load_gates;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
@@ -196,13 +208,20 @@ struct FFNode {
     // load or clear, a ring built from separate flops or bit writes, and any
     // other write leave it false.
     bool twisted_ring = false;
-    // A gray-coded register: outside its block's asynchronous reset branch
-    // (which may load a constant), every write loads the whole flop with a
-    // binary-to-gray conversion `b ^ (b >> 1)`, directly or through a net or
-    // variable that one continuous assignment in the module drives with it.
-    // svlens does not check that `b` steps by one. A function call
-    // (`bin2gray(b)`), an always_comb driver or any other write leave it false.
-    bool gray_coded = false;
+    // A unit-step counter: outside its block's asynchronous reset branch
+    // (which loads a constant), every write loads `q + step`, step 1 or a
+    // 0/1 value (a 1-bit signal, zero-extended or `{'0, en}`), directly or
+    // through a net or variable one continuous assignment drives with it.
+    bool unit_counter = false;
+    // The declared path of the counter whose gray code this flop holds:
+    // outside its asynchronous reset branch (which loads a constant), every
+    // write loads `b ^ (b >> 1)`, directly or through a net or variable one
+    // continuous assignment drives with it, where b is that counter or a net
+    // or variable driven with `counter + step`. Empty otherwise. The flop is
+    // gray-coded only when that counter is a unit_counter flop of its own
+    // domain (SyncVerifier checks). A function call (`bin2gray(b)`) or an
+    // always_comb driver is not followed.
+    std::string gray_counter;
 };
 
 /// Synchronizer type

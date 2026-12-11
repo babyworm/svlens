@@ -401,9 +401,14 @@ earlier entry already waived it.
   gray-coded when, outside its asynchronous reset (which may load a
   constant), every write loads the whole register with a binary-to-gray
   conversion `b ^ (b >> 1)`, directly or through a net or variable one
-  continuous assignment drives with it. svlens does not check that `b` steps
-  by one; a function call (`bin2gray(b)`), an `always_comb` driver, a
-  synchronous load or clear is not recognized, and a name alone never is.
+  continuous assignment drives with it, and `b` is a counter flop of the
+  same clock domain stepping by one (`cnt <= cnt + 1`, or `+ en` with a
+  1-bit `en`, directly or through one continuous assignment), or a net
+  driven with `cnt + 1` / `cnt + en`. The gray code of a data register, of
+  a counter stepping by more than one, or of an input port is a plain bus.
+  A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
+  load or clear is not recognized, and a name alone never is. A counter
+  that wraps early (a non-power-of-2 depth) is not a unit-step counter.
   Such a crossing is INFO and not an `Ac_cdc03` / `Ac_cdc04` finding; a
   gray-coded register synchronized as one bus keeps its flop-chain
   `sync_type` and is not an `Ac_cdc04` finding either
@@ -417,20 +422,24 @@ earlier entry already waived it.
   asynchronous reset, a synchronous reset, load or clear, or a ring built
   from separate flops is not recognized
 - `mux_sync` -- data captured under a synchronized enable: an
-  unsynchronized crossing whose destination flop loads only under an enable
-  (an if/case condition around every load, or the select of a `c ? a : b`
-  right-hand side whose arms both read a signal; a condition that also
-  guards a constant load of the flop, such as a synchronized clear, is not
-  an enable) that reads a later stage (not the first) of a recognized
-  synchronizer chain carrying a signal from the data's own source domain,
-  and no enable signal is read from a flop of another domain. svlens does
-  not check that the protocol holds the data stable until the enable is
-  seen, nor which enable value loads. The crossing is INFO with no
-  `sync_stages` and is not counted for `Ac_cdc03` reconvergence; the
-  enable's own crossing carries the stage requirement. An enable that
-  reaches the flop through a port or a net is not followed. A flop chain
-  whose capture flop also reads the source of another synchronized crossing
-  into the same domain is labeled `mux_sync` too
+  unsynchronized crossing where every load of the destination flop (a write
+  of a value other than the flop itself or a constant) happens only while a
+  stage at least `--sync-stages` deep (never the first) of a recognized
+  synchronizer chain, carrying a signal from the data's own source domain,
+  is 1, or on an edge of it
+  (`s != t` or `s ^ t`, t the stage after s). That stage must be the
+  condition of an `if` whose true branch holds the load, or the select of a
+  `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
+  branch, a `case` item, `||` or `!` does not qualify. Every other signal
+  the load conditions read must be a flop of the destination domain (the
+  flop's own asynchronous reset aside), found by its declaration: a net, a
+  port or a flop of another domain keeps the VIOLATION. svlens does not
+  check that the protocol holds the data stable until the enable is seen.
+  The crossing is INFO with no `sync_stages` and is not counted for
+  `Ac_cdc03` reconvergence; the enable's own crossing carries the stage
+  requirement, so with `--sync-stages 3` a 2-stage enable qualifies no data. A flop chain whose capture flop also reads the source of
+  another synchronized crossing into the same domain is labeled `mux_sync`
+  too
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
 - `handshake` -- 4-phase req/ack handshake pair
 - `async_fifo` -- a `gray_code` crossing whose register name contains

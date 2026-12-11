@@ -122,17 +122,34 @@ run cnt_bits 8 --top cnt_bitwise "$SR" -o "$W/cnt" --format json --strict -q
 has cnt_bits out "[Ac_cdc04] cnt_bitwise.wr_count"
 file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
 file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
+# A gray conversion is a gray code only of a counter stepping by one in the
+# same domain: of a data register, a step-2 counter or an input port it is a
+# plain wide bus.
+for top in gray_of_data gray_step2 gray_of_port; do
+    run "$top" 4 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    has "$top" out "[Ac_cdc04] $top.g"
+    file_lacks "$W/$top/cdc_report.json" "gray_code"
+done
+run gray_of_counter 0 --top gray_of_counter "$SR" -o "$W/gray_cnt" --format json --strict -q
+file_has "$W/gray_cnt/cdc_report.json" '"sync_type": "gray_code"'
 # Data captured under an enable synchronized from its own domain is a
-# mux_sync INFO (if, ternary, bundled req/ack); the enable's stage requirement
-# stays on the enable's own crossing.
+# mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do
     run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
     file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
     file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
 done
-run en_capture_s3 1 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
-has en_capture_s3 out "VIOLATION-1 [Ac_cdc01] en_capture_if.v_a"
-file_has "$W/en_s3/cdc_report.json" '"sync_type": "mux_sync"'
+# With --sync-stages 3 the 2-stage enable chain is short, and its 2nd stage
+# no longer qualifies the data either.
+# The SVA file does not call a mux_sync capture verified: the data hold is not checked.
+run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
+file_has "$W/en_sva.sva" "Recognized mux_sync capture under a synchronized enable; the data hold until that enable is seen is not checked"
+file_lacks "$W/en_sva.sva" "Verified mux_sync"
+run en_capture_s3 2 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
+has en_capture_s3 out "en_capture_if.v_a"
+has en_capture_s3 out "VIOLATION-2 [Ac_cdc01] en_capture_if.data_a"
+file_has "$W/en_s3/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
+file_lacks "$W/en_s3/cdc_report.json" "mux_sync"
 # An unsynchronized enable, or one synchronized from a third domain, does not
 # qualify the data.
 run en_unsynced 1 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
@@ -144,6 +161,27 @@ file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
 run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
 has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
 file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
+# The synchronized enable must gate every load, and every other term of the
+# load condition must be a destination-domain flop: OR-ed terms, an
+# active-low use, a select whose arms both load the data, a third-domain
+# term through a net, and a generate-scope net that shadows the synchronized
+# name stay VIOLATIONs.
+for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed; do
+    run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
+    has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
+    file_lacks "$W/$top/cdc_report.json" "mux_sync"
+done
+# An edge-detected enable, and a generate block reading the module's
+# synchronized enable, still qualify.
+for top in en_pulse en_in_generate; do
+    run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
+done
+# The enable must sit at least --sync-stages deep in its chain.
+run en_mid_s2 0 --top en_mid_stage "$SR" -o "$W/mid2" --format json -q
+file_has "$W/mid2/cdc_report.json" '"sync_type": "mux_sync"'
+run en_mid_s3 1 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
+has en_mid_s3 out "VIOLATION-1 [Ac_cdc01] en_mid_stage.data_a"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

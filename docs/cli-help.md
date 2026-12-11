@@ -559,7 +559,9 @@ already had (for example `Ac_cdc02` or `Ac_cdc03`), otherwise it gets
 `Ac_cdc01`, and its recommendation starts with `[Ac_cdc01] Synchronizer has K
 stages but N are required (--sync-stages N)`. A `sync_cell` crossing (a
 registered cell with no flop chain recognized inside it, see below) and
-mux-sync data paths have no counted chain and are not gated. The `Ac_cdc12`
+mux-sync data paths have no counted chain and are not gated; a mux-sync
+enable must come from a stage at least N deep, so with `--sync-stages 3` the
+2nd stage of a chain qualifies no data. The `Ac_cdc12`
 quasi-static hint repeats the crossing's `sync_type` and `sync_stages` but
 never becomes a VIOLATION; the crossing's own record carries the requirement.
 

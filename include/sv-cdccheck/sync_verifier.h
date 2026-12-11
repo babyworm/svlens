@@ -88,7 +88,7 @@ private:
     void detectResetSyncIssues();
 
     /// Post-processing: crossings of three or more bits of a gray-coded register
-    /// (FFNode::gray_coded) are INFO gray_code, or async_fifo for a pointer name
+    /// (isGrayCounter) are INFO gray_code, or async_fifo for a pointer name
     void detectGrayCodePattern();
 
     /// Post-processing: detect handshake (req/ack) synchronizer pattern
@@ -139,6 +139,11 @@ private:
     /// Registered sync-cell instance containing `signal`, or nullptr.
     const std::string* enclosingSyncCell(const std::string& signal) const;
 
+    /// True when `ff` holds the gray code of a unit-step counter flop of its
+    /// own domain (FFNode::gray_counter, FFNode::unit_counter), so one bit
+    /// changes per clock.
+    bool isGrayCounter(const FFNode& ff) const;
+
     int info_counter_ = 0;
     int caution_counter_ = 0;
     int violation_counter_ = 0;
@@ -149,6 +154,9 @@ private:
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;
     std::unordered_set<std::string> ambiguous_ff_paths_;
+    /// The flop a declared path (FFNode::declared_path) names, or nullptr
+    /// when no flop or several flops have it.
+    std::unordered_map<std::string, const FFNode*> ff_by_declared_path_;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> edges_from_;
 };
 

@@ -438,7 +438,7 @@ std::string ReportGenerator::relationshipFor(const CrossingReport& crossing) con
         return "not_applicable";
     if (auto relationship = result_.clock_db.relationshipBetween(crossing.source_domain, crossing.dest_domain))
         return relationshipToString(*relationship);
-    return "inferred_asynchronous";
+    return "asynchronous";
 }
 
 std::string ReportGenerator::jsonEscape(const std::string& s) {

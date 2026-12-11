@@ -226,10 +226,14 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   combinational logic also feeds this crossing: register the value in the
   source domain before synchronizing it`. Only logic in front of a
   recognized synchronizer makes an `Ac_cdc02` CAUTION.
-- `relationship` -- one of `asynchronous`, `inferred_asynchronous`,
-  `same_source`, `divided`, `physically_exclusive`, `logically_exclusive`,
-  `gated`, or `not_applicable` (single-clock records such as `Ac_cdc05`
-  clock-mux findings). Never empty. An exclusive label
+- `relationship` -- one of `asynchronous`, `same_source`, `divided`,
+  `physically_exclusive`, `logically_exclusive`, `gated`, or
+  `not_applicable` (single-clock records such as `Ac_cdc05` clock-mux
+  findings). Never empty. `asynchronous` is declared (SDC
+  `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
+  clocks with different root sources that nothing relates; the clocks' names
+  do not change it (before v0.4.0 a clock not named like one read
+  `inferred_asynchronous`). An exclusive label
   by itself leaves an unsynchronized crossing at `CAUTION`; it is not a CDC
   waiver or proof that data cannot be captured across a mode change.
 - `rationale` -- human-readable string explaining why the relationship

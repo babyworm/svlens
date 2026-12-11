@@ -559,6 +559,47 @@ TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider's clock is named after its re
     CHECK(db.sources.size() == 2);
 }
 
+TEST_CASE("CDC ClockTreeAnalyzer: a toggle divider inside a generate block is a divided clock",
+          "[cdc][clock_tree][divider]") {
+    // The divider scan and its used-as-clock evidence walked instance bodies
+    // only: dq stayed an unrelated auto-detected clock, and the flop reading
+    // it got an Ac_cdc10 data-as-clock caution.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module gen_divider_top(input logic clk, d, output logic q, p);
+            for (genvar i = 0; i < 1; i++) begin : g_div
+                logic dq, r1;
+                always_ff @(posedge clk) dq <= ~dq;
+                always_ff @(posedge dq) r1 <= d;
+            end
+            if (1) begin : g_if
+                logic eq, r2;
+                always_ff @(posedge clk) eq <= ~eq;
+                always_ff @(posedge eq) r2 <= d;
+            end
+            always_ff @(posedge clk) q <= g_div[0].r1;
+            always_ff @(posedge clk) p <= g_if.r2;
+        endmodule
+    )",
+                                                    "gen_divider_top");
+    REQUIRE(compiled);
+
+    ClockDatabase db;
+    ClockTreeAnalyzer analyzer(*compiled.compilation, db);
+    analyzer.analyze();
+
+    for (const std::string path : {"gen_divider_top.g_div[0].dq", "gen_divider_top.g_if.eq"}) {
+        INFO(path);
+        const auto net = db.net_by_path.find(path);
+        REQUIRE(net != db.net_by_path.end());
+        const auto* divided = net->second->source;
+        REQUIRE(divided);
+        CHECK(divided->type == ClockSource::Type::Generated);
+        CHECK(divided->divide_by == 2);
+        REQUIRE(divided->master);
+        CHECK(divided->master->name == "clk");
+    }
+}
+
 TEST_CASE("CDC ClockTreeAnalyzer: enabled toggle is not a fixed-ratio divider", "[cdc][clock_tree][divider][timing]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module enabled_toggle_top(input logic clk_i, en_i, d_i, output logic q_o);

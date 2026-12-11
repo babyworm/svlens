@@ -222,6 +222,13 @@ struct FFNode {
     // domain (SyncVerifier checks). A function call (`bin2gray(b)`) or an
     // always_comb driver is not followed.
     std::string gray_counter;
+    // For a unit_counter or a gray_counter flop: the if/case branches every
+    // write outside its asynchronous reset sits in, as a key that is equal
+    // only for the same branches of the same statements ("" when the writes
+    // are unconditional); nullopt when the writes sit in different branches.
+    // A gray register matches its counter only with the same key, so it
+    // updates in step with the counter instead of sampling it now and then.
+    std::optional<std::string> update_guard;
 };
 
 /// Synchronizer type

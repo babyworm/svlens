@@ -410,8 +410,11 @@ earlier entry already waived it.
   continuous assignment drives with it, and `b` is a counter flop of the
   same clock domain stepping by one (`cnt <= cnt + 1`, or `+ en` with a
   1-bit `en`, directly or through one continuous assignment), or a net
-  driven with `cnt + 1` / `cnt + en`. The gray code of a data register, of
-  a counter stepping by more than one, or of an input port is a plain bus.
+  driven with `cnt + 1` / `cnt + en`. The register must update in the same
+  if/case branches as the counter: both unconditionally, or under the same
+  `if` in one `always_ff`. The gray code of a data register, of a counter
+  stepping by more than one, of an input port, or a gray register that
+  samples the counter only now and then is a plain bus.
   A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
   load or clear is not recognized, and a name alone never is. A counter
   that wraps early (a non-power-of-2 depth) is not a unit-step counter.

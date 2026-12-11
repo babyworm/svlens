@@ -140,7 +140,8 @@ private:
     const std::string* enclosingSyncCell(const std::string& signal) const;
 
     /// True when `ff` holds the gray code of a unit-step counter flop of its
-    /// own domain (FFNode::gray_counter, FFNode::unit_counter), so one bit
+    /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
+    /// the same branches as that counter (FFNode::update_guard), so one bit
     /// changes per clock.
     bool isGrayCounter(const FFNode& ff) const;
 

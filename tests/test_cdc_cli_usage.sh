@@ -132,6 +132,14 @@ for top in gray_of_data gray_step2 gray_of_port; do
 done
 run gray_of_counter 0 --top gray_of_counter "$SR" -o "$W/gray_cnt" --format json --strict -q
 file_has "$W/gray_cnt/cdc_report.json" '"sync_type": "gray_code"'
+# The gray register must update in step with its counter (same branches):
+# sampling a free-running counter now and then skips counts.
+run gray_sampled 4 --top gray_sampled "$SR" -o "$W/gray_smp" --format json --strict -q
+has gray_sampled out "[Ac_cdc04] gray_sampled.g"
+run gray_sampled_vec 1 --top gray_sampled_vec "$SR" -o "$W/gray_smpv" --format json --strict -q
+has gray_sampled_vec out "[Ac_cdc04] gray_sampled_vec.g"
+run gray_same_enable 0 --top gray_same_enable "$SR" -o "$W/gray_en" --format json --strict -q
+file_has "$W/gray_en/cdc_report.json" '"sync_type": "gray_code"'
 # Data captured under an enable synchronized from its own domain is a
 # mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do

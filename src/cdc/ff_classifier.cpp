@@ -25,6 +25,7 @@
 #include "slang/ast/ASTVisitor.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <iterator>
@@ -1384,6 +1385,8 @@ static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const 
 struct ResetSplitWrites {
     std::vector<AssignInfo> reset;
     std::vector<AssignInfo> running;
+    // Per running write, the if/case branches around it (collectGuardedAssignments).
+    std::vector<std::string> runningGuard;
     // The writes of each variable, in order, so a check costs its own writes.
     std::unordered_map<std::string, std::vector<const AssignInfo*>> resetOf;
     std::unordered_map<std::string, std::vector<const AssignInfo*>> runningOf;
@@ -1394,6 +1397,52 @@ writesOf(const std::unordered_map<std::string, std::vector<const AssignInfo*>>& 
     static const std::vector<const AssignInfo*> none;
     const auto it = writes.find(var);
     return it == writes.end() ? none : it->second;
+}
+
+// collectAssignments, with each write's enclosing if/case branches below
+// `stmt` as a key: equal keys mean the same branches of the same
+// statements, "" means none.
+static void collectGuardedAssignments(const slang::ast::Statement& stmt, const std::string& guard,
+                                      std::vector<AssignInfo>& writes, std::vector<std::string>& guards) {
+    using SK = slang::ast::StatementKind;
+    auto branch = [&guard](const slang::ast::Statement& at, const std::string& arm) {
+        return guard + std::to_string(reinterpret_cast<std::uintptr_t>(&at)) + arm + "/";
+    };
+    switch (stmt.kind) {
+    case SK::Block:
+        collectGuardedAssignments(stmt.as<slang::ast::BlockStatement>().body, guard, writes, guards);
+        return;
+    case SK::List:
+        for (const auto* child : stmt.as<slang::ast::StatementList>().list)
+            if (child)
+                collectGuardedAssignments(*child, guard, writes, guards);
+        return;
+    case SK::Conditional: {
+        const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+        collectGuardedAssignments(cond.ifTrue, branch(stmt, "t"), writes, guards);
+        if (cond.ifFalse)
+            collectGuardedAssignments(*cond.ifFalse, branch(stmt, "f"), writes, guards);
+        return;
+    }
+    case SK::Case: {
+        const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
+        for (size_t i = 0; i < caseStmt.items.size(); ++i)
+            collectGuardedAssignments(*caseStmt.items[i].stmt, branch(stmt, std::to_string(i)), writes, guards);
+        if (caseStmt.defaultCase)
+            collectGuardedAssignments(*caseStmt.defaultCase, branch(stmt, "d"), writes, guards);
+        return;
+    }
+    case SK::ForLoop:
+        collectGuardedAssignments(stmt.as<slang::ast::ForLoopStatement>().body, branch(stmt, "l"), writes, guards);
+        return;
+    case SK::ForeachLoop:
+        collectGuardedAssignments(stmt.as<slang::ast::ForeachLoopStatement>().body, branch(stmt, "l"), writes, guards);
+        return;
+    default:
+        collectAssignments(stmt, writes);
+        guards.resize(writes.size(), guard);
+        return;
+    }
 }
 
 static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const AsyncReset* reset) {
@@ -1413,12 +1462,24 @@ static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const As
         }
     }
     if (running)
-        collectAssignments(*running, writes.running);
+        collectGuardedAssignments(*running, {}, writes.running, writes.runningGuard);
     for (const auto& write : writes.reset)
         writes.resetOf[write.lhs_name].push_back(&write);
     for (const auto& write : writes.running)
         writes.runningOf[write.lhs_name].push_back(&write);
     return writes;
+}
+
+// FFNode::update_guard for `var`: the branches all its running writes share.
+static std::optional<std::string> updateGuard(const ResetSplitWrites& writes, const std::string& var) {
+    std::optional<std::string> guard;
+    for (const auto* write : writesOf(writes.runningOf, var)) {
+        const auto& key = writes.runningGuard[static_cast<size_t>(write - writes.running.data())];
+        if (guard && *guard != key)
+            return std::nullopt;
+        guard = key;
+    }
+    return guard;
 }
 
 // True when `write` sets all of `reg` at once.
@@ -2004,6 +2065,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->gray_counter = grayCounterOf(*blockWrites, var_name, *varSymbol, drivers);
                         }
                         ff->unit_counter = isUnitCounter(*blockWrites, var_name, *varSymbol, drivers);
+                        if (ff->unit_counter || !ff->gray_counter.empty())
+                            ff->update_guard = updateGuard(*blockWrites, var_name);
                     }
 
                     ff_nodes.push_back(std::move(ff));

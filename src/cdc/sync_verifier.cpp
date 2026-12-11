@@ -712,7 +712,8 @@ bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
         return false;
     const auto counter = ff_by_declared_path_.find(ff.gray_counter);
     return counter != ff_by_declared_path_.end() && counter->second && counter->second->unit_counter &&
-           counter->second->domain && counter->second->domain->isSameDomain(*ff.domain);
+           counter->second->domain && counter->second->domain->isSameDomain(*ff.domain) && ff.update_guard &&
+           ff.update_guard == counter->second->update_guard;
 }
 
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {

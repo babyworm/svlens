@@ -263,3 +263,35 @@ module en_and_third_first_stage (input logic clk_a, clk_b, clk_c, v_in, w_in, in
     always_ff @(posedge clk_b) if (v_s2 && w_s1) dout <= data_a;
     assign wo = w_s2;
 endmodule
+
+// A gray register that samples a free-running counter only now and then
+// skips counts: a wide bus (Ac_cdc04), bit by bit or as a vector.
+module gray_sampled (input logic clk_a, clk_b, rst_n, smp, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else if (smp) g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_sampled_vec (input logic clk_a, clk_b, rst_n, smp, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else if (smp) g <= b ^ (b >> 1);
+    always_ff @(posedge clk_b) begin s1 <= g; s2 <= s1; end
+    assign q = s2;
+endmodule
+
+// The gray register updates under the same enable as its counter: INFO gray_code.
+module gray_same_enable (input logic clk_a, clk_b, rst_n, en, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin b <= '0; g <= '0; end
+        else if (en) begin b <= b + 1'b1; g <= b ^ (b >> 1); end
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule

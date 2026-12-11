@@ -187,3 +187,46 @@ module en_mid_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, out
     always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
     assign vo = v_s3;
 endmodule
+
+// A gray conversion only gives one-bit steps of a counter stepping by one:
+// the gray code of a data register, of a counter stepping by two, or of an
+// input port is a plain wide bus (Ac_cdc04).
+module gray_of_data (input logic clk_a, clk_b, rst_n, input logic [3:0] din, output logic [3:0] q);
+    logic [3:0] x, g, s1, s2;
+    always_ff @(posedge clk_a) x <= din;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= x ^ (x >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_step2 (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 4'd2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_of_port (input logic clk_a, clk_b, input logic [3:0] din, output logic [3:0] q);
+    logic [3:0] g, s1, s2;
+    always_ff @(posedge clk_a) g <= din ^ (din >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// The gray code of a counter stepping by one (reset to a non-zero code): INFO gray_code.
+module gray_of_counter (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0110; else g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule

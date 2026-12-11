@@ -208,13 +208,20 @@ struct FFNode {
     // load or clear, a ring built from separate flops or bit writes, and any
     // other write leave it false.
     bool twisted_ring = false;
-    // A gray-coded register: outside its block's asynchronous reset branch
-    // (which may load a constant), every write loads the whole flop with a
-    // binary-to-gray conversion `b ^ (b >> 1)`, directly or through a net or
-    // variable that one continuous assignment in the module drives with it.
-    // svlens does not check that `b` steps by one. A function call
-    // (`bin2gray(b)`), an always_comb driver or any other write leave it false.
-    bool gray_coded = false;
+    // A unit-step counter: outside its block's asynchronous reset branch
+    // (which loads a constant), every write loads `q + step`, step 1 or a
+    // 0/1 value (a 1-bit signal, zero-extended or `{'0, en}`), directly or
+    // through a net or variable one continuous assignment drives with it.
+    bool unit_counter = false;
+    // The declared path of the counter whose gray code this flop holds:
+    // outside its asynchronous reset branch (which loads a constant), every
+    // write loads `b ^ (b >> 1)`, directly or through a net or variable one
+    // continuous assignment drives with it, where b is that counter or a net
+    // or variable driven with `counter + step`. Empty otherwise. The flop is
+    // gray-coded only when that counter is a unit_counter flop of its own
+    // domain (SyncVerifier checks). A function call (`bin2gray(b)`) or an
+    // always_comb driver is not followed.
+    std::string gray_counter;
 };
 
 /// Synchronizer type

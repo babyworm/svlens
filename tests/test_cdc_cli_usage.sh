@@ -122,6 +122,16 @@ run cnt_bits 8 --top cnt_bitwise "$SR" -o "$W/cnt" --format json --strict -q
 has cnt_bits out "[Ac_cdc04] cnt_bitwise.wr_count"
 file_lacks "$W/cnt/cdc_report.json" "Gray code synchronizer detected."
 file_lacks "$W/cnt/cdc_report.json" "johnson_counter"
+# A gray conversion is a gray code only of a counter stepping by one in the
+# same domain: of a data register, a step-2 counter or an input port it is a
+# plain wide bus.
+for top in gray_of_data gray_step2 gray_of_port; do
+    run "$top" 4 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    has "$top" out "[Ac_cdc04] $top.g"
+    file_lacks "$W/$top/cdc_report.json" "gray_code"
+done
+run gray_of_counter 0 --top gray_of_counter "$SR" -o "$W/gray_cnt" --format json --strict -q
+file_has "$W/gray_cnt/cdc_report.json" '"sync_type": "gray_code"'
 # Data captured under an enable synchronized from its own domain is a
 # mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do

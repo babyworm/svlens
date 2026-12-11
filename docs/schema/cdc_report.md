@@ -401,9 +401,14 @@ earlier entry already waived it.
   gray-coded when, outside its asynchronous reset (which may load a
   constant), every write loads the whole register with a binary-to-gray
   conversion `b ^ (b >> 1)`, directly or through a net or variable one
-  continuous assignment drives with it. svlens does not check that `b` steps
-  by one; a function call (`bin2gray(b)`), an `always_comb` driver, a
-  synchronous load or clear is not recognized, and a name alone never is.
+  continuous assignment drives with it, and `b` is a counter flop of the
+  same clock domain stepping by one (`cnt <= cnt + 1`, or `+ en` with a
+  1-bit `en`, directly or through one continuous assignment), or a net
+  driven with `cnt + 1` / `cnt + en`. The gray code of a data register, of
+  a counter stepping by more than one, or of an input port is a plain bus.
+  A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
+  load or clear is not recognized, and a name alone never is. A counter
+  that wraps early (a non-power-of-2 depth) is not a unit-step counter.
   Such a crossing is INFO and not an `Ac_cdc03` / `Ac_cdc04` finding; a
   gray-coded register synchronized as one bus keeps its flop-chain
   `sync_type` and is not an `Ac_cdc04` finding either

@@ -609,7 +609,7 @@ void SyncVerifier::analyze() {
         if (src_it->second->width < 2) continue;
         // A Johnson counter or a gray-coded register changes one bit per
         // clock (detectJohnsonCounter, detectGrayCodePattern).
-        if (src_it->second->twisted_ring || src_it->second->gray_coded) continue;
+        if (src_it->second->twisted_ring || isGrayCounter(*src_it->second)) continue;
         if (looks_like_gray_or_handshake(c.source_signal)) continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -705,6 +705,14 @@ void SyncVerifier::enforceRequiredStages() {
     }
 }
 
+bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
+    if (ff.gray_counter.empty() || !ff.domain)
+        return false;
+    const auto counter = ff_by_declared_path_.find(ff.gray_counter);
+    return counter != ff_by_declared_path_.end() && counter->second && counter->second->unit_counter &&
+           counter->second->domain && counter->second->domain->isSameDomain(*ff.domain);
+}
+
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {
     for (const auto& path : sync_cell_instances_) {
         if (signal == path || (signal.size() > path.size() && signal.starts_with(path) && signal[path.size()] == '.'))
@@ -735,10 +743,10 @@ static std::string extractPrefix(const std::string& sig) {
 }
 
 void SyncVerifier::detectGrayCodePattern() {
-    // The encoding, not a name, makes a gray code: the source flop loads a
-    // binary-to-gray conversion (FFNode::gray_coded). Its bits change one at
-    // a time, so they may cross on separate synchronizers without a
-    // reconvergence finding. A finding the encoding does not answer stands.
+    // The encoding, not a name, makes a gray code: the source flop loads the
+    // binary-to-gray conversion of a unit-step counter (isGrayCounter). Its
+    // bits change one at a time, so they may cross on separate synchronizers
+    // without a reconvergence finding. A finding the encoding does not answer stands.
     // Group those synced crossings by (source_domain, dest_domain) pair
     // Key: source_domain_name + "|" + dest_domain_name
     std::unordered_map<std::string, std::vector<size_t>> domain_pair_crossings;
@@ -749,7 +757,7 @@ void SyncVerifier::detectGrayCodePattern() {
         if (!isFlopChainSync(c.sync_type)) continue;
         if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03") continue;
         const auto src = ff_by_path_.find(c.source_signal);
-        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !src->second->gray_coded)
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !isGrayCounter(*src->second))
             continue;
 
         std::string key = c.source_domain->canonical_name + "|" +

@@ -137,6 +137,16 @@ struct SynthRisk {
     bool isError = false; // true -> ERROR severity (process-fatal); false -> WARN
 };
 
+// --trace only: which input/inout ports of one instance each of its output
+// ports can depend on, as a bit set (one bit per input) so that a wide
+// instance costs outputs x inputs bits, not that many path strings.
+struct PortDependencies {
+    std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
+    std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
+    // An output that is absent is unknown: it may depend on any input.
+    static bool has(const std::vector<uint64_t>& set, size_t bit) { return set[bit / 64] >> (bit % 64) & 1; }
+};
+
 struct ConnectionGraph {
     std::vector<Connection> connections;
     size_t bitFlowGapCount = 0;
@@ -154,9 +164,8 @@ struct ConnectionGraph {
     std::vector<DeclarationCapture> instances;
     std::vector<DeclarationCapture> signals;
     std::vector<SynthRisk> synthRisks;
-    // --trace only: output port path -> the input/inout port paths of the
-    // same instance it can depend on. An output that is absent is unknown.
-    std::unordered_map<std::string, std::vector<std::string>> portDependencies;
+    // --trace only, keyed by instance path (see PortDependencies).
+    std::unordered_map<std::string, PortDependencies> portDependencies;
 };
 
 } // namespace connect

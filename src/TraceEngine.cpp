@@ -1,7 +1,6 @@
 #include "TraceEngine.h"
 #include "GlobUtil.h"
 
-#include <algorithm>
 #include <fmt/core.h>
 #include <optional>
 #include <queue>
@@ -37,12 +36,6 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     const auto& index = fanOut ? fwdIndex_ : revIndex_;
     auto nearEnd = [fanOut](const Connection& c) -> const PortInfo& { return fanOut ? c.source : c.dest; };
     auto farEnd = [fanOut](const Connection& c) -> const PortInfo& { return fanOut ? c.dest : c.source; };
-    // Unknown dependence (no entry) is followed; a known one only if it lists the input.
-    auto mayDepend = [this](const PortInfo& output, const PortInfo& input) {
-        const auto known = graph_.portDependencies.find(output.fullPath());
-        return known == graph_.portDependencies.end() ||
-               std::find(known->second.begin(), known->second.end(), input.fullPath()) != known->second.end();
-    };
 
     std::vector<TraceHop> hops;
     std::vector<std::vector<size_t>> children;
@@ -75,9 +68,25 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         auto it = index.find(reached->instancePath);
         if (it == index.end())
             continue;
+        // An output with no entry (unknown dependence) is followed; a known
+        // one only if its set has the input. The instance and the reached
+        // port are looked up once per step: a wide instance has inputs x
+        // outputs candidate pairs.
+        const auto deps = graph_.portDependencies.find(reached->instancePath);
+        if (deps == graph_.portDependencies.end()) {
+            for (const auto* conn : it->second)
+                add(*conn, depth, hop);
+            continue;
+        }
+        const auto& known = deps->second;
+        const auto reachedBit = fanOut ? known.inputBit.find(reached->portName) : known.inputBit.end();
+        const auto reachedOut = fanOut ? known.outputs.end() : known.outputs.find(reached->portName);
         for (const auto* conn : it->second) {
-            const auto& next = nearEnd(*conn);
-            if (fanOut ? mayDepend(next, *reached) : mayDepend(*reached, next))
+            const auto out = fanOut ? known.outputs.find(conn->source.portName) : reachedOut;
+            const auto bit = fanOut || out == known.outputs.end() ? reachedBit
+                                                                    : known.inputBit.find(conn->dest.portName);
+            if (out == known.outputs.end() ||
+                (bit != known.inputBit.end() && PortDependencies::has(out->second, bit->second)))
                 add(*conn, depth, hop);
         }
     }

@@ -195,10 +195,10 @@ private:
 
     // --trace: output port -> input ports it can depend on, per instance
     // already visited; an output that is absent is unknown.
-    using PortSummary = std::unordered_map<const slang::ast::Symbol*, std::vector<const slang::ast::Symbol*>>;
     void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
     bool recordPortDependencies_ = false;
-    std::unordered_map<const slang::ast::InstanceSymbol*, PortSummary> portSummaries_;
+    std::unordered_map<const slang::ast::InstanceSymbol*, const PortDependencies*> portSummaries_; // in graph_
+    size_t portDependencyWork_ = 0;
 };
 
 } // namespace connect

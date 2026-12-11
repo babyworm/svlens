@@ -3,7 +3,13 @@
 #include "TraceEngine.h"
 #include "TestUtils.h"
 
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <optional>
 #include <set>
 
 using namespace connect;
@@ -267,6 +273,22 @@ ConnectionGraph extractTracePortDeps() {
     return extractor.extract();
 }
 
+// The input port paths an output port path may depend on; nullopt when unknown.
+std::optional<std::set<std::string>> dependsOn(const ConnectionGraph& graph, const std::string& output) {
+    const auto dot = output.rfind('.');
+    const auto inst = graph.portDependencies.find(output.substr(0, dot));
+    if (inst == graph.portDependencies.end())
+        return std::nullopt;
+    const auto out = inst->second.outputs.find(output.substr(dot + 1));
+    if (out == inst->second.outputs.end())
+        return std::nullopt;
+    std::set<std::string> inputs;
+    for (const auto& [name, bit] : inst->second.inputBit)
+        if (out->second[bit / 64] >> (bit % 64) & 1)
+            inputs.insert(inst->first + "." + name);
+    return inputs;
+}
+
 std::vector<std::string> fanOutLines(const ConnectionGraph& graph, const std::string& pattern) {
     std::vector<std::string> lines;
     for (const auto& hop : TraceEngine(graph).traceFanOut(pattern))
@@ -278,12 +300,10 @@ std::vector<std::string> fanOutLines(const ConnectionGraph& graph, const std::st
 
 TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEngine][N3]") {
     const auto graph = extractTracePortDeps();
-    const auto& deps = graph.portDependencies;
     auto inputsOf = [&](const std::string& output) {
-        const auto it = deps.find("trace_port_deps." + output);
-        REQUIRE(it != deps.end());
-        std::set<std::string> inputs(it->second.begin(), it->second.end());
-        return inputs;
+        const auto inputs = dependsOn(graph, "trace_port_deps." + output);
+        REQUIRE(inputs);
+        return *inputs;
     };
     using Set = std::set<std::string>;
     CHECK(inputsOf("u_mid.o_b1") == Set{"trace_port_deps.u_mid.i_a"});
@@ -296,10 +316,10 @@ TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEng
     CHECK(inputsOf("u_wrap.o_b") == Set{"trace_port_deps.u_wrap.i_b"});
     CHECK(inputsOf("u_src.o_a").empty());
     // Not modeled (gate primitive): unknown, so the trace follows them.
-    CHECK(deps.count("trace_port_deps.u_prim.o_a") == 0);
-    CHECK(deps.count("trace_port_deps.u_prim.o_b") == 0);
+    CHECK_FALSE(dependsOn(graph, "trace_port_deps.u_prim.o_a"));
+    CHECK_FALSE(dependsOn(graph, "trace_port_deps.u_prim.o_b"));
     // A net a child drives through an inout is not fully modeled.
-    CHECK(deps.count("trace_port_deps.u_iow.o_a") == 0);
+    CHECK_FALSE(dependsOn(graph, "trace_port_deps.u_iow.o_a"));
     // The module's own inout, written from i_a inside (a pad loopback).
     CHECK(inputsOf("u_iox.o_a") == Set{"trace_port_deps.u_iox.i_a", "trace_port_deps.u_iox.io_x"});
 }
@@ -346,4 +366,67 @@ TEST_CASE("TraceEngine lists each hop right after the hop that reached it", "[Tr
                                                  "  top.b.o_y -> top.c.i_y",
                                                  "top.a.o_x -> top.d.i_x",
                                              });
+}
+
+TEST_CASE("Port dependence summaries of a wide always_comb stay small", "[TraceEngine][M2]") {
+    // One always_comb writes every output, so each of the kPorts outputs can
+    // depend on all kPorts inputs, in the module and again in its wrapper.
+    // Storing that as per-pair path strings took ~250 MB at this size; bit
+    // sets take kPorts * kPorts / 8 bytes per instance.
+    constexpr int kPorts = 1200;
+    std::string ports;
+    for (int k = 0; k < kPorts; ++k)
+        ports += (k ? ", " : "") + std::string("input logic i_") + std::to_string(k);
+    for (int k = 0; k < kPorts; ++k)
+        ports += ", output logic o_" + std::to_string(k);
+    std::string sv = "module tpd_wide(" + ports + ");\n  always_comb begin\n";
+    for (int k = 0; k < kPorts; ++k)
+        sv += "    o_" + std::to_string(k) + " = i_" + std::to_string(k) + " ^ i_" +
+              std::to_string((k * 7 + 1) % kPorts) + ";\n";
+    sv += "  end\nendmodule\nmodule tpd_wrap_wide(" + ports + ");\n  tpd_wide u_wide(.*);\nendmodule\n";
+    sv += "module tpd_wide_top(input logic [" + std::to_string(kPorts - 1) + ":0] d, output logic [" +
+          std::to_string(kPorts - 1) + ":0] q);\n  tpd_wrap_wide u_wrap(";
+    for (int k = 0; k < kPorts; ++k)
+        sv += (k ? ", " : "") + std::string(".i_") + std::to_string(k) + "(d[" + std::to_string(k) + "])";
+    for (int k = 0; k < kPorts; ++k)
+        sv += ", .o_" + std::to_string(k) + "(q[" + std::to_string(k) + "])";
+    sv += ");\nendmodule\n";
+
+    const auto dir = std::filesystem::temp_directory_path() / ("svlens_trace_wide_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    const auto path = (dir / "wide.sv").string();
+    std::ofstream(path) << sv;
+    auto compiled = testutils::compileFile(path);
+    std::filesystem::remove_all(dir);
+    REQUIRE(static_cast<bool>(compiled));
+
+    rusage before{};
+    rusage after{};
+    getrusage(RUSAGE_SELF, &before);
+    ConnectionExtractor extractor(*compiled.compilation, "tpd_wide_top");
+    extractor.setRecordPortDependencies(true);
+    const auto graph = extractor.extract();
+    getrusage(RUSAGE_SELF, &after);
+    // Peak resident growth (ctest runs each test case in its own process).
+#ifdef __APPLE__
+    constexpr long kBytesPerUnit = 1; // ru_maxrss is in bytes on macOS
+#else
+    constexpr long kBytesPerUnit = 1024; // and in KB on Linux
+#endif
+    const long growthKb = (after.ru_maxrss - before.ru_maxrss) * kBytesPerUnit / 1024;
+    INFO("peak growth KB " << growthKb);
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr bool kAsan = true; // shadow memory and quarantine inflate the peak
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    constexpr bool kAsan = true;
+#else
+    constexpr bool kAsan = false;
+#endif
+#else
+    constexpr bool kAsan = false;
+#endif
+    if (!kAsan)
+        CHECK(growthKb < 64 * 1024);
+    CHECK(graph.portDependencies.size() == 2);
 }

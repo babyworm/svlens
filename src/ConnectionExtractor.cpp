@@ -33,7 +33,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <deque>
 #include <functional>
+#include <map>
 #include <set>
 #include <span>
 #include <string_view>
@@ -1420,6 +1422,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     netAliases_.clear();
     proceduralDependencies_.clear();
     portSummaries_.clear();
+    portDependencyWork_ = 0;
 
     auto& root = compilation_.getRoot();
 
@@ -3461,27 +3464,46 @@ void ConnectionExtractor::scanClockedArrayWrites(const slang::ast::Statement& st
 }
 
 
-// --trace: which input ports each output port of `inst` can depend on.
+// --trace: which input/inout ports each output port of `inst` can depend on.
 // Every assign, net/variable initializer and always block (clocked or not)
 // is one unit whose writes depend on all of its reads; a child instance
 // passes its own summary through. An output is left out -- unknown, so the
 // trace keeps following it -- when its cone reaches anything not modeled:
 // a hierarchical or interface reference, a user subroutine call, a child
-// without a summary, a signal with no driver found here, or an unsupported
-// member such as an instance array or a gate primitive.
+// without a summary or a child inout/ref connection, a signal with no
+// driver found here, or the instance has a gate primitive, instance array,
+// checker, undefined module or a port without a plain internal signal.
+//
+// The work is linear in the size of the body times inputs/64: a node per
+// signal and per unit, a bit set per node, and set unions along the edges
+// until nothing changes. Child outputs with the same input set share one
+// node, so a wide child does not add outputs x inputs edges.
 void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSymbol& inst,
                                                     const std::string& instPath) {
     using namespace slang::ast;
-    struct Unit {
-        std::vector<const Symbol*> reads;
-        bool opaque = false;
+    // Edge y -> x: x can depend on y. Bit 0 of a node's set is "unknown";
+    // bit b >= 1 is the input/inout port with PortDependencies::inputBit b.
+    std::vector<std::vector<uint32_t>> dependents;
+    std::vector<char> unknown, driven, external;
+    std::unordered_map<const Symbol*, uint32_t> signalNode;
+    auto newNode = [&] {
+        dependents.emplace_back();
+        unknown.push_back(0);
+        driven.push_back(0);
+        external.push_back(0);
+        return static_cast<uint32_t>(dependents.size() - 1);
     };
-    std::vector<Unit> units;
-    std::unordered_map<const Symbol*, std::vector<size_t>> writers;
-    std::unordered_map<const Symbol*, const Symbol*> inputOf; // internal symbol -> input/inout port
-    std::vector<const PortSymbol*> outputs;
-    bool supported = true;
+    auto nodeOf = [&](const Symbol& sym) {
+        const auto [it, inserted] = signalNode.try_emplace(&sym, 0);
+        if (inserted)
+            it->second = newNode();
+        return it->second;
+    };
 
+    PortDependencies deps;
+    std::vector<std::pair<uint32_t, size_t>> inputSeeds;
+    std::vector<std::pair<std::string, uint32_t>> outputNodes;
+    bool supported = true;
     for (const auto* member : inst.body.getPortList()) {
         if (member->kind != SymbolKind::Port) {
             if (member->kind != SymbolKind::InterfacePort)
@@ -3489,12 +3511,20 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             continue;
         }
         const auto& port = member->as<PortSymbol>();
-        if (port.direction == ArgumentDirection::Out)
-            outputs.push_back(&port);
-        else if (port.internalSymbol)
-            inputOf.emplace(port.internalSymbol, &port);
-        else
-            supported = false;
+        if (!port.internalSymbol) { // a non-ANSI port with an explicit expression
+            supported = supported && port.direction == ArgumentDirection::Out;
+            continue;
+        }
+        const auto node = nodeOf(*port.internalSymbol);
+        if (port.direction == ArgumentDirection::Out) {
+            outputNodes.emplace_back(std::string(port.name), node);
+        } else {
+            // An inout is driven from outside, and may also be written here.
+            const size_t bit = deps.inputBit.size() + 1;
+            deps.inputBit.emplace(std::string(port.name), bit);
+            inputSeeds.emplace_back(node, bit);
+            external[node] = 1;
+        }
     }
 
     // A variable declared inside a procedural block (a loop index, an
@@ -3503,7 +3533,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         const auto* scope = sym.getParentScope();
         return scope && scope->asSymbol().kind == SymbolKind::StatementBlock;
     };
-    auto collectReads = [&](const auto& node, Unit& unit) {
+    auto collectReads = [&](const auto& tree, uint32_t reader) {
         auto visitor = makeVisitor(
             [&](auto&, const NamedValueExpression& ref) {
                 switch (ref.symbol.kind) {
@@ -3515,57 +3545,111 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                         return;
                     default:
                         if (!isBlockLocal(ref.symbol))
-                            unit.reads.push_back(&ref.symbol);
+                            dependents[nodeOf(ref.symbol)].push_back(reader);
                 }
             },
-            [&](auto&, const HierarchicalValueExpression&) { unit.opaque = true; },
-            [&](auto&, const ArbitrarySymbolExpression&) { unit.opaque = true; },
+            [&](auto&, const HierarchicalValueExpression&) { unknown[reader] = 1; },
+            [&](auto&, const ArbitrarySymbolExpression&) { unknown[reader] = 1; },
             [&](auto& v, const CallExpression& call) {
                 if (!call.isSystemCall())
-                    unit.opaque = true;
+                    unknown[reader] = 1;
                 v.visitDefault(call);
             });
-        node.visit(visitor);
+        tree.visit(visitor);
     };
     // The signals an lvalue writes: selects and members write their base.
-    std::function<void(const Expression&, size_t)> addWrites = [&](const Expression& lhs, size_t unit) {
+    std::function<void(const Expression&, uint32_t)> addWrites = [&](const Expression& lhs, uint32_t writer) {
         switch (lhs.kind) {
             case ExpressionKind::NamedValue:
-                if (!isBlockLocal(lhs.as<NamedValueExpression>().symbol))
-                    writers[&lhs.as<NamedValueExpression>().symbol].push_back(unit);
+                if (const auto& sym = lhs.as<NamedValueExpression>().symbol; !isBlockLocal(sym)) {
+                    const auto node = nodeOf(sym);
+                    dependents[writer].push_back(node);
+                    driven[node] = 1;
+                }
                 return;
             case ExpressionKind::ElementSelect:
-                return addWrites(lhs.as<ElementSelectExpression>().value(), unit);
+                return addWrites(lhs.as<ElementSelectExpression>().value(), writer);
             case ExpressionKind::RangeSelect:
-                return addWrites(lhs.as<RangeSelectExpression>().value(), unit);
+                return addWrites(lhs.as<RangeSelectExpression>().value(), writer);
             case ExpressionKind::MemberAccess:
-                return addWrites(lhs.as<MemberAccessExpression>().value(), unit);
+                return addWrites(lhs.as<MemberAccessExpression>().value(), writer);
             case ExpressionKind::Conversion:
-                return addWrites(lhs.as<ConversionExpression>().operand(), unit);
+                return addWrites(lhs.as<ConversionExpression>().operand(), writer);
             case ExpressionKind::Concatenation:
                 for (const auto* operand : lhs.as<ConcatenationExpression>().operands())
-                    addWrites(*operand, unit);
+                    addWrites(*operand, writer);
                 return;
             default:
-                units[unit].opaque = true; // e.g. a streaming concatenation
+                unknown[writer] = 1; // e.g. a streaming concatenation
         }
     };
-    auto addUnit = [&](const auto& node) {
-        units.emplace_back();
-        const size_t index = units.size() - 1;
-        collectReads(node, units[index]);
+    auto addUnit = [&](const auto& tree) {
+        const auto unit = newNode();
+        collectReads(tree, unit);
         auto visitor = makeVisitor(
             [&](auto& v, const AssignmentExpression& assign) {
-                addWrites(assign.left(), index);
+                addWrites(assign.left(), unit);
                 v.visitDefault(assign);
             },
             [&](auto& v, const UnaryExpression& unary) {
                 if (unary.op == UnaryOperator::Preincrement || unary.op == UnaryOperator::Predecrement ||
                     unary.op == UnaryOperator::Postincrement || unary.op == UnaryOperator::Postdecrement)
-                    addWrites(unary.operand(), index);
+                    addWrites(unary.operand(), unit);
                 v.visitDefault(unary);
             });
-        node.visit(visitor);
+        tree.visit(visitor);
+        return unit;
+    };
+    // An output or inout connection is an implied assignment to the net.
+    auto connectedNet = [](const Expression& expr) -> const Expression& {
+        return expr.kind == ExpressionKind::Assignment ? expr.as<AssignmentExpression>().left() : expr;
+    };
+    auto addChild = [&](const InstanceSymbol& child) {
+        const auto summary = portSummaries_.find(&child);
+        const PortDependencies* childDeps = summary == portSummaries_.end() ? nullptr : summary->second;
+        std::vector<std::pair<size_t, uint32_t>> inputConns; // child input bit -> node reading its connection
+        std::vector<std::pair<std::string_view, const Expression*>> childOutputs;
+        for (const auto* conn : child.getPortConnections()) {
+            const auto* expr = conn->getExpression();
+            if (conn->port.kind != SymbolKind::Port || !expr)
+                continue;
+            const auto& port = conn->port.as<PortSymbol>();
+            if (port.direction == ArgumentDirection::Out) {
+                childOutputs.emplace_back(port.name, expr);
+                continue;
+            }
+            const auto reader = newNode();
+            collectReads(*expr, reader);
+            if (childDeps)
+                if (const auto bit = childDeps->inputBit.find(std::string(port.name)); bit != childDeps->inputBit.end())
+                    inputConns.emplace_back(bit->second, reader);
+            if (port.direction != ArgumentDirection::In) { // inout / ref: the child may drive it too
+                const auto writer = newNode();
+                unknown[writer] = 1;
+                addWrites(connectedNet(*expr), writer);
+            }
+        }
+        std::map<std::vector<uint64_t>, uint32_t> groups; // child input set -> node
+        for (const auto& [name, expr] : childOutputs) {
+            const std::vector<uint64_t>* bits = nullptr;
+            if (childDeps)
+                if (const auto out = childDeps->outputs.find(std::string(name)); out != childDeps->outputs.end())
+                    bits = &out->second;
+            uint32_t writer = 0;
+            if (!bits) {
+                writer = newNode();
+                unknown[writer] = 1;
+            } else if (const auto [group, inserted] = groups.try_emplace(*bits, 0); !inserted) {
+                writer = group->second;
+            } else {
+                writer = group->second = newNode();
+                portDependencyWork_ += inputConns.size();
+                for (const auto& [bit, reader] : inputConns)
+                    if ((*bits)[bit / 64] >> (bit % 64) & 1)
+                        dependents[reader].push_back(writer);
+            }
+            addWrites(connectedNet(*expr), writer);
+        }
     };
 
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
@@ -3580,8 +3664,10 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                 case SymbolKind::Net:
                 case SymbolKind::Variable:
                     if (const auto* init = member.as<ValueSymbol>().getInitializer()) {
-                        addUnit(*init);
-                        writers[&member].push_back(units.size() - 1);
+                        const auto unit = addUnit(*init);
+                        const auto node = nodeOf(member);
+                        dependents[unit].push_back(node);
+                        driven[node] = 1;
                     }
                     break;
                 case SymbolKind::GenerateBlock:
@@ -3594,48 +3680,9 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                             !block.as<GenerateBlockSymbol>().isUninstantiated)
                             walk(block.as<GenerateBlockSymbol>());
                     break;
-                case SymbolKind::Instance: {
-                    const auto& child = member.as<InstanceSymbol>();
-                    const auto summary = portSummaries_.find(&child);
-                    std::unordered_map<const Symbol*, Unit> inputReads; // child input port -> what it reads
-                    std::vector<std::pair<const PortSymbol*, const Expression*>> childOutputs;
-                    // An output or inout connection is an implied assignment to the net.
-                    auto connectedNet = [](const Expression& expr) -> const Expression& {
-                        return expr.kind == ExpressionKind::Assignment ? expr.as<AssignmentExpression>().left() : expr;
-                    };
-                    for (const auto* conn : child.getPortConnections()) {
-                        const auto* expr = conn->getExpression();
-                        if (conn->port.kind != SymbolKind::Port || !expr)
-                            continue;
-                        const auto& port = conn->port.as<PortSymbol>();
-                        if (port.direction == ArgumentDirection::Out) {
-                            childOutputs.emplace_back(&port, expr);
-                            continue;
-                        }
-                        collectReads(*expr, inputReads[&port]);
-                        if (port.direction != ArgumentDirection::In) { // inout / ref: the child may drive it too
-                            units.emplace_back();
-                            units.back().opaque = true;
-                            addWrites(connectedNet(*expr), units.size() - 1);
-                        }
-                    }
-                    for (const auto& [port, expr] : childOutputs) {
-                        units.emplace_back();
-                        const size_t index = units.size() - 1;
-                        const std::vector<const Symbol*>* inputs = nullptr;
-                        if (summary != portSummaries_.end())
-                            if (const auto it = summary->second.find(port); it != summary->second.end())
-                                inputs = &it->second;
-                        units[index].opaque = !inputs;
-                        for (const auto* input : inputs ? *inputs : std::vector<const Symbol*>{}) {
-                            const auto& from = inputReads[input];
-                            units[index].reads.insert(units[index].reads.end(), from.reads.begin(), from.reads.end());
-                            units[index].opaque = units[index].opaque || from.opaque;
-                        }
-                        addWrites(connectedNet(*expr), index);
-                    }
+                case SymbolKind::Instance:
+                    addChild(member.as<InstanceSymbol>());
                     break;
-                }
                 case SymbolKind::InstanceArray:
                 case SymbolKind::PrimitiveInstance:
                 case SymbolKind::CheckerInstance:
@@ -3651,56 +3698,64 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     if (!supported)
         return;
 
-    // shortcut: a per-instance step budget bounds the per-output searches;
-    // outputs searched after it runs out stay unknown (followed by --trace).
-    constexpr size_t kStepBudget = size_t{1} << 22;
-    size_t stepsUsed = 0;
-    auto& summary = portSummaries_[&inst];
-    for (const auto* output : outputs) {
-        if (!output->internalSymbol)
-            continue;
-        std::vector<const Symbol*> stack{output->internalSymbol};
-        std::unordered_set<const Symbol*> seen{output->internalSymbol};
-        std::unordered_set<size_t> seenUnits;
-        std::vector<const Symbol*> inputs;
-        bool known = true;
-        while (known && !stack.empty()) {
-            if (++stepsUsed > kStepBudget) {
-                known = false;
-                break;
+    // Seed the inputs and everything not modeled, then push sets along the
+    // edges until they stop growing.
+    const size_t words = (deps.inputBit.size() + 1 + 63) / 64;
+    std::vector<std::vector<uint64_t>> sets(dependents.size());
+    std::vector<char> queued(dependents.size(), 0);
+    std::deque<uint32_t> queue;
+    auto seed = [&](uint32_t node, size_t bit) {
+        if (sets[node].empty())
+            sets[node].assign(words, 0);
+        sets[node][bit / 64] |= uint64_t{1} << (bit % 64);
+        if (!queued[node]) {
+            queued[node] = 1;
+            queue.push_back(node);
+        }
+    };
+    for (const auto& [node, bit] : inputSeeds)
+        seed(node, bit);
+    for (const auto& [sym, node] : signalNode)
+        if (!driven[node] && !external[node])
+            unknown[node] = 1; // undriven here, or driven by something not modeled
+    for (uint32_t node = 0; node < dependents.size(); ++node)
+        if (unknown[node])
+            seed(node, 0);
+
+    // shortcut: a design-wide budget on set-union work; past it, the
+    // instances left have no summary, so --trace follows all their outputs.
+    constexpr size_t kWorkBudget = size_t{1} << 28;
+    while (!queue.empty()) {
+        const auto node = queue.front();
+        queue.pop_front();
+        queued[node] = 0;
+        for (const auto next : dependents[node]) {
+            portDependencyWork_ += words;
+            if (portDependencyWork_ > kWorkBudget)
+                return;
+            if (sets[next].empty())
+                sets[next].assign(words, 0);
+            bool grew = false;
+            for (size_t w = 0; w < words; ++w) {
+                const auto merged = sets[next][w] | sets[node][w];
+                grew = grew || merged != sets[next][w];
+                sets[next][w] = merged;
             }
-            const auto* sym = stack.back();
-            stack.pop_back();
-            const auto in = inputOf.find(sym);
-            if (in != inputOf.end())
-                inputs.push_back(in->second);
-            const auto driven = writers.find(sym);
-            if (driven == writers.end()) {
-                if (in != inputOf.end())
-                    continue; // driven from outside only
-                known = false; // undriven here, or driven by something not modeled
-                break;
-            }
-            // An inout written here (a pad loopback) also depends on what writes it.
-            for (const auto unit : driven->second) {
-                if (!seenUnits.insert(unit).second)
-                    continue;
-                if (units[unit].opaque) {
-                    known = false;
-                    break;
-                }
-                for (const auto* read : units[unit].reads)
-                    if (seen.insert(read).second)
-                        stack.push_back(read);
+            if (grew && !queued[next]) {
+                queued[next] = 1;
+                queue.push_back(next);
             }
         }
-        if (!known)
-            continue;
-        summary[output] = inputs;
-        auto& paths = graph_.portDependencies[instPath + "." + std::string(output->name)];
-        for (const auto* input : inputs)
-            paths.push_back(instPath + "." + std::string(input->name));
     }
+
+    for (auto& [name, node] : outputNodes) {
+        if (sets[node].empty())
+            sets[node].assign(words, 0); // driven by constants only
+        if (!(sets[node][0] & 1))
+            deps.outputs.emplace(std::move(name), sets[node]);
+    }
+    auto& stored = graph_.portDependencies[instPath] = std::move(deps);
+    portSummaries_[&inst] = &stored;
 }
 
 } // namespace connect

@@ -198,8 +198,14 @@ sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.1"/"ver
     "$BASE" >"$OUTDIR/stale.json"
 run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
 expect_exit stale 2
-grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7 (report version 1.0), not by this svlens" \
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.0, not 1.1; " \
     "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
+# Only the report version differs: the warning names only that.
+sed 's/"version": "1.1"/"version": "1.0"/' "$BASE" >"$OUTDIR/stale_v.json"
+run stale_v "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/stale_v" --baseline "$OUTDIR/stale_v.json"
+expect_exit stale_v 0
+[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.0, not 1.1; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
+    fail "stale_v warning: $(cat "$OUTDIR/stale_v.err")"
 echo "PASS: a baseline of another svlens version warns"
 
 # all mode goes through the same baseline check.

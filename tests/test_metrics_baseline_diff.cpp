@@ -274,7 +274,21 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
           "compare runs of the same --top");
     auto warnings = metrics::baselineWarnings(l.report, {});
     REQUIRE(warnings.size() == 1);
-    CHECK(warnings[0].find("was written by svlens 0.3.7 (report version 1.0), not by this svlens " SVLENS_VERSION) == 0);
+    CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION
+                           ", and is in report version 1.0, not 1.1; ") == 0);
+
+    // Only what differs is named.
+    auto toolOnly = load(R"({"version": "1.1", "tool_version": "0.3.7", "summary": {}, "roots": []})");
+    REQUIRE(toolOnly.ok);
+    warnings = metrics::baselineWarnings(toolOnly.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by svlens 0.3.7, not this svlens " SVLENS_VERSION "; ") == 0);
+    auto formatOnly = load(R"({"version": "1.0", "tool_version": ")" SVLENS_VERSION R"(",
+        "summary": {}, "roots": []})");
+    REQUIRE(formatOnly.ok);
+    warnings = metrics::baselineWarnings(formatOnly.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("is in report version 1.0, not 1.1; ") == 0);
 
     // A report that does not name its top or its writer.
     auto bare = load(R"({"version": "1.1", "summary": {}, "roots": []})");

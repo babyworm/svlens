@@ -554,4 +554,14 @@ run id_series 1 --top id_series "$U/id_series.sv" -o "$W/ids" --format json -q
 has id_series out "VIOLATION-1 [Ac_cdc01] id_series.a3 (clk_a) -> id_series.o3 (clk_b)"
 file_lacks "$W/ids/cdc_report.json" 'VIOLATION-3'
 
+# --- A clock-YAML group can name a clock found only on a flop's event control
+printf 'domain_groups:\n  related:\n    - [aclk, pclk]\n' >"$W/eoc.yaml"
+run eoc_related 0 --top event_only_clocks "$U/event_only_clocks.sv" -o "$W/eoc" --format json --clock-yaml "$W/eoc.yaml"
+lacks eoc_related err "matches no clock"
+file_has "$W/eoc/cdc_report.json" '"relationship": "same_source"'
+printf 'domain_groups:\n  async:\n    - [aclk, no_such_clk]\n' >"$W/eoc2.yaml"
+run eoc_unknown 1 --top event_only_clocks "$U/event_only_clocks.sv" -o "$W/eoc2" --format json --clock-yaml "$W/eoc2.yaml"
+has eoc_unknown err "domain group clock 'no_such_clk' matches no clock in the design"
+lacks eoc_unknown err "'aclk' matches no clock"
+
 echo "PASS: cdc cli usage"

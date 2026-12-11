@@ -1409,14 +1409,12 @@ void ClockTreeAnalyzer::collectUsedClockNames() {
     auto& root = compilation_.getRoot();
     for (auto* inst : root.topInstances) {
         if (!inst) continue;
-        collectUsedClockNamesInInstance(*inst);
+        collectUsedClockNamesInInstance(inst->body);
     }
 }
 
-void ClockTreeAnalyzer::collectUsedClockNamesInInstance(
-    const slang::ast::InstanceSymbol& inst)
-{
-    for (auto& member : inst.body.members()) {
+void ClockTreeAnalyzer::collectUsedClockNamesInInstance(const slang::ast::Scope& scope) {
+    for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -1447,7 +1445,15 @@ void ClockTreeAnalyzer::collectUsedClockNamesInInstance(
 
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = member.as<slang::ast::InstanceSymbol>();
-            collectUsedClockNamesInInstance(child);
+            collectUsedClockNamesInInstance(child.body);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (!gen.isUninstantiated)
+                collectUsedClockNamesInInstance(gen);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+            for (auto* entry : member.as<slang::ast::GenerateBlockArraySymbol>().entries)
+                if (entry && !entry->isUninstantiated)
+                    collectUsedClockNamesInInstance(*entry);
         }
     }
 }
@@ -1463,15 +1469,12 @@ void ClockTreeAnalyzer::detectClockDividers() {
 
     for (const auto* top : compilation_.getRoot().topInstances) {
         if (top)
-            detectClockDividersInInstance(*top, std::string(top->name));
+            detectClockDividersInInstance(top->body, std::string(top->name));
     }
 }
 
-void ClockTreeAnalyzer::detectClockDividersInInstance(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path)
-{
-    for (auto& member : inst.body.members()) {
+void ClockTreeAnalyzer::detectClockDividersInInstance(const slang::ast::Scope& scope, const std::string& inst_path) {
+    for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -1519,7 +1522,16 @@ void ClockTreeAnalyzer::detectClockDividersInInstance(
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = member.as<slang::ast::InstanceSymbol>();
             std::string child_path = inst_path + "." + std::string(child.name);
-            detectClockDividersInInstance(child, child_path);
+            detectClockDividersInInstance(child.body, child_path);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            const std::string name = gen.getExternalName();
+            if (!gen.isUninstantiated)
+                detectClockDividersInInstance(gen, name.empty() ? inst_path : inst_path + "." + name);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+            for (auto* entry : member.as<slang::ast::GenerateBlockArraySymbol>().entries)
+                if (entry && !entry->isUninstantiated)
+                    detectClockDividersInInstance(*entry, inst_path + "." + generateBlockName(*entry));
         }
     }
 }
@@ -1617,7 +1629,13 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                                 master_src = nullptr;
                         }
 
-                        const std::string divided_path = inst_path + "." + lhs;
+                        // The register's own scope: a module-level register
+                        // toggled inside a generate block is not under it.
+                        const auto& target = assign.left();
+                        const std::string divided_path =
+                            target.kind == EK::NamedValue
+                                ? target.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath()
+                                : inst_path + "." + lhs;
                         ClockSource* divided_src = nullptr;
                         for (const auto& src : clock_db_.sources) {
                             if (src->origin_signal != divided_path)

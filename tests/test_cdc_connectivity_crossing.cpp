@@ -964,6 +964,51 @@ TEST_CASE("CDC Connectivity: generate loop entries are named by their label and 
     CHECK(q_flops == 2);
 }
 
+TEST_CASE("CDC Connectivity: a variable written in generate blocks is read outside them by bits",
+          "[cdc][connectivity][hierarchy][scope]") {
+    // A flop is named by the scope that writes it (g_lo[0].v), and a read of
+    // v elsewhere looked only for gw_bits.v: every crossing below was missed.
+    // Each reader is fed by the flops writing the bits it reads.
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module gw_bits(input logic clk_a, clk_b, clk_c, da, db, e,
+                       output logic oa, ob, oc, ow, og, op);
+            logic [1:0] v;
+            logic p;
+            for (genvar i = 0; i < 1; i++) begin : g_lo
+                always_ff @(posedge clk_a) v[0] <= da;
+            end
+            for (genvar i = 0; i < 1; i++) begin : g_hi
+                always_ff @(posedge clk_c) v[1] <= db;
+            end
+            if (1) begin : g_if
+                always_ff @(posedge clk_a) p <= e;
+            end
+            always_ff @(posedge clk_b) oa <= v[0];
+            always_ff @(posedge clk_b) ob <= v[1];
+            always_ff @(posedge clk_b) oc <= v;
+            always_ff @(posedge clk_c) ow <= v[1];
+            always_ff @(posedge clk_b) op <= p;
+            if (1) begin : g_rd
+                always_ff @(posedge clk_b) og <= v[1];
+            end
+        endmodule
+    )",
+                                                    "cdc_generate_written_var");
+    REQUIRE(compiled);
+
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    checkCrossings(pipeline, {
+                                 {"gw_bits.oa", {"gw_bits.g_lo[0].v"}},
+                                 {"gw_bits.ob", {"gw_bits.g_hi[0].v"}},
+                                 {"gw_bits.oc", {"gw_bits.g_hi[0].v", "gw_bits.g_lo[0].v"}},
+                                 {"gw_bits.ow", {}},
+                                 {"gw_bits.op", {"gw_bits.g_if.p"}},
+                                 {"gw_bits.g_rd.og", {"gw_bits.g_hi[0].v"}},
+                             });
+    REQUIRE(pipeline.crossings.size() == 6);
+}
+
 TEST_CASE("CDC Connectivity: the hierarchy walk resolves wide and deep cones shared by many readers",
           "[cdc][connectivity][hierarchy]") {
     // Each reader was walked on its own within 4096 steps: a source flop

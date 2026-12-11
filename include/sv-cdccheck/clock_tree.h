@@ -124,9 +124,9 @@ private:
     /// Detect fixed-ratio clock dividers: unconditional or reset-only q <= ~q
     void detectClockDividers();
 
-    /// Recursive helper for clock divider detection
-    void detectClockDividersInInstance(const slang::ast::InstanceSymbol& inst,
-                                       const std::string& inst_path);
+    /// Recursive helper for clock divider detection: an instance body or a
+    /// generate block, at `inst_path`
+    void detectClockDividersInInstance(const slang::ast::Scope& scope, const std::string& inst_path);
 
     /// Check a statement for toggle pattern (q <= ~q)
     void checkTogglePattern(const slang::ast::Statement& stmt, const std::string& clock_name,
@@ -139,8 +139,9 @@ private:
     /// registers to generated clocks (Finding 1 guard).
     void collectUsedClockNames();
 
-    /// Recursive helper for collectUsedClockNames.
-    void collectUsedClockNamesInInstance(const slang::ast::InstanceSymbol& inst);
+    /// Recursive helper for collectUsedClockNames: an instance body or a
+    /// generate block.
+    void collectUsedClockNamesInInstance(const slang::ast::Scope& scope);
 
     /// Populated by collectUsedClockNames(); consumed by checkTogglePattern.
     std::unordered_set<std::string> used_clock_names_;

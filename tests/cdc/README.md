@@ -270,10 +270,11 @@ Ac_cdc02 CAUTION.
 | `71_neg_generate_scope_nets` | Two generate blocks each declare a net `t`, one from clk_a, one from clk_b; g1's clk_b flop reads g1.t: no crossing (used to be 1 false VIOL). |
 | `72_neg_generate_loop_same_names` | Two generate loops each declare a flop `r`, g_a's on clk_a and g_b's on clk_b, each read in its own domain: no crossing (used to be 1 false VIOL: both entries were `genblk0.r`, one flop). |
 | `73_generate_loop_same_names_xdom` | Loop g_src's clk_a flop `r` feeds loop g_dst's clk_b flop `r`: 1 VIOL `g_src[0].r -> g_dst[0].r` (used to be 0 crossings: both were `genblk0.r`). |
+| `74_generate_written_var_xdom` | Module-scope `q[i]` written in loop g_ch and `p` written in if-generate g_if on clk_a, read in the module on clk_b: 3 VIOL, one per written flop (used to be 0 crossings). |
 
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 74 onwards).
+1. Pick the next free number `NN` (currently 75 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.

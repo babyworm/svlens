@@ -525,9 +525,25 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     }
 
     clockAnalyzer.analyze();
+    if (clockAnalyzer.skippedSdcRelationshipGroups())
+        std::cerr << "svlens cdc: warning: skipped " << clockAnalyzer.skippedSdcRelationshipGroups()
+                  << " SDC clock relationship group(s) with unresolved, ambiguous, or overlapping clocks\n";
+    if (opts.checkClockMux)
+        clockAnalyzer.detectUnsafeCombClocks();
+
+    if (opts.verbose) {
+        std::cout << "  Clock sources: " << clockDb.sources.size() << "\n";
+        for (const auto& src : clockDb.sources)
+            std::cout << "    " << src->name << " (" << src->origin_signal << ")\n";
+    }
+
+    auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
+    classifier->analyze();
     if (inputs.clockYaml) {
-        // Domain groups may name clocks that only auto-detection discovers, so
-        // they are resolved again once the clock tree is known.
+        // Domain groups may name clocks that only auto-detection discovers
+        // (a clock found only on a flop's event control, such as aclk, is
+        // registered by the flop classifier), so they are resolved again once
+        // every clock is known. Nothing before this reads relationships.
         const auto known = clockDb.relationships.size();
         const auto unresolved = inputs.clockYaml->applyTo(clockDb);
         // applyTo re-adds pairs that already resolved on the first pass; the
@@ -550,20 +566,6 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             std::cerr << "svlens cdc: warning: --clock-yaml '" << opts.clockYamlFile << "': domain group clock '"
                       << name << "' matches no clock in the design; its relationships are ignored\n";
     }
-    if (clockAnalyzer.skippedSdcRelationshipGroups())
-        std::cerr << "svlens cdc: warning: skipped " << clockAnalyzer.skippedSdcRelationshipGroups()
-                  << " SDC clock relationship group(s) with unresolved, ambiguous, or overlapping clocks\n";
-    if (opts.checkClockMux)
-        clockAnalyzer.detectUnsafeCombClocks();
-
-    if (opts.verbose) {
-        std::cout << "  Clock sources: " << clockDb.sources.size() << "\n";
-        for (const auto& src : clockDb.sources)
-            std::cout << "    " << src->name << " (" << src->origin_signal << ")\n";
-    }
-
-    auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
-    classifier->analyze();
 
     if (!opts.quiet)
         std::cout << "  FFs detected: " << classifier->getFFNodes().size() << "\n";

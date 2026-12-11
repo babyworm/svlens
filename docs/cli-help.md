@@ -670,9 +670,12 @@ domain_groups:
 ```
 
 Unknown keys, wrong types and bad frequencies are errors. A file that defines
-neither `clock_sources` nor `domain_groups` is an error. Groups may name
-auto-detected clocks and override an inferred relationship; a name that
-matches no clock prints a warning.
+neither `clock_sources` nor `domain_groups` is an error. Groups match clocks
+by source name (the report's `Source` column): a YAML or SDC clock, a
+clock-named port, or a clock found only on a flop's event control (`aclk`).
+When two sources share a name, a group takes the first. A group overrides the
+relationship svlens infers; a name that matches no clock prints a warning
+and that name's pairs are ignored.
 
 **cdc-config** (`--cdc-config`): top-level `sync_cells` and
 `glitch_free_mux_cells` lists of module names. Any other key is an error.

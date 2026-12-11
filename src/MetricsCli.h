@@ -2,7 +2,6 @@
 
 #include "CommonCli.h"
 
-#include <charconv>
 #include <fmt/core.h>
 #include <map>
 #include <optional>
@@ -159,19 +158,6 @@ inline void printMetricsUsage() {
     fmt::print("Docs:\n  {}\n\n", commoncli::docsHint());
 }
 
-namespace detail {
-
-// Parses the whole of `text` as a base-10 int. Rejects empty strings,
-// fractions, trailing characters ("10abc") and out-of-range values.
-inline bool parseWholeInt(std::string_view text, int& out) {
-    if (text.empty()) return false;
-    const char* last = text.data() + text.size();
-    auto [ptr, ec] = std::from_chars(text.data(), last, out);
-    return ec == std::errc() && ptr == last;
-}
-
-} // namespace detail
-
 inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                                           std::vector<std::string>& compilationArgs) {
     MetricsCliOptions opts;
@@ -225,7 +211,6 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         auto intIt = intOptions.find(name);
         auto strIt = stringOptions.find(name);
         if (intIt != intOptions.end() || strIt != stringOptions.end()) {
-            int number = 0;
             const bool numeric = intIt != intOptions.end();
             // A value given as "--name=value" is the value whatever it starts
             // with. Otherwise the next argument is the value unless it is an
@@ -249,13 +234,9 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
                 continue;
             }
             if (numeric) {
-                if (!detail::parseWholeInt(value, number) || number < intIt->second.minValue) {
-                    if (valueError.empty())
-                        valueError = fmt::format("{} requires a whole number >= {}, got '{}'", arg,
-                                                 intIt->second.minValue, value);
-                    continue;
-                }
-                *intIt->second.dest = number;
+                auto error = commoncli::parseIntValue(arg, value, intIt->second.minValue, *intIt->second.dest);
+                if (!error.empty() && valueError.empty())
+                    valueError = std::move(error);
             } else {
                 *strIt->second = std::string(value);
                 if (name == "--top") {
@@ -325,13 +306,11 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         return false;
     }
     if (opts.roots != "outputs" && opts.roots != "ffd" && opts.roots != "all") {
-        printMetricsError(fmt::format("--roots must be one of: outputs, ffd, all (got '{}')",
-                                      opts.roots));
+        printMetricsError(commoncli::invalidChoiceError("--roots", opts.roots, {"outputs", "ffd", "all"}));
         return false;
     }
     if (!wantsJsonReport(opts) && !wantsMarkdownReport(opts)) {
-        printMetricsError(fmt::format("--format must be one of: json, md, all (got '{}')",
-                                      opts.format));
+        printMetricsError(commoncli::invalidChoiceError("--format", opts.format, {"json", "md", "all"}));
         return false;
     }
     if (opts.failOnRegression && opts.baselineFile.empty()) {

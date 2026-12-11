@@ -375,14 +375,14 @@ bool checkCdcOptionValues(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << opts.parseError << "\n";
         return false;
     }
-    if (opts.format != "md" && opts.format != "json" && opts.format != "html" && opts.format != "sdc" &&
-        opts.format != "waiver" && opts.format != "all") {
-        std::cerr << "svlens cdc: error: invalid --format '" << opts.format
-                  << "' (expected md, json, html, sdc, waiver, or all)\n";
+    const std::vector<std::string> formats = {"md", "json", "html", "sdc", "waiver", "all"};
+    if (std::find(formats.begin(), formats.end(), opts.format) == formats.end()) {
+        std::cerr << "svlens cdc: error: " << commoncli::invalidChoiceError("--format", opts.format, formats) << "\n";
         return false;
     }
+    // The parser rejects these already; this guards options built in code.
     if (opts.syncStages < 2) {
-        std::cerr << "svlens cdc: error: --sync-stages must be at least 2 (got " << opts.syncStages << ")\n";
+        std::cerr << "svlens cdc: error: --sync-stages requires an integer >= 2, got '" << opts.syncStages << "'\n";
         return false;
     }
     return true;

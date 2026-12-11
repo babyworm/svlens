@@ -7,7 +7,7 @@
 #include "JsonReport.h"
 #include "SourceTextScanner.h"
 
-#include <charconv>
+#include <algorithm>
 #include <filesystem>
 #include <fmt/core.h>
 #include <optional>
@@ -219,12 +219,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             std::string text;
             single(i, text);
             if (!text.empty()) {
-                int depth = 0;
-                const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), depth);
-                if (ec != std::errc() || end != text.data() + text.size() || depth < -1)
-                    failValue(fmt::format("--depth requires an integer >= -1, got '{}'", text));
-                else
-                    opts.depth = depth;
+                if (auto error = commoncli::parseIntValue("--depth", text, -1, opts.depth); !error.empty())
+                    failValue(std::move(error));
             }
         } else if (arg == "--convention") {
             single(i, opts.conventionFile);
@@ -292,15 +288,15 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
         return false;
     }
 
-    if (opts.format != "json" && opts.format != "md" && opts.format != "csv" &&
-        opts.format != "table" && opts.format != "dot" && opts.format != "html" &&
-        opts.format != "all") {
-        printConnError(fmt::format("invalid --format '{}' (use json|md|csv|table|dot|html|all)", opts.format));
+    const std::vector<std::string> formats = {"json", "md", "csv", "table", "dot", "html", "all"};
+    if (std::find(formats.begin(), formats.end(), opts.format) == formats.end()) {
+        printConnError(commoncli::invalidChoiceError("--format", opts.format, formats));
         return false;
     }
 
-    if (opts.failOn != "error" && opts.failOn != "warn" && opts.failOn != "info" && opts.failOn != "none") {
-        printConnError(fmt::format("invalid --fail-on '{}' (use error|warn|info|none)", opts.failOn));
+    const std::vector<std::string> failOnLevels = {"error", "warn", "info", "none"};
+    if (std::find(failOnLevels.begin(), failOnLevels.end(), opts.failOn) == failOnLevels.end()) {
+        printConnError(commoncli::invalidChoiceError("--fail-on", opts.failOn, failOnLevels));
         return false;
     }
 

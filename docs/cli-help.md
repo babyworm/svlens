@@ -143,6 +143,8 @@ worded the same way in every mode:
 | An empty value (`--top ""`, `--top=`, `-o ""`) | `svlens <mode>: error: <option> requires a non-empty value` |
 | An option neither svlens nor slang knows | `svlens <mode>: error: unknown option '<option>' (see 'svlens help <mode>')` |
 | No `--top` | `svlens <mode>: error: --top <module> is required (see 'svlens help <mode>')` |
+| A number that is not a whole number, or is below the option's minimum (`--depth`, `--sync-stages`, `--topk`, ...) | `svlens <mode>: error: <option> requires an integer >= <minimum>, got '<value>'` |
+| A value outside the option's fixed set (`--format`, conn's `--fail-on`, metrics' `--roots`) | `svlens <mode>: error: invalid <option> '<value>' (expected <a>, <b>, or <c>)` |
 | An input file that does not exist | `svlens <mode>: error: <option> '<path>': cannot open file` |
 | An input file that exists but cannot be read | `svlens <mode>: error: <option> '<path>': cannot open file: <OS reason>`, for example `cannot open file: Permission denied` or `cannot open file: Is a directory` |
 | An input file with bad content | `svlens <mode>: error: <option> '<path>': <reason>` |

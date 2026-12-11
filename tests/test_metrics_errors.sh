@@ -150,15 +150,15 @@ usage_case topk_missing "--topk requires a value" --topk
 usage_case baseline_missing "--baseline requires a value" --fail-on-regression --baseline
 usage_case baseline_eats_flag "--baseline requires a value" --baseline --fail-on-regression
 usage_case output_missing "-o requires a value" --emit-cones -o
-usage_case depth_junk "--max-depth requires a whole number" --max-depth 5abc
-usage_case depth_fraction "--max-depth requires a whole number" --max-depth 1.5
-usage_case depth_zero "--max-depth requires a whole number >= 1" --max-depth 0
-usage_case topk_junk "--topk requires a whole number" --topk 1x
-usage_case topk_zero "--topk requires a whole number >= 1" --topk 0
-usage_case topk_negative "--topk requires a whole number >= 1" --topk -3
-usage_case topk_overflow "--topk requires a whole number" --topk 99999999999
-usage_case unroll_zero "--max-for-unroll requires a whole number >= 1" --max-for-unroll 0
-usage_case lane_junk "--lane-min-width requires a whole number" --lane-min-width x
+usage_case depth_junk "--max-depth requires an integer" --max-depth 5abc
+usage_case depth_fraction "--max-depth requires an integer" --max-depth 1.5
+usage_case depth_zero "--max-depth requires an integer >= 1" --max-depth 0
+usage_case topk_junk "--topk requires an integer" --topk 1x
+usage_case topk_zero "--topk requires an integer >= 1" --topk 0
+usage_case topk_negative "--topk requires an integer >= 1" --topk -3
+usage_case topk_overflow "--topk requires an integer" --topk 99999999999
+usage_case unroll_zero "--max-for-unroll requires an integer >= 1" --max-for-unroll 0
+usage_case lane_junk "--lane-min-width requires an integer" --lane-min-width x
 usage_case topk_twice "--topk given more than once" --topk 1 --topk 2
 usage_case format_twice "--format given more than once" --format json --format md
 usage_case output_twice "--output given more than once" --output "$OUTDIR/other"
@@ -166,8 +166,8 @@ usage_case top_twice "--top given more than once" --top other
 # Exact wording, the same as conn and all (CommonCli).
 [ "$(cat "$OUTDIR/u_top_twice.err")" = "svlens metrics: error: --top given more than once" ] ||
     { echo "FAIL: duplicate --top wording: $(cat "$OUTDIR/u_top_twice.err")" >&2; exit 1; }
-usage_case format_bad "--format must be one of: json, md, all" --format xml
-usage_case roots_bad "--roots must be one of" --roots everything
+usage_case format_bad "invalid --format 'xml' (expected json, md, or all)" --format xml
+usage_case roots_bad "invalid --roots 'everything' (expected outputs, ffd, or all)" --roots everything
 usage_case gate_without_baseline "--fail-on-regression requires --baseline" --fail-on-regression
 usage_case unknown_option "unknown option '--no-such-option' (see 'svlens help metrics')" --no-such-option
 echo "PASS: usage errors exit 255 before analysis"

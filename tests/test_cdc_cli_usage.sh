@@ -78,10 +78,10 @@ has no_args err "svlens cdc: error: no input given (see 'svlens help cdc')"
 
 # --- cdc-09: --sync-stages is validated and a short chain is a VIOLATION
 run stages_abc 255 "${TWO[@]}" -o "$W/o" --sync-stages abc
-has stages_abc err "--sync-stages requires an integer value"
+has stages_abc err "--sync-stages requires an integer >= 2, got 'abc'"
 run stages_3x 255 "${TWO[@]}" -o "$W/o" --sync-stages 3x
 run stages_1 255 "${TWO[@]}" -o "$W/o" --sync-stages 1
-has stages_1 err "--sync-stages must be at least 2"
+has stages_1 err "--sync-stages requires an integer >= 2, got '1'"
 run stages_2 0 "${TWO[@]}" -o "$W/s2" --format json --sync-stages 2
 run stages_3 1 "${TWO[@]}" -o "$W/s3" --format json --sync-stages 3
 file_has "$W/s3/cdc_report.json" '"violations": 1'

@@ -162,11 +162,12 @@ run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
 has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
 file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
 # The synchronized enable must gate every load, and every other term of the
-# load condition must be a destination-domain flop: OR-ed terms, an
+# load condition must be a settled destination-domain flop: OR-ed terms, an
 # active-low use, a select whose arms both load the data, a third-domain
-# term through a net, and a generate-scope net that shadows the synchronized
-# name stay VIOLATIONs.
-for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed; do
+# term through a net, a generate-scope net that shadows the synchronized
+# name, and a term that is the first stage of a synchronizer stay VIOLATIONs.
+for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed \
+           en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
     run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
     has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
     file_lacks "$W/$top/cdc_report.json" "mux_sync"

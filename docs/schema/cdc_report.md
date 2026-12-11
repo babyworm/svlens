@@ -437,9 +437,10 @@ earlier entry already waived it.
   condition of an `if` whose true branch holds the load, or the select of a
   `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
   branch, a `case` item, `||` or `!` does not qualify. Every other signal
-  the load conditions read must be a flop of the destination domain (the
-  flop's own asynchronous reset aside), found by its declaration: a net, a
-  port or a flop of another domain keeps the VIOLATION. svlens does not
+  the load conditions read must be a settled flop of the destination domain
+  (the flop's own asynchronous reset aside), found by its declaration: a
+  net, a port, a flop of another domain, a crossing's capture flop or a
+  synchronizer stage before `--sync-stages` keeps the VIOLATION. svlens does not
   check that the protocol holds the data stable until the enable is seen.
   The crossing is INFO with no `sync_stages` and is not counted for
   `Ac_cdc03` reconvergence; the enable's own crossing carries the stage

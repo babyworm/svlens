@@ -230,3 +230,36 @@ module gray_of_counter (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
     end
     assign q = s2;
 endmodule
+
+// A load condition that also reads the first (possibly metastable) stage of
+// a synchronizer, of another chain from the same domain, of its own chain,
+// or of a chain from a third domain, may load some bits and not others: the
+// crossing stays a VIOLATION.
+module en_and_first_stage (input logic clk_a, clk_b, v_in, w_in, input logic [7:0] d_in,
+                           output logic [7:0] dout, output logic wo);
+    logic v_a, w_a, v_s1, v_s2, w_s1, w_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; w_a <= w_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; w_s1 <= w_a; w_s2 <= w_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && w_s1) dout <= data_a;
+    assign wo = w_s2;
+endmodule
+
+module en_and_own_first_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && v_s1) dout <= data_a;
+endmodule
+
+module en_and_third_first_stage (input logic clk_a, clk_b, clk_c, v_in, w_in, input logic [7:0] d_in,
+                                 output logic [7:0] dout, output logic wo);
+    logic v_a, w_c, v_s1, v_s2, w_s1, w_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_c) w_c <= w_in;
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; w_s1 <= w_c; w_s2 <= w_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && w_s1) dout <= data_a;
+    assign wo = w_s2;
+endmodule

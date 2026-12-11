@@ -132,6 +132,20 @@ for top in gray_of_data gray_step2 gray_of_port; do
 done
 run gray_of_counter 0 --top gray_of_counter "$SR" -o "$W/gray_cnt" --format json --strict -q
 file_has "$W/gray_cnt/cdc_report.json" '"sync_type": "gray_code"'
+# The gray register must update in step with its counter (same branches):
+# sampling a free-running counter now and then skips counts.
+run gray_sampled 4 --top gray_sampled "$SR" -o "$W/gray_smp" --format json --strict -q
+has gray_sampled out "[Ac_cdc04] gray_sampled.g"
+run gray_sampled_vec 1 --top gray_sampled_vec "$SR" -o "$W/gray_smpv" --format json --strict -q
+has gray_sampled_vec out "[Ac_cdc04] gray_sampled_vec.g"
+run gray_same_enable 0 --top gray_same_enable "$SR" -o "$W/gray_en" --format json --strict -q
+file_has "$W/gray_en/cdc_report.json" '"sync_type": "gray_code"'
+# A gray code of a next-value net counts only when the counter loads that net.
+run gray_other_step 4 --top gray_other_step "$SR" -o "$W/gray_step" --format json --strict -q
+has gray_other_step out "[Ac_cdc04] gray_other_step.g"
+# ... and only when it resets to the gray code of the counter's reset value.
+run gray_reset_mismatch 4 --top gray_reset_mismatch "$SR" -o "$W/gray_rst" --format json --strict -q
+has gray_reset_mismatch out "[Ac_cdc04] gray_reset_mismatch.g"
 # Data captured under an enable synchronized from its own domain is a
 # mux_sync INFO (if, ternary, bundled req/ack).
 for top in en_capture_if en_capture_ternary en_capture_reqack; do
@@ -162,11 +176,12 @@ run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
 has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
 file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
 # The synchronized enable must gate every load, and every other term of the
-# load condition must be a destination-domain flop: OR-ed terms, an
+# load condition must be a settled destination-domain flop: OR-ed terms, an
 # active-low use, a select whose arms both load the data, a third-domain
-# term through a net, and a generate-scope net that shadows the synchronized
-# name stay VIOLATIONs.
-for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed; do
+# term through a net, a generate-scope net that shadows the synchronized
+# name, and a term that is the first stage of a synchronizer stay VIOLATIONs.
+for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed \
+           en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
     run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
     has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
     file_lacks "$W/$top/cdc_report.json" "mux_sync"

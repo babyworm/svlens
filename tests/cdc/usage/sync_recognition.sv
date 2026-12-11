@@ -220,8 +220,99 @@ module gray_of_port (input logic clk_a, clk_b, input logic [3:0] din, output log
     assign q = s2;
 endmodule
 
-// The gray code of a counter stepping by one (reset to a non-zero code): INFO gray_code.
+// The gray code of a counter stepping by one, reset to the gray code of the
+// counter's reset (0101 -> 0111): INFO gray_code.
 module gray_of_counter (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= 4'b0101; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0111; else g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// A load condition that also reads the first (possibly metastable) stage of
+// a synchronizer, of another chain from the same domain, of its own chain,
+// or of a chain from a third domain, may load some bits and not others: the
+// crossing stays a VIOLATION.
+module en_and_first_stage (input logic clk_a, clk_b, v_in, w_in, input logic [7:0] d_in,
+                           output logic [7:0] dout, output logic wo);
+    logic v_a, w_a, v_s1, v_s2, w_s1, w_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; w_a <= w_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; w_s1 <= w_a; w_s2 <= w_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && w_s1) dout <= data_a;
+    assign wo = w_s2;
+endmodule
+
+module en_and_own_first_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && v_s1) dout <= data_a;
+endmodule
+
+module en_and_third_first_stage (input logic clk_a, clk_b, clk_c, v_in, w_in, input logic [7:0] d_in,
+                                 output logic [7:0] dout, output logic wo);
+    logic v_a, w_c, v_s1, v_s2, w_s1, w_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_c) w_c <= w_in;
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; w_s1 <= w_c; w_s2 <= w_s1; end
+    always_ff @(posedge clk_b) if (v_s2 && w_s1) dout <= data_a;
+    assign wo = w_s2;
+endmodule
+
+// A gray register that samples a free-running counter only now and then
+// skips counts: a wide bus (Ac_cdc04), bit by bit or as a vector.
+module gray_sampled (input logic clk_a, clk_b, rst_n, smp, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else if (smp) g <= b ^ (b >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+module gray_sampled_vec (input logic clk_a, clk_b, rst_n, smp, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else if (smp) g <= b ^ (b >> 1);
+    always_ff @(posedge clk_b) begin s1 <= g; s2 <= s1; end
+    assign q = s2;
+endmodule
+
+// The gray register updates under the same enable as its counter: INFO gray_code.
+module gray_same_enable (input logic clk_a, clk_b, rst_n, en, output logic [3:0] q);
+    logic [3:0] b, g, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin b <= '0; g <= '0; end
+        else if (en) begin b <= b + 1'b1; g <= b ^ (b >> 1); end
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// The gray conversion reads a next-value net with a different step than the
+// counter takes (b + inc2 against b + inc): a wide bus (Ac_cdc04).
+module gray_other_step (input logic clk_a, clk_b, rst_n, inc, inc2, output logic [3:0] q);
+    logic [3:0] b, bn, g, s1, s2;
+    assign bn = b + inc2;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + inc;
+    always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= '0; else g <= bn ^ (bn >> 1);
+    for (genvar i = 0; i < 4; i++) begin : g_bit
+        always_ff @(posedge clk_b) begin s1[i] <= g[i]; s2[i] <= s1[i]; end
+    end
+    assign q = s2;
+endmodule
+
+// The gray register resets to 0110 while its counter resets to 0, so its
+// first update changes several bits: a wide bus (Ac_cdc04).
+module gray_reset_mismatch (input logic clk_a, clk_b, rst_n, output logic [3:0] q);
     logic [3:0] b, g, s1, s2;
     always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) b <= '0; else b <= b + 1'b1;
     always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) g <= 4'b0110; else g <= b ^ (b >> 1);

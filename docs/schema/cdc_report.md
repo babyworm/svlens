@@ -410,8 +410,15 @@ earlier entry already waived it.
   continuous assignment drives with it, and `b` is a counter flop of the
   same clock domain stepping by one (`cnt <= cnt + 1`, or `+ en` with a
   1-bit `en`, directly or through one continuous assignment), or a net
-  driven with `cnt + 1` / `cnt + en`. The gray code of a data register, of
-  a counter stepping by more than one, or of an input port is a plain bus.
+  driven with `cnt + 1` / `cnt + en` that the counter itself loads
+  (`cnt <= cnt_next`, so both take the same step). The register must update
+  in the same if/case branches as the counter: both unconditionally, or
+  under the same `if` in one `always_ff`. Both must reset asynchronously
+  to constants, the register to the gray code of the counter's reset value
+  (both 0, for example). The gray code of a data register, of a counter
+  stepping by more than one, of an input port, of a next-value net the
+  counter does not load, a gray register that samples the counter only now
+  and then, or one whose reset does not match is a plain bus.
   A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
   load or clear is not recognized, and a name alone never is. A counter
   that wraps early (a non-power-of-2 depth) is not a unit-step counter.
@@ -437,9 +444,10 @@ earlier entry already waived it.
   condition of an `if` whose true branch holds the load, or the select of a
   `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
   branch, a `case` item, `||` or `!` does not qualify. Every other signal
-  the load conditions read must be a flop of the destination domain (the
-  flop's own asynchronous reset aside), found by its declaration: a net, a
-  port or a flop of another domain keeps the VIOLATION. svlens does not
+  the load conditions read must be a settled flop of the destination domain
+  (the flop's own asynchronous reset aside), found by its declaration: a
+  net, a port, a flop of another domain, a crossing's capture flop or a
+  synchronizer stage before `--sync-stages` keeps the VIOLATION. svlens does not
   check that the protocol holds the data stable until the enable is seen.
   The crossing is INFO with no `sync_stages` and is not counted for
   `Ac_cdc03` reconvergence; the enable's own crossing carries the stage

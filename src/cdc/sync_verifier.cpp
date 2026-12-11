@@ -710,9 +710,12 @@ void SyncVerifier::enforceRequiredStages() {
 bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
     if (ff.gray_counter.empty() || !ff.domain)
         return false;
-    const auto counter = ff_by_declared_path_.find(ff.gray_counter);
-    return counter != ff_by_declared_path_.end() && counter->second && counter->second->unit_counter &&
-           counter->second->domain && counter->second->domain->isSameDomain(*ff.domain);
+    const auto it = ff_by_declared_path_.find(ff.gray_counter);
+    const FFNode* counter = it == ff_by_declared_path_.end() ? nullptr : it->second;
+    return counter && counter->unit_counter && counter->domain && counter->domain->isSameDomain(*ff.domain) &&
+           ff.update_guard && ff.update_guard == counter->update_guard &&
+           (ff.gray_next.empty() || ff.gray_next == counter->counter_next) && ff.reset_value && counter->reset_value &&
+           *ff.reset_value == (*counter->reset_value ^ (*counter->reset_value >> 1));
 }
 
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {
@@ -995,27 +998,34 @@ void SyncVerifier::detectSyncedEnableCapture() {
     // into the destination domain, is true (FFNode::load_gates), or on an
     // edge of it (`s != t`, t the stage after s), is a MUX synchronizer: the
     // protocol holds the data while the enable crosses, and the enable's own
-    // crossing carries the stage requirement. Every other signal the load conditions read must be a
-    // flop of the destination domain (the destination's own asynchronous
-    // reset aside): one from another domain, or a net or port svlens cannot
-    // place, may load some bits and not others. Anything else, including the
-    // chain's first (metastable) stage, leaves the VIOLATION.
+    // crossing carries the stage requirement. Every other signal the load
+    // conditions read must be a settled flop of the destination domain (the
+    // destination's own asynchronous reset aside): one from another domain,
+    // a crossing's capture flop or a stage before --sync-stages (which may
+    // be metastable), or a net or port svlens cannot place, may load some
+    // bits and not others. Anything else leaves the VIOLATION.
 
     // Chain stages from --sync-stages on, with the chain's source domain
-    // (nullptr when two chains from different domains share a stage).
+    // (nullptr when two chains from different domains share a stage), and
+    // the flops that may still be settling: every crossing's capture flop
+    // and the chain stages before --sync-stages.
     std::unordered_map<const FFNode*, const ClockDomain*> synced_stage_source;
+    std::unordered_set<const FFNode*> unsettled;
     for (const auto& c : crossings_) {
-        if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
-            continue;
         const auto first = ff_by_path_.find(c.dest_signal);
         if (first == ff_by_path_.end())
+            continue;
+        unsettled.insert(first->second);
+        if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
             continue;
         std::unordered_set<const FFNode*> seen{first->second};
         int depth = 2;
         for (const FFNode* stage = findNextFF(first->second); stage && seen.insert(stage).second;
              stage = findNextFF(stage), ++depth) {
-            if (depth < required_stages_)
+            if (depth < required_stages_) {
+                unsettled.insert(stage);
                 continue;
+            }
             const auto [it, inserted] = synced_stage_source.emplace(stage, c.source_domain);
             if (!inserted && it->second && !it->second->isSameDomain(*c.source_domain))
                 it->second = nullptr;
@@ -1041,7 +1051,8 @@ void SyncVerifier::detectSyncedEnableCapture() {
                 if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
                     return true;
                 const FFNode* signal = flopAt(path);
-                return signal && signal->domain && signal->domain->isSameDomain(*c.dest_domain);
+                return signal && !unsettled.contains(signal) && signal->domain &&
+                       signal->domain->isSameDomain(*c.dest_domain);
             });
         if (!local)
             continue;

@@ -21,7 +21,9 @@ attached to the GitHub release), `docker.yml` (the GHCR image) and
    docs to `v<project version>`.
 2. Update what names the version: the `svlens ... vX.Y.Z` help headers that
    `tests/test_help_contract.sh` and `tests/test_svlens_integration.sh`
-   check, and the "current release notes" link in `README.md`.
+   check, the "current release notes" link in `README.md`, and the
+   examples in `docs/install.md` (`TAG=vX.Y.Z` for the archive download and
+   `docker pull ghcr.io/babyworm/svlens:X.Y.Z`).
 3. Write the release notes as `docs/releases/vX.Y.Z.md`, named exactly
    like the tag, and commit them **before** tagging. Both release jobs
    read that file from the tagged commit as the GitHub release description

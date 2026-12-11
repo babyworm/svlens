@@ -124,10 +124,10 @@ all_error wrong_prefix "did you mean --conn-depth?"
 run conn_output 255 all "${MS[@]}" -o "$W/ty" --conn-output "$W/co"
 all_error conn_output "set the root with -o"
 run metrics_md 255 all "${MS[@]}" -o "$W/ty" --metrics-format md
-all_error metrics_md "--metrics-format 'md': all mode always writes the metrics report as JSON"
+all_error metrics_md "invalid --metrics-format 'md' (expected json); svlens all writes the metrics report as JSON only (metrics/metrics_report.json); use 'svlens metrics --format md' for other formats"
 # AM-R6: a misspelled format is not offered to 'svlens metrics'.
 run metrics_fmt_typo 255 all "${MS[@]}" -o "$W/ty" --metrics-format bogus
-all_error metrics_fmt_typo "invalid --metrics-format 'bogus'"
+all_error metrics_fmt_typo "invalid --metrics-format 'bogus' (expected json); svlens all writes the metrics report as JSON only"
 lacks metrics_fmt_typo err "svlens metrics --format bogus"
 absent "$W/ty"
 absent "$W/co"

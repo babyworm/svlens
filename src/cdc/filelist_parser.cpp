@@ -119,18 +119,41 @@ bool isPlainPath(std::string_view token) {
     return !token.empty() && !token.starts_with("-") && !token.starts_with("+");
 }
 
-/// True when a filelist line that was split at its blanks names something as
-/// a whole: the joined line itself, or a directory on its way that spans the
-/// first blank (@p whole's first piece is @p firstLength characters long).
-/// "my dir/typo.sv" does when "my dir" exists; "a.sv missing.sv" does not.
-bool joinedPathExists(const fs::path& baseDir, const std::string& whole, size_t firstLength) {
-    for (size_t end = whole.find('/', firstLength);; end = whole.find('/', end + 1)) {
-        const auto prefix = whole.substr(0, end);
-        if (pathExists(resolvePath(baseDir, prefix)) || existsFromCwd(prefix, false))
-            return true;
-        if (end == std::string::npos)
-            return false;
+/// The last piece k > @p i such that @p tokens[i..k], joined with their
+/// blanks, name an existing file or pass through an existing directory at
+/// each blank ("my dir/sub dir/a.sv": "my dir" and "my dir/sub dir"
+/// exist), or @p i when none does. A piece without '/' only decides when
+/// the joined text exists ("a b c/x.sv" needs "a b c"), so at most
+/// kMaxOpenPieces of them in a row are tried: the work per token stays
+/// bounded however long the line is.
+size_t splitPathEnd(const std::vector<Token>& tokens, size_t i, const fs::path& baseDir) {
+    constexpr int kMaxOpenPieces = 4;
+    auto exists = [&](const std::string& path) {
+        return pathExists(resolvePath(baseDir, path)) || existsFromCwd(path, false);
+    };
+    size_t end = i;
+    int open = 0;
+    std::string joined = tokens[i].text;
+    for (size_t k = i + 1; k < tokens.size() && tokens[k].glue && isPlainPath(tokens[k].text); ++k) {
+        const size_t pieceStart = joined.size() + tokens[k].glue->size();
+        joined += *tokens[k].glue + tokens[k].text;
+        const size_t slash = tokens[k].text.find('/');
+        if (slash == std::string::npos) {
+            if (exists(joined)) {
+                end = k;
+                open = 0;
+            } else if (++open > kMaxOpenPieces) {
+                break;
+            }
+            continue;
+        }
+        // Everything below this blank's directory hangs off it.
+        if (!exists(joined.substr(0, pieceStart + slash)))
+            break;
+        end = k;
+        open = 0;
     }
+    return end;
 }
 
 /// Matches token @p t against option @p name. Sets @p joined when the value is
@@ -562,7 +585,7 @@ public:
             // When the blank-separated pieces of such a line do not all exist
             // but the whole line names a file, the line is that one path.
             size_t lineEnd = i + 1;
-            while (lineEnd < tokens.size() && tokens[lineEnd].glue)
+            while (!tokens[i].glue && lineEnd < tokens.size() && tokens[lineEnd].glue) // line starts only
                 ++lineEnd;
             const auto first = tokens.begin() + static_cast<std::ptrdiff_t>(i);
             const auto last = tokens.begin() + static_cast<std::ptrdiff_t>(lineEnd);
@@ -583,27 +606,26 @@ public:
                 }
             }
 
-            // A path with blanks that was split, on any line: when this piece
-            // or the next is missing, hint at the shortest run of pieces from
-            // here that names something joined ("my dir/a.sv" in "my dir/a.sv
-            // b.sv" or "+incdir+lib my dir/a.sv"). Two ordinary paths with one
-            // missing name nothing joined and get no hint.
+            // A path with blanks that was split, among the plain paths of any
+            // line: when this piece or the next is missing, hint at the
+            // longest run of pieces from here that names something joined
+            // ("my dir/a.sv" in "my dir/a.sv b.sv" or "+incdir+lib my
+            // dir/a.sv"). Two ordinary paths with one missing name nothing
+            // joined and get no hint.
             auto missing = [&](const Token& token) {
                 return !looksLikeGlob(token.text) && !pathExists(resolvePath(baseDir, token.text));
             };
             const bool hasNext = i + 1 < tokens.size() && tokens[i + 1].glue && isPlainPath(tokens[i + 1].text);
             if (!splitHintGiven && hasNext && (missing(tokens[i]) || missing(tokens[i + 1]))) {
-                std::string joined = t;
-                for (size_t k = i + 1; k < tokens.size() && tokens[k].glue && isPlainPath(tokens[k].text); ++k) {
-                    joined += *tokens[k].glue + tokens[k].text;
-                    if (!joinedPathExists(baseDir, joined, t.size()))
-                        continue;
+                if (const size_t end = splitPathEnd(tokens, i, baseDir); end > i) {
+                    std::string joined = t;
+                    for (size_t k = i + 1; k <= end; ++k)
+                        joined += *tokens[k].glue + tokens[k].text;
                     splitHintGiven = true;
                     result_.hints.push_back(
-                        "'" + joined + "' (" + location + ") was read as " + std::to_string(k - i + 1) +
+                        "'" + joined + "' (" + location + ") was read as " + std::to_string(end - i + 1) +
                         " paths because blanks separate filelist entries; if it is one path "
                         "that contains spaces, quote it (\"" + joined + "\") or write each space as '\\ '");
-                    break;
                 }
             }
 

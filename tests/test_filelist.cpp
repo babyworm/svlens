@@ -623,6 +623,20 @@ TEST_CASE("Filelist parser: the quoting hint names only the path that holds the 
         CHECK(std::count(fixed.source_files.begin(), fixed.source_files.end(),
                          under(dir.path, "my dir/spc.sv")) == 1);
     }
+
+    // L1: a path with two blanks is hinted whole, not up to its first
+    // existing directory ("my dir/sub").
+    fs::create_directories(dir.path / "my dir" / "sub dir");
+    std::ofstream(dir.path / "my dir" / "sub dir" / "deep.sv") << "module deep; endmodule\n";
+    auto deep = FilelistParser::parseString("+incdir+lib my dir/sub dir/deep.sv\n", dir.path);
+    REQUIRE(deep.ok());
+    REQUIRE(deep.hints.size() == 1);
+    CHECK(deep.hints[0].find("'my dir/sub dir/deep.sv' (<filelist>:1) was read as 3 paths") != std::string::npos);
+    // A directory name with two blanks ("a b c") is still found.
+    fs::create_directories(dir.path / "a b c");
+    auto wide = FilelistParser::parseString("a b c/x.sv\n", dir.path);
+    REQUIRE(wide.hints.size() == 1);
+    CHECK(wide.hints[0].find("quote it (\"a b c/x.sv\")") != std::string::npos);
 }
 
 TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole",

@@ -111,6 +111,14 @@ for args in "bogus" "help bogus" ""; do
     require_token "$(cat "$TMP_HELP/err")" "svlens: error: " "'svlens $args' stderr"
     require_token "$(cat "$TMP_HELP/err")" "Usage:" "'svlens $args' stderr"
 done
+# L4: worded like any other value outside a fixed set (cli-help.md, Error messages).
+for case in "bogus|unknown mode" "help bogus|unknown help topic"; do
+    args="${case%%|*}"
+    # shellcheck disable=SC2086
+    first="$("$SVLENS_BINARY" $args 2>&1 >/dev/null | head -1 || true)"
+    [ "$first" = "svlens: error: ${case#*|} 'bogus' (expected conn, cdc, metrics, or all)" ] ||
+        { echo "FAIL: 'svlens $args' wording: $first" >&2; exit 1; }
+done
 # Each mode answers a bare invocation the same way: one error line naming its help.
 for mode in conn cdc metrics all; do
     set +e

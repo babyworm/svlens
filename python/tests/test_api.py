@@ -229,6 +229,31 @@ class ExitCodeContractTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0)
                 self.assertEqual(json.loads(baseline.read_text()), {"summary": {}})
 
+    def test_report_linked_to_the_named_baseline_is_never_written_through(self):
+        # M1: svlens rewrites a report in place (as this fake does), so a
+        # report in output_dir that is a hard link or symlink to the named
+        # baseline must be replaced first, or the write lands in the baseline.
+        for kind in ("hardlink", "symlink"):
+            with self.subTest(kind=kind):
+                output, snapshot = Path(self.work.name) / kind / "reports", Path(self.work.name) / kind / "snap"
+                output.mkdir(parents=True)
+                snapshot.mkdir()
+                baseline, report = snapshot / "metrics_report.json", output / "metrics_report.json"
+                baseline.write_text('{"previous": true}')
+                if kind == "hardlink":
+                    os.link(baseline, report)
+                else:
+                    report.symlink_to(baseline)
+                os.environ["FAKE_INPUT"] = str(baseline)
+                self.fake(0, report="metrics_report.json", content='{"summary": {}}')
+                result = svlens.metrics(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                                        extra_args=["--baseline", str(baseline)])
+                self.assertEqual(result, {"summary": {}})
+                self.assertEqual(json.loads(baseline.read_text()), {"previous": True})
+                self.assertEqual(json.loads(report.read_text()), {"summary": {}})
+                self.assertFalse(report.is_symlink())
+                self.assertEqual(sorted(p.name for p in output.iterdir()), ["metrics_report.json"])
+
     def test_kept_input_report_that_the_run_does_not_rewrite_is_an_error(self):
         output = Path(self.work.name) / "reports"
         self.fake(0, report=ALL_REPORTS, content='{"previous": true}')

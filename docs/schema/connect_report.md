@@ -189,9 +189,10 @@ earlier entry already waived it. Each has the fields of
   explicit size cast of it in one port connection, is narrower than both
   ports. Only the net's low bits flow, so `source_bits` and `dest_bits` are
   `{0, width - 1}`, and an `ERROR` `WIDTH_MISMATCH` truncation is reported
-  once per narrow net and loss: further rows through the same net (another
-  sink, the other direction of an inout) carry `narrowing` but no issue of
-  their own, so their `status` can be `OK`. Each cast is its own finding,
+  once per narrow net, loss and driver: another sink of the same driver, or
+  the other direction of a pair of inouts, carries `narrowing` but no issue
+  of its own, so its `status` can be `OK`. Two drivers on one narrow net
+  (tri-state outputs) are two findings. Each cast is its own finding,
   naming the input it is written in. The row stays `direct`: it is
   exact for the bits that flow.
 - `status` -- `OK`, or the type of the first active issue on this connection

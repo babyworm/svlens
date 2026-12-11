@@ -7,7 +7,8 @@ namespace connect {
 std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
     auto bits = [](uint64_t width) { return width == 1 ? std::string("1 bit") : fmt::format("{} bits", width); };
-    std::unordered_set<std::string> narrowings; // details already reported
+    // Reported narrowings: "detail|source" per driver, "detail|source|dest" per row.
+    std::unordered_set<std::string> narrowings;
     auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail) {
         Issue issue;
         issue.type = Issue::Type::WIDTH_MISMATCH;
@@ -22,17 +23,23 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             continue;
         // Ports joined through a narrower net: the source bits above it never
         // reach the destination, whatever the two port widths are.
-        // One finding per narrow net and loss: another sink, or the other
-        // direction of an inout, through the same net adds none. A cast is
-        // written in one input connection, so each cast is its own finding.
+        // One finding per narrow net, loss and driver: another sink of the
+        // same driver adds none, nor does the other direction of an inout
+        // pair. A cast is written in one input connection, so each cast is
+        // its own finding.
         if (const auto& narrowing = conn.narrowing) {
             auto detail = fmt::format(
                 "Truncation: {} → {} through {}net '{}'{}, bits [{}:{}] lost", bits(conn.source.width),
                 bits(narrowing->width), narrowing->cast ? fmt::format("a {}-bit cast of ", narrowing->width) : "",
                 narrowing->net, narrowing->cast ? fmt::format(" into '{}'", conn.dest.fullPath()) : "",
                 conn.source.width - 1, narrowing->width);
-            if (narrowings.insert(detail).second)
+            const auto driver = detail + '|' + conn.source.fullPath();
+            if (!narrowings.contains(driver) &&
+                !narrowings.contains(detail + '|' + conn.dest.fullPath() + '|' + conn.source.fullPath())) {
+                narrowings.insert(driver);
+                narrowings.insert(driver + '|' + conn.dest.fullPath());
                 report(conn, Issue::Severity::ERROR, std::move(detail));
+            }
             continue;
         }
         const auto sourceWidth = conn.sourceBits ? conn.sourceBits->width() : conn.source.width;

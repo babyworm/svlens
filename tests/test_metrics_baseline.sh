@@ -182,6 +182,26 @@ grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_opts.json' does not
     "$OUTDIR/no_opts.err" || fail "no_opts warning: $(cat "$OUTDIR/no_opts.err")"
 echo "PASS: a baseline with other measured options is rejected, one without them warns"
 
+# A baseline of another --top compares unrelated roots: rejected.
+sed 's/^module rg /module rg2 /' "$OUTDIR/v1.sv" >"$OUTDIR/rg2.sv"
+run other_top "$OUTDIR/rg2.sv" --top rg2 -o "$OUTDIR/other_top" --baseline "$BASE"
+expect_exit other_top 255
+[ "$(cat "$OUTDIR/other_top.err")" = \
+  "svlens metrics: error: --baseline '$BASE' was written with --top rg but this run uses --top rg2; compare runs of the same --top" ] ||
+    fail "other_top: $(cat "$OUTDIR/other_top.err")"
+[ ! -e "$OUTDIR/other_top" ] || fail "other_top: output directory was created"
+echo "PASS: a baseline of another --top is rejected"
+
+# A baseline another svlens wrote is compared, with a warning: cone rules
+# change between versions.
+sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.1"/"version": "1.0"/' \
+    "$BASE" >"$OUTDIR/stale.json"
+run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
+expect_exit stale 2
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7 (report version 1.0), not by this svlens" \
+    "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
+echo "PASS: a baseline of another svlens version warns"
+
 # all mode goes through the same baseline check.
 set +e
 "$SVLENS_BINARY" all "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/all_bad" \

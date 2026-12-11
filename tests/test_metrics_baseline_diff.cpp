@@ -227,7 +227,8 @@ TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are wa
         {"max_for_unroll", "--max-for-unroll", "2"},
         {"normalize_bit_lanes", "--normalize-bit-lanes", "false"}};
 
-    auto recorded = load(R"({"version": "1.1", "options": {"roots": "all", "topk": 0,
+    auto recorded = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+        "options": {"roots": "all", "topk": 0,
         "max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": true},
         "summary": {"cones_analyzed": 0}, "roots": []})");
     REQUIRE(recorded.ok);
@@ -247,13 +248,38 @@ TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are wa
 
     // A report written before the options were recorded is compared, but the
     // options it lacks are named.
-    auto older = load(R"({"version": "1.1", "options": {"roots": "all", "topk": 0},
+    auto older = load(R"({"version": "1.1", "tool_version": ")" SVLENS_VERSION R"(",
+        "options": {"roots": "all", "topk": 0},
         "summary": {"cones_analyzed": 0}, "roots": []})");
     REQUIRE(older.ok);
     CHECK(metrics::baselineComparabilityError(older.report, "all", run).empty());
     auto warnings = metrics::baselineWarnings(older.report, run);
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].find("does not record --max-depth, --max-for-unroll, --normalize-bit-lanes") == 0);
+}
+
+TEST_CASE("Metrics baseline: another --top is rejected, another svlens version is warned about") {
+    auto l = load(R"({"version": "1.0", "tool_version": "0.3.7", "top": "soc_top",
+        "summary": {"cones_analyzed": 0}, "roots": []})");
+    REQUIRE(l.ok);
+    CHECK(l.report.version == "1.0");
+    CHECK(l.report.tool_version == "0.3.7");
+    CHECK(l.report.top == "soc_top");
+    CHECK(metrics::baselineComparabilityError(l.report, "all", {}, "soc_top").empty());
+    CHECK(metrics::baselineComparabilityError(l.report, "all", {}, "core_top") ==
+          "was written with --top soc_top but this run uses --top core_top; "
+          "compare runs of the same --top");
+    auto warnings = metrics::baselineWarnings(l.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by svlens 0.3.7 (report version 1.0), not by this svlens " SVLENS_VERSION) == 0);
+
+    // A report that does not name its top or its writer.
+    auto bare = load(R"({"version": "1.1", "summary": {}, "roots": []})");
+    REQUIRE(bare.ok);
+    CHECK(metrics::baselineComparabilityError(bare.report, "all", {}, "core_top").empty());
+    warnings = metrics::baselineWarnings(bare.report, {});
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("was written by an unknown svlens version") == 0);
 }
 
 TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {

@@ -8,6 +8,9 @@
 
 namespace metrics {
 
+// metrics_report.json format version written by this svlens.
+inline constexpr const char* kReportVersion = "1.1";
+
 // Per-root numbers that the baseline comparison looks at. Roots are matched
 // on (root_kind, root_id); repeated keys are paired in report order.
 struct RootMetrics {
@@ -29,6 +32,9 @@ struct RunOption {
 // A previous metrics_report.json, validated and reduced to what the diff needs.
 struct BaselineReport {
     std::string path;
+    std::string version;            // report format version
+    std::string tool_version;       // svlens version that wrote it; empty when not recorded
+    std::string top;                // the --top module; empty when not recorded
     std::string root_selection;     // options.roots; empty for reports that predate it
     int64_t topk = 0;               // options.topk; 0 = every root was listed
     std::map<std::string, std::string> options; // integer and boolean options.* as JSON text
@@ -43,17 +49,20 @@ struct BaselineReport {
 // lists one (root_kind, root_id) more than once (a pre-0.4 baseline).
 bool loadBaselineReport(const std::string& path, BaselineReport& out, std::string& error);
 
-// Returns a one-line reason why `baseline` cannot be compared with a run that
-// uses `--roots rootSelection` and `runOptions`, or an empty string when it
-// can. A baseline written with --topk lists only some roots, so every other
-// root would look new; one written with another --max-depth, say, measured
-// other cones. An option the baseline does not record is not checked.
+// Returns a one-line reason why `baseline` cannot be compared with a run of
+// `--top top` that uses `--roots rootSelection` and `runOptions`, or an empty
+// string when it can. A baseline written with --topk lists only some roots,
+// so every other root would look new; one written with another --max-depth,
+// say, measured other cones. An option or top the baseline does not record,
+// or an empty `top`, is not checked.
 std::string baselineComparabilityError(const BaselineReport& baseline,
                                        std::string_view rootSelection,
-                                       const std::vector<RunOption>& runOptions = {});
+                                       const std::vector<RunOption>& runOptions = {},
+                                       std::string_view top = {});
 
-// One-line warnings about a comparable baseline that cannot be fully checked:
-// it does not record some of `runOptions` (written before svlens recorded them).
+// One-line warnings about a comparable baseline that cannot be fully trusted:
+// another svlens or report version wrote it (cone rules change between
+// versions), or it does not record some of `runOptions`.
 std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
                                           const std::vector<RunOption>& runOptions);
 

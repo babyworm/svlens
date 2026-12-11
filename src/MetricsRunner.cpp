@@ -183,7 +183,7 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     const auto unsupportedAgg = aggregateUnsupported(graph);
 
     ofs << "{\n";
-    ofs << "  \"version\": \"1.1\",\n";
+    ofs << "  \"version\": \"" << kReportVersion << "\",\n";
     ofs << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
     ofs << "  \"top\": " << jsonStr(ctx.topModule) << ",\n";
 
@@ -423,7 +423,7 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
         return false;
 
     ofs << "# Metrics Report: " << ctx.topModule << "\n\n";
-    ofs << "Schema version: 1.1 | Tool: svlens " << SVLENS_VERSION << "\n\n";
+    ofs << "Schema version: " << kReportVersion << " | Tool: svlens " << SVLENS_VERSION << "\n\n";
 
     // Summary (whole design, independent of --topk)
     uint32_t totalRaw = 0, totalNorm = 0, approxCones = 0;
@@ -804,7 +804,8 @@ bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline)
         return false;
     }
     const auto runOptions = measuredRunOptions(opts);
-    if (auto why = baselineComparabilityError(baseline, opts.roots, runOptions); !why.empty()) {
+    if (auto why = baselineComparabilityError(baseline, opts.roots, runOptions, opts.topModule);
+        !why.empty()) {
         printMetricsError(fmt::format("--baseline '{}' {}", opts.baselineFile, why));
         return false;
     }

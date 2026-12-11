@@ -214,11 +214,13 @@ removed roots are improvements. `--fail-on-regression` exits 2 when
 `regressions` > 0.
 
 The baseline must be a complete `metrics_report.json`: a report written with
-`--topk`, with a different `--roots` selection, with a different
-`--max-depth`, `--max-for-unroll`, `--lane-min-width` or bit-lane
+`--topk`, for another `--top`, with a different `--roots` selection, with a
+different `--max-depth`, `--max-for-unroll`, `--lane-min-width` or bit-lane
 normalization (`options`), or by svlens 0.3.x (which lists a root key twice)
-is rejected with exit 255. An option the baseline does not record (a report
-written before svlens recorded it) is not checked; a warning names it.
+is rejected with exit 255. A baseline whose `tool_version` or `version`
+differs from this run's is compared with a warning (cone rules can change
+between versions). An option the baseline does not record (a report written
+before svlens recorded it) is not checked; a warning names it.
 
 - `baseline` -- the path as given on the command line; for a pipe this is,
   e.g., `/dev/fd/63` or `/dev/stdin`

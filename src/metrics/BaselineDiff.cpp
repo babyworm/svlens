@@ -357,7 +357,7 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
 
     JsonValue doc;
     JsonReader reader(json);
-    if (!reader.readDocument(doc, {"version", "summary", "options", "roots"})) {
+    if (!reader.readDocument(doc, {"version", "tool_version", "top", "summary", "options", "roots"})) {
         error = "not valid JSON (" + reader.error() + ")";
         return false;
     }
@@ -380,6 +380,10 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
         error = "unsupported metrics report version \"" + version->text + "\" (expected 1.x)";
         return false;
     }
+    out.version = version->text;
+    for (auto [key, dest] : {std::pair{"tool_version", &out.tool_version}, std::pair{"top", &out.top}})
+        if (auto* v = doc.member(key); v && v->kind == JsonValue::Kind::String)
+            *dest = v->text;
 
     // Roots are matched on (root_kind, root_id), so each must be listed
     // once. Reports of svlens 0.3.x named roots by leaf signal and could
@@ -429,7 +433,12 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
 
 std::string baselineComparabilityError(const BaselineReport& baseline,
                                        std::string_view rootSelection,
-                                       const std::vector<RunOption>& runOptions) {
+                                       const std::vector<RunOption>& runOptions,
+                                       std::string_view top) {
+    if (!top.empty() && !baseline.top.empty() && baseline.top != top) {
+        return "was written with --top " + baseline.top + " but this run uses --top " +
+               std::string(top) + "; compare runs of the same --top";
+    }
     if (baseline.roots_truncated) {
         std::string how = baseline.topk > 0 ? "--topk " + std::to_string(baseline.topk) : "--topk";
         return "lists only " + std::to_string(baseline.roots.size()) + " of " +
@@ -459,6 +468,15 @@ std::string baselineComparabilityError(const BaselineReport& baseline,
 std::vector<std::string> baselineWarnings(const BaselineReport& baseline,
                                           const std::vector<RunOption>& runOptions) {
     std::vector<std::string> warnings;
+    if (baseline.tool_version != SVLENS_VERSION || baseline.version != kReportVersion) {
+        std::string by = baseline.tool_version.empty() ? "an unknown svlens version"
+                                                       : "svlens " + baseline.tool_version;
+        warnings.push_back("was written by " + by + " (report version " + baseline.version +
+                           "), not by this svlens " SVLENS_VERSION " (report version " +
+                           kReportVersion + "); cone rules can change between versions, so "
+                           "a delta can come from the tool rather than the design; "
+                           "regenerate the baseline with this version");
+    }
     std::string missing;
     for (auto& o : runOptions)
         if (!baseline.options.count(o.key))

@@ -41,25 +41,17 @@ assert d.get('total_raw_delta', -1) == 0, f'expected 0 delta, got {d}'
 echo "PASS: --baseline same input"
 
 # ============================================================
-# Test 2: --fail-on-regression with different design => exit 2
+# Test 2: a baseline of another --top module is rejected (exit 255)
 # ============================================================
-# Use alias_only (small) as baseline, simple_cone (larger) as current
 "$SVLENS_BINARY" metrics tests/sv/metrics/alias_only.sv --top alias_only -o "$OUTDIR/base_small" >/dev/null 2>&1
 set +e
 "$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/cur2" \
-  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>&1
+  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>"$OUTDIR/cur2.err"
 EXIT2=$?
 set -e
-# Different top modules => all roots are "new", regression count depends on implementation
-# Just verify baseline_diff section exists
-python3 -c "
-import json
-r = json.load(open('$OUTDIR/cur2/metrics_report.json'))
-assert 'baseline_diff' in r, 'baseline_diff section missing'
-assert 'total_raw_delta' in r['baseline_diff'], 'baseline_diff missing total_raw_delta'
-assert 'regressions' in r['baseline_diff'], 'baseline_diff missing regressions'
-" || { echo "FAIL: baseline diff section missing" >&2; exit 1; }
-echo "PASS: --fail-on-regression baseline_diff present"
+[ "$EXIT2" -eq 255 ] && grep -q -- "--top alias_only but this run uses --top simple_cone" "$OUTDIR/cur2.err" ||
+    { echo "FAIL: baseline of another --top: exit $EXIT2, $(cat "$OUTDIR/cur2.err")" >&2; exit 1; }
+echo "PASS: --baseline of another --top rejected"
 
 # ============================================================
 # Test 3: --topk limits root output

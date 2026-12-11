@@ -219,15 +219,74 @@ static BitIntervals targetBits(const slang::ast::Expression& target, slang::ast:
     return {};
 }
 
+// What controls a write: the signals its if/case conditions read, by name
+// (FFNode::capture_conditions) and by declared path, and the terms the
+// conditions whose true branch holds it imply (FFNode::load_gates).
+struct WriteControls {
+    std::vector<std::string> guards;
+    std::vector<std::string> reads;
+    std::vector<LoadGate> gates;
+};
+
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
-    std::vector<std::string> select_signals; // read by the select of a `c ? a : b` right-hand side
+    std::vector<std::string> condition_reads; // WriteControls::reads, plus a hold select
+    std::vector<LoadGate> gates;              // WriteControls::gates, plus a hold select's terms
+    bool hold = false;                        // `q <= q`: not a load
     std::string declared_path;
     int lhs_width = 0;
 };
+
+static const slang::ast::Expression& withoutConversions(const slang::ast::Expression& expr) {
+    const slang::ast::Expression* e = &expr;
+    while (e->kind == slang::ast::ExpressionKind::Conversion)
+        e = &e->as<slang::ast::ConversionExpression>().operand();
+    return *e;
+}
+
+// Declared paths of the run-time signals `expr` reads.
+static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std::string>& paths) {
+    auto add = [&paths](const slang::ast::ValueExpressionBase& named) {
+        const auto kind = named.symbol.kind;
+        if (kind == slang::ast::SymbolKind::Parameter || kind == slang::ast::SymbolKind::TypeParameter ||
+            kind == slang::ast::SymbolKind::EnumValue)
+            return;
+        auto path = named.symbol.getHierarchicalPath();
+        if (std::find(paths.begin(), paths.end(), path) == paths.end())
+            paths.push_back(std::move(path));
+    };
+    expr.visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) { add(named); },
+                                       [&](auto&, const slang::ast::HierarchicalValueExpression& named) { add(named); }));
+}
+
+// The terms a true condition implies (LoadGate): the condition itself when
+// it is a signal, each side of `&&` / `&`, and `a != b` / `a ^ b` of two
+// signals.
+static void collectLoadGates(const slang::ast::Expression& cond, std::vector<LoadGate>& gates) {
+    using EK = slang::ast::ExpressionKind;
+    const auto& e = withoutConversions(cond);
+    if (e.kind == EK::NamedValue || e.kind == EK::HierarchicalValue || e.kind == EK::MemberAccess) {
+        if (auto path = eventSignalPath(e); !path.empty())
+            gates.push_back({std::move(path), {}});
+        return;
+    }
+    if (e.kind != EK::BinaryOp)
+        return;
+    using BO = slang::ast::BinaryOperator;
+    const auto& binary = e.as<slang::ast::BinaryExpression>();
+    if (binary.op == BO::LogicalAnd || binary.op == BO::BinaryAnd) {
+        collectLoadGates(binary.left(), gates);
+        collectLoadGates(binary.right(), gates);
+    } else if (binary.op == BO::Inequality || binary.op == BO::CaseInequality || binary.op == BO::BinaryXor) {
+        auto left = eventSignalPath(withoutConversions(binary.left()));
+        auto right = eventSignalPath(withoutConversions(binary.right()));
+        if (!left.empty() && !right.empty())
+            gates.push_back({std::move(left), std::move(right)});
+    }
+}
 
 static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     return std::any_of(events.begin(), events.end(), [](const EventInfo& ev) {
@@ -237,7 +296,7 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
 
 // Collect the assignments of a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<FFAssignInfo>& assign_infos,
-                                const std::vector<std::string>& guards) {
+                                const WriteControls& controls) {
     switch (stmt.kind) {
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
@@ -253,29 +312,37 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                     lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
                 const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
                 const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                std::vector<std::string> selects;
-                const slang::ast::Expression* rhs = &assignment.right();
-                while (rhs->kind == slang::ast::ExpressionKind::Conversion)
-                    rhs = &rhs->as<slang::ast::ConversionExpression>().operand();
-                // A select between two signal-reading arms; one with a constant arm
-                // (`clr ? '0 : d`) clears rather than enables.
-                if (rhs->kind == slang::ast::ExpressionKind::ConditionalOp) {
-                    const auto& select = rhs->as<slang::ast::ConditionalExpression>();
-                    std::vector<std::string> left, right;
-                    collectReferencedSignals(select.left(), left);
-                    collectReferencedSignals(select.right(), right);
-                    if (!left.empty() && !right.empty())
-                        for (const auto& condition : select.conditions)
-                            collectReferencedSignals(*condition.expr, selects);
+                // `q <= q` holds; `q <= c ? a : q` loads `a` only when `c` holds.
+                const auto& target = withoutConversions(lhs);
+                auto isTarget = [&target](const slang::ast::Expression& expr) {
+                    const auto& e = withoutConversions(expr);
+                    return target.kind == slang::ast::ExpressionKind::NamedValue &&
+                           e.kind == slang::ast::ExpressionKind::NamedValue &&
+                           &e.as<slang::ast::NamedValueExpression>().symbol ==
+                               &target.as<slang::ast::NamedValueExpression>().symbol;
+                };
+                const auto& rhs = withoutConversions(assignment.right());
+                const bool hold = isTarget(rhs);
+                auto reads = controls.reads;
+                auto gates = controls.gates;
+                if (rhs.kind == slang::ast::ExpressionKind::ConditionalOp) {
+                    const auto& select = rhs.as<slang::ast::ConditionalExpression>();
+                    if (select.conditions.size() == 1 && !select.conditions[0].pattern &&
+                        (isTarget(select.left()) || isTarget(select.right()))) {
+                        collectReadPaths(*select.conditions[0].expr, reads);
+                        if (isTarget(select.right()))
+                            collectLoadGates(*select.conditions[0].expr, gates);
+                    }
                 }
-                splitAssignmentTargets(assignment, [&assign_infos, &guards, &selects, &memberPath, memberWidth](
-                                                       std::string lhs_name, std::vector<std::string> rhs_signals,
+                splitAssignmentTargets(assignment, [&](std::string lhs_name, std::vector<std::string> rhs_signals,
                                                        const slang::ast::Expression&, const slang::ast::Expression*) {
                     FFAssignInfo info;
                     info.lhs_name = std::move(lhs_name);
                     info.rhs_signals = std::move(rhs_signals);
-                    info.guard_signals = guards;
-                    info.select_signals = selects;
+                    info.guard_signals = controls.guards;
+                    info.condition_reads = reads;
+                    info.gates = gates;
+                    info.hold = hold;
                     info.declared_path = memberPath;
                     info.lhs_width = memberWidth;
                     assign_infos.push_back(std::move(info));
@@ -285,50 +352,58 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         }
         case slang::ast::StatementKind::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignedVars(timed.stmt, assign_infos, guards);
+            collectAssignedVars(timed.stmt, assign_infos, controls);
             break;
         }
         case slang::ast::StatementKind::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignedVars(block.body, assign_infos, guards);
+            collectAssignedVars(block.body, assign_infos, controls);
             break;
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
             for (auto* child : list.list)
                 if (child)
-                    collectAssignedVars(*child, assign_infos, guards);
+                    collectAssignedVars(*child, assign_infos, controls);
             break;
         }
         case slang::ast::StatementKind::Conditional: {
             auto& cond = stmt.as<slang::ast::ConditionalStatement>();
-            auto conditionalGuards = guards;
-            for (const auto& condition : cond.conditions)
-                collectReferencedSignals(*condition.expr, conditionalGuards);
-            collectAssignedVars(cond.ifTrue, assign_infos, conditionalGuards);
+            auto branch = controls;
+            for (const auto& condition : cond.conditions) {
+                collectReferencedSignals(*condition.expr, branch.guards);
+                collectReadPaths(*condition.expr, branch.reads);
+            }
+            auto taken = branch;
+            if (cond.conditions.size() == 1 && !cond.conditions[0].pattern)
+                collectLoadGates(*cond.conditions[0].expr, taken.gates);
+            collectAssignedVars(cond.ifTrue, assign_infos, taken);
             if (cond.ifFalse)
-                collectAssignedVars(*cond.ifFalse, assign_infos, conditionalGuards);
+                collectAssignedVars(*cond.ifFalse, assign_infos, branch);
             break;
         }
         case slang::ast::StatementKind::Case: {
             const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
-            auto caseGuards = guards;
-            collectReferencedSignals(caseStmt.expr, caseGuards);
+            auto items = controls;
+            collectReferencedSignals(caseStmt.expr, items.guards);
+            collectReadPaths(caseStmt.expr, items.reads);
             for (const auto& item : caseStmt.items)
                 for (const auto* expr : item.expressions)
-                    if (expr)
-                        collectReferencedSignals(*expr, caseGuards);
+                    if (expr) {
+                        collectReferencedSignals(*expr, items.guards);
+                        collectReadPaths(*expr, items.reads);
+                    }
             for (const auto& item : caseStmt.items)
-                collectAssignedVars(*item.stmt, assign_infos, caseGuards);
+                collectAssignedVars(*item.stmt, assign_infos, items);
             if (caseStmt.defaultCase)
-                collectAssignedVars(*caseStmt.defaultCase, assign_infos, caseGuards);
+                collectAssignedVars(*caseStmt.defaultCase, assign_infos, items);
             break;
         }
         case slang::ast::StatementKind::ForLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForLoopStatement>().body, assign_infos, guards);
+            collectAssignedVars(stmt.as<slang::ast::ForLoopStatement>().body, assign_infos, controls);
             break;
         case slang::ast::StatementKind::ForeachLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForeachLoopStatement>().body, assign_infos, guards);
+            collectAssignedVars(stmt.as<slang::ast::ForeachLoopStatement>().body, assign_infos, controls);
             break;
         default: break;
     }
@@ -1796,30 +1871,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->capture_conditions.push_back(guard);
                         }
                     }
-                    // FFNode::load_enables: the controls every signal-reading write shares,
-                    // less those of a constant write: a reset or clear, which leaves
-                    // the data loading on every other clock.
-                    std::optional<std::vector<std::string>> enables;
-                    std::vector<std::string> clears;
+                    // FFNode::load_condition_reads and load_gates, over the loads.
                     for (const auto* ai : var_infos) {
-                        if (ai->rhs_signals.empty()) {
-                            clears.insert(clears.end(), ai->guard_signals.begin(), ai->guard_signals.end());
+                        if (ai->rhs_signals.empty() || ai->hold)
                             continue;
-                        }
-                        auto controls = ai->guard_signals;
-                        controls.insert(controls.end(), ai->select_signals.begin(), ai->select_signals.end());
-                        if (!enables)
-                            enables = std::move(controls);
-                        else
-                            std::erase_if(*enables, [&](const std::string& signal) {
-                                return std::find(controls.begin(), controls.end(), signal) == controls.end();
-                            });
-                    }
-                    if (enables) {
-                        std::erase_if(*enables, [&](const std::string& signal) {
-                            return std::find(clears.begin(), clears.end(), signal) != clears.end();
-                        });
-                        ff->load_enables = std::move(*enables);
+                        ff->load_gates.push_back(ai->gates);
+                        for (const auto& path : ai->condition_reads)
+                            if (std::find(ff->load_condition_reads.begin(), ff->load_condition_reads.end(), path) ==
+                                ff->load_condition_reads.end())
+                                ff->load_condition_reads.push_back(path);
                     }
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF

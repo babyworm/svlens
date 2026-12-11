@@ -144,6 +144,22 @@ file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
 run en_clear 1 --top en_capture_clear "$SR" -o "$W/en_clr" --format json -q
 has en_clear out "[Ac_cdc01] en_capture_clear.data_a"
 file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
+# The synchronized enable must gate every load, and every other term of the
+# load condition must be a destination-domain flop: OR-ed terms, an
+# active-low use, a select whose arms both load the data, a third-domain
+# term through a net, and a generate-scope net that shadows the synchronized
+# name stay VIOLATIONs.
+for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed; do
+    run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
+    has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
+    file_lacks "$W/$top/cdc_report.json" "mux_sync"
+done
+# An edge-detected enable, and a generate block reading the module's
+# synchronized enable, still qualify.
+for top in en_pulse en_in_generate; do
+    run "$top" 0 --top "$top" "$SR" -o "$W/$top" --format json --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
+done
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

@@ -463,6 +463,14 @@ void SyncVerifier::analyze() {
             ambiguous_ff_paths_.insert(ff->hier_path);
         ff_by_path_[ff->hier_path] = ff.get();
     }
+    ff_by_declared_path_.clear();
+    for (auto& ff : ff_nodes_) {
+        if (ff->declared_path.empty())
+            continue;
+        const auto [it, inserted] = ff_by_declared_path_.emplace(ff->declared_path, ff.get());
+        if (!inserted)
+            it->second = nullptr;
+    }
     edges_from_.clear();
     for (auto& edge : edges_) {
         if (edge.source) {
@@ -970,14 +978,17 @@ void SyncVerifier::detectPulseSyncPattern() {
 }
 
 void SyncVerifier::detectSyncedEnableCapture() {
-    // An unsynchronized data crossing whose destination loads only under an
-    // enable (FFNode::load_enables) read from a later stage of a recognized
-    // synchronizer chain, which carries a signal from the data's own source
-    // domain into the destination domain, is a MUX synchronizer: the
-    // protocol holds the data while the enable crosses, and the enable's own
-    // crossing carries the stage requirement. An enable from another domain,
-    // the chain's first (metastable) stage, and any enable signal read from
-    // a flop outside the destination domain leave the VIOLATION.
+    // An unsynchronized data crossing whose destination loads only while a
+    // later stage of a recognized synchronizer chain, carrying a signal from
+    // the data's own source domain into the destination domain, is true
+    // (FFNode::load_gates), or on an edge of it (`s != t`, t the stage after
+    // s), is a MUX synchronizer: the protocol holds the data while the
+    // enable crosses, and the enable's own crossing carries the stage
+    // requirement. Every other signal the load conditions read must be a
+    // flop of the destination domain (the destination's own asynchronous
+    // reset aside): one from another domain, or a net or port svlens cannot
+    // place, may load some bits and not others. Anything else, including the
+    // chain's first (metastable) stage, leaves the VIOLATION.
 
     // Chain stages after the first, with the chain's source domain (nullptr
     // when two chains from different domains share a stage).
@@ -996,27 +1007,9 @@ void SyncVerifier::detectSyncedEnableCapture() {
                 it->second = nullptr;
         }
     }
-
-    // The flop path a load-enable signal names, searched from the
-    // destination's scope up to its module, as detectClockAsData resolves
-    // clock nets.
-    // shortcut: an enable reaching the flop through a port or a net is not
-    // followed, so such a capture stays a VIOLATION; follow connectivity's
-    // wire/port maps if that shows up in real designs.
-    auto resolve = [this](const FFNode& ff, const std::string& name) -> std::optional<std::string> {
-        const auto last_dot = ff.hier_path.rfind('.');
-        if (last_dot == std::string::npos)
-            return std::nullopt;
-        std::string scope = ff.hier_path.substr(0, last_dot);
-        const std::string& module_scope = ff.module_path.empty() ? scope : ff.module_path;
-        while (true) {
-            if (ff_by_path_.contains(scope + "." + name))
-                return scope + "." + name;
-            const auto dot = scope.rfind('.');
-            if (scope == module_scope || dot == std::string::npos)
-                return std::nullopt;
-            scope.resize(dot);
-        }
+    auto flopAt = [this](const std::string& path) -> const FFNode* {
+        const auto it = ff_by_declared_path_.find(path);
+        return it == ff_by_declared_path_.end() ? nullptr : it->second;
     };
 
     for (auto& c : crossings_) {
@@ -1026,24 +1019,42 @@ void SyncVerifier::detectSyncedEnableCapture() {
         const auto dest = ff_by_path_.find(c.dest_signal);
         if (dest == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.dest_signal))
             continue;
+        const FFNode& ff = *dest->second;
+        if (ff.load_gates.empty())
+            continue;
+        const bool local = std::all_of(ff.load_condition_reads.begin(), ff.load_condition_reads.end(),
+                                       [&](const std::string& path) {
+                                           if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
+                                               return true;
+                                           const FFNode* signal = flopAt(path);
+                                           return signal && signal->domain &&
+                                                  signal->domain->isSameDomain(*c.dest_domain);
+                                       });
+        if (!local)
+            continue;
+        auto synced = [&](const FFNode* stage) {
+            const auto it = stage ? synced_stage_source.find(stage) : synced_stage_source.end();
+            return it != synced_stage_source.end() && it->second && it->second->isSameDomain(*c.source_domain);
+        };
         const FFNode* enable = nullptr;
-        bool foreign = false;
-        for (const auto& name : dest->second->load_enables) {
-            const auto path = resolve(*dest->second, name);
-            if (!path)
-                continue; // a port or net, such as a reset input
-            const FFNode* signal = ff_by_path_.at(*path);
-            if (ambiguous_ff_paths_.contains(*path) || !signal->domain ||
-                !signal->domain->isSameDomain(*c.dest_domain)) {
-                foreign = true;
-                break;
-            }
-            const auto stage = synced_stage_source.find(signal);
-            if (!enable && stage != synced_stage_source.end() && stage->second &&
-                stage->second->isSameDomain(*c.source_domain))
-                enable = signal;
-        }
-        if (foreign || !enable)
+        const bool gated = std::all_of(ff.load_gates.begin(), ff.load_gates.end(), [&](const auto& gates) {
+            return std::any_of(gates.begin(), gates.end(), [&](const LoadGate& gate) {
+                const FFNode* stage = flopAt(gate.signal);
+                if (!gate.partner.empty()) {
+                    const FFNode* other = flopAt(gate.partner);
+                    if (other && stage && findNextFF(other) == stage)
+                        std::swap(stage, other);
+                    if (!other || !stage || findNextFF(stage) != other)
+                        return false;
+                }
+                if (!synced(stage))
+                    return false;
+                if (!enable)
+                    enable = stage;
+                return true;
+            });
+        });
+        if (!gated)
             continue;
         c.sync_type = SyncType::MuxSync;
         c.sync_stages.reset();

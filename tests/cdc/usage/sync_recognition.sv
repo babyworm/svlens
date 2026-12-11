@@ -91,3 +91,87 @@ module en_capture_clear (input logic clk_a, clk_b, c_in, input logic [7:0] d_in,
     always_ff @(posedge clk_b) begin clr_s1 <= clr_a; clr_s2 <= clr_s1; end
     always_ff @(posedge clk_b) if (clr_s2) dout <= '0; else dout <= data_a;
 endmodule
+
+// The enable must gate every load: OR-ed with an input port or a local
+// free-running flop, active low, or a select whose two arms both load the
+// data, it does not, and the crossing stays a VIOLATION.
+module en_or_port (input logic clk_a, clk_b, v_in, force_ld, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (v_s2 || force_ld) dout <= data_a;
+endmodule
+
+module en_or_tick (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, tick;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; tick <= ~tick; end
+    always_ff @(posedge clk_b) if (v_s2 || tick) dout <= data_a;
+endmodule
+
+module en_active_low (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) if (!v_s2) dout <= data_a;
+endmodule
+
+module en_select_both (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    always_ff @(posedge clk_b) dout <= v_s2 ? data_a : data_a + 8'd1;
+endmodule
+
+// An edge-detected enable (v_s2 & ~v_s3) gates every load: INFO mux_sync.
+module en_pulse (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, v_s3;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
+    always_ff @(posedge clk_b) if (v_s2 & ~v_s3) dout <= data_a;
+endmodule
+
+// A third-domain term reaching the enable through a net is not a
+// destination-domain flop: the crossing stays a VIOLATION.
+module en_net_third_domain (input logic clk_a, clk_b, clk_c, v_in, e_in, input logic [7:0] d_in,
+                            output logic [7:0] dout);
+    logic v_a, v_s1, v_s2, en_c, en_x;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_c) en_c <= e_in;
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    assign en_x = en_c;
+    always_ff @(posedge clk_b) if (v_s2 && en_x) dout <= data_a;
+endmodule
+
+// The enable a generate block reads is the one it declares (a raw copy of
+// v_a), not the module's synchronized v_s2 of the same name.
+module en_shadowed (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout,
+                    output logic vo);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    assign vo = v_s2;
+    if (1) begin : g
+        logic v_s2;
+        assign v_s2 = v_a;
+        always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    end
+endmodule
+
+// A generate block reading the module's synchronized v_s2: INFO mux_sync.
+module en_in_generate (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
+    logic v_a, v_s1, v_s2;
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
+    if (1) begin : g
+        always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
+    end
+endmodule

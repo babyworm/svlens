@@ -114,6 +114,14 @@ struct SignalLevel {
 };
 
 // ─── Flip-flop node in connectivity graph ───
+// A term that is true whenever a flop loads (FFNode::load_gates): the
+// signal `signal` is non-zero, or, with `partner`, `signal != partner` (or
+// `signal ^ partner`). Both by declared path.
+struct LoadGate {
+    std::string signal;
+    std::string partner;
+};
+
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
     ClockDomain* domain;
@@ -142,13 +150,17 @@ struct FFNode {
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;
-    // Signals that control every write of this FF that reads a signal: read
-    // by the if/case conditions around the write or by the select of a
-    // `c ? a : b` right-hand side whose arms both read a signal. A condition
-    // that also guards a constant write of the FF is a reset or clear, not an
-    // enable, and is left out. Empty when some such write is unconditional.
-    // Which value of the condition loads is not tracked.
-    std::vector<std::string> load_enables;
+    // The loads of this FF: its writes that read a signal other than the FF
+    // itself (a constant write or a plain hold is not a load).
+    // load_condition_reads: declared paths of every signal read by the
+    // if/case conditions around a load, or by the select of a `c ? a : q`
+    // hold on its right-hand side.
+    // load_gates: per load, the terms that are true whenever it happens: the
+    // condition of each if whose true branch holds the load, and the select
+    // of a `c ? a : q` hold, split at `&&` / `&` (LoadGate). An else branch,
+    // a case item, `||` or `!` gives none. Empty when the FF has no load.
+    std::vector<std::string> load_condition_reads;
+    std::vector<std::vector<LoadGate>> load_gates;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;

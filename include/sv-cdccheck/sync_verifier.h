@@ -149,6 +149,9 @@ private:
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;
     std::unordered_set<std::string> ambiguous_ff_paths_;
+    /// The flop a declared path (FFNode::declared_path) names, or nullptr
+    /// when no flop or several flops have it.
+    std::unordered_map<std::string, const FFNode*> ff_by_declared_path_;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> edges_from_;
 };
 

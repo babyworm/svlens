@@ -383,6 +383,23 @@ run_in "$T/src" a.sv --top width_lit_bad --convention "$LOWRISC" --format json -
     --diff old_format.json --fail-on none --fail-on-diff
 [ "$RC" -eq 0 ] || fail "1.0 baseline: --fail-on-diff exit $RC, want 0: $(cat "$T/out")"
 grep -qF "Diff: connections +0 -0 ~0, issues +0 -0" "$T/out" || fail "1.0 baseline: $(cat "$T/out")"
+# ... but a --user-rules finding on the same port is not that built-in finding.
+printf 'module fptop(input logic Data_i, output logic o_q);\n  assign o_q = Data_i;\nendmodule\n' >"$T/fp.sv"
+printf 'checkers:\n  - id: PORT-UP\n    description: no uppercase port names\n    target: port\n    forbidden: ".*[A-Z].*"\n    severity: info\n' \
+    >"$T/port_up.yaml"
+run "$T/fp.sv" --top fptop --check-convention --format json -o "$T/fp_base" -q
+python3 - "$T/fp_base/connect_report.json" <<'PY2'
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["version"] = "1.0"
+assert [i["rule_id"] for i in r["issues"]] == ["input_naming"], r["issues"]
+for i in r["issues"]:
+    i.pop("rule_id")
+json.dump(r, open(sys.argv[1], "w"))
+PY2
+run "$T/fp.sv" --top fptop --user-rules "$T/port_up.yaml" --format json -o "$T/fp_cur" -q \
+    --diff "$T/fp_base/connect_report.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 1 ] || fail "1.0 baseline vs user rule: --fail-on-diff exit $RC, want 1: $(cat "$T/out")"
 
 # --- the convention file decides which style rules run (conn-06) -----------
 cat >"$T/legacy.sv" <<'SV'

@@ -330,8 +330,9 @@ above a finding or running from another directory is therefore not a change.
   `rule_id` on every built-in `CONVENTION` finding; and a source-text
   finding's `port` is `<file>:<line>`. `--diff` still reads a `1.0`
   baseline: its built-in `CONVENTION` findings, which have no `rule_id`,
-  pair with the current findings on the other fields, so an unchanged
-  design shows no change.
+  pair with a current built-in finding with the same `detail` and the same
+  other fields, so an unchanged design shows no change. A `--user-rules`
+  finding, or another built-in rule, on the same port is still a change.
 - `1.0` -- the Phase 1B contract.
 
 ## Out of scope for Phase 1B freeze

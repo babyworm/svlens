@@ -1,5 +1,7 @@
 #include "GraphDiff.h"
 
+#include "ConventionChecker.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <map>
@@ -93,9 +95,15 @@ std::string messageWithoutLocator(const DiffIssue& issue) {
 
 // A report-format 1.0 baseline has no rule_id on built-in CONVENTION
 // findings. In the legacy pass such a baseline finding pairs with a current
-// CONVENTION finding whatever its rule id; `isCurrent` says which side.
+// built-in one (never a --user-rules finding) with the same detail, which
+// built-in rules kept across versions; `isCurrent` says which side.
 bool legacyRuleIdCandidate(const DiffIssue& issue, bool isCurrent) {
-    return issue.type == "CONVENTION" && issue.ruleId.empty() != isCurrent;
+    if (issue.type != "CONVENTION")
+        return false;
+    if (!isCurrent)
+        return issue.ruleId.empty();
+    const auto& builtIn = conventionRuleIds();
+    return std::find(builtIn.begin(), builtIn.end(), issue.ruleId) != builtIn.end();
 }
 
 struct Matcher {
@@ -107,7 +115,7 @@ struct Matcher {
     // Port-anchored findings: same `key()`, exact detail first so
     // duplicates on one port are paired precisely. With `legacyRuleId`,
     // only a 1.0 baseline's rule-less CONVENTION findings, by key without
-    // rule id.
+    // rule id and with the same detail only.
     void pairByKey(bool legacyRuleId) {
         auto keyOf = [&](const DiffIssue& issue) {
             if (!legacyRuleId)
@@ -121,6 +129,8 @@ struct Matcher {
             if (!baseline[b].fileAnchored() && (!legacyRuleId || legacyRuleIdCandidate(baseline[b], false)))
                 baseByKey.emplace(baseline[b].key(), b);
         for (bool requireSameDetail : {true, false}) {
+            if (legacyRuleId && !requireSameDetail)
+                break;
             for (size_t c = 0; c < current.size(); ++c) {
                 if (currUsed[c] || current[c].fileAnchored() ||
                     (legacyRuleId && !legacyRuleIdCandidate(current[c], true)))

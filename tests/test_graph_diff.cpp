@@ -305,6 +305,20 @@ TEST_CASE("GraphDiff: a 1.0 baseline's built-in CONVENTION findings without rule
     baseline.issues.push_back(convention("itop.u_x", "instance_prefix", "instance 'u_x' ..."));
     CHECK(computeDiff(baseline, current).empty());
 
+    // Only a built-in rule id with the same detail: a --user-rules finding
+    // on the same port, or another built-in finding there, is a change.
+    DiffInput legacy, now;
+    legacy.issues.push_back(convention("fptop.Data_i", "", "input port 'Data_i' does not follow naming convention"));
+    now.issues.push_back(convention("fptop.Data_i", "PORT-UP", "no uppercase port names: Data_i"));
+    auto userRule = computeDiff(legacy, now);
+    CHECK(userRule.issuesAdded.size() == 1);
+    CHECK(userRule.issuesResolved.size() == 1);
+    legacy.issues = {convention("fptop.Data_i", "", "port 'Data_i' is not lowercase")};
+    now.issues = {convention("fptop.Data_i", "input_naming", "input port 'Data_i' does not follow naming convention")};
+    auto otherBuiltIn = computeDiff(legacy, now);
+    CHECK(otherBuiltIn.issuesAdded.size() == 1);
+    CHECK(otherBuiltIn.issuesResolved.size() == 1);
+
     // Only CONVENTION findings get the wildcard.
     DiffInput other, otherNow;
     auto user = diffIssue("USR_RULE", "itop.u_y", "user rule");

@@ -42,7 +42,8 @@ struct DiffIssue {
     // a reworded message does not read as resolved-plus-new; a width change
     // shows on the connection, and a severity change is resolved-plus-new.
     // A baseline CONVENTION finding without rule id (report format 1.0)
-    // pairs on the other fields once exact keys are exhausted.
+    // pairs with a current built-in convention finding with the same detail
+    // on the other fields, once exact keys are exhausted.
     std::string key() const;
 
     // True for findings anchored to source text rather than to a port:

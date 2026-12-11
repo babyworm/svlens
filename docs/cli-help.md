@@ -480,6 +480,19 @@ cover the prefix-or-suffix contract of input and output ports
 `--user-rules` finding has the checker's `id`. A waiver `type` and an inline `// svlens: waive <rule_id>`
 accept these ids.
 
+### --trace
+
+`--trace <glob>` prints, on stdout, the fan-out of the matching ports
+(connections they drive, then onward) and their fan-in. Each hop is
+indented under the hop that reached it. When a trace reaches an input of an
+instance, it continues only with the outputs that can depend on that input
+through the instance's assigns, always blocks (clocked or not) and child
+instances; the fan-in does the same in reverse. An output whose dependence
+svlens cannot work out is always followed: one that reads a hierarchical or
+interface reference, calls a user function or task, or has a signal with no
+driver in its cone, and every output of an instance that contains a gate
+primitive or an instance array.
+
 ### --check-synth
 
 `--check-synth` reports `SYNTH_RISK` issues for inferred latches, at two

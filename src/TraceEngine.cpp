@@ -1,7 +1,9 @@
 #include "TraceEngine.h"
 #include "GlobUtil.h"
 
+#include <algorithm>
 #include <fmt/core.h>
+#include <optional>
 #include <queue>
 #include <sstream>
 #include <unordered_set>
@@ -18,76 +20,78 @@ TraceEngine::TraceEngine(const ConnectionGraph& graph) : graph_(graph) {
 
 std::vector<TraceHop> TraceEngine::traceFanOut(const std::string& portPattern,
                                                 int maxDepth) const {
-    std::vector<TraceHop> result;
-    std::unordered_set<std::string> visited;
-    std::queue<std::pair<std::string, int>> frontier;
-
-    // Seed: find all connections where source.fullPath() matches the pattern
-    for (const auto& conn : graph_.connections) {
-        if (globMatch(portPattern, conn.source.fullPath())) {
-            std::string key = conn.source.fullPath() + "->" + conn.dest.fullPath();
-            if (visited.insert(key).second) {
-                result.push_back({conn, 0});
-                frontier.push({conn.dest.instancePath, 1});
-            }
-        }
-    }
-
-    // BFS expansion using forward index
-    while (!frontier.empty()) {
-        auto [instancePath, depth] = frontier.front();
-        frontier.pop();
-        if (depth > maxDepth) continue;
-
-        auto it = fwdIndex_.find(instancePath);
-        if (it == fwdIndex_.end()) continue;
-        for (const auto* conn : it->second) {
-            std::string key = conn->source.fullPath() + "->" + conn->dest.fullPath();
-            if (visited.insert(key).second) {
-                result.push_back({*conn, depth});
-                frontier.push({conn->dest.instancePath, depth + 1});
-            }
-        }
-    }
-
-    return result;
+    return trace(portPattern, maxDepth, true);
 }
 
 std::vector<TraceHop> TraceEngine::traceFanIn(const std::string& portPattern,
                                                int maxDepth) const {
-    std::vector<TraceHop> result;
+    return trace(portPattern, maxDepth, false);
+}
+
+// Breadth-first from every connection whose near end (source for fan-out,
+// dest for fan-in) matches the pattern; through an instance, continue only
+// with the ports whose dependence on the port reached is possible. The hops
+// come back in pre-order, each right after the hop that reached it, so
+// formatTrace's indentation shows the real parent.
+std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int maxDepth, bool fanOut) const {
+    const auto& index = fanOut ? fwdIndex_ : revIndex_;
+    auto nearEnd = [fanOut](const Connection& c) -> const PortInfo& { return fanOut ? c.source : c.dest; };
+    auto farEnd = [fanOut](const Connection& c) -> const PortInfo& { return fanOut ? c.dest : c.source; };
+    // Unknown dependence (no entry) is followed; a known one only if it lists the input.
+    auto mayDepend = [this](const PortInfo& output, const PortInfo& input) {
+        const auto known = graph_.portDependencies.find(output.fullPath());
+        return known == graph_.portDependencies.end() ||
+               std::find(known->second.begin(), known->second.end(), input.fullPath()) != known->second.end();
+    };
+
+    std::vector<TraceHop> hops;
+    std::vector<std::vector<size_t>> children;
+    std::vector<size_t> roots;
     std::unordered_set<std::string> visited;
-    std::queue<std::pair<std::string, int>> frontier;
+    struct Step {
+        const PortInfo* reached; // far end of the hop, inside the next instance
+        int depth;
+        size_t hop;
+    };
+    std::queue<Step> frontier;
+    auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent) {
+        if (!visited.insert(conn.source.fullPath() + "->" + conn.dest.fullPath()).second)
+            return;
+        hops.push_back({conn, depth});
+        children.emplace_back();
+        (parent ? children[*parent] : roots).push_back(hops.size() - 1);
+        frontier.push({&farEnd(conn), depth + 1, hops.size() - 1});
+    };
 
-    // Seed: find all connections where dest.fullPath() matches the pattern
-    for (const auto& conn : graph_.connections) {
-        if (globMatch(portPattern, conn.dest.fullPath())) {
-            std::string key = conn.source.fullPath() + "->" + conn.dest.fullPath();
-            if (visited.insert(key).second) {
-                result.push_back({conn, 0});
-                frontier.push({conn.source.instancePath, 1});
-            }
-        }
-    }
+    for (const auto& conn : graph_.connections)
+        if (globMatch(portPattern, nearEnd(conn).fullPath()))
+            add(conn, 0, std::nullopt);
 
-    // BFS expansion using reverse index
     while (!frontier.empty()) {
-        auto [instancePath, depth] = frontier.front();
+        const auto [reached, depth, hop] = frontier.front();
         frontier.pop();
-        if (depth > maxDepth) continue;
-
-        auto it = revIndex_.find(instancePath);
-        if (it == revIndex_.end()) continue;
+        if (depth > maxDepth)
+            continue;
+        auto it = index.find(reached->instancePath);
+        if (it == index.end())
+            continue;
         for (const auto* conn : it->second) {
-            std::string key = conn->source.fullPath() + "->" + conn->dest.fullPath();
-            if (visited.insert(key).second) {
-                result.push_back({*conn, depth});
-                frontier.push({conn->source.instancePath, depth + 1});
-            }
+            const auto& next = nearEnd(*conn);
+            if (fanOut ? mayDepend(next, *reached) : mayDepend(*reached, next))
+                add(*conn, depth, hop);
         }
     }
 
-    return result;
+    std::vector<TraceHop> ordered;
+    ordered.reserve(hops.size());
+    std::vector<size_t> stack(roots.rbegin(), roots.rend());
+    while (!stack.empty()) {
+        const auto hop = stack.back();
+        stack.pop_back();
+        ordered.push_back(hops[hop]);
+        stack.insert(stack.end(), children[hop].rbegin(), children[hop].rend());
+    }
+    return ordered;
 }
 
 std::string TraceEngine::formatTrace(const std::vector<TraceHop>& hops,

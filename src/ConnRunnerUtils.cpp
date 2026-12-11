@@ -85,6 +85,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
+    extractor.setRecordPortDependencies(!opts.traceSignal.empty());
     graph = extractor.extract();
 
     if (graph.allPorts.empty())

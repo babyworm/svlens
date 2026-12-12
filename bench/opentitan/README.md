@@ -120,6 +120,20 @@ rows were checked against OTBN, CSRNG and Ibex RTL. All 20 sampled
 paths are confirmed. The 39 positive and seven negative checks pass.
 The four designs retain the same connection findings and CDC reports.
 
+Expanding runtime selects and tracing index controls brings the SoC to
+158,313 connection rows and 25,247 bit-flow gaps. All four designs keep
+their previous connection findings. The sample retains 18 rows. The two
+new control paths were checked against Ibex counter selection and the
+pinmux wakeup filter input. All 20 sampled paths are confirmed.
+
+The SoC CDC report grows from 57,415 to 58,380 crossings (55,905 violations,
+2,207 cautions and 268 informational rows). These are structural candidates
+under inferred clocks. The other three CDC reports are unchanged. All six
+reference paths remain present. The separate root-domain probes match
+three of six pairs, down from four. The prior Main-to-USB match assigned
+the USBDEV RAM's A port to the B port clock. The A port uses the IO clock
+and the B port uses USB (`usbdev.sv:702-718`, `prim_generic_ram_2p.sv:65-90`).
+
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
 `logic` sibling-instance port pairs (up to 4,096 bits) sharing one named net with exactly one
@@ -182,7 +196,7 @@ all emitted assert labels and JSON IDs, and identical crossing classifications
 between primary and SVA runs. AES pins the unbuffered destination-to-source
 data-hold contract; the SoC pins a 2FF transfer, the same crossing's secondary
 FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
-and a source-to-destination data-hold contract (6/6 references). All 399 SoC
+and a source-to-destination data-hold contract (6/6 references). All 865 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
 ## Quick Start

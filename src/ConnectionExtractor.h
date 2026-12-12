@@ -71,8 +71,13 @@ private:
         uint64_t storageOffset = 0; // unpacked element offset for driver coverage only
     };
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
-                                                     uint32_t portWidth,
-                                                     std::vector<WireRange>* dynamicCandidates = nullptr);
+                                                     uint32_t portWidth);
+    struct Candidate {
+        WireRange wire;
+        uint32_t offset = 0;
+        uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
+    };
+    static std::vector<Candidate> runtimeRanges(const slang::ast::Expression& expr, const std::string& scopePath);
     struct BitFlowLink {
         WireRange source;
         WireRange dest;
@@ -83,6 +88,7 @@ private:
         bool interesting = false; // positional flow to surface, including exact procedural copies
         const slang::ast::Symbol* sourceSymbol = nullptr;
         const slang::ast::Symbol* destSymbol = nullptr;
+        bool runtimeRead = false;
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
@@ -183,11 +189,13 @@ private:
         std::optional<int64_t> portRight;
         ConnectionKind kind = ConnectionKind::Direct;
         const slang::ast::Expression* actual = nullptr;
+        bool selector = false;
         bool implicitExtension() const;
         uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
     bool bindParts(const slang::ast::Expression& expr, const std::string& scopePath, const PortInfo& port,
                    uint32_t offset, std::vector<RangeBinding>& bindings);
+    std::vector<std::pair<std::string, WireRange>> selectorTargets_;
     std::vector<RangeBinding> rangeBindings_;
     std::vector<RangeBinding> captureInputs_;
     std::vector<BitFlowLink> bitFlowLinks_;

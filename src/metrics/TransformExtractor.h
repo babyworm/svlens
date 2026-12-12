@@ -79,7 +79,8 @@ private:
         std::string loc;
         bool blocking = true; // '=' (visible to later reads) vs '<='
     };
-    using ProcState = std::map<std::string, ProcTarget>; // by target.canonical()
+    // Fixed targets use their canonical name, dynamic writes use a distinct key per write.
+    using ProcState = std::map<std::string, ProcTarget>;
 
     struct ProcContext {
         bool sequential = false;  // always_ff: '<=' targets are registers
@@ -150,6 +151,8 @@ private:
     std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call,
                                            const std::string& instPath, std::string& why,
                                            std::string& kind);
+    void assignOperand(const slang::ast::Expression& lhs, ValueRef value, const std::string& instPath,
+                       const std::string& loc, bool blocking);
     void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
                       const std::string& loc, bool blocking);
     // The value `entry`'s target keeps on a path that does not assign it,

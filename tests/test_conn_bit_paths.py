@@ -9,6 +9,8 @@ BINARY = Path(sys.argv[1]).resolve()
 PRELUDE = """typedef struct packed {logic [3:0] hi, lo;} pair_t;
 module src #(parameter W=1)(output wire [W-1:0] d); assign d='1; endmodule
 module sink(input wire [7:0] d); endmodule
+module tiny(input wire d); endmodule
+module relay(input wire [1:0] a, output wire [1:0] b); assign b=a; endmodule
 """
 
 
@@ -155,7 +157,127 @@ def register_cases():
     path(start + "logic [7:0] init=s; sink k(init);", set(), [])
 
 
+def dynamic_cases():
+    # Each output bit of a variable slice can be fed by several data bits.
+    # The index controls the mux, so it must not appear as a data lane.
+    def probe(body, lanes, missing=(), endpoint="k.d", control=True):
+        report = run("module probe; " + body + " endmodule")
+        actual = set()
+        selectors = set()
+        for c in report["connections"]:
+            if not c["dest"].startswith("probe.k.") or c["source"].startswith("probe.m."):
+                continue
+            assert c["kind"] == "approximate", c
+            source = c["source"].split(".")[1]
+            if source == "sel":
+                assert "source_bits" not in c and "dest_bits" not in c, c
+                selectors.add(source)
+                continue
+            assert source == "u", (body, c)
+            if "source_bits" in c:
+                src, dst = c["source_bits"], c["dest_bits"]
+                assert src["high"] - src["low"] == dst["high"] - dst["low"], c
+                actual.update((src["low"] + i, dst["low"] + i)
+                              for i in range(src["high"] - src["low"] + 1))
+        assert actual == lanes, (body, actual, lanes)
+        assert bool(selectors) == control, (body, selectors)
+        assert gaps(report) == ({"probe." + endpoint: set(missing)} if missing else {}), (body, report["issues"])
+
+    prefix = ("wire [1:0] i; src #(2) sel(i); wire pair_t s; src #(4) u(s.lo); "
+              "src #(4) other(s.hi); ")
+    single = {(j, 0) for j in range(4)}
+    for expr, lanes in (("s.lo[i]", single),
+                        ("s.lo[i+:2]", single | {(j+1, 1) for j in range(3)}),
+                        ("s.lo[i-:2]", {(j, 1) for j in range(4)} | {(j, 0) for j in range(3)})):
+        width = 1 if expr == "s.lo[i]" else 2
+        probe(prefix + f"sink k({{{8-width}'b0,{expr}}});", lanes)
+        probe(prefix + f"wire [{width-1}:0] v={expr}; sink k({{{8-width}'b0,v}});", lanes)
+    probe("wire [1:0] i; src #(2) sel(i); wire [7:0] x; src #(8) u(x); "
+          "sink k({7'b0,x[i]});", single)
+    probe("wire [1:0] i; src #(2) sel(i); wire [0:7] x; src #(8) u(x); "
+          "sink k({7'b0,x[i]});", {(7-j, 0) for j in range(4)})
+
+    # A two-bit index cannot select the high field, even when the whole
+    # struct is subsequently forwarded. Reversing the slice swaps bit roles.
+    start = "wire [1:0] i; src #(2) sel(i); pair_t s; "
+    probe(start + "wire d; src u(d); always_comb s.lo[i]=d; wire [7:0] y=s; sink k(y);",
+          {(0, j) for j in range(4)}, range(4, 8))
+    probe(start + "wire [1:0] d; src #(2) u(d); always_comb s.hi[i+:2]=d; sink k(s);",
+          {(0, j+4) for j in range(4)} | {(1, j+5) for j in range(3)}, range(4))
+    probe(start + "wire d; src u(d); always_comb s[i]=d; sink k(s);",
+          {(0, j) for j in range(4)}, range(4, 8))
+    probe(start + "wire d; logic clk; src u(d); always_ff @(posedge clk) s.lo[i]<=d; sink k(s);",
+          set(), range(4, 8), control=False)
+
+    # A possible driver on one lane prevents a definite error. Other lanes
+    # of the same array element can still be undriven for every selection.
+    for decl in ("pair_t [1:0] bank;", "pair_t bank[0:1];"):
+        start = ("wire i; src sel(i); " + decl + " src #(4) other(bank[0].hi); "
+                 "src #(2) u(bank[1].lo[1:0]);")
+        lanes = {(0, 0), (1, 1)}
+        probe(start + "sink k({4'b0,bank[i].lo});", lanes, [2, 3])
+        probe(start + "wire [3:0] v=bank[i].lo; sink k({4'b0,v});", lanes, [2, 3])
+        probe(start + "logic clk; logic [7:0] q; always_ff @(posedge clk) q<=bank[i]; sink k(q);",
+              set(), [2, 3], endpoint="q", control=False)
+    probe("wire [1:0] i; src #(2) sel(i); wire [7:0] x; src #(4) other(x[7:4]); "
+          "sink k({7'b0,x[i]});", set(), [0])
+
+    probe(prefix + "wire [1:0] v; relay m(s.lo[i+:2],v); sink k({6'b0,v});",
+          single | {(j+1, 1) for j in range(3)})
+
+    probe("wire i; src sel(i); wire [7:0] x; src #(8) u(x); "
+          "sink k({4'b0,x[i*4+:4]});", {(j, j % 4) for j in range(8)})
+    probe("wire [1:0] i; src #(2) sel(i); wire [7:0] x; src #(8) u(x); "
+          "sink k({6'b0,x[(i*2)+1-:2]});", {(j, j % 2) for j in range(8)})
+
+    # An unconstrained wildcard must not reintroduce the upper four bits.
+    start = "wire [1:0] i; src #(2) sel(i); wire [7:0] x; src #(4) u(x[3:0]); src #(4) other(x[7:4]); "
+    probe(start + "tiny k(x[i]);", single)
+    probe(start + "logic v; always_comb v=x[i]; tiny k(v);", single)
+    probe(start + "wire [1:0] addr; assign addr[0]=i[1]; assign addr[1]=i[0]; "
+          "wire v=x[addr]; tiny k(v);", single)
+
+    probe("wire pair_t fields; src #(8) sel(fields); wire [7:0] x; src #(8) u(x); "
+          "tiny k(x[fields.lo[1:0]]);", single)
+
+    # Even when the candidate expansion is too large, both the data and
+    # the index are real dependencies.
+    wide = run("module probe; wire [12:0] i; src #(13) sel(i); wire [8191:0] x; "
+               "src #(8192) u(x); tiny k(x[i]); endmodule")
+    assert {(c["source"].split(".")[1], c["kind"]) for c in wide["connections"]} == {
+        ("sel", "approximate"), ("u", "approximate")
+    }, wide["connections"]
+
+
+def dynamic_masks():
+    # The four output bits select between two nibbles. A result bit has
+    # no possible driver exactly when both corresponding input bits lack one.
+    modules = []
+    missing = {}
+    for mask in range(256):
+        body = ["wire [7:0] data;", "wire [1:0][3:0] bank=data;"]
+        for bit in range(8):
+            if mask & (1 << bit):
+                body.append(f"src u{bit}(data[{bit}]);")
+        body += ["wire [3:0] v=bank[i];", "sink direct_in({4'b0,bank[i]});",
+                 "sink copied({4'b0,v});", "logic [3:0] q; always_ff @(posedge clk) q<=bank[i];",
+                 "sink after_ff({4'b0,q});"]
+        modules.append(f"module m{mask}(input wire i, clk); " + " ".join(body) + " endmodule")
+        bits = {bit for bit in range(4) if not mask & (0x11 << bit)}
+        if bits:
+            for endpoint in ("direct_in.d", "copied.d", "q"):
+                missing[f"probe.m{mask}.{endpoint}"] = bits
+    modules.append("module probe(input wire i,clk); "
+                   + " ".join(f"m{n} m{n}(i,clk);" for n in range(256)) + " endmodule")
+    report = run("\n".join(modules))
+    assert gaps(report) == missing
+    for c in report["connections"]:
+        assert ".after_ff." not in c["dest"], c
+
+
 if __name__ == "__main__":
+    dynamic_masks()
+    dynamic_cases()
     register_cases()
     comb_cases()
     array_cases()

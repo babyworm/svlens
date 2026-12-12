@@ -55,7 +55,9 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   One finding covers all missing ranges on that input. Bit zero is the
   rightmost port bit, including for ascending declarations. If a field
   is undriven before an exact copy or a field reorder, the reported range
-  is its final position at the input.
+  is its final position at the input. For a bounded runtime read, a bit is
+  missing only if all candidate sources for that position lack a driver.
+  A runtime write counts as a possible driver of each candidate bit.
 - optional `undriven_bits` -- for `UNDRIVEN_INPUT` with known ranges, an
   array of inclusive ordinal intervals such as `[{"low": 4, "high": 7}]`.
   A register input uses the destination register's bit positions. Its
@@ -192,14 +194,12 @@ earlier entry already waived it. Each has the fields of
   separate range-free `approximate` control dependency on the affected output;
   it does not supply the selected data bits. Ranges are omitted when even the
   accessed lanes are unknown.
-  A runtime index on an assignment RHS or directly in an ordinary input-port
-  connection into a fixed packed array, with or without struct fields, can
-  enumerate bounded candidate slices as positional `approximate`
-  rows. Its index signal adds a separate range-free control dependency;
-  neither row identifies the selected element at runtime. Constant-indexed
-  ordinary packed vectors retain their existing exact mapping. Unsupported
-  or wider arrays retain a gap. Interface-array selections remain subject to
-  Slang's elaboration limits.
+  Runtime element selects and fixed-width `+:` and `-:` selects can produce
+  positional `approximate` rows for reads, combinational writes and port
+  bindings. For example, `x[i*4 +: 4]` with a one-bit unsigned `i` and an
+  eight-bit descending `x` maps both nibbles to result bits 0 through 3.
+  The index adds a separate range-free control dependency. These rows
+  describe possible paths. They do not identify the active lane.
   A narrow input select starts at destination ordinal zero. For direct
   mapped ranges without truncation, implicit zero-extension adds no source
   rows and produces a `WARN`. Implicit sign-extension can repeat the sign
@@ -238,13 +238,15 @@ for the same source/destination pair. Partial exact rows and `approximate`
 rows remain separate; the connection count is report rows, not unique port
 pairs or verified physical paths. A clocked register is not treated as a
 combinational forwarding step, whether inside one scope or across a module port.
-Runtime-indexed element reads and combinational procedural writes may yield range-free `approximate` rows
-from every structurally bound candidate with the same declaring scope,
-compatible fixed indices, and member names. They are possible dependencies,
-not evidence that a particular lane is selected at runtime.
-An indexed part-select with a runtime base can similarly retain a range-free
-`approximate` dependency on the underlying vector; it never names an exact
-selected lane.
+
+Runtime expansion supports named fixed-size packed and unpacked arrays,
+vectors and packed structs up to 4,096 bits. It uses the index type's
+bounds and can evaluate binary expressions with one integral input of
+at most eight bits. Each selection step allows up to 65,536 candidate
+bit positions. An assignment with multiple candidate destinations
+allows up to 65,536 source and destination part pairs. When expansion
+is unavailable, range-free `approximate` dependencies may remain.
+Interface-instance arrays are subject to Slang's elaboration limits.
 
 ## `bit_flow_gaps[*]` (provisional)
 
@@ -256,7 +258,7 @@ may still have conservative approximate connection edges; the count is not
 the number of missing edges or a recall estimate.
 
 - `scope` — instance/generate scope containing the assignment
-- `reason` — `width_limit`, `width_mismatch`, `missing_type`,
+- `reason` — `candidate_limit` (too many part pairs), `width_limit`, `width_mismatch`, `missing_type`,
   `width_changing_conversion`, `state_changing_conversion`, `unflattenable_expression`,
   `unresolved_destination_range`, `unresolved_source_range`, or
   `nonstructural_source`

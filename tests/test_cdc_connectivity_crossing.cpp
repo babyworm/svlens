@@ -1204,3 +1204,218 @@ TEST_CASE("CDC Connectivity: generated nested selects keep the generating scope'
     pipeline.run(*compiled.compilation);
     CHECK(crossingSources(pipeline, "generated.q") == std::vector<std::string>{"generated.g[1].v"});
 }
+
+TEST_CASE("CDC Connectivity: runtime bit and fixed-width part selects depend on their index",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dyn_read(input logic clk_a, clk_b, clk_i, clk_c, input logic [7:0] d);
+            logic [7:0] v;
+            logic [2:0] idx;
+            localparam logic [7:0] LUT = 8'h35;
+            logic bit_q, field_q, constant_q, lookup_q;
+            logic [1:0] up_q, down_q;
+            struct packed { logic [3:0] hi, lo; } s;
+            always_ff @(posedge clk_a) v[7:4] <= d[7:4];
+            always_ff @(posedge clk_b) v[3:0] <= d[3:0];
+            always_ff @(posedge clk_i) idx <= d[2:0];
+            assign s = v;
+            always_ff @(posedge clk_c) begin
+                bit_q <= v[idx];
+                up_q <= v[idx +: 2];
+                down_q <= v[idx -: 2];
+                field_q <= s.hi[idx[1:0]];
+                constant_q <= v[0];
+                lookup_q <= LUT[idx];
+            end
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    for (auto dest : {"dyn_read.bit_q", "dyn_read.up_q", "dyn_read.down_q"}) {
+        INFO(dest);
+        CHECK(crossingSources(pipeline, dest) ==
+              std::vector<std::string>{"dyn_read.idx", "dyn_read.v[3:0]", "dyn_read.v[7:4]"});
+    }
+    CHECK(crossingSources(pipeline, "dyn_read.field_q") == std::vector<std::string>{"dyn_read.idx", "dyn_read.v[7:4]"});
+    CHECK(crossingSources(pipeline, "dyn_read.constant_q") == std::vector<std::string>{"dyn_read.v[3:0]"});
+    CHECK(crossingSources(pipeline, "dyn_read.lookup_q") == std::vector<std::string>{"dyn_read.idx"});
+}
+
+TEST_CASE("CDC Connectivity: runtime write selectors feed the addressed FF and combinational mux",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dyn_write(input logic clk_a, clk_b, clk_i, clk_c, input logic [7:0] d);
+            logic [7:0] v, w, copied;
+            struct packed {logic [3:0] hi, lo;} s;
+            logic [2:0] idx;
+            logic a, q;
+            always_ff @(posedge clk_i) idx <= d[2:0];
+            always_ff @(posedge clk_a) a <= d[7];
+            always_ff @(posedge clk_b) v[idx] <= a;
+            always_ff @(posedge clk_a) s.hi[idx[1:0]] <= d[4];
+            always_ff @(posedge clk_b) s.lo[idx[1:0] +: 2] <= d[1:0];
+            always_ff @(posedge clk_c) copied <= s;
+            always_comb begin
+                w = '0;
+                w[idx +: 2] = {a, a};
+            end
+            always_ff @(posedge clk_c) q <= w[3];
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    const std::vector<std::string> expected{"dyn_write.a", "dyn_write.idx"};
+    CHECK(crossingSources(pipeline, "dyn_write.v") == expected);
+    CHECK(crossingSources(pipeline, "dyn_write.q") == expected);
+    CHECK(crossingSources(pipeline, "dyn_write.s.hi") == std::vector<std::string>{"dyn_write.idx"});
+    CHECK(crossingSources(pipeline, "dyn_write.s.lo") == std::vector<std::string>{"dyn_write.idx"});
+    CHECK(crossingSources(pipeline, "dyn_write.copied") ==
+          std::vector<std::string>{"dyn_write.s.hi", "dyn_write.s.lo"});
+}
+
+TEST_CASE("CDC Connectivity: indexed struct array reads keep the selected member and both lanes",
+          "[cdc][connectivity][dynamic-capture]") {
+    for (auto decl : {"pair_t [1:0] rows;", "pair_t rows [0:1];"}) {
+        INFO(decl);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+        typedef struct packed {logic [3:0] hi, lo;} pair_t;
+        module dyn_rows(input logic clk_a, clk_b, clk_i, clk_c, clk_x, input logic [7:0] d);
+            )" + std::string(decl) + R"(
+            logic idx;
+            logic [3:0] high, fixed_q;
+            logic [1:0] data;
+            always_ff @(posedge clk_i) idx <= d[0];
+            always_ff @(posedge clk_a) rows[0].hi <= d[3:0];
+            always_ff @(posedge clk_b) rows[1].hi <= d[7:4];
+            always_ff @(posedge clk_x) rows[0].lo <= d[7:4];
+            always_ff @(posedge clk_c) begin
+                high <= rows[idx].hi;
+                fixed_q <= rows[0].hi;
+                data <= rows[idx].hi[idx +: 2];
+            end
+        endmodule
+    )");
+        REQUIRE(compiled);
+        CDCPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        const std::vector<std::string> expected{"dyn_rows.idx", "dyn_rows.rows[0].hi", "dyn_rows.rows[1].hi"};
+        CHECK(crossingSources(pipeline, "dyn_rows.high") == expected);
+        CHECK(crossingSources(pipeline, "dyn_rows.data") == expected);
+        CHECK(crossingSources(pipeline, "dyn_rows.fixed_q") == std::vector<std::string>{"dyn_rows.rows[0].hi"});
+    }
+}
+
+TEST_CASE("CDC Connectivity: fixed rows with dynamic writes retain separate source clocks",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dyn_bank(input logic clk_a, clk_b, clk_i, clk_c, input logic [7:0] d);
+            logic [1:0][7:0] rows;
+            logic [2:0] idx;
+            logic [15:0] whole;
+            logic [7:0] top_row;
+            always_ff @(posedge clk_i) idx <= d[2:0];
+            always_ff @(posedge clk_a) rows[0][idx] <= d[0];
+            always_ff @(posedge clk_b) rows[1][idx -: 2] <= d[3:2];
+            always_ff @(posedge clk_c) begin
+                whole <= rows;
+                top_row <= rows[1];
+            end
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "dyn_bank.whole") ==
+          std::vector<std::string>{"dyn_bank.rows[0]", "dyn_bank.rows[1]"});
+    CHECK(crossingSources(pipeline, "dyn_bank.top_row") == std::vector<std::string>{"dyn_bank.rows[1]"});
+    CHECK(crossingSources(pipeline, "dyn_bank.rows[0]") == std::vector<std::string>{"dyn_bank.idx"});
+    CHECK(crossingSources(pipeline, "dyn_bank.rows[1]") == std::vector<std::string>{"dyn_bank.idx"});
+}
+
+TEST_CASE("CDC Connectivity: an index on a port is a mux input even with one data flop",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module sink(input logic clk, d, output logic q);
+            always_ff @(posedge clk) q <= d;
+        endmodule
+        module dyn_port(input logic clk_a, clk_i, clk_c, input logic [7:0] d, output logic q);
+            logic [7:0] data;
+            logic [2:0] idx;
+            always_ff @(posedge clk_a) data <= d;
+            always_ff @(posedge clk_i) idx <= d[2:0];
+            sink u(clk_c, data[idx], q);
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "dyn_port.u.q") == std::vector<std::string>{"dyn_port.data", "dyn_port.idx"});
+}
+
+TEST_CASE("CDC Connectivity: a read of a dual-port memory sees both dynamic writers",
+          "[cdc][connectivity][dynamic-capture]") {
+    const std::string a = "always @(posedge clk_a) mem[wa] <= a;\n";
+    const std::string b = "always @(posedge clk_b) mem[wb] <= b;\n";
+    for (const auto& writes : {a + b, b + a}) {
+        INFO(writes);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module dual(input logic clk_a, clk_b, clk_c, input logic [1:0] wa, wb, ra,
+                        input logic a, b, output logic q, qa, lone_q);
+                logic mem[0:3], lone[0:3];
+        )" + writes + R"(
+                always @(posedge clk_a) lone[wa] <= a;
+                always_ff @(posedge clk_c) q <= mem[ra];
+                always_ff @(posedge clk_a) qa <= mem[ra];
+                always_ff @(posedge clk_c) lone_q <= lone[ra];
+            endmodule
+        )");
+        REQUIRE(compiled);
+        CDCPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(crossingSources(pipeline, "dual.q") == std::vector<std::string>{"dual.mem[wa]", "dual.mem[wb]"});
+        CHECK(crossingSources(pipeline, "dual.qa") == std::vector<std::string>{"dual.mem[wb]"});
+        CHECK(crossingSources(pipeline, "dual.lone_q") == std::vector<std::string>{"dual.lone"});
+    }
+}
+
+TEST_CASE("CDC Connectivity: byte-masked ports count a shared data and address source once",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module masked(input logic clk_a, clk_b, clk_i, clk_c, input logic [7:0] d, output logic [7:0] q);
+            logic [7:0] mem[0:3], payload;
+            always_ff @(posedge clk_i) payload <= d;
+            wire [1:0] wa = payload[1:0];
+            wire [1:0] wb = d[1:0];
+            always @(posedge clk_a)
+                for (int i = 0; i < 2; ++i) mem[wa][4*i +: 4] <= payload[4*i +: 4];
+            always @(posedge clk_b)
+                for (int i = 0; i < 2; ++i) mem[wb][4*i +: 4] <= d[4*i +: 4];
+            always_ff @(posedge clk_c) q <= mem[d[3:2]];
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "masked.q") == std::vector<std::string>{"masked.mem[wa]", "masked.mem[wb]"});
+    CHECK(crossingSources(pipeline, "masked.mem[wa]") == std::vector<std::string>{"masked.payload"});
+    CHECK(pipeline.crossings.size() == 3);
+}
+
+TEST_CASE("CDC Connectivity: a fixed byte lane shared by dynamic memory ports retains both clocks",
+          "[cdc][connectivity][dynamic-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module lanes(input logic clk_a, clk_b, clk_c, input logic [1:0] wa, wb, ra,
+                     input logic [3:0] a, b, output logic [3:0] q);
+            logic [7:0] mem[0:3];
+            always @(posedge clk_a) mem[wa][3:0] <= a;
+            always @(posedge clk_b) mem[wb][3:0] <= b;
+            always_ff @(posedge clk_c) q <= mem[ra][3:0];
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "lanes.q") == std::vector<std::string>{"lanes.mem[wa][3:0]", "lanes.mem[wb][3:0]"});
+}

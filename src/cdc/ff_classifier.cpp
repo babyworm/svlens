@@ -1788,6 +1788,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                            const std::string& primitive_name, ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
                            std::vector<FFClassificationError>& errors, const ContinuousDrivers& drivers) {
+    DynamicWriters dynamic(scope);
     // The scope's variables by name, for the flops' widths (the first of a
     // name, as a scan of the members finds it).
     std::unordered_map<std::string_view, const slang::ast::VariableSymbol*> variables;
@@ -1968,7 +1969,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 collectAssignedVars(*inner_stmt, assign_infos, {});
                 const SliceWriters writers(scope, assign_infos);
                 for (auto& info : assign_infos) {
-                    const auto suffix = writers.suffix(info.lhs_name, *info.target);
+                    const auto suffix = writers.suffix(info.lhs_name, *info.target, dynamic);
                     if (suffix.empty())
                         continue;
                     info.lhs_name += suffix;

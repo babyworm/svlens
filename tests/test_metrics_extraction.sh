@@ -804,6 +804,26 @@ PY
 # ============================================================
 # FF-to-FF paths include register-to-register connections
 # ============================================================
+for top in dynamic_ff_reads dynamic_ff_writes dynamic_ff_parts dynamic_ff_targets; do
+    run "$top" 0 "$M/dynamic_ff_paths.sv" "$top" --roots ffd
+    check "$top" "$top: retain data and address FFs across indexed accesses" <<'PYTEST'
+if r["top"] == "dynamic_ff_reads":
+    want = {q: "ra rb ri" for q in ("bit_q", "packed_q", "array_q", "up_q", "down_q")}
+    want["field_q"] = "ra ri"
+elif r["top"] == "dynamic_ff_targets":
+    want = {"pair_q": "ra rb ri rj", "vec_q": "ra rb ri rj", "lanes_q": "ra ri rj"}
+elif r["top"] == "dynamic_ff_parts":
+    want = {"lo_q": "rx ra rb ri rj", "local_q": "rx ra rb ri rj", "hi_q": "ry",
+            "packed_q": "rx ra ri", "array_q": "rx ra ri"}
+else:
+    want = {"local_q": "ra rb rbase ri rj rk", "fixed_q": "ra rb rbase ri rj",
+            "whole_q": "ra rb rbase ri rj"}
+got = sorted((p["dest_ff"], p["source_ff"]) for p in r["ff_paths"])
+paths = sorted((q, source) for q, sources in want.items() for source in sources.split())
+assert got == paths, (set(paths) - set(got), set(got) - set(paths))
+PYTEST
+done
+
 for top in packed_ff_wire packed_ff_gap packed_ff_nibble packed_ff_roundtrip; do
     run "$top" 0 "$M/packed_ff_paths.sv" "$top" --roots ffd
     check "$top" "$top: register paths follow only the selected packed bits" <<'PYTEST'

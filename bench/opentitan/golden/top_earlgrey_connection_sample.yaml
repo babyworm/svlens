@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 869ebb07c3426eee28fe59d8fbadb8888c9a39d9b9142f74c1e18f87dd4c14c8
+population_sha256: 576804dc83d1cecaad0e2f4e37fde64ccb2fccddc22e95123b255a64d8637abc
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -49,14 +49,14 @@ labels:
     verdict: confirmed
     evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
     note: The indexed CSR read mux can place another counter value on the shared CSR SET/CLEAR write-data bus; this does not imply the target counter write-enable is asserted
-  - id: 00b30b43bef1bbed
+  - id: 002d3276cb28c402
     verdict: confirmed
-    evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
-    note: The selected counter read value may reach every counter_val_i port through the shared CSR write-data bus, independent of the per-counter write-enable
-  - id: 00cdd7af8be43362
+    evidence: ibex_id_stage.sv:294,337-385,451,644; ibex_core.sv:535,912,946; ibex_cs_registers.sv:276-278,534,604-615,1251-1260
+    note: The decoder immediate selector controls ALU operand B. The CSR address supplies mhpmcounter_idx, which selects mhpmcounter_we[4] for gen_cntrs[1]. This is structural control flow only.
+  - id: 00591d13c96c1494
     verdict: confirmed
-    evidence: csrng_ctr_drbg_gen.sv:202-205,216-223,248-256,322-340
-    note: In ReqIdle with no entropy-source request and space in the next FIFO, rvalid_o drives sfifo_genreq_not_empty and selects ReqSend on the state register D input.
+    evidence: pinmux.sv:90-95,410-426; pinmux_wkup.sv:20,81-85
+    note: The reg2hw pad selector chooses a wakeup mux input for detector 0. Its pin_value feeds pin_value_i and then the filter input.
   - id: 0000184e8b06eb11
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886

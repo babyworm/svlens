@@ -30,6 +30,8 @@ struct ValueRef {
     uint32_t bit_offset = 0;
     uint32_t bit_width = 0;
 
+    bool dynamicSelect() const { return selector.find('?') != std::string::npos; }
+
     std::string canonical() const {
         if (selector.empty()) return hier_path;
         return hier_path + selector;
@@ -143,6 +145,8 @@ struct TransformGraph {
     // Maps a signal canonical name -> indices into nodes[] that drive it.
     // std::map for deterministic iteration and O(log N) prefix lookup.
     std::map<std::string, std::vector<uint32_t>> drivers_by_value;
+    // A fixed-address driver does not exclude writes through a runtime index.
+    std::unordered_map<std::string, std::vector<uint32_t>> indexed_writes;
 
     // Root signals (output ports, FF D-side sinks). A root's base_name is
     // its report root_id: the port name for outputs, the hierarchical
@@ -160,6 +164,8 @@ struct TransformGraph {
         node.id = static_cast<uint32_t>(nodes.size());
         auto key = node.output.canonical();
         drivers_by_value[key].push_back(node.id);
+        if (node.output.dynamicSelect())
+            indexed_writes[node.output.hier_path].push_back(node.id);
         nodes.push_back(std::move(node));
         return nodes.back().id;
     }
@@ -167,11 +173,10 @@ struct TransformGraph {
     // Nodes that can drive `ref`, sorted by id:
     //  - a whole signal ("y") is driven by its own drivers and by those of
     //    every part select ("y[7:0]", "y[15:8]");
-    //  - a part select ("y[7:0]") is driven by the drivers of that exact part
-    //    and of the whole signal. When no driver writes that exact part (the
-    //    signal was written under other selects), keep all part drivers
-    //    except those known to be disjoint. A read of a gap in a partially
-    //    driven net is not a new primary input.
+    //  - a fixed part ("y[7:0]") sees whole, exact and indexed writes.
+    //    Without an exact match, or for a dynamic read, consider every
+    //    part driver except those known to be disjoint. A read of a gap
+    //    in a partially driven net is not a new primary input.
     std::vector<uint32_t> driversOf(const ValueRef& ref, bool* hasWrites = nullptr) const {
         std::vector<uint32_t> out;
         if (hasWrites)
@@ -203,8 +208,10 @@ struct TransformGraph {
         } else {
             if (auto it = drivers_by_value.find(ref.hier_path); it != drivers_by_value.end())
                 add(it->second);
-            if (exact == drivers_by_value.end())
+            if (exact == drivers_by_value.end() || ref.dynamicSelect())
                 addParts();
+            else if (auto it = indexed_writes.find(ref.hier_path); it != indexed_writes.end())
+                add(it->second);
         }
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());

@@ -153,6 +153,10 @@ std::optional<std::pair<int64_t, int64_t>> firstDimRange(const std::string& sel)
 void selectPacked(ValueRef& ref, const ast::Type& base, const std::string& sel) {
     if (!ref.selector.empty() && !ref.bit_width)
         return; // A packed part of an unpacked or dynamically selected value.
+    // An unknown offset within a field can touch any bit in that field,
+    // but cannot affect an adjacent field.
+    if (ref.dynamicSelect() || sel.find('?') != std::string::npos)
+        return;
     ref.bit_width = 0;
     if (!base.isIntegral() || !base.hasFixedRange())
         return;
@@ -1154,12 +1158,16 @@ void TransformExtractor::execAssignment(const ast::AssignmentExpression& assign,
             slice.inputs.push_back(value);
             slice.bit_width = w;
             slice.source_loc = loc;
-            assignTarget(makeNamedRef(*operand, instPath), emitTemp(std::move(slice)), w, loc,
-                         blocking);
+            assignOperand(*operand, emitTemp(std::move(slice)), instPath, loc, blocking);
         }
         return;
     }
 
+    assignOperand(lhs, std::move(value), instPath, loc, blocking);
+}
+
+void TransformExtractor::assignOperand(const ast::Expression& lhs, ValueRef value, const std::string& instPath,
+                                       const std::string& loc, bool blocking) {
     // A write through a run-time index (mem[addr] = d) depends on the index.
     std::vector<ValueRef> indexInputs;
     for (const ast::Expression* e = &lhs;;) {
@@ -1213,7 +1221,11 @@ void TransformExtractor::assignTarget(const ValueRef& target, const ValueRef& va
         while (it != proc_->state.end() && it->first.compare(0, prefix.size(), prefix) == 0)
             it = proc_->state.erase(it);
     }
-    proc_->state.insert_or_assign(target.canonical(), std::move(entry));
+    // Two runtime indices both print as "[?]" but can address different
+    // elements. Keep each indexed write, and never forward one as an
+    // exact match for a subsequent dynamic read.
+    std::string key = target.dynamicSelect() ? target.hier_path + "[?]@" + value.hier_path : target.canonical();
+    proc_->state.insert_or_assign(std::move(key), std::move(entry));
 }
 
 const TransformExtractor::ProcTarget* TransformExtractor::readState(const ValueRef& ref) const {
@@ -1222,6 +1234,13 @@ const TransformExtractor::ProcTarget* TransformExtractor::readState(const ValueR
     auto it = proc_->state.find(ref.canonical());
     if (it == proc_->state.end() || !it->second.blocking)
         return nullptr; // '<=' targets keep their old value until the block ends
+    if (!ref.selector.empty()) {
+        const auto prefix = ref.hier_path + "[?]@";
+        for (auto part = proc_->state.lower_bound(prefix);
+             part != proc_->state.end() && part->first.starts_with(prefix); ++part)
+            if (part->second.blocking && mayOverlap(ref.selector, part->second.target.selector))
+                return nullptr; // readSignal must merge the indexed writes too
+    }
     return &it->second;
 }
 
@@ -2681,7 +2700,7 @@ ValueRef TransformExtractor::makeNamedRef(const ast::Expression& expr,
                              ast::SymbolKind::PackedStructType) {
                 const uint64_t offset = field->bitOffset;
                 const uint64_t width = field->getType().getBitWidth();
-                if (ref.selector.empty() || ref.bit_width) {
+                if (ref.selector.empty() || (ref.bit_width && !ref.dynamicSelect())) {
                     ref.bit_offset += offset;
                     ref.bit_width = width;
                 }

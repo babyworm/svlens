@@ -37,28 +37,32 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block) {
     return array.getExternalName() + "[" + block.arrayIndex->toString(slang::LiteralBase::Decimal, false) + "]";
 }
 
-// Like extractSignalName but resolves ElementSelect / RangeSelect to
-// the base register name (e.g. `b[0]` and `b[3:0]` both return "b").
-// Used for LHS assignment targets where a bit-select on a multi-bit
-// register still drives the FF as a whole, so the connectivity
-// tracker must record `b` as the FF target.
-static std::string extractLHSBaseName(const slang::ast::Expression& expr) {
+// Keep a fixed row when the target is its member or a dynamically
+// selected part. Different rows may belong to different clock domains.
+static std::string extractLHSBaseName(const slang::ast::Expression& expr, bool keepRow = false) {
+    using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
-        case slang::ast::ExpressionKind::NamedValue:
-            return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
-        case slang::ast::ExpressionKind::MemberAccess: {
-            const auto& member = expr.as<slang::ast::MemberAccessExpression>();
-            auto base = extractLHSBaseName(member.value());
-            return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
-        }
-        case slang::ast::ExpressionKind::ElementSelect:
-            return extractLHSBaseName(
-                expr.as<slang::ast::ElementSelectExpression>().value());
-        case slang::ast::ExpressionKind::RangeSelect:
-            return extractLHSBaseName(
-                expr.as<slang::ast::RangeSelectExpression>().value());
-        default:
-            return "";
+    case EK::NamedValue:
+        return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
+    case EK::MemberAccess: {
+        const auto& member = expr.as<slang::ast::MemberAccessExpression>();
+        auto base = extractLHSBaseName(member.value(), true);
+        return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
+    }
+    case EK::ElementSelect: {
+        const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+        auto base = extractLHSBaseName(select.value(), !select.selector().getConstant());
+        if (keepRow && !base.empty())
+            if (const auto index = selectedIndices(select, select.value()))
+                base += "[" + std::to_string(index->left) + "]";
+        return base;
+    }
+    case EK::RangeSelect: {
+        const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+        return extractLHSBaseName(select.value(), !select.left().getConstant());
+    }
+    default:
+        return "";
     }
 }
 
@@ -480,8 +484,13 @@ void collectAssignments(const slang::ast::Statement& stmt,
 std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
                                                     const slang::ast::Expression& value) {
     using namespace slang::ast;
-    if (!value.type || !value.type->isIntegral() || !value.type->hasFixedRange())
+    if (!value.type || !value.type->hasFixedRange())
         return std::nullopt;
+    if (!value.type->isIntegral()) {
+        const auto* row = value.type->getArrayElementType();
+        if (!row || !row->isStruct() || !row->isIntegral())
+            return std::nullopt;
+    }
     const auto range = value.type->getFixedRange();
     auto index = [](const Expression& expr) -> std::optional<int32_t> {
         const auto* value = expr.getConstant();
@@ -554,7 +563,100 @@ void SliceWriters::finish() {
     }
 }
 
-std::string SliceWriters::suffix(const std::string& name, const slang::ast::Expression& target) const {
+bool levelSensitive(const slang::ast::TimingControl& timing) {
+    using TK = slang::ast::TimingControlKind;
+    switch (timing.kind) {
+    case TK::ImplicitEvent:
+        return true;
+    case TK::SignalEvent:
+        return timing.as<slang::ast::SignalEventControl>().edge == slang::ast::EdgeKind::None;
+    case TK::EventList:
+        for (const auto* event : timing.as<slang::ast::EventListControl>().events)
+            if (!event || !levelSensitive(*event))
+                return false;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static const slang::ast::Expression* writeAddress(const slang::ast::Expression& target) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::MemberAccess)
+        return writeAddress(target.as<slang::ast::MemberAccessExpression>().value());
+    if (target.kind != EK::ElementSelect && target.kind != EK::RangeSelect)
+        return nullptr;
+    // In mem[addr][i*4 +: 4] the memory port is selected by addr.
+    if (const auto* address = writeAddress(selectedBase(target)))
+        return address;
+    const auto& index = target.kind == EK::ElementSelect ? target.as<slang::ast::ElementSelectExpression>().selector()
+                                                         : target.as<slang::ast::RangeSelectExpression>().left();
+    return index.getConstant() ? nullptr : &index;
+}
+
+std::string DynamicWriters::suffix(const slang::ast::Expression& target) {
+    if (!writeAddress(target))
+        return {};
+    if (!scanned_)
+        scan();
+    const auto it = suffixes_.find(&target);
+    return it == suffixes_.end() ? std::string{} : it->second;
+}
+
+void DynamicWriters::scan() {
+    using namespace slang::ast;
+    scanned_ = true;
+    struct Port {
+        const ProceduralBlockSymbol* block;
+        const Expression* target;
+        std::string address;
+    };
+    std::unordered_map<std::string, std::vector<Port>> ports;
+    for (const auto& member : scope_.members()) {
+        if (member.kind != SymbolKind::ProceduralBlock)
+            continue;
+        const auto& block = member.as<ProceduralBlockSymbol>();
+        if (block.procedureKind != ProceduralBlockKind::Always && block.procedureKind != ProceduralBlockKind::AlwaysFF)
+            continue;
+        const auto& body = block.getBody();
+        if (body.kind != StatementKind::Timed || levelSensitive(body.as<TimedStatement>().timing))
+            continue;
+        std::vector<AssignInfo> writes;
+        collectAssignments(body, writes);
+        const SliceWriters slices(scope_, writes);
+        for (const auto& write : writes) {
+            if (const auto* index = write.target ? writeAddress(*write.target) : nullptr) {
+                const auto key = write.lhs_name + slices.fixedSuffix(write.lhs_name, *write.target);
+                ports[key].push_back({&block, write.target, extractSignalName(*index)});
+            }
+        }
+    }
+    for (const auto& [name, writers] : ports) {
+        if (writers.front().block == writers.back().block)
+            continue;
+        // Prefer the actual address signal. Reused or computed addresses
+        // need a distinct block identifier to avoid another name collision.
+        std::unordered_map<std::string, const ProceduralBlockSymbol*> owners;
+        for (const auto& writer : writers) {
+            auto [it, inserted] = owners.emplace(writer.address, writer.block);
+            if (!inserted && it->second != writer.block)
+                it->second = nullptr;
+        }
+        const ProceduralBlockSymbol* last = nullptr;
+        size_t ordinal = 0;
+        for (const auto& writer : writers) {
+            if (last != writer.block) {
+                last = writer.block;
+                ++ordinal;
+            }
+            suffixes_[writer.target] = !writer.address.empty() && owners.at(writer.address)
+                                           ? "[" + writer.address + "]"
+                                           : "[*]#" + std::to_string(ordinal);
+        }
+    }
+}
+
+std::string SliceWriters::fixedSuffix(const std::string& name, const slang::ast::Expression& target) const {
     if (!ranges_.contains(name))
         return {};
     auto selected = selectedIndices(target, selectedBase(target));

@@ -1927,15 +1927,18 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
         const auto dest = conn.dest.fullPath();
-        if (source == "dynamic_array_write_top.u_source.o_data" && dest == "dynamic_array_write_top.u_zero.i_data") {
+        if (source == "dynamic_array_write_top.u_source.o_data" &&
+            (dest == "dynamic_array_write_top.u_zero.i_data" || dest == "dynamic_array_write_top.u_one.i_data")) {
             CHECK(conn.kind == ConnectionKind::Approximate);
-            CHECK_FALSE(conn.sourceBits);
-            zero = true;
-        }
-        if (source == "dynamic_array_write_top.u_source.o_data" && dest == "dynamic_array_write_top.u_one.i_data") {
-            CHECK(conn.kind == ConnectionKind::Approximate);
-            CHECK_FALSE(conn.sourceBits);
-            one = true;
+            if (!conn.sourceBits)
+                continue;
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
+            zero |= dest == "dynamic_array_write_top.u_zero.i_data";
+            one |= dest == "dynamic_array_write_top.u_one.i_data";
         }
         if (source == "dynamic_array_write_top.u_port_source.o_data" &&
             dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
@@ -2098,7 +2101,6 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
     const auto graph = extractor.extract();
 
     bool foundExact = false;
-    bool foundDynamic = false;
     bool dynamicFromSource = false;
     bool dynamicFromOther = false;
     bool crossedElements = false;
@@ -2113,7 +2115,14 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
         if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data" &&
             conn.dest.fullPath() == "unpacked_array_element_top.u_copied.i_data")
             crossedElements = true;
-        if (conn.dest.fullPath() == "unpacked_array_element_top.u_dynamic.i_data" && !conn.sourceBits) {
+        if (conn.dest.fullPath() == "unpacked_array_element_top.u_dynamic.i_data") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
             if (conn.source.fullPath() == "unpacked_array_element_top.u_source.o_data")
                 dynamicFromSource = conn.kind == ConnectionKind::Approximate;
             if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data")
@@ -2131,17 +2140,14 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
             CHECK(conn.destBits->high == 7);
             foundExact = true;
         }
-        if (conn.dest.fullPath() == "unpacked_array_element_top.u_dynamic.i_data" && conn.sourceBits && conn.destBits)
-            foundDynamic = true;
     }
     CHECK(foundExact);
-    CHECK_FALSE(foundDynamic);
     CHECK(dynamicFromSource);
     CHECK(dynamicFromOther);
     CHECK_FALSE(crossedElements);
     CHECK(foundWholeArrayPort);
     CHECK_FALSE(redundantCoarseRow);
-    CHECK(graph.bitFlowGapReasons.at("unresolved_source_range") >= 1);
+    CHECK_FALSE(graph.bitFlowGapReasons.contains("unresolved_source_range"));
 }
 
 TEST_CASE("Extractor: packed selections inside unpacked elements keep their owning element",
@@ -2177,7 +2183,7 @@ TEST_CASE("Extractor: packed selections inside unpacked elements keep their owni
     auto hasApprox = [&](const std::string& source, const std::string& dest) {
         return std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& conn) {
             return conn.source.fullPath() == source && conn.dest.fullPath() == dest &&
-                   conn.kind == ConnectionKind::Approximate && !conn.sourceBits && !conn.destBits;
+                   conn.kind == ConnectionKind::Approximate && conn.sourceBits && conn.destBits;
         });
     };
     CHECK(hasApprox(left, "mixed_array_top.u_dynamic_outer.i_bit"));
@@ -2201,16 +2207,27 @@ TEST_CASE("Extractor: packed selections inside unpacked elements keep their owni
              (dest == "mixed_array_top.u_dynamic_outer.i_bit" || dest == "mixed_array_top.u_dynamic_inner.i_data")));
     }
 
+    std::set<std::pair<std::string, int64_t>> dynamic;
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
         const auto dest = conn.dest.fullPath();
         if (dest == "mixed_array_top.u_dynamic_outer.i_bit" || dest == "mixed_array_top.u_dynamic_inner.i_data" ||
-            dest == "mixed_array_top.u_struct_dynamic.i_data")
-            CHECK_FALSE(conn.sourceBits);
+            dest == "mixed_array_top.u_struct_dynamic.i_data") {
+            CHECK(conn.kind == ConnectionKind::Approximate);
+            if (conn.sourceBits) {
+                REQUIRE(conn.destBits);
+                CHECK(conn.destBits->low == 0);
+                CHECK(conn.destBits->high == (dest.ends_with(".i_bit") ? 0 : 3));
+                CHECK(conn.sourceBits->width() == conn.destBits->width());
+                dynamic.emplace(source, conn.sourceBits->low);
+            }
+        }
         CHECK_FALSE((source == left && dest == "mixed_array_top.u_right_lo.i_data"));
         CHECK_FALSE((source == right &&
                      (dest == "mixed_array_top.u_left_hi.i_data" || dest == "mixed_array_top.u_left_bit.i_bit")));
     }
+    CHECK(dynamic == std::set<std::pair<std::string, int64_t>>{
+                         {left, 6}, {right, 6}, {left, 0}, {left, 4}, {"mixed_array_top.u_struct.o_data", 4}});
 }
 
 TEST_CASE("Extractor: packed-struct array elements retain ordinal bit flow", "[extractor][slice][struct]") {
@@ -2409,16 +2426,20 @@ TEST_CASE("Extractor: elaborated generated-bank part selects preserve distinct l
         CHECK(ascendingLane);
     }
     CHECK(graph.bitFlowGapReasons.count("unresolved_destination_range") == 0);
-    CHECK(std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& connection) {
-        return connection.source.fullPath() == source &&
-               connection.dest.fullPath() == "generated_indexed_part_select_top.u_dynamic.data_i" &&
-               connection.kind == ConnectionKind::Approximate && !connection.sourceBits && !connection.destBits;
-    }));
-    CHECK_FALSE(std::any_of(graph.connections.begin(), graph.connections.end(), [&](const Connection& connection) {
-        return connection.source.fullPath() == source &&
-               connection.dest.fullPath() == "generated_indexed_part_select_top.u_dynamic.data_i" &&
-               connection.kind == ConnectionKind::Direct && connection.sourceBits;
-    }));
+    std::set<int64_t> starts;
+    for (const auto& conn : graph.connections) {
+        if (conn.source.fullPath() != source ||
+            conn.dest.fullPath() != "generated_indexed_part_select_top.u_dynamic.data_i")
+            continue;
+        CHECK(conn.kind == ConnectionKind::Approximate);
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == std::min<int64_t>(7, 39 - conn.sourceBits->low));
+        CHECK(conn.sourceBits->width() == conn.destBits->width());
+        starts.insert(conn.sourceBits->low);
+    }
+    CHECK(starts.size() == 40);
 }
 
 TEST_CASE("Extractor: implicit width conversions preserve low bits and signed extension",

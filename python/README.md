@@ -92,7 +92,10 @@ All four functions take the same arguments:
   report's mode, so a write-protected report stops the run as it does on the
   command line (`cannot write report`). When the run writes no new report,
   the original entry is put back as it was (the same file, mode and mtime,
-  or the symlink).
+  or the symlink). This also applies if preparing a later report fails.
+  If Python is killed before cleanup, look for the saved entry in
+  `.<report name>.<random suffix>/original` beside the report. Each run
+  uses a separate directory.
   Other files in the directory are not touched. Without `output_dir`,
   svlens writes to a temporary directory that is deleted before the call
   returns. In that case `all_modes()` sets every path in

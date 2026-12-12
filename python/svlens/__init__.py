@@ -157,7 +157,7 @@ _KEPT_MTIME_NS = 946_684_800 * 10**9
 
 
 def _remove_previous_reports(mode: str, reports: dict[str, Path],
-                             args: Sequence[str]) -> dict[Path, Path]:
+                             args: Sequence[str], cleanup: contextlib.ExitStack) -> set[Path]:
     """Delete reports an earlier run left in output_dir.
 
     Otherwise a run that fails without writing a report (for example an svlens
@@ -166,29 +166,30 @@ def _remove_previous_reports(mode: str, reports: dict[str, Path],
     an input (a --baseline from the last run) is moved aside instead and a
     private copy, with its mode and an mtime of _KEPT_MTIME_NS, takes its
     place: svlens rewrites a report in place, which must not go through a
-    hard link or symlink to the user's file. Returns {report: moved-aside
-    entry} for _settle_kept_reports.
+    hard link or symlink to the user's file. Return the paths of those copies.
     """
-    kept = {}
+    kept = set()
     for path in reports.values():
         if not (path.is_file() or path.is_symlink()):
             continue
         if _names_file(args, path):
-            copy = path.with_name(f".{path.name}.svlens-input")
-            aside = path.with_name(f".{path.name}.svlens-original")
             try:
+                # Keep interrupted runs' originals intact. Never recursively
+                # delete this directory if restoring the original fails.
+                work = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{path.name}."))
+                cleanup.callback(work.rmdir)
+                copy, aside = work / "input", work / "original"
+                cleanup.callback(copy.unlink, missing_ok=True)
                 shutil.copyfile(path, copy)
                 shutil.copymode(path, copy)
                 os.utime(copy, ns=(_KEPT_MTIME_NS, _KEPT_MTIME_NS))
                 os.replace(path, aside)
+                cleanup.callback(_settle_kept_report, path, aside)
                 os.replace(copy, path)
             except OSError as error:
-                copy.unlink(missing_ok=True)
-                if aside.exists() or aside.is_symlink():
-                    os.replace(aside, path)
                 raise SvlensError(f"svlens {mode}: cannot copy the report {path} that "
                                   f"extra_args name: {error.strerror or error}") from error
-            kept[path] = aside
+            kept.add(path)
             continue
         try:
             path.unlink()
@@ -204,14 +205,12 @@ def _rewritten(path: Path) -> bool:
     return path.is_file() and path.stat().st_mtime_ns != _KEPT_MTIME_NS
 
 
-def _settle_kept_reports(kept: dict[Path, Path]) -> None:
-    """Drop the moved-aside original of each report this run rewrote; put it
-    back, exactly as it was (symlink, mode, mtime, inode), otherwise."""
-    for path, aside in kept.items():
-        if _rewritten(path):
-            aside.unlink()
-        else:
-            os.replace(aside, path)
+def _settle_kept_report(path: Path, aside: Path) -> None:
+    """Restore the original entry unless the run wrote a new report."""
+    if _rewritten(path):
+        aside.unlink()
+    else:
+        os.replace(aside, path)
 
 
 def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
@@ -231,7 +230,6 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
     with directory as location:
         root = Path(location)
         reports = _report_paths(mode, root)
-        inputs = {} if output_dir is None else _remove_previous_reports(mode, reports, extra)
         command = [executable, mode, "--top", top, "-o", str(root)]
         if mode == "all":
             command += ["--conn-format", "json", "--cdc-format", "json"]
@@ -240,7 +238,9 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
         command += extra
         command += ["-F", os.fsdecode(filelist)] if filelist else sources
 
-        try:
+        with contextlib.ExitStack() as cleanup:
+            inputs = (set() if output_dir is None else
+                      _remove_previous_reports(mode, reports, extra, cleanup))
             try:
                 process = subprocess.run(command, capture_output=True, text=True,
                                          check=False, timeout=timeout)
@@ -268,8 +268,6 @@ def _run(mode: str, files: Sequence[PathArg] | PathArg | None, *,
                     raise _failure(mode, process, command,
                                    f"exited {process.returncode} with an unreadable "
                                    f"report {path} ({error})") from error
-        finally:
-            _settle_kept_reports(inputs)
 
     kept = root if output_dir is not None else None
     if mode == "all":

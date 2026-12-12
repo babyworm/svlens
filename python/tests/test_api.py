@@ -119,9 +119,9 @@ class ApiTests(unittest.TestCase):
                 svlens.conn(["missing.sv"], top="top")
 
     def test_non_executable_binary_is_reported_as_not_runnable(self):
-        with tempfile.NamedTemporaryFile(prefix="svlens-") as plain:
-            with self.assertRaisesRegex(svlens.SvlensError, "not runnable"):
-                svlens.conn(["missing.sv"], top="top", binary=plain.name)
+        with (tempfile.NamedTemporaryFile(prefix="svlens-") as plain,
+              self.assertRaisesRegex(svlens.SvlensError, "not runnable")):
+            svlens.conn(["missing.sv"], top="top", binary=plain.name)
 
 
 class ExitCodeContractTests(unittest.TestCase):
@@ -269,7 +269,8 @@ class ExitCodeContractTests(unittest.TestCase):
                         baseline = report
                         report.write_text('{"previous": true}')
                         report.chmod(0o444)
-                        os.utime(report, ns=(1_600_000_000 * 10**9,) * 2)
+                        old_time = 1_600_000_000 * 10**9
+                        os.utime(report, ns=(old_time, old_time))
                     else:
                         baseline = work / "gold.json"
                         baseline.write_text('{"previous": true}')
@@ -284,6 +285,49 @@ class ExitCodeContractTests(unittest.TestCase):
                                      (before.st_ino, before.st_mode, before.st_mtime_ns))
                     self.assertEqual(json.loads(report.read_text()), {"previous": True})
                     self.assertEqual([p.name for p in output.iterdir()], ["metrics_report.json"])
+
+    def test_later_preparation_failure_restores_the_first_input(self):
+        output = Path(self.work.name) / "reports"
+        conn = output / "conn" / "connect_report.json"
+        cdc = output / "cdc" / "cdc_report.json"
+        for report in (conn, cdc):
+            report.parent.mkdir(parents=True)
+            report.write_text('{"previous": true}')
+        before = conn.stat()
+        unlink = Path.unlink
+
+        def fail_on_cdc(path, **kwargs):
+            if path == cdc:
+                raise PermissionError("cannot remove cdc report")
+            unlink(path, **kwargs)
+
+        with (mock.patch.object(Path, "unlink", fail_on_cdc),
+              self.assertRaisesRegex(svlens.SvlensError, "cannot remove the previous report")):
+            svlens.all_modes(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                             extra_args=["--conn-diff", str(conn)])
+        self.assertFalse(self.argv.exists())
+        self.assertEqual(conn.stat().st_ino, before.st_ino)
+        self.assertEqual(conn.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(list(conn.parent.iterdir()), [conn])
+
+    def test_kept_report_does_not_overwrite_files_from_an_interrupted_run(self):
+        output = Path(self.work.name) / "reports"
+        output.mkdir()
+        report = output / "metrics_report.json"
+        report.write_text('{"previous": true}')
+        original = output / ".metrics_report.json.svlens-original"
+        original.write_text("saved original")
+        other = output / "unrelated"
+        other.write_text("unrelated")
+        scratch = output / ".metrics_report.json.svlens-input"
+        scratch.symlink_to(other)
+        self.fake(0, report=report.name)
+        svlens.metrics(["a.sv"], top="top", binary=self.binary, output_dir=output,
+                       extra_args=["--baseline", str(report)])
+        self.assertEqual(other.read_text(), "unrelated")
+        self.assertTrue(scratch.is_symlink())
+        self.assertEqual(original.read_text(), "saved original")
+        self.assertEqual(json.loads(report.read_text()), {"summary": {}})
 
     def test_a_rewritten_kept_report_keeps_its_mode(self):
         output = Path(self.work.name) / "reports"
@@ -323,7 +367,8 @@ class ExitCodeContractTests(unittest.TestCase):
         for files in ("", b"", []):
             with self.subTest(files=files), self.assertRaisesRegex(
                     ValueError, "exactly one of files or filelist"):
-                svlens.conn(files, top="top", binary=self.binary)
+                # Empty bytes exercise invalid input outside the typed API.
+                svlens.conn(files, top="top", binary=self.binary)  # pyright: ignore[reportArgumentType]
         with self.assertRaisesRegex(ValueError, "empty path"):
             svlens.conn(["a.sv", ""], top="top", binary=self.binary)
         self.assertFalse(self.argv.exists())

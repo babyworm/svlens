@@ -134,6 +134,16 @@ three of six pairs, down from four. The prior Main-to-USB match assigned
 the USBDEV RAM's A port to the B port clock. The A port uses the IO clock
 and the B port uses USB (`usbdev.sv:702-718`, `prim_generic_ram_2p.sv:65-90`).
 
+With procedural controls and revised clock and synchronizer tracking,
+`top_earlgrey` grows from 58,380 to 223,235 structural candidates
+(216,897 violations, 2,250 cautions and 4,088 informational rows).
+Of the violations, 208,304 (96.04%) share a root clock label. Control
+dependencies propagate conservatively. These counts do not measure design
+defects. All six reference paths, three guidance checks and one reset
+check still match. Root-domain probes remain at 3/6. Of 224 paths
+previously promoted to handshakes by name, 222 now report `two_ff`
+and two report `three_ff`. The connection counts are unchanged.
+
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
 `logic` sibling-instance port pairs (up to 4,096 bits) sharing one named net with exactly one
@@ -196,7 +206,7 @@ all emitted assert labels and JSON IDs, and identical crossing classifications
 between primary and SVA runs. AES pins the unbuffered destination-to-source
 data-hold contract; the SoC pins a 2FF transfer, the same crossing's secondary
 FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
-and a source-to-destination data-hold contract (6/6 references). All 865 SoC
+and a source-to-destination data-hold contract (6/6 references). All 1,042 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
 ## Quick Start

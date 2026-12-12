@@ -1,3 +1,4 @@
+#include "instance_members.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/clock_tree.h"
@@ -62,6 +63,14 @@ static std::string eventSignalPath(const slang::ast::Expression& expr) {
         const auto& member = expr.as<slang::ast::MemberAccessExpression>();
         const auto base = eventSignalPath(member.value());
         return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
+    }
+    if (expr.kind == EK::ElementSelect) {
+        const auto& value = expr.as<slang::ast::ElementSelectExpression>().value();
+        if (auto index = selectedIndices(expr, value)) {
+            auto base = eventSignalPath(value);
+            if (!base.empty())
+                return base + "[" + std::to_string(index->left) + "]";
+        }
     }
     if (expr.kind == EK::Conversion)
         return eventSignalPath(expr.as<slang::ast::ConversionExpression>().operand());
@@ -1350,27 +1359,25 @@ private:
 
 } // namespace
 
-// A self-shift register is a synchronizer, one stage per element of its
-// (outer) packed range, only when it moves its elements one place without
-// logic and nothing but the element shifted out last leaves it: its own
-// writes read the other N-1 elements, and every other read in its module
-// reads that last one. Returns N, or 0 for a deserializer read in parallel,
-// an LFSR, q <= q ^ d, or anything not read by constant index.
-static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const slang::ast::Scope& scope) {
+// Require an actual shift even for the two-stage fallback. XOR feedback
+// has the same fanin names. Only count every stage for an unconditional
+// shift with no consumers of the intermediate elements.
+static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, const slang::ast::Scope& scope,
+                          bool everyClock) {
     const auto& type = reg.getType();
     if (!type.isIntegral() || !type.hasFixedRange())
-        return 0;
+        return;
     const slang::ast::Scope* body = &scope;
     while (body && body->asSymbol().kind != slang::ast::SymbolKind::InstanceBody)
         body = body->asSymbol().getParentScope();
     if (!body)
-        return 0;
+        return;
     ShiftRegisterReads reads(reg);
     body->asSymbol().as<slang::ast::InstanceBodySymbol>().visit(reads);
     const auto range = type.getFixedRange();
-    if (range.width() < 2 || !reads.shift_shaped || reads.own.whole || reads.other.whole ||
+    if (range.width() < 2 || !reads.shift_shaped || reads.own.whole ||
         reads.own.bits.size() + 1 != static_cast<size_t>(range.width()))
-        return 0;
+        return;
     std::optional<int64_t> tail;
     int missing = 0;
     for (int64_t element = range.lower(); element <= range.upper(); ++element) {
@@ -1379,9 +1386,11 @@ static int shiftSynchronizerStages(const slang::ast::VariableSymbol& reg, const 
             ++missing;
         }
     }
+    ff.self_shift = missing == 1;
     const bool tailOnly = std::all_of(reads.other.bits.begin(), reads.other.bits.end(),
                                       [&](int64_t element) { return element == tail; });
-    return missing == 1 && tailOnly ? static_cast<int>(range.width()) : 0;
+    if (ff.self_shift && everyClock && !reads.other.whole && tailOnly)
+        ff.shift_stages = static_cast<int>(range.width());
 }
 
 // The writes of a block statement `body` whose asynchronous reset is
@@ -1776,8 +1785,7 @@ static void processInstance(const slang::ast::InstanceSymbol& inst,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes,
                             std::vector<LatchWarning>& latch_warnings,
                             std::vector<FFClassificationError>& errors) {
-    std::string inst_path = prefix.empty() ?
-        std::string(inst.name) : prefix + "." + std::string(inst.name);
+    std::string inst_path = prefix.empty() ? instanceName(inst) : prefix + "." + instanceName(inst);
 
     processMembers(inst.body, inst_path, inst_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
                    continuousDrivers(inst.body));
@@ -1796,7 +1804,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
         if (sm.kind == slang::ast::SymbolKind::Variable)
             variables.emplace(sm.name, &sm.as<slang::ast::VariableSymbol>());
 
-    for (auto& member : scope.members()) {
+    for (auto& member : instanceMembers(scope)) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
 
@@ -1977,6 +1985,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     info.lhs_width = static_cast<int>(info.target->type->getBitWidth());
                 }
                 unstated = blockingWriteRoots(*inner_stmt);
+                if (!unstated.empty()) {
+                    std::vector<AssignInfo> writes;
+                    collectAssignments(*inner_stmt, writes);
+                    const auto temps = blockTemporaries(writes);
+                    std::erase_if(assign_infos, [&](const FFAssignInfo& info) {
+                        const auto* ref = info.target->as_if<slang::ast::NamedValueExpression>();
+                        return ref && std::find(temps.begin(), temps.end(), &ref->symbol) != temps.end();
+                    });
+                }
             }
             // The assignments to each variable, in order; the variables in
             // the order of their first assignment.
@@ -2089,18 +2106,17 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // copy or a constant, and every bit copied on some pass (a
                     // bit only ever set to a constant is a tie-off, not a
                     // stage): a plain copy (plain_capture), or a
-                    // shift-register synchronizer (the
-                    // SyncVerifier::isSelfShiftRegister fanin {self, input}).
+                    // shift-register synchronizer with fanin {self, input}.
                     const auto shape = inner_stmt ? captureShape(*inner_stmt, var_name, ff->width,
                                                                  asyncReset ? &*asyncReset : nullptr, block, unstated,
                                                                  statementWrites)
                                                   : CaptureShape{};
                     ff->plain_capture = shape.plain;
                     ff->copy_conditions = shape.copy_conditions;
-                    if (shape.every_clock && varSymbol && ff->width >= 2 && ff->fanin_signals.size() == 2 &&
+                    if (varSymbol && ff->width >= 2 && ff->fanin_signals.size() == 2 &&
                         std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), var_name) !=
                             ff->fanin_signals.end())
-                        ff->shift_stages = shiftSynchronizerStages(*varSymbol, scope);
+                        classifyShift(*ff, *varSymbol, scope, shape.every_clock);
                     // A twisted ring reads only itself, a gray conversion only its binary
                     // value or net, a counter itself and its step or its next-value net.
                     if (inner_stmt && varSymbol && !ff->fanin_signals.empty() && ff->fanin_signals.size() <= 2) {
@@ -2165,7 +2181,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             }
 
             if (is_lib_ff) {
-                std::string child_path = inst_path + "." + std::string(child_inst.name);
+                std::string child_path = inst_path + "." + instanceName(child_inst);
                 // Try to find clock domain from port connections
                 ClockDomain* domain = nullptr;
                 for (auto* conn : child_inst.getPortConnections()) {

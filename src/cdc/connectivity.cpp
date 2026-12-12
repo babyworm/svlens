@@ -1,3 +1,4 @@
+#include "instance_members.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/ast_utils.h"
@@ -137,7 +138,7 @@ static void buildWireToFFMap(
     for (auto& member : inst.body.members()) {
         if (member.kind != slang::ast::SymbolKind::Instance) continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
-        std::string child_path = inst_path + "." + std::string(child.name);
+        std::string child_path = inst_path + "." + instanceName(child);
 
         for (auto* conn : child.getPortConnections()) {
             if (!conn) continue;
@@ -410,9 +411,10 @@ static void collectContinuousAssigns(const slang::ast::InstanceSymbol& inst, Con
             for (const auto& info : infos) {
                 if (info.lhs_name.empty() || !info.value)
                     continue;
-                if (info.target && (info.target->kind == slang::ast::ExpressionKind::MemberAccess ||
-                                    info.target->kind == slang::ast::ExpressionKind::ElementSelect ||
-                                    info.target->kind == slang::ast::ExpressionKind::RangeSelect))
+                if (!info.guards.empty() ||
+                    (info.target && (info.target->kind == slang::ast::ExpressionKind::MemberAccess ||
+                                     info.target->kind == slang::ast::ExpressionKind::ElementSelect ||
+                                     info.target->kind == slang::ast::ExpressionKind::RangeSelect)))
                     partial.insert(info.lhs_name);
                 else
                     add(comb[info.lhs_name], *info.value);
@@ -439,7 +441,7 @@ namespace {
 constexpr int64_t kAllBits = std::numeric_limits<int64_t>::max();
 // Larger arrays keep the conservative whole-array dependency to bound
 // the number of candidate drivers per dynamic select.
-constexpr int64_t kMaxStructRows = 256;
+constexpr int64_t kMaxIndexedRows = 256;
 
 struct BitRange {
     int64_t lo = 0;
@@ -475,6 +477,14 @@ struct SignalBits {
     // A member of rows[i] can come from the same field of any row.
     int64_t stride = 0;
     int64_t count = 1;
+
+    // Contiguous full rows share one interval. Keep partial fields separate.
+    void mergeWholeRows() {
+        if (stride && bits.hi - bits.lo == stride) {
+            bits.hi += (count - 1) * stride;
+            count = 1;
+        }
+    }
 };
 
 // The bits of `value` that the constant select `select` of it names.
@@ -494,7 +504,7 @@ std::optional<BitRange> selectedBits(const slang::ast::Expression& select, const
 // The signal `expr` names, through selects and packed struct members, and
 // its bits; nullopt for anything else, a constant included (parameters,
 // type parameters and enum values, as in collectReferencedSignals).
-std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool rowOffsets = false) {
+std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
         case EK::NamedValue:
@@ -514,7 +524,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool ro
         }
         case EK::MemberAccess: {
             const auto& access = expr.as<slang::ast::MemberAccessExpression>();
-            auto signal = signalBits(access.value(), true);
+            auto signal = signalBits(access.value());
             if (!signal)
                 return std::nullopt;
             // A packed struct member is a fixed part of the struct's bits.
@@ -535,15 +545,14 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool ro
             auto signal = signalBits(value);
             if (!signal)
                 return std::nullopt;
-            // An unpacked array passed through ports has no flat bit order.
-            // Use row offsets only to locate fields and their own FF drivers.
-            const bool locate = rowOffsets || (value.type && value.type->isIntegral());
-            const auto part = signal->exact && locate ? selectedBits(expr, value) : std::nullopt;
+            // Use the declared row offset even across a copy. A later field
+            // read must see the same bits as a direct read of that field.
+            const auto part = signal->exact ? selectedBits(expr, value) : std::nullopt;
             if (part) {
                 signal->bits = shifted(*part, signal->bits.lo);
-            } else if (locate && signal->exact && !signal->stride && expr.kind == EK::ElementSelect && expr.type &&
-                       expr.type->isStruct() && expr.type->isIntegral() && value.type && value.type->hasFixedRange() &&
-                       value.type->getFixedRange().width() <= kMaxStructRows) {
+            } else if (signal->exact && !signal->stride && expr.kind == EK::ElementSelect && expr.type &&
+                       expr.type->isIntegral() && !expr.type->isScalar() && value.type && value.type->hasFixedRange() &&
+                       value.type->getFixedRange().width() <= kMaxIndexedRows) {
                 signal->count = value.type->getFixedRange().width();
                 signal->stride = widthOf(expr);
                 signal->bits.hi = signal->bits.lo + signal->stride;
@@ -609,6 +618,7 @@ void appendSignalReads(SignalBits signal, const slang::ast::Expression& expr, st
     signal.name = referenceName(expr);
     if (!signal.exact || signal.stride)
         collectIndexReads(expr, reads);
+    signal.mergeWholeRows();
     for (int64_t i = 1; i < signal.count; ++i) {
         auto& copy = reads.emplace_back(signal);
         copy.bits = shifted(copy.bits, i * signal.stride);
@@ -659,8 +669,24 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
             collectReads(conditional.right(), reads);
             return;
         }
+        case EK::Inside: {
+            const auto& inside = expr.as<slang::ast::InsideExpression>();
+            collectReads(inside.left(), reads);
+            for (const auto* range : inside.rangeList())
+                collectReads(*range, reads);
+            return;
+        }
+        case EK::ValueRange: {
+            const auto& range = expr.as<slang::ast::ValueRangeExpression>();
+            collectReads(range.left(), reads);
+            collectReads(range.right(), reads);
+            return;
+        }
+        case EK::SimpleAssignmentPattern:
+        case EK::StructuredAssignmentPattern:
+        case EK::ReplicatedAssignmentPattern:
         case EK::Concatenation:
-            for (const auto* operand : expr.as<slang::ast::ConcatenationExpression>().operands())
+            for (const auto* operand : positionalOperands(expr))
                 if (operand)
                     collectReads(*operand, reads);
             return;
@@ -703,8 +729,11 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
                 return;
             }
             break;
+        case EK::SimpleAssignmentPattern:
+        case EK::StructuredAssignmentPattern:
+        case EK::ReplicatedAssignmentPattern:
         case EK::Concatenation: {
-            const auto operands = expr.as<slang::ast::ConcatenationExpression>().operands();
+            const auto operands = positionalOperands(expr);
             if (std::any_of(operands.begin(), operands.end(),
                             [](const auto* operand) { return !operand || widthOf(*operand) == kAllBits; }))
                 break;
@@ -759,16 +788,48 @@ void appendReadNames(const std::vector<SignalBits>& reads, std::vector<std::stri
             names.push_back(read.name);
 }
 
-// Keep address controls separate from the classifier's data inputs: a loop
-// counter selecting a bit does not add a data input to a synchronizer.
-std::vector<SignalBits> connectionReads(AssignInfo& assign) {
+// A temporary holds the dependencies visible at the instant of its
+// blocking assignment, including selectors that must not become data.
+struct BlockValue {
     std::vector<SignalBits> reads;
-    if (assign.value)
-        collectReads(*assign.value, reads);
+    std::vector<std::string> data;
+    bool computed = false;
+};
+using LocalValues = std::unordered_map<const slang::ast::ValueSymbol*, BlockValue>;
+
+BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) {
+    using EK = slang::ast::ExpressionKind;
+    BlockValue value;
+    if (assign.value) {
+        collectReads(*assign.value, value.reads);
+        const auto kind = assign.value->unwrapImplicitConversions().kind;
+        value.computed = kind == EK::UnaryOp || kind == EK::BinaryOp || kind == EK::Inside;
+    }
     if (assign.target)
-        collectIndexReads(*assign.target, reads);
-    appendReadNames(reads, assign.rhs_signals);
-    return reads;
+        collectIndexReads(*assign.target, value.reads);
+    for (const auto* guard : assign.guards)
+        collectReads(*guard, value.reads);
+    value.data = assign.rhs_signals;
+    if (!locals.empty()) {
+        std::vector<SignalBits> expanded;
+        for (const auto& read : value.reads) {
+            const auto it = locals.find(read.symbol);
+            if (it == locals.end()) {
+                expanded.push_back(read);
+                continue;
+            }
+            const auto& input = it->second;
+            expanded.insert(expanded.end(), input.reads.begin(), input.reads.end());
+            if (std::erase(value.data, read.name)) {
+                for (const auto& name : input.data)
+                    if (std::find(value.data.begin(), value.data.end(), name) == value.data.end())
+                        value.data.push_back(name);
+                value.computed |= input.computed;
+            }
+        }
+        value.reads = std::move(expanded);
+    }
+    return value;
 }
 
 // The bits read of `name` (a signal, or a struct member path
@@ -847,6 +908,7 @@ struct Driver {
     // A clocked write in a generate block to a variable declared outside it:
     // the flop's path below the instance (the writing scope, then the name).
     std::string flop_path;
+    std::vector<const slang::ast::Expression*> guards;
 };
 
 // Facts about one instance that do not depend on its hierarchical path.
@@ -895,7 +957,7 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
         }
         return;
     }
-    const auto target = signalBits(lhs, !source.flop_path.empty());
+    auto target = signalBits(lhs);
     if (!target || !target->symbol)
         return;
     Driver driver = source;
@@ -906,6 +968,9 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
     }
     driver.offset = offset;
     driver.width = widthOf(lhs);
+    // Only FF writes have no operand bits to project back to each row.
+    if (!driver.flop_path.empty())
+        target->mergeWholeRows();
     for (int64_t i = 0; i < target->count; ++i) {
         driver.target = shifted(target->bits, i * target->stride);
         facts.drivers[target->symbol].push_back(driver);
@@ -934,7 +999,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
     DynamicWriters dynamic(scope);
     facts.scope_paths.emplace(&scope, rel_path);
     facts.scopes.emplace(rel_path, &scope);
-    for (const auto& member : scope.members()) {
+    for (const auto& member : instanceMembers(scope)) {
         switch (member.kind) {
             case SK::ContinuousAssign: {
                 DriverCollector collector(facts);
@@ -962,8 +1027,19 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                     (block.procedureKind == PK::Always && body.kind == slang::ast::StatementKind::Timed &&
                      levelSensitive(body.as<slang::ast::TimedStatement>().timing));
                 if (combinational) {
-                    DriverCollector collector(facts);
-                    body.visit(collector);
+                    std::vector<AssignInfo> writes;
+                    collectAssignments(body, writes);
+                    const slang::ast::AssignmentExpression* last = nullptr;
+                    for (const auto& write : writes) {
+                        if (write.assignment == last)
+                            continue;
+                        last = write.assignment;
+                        Driver source;
+                        source.value = &write.assignment->right();
+                        source.guards = write.guards;
+                        source.logic = write.assignment->isCompound() || !source.guards.empty();
+                        addDriver(write.assignment->left(), 0, source, facts);
+                    }
                 } else if (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always) {
                     // Field and slice writers can have a different name from
                     // the aggregate read, even in the same scope.
@@ -986,7 +1062,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 const auto& child = member.as<slang::ast::InstanceSymbol>();
                 Driver source;
                 source.child = &child;
-                source.child_path = rel_path + "." + std::string(child.name);
+                source.child_path = rel_path + "." + instanceName(child);
                 for (const auto* conn : child.getPortConnections()) {
                     if (!conn || conn->port.kind != SK::Port)
                         continue;
@@ -1271,6 +1347,8 @@ private:
                 feedingBits(*driver->value, value_bits, reads, logic);
                 if (driver->target_expr)
                     collectIndexReads(*driver->target_expr, reads);
+                for (const auto* guard : driver->guards)
+                    collectReads(*guard, reads);
                 for (auto& read : reads)
                     task.pending.push_back(Pending{&frame, std::move(read), logic});
             }
@@ -1356,21 +1434,9 @@ static void resolveToFFs(
     const std::vector<std::pair<std::unordered_map<std::string, std::string>,
                                 std::string>>& parent_port_chain = {})
 {
-    // Round 34 Lint-2 fix: surface deep-hierarchy bailouts instead of
-    // silently dropping resolution. Cap is set to 10 because realistic
-    // SV designs almost always resolve within depth 6-8 (parent module
-    // + 2-3 generate levels + submodule); depth >10 indicates either
-    // pathological recursion or a real design we should investigate.
-    // Once-per-process stderr warning so CI logs surface the bailout
-    // without flooding output on every miss.
+    // Let the cycle-aware iterative walk finish long chains of aliases.
     if (depth > 10) {
-        static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) {
-            std::cerr << "svlens cdc: warning: hierarchical-name "
-                      << "resolution exceeded depth 10 for '"
-                      << sig_name << "' (further bailouts silenced; "
-                      << "run with depth-bounded RTL or report a fixture)\n";
-        }
+        resolveThroughHierarchy(sig_name, inst_path, ranges, output_map, result, has_comb);
         return;
     }
 
@@ -1413,39 +1479,57 @@ static void processBlockEdges(
     std::vector<FFEdge>& edges) {
     std::vector<AssignInfo> assignments;
     collectAssignments(body, assignments);
+    const auto temps = blockTemporaries(assignments);
+    LocalValues localValues;
     const SliceWriters writers(scope, assignments);
+    std::unordered_map<FFNode*, std::unordered_map<FFNode*, size_t>> incoming;
     for (auto& assign : assignments) {
         if (assign.target)
             assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target, dynamic);
+        auto value = connectionReads(assign, localValues);
+        const auto* ref = assign.target->as_if<slang::ast::NamedValueExpression>();
+        if (ref && std::find(temps.begin(), temps.end(), &ref->symbol) != temps.end()) {
+            localValues[&ref->symbol] = std::move(value);
+            continue;
+        }
+        const auto dataCount = value.data.size();
+        assign.rhs_signals = std::move(value.data);
+        appendReadNames(value.reads, assign.rhs_signals);
         auto* dest = findFFByName(assign.lhs_name, path, output_map, port_map, wire_map, parent_port_chain);
         if (!dest)
             continue;
-
-        const size_t dataCount = assign.rhs_signals.size();
-        const auto reads = connectionReads(assign);
-        std::unordered_map<FFNode*, size_t> sources;
+        auto& sources = incoming[dest];
         for (size_t i = 0; i < assign.rhs_signals.size(); ++i) {
             const auto& name = assign.rhs_signals[i];
+            const bool control = i >= dataCount;
+            // Asynchronous reset pins have their own provenance checks.
+            if (control && dest->reset && dest->reset->is_async && dest->reset->hier_path == path + "." + name)
+                continue;
             std::vector<FFNode*> resolved;
-            bool logic = false;
-            resolveToFFs(name, readRanges(reads, name), path, output_map, port_map, wire_map, cont_assigns, resolved,
-                         logic, 0, parent_port_chain);
+            bool logic = !control && value.computed;
+            const auto ranges = readRanges(value.reads, name);
+            // A generate-local wire can shadow a flop in the enclosing module.
+            if (g_instance_frame && path != g_instance_frame->path && scope.find(name))
+                resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
+            else
+                resolveToFFs(name, ranges, path, output_map, port_map, wire_map, cont_assigns, resolved, logic, 0,
+                             parent_port_chain);
             for (auto* source : resolved) {
                 if (!source || source == dest)
                     continue;
-                // An address alias of a data source adds no new crossing.
-                if (assign.rhs_signals.size() > dataCount) {
-                    auto [it, inserted] = sources.emplace(source, edges.size());
-                    if (!inserted && i >= dataCount) {
-                        edges[it->second].has_comb_logic |= logic;
-                        continue;
-                    }
+                auto [it, inserted] = sources.emplace(source, edges.size());
+                if (!inserted) {
+                    auto& prior = edges[it->second];
+                    prior.has_comb_logic |= logic;
+                    prior.control_only &= control;
+                    continue;
                 }
                 FFEdge edge;
                 edge.source = source;
                 edge.dest = dest;
                 edge.comb_path = assign.rhs_signals;
                 edge.has_comb_logic = logic;
+                edge.control_only = control;
                 edges.push_back(std::move(edge));
             }
         }
@@ -1529,14 +1613,14 @@ static void processScopeForEdges(
     const ContAssigns& cont_assigns)
 {
     DynamicWriters dynamic(scope);
-    for (auto& body_member : scope.members()) {
+    for (auto& body_member : instanceMembers(scope)) {
         // Module instances inside a generate block must still be walked
         // so their cross-clock crossings are reported. The `i_sync` inside
         // `for (genvar i = 0; i < N; i++) begin : g sync u_sync (...); end`
         // is the canonical example.
         if (body_member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = body_member.as<slang::ast::InstanceSymbol>();
-            std::string child_path = path_prefix + "." + std::string(child.name);
+            std::string child_path = path_prefix + "." + instanceName(child);
             auto child_chain = parent_port_chain;
             child_chain.emplace_back(enclosing_port_map,
                                      enclosing_inst.body.name.empty()
@@ -1609,7 +1693,7 @@ static void processInstanceEdges(
     ContAssigns cont_assigns;
     collectContinuousAssigns(inst, cont_assigns);
 
-    for (auto& body_member : inst.body.members()) {
+    for (auto& body_member : instanceMembers(inst.body)) {
         if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -1629,7 +1713,7 @@ static void processInstanceEdges(
         // `always_comb d_o = d_i;` renames.
         if (body_member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = body_member.as<slang::ast::InstanceSymbol>();
-            std::string child_path = inst_path + "." + std::string(child.name);
+            std::string child_path = inst_path + "." + instanceName(child);
             auto child_chain = parent_port_chain;
             child_chain.emplace_back(port_map, inst_path);
             // Round 34 CDC-3 fix (mirror of the recursion-cap added at

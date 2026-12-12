@@ -213,6 +213,9 @@ struct FFNode {
     // 0/1 value (a 1-bit signal, zero-extended or `{'0, en}`), directly or
     // through a net or variable one continuous assignment drives with it.
     bool unit_counter = false;
+    // A structural self-shift can have taps or an enable. Only a full
+    // chain qualifies for the extended stage count in shift_stages.
+    bool self_shift = false;
     // The declared path of the counter whose gray code this flop holds:
     // outside its asynchronous reset branch (which loads a constant), every
     // write loads `b ^ (b >> 1)`, directly or through a net or variable one
@@ -281,6 +284,7 @@ struct FFEdge {
     std::vector<std::string> comb_path;
     SyncType sync_type = SyncType::None;
     bool has_comb_logic = false; // combinational logic between source and dest FF
+    bool control_only = false;   // address or condition, never a stage transfer
 };
 
 /// Crossing severity

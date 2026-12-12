@@ -1419,3 +1419,112 @@ TEST_CASE("CDC Connectivity: a fixed byte lane shared by dynamic memory ports re
     pipeline.run(*compiled.compilation);
     CHECK(crossingSources(pipeline, "lanes.q") == std::vector<std::string>{"lanes.mem[wa][3:0]", "lanes.mem[wb][3:0]"});
 }
+
+TEST_CASE("CDC Connectivity: fixed memory rows retain their clocks in either write order",
+          "[cdc][connectivity][row-clocks]") {
+    const std::string a = "always_ff @(posedge clk_a) mem[0] <= d[3:0];\n";
+    const std::string b = "always_ff @(posedge clk_b) mem[1] <= d[7:4];\n";
+    for (const auto& writes : {a + b, b + a}) {
+        INFO(writes);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module rows(input logic clk_a, clk_b, sel, input logic [7:0] d,
+                        output logic [3:0] fixed_q, indexed_q, local_q);
+                logic [3:0] mem[0:1];
+        )" + writes + R"(
+                always_ff @(posedge clk_b) begin
+                    fixed_q <= mem[0];
+                    indexed_q <= mem[sel];
+                    local_q <= mem[1];
+                end
+            endmodule
+        )");
+        REQUIRE(compiled);
+        CDCPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(crossingSources(pipeline, "rows.fixed_q") == std::vector<std::string>{"rows.mem[0]"});
+        CHECK(crossingSources(pipeline, "rows.indexed_q") == std::vector<std::string>{"rows.mem[0]"});
+        CHECK(crossingSources(pipeline, "rows.local_q").empty());
+    }
+}
+
+TEST_CASE("CDC Connectivity: a copied array row retains only the selected field's clocks",
+          "[cdc][connectivity][row-clocks]") {
+    for (auto decl : {"pair_t [1:0] mem;", "pair_t mem[0:1];"}) {
+        INFO(decl);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            typedef struct packed { logic [3:0] hi, lo; } pair_t;
+            module copied(input logic clk_a, clk_b, clk_c, sel, input logic [7:0] d,
+                          output logic [3:0] fixed_q, indexed_q);
+        )" + std::string(decl) + R"(
+                always_ff @(posedge clk_a) mem[0].hi <= d[3:0];
+                always_ff @(posedge clk_b) mem[1].hi <= d[7:4];
+                always_ff @(posedge clk_b) mem[0].lo <= d[7:4];
+                always_ff @(posedge clk_a) mem[1].lo <= d[3:0];
+                wire pair_t fixed_row = mem[0];
+                wire pair_t indexed_row = mem[sel];
+                always_ff @(posedge clk_c) begin
+                    fixed_q <= fixed_row.hi;
+                    indexed_q <= indexed_row.hi;
+                end
+            endmodule
+        )");
+        REQUIRE(compiled);
+        CDCPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(crossingSources(pipeline, "copied.fixed_q") == std::vector<std::string>{"copied.mem[0].hi"});
+        CHECK(crossingSources(pipeline, "copied.indexed_q") ==
+              std::vector<std::string>{"copied.mem[0].hi", "copied.mem[1].hi"});
+    }
+}
+
+TEST_CASE("CDC Connectivity: the same slice of different rows has distinct drivers",
+          "[cdc][connectivity][row-clocks]") {
+    for (auto decl : {"logic [1:0][7:0] mem;", "logic [7:0] mem[0:1];"}) {
+        INFO(decl);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module lanes(input logic clk_a, clk_b, clk_c, sel, input logic [7:0] d,
+                         output logic [3:0] high, low, other, indexed_q);
+        )" + std::string(decl) + R"(
+                always_ff @(posedge clk_a) begin
+                    mem[0][7:4] <= d[7:4];
+                    mem[1][3:0] <= d[3:0];
+                end
+                always_ff @(posedge clk_b) begin
+                    mem[1][7:4] <= d[3:0];
+                    mem[0][3:0] <= d[7:4];
+                end
+                always_ff @(posedge clk_c) begin
+                    high <= mem[0][7:4];
+                    low <= mem[0][3:0];
+                    other <= mem[1][7:4];
+                    indexed_q <= mem[sel][7:4];
+                end
+            endmodule
+        )");
+        REQUIRE(compiled);
+        CDCPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(crossingSources(pipeline, "lanes.high") == std::vector<std::string>{"lanes.mem[0][7:4]"});
+        CHECK(crossingSources(pipeline, "lanes.low") == std::vector<std::string>{"lanes.mem[0][3:0]"});
+        CHECK(crossingSources(pipeline, "lanes.other") == std::vector<std::string>{"lanes.mem[1][7:4]"});
+        CHECK(crossingSources(pipeline, "lanes.indexed_q") ==
+              std::vector<std::string>{"lanes.mem[0][7:4]", "lanes.mem[1][7:4]"});
+    }
+}
+
+TEST_CASE("CDC Connectivity: split writes to a field in a fixed array row keep both slices",
+          "[cdc][connectivity][row-clocks]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        typedef struct packed {logic [3:0] hi, lo;} pair_t;
+        module fields(input logic clk_a, clk_b, input logic [3:0] d, output logic [3:0] q);
+            pair_t mem[0:1];
+            always_ff @(posedge clk_a) mem[0].hi[3:2] <= d[3:2];
+            always_ff @(posedge clk_b) mem[0].hi[1:0] <= d[1:0];
+            always_ff @(posedge clk_b) q <= mem[0].hi;
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "fields.q") == std::vector<std::string>{"fields.mem[0].hi[3:2]"});
+}

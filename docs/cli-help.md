@@ -586,7 +586,9 @@ never becomes a VIOLATION; the crossing's own record carries the requirement.
 How stages are counted:
 
 - Stage 1 is the capture flop, the flop on the destination clock that
-  receives the crossing.
+  receives the crossing as data. A source used only as an enable, case
+  selector or runtime index does not qualify, even if a second flop
+  copies the selected data. Control uses also count toward fanout.
 - Stage 2 is a flop on the same clock that the capture flop feeds directly,
   with no logic in between, whose data is the capture flop alone (the
   conditions it is written under, such as an `if` enable or a `case`
@@ -630,8 +632,9 @@ How stages are counted:
 - A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
   capture flop counts its N elements only when nothing but the element
   shifted out last is read; the flop after it may then be one element wide.
-  A deserializer read in parallel, an enabled shift, XOR/LFSR feedback, or a
-  shift register that is itself a port counts 2.
+  A deserializer read in parallel, an enabled shift, or a shift register
+  that is itself a port counts 2 when the pair qualifies. XOR/LFSR
+  feedback does not qualify as a direct shift.
 
 `two_ff` and `three_ff` mean exactly 2 and 3 counted stages; `n_ff` means 4 or
 more. With `--sync-stages 3`, every 2-stage synchronizer -- including 2-FF

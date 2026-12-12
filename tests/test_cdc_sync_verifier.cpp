@@ -1773,3 +1773,155 @@ TEST_CASE("CDC SyncVerifier: 1-bit XOR self-feedback is NOT a TwoFF chain",
     }
     CHECK_FALSE(foundFalseTwoFF);
 }
+
+TEST_CASE("CDC SyncVerifier: using a first stage as an address is not a second data stage", "[cdc][sync][structural]") {
+    for (const std::string statement : {"q <= data[s1];", "q <= bus[s1 +: 2];", "q[s1] <= data[0];"}) {
+        INFO(statement);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module address(input logic clk_a, clk_b, d, input logic [7:0] bus, output logic [1:0] q);
+                logic src, s1;
+                logic [1:0] data;
+                always_ff @(posedge clk_a) src <= d;
+                always_ff @(posedge clk_b) begin
+                    data <= bus[1:0];
+                    s1 <= src;
+        )" + statement + R"(
+                end
+            endmodule
+        )",
+                                                        "address");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        const auto& crossing = pipeline.crossings.front();
+        CHECK(crossing.dest_signal == "address.s1");
+        CHECK(crossing.category == ViolationCategory::Violation);
+        CHECK(crossing.sync_type == SyncType::None);
+        CHECK_FALSE(crossing.sync_stages);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: XOR feedback is neither a shift nor a synchronized enable", "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module accumulator(input logic clk_a, clk_b, d, output logic [1:0] q);
+            logic src;
+            always_ff @(posedge clk_a) src <= d;
+            always_ff @(posedge clk_b) q <= q ^ {2{src}};
+        endmodule
+    )",
+                                                    "accumulator");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 1);
+    CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC SyncVerifier: a second input at capture does not prove a synchronized enable",
+          "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module merged(input logic clk_a, clk_b, din, mask, output logic q);
+            logic src, s1;
+            always_ff @(posedge clk_a) src <= din;
+            always_ff @(posedge clk_b) begin
+                s1 <= src ^ mask;
+                q <= s1;
+            end
+        endmodule
+    )",
+                                                    "merged");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 1);
+    CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC SyncVerifier: a copied register cannot synchronize its write enable or index",
+          "[cdc][sync][structural]") {
+    for (const std::string statement : {"if (src) s1 <= d;", "s1 <= bus[src];"}) {
+        INFO(statement);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module controlled(input logic clk_a, clk_b, d, input logic [1:0] bus, output logic q);
+                logic src, s1;
+                always_ff @(posedge clk_a) src <= d;
+                always_ff @(posedge clk_b) begin
+        )" + statement + R"(
+                    q <= s1;
+                end
+            endmodule
+        )",
+                                                        "controlled");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+        CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: handshake names cannot hide fanout or unrelated chains", "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module pairs(input logic clk_a, clk_b, a, b, c, output logic q, aux, seen, status);
+            logic frequency, packet, s1, rx1;
+            logic req, req1, req2, ack, ack1, ack2;
+            always_ff @(posedge clk_a) begin
+                frequency <= a;
+                rx1 <= packet;
+                seen <= rx1;
+                req <= b;
+                ack1 <= ack;
+                ack2 <= ack1;
+            end
+            always_ff @(posedge clk_b) begin
+                packet <= c;
+                s1 <= frequency;
+                q <= s1;
+                aux <= s1;
+                req1 <= req;
+                req2 <= req1;
+                ack <= req2;
+            end
+            assign status = ack2;
+        endmodule
+    )",
+                                                    "pairs");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (const auto& crossing : pipeline.crossings) {
+        INFO(crossing.source_signal);
+        if (crossing.source_signal == "pairs.req" || crossing.source_signal == "pairs.ack") {
+            CHECK(crossing.sync_type == SyncType::Handshake);
+        } else {
+            CHECK(crossing.sync_type == SyncType::TwoFF);
+            if (crossing.source_signal == "pairs.frequency") {
+                CHECK(crossing.category == ViolationCategory::Caution);
+                CHECK(crossing.rule == "Ac_cdc05");
+            }
+        }
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: a bus name does not establish a handshake", "[cdc][sync][structural]") {
+    for (const std::string name : {"packet", "frequency", "req_bus"}) {
+        INFO(name);
+        auto compiled = testutils::cdc::compileInlineSV(
+            "module bus_sync(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] q);"
+            "logic [7:0] stage, " +
+                name + "; always_ff @(posedge clk_a) " + name +
+                " <= d; always_ff @(posedge clk_b) begin stage <= " + name + "; q <= stage; end endmodule",
+            "bus_sync");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        CHECK(pipeline.crossings[0].category == ViolationCategory::Caution);
+        CHECK(pipeline.crossings[0].rule == "Ac_cdc04");
+    }
+}

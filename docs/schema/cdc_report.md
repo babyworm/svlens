@@ -180,7 +180,9 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
 - optional `sync_stages` -- integer; counted synchronizer stages. Stage 1 is
-  the recognized capture flop. Stage 2 is a flop on the destination clock
+  the recognized capture flop. A control-only dependency (enable, case
+  selector or address) does not start a chain. Control uses count as fanout.
+  Stage 2 is a flop on the destination clock
   that the capture flop feeds directly, with no logic in between, whose data
   is the capture flop alone (an `if` enable or a `case` selector aside). It
   forms the recognized pair with the capture flop and need not be a plain
@@ -208,8 +210,9 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   allowed. A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`)
   as the capture flop counts its N elements only when nothing but the
   element shifted out last is read; the flop after it may then be one
-  element wide. A deserializer read in parallel, an enabled shift, XOR/LFSR
-  feedback or a shift register that is itself a port counts 2. From stage 3
+  element wide. A deserializer read in parallel, an enabled shift or a shift
+  register that is itself a port counts 2 when the pair qualifies. XOR/LFSR
+  feedback does not qualify as a direct shift. From stage 3
   on, an enabled flop, an observer flop on one bit of the synchronized
   value, and an edge detector's delay flop are not stages. `--sync-stages N`
   compares against this count. Present only when a chain was counted; absent
@@ -455,7 +458,9 @@ earlier entry already waived it.
   another synchronized crossing into the same domain is labeled `mux_sync`
   too
 - `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
-- `handshake` -- 4-phase req/ack handshake pair
+- `handshake` -- single-bit req/ack chains crossing in opposite directions.
+  The ack responds to the synchronized request, or both registered endpoints
+  belong to the same `prim_sync_reqack` instance. Protocol timing is unverified.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
   `ptr`, `addr` or `fifo` (a FIFO pointer)
 

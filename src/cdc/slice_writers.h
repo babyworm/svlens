@@ -61,6 +61,7 @@ private:
     struct Coverage {
         slang::ConstantRange full;
         std::vector<slang::ConstantRange> parts;
+        bool nested = false;
     };
     std::unordered_map<std::string, Coverage> ranges_;
 };

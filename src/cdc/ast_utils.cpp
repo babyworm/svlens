@@ -11,6 +11,7 @@
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/LoopStatements.h"
 #include "slang/ast/EvalContext.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/types/Type.h"
 
@@ -24,6 +25,19 @@ std::string extractSignalName(const slang::ast::Expression& expr) {
     if (expr.kind == slang::ast::ExpressionKind::NamedValue) {
         auto& named = expr.as<slang::ast::NamedValueExpression>();
         return std::string(named.symbol.name);
+    }
+    if (expr.kind == slang::ast::ExpressionKind::MemberAccess) {
+        const auto& member = expr.as<slang::ast::MemberAccessExpression>();
+        auto base = extractSignalName(member.value());
+        return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
+    }
+    if (expr.kind == slang::ast::ExpressionKind::ElementSelect) {
+        const auto& value = expr.as<slang::ast::ElementSelectExpression>().value();
+        if (auto index = selectedIndices(expr, value)) {
+            auto base = extractSignalName(value);
+            if (!base.empty())
+                return base + "[" + std::to_string(index->left) + "]";
+        }
     }
     return "";
 }
@@ -98,6 +112,22 @@ std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallE
     return call.arguments();
 }
 
+std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    switch (expr.kind) {
+    case ExpressionKind::Concatenation:
+        return expr.as<ConcatenationExpression>().operands();
+    case ExpressionKind::SimpleAssignmentPattern:
+        return expr.as<SimpleAssignmentPatternExpression>().elements();
+    case ExpressionKind::StructuredAssignmentPattern:
+        return expr.as<StructuredAssignmentPatternExpression>().elements();
+    case ExpressionKind::ReplicatedAssignmentPattern:
+        return expr.as<ReplicatedAssignmentPatternExpression>().elements();
+    default:
+        return {};
+    }
+}
+
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals) {
     switch (expr.kind) {
@@ -154,12 +184,27 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(cond.right(), signals);
             return;
         }
-        case slang::ast::ExpressionKind::Concatenation: {
-            auto& concat = expr.as<slang::ast::ConcatenationExpression>();
-            for (auto* op : concat.operands())
-                collectReferencedSignals(*op, signals);
+        case slang::ast::ExpressionKind::Inside: {
+            const auto& inside = expr.as<slang::ast::InsideExpression>();
+            collectReferencedSignals(inside.left(), signals);
+            for (const auto* range : inside.rangeList())
+                collectReferencedSignals(*range, signals);
             return;
         }
+        case slang::ast::ExpressionKind::ValueRange: {
+            const auto& range = expr.as<slang::ast::ValueRangeExpression>();
+            collectReferencedSignals(range.left(), signals);
+            collectReferencedSignals(range.right(), signals);
+            return;
+        }
+        case slang::ast::ExpressionKind::SimpleAssignmentPattern:
+        case slang::ast::ExpressionKind::StructuredAssignmentPattern:
+        case slang::ast::ExpressionKind::ReplicatedAssignmentPattern:
+        case slang::ast::ExpressionKind::Concatenation:
+            for (const auto* op : positionalOperands(expr))
+                if (op)
+                    collectReferencedSignals(*op, signals);
+            return;
         case slang::ast::ExpressionKind::Replication: {
             // `{N{expr}}` -- the count is a constant in synthesizable
             // RTL, so the only signals come from the replicated body.
@@ -418,6 +463,24 @@ bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Exp
     return written && read && *written == *read;
 }
 
+// Only adjacent statements in the same list can replace one another
+// here. A later write inside a branch or loop may never execute.
+static bool replacesWrite(const AssignInfo& first, const AssignInfo& next) {
+    using namespace slang::ast;
+    const auto* lhs = first.target->as_if<NamedValueExpression>();
+    const auto* rhs = next.target->as_if<NamedValueExpression>();
+    if (!lhs || !rhs || &lhs->symbol != &rhs->symbol || next.assignment->isCompound() ||
+        first.target != &first.assignment->left() || next.target != &next.assignment->left() ||
+        first.assignment->isNonBlocking() != next.assignment->isNonBlocking())
+        return false;
+    if (next.assignment->isNonBlocking())
+        return true;
+    bool readsPrior = false;
+    next.value->visit(
+        makeVisitor([&](auto&, const NamedValueExpression& ref) { readsPrior |= &ref.symbol == &lhs->symbol; }));
+    return !readsPrior;
+}
+
 void collectAssignments(const slang::ast::Statement& stmt,
                         std::vector<AssignInfo>& assignments) {
     switch (stmt.kind) {
@@ -434,6 +497,7 @@ void collectAssignments(const slang::ast::Statement& stmt,
                         info.lhs_name = std::move(lhs_name);
                         info.rhs_signals = std::move(rhs_signals);
                         info.target = &target;
+                        info.assignment = &assignment;
                         info.value = rhs ? rhs : &assignment.right();
                         assignments.push_back(std::move(info));
                     });
@@ -452,23 +516,58 @@ void collectAssignments(const slang::ast::Statement& stmt,
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
-            for (auto* child : list.list)
-                if (child) collectAssignments(*child, assignments);
+            bool adjacent = false;
+            for (auto* child : list.list) {
+                const size_t before = assignments.size();
+                if (child)
+                    collectAssignments(*child, assignments);
+                const bool single = child && child->kind == slang::ast::StatementKind::ExpressionStatement &&
+                                    assignments.size() == before + 1;
+                if (adjacent && single && replacesWrite(assignments[before - 1], assignments.back()))
+                    assignments.erase(assignments.end() - 2);
+                adjacent = single;
+            }
             break;
         }
         case slang::ast::StatementKind::Conditional: {
-            auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            if (cond.conditions.size() == 1 && !cond.conditions.front().pattern) {
+                const auto* value = cond.conditions.front().expr->getConstant();
+                if (value && (value->isTrue() || value->isFalse())) {
+                    if (value->isTrue())
+                        collectAssignments(cond.ifTrue, assignments);
+                    else if (cond.ifFalse)
+                        collectAssignments(*cond.ifFalse, assignments);
+                    break;
+                }
+            }
+            const auto start = assignments.size();
             collectAssignments(cond.ifTrue, assignments);
             if (cond.ifFalse)
                 collectAssignments(*cond.ifFalse, assignments);
+            for (size_t i = start; i < assignments.size(); ++i)
+                for (const auto& condition : cond.conditions)
+                    assignments[i].guards.push_back(condition.expr);
             break;
         }
         case slang::ast::StatementKind::Case: {
-            const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
-            for (const auto& item : caseStmt.items)
-                collectAssignments(*item.stmt, assignments);
-            if (caseStmt.defaultCase)
-                collectAssignments(*caseStmt.defaultCase, assignments);
+            const auto& cs = stmt.as<slang::ast::CaseStatement>();
+            // Matching depends on the selector and preceding item expressions.
+            std::vector<const slang::ast::Expression*> guards{&cs.expr};
+            auto collect = [&](const slang::ast::Statement& branch) {
+                const auto start = assignments.size();
+                collectAssignments(branch, assignments);
+                for (size_t i = start; i < assignments.size(); ++i)
+                    assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
+            };
+            for (const auto& item : cs.items) {
+                for (const auto* value : item.expressions)
+                    if (value && !value->getConstant())
+                        guards.push_back(value);
+                collect(*item.stmt);
+            }
+            if (cs.defaultCase)
+                collect(*cs.defaultCase);
             break;
         }
         case slang::ast::StatementKind::ForLoop:
@@ -481,6 +580,45 @@ void collectAssignments(const slang::ast::Statement& stmt,
     }
 }
 
+std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes) {
+    using namespace slang::ast;
+    std::vector<const ValueSymbol*> locals;
+    for (const auto& write : writes) {
+        if (!write.assignment || write.assignment->isNonBlocking() || write.target->kind != ExpressionKind::NamedValue)
+            continue;
+        const auto& symbol = write.target->as<NamedValueExpression>().symbol;
+        const auto* scope = symbol.getParentScope();
+        if (scope && scope->asSymbol().kind == SymbolKind::StatementBlock &&
+            std::find(locals.begin(), locals.end(), &symbol) == locals.end())
+            locals.push_back(&symbol);
+    }
+    // Keep actual storage when the old value can be read before the
+    // first whole assignment, or a write might be skipped.
+    std::erase_if(locals, [&](const ValueSymbol* symbol) {
+        bool assigned = false;
+        bool read = false;
+        auto visitor = makeVisitor([&](auto&, const NamedValueExpression& ref) { read |= &ref.symbol == symbol; });
+        for (const auto& write : writes) {
+            if (!assigned) {
+                for (auto* guard : write.guards)
+                    guard->visit(visitor);
+                write.assignment->right().visit(visitor);
+                if (read)
+                    return true;
+            }
+            if (write.lhs_name != symbol->name)
+                continue;
+            if (write.assignment->isNonBlocking() || !write.guards.empty() || write.assignment->isCompound() ||
+                write.target->kind != ExpressionKind::NamedValue ||
+                &write.target->as<NamedValueExpression>().symbol != symbol)
+                return true;
+            assigned = true;
+        }
+        return !assigned;
+    });
+    return locals;
+}
+
 std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
                                                     const slang::ast::Expression& value) {
     using namespace slang::ast;
@@ -488,7 +626,7 @@ std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression
         return std::nullopt;
     if (!value.type->isIntegral()) {
         const auto* row = value.type->getArrayElementType();
-        if (!row || !row->isStruct() || !row->isIntegral())
+        if (!row || !row->isIntegral())
             return std::nullopt;
     }
     const auto range = value.type->getFixedRange();
@@ -531,12 +669,14 @@ void SliceWriters::record(const slang::ast::Scope& scope, const std::string& nam
         const auto& base = selectedBase(target);
         // Generated flops driving a parent signal already have a distinct
         // scope in their names and are found through their bit drivers.
-        if (!scope.find(std::string_view(name).substr(0, name.find('.')))) {
+        if (!scope.find(std::string_view(name).substr(0, name.find_first_of(".[")))) {
             ranges_.erase(name);
             return;
         }
         if (auto range = selectedIndices(target, base)) {
             auto& coverage = ranges_.at(name);
+            // Complementary slices in different rows do not cover the array.
+            coverage.nested |= base.kind == EK::ElementSelect || base.kind == EK::RangeSelect;
             coverage.full = base.type->getFixedRange();
             coverage.parts.push_back(*range);
             return;
@@ -548,7 +688,7 @@ void SliceWriters::record(const slang::ast::Scope& scope, const std::string& nam
 
 void SliceWriters::finish() {
     for (auto it = ranges_.begin(); it != ranges_.end();) {
-        auto& [range, parts] = it->second;
+        auto& [range, parts, nested] = it->second;
         std::sort(parts.begin(), parts.end(), [](auto a, auto b) { return a.lower() < b.lower(); });
         int64_t next = range.lower();
         for (const auto& part : parts) {
@@ -556,7 +696,7 @@ void SliceWriters::finish() {
                 break;
             next = std::max(next, int64_t(part.upper()) + 1);
         }
-        if (next > range.upper())
+        if (!nested && next > range.upper())
             it = ranges_.erase(it);
         else
             ++it;
@@ -659,10 +799,18 @@ void DynamicWriters::scan() {
 std::string SliceWriters::fixedSuffix(const std::string& name, const slang::ast::Expression& target) const {
     if (!ranges_.contains(name))
         return {};
-    auto selected = selectedIndices(target, selectedBase(target));
-    if (target.kind == slang::ast::ExpressionKind::ElementSelect)
-        return "[" + std::to_string(selected->left) + "]";
-    return selected->toString();
+    using EK = slang::ast::ExpressionKind;
+    std::string path;
+    for (auto* part = &target; part->kind == EK::ElementSelect || part->kind == EK::RangeSelect;
+         part = &selectedBase(*part)) {
+        const auto selected = selectedIndices(*part, selectedBase(*part));
+        if (!selected)
+            break;
+        const auto suffix =
+            part->kind == EK::ElementSelect ? "[" + std::to_string(selected->left) + "]" : selected->toString();
+        path.insert(0, suffix);
+    }
+    return path;
 }
 
 } // namespace sv_cdccheck

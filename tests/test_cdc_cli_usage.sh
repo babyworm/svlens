@@ -166,8 +166,9 @@ file_has "$W/en_s3/cdc_report.json" "Synchronizer has 2 stages but 3 are require
 file_lacks "$W/en_s3/cdc_report.json" "mux_sync"
 # An unsynchronized enable, or one synchronized from a third domain, does not
 # qualify the data.
-run en_unsynced 1 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
+run en_unsynced 2 --top en_capture_unsynced "$SR" -o "$W/en_un" --format json -q
 has en_unsynced out "VIOLATION-1 [Ac_cdc01] en_capture_unsynced.data_a"
+has en_unsynced out "VIOLATION-2 [Ac_cdc01] en_capture_unsynced.v_a"
 run en_other 1 --top en_capture_other_domain "$SR" -o "$W/en_oth" --format json -q
 has en_other out "VIOLATION-1 [Ac_cdc01] en_capture_other_domain.data_a"
 file_lacks "$W/en_oth/cdc_report.json" "mux_sync"
@@ -180,7 +181,15 @@ file_lacks "$W/en_clr/cdc_report.json" "mux_sync"
 # active-low use, a select whose arms both load the data, a third-domain
 # term through a net, a generate-scope net that shadows the synchronized
 # name, and a term that is the first stage of a synchronizer stay VIOLATIONs.
-for top in en_or_port en_or_tick en_active_low en_select_both en_net_third_domain en_shadowed \
+run en_net_third_domain 2 --top en_net_third_domain "$SR" -o "$W/third" --format json -q
+has en_net_third_domain out "VIOLATION-1 [Ac_cdc01] en_net_third_domain.data_a"
+has en_net_third_domain out "VIOLATION-2 [Ac_cdc01] en_net_third_domain.en_c"
+file_lacks "$W/third/cdc_report.json" "mux_sync"
+run en_shadowed 2 --top en_shadowed "$SR" -o "$W/shadow" --format json -q
+has en_shadowed out "VIOLATION-1 [Ac_cdc01] en_shadowed.data_a"
+has en_shadowed out "VIOLATION-2 [Ac_cdc01] en_shadowed.v_a"
+file_lacks "$W/shadow/cdc_report.json" "mux_sync"
+for top in en_or_port en_or_tick en_active_low en_select_both \
            en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
     run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
     has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
@@ -195,8 +204,10 @@ done
 # The enable must sit at least --sync-stages deep in its chain.
 run en_mid_s2 0 --top en_mid_stage "$SR" -o "$W/mid2" --format json -q
 file_has "$W/mid2/cdc_report.json" '"sync_type": "mux_sync"'
-run en_mid_s3 1 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
-has en_mid_s3 out "VIOLATION-1 [Ac_cdc01] en_mid_stage.data_a"
+run en_mid_s3 2 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
+# v_s2 also drives dout, so the chain stops before v_s3.
+has en_mid_s3 out "VIOLATION-1 [Ac_cdc03] en_mid_stage.v_a"
+has en_mid_s3 out "VIOLATION-2 [Ac_cdc01] en_mid_stage.data_a"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
 file_has "$W/h07/cdc_report.json" "are required (--sync-stages 3); add stages or relax the requirement. Handshake synchronizer detected."

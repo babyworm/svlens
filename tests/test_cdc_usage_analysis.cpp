@@ -505,6 +505,13 @@ endmodule
     const std::string deserializer = shiftDesign("deser_top", kDeserializerCore, "  assign q = ^s;");
     const std::string enabledShift = shiftDesign("en_shift_top", kEnabledShiftCore, "  assign q = s;");
     const std::string xorFeedback = shiftDesign("xor_top", kXorCore, "  assign q = s;");
+    for (int stages : {2, 3}) {
+        StagePipeline run(xorFeedback, "xor_top", stages);
+        REQUIRE(run.crossings.size() == 1);
+        CHECK(run.crossings[0].sync_type == SyncType::None);
+        CHECK_FALSE(run.crossings[0].sync_stages);
+        CHECK(run.crossings[0].category == ViolationCategory::Violation);
+    }
     const std::string tapped = shiftDesign("tap_top", kTappedCore, "  assign q = s;");
     // After a shift-register synchronizer: a plain flop counts, then an
     // enabled one ends the chain; an inverting flop ends it at once.
@@ -515,11 +522,11 @@ endmodule
     const std::string shiftThenInverted =
         shiftDesign("shift_inv_top", kShiftCore, "  always_ff @(posedge clk_b) o1 <= ~s;\n  assign q = o1;");
     for (const auto& [source, top, stages] :
-         {std::tuple{std::string(kEnabledAfter), "en_after", 2}, std::tuple{std::string(kInvertingAfter), "inv_after", 2},
+         {std::tuple{std::string(kEnabledAfter), "en_after", 2},
+          std::tuple{std::string(kInvertingAfter), "inv_after", 2},
           std::tuple{std::string(kSyncReset), "srst_three", 3}, std::tuple{deserializer, "deser_top", 2},
-          std::tuple{enabledShift, "en_shift_top", 2}, std::tuple{xorFeedback, "xor_top", 2},
-          std::tuple{tapped, "tap_top", 2}, std::tuple{std::string(kPortRegister), "port_shift_top", 2},
-          std::tuple{shiftThenEnabled, "shift_en_top", 4},
+          std::tuple{enabledShift, "en_shift_top", 2}, std::tuple{tapped, "tap_top", 2},
+          std::tuple{std::string(kPortRegister), "port_shift_top", 2}, std::tuple{shiftThenEnabled, "shift_en_top", 4},
           std::tuple{shiftThenInverted, "shift_inv_top", 3}}) {
         INFO(top);
         StagePipeline relaxed(source, top, 2);

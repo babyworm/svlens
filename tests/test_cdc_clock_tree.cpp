@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "TestHelpersCdc.h"
 #include "sv-cdccheck/clock_tree.h"
+#include "sv-cdccheck/ff_classifier.h"
+#include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/crossing_detector.h"
 
 #include <algorithm>
@@ -834,4 +836,191 @@ TEST_CASE("CDC ClockTreeAnalyzer: auto-detects clock ports in single-domain desi
             foundClk = true;
     }
     CHECK(foundClk);
+}
+
+namespace {
+constexpr auto stageModule = R"(
+    module stage(input logic clk_i, d, output logic q);
+        always_ff @(posedge clk_i) q <= d;
+    endmodule
+)";
+
+void checkClockPair(const std::string& body, size_t crossingsExpected = 1, const std::string& stage = "") {
+    auto compiled = testutils::cdc::compileInlineSV(stage + R"(
+        module top(input logic clk_a, clk_b, d, output logic [1:0] q);
+            logic a;
+    )" + body + " endmodule",
+                                                    "cdc_clock_pair");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    REQUIRE(classifier.getFFNodes().size() == 1 + std::max(size_t{1}, crossingsExpected));
+    ConnectivityBuilder connectivity(*compiled.compilation, classifier.getFFNodes());
+    connectivity.analyze();
+    CrossingDetector detector(connectivity.getEdges(), db);
+    detector.analyze();
+    const auto crossings = detector.getCrossings();
+    REQUIRE(crossings.size() == crossingsExpected);
+    for (const auto& crossing : crossings) {
+        CHECK(crossing.category == ViolationCategory::Violation);
+        CHECK(crossing.source_domain->source->name == "clk_a");
+        CHECK(crossing.dest_domain->source->name == "clk_b");
+    }
+}
+} // namespace
+
+TEST_CASE("CDC clocks retain fixed bit and field identity at events and ports", "[cdc][clock_tree][clock_pair]") {
+    SECTION("bit events") {
+        checkClockPair(R"(
+            wire [1:0] clk;
+            assign clk[0] = clk_a;
+            assign clk[1] = clk_b;
+            always_ff @(posedge clk[0]) a <= d;
+            always_ff @(posedge clk[1]) q[0] <= a;
+        )");
+    }
+    SECTION("field events") {
+        checkClockPair(R"(
+            typedef struct packed { logic first, second; } clocks_t;
+            wire clocks_t clocks;
+            assign clocks.first = clk_a;
+            assign clocks.second = clk_b;
+            always_ff @(posedge clocks.first) a <= d;
+            always_ff @(posedge clocks.second) q[0] <= a;
+        )");
+    }
+    SECTION("bit actuals") {
+        checkClockPair(R"(
+            wire [1:0] clk;
+            assign clk[0] = clk_a;
+            assign clk[1] = clk_b;
+            stage u(clk[0], d, a);
+            stage v(clk[1], a, q[0]);
+        )",
+                       1, stageModule);
+    }
+}
+
+TEST_CASE("CDC clock net initializers have the same lineage as continuous assignments",
+          "[cdc][clock_tree][clock_pair]") {
+    SECTION("same clock") {
+        checkClockPair(R"(
+            wire clk_x = clk_a;
+            always_ff @(posedge clk_a) a <= d;
+            always_ff @(posedge clk_x) q[0] <= a;
+        )",
+                       0);
+    }
+    SECTION("aliases belong to each instance") {
+        checkClockPair(R"(
+            stage u(clk_a, d, a);
+            stage v(clk_b, a, q[0]);
+        )",
+                       1, R"(
+            module stage(input logic clk_i, d, output logic q);
+                wire clk_x = clk_i;
+                always_ff @(posedge clk_x) q <= d;
+            endmodule
+        )");
+    }
+    SECTION("concatenated bus") {
+        checkClockPair(R"(
+            wire [1:0] clk = {clk_b, clk_a};
+            always_ff @(posedge clk[0]) a <= d;
+            always_ff @(posedge clk[1]) q[0] <= a;
+        )");
+    }
+    SECTION("concatenated fields") {
+        checkClockPair(R"(
+            typedef struct packed { logic first, second; } clocks_t;
+            wire clocks_t clocks = {clk_a, clk_b};
+            always_ff @(posedge clocks.first) a <= d;
+            always_ff @(posedge clocks.second) q[0] <= a;
+        )");
+    }
+    SECTION("clock mux") {
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module top(input logic clk_a, clk_b, sel, d, output logic q);
+                wire clk_mux = sel ? clk_a : clk_b;
+                always_ff @(posedge clk_mux) q <= d;
+            endmodule
+        )",
+                                                        "cdc_clock_mux");
+        REQUIRE(compiled);
+        ClockDatabase db;
+        ClockTreeAnalyzer clocks(*compiled.compilation, db);
+        clocks.analyze();
+        clocks.detectUnsafeCombClocks();
+        const auto* source = db.net_by_path.at("top.clk_mux")->source;
+        CHECK(source->is_unsafe_comb_clock);
+    }
+}
+
+TEST_CASE("CDC clocks follow scalar ports broadcast to instance arrays", "[cdc][clock_tree][clock_pair]") {
+    checkClockPair(R"(
+        always_ff @(posedge clk_a) a <= d;
+        stage u[3:2](clk_b, a, q);
+    )",
+                   2, stageModule);
+}
+
+TEST_CASE("CDC clock aliases preserve an input identified only by event use", "[cdc][clock_tree][clock_pair]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module top(input logic ca, input logic [1:0] clk, input logic d, output logic q, r);
+            wire clk_x = ca;
+            wire clk_y = clk[1];
+            logic a, b;
+            always_ff @(posedge ca) a <= d;
+            always_ff @(posedge clk_x) q <= a;
+            always_ff @(posedge clk[1]) b <= d;
+            always_ff @(posedge clk_y) r <= b;
+        endmodule
+    )",
+                                                    "cdc_clock_port_seed");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    const auto& ffs = classifier.getFFNodes();
+    REQUIRE(ffs.size() == 4);
+    auto domain = [&](const std::string& signal) {
+        auto it = std::ranges::find_if(ffs, [&](const auto& ff) { return ff->hier_path == "top." + signal; });
+        REQUIRE(it != ffs.end());
+        return (*it)->domain;
+    };
+    CHECK(domain("a") == domain("q"));
+    CHECK(domain("b") == domain("r"));
+    CHECK(domain("a") != domain("b"));
+}
+
+TEST_CASE("CDC locally computed clocks do not merge by leaf name", "[cdc][clock_tree][clock_pair]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module stage(input logic clk_i, en, d, output logic q);
+            wire clk_x = clk_i & en;
+            always_ff @(posedge clk_x) q <= d;
+        endmodule
+        module top(input logic clk_a, clk_b, clk_x, en, d, output logic q, spare);
+            logic a;
+            always_ff @(posedge clk_x) spare <= d;
+            stage u(clk_a, en, d, a);
+            stage v(clk_b, en, a, q);
+        endmodule
+    )",
+                                                    "cdc_local_gate");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    clocks.detectUnsafeCombClocks();
+    auto* a = db.net_by_path.at("top.u.clk_x")->source;
+    auto* b = db.net_by_path.at("top.v.clk_x")->source;
+    CHECK(a->is_unsafe_comb_clock);
+    CHECK(b->is_unsafe_comb_clock);
+    CHECK(a != b);
+    CHECK_FALSE(db.net_by_path.at("top.clk_x")->source->is_unsafe_comb_clock);
 }

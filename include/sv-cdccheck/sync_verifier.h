@@ -54,11 +54,8 @@ private:
     /// also drives another flop or the next flop is not a plain capture of
     /// the stage's width (an enable, logic, a resize); after a shift-register
     /// synchronizer that width is one element. Any other self-shift register
-    /// (a deserializer, q <= q ^ d) counts 2 and ends the chain.
+    /// (a deserializer or enabled shift) counts 2 and ends the chain.
     int countSyncStages(const FFNode* first) const;
-
-    /// `q <= {q[N-2:0], d}` signature: width >= 2 and fanin {own leaf, one other}.
-    static bool isSelfShiftRegister(const FFNode* ff);
 
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
@@ -96,9 +93,6 @@ private:
 
     /// Post-processing: detect pulse synchronizer pattern
     void detectPulseSyncPattern();
-
-    /// Post-processing: detect MUX synchronizer pattern
-    void detectMuxSyncPattern();
 
     /// Post-processing: unsynchronized data captured under a synchronized
     /// enable from its own source domain is INFO mux_sync

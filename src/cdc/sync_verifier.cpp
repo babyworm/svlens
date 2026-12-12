@@ -167,9 +167,7 @@ const FFNode* SyncVerifier::findNextFF(const FFNode* ff) const {
     // (the cross-instance case where dest reads its local port `d_i`
     // while source's leaf is the upstream instance's `q_o`).
     for (auto* edge : it->second) {
-        if (edge->dest &&
-            edge->dest->domain == ff->domain &&
-            !edge->has_comb_logic &&
+        if (edge->dest && edge->dest->domain == ff->domain && !edge->control_only && !edge->has_comb_logic &&
             isSingleSourceFF(edge->dest)) {
             return edge->dest;
         }
@@ -178,7 +176,8 @@ const FFNode* SyncVerifier::findNextFF(const FFNode* ff) const {
 }
 
 SyncType SyncVerifier::detectSyncPattern(const FFNode* dest_ff) const {
-    if (!dest_ff) return SyncType::None;
+    if (!dest_ff || (!dest_ff->self_shift && dest_ff->fanin_signals.size() > 1))
+        return SyncType::None;
 
     // Check for 2-FF synchronizer:
     // dest_ff (first sync stage) -> next_ff (second sync stage)
@@ -191,45 +190,7 @@ SyncType SyncVerifier::detectSyncPattern(const FFNode* dest_ff) const {
         return SyncType::TwoFF;
     }
 
-    // Shift-register-style synchronizer (single multi-bit register that
-    // performs the chain internally), as used by
-    // pulp-platform/common_cells/src/sync.sv:
-    //
-    //   logic [STAGES-1:0] reg_q;
-    //   always_ff @(posedge clk_i, negedge rst_ni)
-    //     if (!rst_ni) reg_q <= '0;
-    //     else         reg_q <= {reg_q[STAGES-2:0], serial_i};
-    //
-    // In our connectivity graph this manifests as a single FFNode whose
-    // fanin_signals include its own leaf name (the self-shift). Without
-    // this branch we miss the sync recognition and over-report VIOLATION
-    // on every cdc_fifo_gray-style design that wraps the chain inside
-    // sync.sv.
-    // Round 35 US-35F: tighten self-shift TwoFF heuristic. A 1-bit FF
-    // cannot host a multi-stage shift register, so width >= 2 is a
-    // necessary structural condition. Additionally require fanin to
-    // be EXACTLY {self_leaf, one external} (size 2) so that the
-    // pattern is plausibly `q <= {q[N-2:0], external}`. Single-fanin
-    // (`q <= q`, latch-like keep) and multi-source (`q <= q | a | b`)
-    // shapes are rejected. This still leaves an XOR-feedback false
-    // positive (`q <= q ^ data` has the same fanin signature as a
-    // shift register), but downstream detectMuxSyncPattern catches
-    // most of those by reclassifying to MuxSync; the structural
-    // guard added here at least prevents the 1-bit and >2-fanin
-    // cases from masquerading as TwoFF.
-    if (isSelfShiftRegister(dest_ff))
-        return SyncType::TwoFF;
-
-    return SyncType::None;
-}
-
-bool SyncVerifier::isSelfShiftRegister(const FFNode* ff) {
-    if (!ff || ff->width < 2 || ff->fanin_signals.size() != 2)
-        return false;
-    std::string leaf = ff->hier_path;
-    if (const auto dot = leaf.rfind('.'); dot != std::string::npos)
-        leaf = leaf.substr(dot + 1);
-    return std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), leaf) != ff->fanin_signals.end();
+    return dest_ff->self_shift ? SyncType::TwoFF : SyncType::None;
 }
 
 int SyncVerifier::countSyncStages(const FFNode* first) const {
@@ -258,11 +219,11 @@ int SyncVerifier::countSyncStages(const FFNode* first) const {
     };
     // A self-shift register holds its stages itself when it is a
     // synchronizer (FFNode::shift_stages). Any other one (a deserializer read
-    // in parallel, an enabled shift, q <= q ^ d) keeps the two stages
+    // in parallel or an enabled shift) keeps the two stages
     // detectSyncPattern credits it with and extends no further.
-    if (isSelfShiftRegister(first) && first->shift_stages == 0)
+    if (first->self_shift && first->shift_stages == 0)
         return 2;
-    int stages = isSelfShiftRegister(first) ? first->shift_stages : 1;
+    int stages = first->self_shift ? first->shift_stages : 1;
     std::unordered_set<const FFNode*> seen{first};
     const FFNode* stage = first;
     for (const FFNode* next = findNextFF(stage); next && seen.insert(next).second; next = findNextFF(stage)) {
@@ -500,6 +461,11 @@ void SyncVerifier::analyze() {
         if (crossing.rule == "Ac_cdc05")
             continue;
 
+        // Copying a captured value never copies its address or enable.
+        const auto* edge = findEdge(crossing.source_signal, crossing.dest_signal);
+        if (edge && edge->control_only)
+            continue;
+
         // Find the dest FF node for this crossing via hash index
         const FFNode* dest_ff = nullptr;
         auto it = ff_by_path_.find(crossing.dest_signal);
@@ -567,38 +533,11 @@ void SyncVerifier::analyze() {
     // enclosing module path can legitimately contain words like "gray"
     // (e.g. fixture 15 `bus_cdc_no_gray.data_a`) and we don't want to
     // suppress the bus-CDC rule on those.
-    // Round 34 CDC-1/CDC-2 fix: extend the handshake/gray naming
-    // heuristic to cover modern industry idioms (AXI valid/ready,
-    // generic start/done, FIFO enq/deq, push/pop) in addition to the
-    // existing gray/req/ack matches. Substring-based matching is
-    // preserved (existing fixtures like fixture 36 rely on "rgray"
-    // matching as gray-coded). Word-boundary anchoring would reduce
-    // false positives like "request_buffer"/"ack_count" but at the
-    // cost of false negatives on legitimate single-letter prefixes
-    // (rgray/wgray/r_gray/wq2_rgray); a separate audit is needed.
-    auto looks_like_gray_or_handshake = [](const std::string& signal_path) {
-        std::string leaf = signal_path;
-        auto pos = leaf.rfind('.');
-        if (pos != std::string::npos) {
-            leaf = leaf.substr(pos + 1);
-        }
-        std::string lower(leaf);
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char c) {
-                           return static_cast<char>(std::tolower(c));
-                       });
-        return lower.find("gray") != std::string::npos ||
-               lower.find("gry") != std::string::npos ||
-               lower.find("req") != std::string::npos ||
-               lower.find("ack") != std::string::npos ||
-               lower.find("valid") != std::string::npos ||
-               lower.find("ready") != std::string::npos ||
-               lower.find("start") != std::string::npos ||
-               lower.find("done") != std::string::npos ||
-               lower.find("enq") != std::string::npos ||
-               lower.find("deq") != std::string::npos ||
-               lower.find("push") != std::string::npos ||
-               lower.find("pop") != std::string::npos;
+    auto looks_like_gray = [](const std::string& path) {
+        std::string leaf = path.substr(path.rfind('.') + 1);
+        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
     };
     for (auto& c : crossings_) {
         if (!isFlopChainSync(c.sync_type))
@@ -612,7 +551,8 @@ void SyncVerifier::analyze() {
         // clock (detectJohnsonCounter, detectGrayCodePattern).
         if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
             continue;
-        if (looks_like_gray_or_handshake(c.source_signal)) continue;
+        if (looks_like_gray(c.source_signal))
+            continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
         c.id = "CAUTION-" + std::to_string(++caution_counter_);
@@ -630,7 +570,6 @@ void SyncVerifier::analyze() {
     detectGrayCodePattern();
     detectHandshakePattern();
     detectPulseSyncPattern();
-    detectMuxSyncPattern();
 
     // Phase 6: Detect fan-out before sync completion
     detectFanoutBeforeSync();
@@ -825,53 +764,55 @@ void SyncVerifier::detectGrayCodePattern() {
 }
 
 void SyncVerifier::detectHandshakePattern() {
-    // Build map: "A|B" → list of synced crossing indices
-    std::unordered_map<std::string, std::vector<size_t>> pair_map;
-    for (size_t i = 0; i < crossings_.size(); ++i) {
-        auto& c = crossings_[i];
-        if (!c.source_domain || !c.dest_domain) continue;
-        if (!isFlopChainSync(c.sync_type)) continue;
-
-        std::string key = c.source_domain->canonical_name + "|" +
-                          c.dest_domain->canonical_name;
-        pair_map[key].push_back(i);
+    // Pair individual signals: an acknowledgement must depend on a
+    // synchronized request and cross back to its original clock.
+    std::unordered_map<const FFNode*, std::vector<CrossingReport*>> replies;
+    std::vector<CrossingReport*> requests;
+    for (auto& c : crossings_) {
+        if (!isFlopChainSync(c.sync_type) || !c.source_domain || !c.dest_domain)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || src->second->width != 1)
+            continue;
+        std::string leaf = "_" + c.source_signal.substr(c.source_signal.rfind('.') + 1) + "_";
+        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (leaf.find("_ack_") != std::string::npos || leaf.find("_acknowledge_") != std::string::npos)
+            replies[src->second].push_back(&c);
+        if (leaf.find("_req_") != std::string::npos || leaf.find("_request_") != std::string::npos)
+            requests.push_back(&c);
     }
-
-    // For each pair A→B, check if B→A also has a synced crossing
-    std::unordered_set<size_t> handshake_indices;
-    for (auto& [key, indices] : pair_map) {
-        auto sep = key.find('|');
-        std::string dom_a = key.substr(0, sep);
-        std::string dom_b = key.substr(sep + 1);
-        if (dom_a == dom_b) continue;
-
-        std::string reverse_key = dom_b + "|" + dom_a;
-        auto it = pair_map.find(reverse_key);
-        if (it == pair_map.end()) continue;
-
-        // Both directions have synced crossings. Check for req/ack naming.
-        bool has_req = false, has_ack = false;
-        for (auto idx : indices) {
-            auto& src = crossings_[idx].source_signal;
-            if (src.find("req") != std::string::npos) has_req = true;
+    for (auto* req : requests) {
+        auto pairWith = [&](const FFNode* response) {
+            const auto acks = replies.find(response);
+            if (acks == replies.end())
+                return;
+            for (auto* ack : acks->second) {
+                if (ack->dest_domain != req->source_domain || ack->source_domain != req->dest_domain)
+                    continue;
+                for (auto* crossing : {req, ack}) {
+                    crossing->sync_type = SyncType::Handshake;
+                    crossing->recommendation = "Handshake synchronizer detected.";
+                }
+            }
+        };
+        // This primitive exposes the response logic to the caller. Pair
+        // only its own registered endpoints, preserving its SVA contract.
+        const auto* source = ff_by_path_.at(req->source_signal);
+        if (source->primitive_name == "prim_sync_reqack" && source->hier_path.ends_with(".src_req_q")) {
+            const auto prefix = source->hier_path.substr(0, source->hier_path.rfind('.'));
+            if (const auto ack = ff_by_path_.find(prefix + ".dst_ack_q"); ack != ff_by_path_.end())
+                pairWith(ack->second);
         }
-        for (auto idx : it->second) {
-            auto& src = crossings_[idx].source_signal;
-            if (src.find("ack") != std::string::npos) has_ack = true;
+        auto* stage = ff_by_path_.at(req->dest_signal);
+        for (int depth = 2; depth <= req->sync_stages.value_or(0); ++depth) {
+            stage = findNextFF(stage);
+            const auto fanout = edges_from_.find(stage);
+            if (fanout == edges_from_.end())
+                break;
+            for (const auto* edge : fanout->second)
+                pairWith(edge->dest);
         }
-
-        if (has_req && has_ack) {
-            // Strong match: req/ack naming
-            for (auto idx : indices) handshake_indices.insert(idx);
-            for (auto idx : it->second) handshake_indices.insert(idx);
-        }
-        // Removed: overly aggressive else branch that classified any
-        // bidirectional synced crossing as Handshake without req/ack evidence
-    }
-
-    for (auto idx : handshake_indices) {
-        crossings_[idx].sync_type = SyncType::Handshake;
-        crossings_[idx].recommendation = "Handshake synchronizer detected.";
     }
 }
 
@@ -946,7 +887,8 @@ void SyncVerifier::detectPulseSyncPattern() {
                 for (auto* fwd_edge : fe_it->second) {
                     if (!fwd_edge->dest) continue;
                     if (fwd_edge->dest->domain != last_sync->domain) continue;
-                    if (fwd_edge->has_comb_logic) continue;
+                    if (fwd_edge->control_only || fwd_edge->has_comb_logic)
+                        continue;
                     if (!isSingleSourceFF(fwd_edge->dest)) continue;
                     if (chain_ffs.insert(fwd_edge->dest).second)
                         next_frontier.push_back(fwd_edge->dest);
@@ -965,7 +907,8 @@ void SyncVerifier::detectPulseSyncPattern() {
             auto ce_it = edges_from_.find(chain_ff);
             if (ce_it == edges_from_.end()) continue;
             for (auto* ce : ce_it->second) {
-                if (!ce->dest) continue;
+                if (!ce->dest || ce->control_only)
+                    continue;
                 if (ce->dest->domain != last_sync->domain) continue;
                 if (ce->dest->fanin_signals.size() < 2) continue;
                 candidates.insert(ce->dest);
@@ -980,7 +923,10 @@ void SyncVerifier::detectPulseSyncPattern() {
                 auto ce_it = edges_from_.find(chain_ff);
                 if (ce_it == edges_from_.end()) continue;
                 for (auto* ce : ce_it->second) {
-                    if (ce->dest == candidate) { ++chain_inputs; break; }
+                    if (!ce->control_only && ce->dest == candidate) {
+                        ++chain_inputs;
+                        break;
+                    }
                 }
             }
             if (chain_inputs < 2) continue;
@@ -1046,6 +992,8 @@ void SyncVerifier::detectSyncedEnableCapture() {
         const FFNode& ff = *dest->second;
         if (ff.load_gates.empty())
             continue;
+        if (const auto* edge = findEdge(c.source_signal, c.dest_signal); edge && edge->control_only)
+            continue;
         const bool local =
             std::all_of(ff.load_condition_reads.begin(), ff.load_condition_reads.end(), [&](const std::string& path) {
                 if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
@@ -1093,61 +1041,9 @@ void SyncVerifier::detectSyncedEnableCapture() {
     }
 }
 
-void SyncVerifier::detectMuxSyncPattern() {
-    // Build a set of synced source signals per dest domain for quick lookup.
-    // Key: "source_leaf|dest_domain_name"
-    std::unordered_set<std::string> synced_sources;
-    for (auto& c : crossings_) {
-        if (isFlopChainSync(c.sync_type)) {
-            if (c.dest_domain) {
-                std::string src_leaf = c.source_signal;
-                auto dot = src_leaf.rfind('.');
-                if (dot != std::string::npos)
-                    src_leaf = src_leaf.substr(dot + 1);
-                synced_sources.insert(src_leaf + "|" +
-                                      c.dest_domain->canonical_name);
-            }
-        }
-    }
-
-    for (size_t i = 0; i < crossings_.size(); ++i) {
-        auto& c = crossings_[i];
-        if (!isFlopChainSync(c.sync_type))
-            continue;
-        if (!c.dest_domain) continue;
-
-        // Find the dest FF
-        auto ff_it = ff_by_path_.find(c.dest_signal);
-        if (ff_it == ff_by_path_.end()) continue;
-        const FFNode* dest_ff = ff_it->second;
-
-        // MUX sync heuristic: dest FF has 2+ fanin signals AND one of those
-        // fanin signals appears as a synced source in another crossing to the
-        // same dest domain.
-        if (dest_ff->fanin_signals.size() < 2) continue;
-
-        bool has_synced_fanin = false;
-        for (auto& fanin : dest_ff->fanin_signals) {
-            std::string key = fanin + "|" + c.dest_domain->canonical_name;
-            if (synced_sources.count(key)) {
-                has_synced_fanin = true;
-                break;
-            }
-        }
-
-        if (has_synced_fanin) {
-            // The data is held stable and captured once; the stage
-            // requirement applies to the select's own crossing.
-            c.sync_type = SyncType::MuxSync;
-            c.sync_stages.reset();
-            c.recommendation = "MUX synchronizer detected: select controlled by synced signal.";
-        }
-    }
-}
-
 void SyncVerifier::detectFanoutBeforeSync() {
     for (auto& crossing : crossings_) {
-        if (!isFlopChainSync(crossing.sync_type))
+        if (!isFlopChainSync(crossing.sync_type) && crossing.sync_type != SyncType::Handshake)
             continue;
 
         // Find the first sync FF via hash index

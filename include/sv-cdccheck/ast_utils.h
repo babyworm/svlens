@@ -32,6 +32,9 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// Elaboration puts named pattern elements in declaration order.
+std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
+
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
 /// Concatenation, ElementSelect, RangeSelect, Conversion and the arguments
@@ -48,6 +51,8 @@ struct AssignInfo {
     /// when an LHS concatenation pairs with an RHS concatenation.
     const slang::ast::Expression* target = nullptr;
     const slang::ast::Expression* value = nullptr;
+    const slang::ast::AssignmentExpression* assignment = nullptr;
+    std::vector<const slang::ast::Expression*> guards;
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
@@ -55,6 +60,9 @@ struct AssignInfo {
 /// items (and default) and for/foreach loop bodies.
 void collectAssignments(const slang::ast::Statement& stmt,
                         std::vector<AssignInfo>& assignments);
+
+/// Block-local variables written before use on every invocation.
+std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes);
 
 /// Split an Assignment expression into one (lhs_name, rhs_signals) pair per
 /// LHS sub-target and invoke `emit` for each. Handles three LHS kinds:

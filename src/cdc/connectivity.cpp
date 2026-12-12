@@ -1,3 +1,4 @@
+#include "slice_writers.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/ast_utils.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
@@ -405,7 +406,8 @@ static void collectContinuousAssigns(const slang::ast::InstanceSymbol& inst, Con
             for (const auto& info : infos) {
                 if (info.lhs_name.empty() || !info.value)
                     continue;
-                if (info.target && (info.target->kind == slang::ast::ExpressionKind::ElementSelect ||
+                if (info.target && (info.target->kind == slang::ast::ExpressionKind::MemberAccess ||
+                                    info.target->kind == slang::ast::ExpressionKind::ElementSelect ||
                                     info.target->kind == slang::ast::ExpressionKind::RangeSelect))
                     partial.insert(info.lhs_name);
                 else
@@ -465,51 +467,17 @@ struct SignalBits {
     std::string name;  // collectReads only: the read's name, as referenceName gives it
 };
 
-std::optional<int32_t> constantIndex(const slang::ast::Expression& index) {
-    const auto* value = index.getConstant();
-    if (!value || !value->isInteger())
-        return std::nullopt;
-    return value->integer().as<int32_t>();
-}
-
 // The bits of `value` that the constant select `select` of it names.
 std::optional<BitRange> selectedBits(const slang::ast::Expression& select, const slang::ast::Expression& value) {
-    if (!value.type || !value.type->isIntegral() || !value.type->hasFixedRange())
+    const auto selected = selectedIndices(select, value);
+    if (!selected)
         return std::nullopt;
     const auto range = value.type->getFixedRange();
     const int64_t element = widthOf(value) / static_cast<int64_t>(range.width());
     if (element <= 0)
         return std::nullopt;
-    std::optional<int32_t> left;
-    std::optional<int32_t> right;
-    if (select.kind == slang::ast::ExpressionKind::ElementSelect) {
-        left = right = constantIndex(select.as<slang::ast::ElementSelectExpression>().selector());
-    } else {
-        const auto& part = select.as<slang::ast::RangeSelectExpression>();
-        const auto first = constantIndex(part.left());
-        const auto second = constantIndex(part.right());
-        if (!first || !second)
-            return std::nullopt;
-        switch (part.getSelectionKind()) {
-            case slang::ast::RangeSelectionKind::Simple:
-                left = first;
-                right = second;
-                break;
-            case slang::ast::RangeSelectionKind::IndexedUp: // [base +: width]
-                left = first;
-                right = *first + *second - 1;
-                break;
-            case slang::ast::RangeSelectionKind::IndexedDown: // [base -: width]
-                left = first;
-                right = *first - *second + 1;
-                break;
-        }
-    }
-    if (!left || !right || !range.containsPoint(*left) || !range.containsPoint(*right))
-        return std::nullopt;
-    const int64_t low = std::min(range.translateIndex(*left), range.translateIndex(*right));
-    const int64_t count = std::abs(static_cast<int64_t>(*left) - *right) + 1;
-    return BitRange{low * element, (low + count) * element};
+    const int64_t low = range.translateIndex(selected->right);
+    return BitRange{low * element, (low + selected->width()) * element};
 }
 
 // The signal `expr` names, through selects and packed struct members, and
@@ -931,17 +899,19 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 if (combinational) {
                     DriverCollector collector(facts);
                     body.visit(collector);
-                } else if (!rel_path.empty() &&
-                           (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always)) {
-                    // The flop is named by this scope, so a reader of the
-                    // variable outside it finds the flop here, by bits.
+                } else if (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always) {
+                    // Field and slice writers can have a different name from
+                    // the aggregate read, even in the same scope.
                     std::vector<AssignInfo> writes;
                     collectAssignments(body, writes);
+                    const SliceWriters writers(scope, writes);
                     for (const auto& write : writes) {
-                        if (!write.target || write.lhs_name.empty())
+                        if (!write.target || write.lhs_name.empty() ||
+                            (rel_path.empty() && write.target->kind == slang::ast::ExpressionKind::NamedValue))
                             continue;
                         Driver driver;
-                        driver.flop_path = rel_path + "." + write.lhs_name;
+                        driver.flop_path =
+                            rel_path + "." + write.lhs_name + writers.suffix(write.lhs_name, *write.target);
                         addDriver(*write.target, 0, driver, facts);
                     }
                 }
@@ -1485,8 +1455,11 @@ static void processScopeForEdges(
             auto& body = block.getBody();
             std::vector<AssignInfo> assignments;
             collectAssignments(body, assignments);
+            const SliceWriters writers(scope, assignments);
 
             for (auto& assign : assignments) {
+                if (assign.target)
+                    assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target);
                 FFNode* dest = findFFByName(assign.lhs_name, path_prefix,
                                             output_map, enclosing_port_map,
                                             combined_wire_map, parent_port_chain);
@@ -1568,8 +1541,11 @@ static void processInstanceEdges(
             auto& body = block.getBody();
             std::vector<AssignInfo> assignments;
             collectAssignments(body, assignments);
+            const SliceWriters writers(inst.body, assignments);
 
             for (auto& assign : assignments) {
+                if (assign.target)
+                    assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target);
                 FFNode* dest = findFFByName(assign.lhs_name, inst_path,
                                             output_map, port_map, combined_wire_map,
                                             parent_port_chain);

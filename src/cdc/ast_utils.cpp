@@ -1,4 +1,5 @@
 #include "sv-cdccheck/ast_utils.h"
+#include "slice_writers.h"
 
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string_view>
 
 namespace sv_cdccheck {
 
@@ -473,6 +475,92 @@ void collectAssignments(const slang::ast::Statement& stmt,
             break;
         default: break;
     }
+}
+
+std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
+                                                    const slang::ast::Expression& value) {
+    using namespace slang::ast;
+    if (!value.type || !value.type->isIntegral() || !value.type->hasFixedRange())
+        return std::nullopt;
+    const auto range = value.type->getFixedRange();
+    auto index = [](const Expression& expr) -> std::optional<int32_t> {
+        const auto* value = expr.getConstant();
+        if (!value || !value->isInteger())
+            return std::nullopt;
+        return value->integer().as<int32_t>();
+    };
+    std::optional<slang::ConstantRange> result;
+    if (select.kind == ExpressionKind::ElementSelect) {
+        if (const auto bit = index(select.as<ElementSelectExpression>().selector()))
+            result = slang::ConstantRange(*bit, *bit);
+    } else {
+        const auto& part = select.as<RangeSelectExpression>();
+        const auto first = index(part.left());
+        const auto second = index(part.right());
+        if (!first || !second)
+            return std::nullopt;
+        const auto kind = part.getSelectionKind();
+        if (kind == RangeSelectionKind::Simple)
+            result = slang::ConstantRange(*first, *second);
+        else
+            result = slang::ConstantRange::getIndexedRange(*first, *second, range.isLittleEndian(),
+                                                           kind == RangeSelectionKind::IndexedUp);
+    }
+    return result && range.contains(*result) ? result : std::nullopt;
+}
+
+static const slang::ast::Expression& selectedBase(const slang::ast::Expression& target) {
+    return target.kind == slang::ast::ExpressionKind::ElementSelect
+               ? target.as<slang::ast::ElementSelectExpression>().value()
+               : target.as<slang::ast::RangeSelectExpression>().value();
+}
+
+void SliceWriters::record(const slang::ast::Scope& scope, const std::string& name,
+                          const slang::ast::Expression& target) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::ElementSelect || target.kind == EK::RangeSelect) {
+        const auto& base = selectedBase(target);
+        // Generated flops driving a parent signal already have a distinct
+        // scope in their names and are found through their bit drivers.
+        if (!scope.find(std::string_view(name).substr(0, name.find('.')))) {
+            ranges_.erase(name);
+            return;
+        }
+        if (auto range = selectedIndices(target, base)) {
+            auto& coverage = ranges_.at(name);
+            coverage.full = base.type->getFixedRange();
+            coverage.parts.push_back(*range);
+            return;
+        }
+    }
+    // A whole write or a dynamic index can cover any bit.
+    ranges_.erase(name);
+}
+
+void SliceWriters::finish() {
+    for (auto it = ranges_.begin(); it != ranges_.end();) {
+        auto& [range, parts] = it->second;
+        std::sort(parts.begin(), parts.end(), [](auto a, auto b) { return a.lower() < b.lower(); });
+        int64_t next = range.lower();
+        for (const auto& part : parts) {
+            if (part.lower() > next)
+                break;
+            next = std::max(next, int64_t(part.upper()) + 1);
+        }
+        if (next > range.upper())
+            it = ranges_.erase(it);
+        else
+            ++it;
+    }
+}
+
+std::string SliceWriters::suffix(const std::string& name, const slang::ast::Expression& target) const {
+    if (!ranges_.contains(name))
+        return {};
+    auto selected = selectedIndices(target, selectedBase(target));
+    if (target.kind == slang::ast::ExpressionKind::ElementSelect)
+        return "[" + std::to_string(selected->left) + "]";
+    return selected->toString();
 }
 
 } // namespace sv_cdccheck

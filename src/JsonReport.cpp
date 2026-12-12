@@ -91,6 +91,24 @@ void writeWaiver(std::ostream& out, const WaiverRef& w) {
     out << "}";
 }
 
+std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
+    if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+        return {};
+    const auto it = data.graph.undrivenBits.find(issue.subject());
+    if (it != data.graph.undrivenBits.end())
+        return it->second;
+    if (issue.port.width)
+        return {{0, issue.port.width - 1}};
+    return {};
+}
+
+void writeUndrivenBits(std::ostream& out, const std::vector<BitRange>& bits) {
+    out << "\"undriven_bits\": [";
+    for (size_t i = 0; i < bits.size(); ++i)
+        out << (i ? ", " : "") << fmt::format("{{\"low\": {}, \"high\": {}}}", bits[i].low, bits[i].high);
+    out << "]";
+}
+
 void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     out << "    {\n";
     out << fmt::format("      \"type\": \"{}\",\n", Issue::typeToString(issue.type));
@@ -98,6 +116,12 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+
+    if (const auto bits = undrivenBits(issue, data); !bits.empty()) {
+        out << "      ";
+        writeUndrivenBits(out, bits);
+        out << ",\n";
+    }
 
     if (issue.connection.has_value()) {
         const auto& conn = issue.connection.value();
@@ -161,6 +185,10 @@ void writeDiffIssues(std::ostream& out, const char* name, const std::vector<Diff
         if (!d.ruleId.empty())
             out << fmt::format(", \"rule_id\": \"{}\"", escapeJson(d.ruleId));
         out << fmt::format(", \"port\": \"{}\"", escapeJson(d.port));
+        if (!d.undrivenBits.empty()) {
+            out << ", ";
+            writeUndrivenBits(out, d.undrivenBits);
+        }
         if (!d.source.empty())
             out << fmt::format(", \"source\": \"{}\"", escapeJson(d.source));
         if (!d.dest.empty())
@@ -239,6 +267,7 @@ DiffInput diffInputFromReport(const ReportData& data) {
             d.dest = issue.connection->dest.fullPath();
         }
         d.detail = issue.detail;
+        d.undrivenBits = undrivenBits(issue, data);
         const auto loc = locate(issue, data);
         d.file = loc.file;
         d.line = loc.line;

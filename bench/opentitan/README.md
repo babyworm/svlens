@@ -113,6 +113,13 @@ Tracking narrow input bindings adds nine direct rows for the explicit
 (`uart_core.sv:180`). All previous rows remain in the 99,602-row report.
 The same 20 sampled rows retain their labels.
 
+After mapping net declaration assignments, port concatenations and packed
+array elements, the SoC report contains 155,645 rows and 25,398 bit-flow
+gaps. The deterministic sample retains 17 rows. The three replacement
+rows were checked against OTBN, CSRNG and Ibex RTL. All 20 sampled
+paths are confirmed. The 39 positive and seven negative checks pass.
+The four designs retain the same connection findings and CDC reports.
+
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
 `logic` sibling-instance port pairs (up to 4,096 bits) sharing one named net with exactly one

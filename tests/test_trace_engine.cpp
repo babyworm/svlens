@@ -441,3 +441,50 @@ TEST_CASE("Port dependence summaries of a wide always_comb stay small", "[TraceE
         CHECK(inputs->size() == static_cast<size_t>(kPorts));
     }
 }
+
+TEST_CASE("TraceEngine keeps disjoint packed fields separate across a port", "[TraceEngine][lanes]") {
+    auto compiled = testutils::compileFile("sv/trace_lane_split.sv");
+    REQUIRE(static_cast<bool>(compiled));
+    ConnectionExtractor extractor(*compiled.compilation, "trace_lane_split");
+    extractor.setRecordPortDependencies(true);
+    const auto graph = extractor.extract();
+    TraceEngine engine(graph);
+    const auto out = TraceEngine::formatTrace(engine.traceFanOut("*.u.d"), "*.u.d", true);
+    CHECK(out.find("m.lo") != std::string::npos);
+    CHECK(out.find("kh.d") == std::string::npos);
+    CHECK(out.find("⚠") == std::string::npos);
+
+    const auto in = TraceEngine::formatTrace(engine.traceFanIn("*.kh.d"), "*.kh.d", false);
+    CHECK(in.find("m.i") != std::string::npos);
+    CHECK(in.find(".h.d") != std::string::npos);
+    CHECK(in.find(".u.d") == std::string::npos);
+    CHECK(in.find("⚠") == std::string::npos);
+}
+
+TEST_CASE("TraceEngine propagates a slice through a full bus and a struct copy", "[TraceEngine][lanes]") {
+    auto compiled = testutils::compileFile("sv/trace_lane_split.sv");
+    REQUIRE(static_cast<bool>(compiled));
+    ConnectionExtractor extractor(*compiled.compilation, "trace_copy_chain");
+    extractor.setRecordPortDependencies(true);
+    const auto graph = extractor.extract();
+    TraceEngine engine(graph);
+    const auto out = TraceEngine::formatTrace(engine.traceFanOut("*.u.d"), "*.u.d", true);
+    CHECK(out.find("p.o[3:0]") != std::string::npos);
+    CHECK(out.find("m.lo") != std::string::npos);
+    CHECK(out.find("kh.d") == std::string::npos);
+    const auto in = TraceEngine::formatTrace(engine.traceFanIn("*.kh.d"), "*.kh.d", false);
+    CHECK(in.find("p.o[7:4]") != std::string::npos);
+    CHECK(in.find(".h.d") != std::string::npos);
+    CHECK(in.find(".u.d") == std::string::npos);
+}
+
+TEST_CASE("TraceEngine retains distinct slices of the same port pair", "[TraceEngine][lanes]") {
+    ConnectionGraph graph;
+    const auto src = makePort("t.src", "d", ArgumentDirection::Out, 8);
+    const auto dst = makePort("t.dst", "d", ArgumentDirection::In, 8);
+    for (const auto low : {0, 4, 0})
+        graph.connections.push_back(
+            {src, dst, ConnectionKind::Direct, BitRange{low, low + 3}, BitRange{4 - low, 7 - low}});
+    CHECK(TraceEngine(graph).traceFanOut("t.src.d").size() == 2);
+    CHECK(TraceEngine(graph).traceFanIn("t.dst.d").size() == 2);
+}

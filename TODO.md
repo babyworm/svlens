@@ -19,6 +19,10 @@ wave 4 (2026-12-12). Delete it when the list is empty.
   coverage in `tests/sv/bit_port_coverage.sv`. The `top_e` case reports
   undriven input bits [7:4]. Narrow port selects and four-bit copies via
   `assign` and `always_comb` retain their connected bits.
+- `tests/test_conn_bit_paths.py` covers all 256 drive masks for eight
+  routes through wires, packed structs, ports and registers. It checks
+  both the source-to-destination map and the missing ordinal bits.
+  The split-clock, trace, diff and metrics cases have separate regressions.
 - Every OpenTitan benchmark gate passed on 641ae65. See section 3 for
   why that still leaves 55,313 reported CDC violations. The separate
   benchmark harness suite passed 40/40 after updating the mock slang

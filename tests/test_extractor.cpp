@@ -115,7 +115,7 @@ TEST_CASE("Extractor: undriven input port is in allPorts") {
     CHECK(foundConfig);
 }
 
-TEST_CASE("Extractor: member access resolves and concat becomes approximate") {
+TEST_CASE("Extractor: member access and fixed concatenation preserve field positions") {
     auto result = compileFile("sv/member_access_and_concat.sv");
     REQUIRE(result);
 
@@ -134,7 +134,15 @@ TEST_CASE("Extractor: member access resolves and concat becomes approximate") {
 
         if (conn.dest.fullPath() == "member_concat_top.u_cons.i_bus") {
             aggregateEdges++;
-            CHECK(conn.kind == ConnectionKind::Approximate);
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 3);
+            const bool high = conn.source.portName == "o_hi";
+            CHECK((high || conn.source.portName == "o_lo"));
+            CHECK(conn.destBits->low == (high ? 4 : 0));
+            CHECK(conn.destBits->high == (high ? 7 : 3));
         }
     }
 

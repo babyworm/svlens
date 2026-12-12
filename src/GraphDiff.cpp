@@ -3,10 +3,12 @@
 #include "ConventionChecker.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 
 #include <yaml-cpp/yaml.h>
@@ -106,6 +108,86 @@ bool legacyRuleIdCandidate(const DiffIssue& issue, bool isCurrent) {
     return std::find(builtIn.begin(), builtIn.end(), issue.ruleId) != builtIn.end();
 }
 
+int64_t ordinal(std::string_view text) {
+    uint32_t value = 0;
+    const auto end = text.data() + text.size();
+    const auto [pos, error] = std::from_chars(text.data(), end, value);
+    return error == std::errc{} && pos == end ? static_cast<int64_t>(value) : -1;
+}
+
+// Older reports only recorded ordinal ranges in the checker's message.
+// Keep the original port-only matching for unrecognized wording.
+std::vector<BitRange> legacyUndrivenBits(const DiffIssue& issue) {
+    std::string_view text = issue.detail;
+    if (!text.starts_with(issue.port))
+        return {};
+    text.remove_prefix(issue.port.size());
+    constexpr std::string_view partial = " — no driver for bits ";
+    constexpr std::string_view whole = " — no driver (will propagate X)";
+    if (text.starts_with(partial))
+        text.remove_prefix(partial.size());
+    else if (text.ends_with(whole)) {
+        text.remove_suffix(whole.size());
+        if (text.empty())
+            return {{0, 0}};
+    } else
+        return {};
+
+    std::vector<BitRange> ranges;
+    while (!text.empty()) {
+        const auto end = text.find(']');
+        if (!text.starts_with('[') || end == std::string_view::npos)
+            return {};
+        const auto bits = text.substr(1, end - 1);
+        const auto colon = bits.find(':');
+        const auto high = ordinal(bits.substr(0, colon));
+        const auto low = colon == std::string_view::npos ? high : ordinal(bits.substr(colon + 1));
+        if (low < 0 || high < low)
+            return {};
+        ranges.push_back({low, high});
+        text.remove_prefix(end + 1);
+        if (text.empty())
+            break;
+        if (!text.starts_with(", ") || text.size() <= 2)
+            return {};
+        text.remove_prefix(2);
+    }
+    return ranges;
+}
+
+std::vector<BitRange> readUndrivenBits(const YAML::Node& node, const DiffIssue& issue, const std::string& path) {
+    const auto ranges = node["undriven_bits"];
+    if (!ranges)
+        return legacyUndrivenBits(issue);
+    if (!ranges.IsSequence() || !ranges.size())
+        badBaseline(path, "expected a nonempty 'undriven_bits' array");
+    std::vector<BitRange> result;
+    for (const auto& item : ranges) {
+        if (!item.IsMap())
+            badBaseline(path, "malformed 'undriven_bits' entry");
+        const auto low = ordinal(scalarOr(item, "low", path, "undriven_bits"));
+        const auto high = ordinal(scalarOr(item, "high", path, "undriven_bits"));
+        if (low < 0 || high < low)
+            badBaseline(path, "invalid 'undriven_bits' bounds");
+        result.push_back({low, high});
+    }
+    return result;
+}
+
+// A smaller gap is no regression. Any newly undriven bit, even in a
+// same-width gap that moved, leaves the old and new issues unpaired.
+bool addsUndrivenBits(std::vector<BitRange> previous, const std::vector<BitRange>& current) {
+    if (previous.empty() || current.empty())
+        return false;
+    mergeBitRanges(previous);
+    for (const auto& range : current) {
+        const auto it = std::ranges::lower_bound(previous, range.low, {}, &BitRange::high);
+        if (it == previous.end() || it->low > range.low || it->high < range.high)
+            return true;
+    }
+    return false;
+}
+
 struct Matcher {
     const std::vector<DiffIssue>& baseline;
     const std::vector<DiffIssue>& current;
@@ -139,6 +221,8 @@ struct Matcher {
                 for (auto it = first; it != last; ++it) {
                     const size_t b = it->second;
                     if (baseUsed[b] || (requireSameDetail && baseline[b].detail != current[c].detail))
+                        continue;
+                    if (addsUndrivenBits(baseline[b].undrivenBits, current[c].undrivenBits))
                         continue;
                     baseUsed[b] = true;
                     currUsed[c] = true;
@@ -364,6 +448,8 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
                 issue.ruleId = scalarOr(node, "rule_id", jsonPath, "issues");
                 issue.port = scalarOr(node, "port", jsonPath, "issues");
                 issue.detail = scalarOr(node, "detail", jsonPath, "issues");
+                if (issue.type == "UNDRIVEN_INPUT")
+                    issue.undrivenBits = readUndrivenBits(node, issue, jsonPath);
                 issue.file = scalarOr(node, "file", jsonPath, "issues");
                 const auto line = scalarOr(node, "line", jsonPath, "issues");
                 issue.line = line.empty() ? 0 : static_cast<uint32_t>(std::stoul(line));

@@ -46,15 +46,25 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   [`cli-help.md`](../cli-help.md#convention-rules)). Each built-in
   `CONVENTION` finding has one since v0.4.0.
 - `severity` -- `ERROR`, `WARN`, or `INFO`
-- `port` -- the issue's locator: a hierarchical port path, or
+- `port` -- the issue's locator: a hierarchical port path, a register path
+  for an undriven capture input, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
   entries match this value.
-- `detail` -- for `UNDRIVEN_INPUT` on a connected local vector, this lists
+- `detail` -- for `UNDRIVEN_INPUT` on a connected port or register input, this lists
   missing ordinal input bits, for example `top.u.i — no driver for bits [1:0], [5:4]`.
   One finding covers all missing ranges on that input. Bit zero is the
   rightmost port bit, including for ascending declarations. If a field
   is undriven before an exact copy or a field reorder, the reported range
   is its final position at the input.
+- optional `undriven_bits` -- for `UNDRIVEN_INPUT` with known ranges, an
+  array of inclusive ordinal intervals such as `[{"low": 4, "high": 7}]`.
+  A register input uses the destination register's bit positions. Its
+  detail includes `register input`. A partial D input creates no D-to-Q
+  connection. The same ranges appear in JSON issue diffs.
+  A gap that gains any bit counts as one resolved finding and one new
+  finding. Shrinking a gap alone does not fail `--fail-on-diff`. For older
+  reports, svlens reads recognized ranges from `detail` and otherwise
+  falls back to matching by issue identity.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
 - optional `file` (source path of the finding or of the port declaration,

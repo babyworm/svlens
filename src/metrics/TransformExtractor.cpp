@@ -150,6 +150,21 @@ std::optional<std::pair<int64_t, int64_t>> firstDimRange(const std::string& sel)
     return std::make_pair(std::min(*a, *b), std::max(*a, *b));
 }
 
+void selectPacked(ValueRef& ref, const ast::Type& base, const std::string& sel) {
+    if (!ref.selector.empty() && !ref.bit_width)
+        return; // A packed part of an unpacked or dynamically selected value.
+    ref.bit_width = 0;
+    if (!base.isIntegral() || !base.hasFixedRange())
+        return;
+    const auto bits = firstDimRange(sel);
+    const auto range = base.getFixedRange();
+    if (!bits || bits->first < range.lower() || bits->second > range.upper())
+        return;
+    const auto stride = base.getBitWidth() / range.fullWidth();
+    ref.bit_offset += stride * std::min(range.translateIndex(bits->first), range.translateIndex(bits->second));
+    ref.bit_width = stride * (bits->second - bits->first + 1);
+}
+
 // Whether two part selectors of one signal may share bits.
 bool mayOverlap(const std::string& x, const std::string& y) {
     const auto rx = firstDimRange(x);
@@ -387,9 +402,21 @@ void TransformExtractor::visitScope(const ast::Scope& scope, const std::string& 
     evalScope_ = &scope;
     for (auto& member : scope.members()) {
         switch (member.kind) {
-            case ast::SymbolKind::ContinuousAssign:
-                processContinuousAssign(member.as<ast::ContinuousAssignSymbol>(), instPath);
-                break;
+        case ast::SymbolKind::ContinuousAssign: {
+            const auto& expr = member.as<ast::ContinuousAssignSymbol>().getAssignment();
+            if (auto* assignment = expr.as_if<ast::AssignmentExpression>())
+                processContinuousAssign(assignment->left(), assignment->right(), instPath);
+            break;
+        }
+        case ast::SymbolKind::Net: {
+            // A net declaration assignment drives continuously. A variable initializer runs once.
+            const auto& net = member.as<ast::ValueSymbol>();
+            if (auto* init = net.getInitializer()) {
+                const ast::NamedValueExpression target(net, {net.location, net.location});
+                processContinuousAssign(target, *init, instPath);
+            }
+            break;
+        }
             case ast::SymbolKind::ProceduralBlock:
                 processProceduralBlock(member.as<ast::ProceduralBlockSymbol>(), instPath);
                 break;
@@ -805,15 +832,8 @@ std::string TransformExtractor::symbolPath(const ast::Symbol& sym,
 // Continuous assignments
 // ---------------------------------------------------------------------------
 
-void TransformExtractor::processContinuousAssign(const ast::ContinuousAssignSymbol& sym,
+void TransformExtractor::processContinuousAssign(const ast::Expression& lhs, const ast::Expression& rhs,
                                                  const std::string& instPath) {
-    const ast::Expression& expr = sym.getAssignment();
-    if (expr.kind != ast::ExpressionKind::Assignment)
-        return;
-    auto& assign = expr.as<ast::AssignmentExpression>();
-    auto& lhs = assign.left();
-    auto& rhs = assign.right();
-
     // LHS concatenation: one alias per element, carrying its bit range of
     // the RHS (parity with the equivalent split assigns).
     if (lhs.kind == ast::ExpressionKind::Concatenation) {
@@ -2641,13 +2661,16 @@ ValueRef TransformExtractor::makeNamedRef(const ast::Expression& expr,
             break;
         }
         case ast::ExpressionKind::RangeSelect:
-            ref = makeNamedRef(expr.as<ast::RangeSelectExpression>().value(), instPath);
-            ref.selector += selectorText(expr);
+        case ast::ExpressionKind::ElementSelect: {
+            const auto& base = expr.kind == ast::ExpressionKind::RangeSelect
+                                   ? expr.as<ast::RangeSelectExpression>().value()
+                                   : expr.as<ast::ElementSelectExpression>().value();
+            ref = makeNamedRef(base, instPath);
+            const auto sel = selectorText(expr);
+            selectPacked(ref, *base.type, sel);
+            ref.selector += sel;
             break;
-        case ast::ExpressionKind::ElementSelect:
-            ref = makeNamedRef(expr.as<ast::ElementSelectExpression>().value(), instPath);
-            ref.selector += selectorText(expr);
-            break;
+        }
         case ast::ExpressionKind::Conversion:
             return makeNamedRef(expr.as<ast::ConversionExpression>().operand(), instPath);
         case ast::ExpressionKind::MemberAccess: {
@@ -2658,6 +2681,10 @@ ValueRef TransformExtractor::makeNamedRef(const ast::Expression& expr,
                              ast::SymbolKind::PackedStructType) {
                 const uint64_t offset = field->bitOffset;
                 const uint64_t width = field->getType().getBitWidth();
+                if (ref.selector.empty() || ref.bit_width) {
+                    ref.bit_offset += offset;
+                    ref.bit_width = width;
+                }
                 ref.selector += "[" + std::to_string(offset + width - 1) + ":" +
                                 std::to_string(offset) + "]";
             } else {
@@ -2844,10 +2871,11 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
             // A constant select of a named signal (not of a value this block
             // computed for it) reads only that part, so per-lane and
             // per-element writes stay separate in the cone.
-            if (constantIndex && base.kind == ast::ExpressionKind::NamedValue &&
-                baseRef.kind == ValueRef::Net && sel.find('?') == std::string::npos &&
-                baseRef == makeNamedRef(base, instPath))
-                baseRef.selector = sel;
+            if (constantIndex && baseRef.kind == ValueRef::Net && sel.find('?') == std::string::npos) {
+                selectPacked(baseRef, *base.type, sel);
+                if (base.kind == ast::ExpressionKind::NamedValue && baseRef == makeNamedRef(base, instPath))
+                    baseRef.selector = sel;
+            }
             node.inputs.push_back(baseRef);
             if (!constantIndex) // a run-time index selects among the bits
                 node.inputs.push_back(decomposeExpr(index, instPath));
@@ -2882,6 +2910,8 @@ ValueRef TransformExtractor::decomposeExpr(const ast::Expression& expr,
                     baseRef = unsupportedExpression(access.value(), range); // b.req.addr
                 else
                     baseRef = decomposeExpr(access.value(), instPath);
+                if (baseRef.kind == ValueRef::Net)
+                    selectPacked(baseRef, *access.value().type, range);
                 // Same part key a write to this field uses (see makeNamedRef).
                 if (named && baseRef.kind == ValueRef::Net &&
                     baseRef == makeNamedRef(access.value(), instPath))

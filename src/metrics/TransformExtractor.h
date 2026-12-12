@@ -108,7 +108,7 @@ private:
     // Instance bodies of the design -> their paths ("" for the top).
     std::unordered_map<const slang::ast::Symbol*, std::string> instancePaths_;
 
-    void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& sym,
+    void processContinuousAssign(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                                  const std::string& instPath);
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& instPath);

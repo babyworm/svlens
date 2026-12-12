@@ -1,15 +1,48 @@
 #include "ConeAnalyzer.h"
 
 #include <algorithm>
+#include <deque>
 #include <limits>
 #include <queue>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace metrics {
 
 namespace {
+
+// The report key can name an entire wire even when a slice reads it.
+// The traversal must distinguish those reads through chains of aliases.
+std::string coneKey(const ValueRef& ref) {
+    if (!ref.bit_width)
+        return ref.canonical();
+    return ref.hier_path + "[" + std::to_string(ref.bit_offset) + "+:" + std::to_string(ref.bit_width) + "]";
+}
+
+// Intersect a requested span with this write, then number the result
+// relative to the value on the RHS. Only one-to-one wiring preserves it.
+std::span<const ValueRef> inputsFor(const TransformNode& node, const ValueRef& sig, std::deque<ValueRef>& projected) {
+    if (!sig.bit_width || node.inputs.size() != 1 || (!node.output.selector.empty() && !node.output.bit_width))
+        return node.inputs;
+    const auto& input = node.inputs.front();
+    if (node.op_kind == TransformNode::Alias) {
+        if (!input.selector.empty() || node.op_detail.find("_slice") != std::string::npos)
+            return node.inputs;
+    } else if (node.op_kind != TransformNode::Slice || input.bit_width != node.bit_width) {
+        return node.inputs;
+    }
+    const auto start = node.output.bit_offset;
+    const auto lo = std::max(start, sig.bit_offset);
+    const auto end = std::min(start + node.bit_width, sig.bit_offset + sig.bit_width);
+    if (end <= lo || end - lo == node.bit_width)
+        return node.inputs;
+    auto& part = projected.emplace_back(input);
+    part.bit_offset += lo - start;
+    part.bit_width = end - lo;
+    return {&part, 1};
+}
 
 // Data inputs a mux chooses among: inputs are {select, data...}, except for
 // an indexed write ({index..., value}), which is one 2:1 choice.
@@ -119,6 +152,14 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     // the root, whatever order operands are written in, and any wiring.
     std::unordered_map<std::string, int64_t> distance;
     std::unordered_map<std::string, std::vector<uint32_t>> expandedDrivers;
+    // A shared wire may be visited through several different slices. Keep
+    // their dependencies separate for depth and logic, but count it once.
+    struct Visit {
+        const TransformNode& node;
+        std::span<const ValueRef> inputs;
+    };
+    std::vector<Visit> visits;
+    std::deque<ValueRef> projected;
     std::unordered_set<uint32_t> inCone;
     std::unordered_set<std::string> inputs;
     std::unordered_set<std::string> ffs;
@@ -138,19 +179,20 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     };
     std::priority_queue<Pending, std::vector<Pending>, decltype(later)> queue(later);
     uint64_t seq = 0;
-    distance.emplace(root.canonical(), 0);
+    distance.emplace(coneKey(root), 0);
     queue.push({0, seq++, root});
     while (!queue.empty()) {
         const Pending item = queue.top();
         queue.pop();
         const ValueRef& sig = item.sig;
-        const std::string key = sig.canonical();
+        const std::string key = coneKey(sig);
         const int64_t dist = item.dist;
         if (dist != distance[key] || expandedDrivers.count(key))
             continue; // reached again on a shorter path, or already expanded
 
-        auto drivers = graph_.driversOf(sig);
-        if (drivers.empty()) {
+        bool hasWrites = false;
+        auto drivers = graph_.driversOf(sig, &hasWrites);
+        if (!hasWrites) {
             // A source: primary input, register output or constant.
             if (sig.kind == ValueRef::Const || sig.hier_path == "__const")
                 continue;
@@ -174,31 +216,31 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
         for (uint32_t id : drivers) {
             const auto& node = graph_.nodes[id];
             const int64_t at = dist + logicLevels(node);
-            if (inCone.count(id)) { // also drives a signal reached earlier
-                kept.push_back(id);
-                continue;
-            }
-            if (at > maxDepth_) {
+            const bool first = !inCone.count(id);
+            if (first && at > maxDepth_) {
                 if (!summary.depth_limited)
                     summary.depth_cut_node = static_cast<int32_t>(id);
                 summary.depth_limited = true;
                 continue;
             }
-            kept.push_back(id);
-            inCone.insert(id);
-            summary.cone_nodes.push_back(id);
-            if (node.approximate)
-                ++approxNodes;
-            if (node.unsupported_event >= 0)
-                events.insert(static_cast<uint32_t>(node.unsupported_event));
-            if (node.output.unsupported_event >= 0)
-                events.insert(static_cast<uint32_t>(node.output.unsupported_event));
-            for (const auto& input : node.inputs) {
+            if (first) {
+                inCone.insert(id);
+                summary.cone_nodes.push_back(id);
+                if (node.approximate)
+                    ++approxNodes;
+                if (node.unsupported_event >= 0)
+                    events.insert(static_cast<uint32_t>(node.unsupported_event));
+                if (node.output.unsupported_event >= 0)
+                    events.insert(static_cast<uint32_t>(node.output.unsupported_event));
+            }
+            kept.push_back(static_cast<uint32_t>(visits.size()));
+            auto& visit = visits.emplace_back(node, inputsFor(node, sig, projected));
+            for (const auto& input : visit.inputs) {
                 if (input.approximate)
                     approxRef = true;
                 if (input.unsupported_event >= 0)
                     events.insert(static_cast<uint32_t>(input.unsupported_event));
-                auto [it, fresh] = distance.try_emplace(input.canonical(), at);
+                auto [it, fresh] = distance.try_emplace(coneKey(input), at);
                 if (fresh || at < it->second) {
                     it->second = at;
                     queue.push({at, seq++, input});
@@ -212,20 +254,20 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
     // depth(node) = (wiring ? 0 : 1) + max depth of the nodes driving its
     // inputs. Iterative, so long unrolled chains cannot exhaust the stack.
     enum : uint8_t { Unvisited = 0, Active, Done };
-    std::unordered_map<uint32_t, uint8_t> state;
-    std::unordered_map<uint32_t, uint32_t> nodeDepth;
+    std::vector<uint8_t> state(visits.size());
+    std::vector<uint32_t> nodeDepth(visits.size());
     auto driversOfInput = [&](const ValueRef& input) -> const std::vector<uint32_t>* {
-        auto it = expandedDrivers.find(input.canonical());
+        auto it = expandedDrivers.find(coneKey(input));
         return it == expandedDrivers.end() ? nullptr : &it->second;
     };
     std::vector<std::pair<uint32_t, bool>> stack;
-    for (uint32_t start : summary.cone_nodes) {
+    for (uint32_t start = 0; start < visits.size(); ++start) {
         if (state[start] != Unvisited)
             continue;
         stack.push_back({start, false});
         while (!stack.empty()) {
             const auto [id, expanded] = stack.back();
-            const auto& node = graph_.nodes[id];
+            const auto& visit = visits[id];
             if (!expanded) {
                 if (state[id] != Unvisited) {
                     stack.pop_back();
@@ -233,7 +275,7 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                 }
                 state[id] = Active;
                 stack.back().second = true;
-                for (const auto& input : node.inputs)
+                for (const auto& input : visit.inputs)
                     if (auto* ds = driversOfInput(input))
                         for (uint32_t d : *ds)
                             if (state[d] == Unvisited)
@@ -242,12 +284,12 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
             }
             stack.pop_back();
             uint32_t best = 0;
-            for (const auto& input : node.inputs)
+            for (const auto& input : visit.inputs)
                 if (auto* ds = driversOfInput(input))
                     for (uint32_t d : *ds)
                         if (state[d] == Done) // an Active driver closes a loop
                             best = std::max(best, nodeDepth[d]);
-            nodeDepth[id] = best + logicLevels(node);
+            nodeDepth[id] = best + logicLevels(visit.node);
             state[id] = Done;
         }
     }
@@ -263,7 +305,7 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
         while (!work.empty()) {
             auto [sig, viaLogic] = std::move(work.back());
             work.pop_back();
-            const std::string key = sig.canonical();
+            const std::string key = coneKey(sig);
             if (!seen[viaLogic].insert(key).second)
                 continue;
             auto* ds = driversOfInput(sig);
@@ -273,9 +315,9 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
                 continue;
             }
             for (uint32_t d : *ds) {
-                const auto& node = graph_.nodes[d];
-                const bool below = viaLogic || logicLevels(node) > 0;
-                for (const auto& input : node.inputs)
+                const auto& visit = visits[d];
+                const bool below = viaLogic || logicLevels(visit.node) > 0;
+                for (const auto& input : visit.inputs)
                     work.push_back({input, below});
             }
         }

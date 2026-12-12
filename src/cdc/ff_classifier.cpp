@@ -1,3 +1,4 @@
+#include "slice_writers.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ast_utils.h"
@@ -231,6 +232,7 @@ struct WriteControls {
 
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
+    const slang::ast::Expression* target = nullptr;
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
@@ -336,19 +338,21 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                             collectLoadGates(*select.conditions[0].expr, gates);
                     }
                 }
-                splitAssignmentTargets(assignment, [&](std::string lhs_name, std::vector<std::string> rhs_signals,
-                                                       const slang::ast::Expression&, const slang::ast::Expression*) {
-                    FFAssignInfo info;
-                    info.lhs_name = std::move(lhs_name);
-                    info.rhs_signals = std::move(rhs_signals);
-                    info.guard_signals = controls.guards;
-                    info.condition_reads = reads;
-                    info.gates = gates;
-                    info.hold = hold;
-                    info.declared_path = memberPath;
-                    info.lhs_width = memberWidth;
-                    assign_infos.push_back(std::move(info));
-                });
+                splitAssignmentTargets(assignment,
+                                       [&](std::string lhs_name, std::vector<std::string> rhs_signals,
+                                           const slang::ast::Expression& leaf, const slang::ast::Expression*) {
+                                           FFAssignInfo info;
+                                           info.target = &leaf;
+                                           info.lhs_name = std::move(lhs_name);
+                                           info.rhs_signals = std::move(rhs_signals);
+                                           info.guard_signals = controls.guards;
+                                           info.condition_reads = reads;
+                                           info.gates = gates;
+                                           info.hold = hold;
+                                           info.declared_path = memberPath;
+                                           info.lhs_width = memberWidth;
+                                           assign_infos.push_back(std::move(info));
+                                       });
             }
             break;
         }
@@ -1962,6 +1966,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             StatementWrites statementWrites;
             if (inner_stmt) {
                 collectAssignedVars(*inner_stmt, assign_infos, {});
+                const SliceWriters writers(scope, assign_infos);
+                for (auto& info : assign_infos) {
+                    const auto suffix = writers.suffix(info.lhs_name, *info.target);
+                    if (suffix.empty())
+                        continue;
+                    info.lhs_name += suffix;
+                    info.declared_path = inst_path + "." + info.lhs_name;
+                    info.lhs_width = static_cast<int>(info.target->type->getBitWidth());
+                }
                 unstated = blockingWriteRoots(*inner_stmt);
             }
             // The assignments to each variable, in order; the variables in

@@ -11,6 +11,7 @@
 #include <slang/ast/symbols/VariableSymbols.h>
 #include <slang/ast/symbols/SubroutineSymbols.h>
 #include <slang/ast/expressions/CallExpression.h>
+#include <slang/ast/expressions/LiteralExpressions.h>
 #include <slang/ast/expressions/MiscExpressions.h>
 #include <slang/ast/expressions/ConversionExpression.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
@@ -38,6 +39,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string_view>
@@ -147,32 +149,34 @@ bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
     return changesRepresentation;
 }
 
-bool isSingleUnconditionalAssignment(const slang::ast::Statement& stmt) {
+const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
     case SK::ExpressionStatement: {
         const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
         if (expr.kind != slang::ast::ExpressionKind::Assignment)
-            return false;
+            return nullptr;
         const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
         return assignment.isBlocking() && !assignment.isCompound() && !assignment.isLValueArg() &&
-               !assignment.timingControl;
+                       !assignment.timingControl
+                   ? &assignment
+                   : nullptr;
     }
     case SK::Block:
-        return isSingleUnconditionalAssignment(stmt.as<slang::ast::BlockStatement>().body);
+        return singleAssignment(stmt.as<slang::ast::BlockStatement>().body);
     case SK::List: {
         const slang::ast::Statement* only = nullptr;
         for (const auto* child : stmt.as<slang::ast::StatementList>().list) {
             if (!child)
                 continue;
             if (only)
-                return false;
+                return nullptr;
             only = child;
         }
-        return only && isSingleUnconditionalAssignment(*only);
+        return only ? singleAssignment(*only) : nullptr;
     }
     default:
-        return false;
+        return nullptr;
     }
 }
 
@@ -196,6 +200,28 @@ std::optional<const slang::ast::Statement*> knownCaseBranch(const slang::ast::Ca
     if (!known)
         return std::nullopt;
     return branch;
+}
+
+const auto visitActiveIf = [](auto& self, const slang::ast::ConditionalStatement& statement) {
+    if (const auto known = knownIfBranch(statement)) {
+        if (*known)
+            statement.ifTrue.visit(self);
+        else if (statement.ifFalse)
+            statement.ifFalse->visit(self);
+    } else {
+        self.visitDefault(statement);
+    }
+};
+
+auto visitActiveCase(const slang::ast::Symbol& block) {
+    return [&block](auto& self, const slang::ast::CaseStatement& statement) {
+        if (const auto known = knownCaseBranch(statement, block)) {
+            if (*known)
+                (*known)->visit(self);
+        } else {
+            self.visitDefault(statement);
+        }
+    };
 }
 
 // Peel a (possibly multi-dimensional) ElementSelect chain down to its
@@ -421,20 +447,21 @@ std::optional<SelectedRange> directSelectedRange(const slang::ast::Expression& e
     return SelectedRange{member, left, right};
 }
 
-// A single slice beside constant padding has one known input position.
-const slang::ast::Expression* paddedSelect(const slang::ast::Expression& expr) {
+// Slang expands named pattern members in declaration order.
+std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
     using namespace slang::ast;
-    if (expr.kind != ExpressionKind::Concatenation)
-        return nullptr;
-    const auto parts = expr.as<ConcatenationExpression>().operands();
-    if (parts.size() != 2)
-        return nullptr;
-    for (size_t i = 0; i < 2; ++i) {
-        const auto* pad = parts[1 - i];
-        if ((pad->kind == ExpressionKind::IntegerLiteral || isConstantOnly(pad)) && directSelectedRange(*parts[i]))
-            return parts[i];
+    if (!expr.type->isIntegral())
+        return {};
+    switch (expr.kind) {
+    case ExpressionKind::Concatenation:
+        return expr.as<ConcatenationExpression>().operands();
+    case ExpressionKind::SimpleAssignmentPattern:
+        return expr.as<SimpleAssignmentPatternExpression>().elements();
+    case ExpressionKind::StructuredAssignmentPattern:
+        return expr.as<StructuredAssignmentPatternExpression>().elements();
+    default:
+        return {};
     }
-    return nullptr;
 }
 
 // Whole-interface ports have no declared modport direction. Infer a member's
@@ -528,24 +555,7 @@ scanInterfaceUsage(const slang::ast::InstanceSymbol& child, const slang::ast::In
                 const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
                 auto visitor = slang::ast::makeVisitor(
                     [&](auto&, const slang::ast::AssignmentExpression& assignment) { scanAssignment(assignment); },
-                    [&](auto& self, const slang::ast::ConditionalStatement& statement) {
-                        if (const auto known = knownIfBranch(statement)) {
-                            if (*known)
-                                statement.ifTrue.visit(self);
-                            else if (statement.ifFalse)
-                                statement.ifFalse->visit(self);
-                        } else {
-                            self.visitDefault(statement);
-                        }
-                    },
-                    [&](auto& self, const slang::ast::CaseStatement& statement) {
-                        if (const auto known = knownCaseBranch(statement, block)) {
-                            if (*known)
-                                (*known)->visit(self);
-                        } else {
-                            self.visitDefault(statement);
-                        }
-                    },
+                    visitActiveIf, visitActiveCase(block),
                     [&](auto& self, const slang::ast::ConditionalExpression& ref) {
                         if (const auto* known = ref.knownSide())
                             known->visit(self);
@@ -885,27 +895,30 @@ ConnectionExtractor::ResolvedExpr ConnectionExtractor::resolveExpr(
 // A member can be rooted in a constant unpacked-array element such as
 // `bank[0].payload`. Its bracketed key names one storage object. A packed
 // select or variable index in that path cannot be treated the same way.
-static bool hasConcreteUnpackedMemberPath(const slang::ast::Expression& expr) {
+static std::optional<uint64_t> unpackedOffset(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     if (expr.kind == EK::NamedValue)
-        return true;
+        return 0;
     if (expr.kind == EK::Conversion)
-        return hasConcreteUnpackedMemberPath(expr.as<slang::ast::ConversionExpression>().operand());
+        return unpackedOffset(expr.as<slang::ast::ConversionExpression>().operand());
     if (expr.kind == EK::MemberAccess)
-        return hasConcreteUnpackedMemberPath(expr.as<slang::ast::MemberAccessExpression>().value());
+        return unpackedOffset(expr.as<slang::ast::MemberAccessExpression>().value());
     if (expr.kind != EK::ElementSelect)
-        return false;
+        return std::nullopt;
     const auto& select = expr.as<slang::ast::ElementSelectExpression>();
     if (!select.value().type || !select.value().type->isUnpackedArray() || !select.value().type->hasFixedRange())
-        return false;
+        return std::nullopt;
     const auto* constant = select.selector().getConstant();
     if (!constant || !*constant || !constant->isInteger())
-        return false;
+        return std::nullopt;
     const auto index = constant->integer().as<int64_t>();
     if (!index)
-        return false;
+        return std::nullopt;
     const auto range = select.value().type->getFixedRange();
-    return *index >= range.lower() && *index <= range.upper() && hasConcreteUnpackedMemberPath(select.value());
+    auto base = unpackedOffset(select.value());
+    if (!base || *index < range.lower() || *index > range.upper())
+        return std::nullopt;
+    return *base + uint64_t(std::abs(*index - range.right)) * expr.type->getBitstreamWidth();
 }
 
 std::optional<ConnectionExtractor::WireRange>
@@ -972,8 +985,8 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
                     std::vector<uint64_t> expanded;
                     expanded.reserve(offsets.size() * static_cast<size_t>(range.fullWidth()));
                     for (const auto offset : offsets) {
-                        for (int64_t ordinal = 0; ordinal < range.fullWidth(); ++ordinal)
-                            expanded.push_back(offset + static_cast<uint64_t>(ordinal) * elementWidth);
+                        for (uint64_t ordinal = 0; ordinal < range.fullWidth(); ++ordinal)
+                            expanded.push_back(offset + ordinal * elementWidth);
                     }
                     offsets = std::move(expanded);
                     dynamicSelection = true;
@@ -982,7 +995,9 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
                 node = &value;
             }
         }
-        if ((selectedPackedElement || selectedPackedField) && node->kind == EK::NamedValue && node->type &&
+        const auto storage = unpackedOffset(*node);
+        if ((selectedPackedElement || selectedPackedField) && storage &&
+            (node->kind == EK::NamedValue || node->kind == EK::ElementSelect) && node->type &&
             node->type->isIntegral() && node->type->hasFixedRange() && node->type->getBitWidth() <= 4096) {
             const auto resolved = resolveExpr(node);
             if (!resolved.approximate && !resolved.tieOff && resolved.netNames.size() == 1) {
@@ -995,10 +1010,12 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
                     }
                     ranges.push_back(
                         {netKeyForExpression(*node, resolved.netNames.front(), resolved.is_absolute, scopePath),
-                         static_cast<int64_t>(offset + portWidth - 1), static_cast<int64_t>(offset)});
+                         static_cast<int64_t>(offset + portWidth - 1), static_cast<int64_t>(offset), *storage});
                 }
                 if (!ranges.empty()) {
                     if (dynamicSelection) {
+                        if (node->kind != EK::NamedValue)
+                            return std::nullopt;
                         *dynamicCandidates = std::move(ranges);
                         return std::nullopt;
                     }
@@ -1035,7 +1052,7 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
                 if (std::min(left, right) >= declared.lower() && std::max(left, right) <= declared.upper()) {
                     const auto first = std::abs(left - declared.right);
                     const auto last = std::abs(right - declared.right);
-                    return WireRange{field->baseKey, field->right + first, field->right + last};
+                    return WireRange{field->baseKey, field->right + first, field->right + last, field->storageOffset};
                 }
             }
         }
@@ -1057,13 +1074,16 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
             const auto resolved = resolveExpr(current);
             if (resolved.approximate || resolved.tieOff || resolved.netNames.size() != 1)
                 return std::nullopt;
+            const auto storage = unpackedOffset(*current);
+            if (!storage)
+                return std::nullopt;
             const auto range = current->type->getFixedRange();
             const bool flatPackedArray = current->type->isPackedArray() && range.fullWidth() != portWidth;
             if (range.fullWidth() != portWidth && !flatPackedArray)
                 return std::nullopt;
             return WireRange{netKeyForExpression(*current, resolved.netNames.front(), resolved.is_absolute, scopePath),
                              flatPackedArray ? static_cast<int64_t>(portWidth) - 1 : range.left,
-                             flatPackedArray ? 0 : range.right};
+                             flatPackedArray ? 0 : range.right, *storage};
         }
         // A single vector uses declared indices, as do its whole-wire and
         // part-select bindings. Only nested packed dimensions need flattening.
@@ -1099,33 +1119,16 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
                 offset += static_cast<uint64_t>(std::abs(*indexValue - dimension.right)) * elementWidth;
                 packedBase = &element.value();
             }
-            const slang::ast::Expression* owner = packedBase;
-            while (owner->kind == EK::ElementSelect) {
-                const auto& element = owner->as<slang::ast::ElementSelectExpression>();
-                const auto* selector = element.selector().getConstant();
-                if (!element.value().type || !element.value().type->isUnpackedArray() ||
-                    !element.value().type->hasFixedRange() || !selector || !*selector || !selector->isInteger())
-                    return std::nullopt;
-                const auto indexValue = selector->integer().as<int64_t>();
-                if (!indexValue)
-                    return std::nullopt;
-                const auto dimension = element.value().type->getFixedRange();
-                if (*indexValue < dimension.lower() || *indexValue > dimension.upper())
-                    return std::nullopt;
-                owner = &element.value();
-            }
-            if ((owner->kind != EK::NamedValue && owner->kind != EK::MemberAccess) || !packedBase->type ||
-                !packedBase->type->isIntegral() || current->type->getBitWidth() != portWidth ||
-                offset + portWidth > packedBase->type->getBitWidth())
+            const auto storage = unpackedOffset(*packedBase);
+            if (!storage || !packedBase->type || !packedBase->type->isIntegral() ||
+                current->type->getBitWidth() != portWidth || offset + portWidth > packedBase->type->getBitWidth())
                 return std::nullopt;
             const auto resolved = resolveExpr(packedBase);
-            if (resolved.approximate || resolved.tieOff || resolved.netNames.size() != 1 ||
-                (resolved.netNames.front().find('[') != std::string::npos &&
-                 !hasConcreteUnpackedMemberPath(*packedBase)))
+            if (resolved.approximate || resolved.tieOff || resolved.netNames.size() != 1)
                 return std::nullopt;
             return WireRange{
                 netKeyForExpression(*packedBase, resolved.netNames.front(), resolved.is_absolute, scopePath),
-                static_cast<int64_t>(offset + portWidth - 1), static_cast<int64_t>(offset)};
+                static_cast<int64_t>(offset + portWidth - 1), static_cast<int64_t>(offset), *storage};
         }
         if (portWidth != 1)
             return std::nullopt;
@@ -1162,12 +1165,13 @@ ConnectionExtractor::resolveWireRange(const slang::ast::Expression& expr, const 
             return std::nullopt;
         return WireRange{std::move(path), left, right};
     }
+    const auto storage = unpackedOffset(*base);
     const auto resolved = resolveExpr(base);
     if (resolved.approximate || resolved.tieOff || resolved.netNames.size() != 1 ||
-        (resolved.netNames.front().find('[') != std::string::npos && !hasConcreteUnpackedMemberPath(*base)))
+        (resolved.netNames.front().find('[') != std::string::npos && !storage))
         return std::nullopt;
     return WireRange{netKeyForExpression(*base, resolved.netNames.front(), resolved.is_absolute, scopePath), left,
-                     right};
+                     right, storage.value_or(0)};
 }
 
 bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
@@ -1334,8 +1338,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 parts[i].approximate = true;
             return true;
         }
-        if (current->kind == EK::Concatenation) {
-            const auto operands = current->as<slang::ast::ConcatenationExpression>().operands();
+        if (const auto operands = packedParts(*current); !operands.empty()) {
             uint32_t childOffset = offset;
             for (size_t i = operands.size(); i > 0; --i) {
                 const auto* operand = operands[i - 1];
@@ -1457,7 +1460,10 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_.topModule = topModule_;
     netMap_.clear();
     rangeBindings_.clear();
+    captureInputs_.clear();
     bitFlowLinks_.clear();
+    outputCopies_.clear();
+    loopWrites_.clear();
     netAliases_.clear();
     proceduralDependencies_.clear();
     portSummaries_.clear();
@@ -1613,7 +1619,11 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                 processChildInstance(member.as<slang::ast::InstanceSymbol>(), scopePath);
                 break;
             case slang::ast::SymbolKind::ContinuousAssign:
-                processContinuousAssign(member.as<slang::ast::ContinuousAssignSymbol>(), scopePath);
+                if (const auto& expr = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
+                    expr.kind == slang::ast::ExpressionKind::Assignment) {
+                    const auto& assign = expr.as<slang::ast::AssignmentExpression>();
+                    processContinuousAssign(assign.left(), assign.right(), scopePath);
+                }
                 break;
             case slang::ast::SymbolKind::ProceduralBlock:
                 processProceduralBlock(member.as<slang::ast::ProceduralBlockSymbol>(), scopePath);
@@ -1647,6 +1657,12 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                 // every enum to be named via typedef so the type can
                 // be referenced explicitly.
                 auto& vs = member.as<slang::ast::ValueSymbol>();
+                // Net declaration assignments drive continuously. A variable
+                // initializer runs once and cannot establish a forwarding path.
+                if (member.kind == slang::ast::SymbolKind::Net && vs.getInitializer()) {
+                    slang::ast::NamedValueExpression target(vs, {vs.location, vs.location});
+                    processContinuousAssign(target, *vs.getInitializer(), scopePath);
+                }
                 auto& t = vs.getType();
                 if (t.kind == slang::ast::SymbolKind::EnumType &&
                     t.name.empty()) {
@@ -1783,6 +1799,35 @@ void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                 break;
         }
     }
+}
+
+// Bind only complete, position-preserving expressions. On a dynamic or
+// unsupported operand leave the original port-level fallback intact.
+bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const std::string& scopePath,
+                                    const PortInfo& port, uint32_t offset, std::vector<RangeBinding>& bindings) {
+    using namespace slang::ast;
+    const auto& value = expr.unwrapImplicitConversions();
+    if (const auto parts = packedParts(value); !parts.empty()) {
+        const auto before = bindings.size();
+        for (const auto* part : std::views::reverse(parts)) {
+            if (!bindParts(*part, scopePath, port, offset, bindings)) {
+                bindings.resize(before);
+                return false;
+            }
+            offset += part->type->getBitWidth();
+        }
+        return true;
+    }
+    const bool driver = port.direction == ArgumentDirection::Out;
+    if (!driver && (value.kind == ExpressionKind::IntegerLiteral || isConstantOnly(&value)))
+        return true;
+    auto wire = resolveWireRange(value, scopePath, value.type->getBitWidth());
+    if (!wire)
+        return false;
+    const int64_t shift = offset;
+    const auto right = wire->right + (wire->left >= wire->right ? -shift : shift);
+    bindings.push_back({port, driver, *wire, port.fullPath(), right, ConnectionKind::Direct, &value});
+    return true;
 }
 
 void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol& childInst,
@@ -2010,18 +2055,53 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (resolved.tieOff && isConstantZero(expr))
             graph_.constantZeroTieOffPorts.insert(pinfo.fullPath());
 
-        if (portSym.kind == slang::ast::SymbolKind::Port && pinfo.direction == slang::ast::ArgumentDirection::In &&
-            pinfo.width > 0 && pinfo.width <= 4096 && !hasNonIdentityConversion(*expr)) {
-            if (const auto* data = paddedSelect(*expr)) {
-                if (auto wire = resolveWireRange(*data, scopePath, data->type->getBitWidth())) {
-                    const auto parts = expr->as<slang::ast::ConcatenationExpression>().operands();
-                    const int64_t offset = data == parts[0] ? parts[1]->type->getBitWidth() : 0;
-                    const auto right = wire->right + (wire->left >= wire->right ? -offset : offset);
-                    rangeBindings_.push_back(
-                        {pinfo, false, *wire, pinfo.fullPath(), right, ConnectionKind::Direct, data});
-                    continue;
+        const bool canBridge = portSym.kind == slang::ast::SymbolKind::Port &&
+                               (pinfo.direction == slang::ast::ArgumentDirection::In ||
+                                pinfo.direction == slang::ast::ArgumentDirection::Out) &&
+                               pinfo.width > 0 && pinfo.width <= 4096 && !hasNonIdentityConversion(*expr);
+        auto bridge = [&](const WireRange& parent, const slang::ast::Expression& actual, int64_t offset,
+                          uint32_t width) {
+            const auto& port = portSym.as<slang::ast::PortSymbol>();
+            std::optional<WireRange> internal;
+            if (const auto* internalExpr = port.getInternalExpr()) {
+                if (!hasNonIdentityConversion(*internalExpr))
+                    internal = resolveWireRange(*internalExpr, childPath, pinfo.width);
+            } else if (port.isAnsiPort) {
+                const auto& type = port.getType();
+                if (type.isIntegral() && type.hasFixedRange() && type.getBitWidth() == pinfo.width) {
+                    const auto range = type.getFixedRange();
+                    const bool flatPackedArray = type.isPackedArray() && range.fullWidth() != pinfo.width;
+                    internal = WireRange{childPath + "::" + std::string(portSym.name),
+                                         flatPackedArray ? static_cast<int64_t>(pinfo.width) - 1 : range.left,
+                                         flatPackedArray ? 0 : range.right};
                 }
             }
+            if (!internal)
+                return;
+            const auto step = internal->left >= internal->right ? 1 : -1;
+            internal->right += step * offset;
+            internal->left = internal->right + step * (int64_t(width) - 1);
+            portBridges.push_back({parent, *internal, pinfo.direction, width});
+            if (pinfo.direction == slang::ast::ArgumentDirection::Out && port.internalSymbol &&
+                (maxDepth_ < 0 || static_cast<int>(childInst.instanceDepth) <= maxDepth_))
+                outputCopies_.push_back(
+                    {*internal, parent, 0, 0, width, false, false, port.internalSymbol, namedBaseSymbol(actual)});
+        };
+        if (canBridge) {
+            const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
+                                     ? expr->as<slang::ast::AssignmentExpression>().left()
+                                     : expr->unwrapImplicitConversions();
+            const auto begin = rangeBindings_.size();
+            if (!packedParts(actual).empty() && actual.type->getBitWidth() == pinfo.width &&
+                bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
+                for (size_t i = begin; i < rangeBindings_.size(); ++i) {
+                    auto& part = rangeBindings_[i];
+                    bridge(part.wire, *part.actual, std::abs(*part.portRight - part.wire.right), part.width());
+                }
+                continue;
+            }
+        }
+        if (canBridge && pinfo.direction == slang::ast::ArgumentDirection::In) {
             std::vector<WireRange> candidates;
             resolveWireRange(*expr, scopePath, pinfo.width, &candidates);
             if (!candidates.empty()) {
@@ -2077,30 +2157,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                         const bool isDriver = pinfo.direction == slang::ast::ArgumentDirection::Out;
                         rangeBindings_.push_back({pinfo, isDriver, *wireRange, netKey});
                         if (pinfo.direction == slang::ast::ArgumentDirection::In)
-                            rangeBindings_.back().input = &expr->unwrapImplicitConversions();
+                            rangeBindings_.back().actual = &expr->unwrapImplicitConversions();
                     }
-                    if ((pinfo.direction == slang::ast::ArgumentDirection::In ||
-                         pinfo.direction == slang::ast::ArgumentDirection::Out) &&
-                        pinfo.width <= 4096 && !smallerActual && !hasNonIdentityConversion(*expr)) {
-                        const auto& port = portSym.as<slang::ast::PortSymbol>();
-                        std::optional<WireRange> internal;
-                        if (const auto* internalExpr = port.getInternalExpr()) {
-                            if (!hasNonIdentityConversion(*internalExpr))
-                                internal = resolveWireRange(*internalExpr, childPath, pinfo.width);
-                        } else if (port.isAnsiPort) {
-                            const auto& type = port.getType();
-                            if (type.isIntegral() && type.hasFixedRange() && type.getBitWidth() == pinfo.width) {
-                                const auto range = type.getFixedRange();
-                                const bool flatPackedArray = type.isPackedArray() && range.fullWidth() != pinfo.width;
-                                internal =
-                                    WireRange{childPath + "::" + std::string(portSym.name),
-                                              flatPackedArray ? static_cast<int64_t>(pinfo.width) - 1 : range.left,
-                                              flatPackedArray ? 0 : range.right};
-                            }
-                        }
-                        if (internal)
-                            portBridges.push_back({*wireRange, *internal, pinfo.direction, pinfo.width});
-                    }
+                    if (canBridge && !smallerActual)
+                        bridge(*wireRange, *expr, 0, pinfo.width);
                 }
             }
 
@@ -2158,20 +2218,15 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         summarizePortDependencies(childInst, childPath);
 }
 
-void ConnectionExtractor::processContinuousAssign(const slang::ast::ContinuousAssignSymbol& assignSym,
-                                                    const std::string& scopePath) {
-    auto& assignExpr = assignSym.getAssignment();
-    if (assignExpr.kind != slang::ast::ExpressionKind::Assignment)
-        return;
-
-    auto& assign = assignExpr.as<slang::ast::AssignmentExpression>();
+void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& target,
+                                                  const slang::ast::Expression& value, const std::string& scopePath) {
     // Round 39 US-39B: any continuous assign means this module has
     // combinational logic context -- set flag before early returns.
     has_comb_context_ = true;
     // Synthesizability: a continuous assign is combinational; mark any
     // unpacked-array element-select read on its RHS (run before the
     // element-select early-return below).
-    collectArrayCombReads(&assign.right());
+    collectArrayCombReads(&value);
     const auto isModportMember = [](const slang::ast::Expression& expr) {
         if (expr.kind == slang::ast::ExpressionKind::MemberAccess)
             return expr.as<slang::ast::MemberAccessExpression>().member.kind == slang::ast::SymbolKind::ModportPort;
@@ -2180,20 +2235,42 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::ContinuousAs
                    slang::ast::SymbolKind::ModportPort;
         return false;
     };
-    const bool directedModportCopy = isModportMember(assign.left()) && isModportMember(assign.right());
-    const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
-                           assign.right().kind == slang::ast::ExpressionKind::Concatenation;
-    const bool mappedBitFlow = recordBitFlow(assign.left(), assign.right(), scopePath, false, directedModportCopy);
+    // A known XOR mask can change values, but never moves a bit or
+    // supplies a missing driver. Keep the data dependency approximate.
+    if (value.kind == slang::ast::ExpressionKind::BinaryOp) {
+        using namespace slang::ast;
+        const auto& op = value.as<BinaryExpression>();
+        if (op.op == BinaryOperator::BinaryXor) {
+            for (const auto* mask : {&op.left(), &op.right()}) {
+                const auto& data = mask == &op.left() ? op.right() : op.left();
+                const auto& literal = mask->unwrapImplicitConversions();
+                if (literal.kind != ExpressionKind::IntegerLiteral ||
+                    literal.as<IntegerLiteral>().getValue().hasUnknown() || !namedBaseSymbol(data) ||
+                    hasNonIdentityConversion(data) || !resolveWireRange(data, scopePath, data.type->getBitWidth()))
+                    continue;
+                const auto first = bitFlowLinks_.size();
+                if (recordBitFlow(target, data, scopePath, true, true)) {
+                    for (size_t i = first; i < bitFlowLinks_.size(); ++i)
+                        bitFlowLinks_[i].positionalCoverage = true;
+                    return;
+                }
+            }
+        }
+    }
+    const bool directedModportCopy = isModportMember(target) && isModportMember(value);
+    const bool hasConcat = target.kind == slang::ast::ExpressionKind::Concatenation ||
+                           value.kind == slang::ast::ExpressionKind::Concatenation;
+    const bool mappedBitFlow = recordBitFlow(target, value, scopePath, false, directedModportCopy);
     if (hasConcat)
         return;
-    auto lhs = resolveExpr(&assign.left());
-    auto rhs = resolveExpr(&assign.right());
+    auto lhs = resolveExpr(&target);
+    auto rhs = resolveExpr(&value);
     if (lhs.approximate || rhs.approximate ||
         lhs.netNames.size() != 1 || rhs.netNames.size() != 1)
         return;
 
-    std::string lhsKey = netKeyForExpression(assign.left(), lhs.netNames.front(), lhs.is_absolute, scopePath);
-    std::string rhsKey = netKeyForExpression(assign.right(), rhs.netNames.front(), rhs.is_absolute, scopePath);
+    std::string lhsKey = netKeyForExpression(target, lhs.netNames.front(), lhs.is_absolute, scopePath);
+    std::string rhsKey = netKeyForExpression(value, rhs.netNames.front(), rhs.is_absolute, scopePath);
 
     if (lhsKey == rhsKey)
         return;
@@ -2209,13 +2286,13 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::ContinuousAs
         collectDBaseFromLeaf(leaf);
     }
 
-    if (hasNonIdentityConversion(assign.right())) {
+    if (hasNonIdentityConversion(value)) {
         // Width- or state-changing casts are not whole-net aliases. Exact mapped bits
         // already have bit-flow links; unsupported forms keep only a coarse
         // may-dependency rather than inventing a direct full-width wire.
         if (!mappedBitFlow) {
             std::vector<std::string> refs;
-            collectDependencyKeys(assign.right(), scopePath, refs);
+            collectDependencyKeys(value, scopePath, refs);
             for (const auto& ref : refs) {
                 if (ref != lhsKey)
                     proceduralDependencies_.emplace_back(ref, lhsKey);
@@ -2280,6 +2357,39 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
             }
         }
         if (isClocked) {
+            // Inspect the D side only. A clocked assignment drives Q even
+            // when some bits of the value being sampled have no driver.
+            using namespace slang::ast;
+            auto captures =
+                makeVisitor(visitActiveIf, visitActiveCase(block), [&](auto&, const AssignmentExpression& assign) {
+                    const auto& target = assign.left();
+                    const auto& value = assign.right().unwrapImplicitConversions();
+                    const auto* reg = namedBaseSymbol(target);
+                    if (assign.isLValueArg() || assign.isCompound() || !reg || hasNonIdentityConversion(value) ||
+                        !reg->isValue() || !value.type->isIntegral() || !target.type->isIntegral())
+                        return;
+                    const auto& type = reg->as<ValueSymbol>().getType();
+                    const auto width = value.type->getBitWidth();
+                    if (!type.isIntegral() || !type.hasFixedRange() || type.getBitWidth() > 4096 ||
+                        width != target.type->getBitWidth())
+                        return;
+                    auto dest = resolveWireRange(target, scopePath, width);
+                    if (!dest)
+                        return;
+                    const auto range = type.getFixedRange();
+                    const auto offset =
+                        std::abs(dest->right - (range.fullWidth() == type.getBitWidth() ? range.right : 0));
+                    if (offset + width > type.getBitWidth())
+                        return;
+                    const auto path = reg->getHierarchicalPath();
+                    const auto dot = path.rfind('.');
+                    if (dot == std::string::npos)
+                        return;
+                    PortInfo input{path.substr(0, dot), path.substr(dot + 1), ArgumentDirection::In,
+                                   type.getBitWidth(),  type.isSigned(),      target.sourceRange.start()};
+                    bindParts(value, scopePath, input, static_cast<uint32_t>(offset), captureInputs_);
+                });
+            block.getBody().visit(captures);
             std::unordered_set<const slang::ast::Symbol*> loopVars;
             scanClockedArrayWrites(block.getBody(), loopVars, /*inResetBranch=*/false);
         } else if (isComb) {
@@ -2646,7 +2756,7 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
 
     processProceduralStatement(block.getBody(), block, scopePath, combinational,
                                block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysComb &&
-                                   isSingleUnconditionalAssignment(block.getBody()));
+                                   singleAssignment(block.getBody()));
 }
 
 void ConnectionExtractor::scanIncompleteCombAssignments(const slang::ast::ProceduralBlockSymbol& block,
@@ -2791,6 +2901,67 @@ void ConnectionExtractor::collectDependencyKeys(const slang::ast::Expression& ex
     expr.visit(visitor);
 }
 
+// Resolve a bounded loop of bit copies as a unit. No partial results are
+// kept if a bound, selector or step depends on runtime data.
+void ConnectionExtractor::processCopyLoop(const slang::ast::Statement& stmt,
+                                          const slang::ast::ProceduralBlockSymbol& owner,
+                                          const std::string& scopePath) {
+    using namespace slang::ast;
+    const auto& loop = stmt.as<ForLoopStatement>();
+    const auto* assign = singleAssignment(loop.body);
+    if (!assign || loop.loopVars.size() != 1 || !loop.stopExpr || loop.steps.size() != 1 ||
+        assign->left().kind != ExpressionKind::ElementSelect ||
+        assign->right().unwrapImplicitConversions().kind != ExpressionKind::ElementSelect)
+        return;
+    const auto& dst = assign->left().as<ElementSelectExpression>();
+    const auto& src = assign->right().unwrapImplicitConversions().as<ElementSelectExpression>();
+    const auto* var = loop.loopVars.front();
+    if (!var->getInitializer() || namedBaseSymbol(dst) == namedBaseSymbol(src) ||
+        !dst.value().type->isSimpleBitVector() || !src.value().type->isSimpleBitVector() ||
+        src.type->isFourState() != dst.type->isFourState())
+        return;
+    auto from = resolveWireRange(src.value(), scopePath, src.value().type->getBitWidth());
+    auto to = resolveWireRange(dst.value(), scopePath, dst.value().type->getBitWidth());
+    if (!from || !to)
+        return;
+    EvalContext context(owner);
+    context.pushEmptyFrame();
+    auto init = var->getInitializer()->eval(context);
+    if (!init)
+        return;
+    context.createLocal(var, std::move(init));
+    auto ordinal = [&](const ElementSelectExpression& select) -> std::optional<uint32_t> {
+        const auto value = select.selector().eval(context);
+        if (!value || !value.isInteger())
+            return std::nullopt;
+        const auto index = value.integer().as<int64_t>();
+        const auto range = select.value().type->getFixedRange();
+        if (!index || *index < range.lower() || *index > range.upper())
+            return std::nullopt;
+        return static_cast<uint32_t>(std::abs(*index - range.right));
+    };
+    // Later blocking assignments replace earlier writes to the same bit.
+    std::map<uint32_t, uint32_t> copies;
+    for (size_t iteration = 0;; ++iteration) {
+        const auto more = loop.stopExpr->eval(context);
+        if (!more)
+            return;
+        if (!more.isTrue())
+            break;
+        const auto a = ordinal(src);
+        const auto b = ordinal(dst);
+        if (!a || !b || iteration == 4096 || !loop.steps.front()->eval(context))
+            return;
+        copies[*b] = *a;
+    }
+    auto& writes = loopWrites_[&dst];
+    for (const auto& [b, a] : copies) {
+        bitFlowLinks_.push_back({*from, *to, a, b, 1, false, true, namedBaseSymbol(src), namedBaseSymbol(dst)});
+        const auto bit = to->right + (to->left >= to->right ? int64_t(b) : -int64_t(b));
+        writes.push_back({to->baseKey, bit, bit, to->storageOffset});
+    }
+}
+
 void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement& stmt,
                                                      const slang::ast::ProceduralBlockSymbol& owner,
                                                      const std::string& scopePath, bool combinational,
@@ -2798,62 +2969,68 @@ void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement
     using SK = slang::ast::StatementKind;
 
     switch (stmt.kind) {
-        case SK::ExpressionStatement: {
-            auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
-            auto& expr = exprStmt.expr;
-            if (expr.kind != slang::ast::ExpressionKind::Assignment)
-                return;
+    case SK::ForLoop:
+        if (combinational && guardKeys.empty())
+            processCopyLoop(stmt, owner, scopePath);
+        return;
+    case SK::ExpressionStatement: {
+        auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
+        auto& expr = exprStmt.expr;
+        if (expr.kind != slang::ast::ExpressionKind::Assignment)
+            return;
 
-            auto& assign = expr.as<slang::ast::AssignmentExpression>();
-            if (combinational) {
-                const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
-                                       assign.right().kind == slang::ast::ExpressionKind::Concatenation;
-                const auto lhsWidth = assign.left().type ? assign.left().type->getBitWidth() : 0;
-                const auto rhsWidth = assign.right().type ? assign.right().type->getBitWidth() : 0;
-                const bool positionalCandidate =
-                    assign.isBlocking() && !assign.isCompound() && !assign.isLValueArg() && !assign.timingControl &&
-                    lhsWidth > 0 && lhsWidth == rhsWidth && !hasNonIdentityConversion(assign.left()) &&
-                    !hasNonIdentityConversion(assign.right()) && resolveWireRange(assign.left(), scopePath, lhsWidth) &&
-                    resolveWireRange(assign.right(), scopePath, rhsWidth);
-                const bool directCandidate = exactSingleAssignment && positionalCandidate;
-                bool mappedPositional = false;
-                if (positionalCandidate)
-                    mappedPositional = recordBitFlow(assign.left(), assign.right(), scopePath, !directCandidate, true);
-                else
-                    recordBitFlow(assign.left(), assign.right(), scopePath, true);
-                if (mappedPositional && directCandidate)
-                    return;
-                if (hasConcat) {
-                    std::vector<std::string> targets;
-                    collectDependencyKeys(assign.left(), scopePath, targets);
-                    for (const auto& guard : guardKeys) {
-                        for (const auto& dest : targets) {
-                            if (guard != dest)
-                                proceduralDependencies_.emplace_back(guard, dest);
-                        }
+        auto& assign = expr.as<slang::ast::AssignmentExpression>();
+        if (combinational) {
+            const bool hasConcat = assign.left().kind == slang::ast::ExpressionKind::Concatenation ||
+                                   assign.right().kind == slang::ast::ExpressionKind::Concatenation;
+            const auto lhsWidth = assign.left().type ? assign.left().type->getBitWidth() : 0;
+            const auto rhsWidth = assign.right().type ? assign.right().type->getBitWidth() : 0;
+            const bool positionalCandidate =
+                assign.isBlocking() && !assign.isCompound() && !assign.isLValueArg() && !assign.timingControl &&
+                lhsWidth > 0 && lhsWidth == rhsWidth && !hasNonIdentityConversion(assign.left()) &&
+                !hasNonIdentityConversion(assign.right()) && resolveWireRange(assign.left(), scopePath, lhsWidth) &&
+                resolveWireRange(assign.right(), scopePath, rhsWidth);
+            const bool directCandidate = exactSingleAssignment && positionalCandidate;
+            bool mappedPositional = false;
+            if (positionalCandidate)
+                mappedPositional = recordBitFlow(assign.left(), assign.right(), scopePath, !directCandidate, true);
+            else
+                recordBitFlow(assign.left(), assign.right(), scopePath, true);
+            if (mappedPositional && guardKeys.empty())
+                bitFlowLinks_.back().positionalCoverage = true;
+            if (mappedPositional && directCandidate)
+                return;
+            if (hasConcat) {
+                std::vector<std::string> targets;
+                collectDependencyKeys(assign.left(), scopePath, targets);
+                for (const auto& guard : guardKeys) {
+                    for (const auto& dest : targets) {
+                        if (guard != dest)
+                            proceduralDependencies_.emplace_back(guard, dest);
                     }
-                    return;
-                }
-            }
-            auto lhs = resolveExpr(&assign.left());
-            if (combinational) {
-                if (lhs.tieOff || lhs.netNames.size() != 1)
-                    return;
-                const std::string dest =
-                    netKeyForExpression(assign.left(), lhs.netNames.front(), lhs.is_absolute, scopePath);
-                // Keep the coarse dependency for transitive paths that the
-                // bounded bit-flow graph cannot follow through later casts.
-                collectDependencyKeys(assign.right(), scopePath, guardKeys);
-                for (const auto& source : guardKeys) {
-                    if (source != dest)
-                        proceduralDependencies_.emplace_back(source, dest);
                 }
                 return;
             }
-            // A clocked assignment changes state; D and Q are not aliases in
-            // the combinational connection graph, even approximately.
+        }
+        auto lhs = resolveExpr(&assign.left());
+        if (combinational) {
+            if (lhs.tieOff || lhs.netNames.size() != 1)
+                return;
+            const std::string dest =
+                netKeyForExpression(assign.left(), lhs.netNames.front(), lhs.is_absolute, scopePath);
+            // Keep the coarse dependency for transitive paths that the
+            // bounded bit-flow graph cannot follow through later casts.
+            collectDependencyKeys(assign.right(), scopePath, guardKeys);
+            for (const auto& source : guardKeys) {
+                if (source != dest)
+                    proceduralDependencies_.emplace_back(source, dest);
+            }
             return;
         }
+        // A clocked assignment changes state; D and Q are not aliases in
+        // the combinational connection graph, even approximately.
+        return;
+    }
         case SK::Timed: {
             auto& timed = stmt.as<slang::ast::TimedStatement>();
             processProceduralStatement(timed.stmt, owner, scopePath, combinational, exactSingleAssignment, guardKeys);
@@ -2975,7 +3152,7 @@ std::string ConnectionExtractor::findCanonical(const std::string& key) {
 }
 
 bool ConnectionExtractor::RangeBinding::implicitExtension() const {
-    return input && !portRight && width() < port.width && input->type->getBitWidth() == width();
+    return actual && !portRight && width() < port.width && actual->type->getBitWidth() == width();
 }
 
 // Port edges omit constants, local registers and most procedural writes.
@@ -2988,7 +3165,9 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         std::vector<const BitFlowLink*> copies;
         bool queued = false;
 
-        size_t start(const WireRange& range) const { return static_cast<size_t>(std::abs(range.right - right)); }
+        size_t start(const WireRange& range) const {
+            return range.storageOffset + static_cast<size_t>(std::abs(range.right - right));
+        }
     };
     std::unordered_map<const Symbol*, Coverage> driven;
     auto track = [&](const Symbol* symbol) -> Coverage* {
@@ -2998,8 +3177,12 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             return &it->second;
         const auto& value = symbol->as<ValueSymbol>();
         const auto& type = value.getType();
-        if ((!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType) ||
-            type.getBitWidth() > 4096 || value.getFirstPortBackref() || value.getInitializer() ||
+        auto* element = &type;
+        while (element->isUnpackedArray() && element->hasFixedRange())
+            element = element->getArrayElementType();
+        if ((!element->isSimpleBitVector() && !element->isPackedArray() &&
+             element->getCanonicalType().kind != SymbolKind::PackedStructType) ||
+            type.getBitstreamWidth() > 4096 || (symbol->kind != SymbolKind::Net && value.getInitializer()) ||
             value.isConnectedToRefPort())
             return nullptr;
         if (symbol->kind == SymbolKind::Net) {
@@ -3007,24 +3190,33 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             if (kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire)
                 return nullptr;
         }
+        for (auto* ref = value.getFirstPortBackref(); ref; ref = ref->getNextBackreference()) {
+            if (ref->port->direction != ArgumentDirection::Out)
+                return nullptr;
+        }
         auto& coverage = driven[symbol];
-        coverage.right = type.getFixedRange().right;
-        coverage.writers.resize(type.getBitWidth());
+        const auto range = element->getFixedRange();
+        coverage.right = range.fullWidth() == element->getBitWidth() ? range.right : 0;
+        coverage.writers.resize(type.getBitstreamWidth(), value.getInitializer() ? 1 : 0);
         return &coverage;
     };
     for (const auto& load : rangeBindings_) {
-        if (load.input && load.kind == ConnectionKind::Direct)
-            track(namedBaseSymbol(*load.input));
+        if (!load.isDriver && load.actual && load.kind == ConnectionKind::Direct)
+            track(namedBaseSymbol(*load.actual));
     }
+    for (const auto& load : captureInputs_)
+        track(namedBaseSymbol(*load.actual));
     if (driven.empty())
         return;
 
-    // Port bridges and conditional dependencies cannot establish that a
-    // particular source is the sole writer of an input bit.
-    for (const auto& link : bitFlowLinks_) {
-        if (!link.approximate && track(link.destSymbol)) {
-            if (auto* source = track(link.sourceSymbol))
-                source->copies.push_back(&link);
+    // An input port is an external source inside its module. For an
+    // output, the parent sees only the bits actually driven in the child.
+    for (const auto* links : {&bitFlowLinks_, &outputCopies_}) {
+        for (const auto& link : *links) {
+            if ((!link.approximate || link.positionalCoverage) && track(link.destSymbol)) {
+                if (auto* source = track(link.sourceSymbol))
+                    source->copies.push_back(&link);
+            }
         }
     }
 
@@ -3045,8 +3237,20 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             return;
         auto& coverage = it->second;
         auto& writers = coverage.writers;
+        if (auto loop = loopWrites_.find(&lhs); loop != loopWrites_.end()) {
+            for (const auto& bit : loop->second) {
+                const auto pos = coverage.start(bit);
+                if (pos < writers.size() && writers[pos] < 2)
+                    ++writers[pos];
+            }
+            return;
+        }
         size_t start = 0;
         const auto width = lhs.type->getBitWidth();
+        if (!width || width > writers.size()) {
+            std::fill(writers.begin(), writers.end(), 2);
+            return;
+        }
         if (lhs.kind != ExpressionKind::NamedValue) {
             const auto range = resolveWireRange(lhs, {}, width);
             if (!range || coverage.start(*range) + width > writers.size()) {
@@ -3122,16 +3326,16 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         }
     }
 
-    for (const auto& load : rangeBindings_) {
-        if (!load.input)
-            continue;
-        auto it = driven.find(namedBaseSymbol(*load.input));
+    auto check = [&](const RangeBinding& load, bool capture) {
+        if (load.isDriver || !load.actual)
+            return;
+        auto it = driven.find(namedBaseSymbol(*load.actual));
         if (it == driven.end())
-            continue;
+            return;
         const auto start = it->second.start(load.wire);
         const auto& mask = it->second.writers;
         if (start + load.width() > mask.size())
-            continue;
+            return;
         const auto offset = std::abs(load.portRight.value_or(load.wire.right) - load.wire.right);
         std::vector<BitRange> missing;
         for (uint32_t bit = 0; bit < load.width(); ++bit) {
@@ -3144,11 +3348,23 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 missing.back().high = ordinal;
         }
         if (missing.empty())
-            continue;
-        if (load.implicitExtension() && load.input->type->isSigned() && missing.back().high == load.width() - 1)
+            return;
+        if (load.implicitExtension() && load.actual->type->isSigned() && missing.back().high == load.width() - 1)
             missing.back().high = load.port.width - 1;
-        graph_.undrivenBits.emplace(load.port.fullPath(), std::move(missing));
-    }
+        const auto path = load.port.fullPath();
+        auto& ranges = graph_.undrivenBits[path];
+        ranges.insert(ranges.end(), missing.begin(), missing.end());
+        if (capture)
+            graph_.undrivenCaptures.emplace(path, load.port);
+    };
+    for (const auto& load : rangeBindings_)
+        check(load, false);
+    for (const auto& load : captureInputs_)
+        check(load, true);
+
+    // Multiple assignments or port operands can contribute adjacent gaps.
+    for (auto& [_, ranges] : graph_.undrivenBits)
+        mergeBitRanges(ranges);
 }
 
 void ConnectionExtractor::resolveConnections() {
@@ -3322,7 +3538,7 @@ void ConnectionExtractor::resolveConnections() {
             conn.narrowing = Narrowing{hierarchicalNetName(driver.originalKey), driver.width(), false};
         if (load.implicitExtension()) {
             conn.extendedFrom = load.width();
-            conn.signExtended = load.input->type->isSigned();
+            conn.signExtended = load.actual->type->isSigned();
         }
         if (conn.signExtended && conn.dest.width <= 4096 && conn.destBits->high == conn.extendedFrom - 1) {
             graph_.connections.push_back(conn);
@@ -3414,7 +3630,7 @@ void ConnectionExtractor::resolveConnections() {
                bit <= std::max(binding.wire.left, binding.wire.right);
     };
     auto selectedPort = [](const RangeBinding& binding) {
-        return (!binding.portRight || binding.input) && binding.originalKey != binding.wire.baseKey;
+        return (!binding.portRight || binding.actual) && binding.originalKey != binding.wire.baseKey;
     };
     for (const auto& [start, edges] : bitEdges) {
         auto drivers = rangesByNet.find(start.key);
@@ -3755,6 +3971,12 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     };
 
     PortDependencies deps;
+    struct Copy {
+        uint32_t source;
+        BitRange bits;
+    };
+    std::unordered_map<uint32_t, std::string> inputs;
+    std::unordered_map<uint32_t, Copy> copies;
     std::vector<std::pair<uint32_t, size_t>> inputSeeds;
     std::vector<std::pair<std::string, uint32_t>> outputNodes;
     bool supported = true;
@@ -3778,6 +4000,8 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             deps.inputBit.emplace(std::string(port.name), bit);
             inputSeeds.emplace_back(node, bit);
             external[node] = 1;
+            if (port.direction == ArgumentDirection::In)
+                inputs.emplace(node, port.name);
         }
     }
 
@@ -3818,7 +4042,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             if (const auto& sym = lhs.as<NamedValueExpression>().symbol; !isBlockLocal(sym)) {
                 const auto node = nodeOf(sym);
                 dependents[writer].push_back(node);
-                driven[node] = 1;
+                driven[node] = driven[node] ? 2 : 1;
             }
             return;
         case ExpressionKind::ElementSelect:
@@ -3906,22 +4130,66 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         }
     };
 
+    // A direct copy of a constant input slice preserves ordinal positions.
+    // Keep the whole-port summary for expressions or multiple writers.
+    auto recordCopy = [&](const ValueSymbol& target, const Expression& rhs) {
+        const auto* source = namedBaseSymbol(rhs);
+        if (!source || !source->isValue() || hasNonIdentityConversion(rhs))
+            return;
+        const auto& type = source->as<ValueSymbol>().getType();
+        if (!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType)
+            return;
+        const auto width = target.getType().getBitWidth();
+        const auto range = resolveWireRange(rhs, instPath, width);
+        if (!range)
+            return;
+        const auto low = std::abs(range->right - type.getFixedRange().right);
+        if (low + width <= type.getBitWidth())
+            copies[nodeOf(target)] = {nodeOf(*source), {low, low + width - 1}};
+    };
+    auto recordAssignment = [&](const Expression& expr) {
+        const auto* assign = expr.as_if<AssignmentExpression>();
+        if (assign && !assign->isCompound() && assign->left().kind == ExpressionKind::NamedValue)
+            recordCopy(assign->left().as<NamedValueExpression>().symbol, assign->right());
+    };
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
         for (const auto& member : scope.members()) {
             switch (member.kind) {
-            case SymbolKind::ContinuousAssign:
-                addUnit(member.as<ContinuousAssignSymbol>().getAssignment());
+            case SymbolKind::ContinuousAssign: {
+                const auto& expr = member.as<ContinuousAssignSymbol>().getAssignment();
+                addUnit(expr);
+                recordAssignment(expr);
                 break;
-            case SymbolKind::ProceduralBlock:
-                addUnit(member.as<ProceduralBlockSymbol>().getBody());
+            }
+            case SymbolKind::ProceduralBlock: {
+                const auto& block = member.as<ProceduralBlockSymbol>();
+                addUnit(block.getBody());
+                if (block.procedureKind == ProceduralBlockKind::AlwaysComb) {
+                    // Only unconditional statements. Conditions can read
+                    // other lanes of the same input as the data expression.
+                    auto collect = [&](auto&& self, const Statement& stmt) -> void {
+                        if (stmt.kind == StatementKind::Block)
+                            self(self, stmt.as<BlockStatement>().body);
+                        else if (stmt.kind == StatementKind::List) {
+                            for (const auto* child : stmt.as<StatementList>().list)
+                                if (child)
+                                    self(self, *child);
+                        } else if (singleAssignment(stmt))
+                            recordAssignment(stmt.as<ExpressionStatement>().expr);
+                    };
+                    collect(collect, block.getBody());
+                }
                 break;
+            }
             case SymbolKind::Net:
             case SymbolKind::Variable:
                 if (const auto* init = member.as<ValueSymbol>().getInitializer()) {
+                    if (member.kind == SymbolKind::Net)
+                        recordCopy(member.as<ValueSymbol>(), *init);
                     const auto unit = addUnit(*init);
                     const auto node = nodeOf(member);
                     dependents[unit].push_back(node);
-                    driven[node] = 1;
+                    driven[node] = driven[node] ? 2 : 1;
                 }
                 break;
             case SymbolKind::GenerateBlock:
@@ -4001,11 +4269,29 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         }
     }
 
+    // Walk from an output through local copies to its input port.
+    auto findCopy = [&](uint32_t node) -> std::optional<PortDependencies::Copy> {
+        BitRange bits;
+        for (size_t steps = 0; steps < copies.size() && driven[node] == 1; ++steps) {
+            const auto copy = copies.find(node);
+            if (copy == copies.end() || ++portDependencyWork_ > kWorkBudget)
+                break;
+            const auto& slice = copy->second.bits;
+            bits = steps == 0 ? slice : BitRange{bits.low + slice.low, bits.high + slice.low};
+            node = copy->second.source;
+            if (const auto in = inputs.find(node); in != inputs.end() && !driven[node])
+                return PortDependencies::Copy{in->second, bits};
+        }
+        return std::nullopt;
+    };
     for (auto& [name, node] : outputNodes) {
         if (sets[node].empty())
             sets[node].assign(words, 0); // driven by constants only
-        if (!(sets[node][0] & 1))
+        if (!(sets[node][0] & 1)) {
+            if (const auto copy = findCopy(node))
+                deps.copies.emplace(name, *copy);
             deps.outputs.emplace(std::move(name), sets[node]);
+        }
     }
     auto& stored = graph_.portDependencies[instPath] = std::move(deps);
     portSummaries_[&inst] = &stored;

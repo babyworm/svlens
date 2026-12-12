@@ -48,12 +48,14 @@ private:
     void processChildInstance(const slang::ast::InstanceSymbol& childInst,
                               const std::string& scopePath);
 
-    void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& assignSym,
+    void processContinuousAssign(const slang::ast::Expression& target, const slang::ast::Expression& value,
                                  const std::string& scopePath);
 
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& scopePath);
 
+    void processCopyLoop(const slang::ast::Statement& stmt, const slang::ast::ProceduralBlockSymbol& owner,
+                         const std::string& scopePath);
     void processProceduralStatement(const slang::ast::Statement& stmt, const slang::ast::ProceduralBlockSymbol& owner,
                                     const std::string& scopePath, bool combinational, bool exactSingleAssignment,
                                     std::vector<std::string> guardKeys = {});
@@ -66,6 +68,7 @@ private:
         std::string baseKey;
         int64_t left = 0;
         int64_t right = 0;
+        uint64_t storageOffset = 0; // unpacked element offset for driver coverage only
     };
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth,
@@ -80,6 +83,7 @@ private:
         bool interesting = false; // positional flow to surface, including exact procedural copies
         const slang::ast::Symbol* sourceSymbol = nullptr;
         const slang::ast::Symbol* destSymbol = nullptr;
+        bool positionalCoverage = false; // approximate data, but each lane still requires its source
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);
@@ -178,12 +182,17 @@ private:
         std::string originalKey;
         std::optional<int64_t> portRight;
         ConnectionKind kind = ConnectionKind::Direct;
-        const slang::ast::Expression* input = nullptr;
+        const slang::ast::Expression* actual = nullptr;
         bool implicitExtension() const;
         uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
+    bool bindParts(const slang::ast::Expression& expr, const std::string& scopePath, const PortInfo& port,
+                   uint32_t offset, std::vector<RangeBinding>& bindings);
     std::vector<RangeBinding> rangeBindings_;
+    std::vector<RangeBinding> captureInputs_;
     std::vector<BitFlowLink> bitFlowLinks_;
+    std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
+    std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments
 
     // Round 39 US-39B: per-module sets accumulated during visitScope.
     // registered_q_bases_: base names of _q-suffixed always_ff NB-LHS.

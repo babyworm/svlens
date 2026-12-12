@@ -25,6 +25,11 @@ struct ValueRef {
     // member); -1 otherwise. A cone that reads the reference reaches it.
     int32_t unsupported_event = -1;
 
+    // Packed selections in LSB-relative coordinates survive aliasing and
+    // changes of declared index range. Zero width means unknown or whole.
+    uint32_t bit_offset = 0;
+    uint32_t bit_width = 0;
+
     std::string canonical() const {
         if (selector.empty()) return hier_path;
         return hier_path + selector;
@@ -164,12 +169,24 @@ struct TransformGraph {
     //    every part select ("y[7:0]", "y[15:8]");
     //  - a part select ("y[7:0]") is driven by the drivers of that exact part
     //    and of the whole signal. When no driver writes that exact part (the
-    //    signal was written under other selects), every part driver is kept,
-    //    so the cone over-approximates rather than losing a dependency.
-    std::vector<uint32_t> driversOf(const ValueRef& ref) const {
+    //    signal was written under other selects), keep all part drivers
+    //    except those known to be disjoint. A read of a gap in a partially
+    //    driven net is not a new primary input.
+    std::vector<uint32_t> driversOf(const ValueRef& ref, bool* hasWrites = nullptr) const {
         std::vector<uint32_t> out;
+        if (hasWrites)
+            *hasWrites = false;
         auto add = [&](const std::vector<uint32_t>& ids) {
-            out.insert(out.end(), ids.begin(), ids.end());
+            if (hasWrites)
+                *hasWrites = true;
+            for (uint32_t id : ids) {
+                const auto& target = nodes[id].output;
+                if (ref.bit_width && target.bit_width &&
+                    (ref.bit_offset >= target.bit_offset + target.bit_width ||
+                     target.bit_offset >= ref.bit_offset + ref.bit_width))
+                    continue;
+                out.push_back(id);
+            }
         };
         auto addParts = [&] {
             const std::string prefix = ref.hier_path + "[";

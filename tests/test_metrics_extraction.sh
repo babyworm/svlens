@@ -804,6 +804,21 @@ PY
 # ============================================================
 # FF-to-FF paths include register-to-register connections
 # ============================================================
+for top in packed_ff_wire packed_ff_gap packed_ff_nibble packed_ff_roundtrip; do
+    run "$top" 0 "$M/packed_ff_paths.sv" "$top" --roots ffd
+    check "$top" "$top: register paths follow only the selected packed bits" <<'PYTEST'
+paths = sorted((p["source_ff"], p["dest_ff"]) for p in r["ff_paths"])
+assert paths == [("ra", "q"), ("ra", "ql"), ("rb", "q"), ("rb", "qh")], paths
+logic = [(p["source_ff"], p["dest_ff"]) for p in r["ff_paths"] if p["has_comb_logic"]]
+assert logic == ([("rb", "q")] if r["top"] == "packed_ff_roundtrip" else []), logic
+expect("q", "ff_d", source_ffs=2, logic_depth_est=int(bool(logic)), approximate=False)
+for dest in ("ql", "qh"):
+    expect(dest, "ff_d", source_ffs=1, approximate=False)
+if r["top"] == "packed_ff_gap":
+    expect("qu", "ff_d", source_ffs=0, source_inputs=0)
+PYTEST
+done
+
 run ffdir 0 "$M/ff_direct.sv" ff_direct
 check ffdir "direct and blocking register copies are ff paths" <<'PY'
 got = [(p["source_ff"], p["dest_ff"], p["sync_type"], p["has_comb_logic"], p["comb_signal_count"],

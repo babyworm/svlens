@@ -3,6 +3,7 @@
 #include <slang/ast/SemanticFacts.h>
 #include <slang/text/SourceLocation.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
 #include <map>
@@ -37,6 +38,19 @@ struct BitRange {
     int64_t high = 0;
     uint64_t width() const { return static_cast<uint64_t>(high - low + 1); }
 };
+
+// Both extraction and baseline comparison use inclusive ordinal ranges.
+inline void mergeBitRanges(std::vector<BitRange>& ranges) {
+    std::ranges::sort(ranges, {}, &BitRange::low);
+    size_t count = 0;
+    for (const auto& range : ranges) {
+        if (count && range.low <= ranges[count - 1].high + 1)
+            ranges[count - 1].high = std::max(ranges[count - 1].high, range.high);
+        else
+            ranges[count++] = range;
+    }
+    ranges.resize(count);
+}
 
 // A net, select or cast that drops high bits before they reach the load.
 struct Narrowing {
@@ -142,6 +156,11 @@ struct SynthRisk {
 // ports can depend on, as a bit set (one bit per input) so that a wide
 // instance costs outputs x inputs bits, not that many path strings.
 struct PortDependencies {
+    struct Copy {
+        std::string input;
+        BitRange inputBits; // ordinal slice copied to the whole output
+    };
+    std::unordered_map<std::string, Copy> copies;
     std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
     std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
     // An output that is absent is unknown: it may depend on any input.
@@ -154,7 +173,7 @@ struct ConnectionGraph {
     std::map<std::string, size_t> bitFlowGapReasons;
     std::vector<BitFlowGap> bitFlowGaps;
     std::vector<PortInfo> allPorts;
-    std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal input port bits
+    std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal port or register input bits
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero
@@ -168,6 +187,7 @@ struct ConnectionGraph {
     std::vector<SynthRisk> synthRisks;
     // --trace only, keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
+    std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges
 };
 
 } // namespace connect

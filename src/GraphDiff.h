@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ConnectionGraph.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +38,7 @@ struct DiffIssue {
     std::string detail;
     std::string file;
     uint32_t line = 0;
+    std::vector<BitRange> undrivenBits; // absent on older reports without recoverable ranges
 
     // Identity across runs for port-anchored findings: type + severity +
     // rule id + port path + endpoints. `detail` is deliberately excluded so

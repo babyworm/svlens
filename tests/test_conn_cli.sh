@@ -250,6 +250,21 @@ run "$T/floating.sv" --top high_tied --format json -o "$T/floating" \
 [ "$RC" -eq 1 ] || fail "missing tie-off: --fail-on-diff exit $RC, want 1"
 json "$T/floating/connect_report.json" '[(i["type"], i["port"]) for i in r["diff"]["issues_added"]] == [
     ("UNDRIVEN_INPUT", "high_tied.u_k.i_data")]'
+# Removing more of the tie-off leaves even the issue type and port unchanged.
+sed 's/assign n\[7:4\] = /assign n[7:6] = /' "$LANES" > "$T/partial.sv"
+run "$T/partial.sv" --top high_tied --format json -o "$T/partial" \
+    --diff "$T/floating/connect_report.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 0 ] || fail "smaller undriven range: exit $RC, want 0"
+run "$T/floating.sv" --top high_tied --format json -o "$T/grown" \
+    --diff "$T/partial/connect_report.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 1 ] || fail "larger undriven range: exit $RC, want 1"
+json "$T/grown/connect_report.json" 'r["diff"]["issues_added"][0]["undriven_bits"] == [{"low": 4, "high": 7}]'
+json "$T/grown/connect_report.json" 'r["diff"]["issues_resolved"][0]["undriven_bits"] == [{"low": 4, "high": 5}]'
+sed 's/assign n\[7:4\] = /assign n[5:4] = /' "$LANES" > "$T/moved.sv"
+run "$T/moved.sv" --top high_tied --format json -o "$T/moved" \
+    --diff "$T/partial/connect_report.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 1 ] || fail "moved undriven range: exit $RC, want 1"
+json "$T/moved/connect_report.json" 'r["issues"][0]["undriven_bits"] == [{"low": 6, "high": 7}]'
 run "$T/floating.sv" --top high_tied --no-check-undriven --format json -o "$T/skip"
 [ "$RC" -eq 0 ] || fail "--no-check-undriven: exit $RC"
 
@@ -453,6 +468,19 @@ done
 run "$SV" --top $TOP --format json -o "$T/qdiff" --diff "$T/edited.json" -q
 [ "$(wc -l <"$T/out")" -eq 1 ] || fail "-q --diff printed more than one line"
 grep -qF "Diff: connections +1 -0 ~1, issues +1 -1" "$T/out" || fail "-q diff totals: $(cat "$T/out")"
+
+run tests/sv/trace_lane_split.sv --top trace_lane_split --trace '*.u.d' --format json -o "$T/trace-lanes"
+[ "$RC" -eq 0 ] || fail "trace split: exit $RC"
+grep -qF "trace_lane_split.m.lo" "$T/out" || fail "trace lost low field"
+if grep -qE 'kh\.d|⚠' "$T/out"; then fail "trace includes a disjoint path or spurious width warning"; fi
+
+# A real truncation or extension still shows the checked widths.
+run "$LANES" --top output_slice --trace '*.u_s.o_data' --format json -o "$T/trace-truncate" --fail-on none
+grep -qF "output_slice.u_s.o_data [8b] -> output_slice.u_k.i_data[7:4] [4b]  ⚠ 8b→4b" "$T/out" ||
+    fail "wrong trace widths for a truncated output"
+run "$LANES" --top input_slice --trace '*.u_s.o_data' --format json -o "$T/trace-extend" --fail-on none
+grep -qF "input_slice.u_s.o_data[7:4] [4b] -> input_slice.u_k.i_data [8b]  ⚠ 4b→8b" "$T/out" ||
+    fail "wrong trace widths for an extended input"
 
 # --- --trace with no match says so (gap-10) ----------------------------------
 run "$SV" --top $TOP --format table --trace 'nomatch*'

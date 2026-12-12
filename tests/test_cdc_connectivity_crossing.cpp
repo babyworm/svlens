@@ -1056,3 +1056,151 @@ TEST_CASE("CDC Connectivity: the hierarchy walk resolves wide and deep cones sha
     CHECK(crossingSources(pipeline, "wc_top.u_deep.q") == std::vector<std::string>{"wc_top.b_q"});
     CHECK(pipeline.crossings.size() == kReaders + 1);
 }
+
+namespace {
+// Upper and lower nibbles originate in A and B respectively. Reading a
+// selected nibble must not pull in the other clock through an alias.
+void checkPackedCaptures(const std::string& writes) {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        typedef struct packed { logic [3:0] hi, lo; } pair_t;
+        module bridge(input pair_t i, output wire [7:0] o);
+            assign o = i;
+        endmodule
+        module probe(input logic clk_a, clk_b, clk_c, input logic [7:0] d);
+            pair_t s;
+    )" + writes + R"(
+            wire [7:0] w, p;
+            assign w = s;
+            bridge u(s, p);
+            logic [7:0] full, copied, passed;
+            logic [3:0] upper, lower, upper_wire, lower_port, same, other;
+            always_ff @(posedge clk_c) begin
+                full <= s;
+                copied <= w;
+                passed <= p;
+                upper <= s.hi;
+                lower <= s[3:0];
+                upper_wire <= w[7:4];
+                lower_port <= p[3:0];
+            end
+            always_ff @(posedge clk_a) same <= s.hi;
+            always_ff @(posedge clk_b) other <= s.hi;
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    std::vector<std::string> actual;
+    for (const auto& crossing : pipeline.crossings)
+        actual.push_back(crossing.dest_signal + ":" + crossing.source_domain->canonical_name);
+    std::sort(actual.begin(), actual.end());
+    CHECK(actual == std::vector<std::string>{"probe.copied:clk_a", "probe.copied:clk_b", "probe.full:clk_a",
+                                             "probe.full:clk_b", "probe.lower:clk_b", "probe.lower_port:clk_b",
+                                             "probe.other:clk_a", "probe.passed:clk_a", "probe.passed:clk_b",
+                                             "probe.upper:clk_a", "probe.upper_wire:clk_a"});
+}
+} // namespace
+
+TEST_CASE("CDC Connectivity: whole reads of clocked struct fields reach each field's flop",
+          "[cdc][connectivity][packed-capture]") {
+    checkPackedCaptures(R"(
+        always_ff @(posedge clk_a) s.hi <= d[7:4];
+        always_ff @(posedge clk_b) s.lo <= d[3:0];
+    )");
+}
+
+TEST_CASE("CDC Connectivity: a field written in pieces still supplies the whole struct once",
+          "[cdc][connectivity][packed-capture]") {
+    checkPackedCaptures(R"(
+        always_ff @(posedge clk_a) begin
+            s.hi[3:2] <= d[7:6];
+            s.hi[1:0] <= d[5:4];
+        end
+        always_ff @(posedge clk_b) s.lo <= d[3:0];
+    )");
+}
+
+TEST_CASE("CDC Connectivity: combinational field writes use the offset within the field",
+          "[cdc][connectivity][packed-capture]") {
+    checkPackedCaptures(R"(
+        logic [3:0] a, b;
+        always_ff @(posedge clk_a) a <= d[7:4];
+        always_ff @(posedge clk_b) b <= d[3:0];
+        always_comb begin
+            s.hi = a;
+            s.lo = b;
+        end
+    )");
+}
+
+TEST_CASE("CDC Connectivity: different clocks writing disjoint slices are order independent",
+          "[cdc][connectivity][packed-capture]") {
+    const std::string upper = "always_ff @(posedge clk_a) s[7:4] <= d[7:4];\n";
+    const std::string lower = "always_ff @(posedge clk_b) s[3:0] <= d[3:0];\n";
+    SECTION("upper first") {
+        checkPackedCaptures(upper + lower);
+    }
+    SECTION("lower first") {
+        checkPackedCaptures(lower + upper);
+    }
+}
+
+TEST_CASE("CDC Connectivity: indexed and mixed packed writes preserve field clock domains",
+          "[cdc][connectivity][packed-capture]") {
+    SECTION("indexed part selects") {
+        checkPackedCaptures(R"(
+            always_ff @(posedge clk_a) s[4 +: 4] <= d[7:4];
+            always_ff @(posedge clk_b) s[3 -: 4] <= d[3:0];
+        )");
+    }
+    SECTION("field and part select") {
+        checkPackedCaptures(R"(
+            always_ff @(posedge clk_a) s.hi <= d[7:4];
+            always_ff @(posedge clk_b) s[3:0] <= d[3:0];
+        )");
+    }
+}
+
+TEST_CASE("CDC Connectivity: a partial packed write does not drive untouched bits",
+          "[cdc][connectivity][packed-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module sparse(input logic clk_a, clk_b, clk_c, input logic [7:0] d);
+            struct packed { logic [3:0] hi, lo; } s;
+            logic [7:0] whole;
+            logic [3:0] lower;
+            logic high, low;
+            always_ff @(posedge clk_a) s[7:4] <= d[7:4];
+            always_ff @(posedge clk_b) s.lo[1:0] <= d[1:0];
+            always_ff @(posedge clk_c) begin
+                whole <= s;
+                lower <= s.lo;
+                high <= s.lo[3];
+                low <= s.lo[0];
+            end
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "sparse.whole") == std::vector<std::string>{"sparse.s.lo[1:0]", "sparse.s[7:4]"});
+    CHECK(crossingSources(pipeline, "sparse.lower") == std::vector<std::string>{"sparse.s.lo[1:0]"});
+    CHECK(crossingSources(pipeline, "sparse.high").empty());
+    CHECK(crossingSources(pipeline, "sparse.low") == std::vector<std::string>{"sparse.s.lo[1:0]"});
+}
+
+TEST_CASE("CDC Connectivity: generated nested selects keep the generating scope's flop name",
+          "[cdc][connectivity][packed-capture]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module generated(input logic clk_a, clk_b, d, output logic q);
+            logic [1:0][1:0] v;
+            for (genvar i = 0; i < 2; i++) begin : g
+                always_ff @(posedge clk_a) v[i][0] <= d;
+            end
+            always_ff @(posedge clk_b) q <= v[1][0];
+        endmodule
+    )");
+    REQUIRE(compiled);
+    CDCPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    CHECK(crossingSources(pipeline, "generated.q") == std::vector<std::string>{"generated.g[1].v"});
+}

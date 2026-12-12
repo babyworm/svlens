@@ -497,3 +497,29 @@ TEST_CASE("GraphDiff: only file:line locators are treated as source-text finding
     current.issues.push_back(portIssue);
     CHECK(computeDiff(baseline, current).empty());
 }
+
+TEST_CASE("GraphDiff: UNDRIVEN_INPUT compares the missing bits on the same port", "[undriven-diff]") {
+    FileCleanup guard{"test_diff_undriven.json"};
+    auto read = [&](const std::string& fields) {
+        std::ofstream(guard.path) << R"({"connections":[],"issues":[{"type":"UNDRIVEN_INPUT","port":"t.u.d",)" << fields
+                                  << "}]}";
+        return loadDiffInputFromJson(guard.path);
+    };
+    const auto base = read(R"("undriven_bits":[{"low":4,"high":5},{"low":7,"high":7}])");
+    const auto larger = read(R"("undriven_bits":[{"low":4,"high":7}])");
+    const auto moved = read(R"("undriven_bits":[{"low":5,"high":7}])");
+    CHECK(computeDiff(base, larger).regressionCount() == 1);
+    CHECK(computeDiff(base, moved).regressionCount() == 1);
+    CHECK(computeDiff(larger, base).regressionCount() == 0);
+    const auto legacy = read(R"("detail":"t.u.d — no driver for bits [5:4], [7]")");
+    CHECK(computeDiff(legacy, base).empty());
+    CHECK(computeDiff(legacy, larger).regressionCount() == 1);
+    const auto oldWhole = read(R"json("detail":"t.u.d[7:0] — no driver (will propagate X)")json");
+    CHECK(computeDiff(oldWhole, base).regressionCount() == 0);
+    CHECK(computeDiff(base, oldWhole).regressionCount() == 1);
+    const auto fragmented = read(R"("undriven_bits":[{"low":6,"high":7},{"low":4,"high":5}])");
+    CHECK(computeDiff(fragmented, larger).empty());
+    CHECK_THROWS_AS(read(R"("undriven_bits":[{"low":4,"high":2}])"), std::runtime_error);
+    CHECK_THROWS_AS(read(R"("undriven_bits":[{"low":"bad","high":2}])"), std::runtime_error);
+    CHECK_THROWS_AS(read(R"("undriven_bits":[])"), std::runtime_error);
+}

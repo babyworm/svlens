@@ -104,6 +104,11 @@ removals, for 97,550 SoC connections and 25,545 gaps. The same 20 sampled IDs
 remain confirmed, and 39 positive / seven negative path gates pass. Most rows
 remain individually unadjudicated; see the [patch snapshot](../../docs/benchmarks/opentitan-2026-11-16.md).
 
+Tracking narrow input bindings adds nine direct rows for the explicit
+`DataMaxWidth` cast in `tlul_rsp_intg_gen.sv` and 42 approximate rows for
+`{fetch_addr_n[31:1], 1'b0}` in `ibex_if_stage.sv`. The SoC now has
+97,601 connection rows. All 20 sampled rows are unchanged.
+
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
 `logic` sibling-instance port pairs (up to 4,096 bits) sharing one named net with exactly one

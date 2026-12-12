@@ -5,6 +5,7 @@
 #include <slang/ast/Statement.h>
 #include <slang/ast/symbols/MemberSymbols.h>
 
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -58,6 +59,7 @@ private:
                                     std::vector<std::string> guardKeys = {});
 
     void resolveConnections();
+    void findUndrivenBits(const slang::ast::InstanceSymbol& top);
 
     static ResolvedExpr resolveExpr(const slang::ast::Expression* expr);
     struct WireRange {
@@ -174,6 +176,9 @@ private:
         std::string originalKey;
         std::optional<int64_t> portRight;
         ConnectionKind kind = ConnectionKind::Direct;
+        const slang::ast::Expression* input = nullptr;
+        bool implicitExtension() const;
+        uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
     std::vector<RangeBinding> rangeBindings_;
     std::vector<BitFlowLink> bitFlowLinks_;

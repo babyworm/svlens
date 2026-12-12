@@ -240,6 +240,19 @@ run "$NARROW" --top narrow_net_equal_top --format json -o "$T/narrow_equal"
 [ "$RC" -eq 0 ] || fail "net as wide as both ports: exit $RC, want 0"
 json "$T/narrow_equal/connect_report.json" '[("narrowing" in c, c["kind"]) for c in r["connections"]] == [(False, "direct")]'
 
+# Removing only a local tie-off leaves the port edges identical.
+LANES=tests/sv/bit_port_coverage.sv
+run "$LANES" --top high_tied --format json -o "$T/tied"
+[ "$RC" -eq 0 ] || fail "fully driven input: exit $RC"
+sed '/assign n\[7:4\] = /d' "$LANES" > "$T/floating.sv"
+run "$T/floating.sv" --top high_tied --format json -o "$T/floating" \
+    --diff "$T/tied/connect_report.json" --fail-on none --fail-on-diff
+[ "$RC" -eq 1 ] || fail "missing tie-off: --fail-on-diff exit $RC, want 1"
+json "$T/floating/connect_report.json" '[(i["type"], i["port"]) for i in r["diff"]["issues_added"]] == [
+    ("UNDRIVEN_INPUT", "high_tied.u_k.i_data")]'
+run "$T/floating.sv" --top high_tied --no-check-undriven --format json -o "$T/skip"
+[ "$RC" -eq 0 ] || fail "--no-check-undriven: exit $RC"
+
 # --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
 # Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one
 # connection (-> added), change one status (-> changed), add an issue that

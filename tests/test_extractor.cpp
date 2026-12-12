@@ -2,6 +2,7 @@
 #include "AnalysisEngine.h"
 #include "ConnectionExtractor.h"
 #include "TestUtils.h"
+#include "UndrivenChecker.h"
 #include "WidthChecker.h"
 
 #include <fmt/format.h>
@@ -2637,6 +2638,100 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         CHECK(v.issues[0].detail == fmt::format("Zero-extension: {} bits → {} bits", from, to));
         REQUIRE(v.risks.size() == 1);
         CHECK(v.risks[0].level == RiskItem::Level::LOW);
+    }
+}
+
+TEST_CASE("Extractor: width-changing port bindings retain exact ordinal lanes", "[extractor][bit-port]") {
+    auto result = compileFile("sv/bit_port_coverage.sv");
+    REQUIRE(result);
+    for (const auto& [top, sourceLow, destLow, truncates] :
+         {std::tuple{"output_slice", 0, 4, true}, std::tuple{"input_slice", 4, 0, false},
+          std::tuple{"ascending_slice", 4, 0, false}, std::tuple{"assign_slice", 0, 0, false},
+          std::tuple{"narrow_copy", 0, 0, true}, std::tuple{"matching_slice", 4, 0, false},
+          std::tuple{"padded_slice", 4, 0, false}, std::tuple{"sized_slice", 4, 0, false}}) {
+        INFO(top);
+        const auto graph = ConnectionExtractor(*result.compilation, top).extract();
+        REQUIRE(graph.connections.size() == 1);
+        const auto& conn = graph.connections.front();
+        CHECK(conn.source.fullPath() == std::string(top) + ".u_s.o_data");
+        CHECK(conn.dest.fullPath() == std::string(top) + ".u_k.i_data");
+        CHECK(conn.kind == ConnectionKind::Direct);
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->low == sourceLow);
+        CHECK(conn.sourceBits->high == sourceLow + 3);
+        CHECK(conn.destBits->low == destLow);
+        CHECK(conn.destBits->high == destLow + 3);
+        const auto issues = WidthChecker().check(graph);
+        if (truncates) {
+            REQUIRE(issues.size() == 1);
+            CHECK(issues.front().type == Issue::Type::WIDTH_MISMATCH);
+            CHECK(issues.front().severity == Issue::Severity::ERROR);
+            CHECK(issues.front().detail.find("[7:4]") != std::string::npos);
+        } else if (std::string_view(top) == "matching_slice" || std::string_view(top) == "padded_slice" ||
+                   std::string_view(top) == "sized_slice") {
+            CHECK(issues.empty());
+        } else {
+            REQUIRE(issues.size() == 1);
+            CHECK(issues[0].severity == Issue::Severity::WARN);
+            CHECK(issues[0].detail == "Zero-extension: 4 bits → 8 bits");
+        }
+    }
+
+    // A narrow slice of a wider source still extends at this input.
+    ReportData data;
+    data.graph = ConnectionExtractor(*result.compilation, "wide_slice").extract();
+    data.active = WidthChecker().check(data.graph);
+    const auto risks = AnalysisEngine().analyze(data).risks;
+    REQUIRE(risks.size() == 1);
+    CHECK(risks.front().level == RiskItem::Level::LOW);
+
+    const auto offset = ConnectionExtractor(*result.compilation, "offset_bit").extract();
+    REQUIRE(offset.connections.size() == 1);
+    REQUIRE(offset.connections[0].sourceBits);
+    CHECK(offset.connections[0].sourceBits->low == 3);
+    CHECK(offset.connections[0].sourceBits->high == 3);
+
+    const auto graph = ConnectionExtractor(*result.compilation, "signed_copy").extract();
+    const auto issues = WidthChecker().check(graph);
+    REQUIRE(issues.size() == 1);
+    CHECK(issues[0].severity == Issue::Severity::INFO);
+    std::set<int64_t> signBits;
+    for (const auto& conn : graph.connections) {
+        REQUIRE(conn.sourceBits);
+        REQUIRE(conn.destBits);
+        if (conn.sourceBits->low == 3 && conn.sourceBits->high == 3)
+            signBits.insert(conn.destBits->low);
+    }
+    CHECK(signBits == std::set<int64_t>{4, 5, 6, 7});
+}
+
+TEST_CASE("Extractor: undriven inputs account for local writers and overlapping drivers", "[extractor][bit-port]") {
+    auto result = compileFile("sv/bit_port_coverage.sv");
+    REQUIRE(result);
+    for (const auto& [top, missing] :
+         {std::pair{"low_only", "[7:4]"}, std::pair{"output_slice", "[3:0]"}, std::pair{"split_gap", "[7:6]"},
+          std::pair{"no_driver", "[7:0]"}, std::pair{"sized_gap", "[1:0]"}, std::pair{"padded_gap", "[7:6]"},
+          std::pair{"signed_gap", "[7:2]"}}) {
+        INFO(top);
+        const auto graph = ConnectionExtractor(*result.compilation, top).extract();
+        const auto issues = UndrivenChecker().check(graph);
+        REQUIRE(issues.size() == 1);
+        CHECK(issues.front().type == Issue::Type::UNDRIVEN_INPUT);
+        CHECK(issues.front().severity == Issue::Severity::ERROR);
+        CHECK(issues.front().port.fullPath() == std::string(top) + ".u_k.i_data");
+        CHECK(issues.front().detail.find(missing) != std::string::npos);
+    }
+    const auto gaps = UndrivenChecker().check(ConnectionExtractor(*result.compilation, "indexed_gap").extract());
+    REQUIRE(gaps.size() == 1);
+    CHECK(gaps.front().detail.find("[1:0], [5:4]") != std::string::npos);
+    for (const auto* top :
+         {"high_tied", "high_reg", "split_ok", "input_slice", "ascending_slice", "assign_slice", "narrow_copy",
+          "matching_slice", "dynamic_write", "indirect_writes", "signed_copy", "sized_slice", "padded_slice"}) {
+        INFO(top);
+        const auto graph = ConnectionExtractor(*result.compilation, top).extract();
+        REQUIRE_FALSE(graph.allPorts.empty());
+        CHECK(UndrivenChecker().check(graph).empty());
     }
 }
 

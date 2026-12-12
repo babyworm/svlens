@@ -38,8 +38,7 @@ struct BitRange {
     uint64_t width() const { return static_cast<uint64_t>(high - low + 1); }
 };
 
-// The net joining two ports, or a cast in one of their connections, when it
-// is narrower than both ports: only its low `width` bits flow between them.
+// A net, select or cast that drops high bits before they reach the load.
 struct Narrowing {
     std::string net;    // the connected net as written, e.g. "top.n" or "top.bus[3:0]"
     uint32_t width = 0; // bits that flow
@@ -52,7 +51,9 @@ struct Connection {
     ConnectionKind kind = ConnectionKind::Direct;
     std::optional<BitRange> sourceBits; // connected ordinal bits of source port
     std::optional<BitRange> destBits;   // connected ordinal bits of destination port
-    std::optional<Narrowing> narrowing; // set with sourceBits/destBits {0, width - 1}
+    std::optional<Narrowing> narrowing;
+    uint32_t extendedFrom = 0; // width of a narrower expression at an input port
+    bool signExtended = false;
 };
 
 // One assignment whose positional bit correspondence could not be fully
@@ -153,6 +154,7 @@ struct ConnectionGraph {
     std::map<std::string, size_t> bitFlowGapReasons;
     std::vector<BitFlowGap> bitFlowGaps;
     std::vector<PortInfo> allPorts;
+    std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal input port bits
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero

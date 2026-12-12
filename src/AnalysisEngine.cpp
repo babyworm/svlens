@@ -118,7 +118,8 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const std::vector<Issue>& is
                 // Truncation (source wider than dest, or than a narrower net
                 // between them) is HIGH risk; extension is LOW.
                 if (issue.connection.has_value() &&
-                    (issue.connection->narrowing || issue.connection->source.width > issue.connection->dest.width)) {
+                    (issue.connection->narrowing || (!issue.connection->extendedFrom &&
+                                                     issue.connection->source.width > issue.connection->dest.width))) {
                     item.level = RiskItem::Level::HIGH;
                     item.reason = "width truncation may silently lose data bits";
                 } else {

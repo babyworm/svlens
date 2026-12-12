@@ -15,6 +15,10 @@ wave 4 (2026-12-12). Delete it when the list is empty.
   intact at `.<name>.<random suffix>/original` beside the report.
 - The integrated tree at f036c7c passed 954/954 tests. See
   [release notes](docs/releases/v0.4.0.md) and [status](docs/svlens-status.md).
+- The five bit-tracking cases from the re-review now have regression
+  coverage in `tests/sv/bit_port_coverage.sv`. The `top_e` case reports
+  undriven input bits [7:4]. Narrow port selects and four-bit copies via
+  `assign` and `always_comb` retain their connected bits.
 - Every OpenTitan benchmark gate passed on 641ae65. See section 3 for
   why that still leaves 55,313 reported CDC violations. The separate
   benchmark harness suite passed 40/40 after updating the mock slang
@@ -45,15 +49,6 @@ wave-4 reviewers' reports.
 
 ## 1. Not fixed from the re-review
 
-- [ ] **conn top_e**: net bits left undriven between ports read as OK
-  (`src4 u_s(.o_data(n[3:0])); snk8 u_k(.i_data(n));`, n 8-bit). The graph
-  keeps only port-to-port edges; a fix needs per-bit driver tracking of
-  nets in the extractor.
-- [ ] **conn, same cause**: a port connected through a part-select narrower
-  than the port (`.i_data(n[7:4])` or `.o_data(n[7:4])` with the other end
-  on the whole net), `assign m = n[3:0]` to a 4-bit net, and
-  `always_comb m = n` between 4-bit nets can give no connection at all
-  between 8-bit ports, exit 0. All four cases and top_e reproduced on 641ae65.
 - [ ] **cdc C medium (partial)**: a module-level port written in a generate
   loop is reported under the writing scope (`gen_top.g_ch[0].q`). Keying it
   by its declaration would merge the loop entries again. Documented.

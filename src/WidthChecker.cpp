@@ -9,6 +9,7 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     auto bits = [](uint64_t width) { return width == 1 ? std::string("1 bit") : fmt::format("{} bits", width); };
     // Reported narrowings: "detail|source" per driver, "detail|source|dest" per row.
     std::unordered_set<std::string> narrowings;
+    std::unordered_set<std::string> extensions;
     auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail) {
         Issue issue;
         issue.type = Issue::Type::WIDTH_MISMATCH;
@@ -42,15 +43,19 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             }
             continue;
         }
-        const auto sourceWidth = conn.sourceBits ? conn.sourceBits->width() : conn.source.width;
-        const auto destWidth = conn.destBits ? conn.destBits->width() : conn.dest.width;
+        if (conn.extendedFrom && !extensions.insert(conn.dest.fullPath()).second)
+            continue;
+        const auto sourceWidth = conn.extendedFrom ? conn.extendedFrom
+                                 : conn.sourceBits ? conn.sourceBits->width()
+                                                   : conn.source.width;
+        const auto destWidth = !conn.extendedFrom && conn.destBits ? conn.destBits->width() : conn.dest.width;
         if (sourceWidth == destWidth)
             continue;
         if (sourceWidth > destWidth)
             report(conn, Issue::Severity::ERROR,
                    fmt::format("Truncation: {} → {}, bits [{}:{}] lost", bits(sourceWidth), bits(destWidth),
                                sourceWidth - 1, destWidth));
-        else if (conn.source.isSigned && conn.dest.isSigned)
+        else if (conn.extendedFrom ? conn.signExtended : conn.source.isSigned && conn.dest.isSigned)
             report(conn, Issue::Severity::INFO,
                    fmt::format("Sign-extension: {} → {} (likely intentional)", bits(sourceWidth), bits(destWidth)));
         else

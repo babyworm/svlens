@@ -49,7 +49,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 - `port` -- the issue's locator: a hierarchical port path, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
   entries match this value.
-- `detail`
+- `detail` -- for `UNDRIVEN_INPUT` on a connected local vector, this lists
+  missing ordinal input bits, for example `top.u.i — no driver for bits [1:0], [5:4]`.
+  One finding covers all missing ranges on that input. Bit zero is the
+  rightmost port bit, including for ascending declarations.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
 - optional `file` (source path of the finding or of the port declaration,
@@ -185,10 +188,17 @@ earlier entry already waived it. Each has the fields of
   ordinary packed vectors retain their existing exact mapping. Unsupported
   or wider arrays retain a gap. Interface-array selections remain subject to
   Slang's elaboration limits.
-- optional `narrowing` -- set when the net joining the two ports, or an
-  explicit size cast of it in one port connection, is narrower than both
-  ports. Only the net's low bits flow, so `source_bits` and `dest_bits` are
-  `{0, width - 1}`, and an `ERROR` `WIDTH_MISMATCH` truncation is reported
+  A narrow input select starts at destination ordinal zero. For direct
+  mapped ranges without truncation, implicit zero-extension adds no source
+  rows and produces a `WARN`. Implicit sign-extension can repeat the sign
+  bit and produces one `INFO`. An explicit size cast to the input width
+  or a single select beside constant padding carries no extension finding.
+- optional `narrowing` -- identifies a net, output select or size cast that
+  discards high source bits. A narrow net between two wider ports normally
+  maps `{0, width - 1}` at both ends. A selected output can land at a
+  different destination offset. For example, driving `n[7:4]` from an
+  8-bit output and reading all of `n` maps source bits 0 through 3 to
+  destination bits 4 through 7. An `ERROR` `WIDTH_MISMATCH` is reported
   once per narrow net, loss and driver: another sink of the same driver, or
   the other direction of a pair of inouts, carries `narrowing` but no issue
   of its own, so its `status` can be `OK`. Two drivers on one narrow net

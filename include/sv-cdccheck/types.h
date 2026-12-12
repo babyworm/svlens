@@ -67,7 +67,8 @@ struct DomainRelationship {
         PhysicallyExclusive, // set_clock_groups -physically_exclusive timing assumption
         LogicallyExclusive   // set_clock_groups -logically_exclusive timing assumption
     } relationship;
-    bool sdc_declared = false; // true when from SDC set_clock_groups, false when inferred
+    bool sdc_declared = false; // true for SDC set_clock_groups
+    bool inferred = false;     // false for explicit SDC and YAML relationships
 };
 
 // ─── Clock Domain: a logical grouping of nets from the same physical clock ───
@@ -373,6 +374,13 @@ struct ClockDatabase {
     // Structural root provenance, including known gates/dividers. This is
     // metadata only: matching roots do not imply a safe CDC relationship.
     std::unordered_map<std::string, ClockSource*> root_by_path;
+    // A physical event path reached through direct aliases and zero or
+    // more low-latched AND gates. The origin stops at a clock divider.
+    struct GateBranch {
+        std::string origin;
+        bool gated;
+    };
+    std::unordered_map<std::string, GateBranch> gate_branches;
     // Directed direct-assignment and port aliases. The reset checker uses
     // these to find a unique FF driver without a global same-leaf guess.
     // This is not a complete reset tree.

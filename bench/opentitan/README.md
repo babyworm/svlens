@@ -144,6 +144,19 @@ check still match. Root-domain probes remain at 3/6. Of 224 paths
 previously promoted to handshakes by name, 222 now report `two_ff`
 and two report `three_ff`. The connection counts are unchanged.
 
+With structural gate recognition, all 216,897 previous violation paths
+are accounted for. Of these, 206,891 now receive low-severity gated-clock
+review. The 10,006 remaining violations include 1,413 across different
+IO clock divisions with the same root label. The full report contains
+219,195 rows (10,006 violations, 988 cautions and 208,201 informational
+rows). The counts describe structural findings, not confirmed defects.
+
+Two more source-backed references check both sides of the rule. The Ibex
+load/store unit's busy signal returns from a gated branch to its parent
+clock (`INFO`). SPI Host 0's command crosses from IO/4 to IO
+(`VIOLATION` until the transfer protocol is verified). All eight reference
+paths and roots match, as do all three pinned categories.
+
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
 `logic` sibling-instance port pairs (up to 4,096 bits) sharing one named net with exactly one
@@ -206,7 +219,7 @@ all emitted assert labels and JSON IDs, and identical crossing classifications
 between primary and SVA runs. AES pins the unbuffered destination-to-source
 data-hold contract; the SoC pins a 2FF transfer, the same crossing's secondary
 FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
-and a source-to-destination data-hold contract (6/6 references). All 1,042 SoC
+and a source-to-destination data-hold contract (6/6 references). All 975 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
 ## Quick Start

@@ -266,7 +266,7 @@ void SyncVerifier::detectReconvergence() {
         if (!c.source_domain || !c.dest_domain) continue;
         // Data captured under a synchronized enable does not cross
         // independently of that enable (detectSyncedEnableCapture).
-        if (c.sync_type == SyncType::MuxSync)
+        if (c.sync_type == SyncType::MuxSync || c.relationship == "gated")
             continue;
 
         std::string key = c.source_domain->canonical_name + "|" +
@@ -305,6 +305,8 @@ void SyncVerifier::detectReconvergence() {
 
 void SyncVerifier::detectCombBeforeSync() {
     for (auto& crossing : crossings_) {
+        if (crossing.relationship == "gated")
+            continue;
         // Find the edge for this crossing
         const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
         if (!edge || !edge->has_comb_logic)
@@ -458,7 +460,8 @@ void SyncVerifier::analyze() {
     for (auto& crossing : crossings_) {
         // Ac_cdc05 records describe a flop's clock, not a data transfer; a
         // downstream flop chain must not turn them into a "synchronized" INFO.
-        if (crossing.rule == "Ac_cdc05")
+        // A pipeline on a gated branch has no asynchronous stage requirement.
+        if (crossing.rule == "Ac_cdc05" || crossing.relationship == "gated")
             continue;
 
         // Copying a captured value never copies its address or enable.
@@ -1297,7 +1300,8 @@ void SyncVerifier::detectMultiDomainCrossing() {
         auto& c = crossings_[i];
         if (!c.dest_domain) continue;
         // Only consider actual domain crossings (not clock-as-data etc.)
-        if (!c.source_domain) continue;
+        if (!c.source_domain || c.relationship == "gated")
+            continue;
         source_groups[c.source_signal].push_back(i);
     }
 
@@ -1338,6 +1342,8 @@ void SyncVerifier::detectQuasiStaticSignals() {
     size_t n = crossings_.size(); // snapshot size to avoid iterating new entries
     for (size_t ci = 0; ci < n; ++ci) {
         // Use index-based access throughout — auto& would dangle if push_back reallocates
+        if (crossings_[ci].relationship == "gated")
+            continue;
         std::string src_leaf = crossings_[ci].source_signal;
         auto dot = src_leaf.rfind('.');
         if (dot != std::string::npos) src_leaf = src_leaf.substr(dot + 1);

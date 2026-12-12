@@ -31,6 +31,24 @@ std::string instancePath(const std::string& hier_path) {
     return hier_path.substr(0, pos);
 }
 
+bool sameGateOrigin(const FFEdge& edge, const ClockDatabase& clocks) {
+    const auto* a = edge.source->domain;
+    const auto* b = edge.dest->domain;
+    if (a->edge != b->edge || !a->source || !b->source || a->source->is_unsafe_comb_clock ||
+        b->source->is_unsafe_comb_clock)
+        return false;
+    const auto from = clocks.gate_branches.find(edge.source->clock_path);
+    const auto to = clocks.gate_branches.find(edge.dest->clock_path);
+    if (from == clocks.gate_branches.end() || to == clocks.gate_branches.end() ||
+        from->second.origin != to->second.origin || !(from->second.gated || to->second.gated))
+        return false;
+    // Never override an explicit SDC or clock YAML relationship.
+    return std::ranges::none_of(clocks.relationships, [&](const auto& rel) {
+        return !rel.inferred &&
+               ((rel.a == a->source && rel.b == b->source) || (rel.b == a->source && rel.a == b->source));
+    });
+}
+
 bool samePrimitiveInstance(const FFEdge& edge) {
     return edge.source && edge.dest &&
            instancePath(edge.source->hier_path) == instancePath(edge.dest->hier_path);
@@ -208,7 +226,8 @@ void CrossingDetector::analyze() {
             }
         }
 
-        if (is_async) {
+        const bool provenGate = is_async && sameGateOrigin(edge, clock_db_);
+        if (is_async && !provenGate) {
             report.severity = Severity::High;
             report.category = ViolationCategory::Violation;
             report.id = "VIOLATION-" + std::to_string(++violation_counter_);
@@ -239,7 +258,7 @@ void CrossingDetector::analyze() {
             report.rationale =
                 "Exclusive clock groups exclude clock-pair timing, but mode exclusivity and CDC safety are not "
                 "verified structurally; review whether stored data can be captured across mode changes.";
-        } else if (is_gated && !is_async) {
+        } else if (provenGate || (is_gated && !is_async)) {
             report.severity = Severity::Low;
             report.category = ViolationCategory::Info;
             report.id = "INFO-" + std::to_string(++info_counter_);
@@ -249,7 +268,9 @@ void CrossingDetector::analyze() {
             // is what decided the category, so report it as such.
             report.relationship = "gated";
             report.rationale =
-                "A gated clock is involved, so this crossing is downgraded to informational review.";
+                provenGate ? "Matching edges trace to one clock through direct connections and low-latched AND gates. "
+                             "Verify gate enable timing, clock skew and data stability."
+                           : "A gated clock is involved, so this crossing is downgraded to informational review.";
         } else {
             report.severity = Severity::Medium;
             report.category = ViolationCategory::Caution;

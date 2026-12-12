@@ -174,6 +174,8 @@ add_test(NAME conn_bit_paths
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_bit_paths.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_structural
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_structural.py $<TARGET_FILE:svlens>)
+add_test(NAME cdc_gates
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_gates.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_cli_contract
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_cli.sh
             $<TARGET_FILE:svlens>

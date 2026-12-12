@@ -81,6 +81,20 @@ reference_crossings:
     dest_root_domain: clk_main_i
     evidence: lc_ctrl.sv:397; top_earlgrey.sv:1666,2084; flash_ctrl.sv:272-276
     description: "RMA seed path through lc_flash_rma_seed_o/rma_seed_i; exact FF path and roots checked, capture safety not proven"
+  - source: top_earlgrey.u_rv_core_ibex.u_core.u_ibex_core.load_store_unit_i.ls_fsm_cs
+    dest: top_earlgrey.u_rv_core_ibex.u_core.core_busy_q
+    source_root_domain: clk_main_i
+    dest_root_domain: clk_main_i
+    category: INFO
+    evidence: ibex_load_store_unit.sv:462,496; ibex_core.sv:381,733; ibex_top.sv:164,180-184,217,298
+    description: "LSU busy feeds the parent clock-enable register through a low-latched clock branch"
+  - source: top_earlgrey.u_spi_host0.u_cmd_cdc.command_q
+    dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
+    source_root_domain: clk_io_i
+    dest_root_domain: clk_io_i
+    category: VIOLATION
+    evidence: top_earlgrey.sv:1292-1293; spi_host_command_cdc.sv:57,75-82; spi_host.sv:285,438-442; spi_host_fsm.sv:113,144
+    description: "IO/4 to IO crosses a divider despite matching root labels. Bundled-data stability is unverified."
 
 sva_references:
   - source: top_earlgrey.u_usbdev.usbdev_avfifo.fifo_wptr_gray_q

@@ -168,6 +168,15 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   established through direct aliases or recognized single-input clock
   gates/dividers; empty when unresolved or ambiguous. Equal root labels do
   not imply the local domains are synchronous or safe to cross.
+  A structural `gated` classification requires matching edges and a unique
+  path from both clock pins to one origin through aliases, ports and at least
+  one low-latched AND gate. The enable latch must open while that same clock
+  is low. A `prim_clock_div` output or explicit generated-clock target starts
+  a new branch. An unrecognized driver, mux, inversion or conflicting drive
+  blocks this inference. Explicit asynchronous groups take precedence.
+  These paths remain visible as low-severity `INFO` unless `--ignore-gated`
+  removes them. They do not contribute to asynchronous fanout or require a
+  synchronizer. Gate timing and transfer stability are unverified.
 - `capture_conditions` -- signals in conditions guarding assignments to the
   destination FF. This is a review inventory, not proof that the enable is
   synchronized or that source data is stable when captured. A conditional

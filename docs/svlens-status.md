@@ -110,23 +110,46 @@ separately before v0.3.7 was merged back into main:
   build (`ctest --test-dir build --output-on-failure -j8`) and a UBSan build
   (`ctest --test-dir build-ubsan --output-on-failure -j4`).
 
-After the merge (2026-12-09) the combined tree passes **762 / 762 tests** in a
-local default build (`cmake --build build`, `ctest --test-dir build -j16`).
-UBSan and ASan have not been rerun on the merged tree.
+After the wave-4 usage and CI-contract fixes (641ae65, 2026-12-12) the tree
+passes **954 / 954 tests** in a local default build (`make build && make
+test`) and in a clean clone. UBSan and ASan (ASan with the non-mimalloc
+slang described below): **954 / 954** on 641ae65, with no sanitizer report.
+The Python API now restores earlier baselines when preparing another
+report fails. Its 27 tests passed on b100318 in all three builds.
+Two earlier test infrastructure failures were fixed in ec9aa99.
+`install_smoke` rewrote the install scripts of a build directory
+other than `./build`, and `metrics_inline_budget`'s 1 GiB peak-RSS bound
+measured 1.3 GiB under ASan (590 MiB in the plain build) and is now skipped
+there. Install paths checked locally: a fresh clone build with the full
+suite, a relative `--prefix` install, a `DESTDIR` install, and `pip install`
+into a venv with `SVLENS_BINARY`. Homebrew and Docker installs were not
+checked.
 
-After the usage and CI-contract fixes (2026-12-10) the tree passes
-**926 / 926 tests** in a local default build (`cmake --build build`,
-`ctest --test-dir build -j4`), including the wave-3 CLI wording, CDC stage
-and boundary-logic, and metrics inlining tests. UBSan and ASan have not been
-rerun, and the OpenTitan benchmark has not been rerun on these CDC and
-metrics changes.
+The OpenTitan benchmark was rerun locally, and every gated reference passes
+in each run. `top_earlgrey` cdc VIOLATION / CAUTION / INFO counts are 3 /
+220 / 21 before wave 3 (725cc2b), 44733 / 1377 / 266 at wave 3 (d6d38bb)
+and 55313 / 1838 / 264 at wave 4 (641ae65); the cdc exit code goes 3 -> 254
+-> 254 and its run time 4.9 s -> 21.5 s -> 27.3 s. The increase comes from
+crossings found through boundary logic (wave 3) and through
+generate-written variables (wave 4). 48773 of the 55313 VIOLATIONs (88%)
+join domains with the same root clock label, mostly distinct gated branches
+of one clock (clkmgr's `clk_io_div4_infra` vs `clk_io_div4_peri`,
+`clk_main_infra` vs `clk_main_secure`), which svlens treats as asynchronous
+by its documented policy: equal root labels do not imply that the local
+domains are synchronous. The same clock net can also become its own
+domain through a renamed port. The Ibex register file accounts for
+3,424 VIOLATIONs between `clk` and the core's `clk_i` in both directions.
+Another example is `rv_core_ibex.clk_esc_i`, wired to
+`clkmgr_aon_clocks.clk_io_div4_timers` like `alert_handler.clk_i`. Root-provenance
+domain-pair probes went from 2/6 to 4/6. The other SoC figures below come
+from the dated snapshots and were not refreshed.
 
 The shared inline-SV test helper now owns the slang driver for the full AST
 lifetime. This removes a dangling-source dependency that could corrupt
 hierarchical names and make CDC regressions depend on allocator behavior.
-The full ASan regression also passes **746 / 746** when svlens is linked to a
-separately built slang v10 at the same pinned commit with
-`SLANG_USE_MIMALLOC=OFF`. The default installed slang exports mimalloc and the
+An earlier full ASan regression passed **746 / 746** when svlens was linked
+to a separately built slang v10 at the same pinned commit with
+`SLANG_USE_MIMALLOC=OFF`, as the wave-4 ASan run above was. The default installed slang exports mimalloc and the
 same ASan test binary crashes inside `mi_free_block_delayed_mt` on standalone
 DOT/JSON report tests. The opt-in prefix flow is documented in
 [`docs/install.md`](install.md#addresssanitizer-validation). Branch CI runs
@@ -477,8 +500,10 @@ Dependency bootstrap:
   capture period or data hold time. These selected examples do not measure
   whole-design precision.
   Separately, the older topology-only domain-pair
-  probes show 0/6 local and 2/6 root-provenance pairs; their four absent pairs
-  are not established false negatives. Seventy-three of 244 crossing records
+  probes showed 0/6 local and 2/6 root-provenance pairs in that snapshot;
+  root provenance finds 4/6 on the wave-4 tree (641ae65), and the two absent
+  pairs are not established false negatives. In the snapshot, seventy-three
+  of 244 crossing records
   involve an `auto_port_*` domain, and 23/244 lack at least one root label;
   some are mode-dependent SPI/JTAG mux clocks and must not be assigned a root
   by name alone. Mixed constant packed/unpacked mapping adds 215 exact SoC

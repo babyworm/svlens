@@ -78,6 +78,8 @@ private:
         uint32_t width = 0;
         bool approximate = false;
         bool interesting = false; // positional flow to surface, including exact procedural copies
+        const slang::ast::Symbol* sourceSymbol = nullptr;
+        const slang::ast::Symbol* destSymbol = nullptr;
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);

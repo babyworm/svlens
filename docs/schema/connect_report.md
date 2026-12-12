@@ -52,7 +52,9 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 - `detail` -- for `UNDRIVEN_INPUT` on a connected local vector, this lists
   missing ordinal input bits, for example `top.u.i — no driver for bits [1:0], [5:4]`.
   One finding covers all missing ranges on that input. Bit zero is the
-  rightmost port bit, including for ascending declarations.
+  rightmost port bit, including for ascending declarations. If a field
+  is undriven before an exact copy or a field reorder, the reported range
+  is its final position at the input.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
 - optional `file` (source path of the finding or of the port declaration,

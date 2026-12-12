@@ -1429,7 +1429,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 continue;
             }
             bitFlowLinks_.push_back({*source.wire, *target.wire, low - source.offset, low - target.offset, high - low,
-                                     approximate || source.approximate, interesting});
+                                     approximate || source.approximate, interesting, namedBaseSymbol(*source.expr),
+                                     namedBaseSymbol(*target.expr)});
             // A whole unpacked-array port binds at the array key, while an
             // exact element link uses its indexed key. Keep the coarse array
             // dependency so an aggregate port driver is not disconnected
@@ -2981,30 +2982,52 @@ bool ConnectionExtractor::RangeBinding::implicitExtension() const {
 // Check the declaration itself before calling an input bit undriven.
 void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top) {
     using namespace slang::ast;
-    std::unordered_map<const Symbol*, std::vector<bool>> driven;
-    for (const auto& load : rangeBindings_) {
-        if (!load.input || load.kind != ConnectionKind::Direct)
-            continue;
-        const auto* symbol = namedBaseSymbol(*load.input);
+    struct Coverage {
+        int64_t right;
+        std::vector<uint8_t> writers; // zero, one, or multiple possible writers
+        std::vector<const BitFlowLink*> copies;
+        bool queued = false;
+
+        size_t start(const WireRange& range) const { return static_cast<size_t>(std::abs(range.right - right)); }
+    };
+    std::unordered_map<const Symbol*, Coverage> driven;
+    auto track = [&](const Symbol* symbol) -> Coverage* {
         if (!symbol || (symbol->kind != SymbolKind::Variable && symbol->kind != SymbolKind::Net))
-            continue;
+            return nullptr;
+        if (auto it = driven.find(symbol); it != driven.end())
+            return &it->second;
         const auto& value = symbol->as<ValueSymbol>();
         const auto& type = value.getType();
-        if (!type.isSimpleBitVector() || type.getBitWidth() > 4096 || value.getFirstPortBackref() ||
-            value.getInitializer() || value.isConnectedToRefPort())
-            continue;
+        if ((!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType) ||
+            type.getBitWidth() > 4096 || value.getFirstPortBackref() || value.getInitializer() ||
+            value.isConnectedToRefPort())
+            return nullptr;
         if (symbol->kind == SymbolKind::Net) {
             const auto kind = symbol->as<NetSymbol>().netType.netKind;
             if (kind != NetType::Wire && kind != NetType::Tri && kind != NetType::UWire)
-                continue;
+                return nullptr;
         }
-        driven.try_emplace(symbol, type.getBitWidth(), false);
+        auto& coverage = driven[symbol];
+        coverage.right = type.getFixedRange().right;
+        coverage.writers.resize(type.getBitWidth());
+        return &coverage;
+    };
+    for (const auto& load : rangeBindings_) {
+        if (load.input && load.kind == ConnectionKind::Direct)
+            track(namedBaseSymbol(*load.input));
     }
     if (driven.empty())
         return;
 
-    // An unresolved selector may write any bit. Discard the candidate
-    // rather than claiming bits outside the observed edges are floating.
+    // Port bridges and conditional dependencies cannot establish that a
+    // particular source is the sole writer of an input bit.
+    for (const auto& link : bitFlowLinks_) {
+        if (!link.approximate && track(link.destSymbol)) {
+            if (auto* source = track(link.sourceSymbol))
+                source->copies.push_back(&link);
+        }
+    }
+
     auto write = [&](auto&& self, const Expression& lhs) -> void {
         if (lhs.kind == ExpressionKind::Concatenation) {
             for (const auto* part : lhs.as<ConcatenationExpression>().operands())
@@ -3016,20 +3039,27 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 self(self, *stream.operand);
             return;
         }
-        const auto* symbol = lhs.getSymbolReference();
-        auto it = driven.find(symbol);
+        const auto* symbol = namedBaseSymbol(lhs);
+        auto it = driven.find(symbol ? symbol : lhs.getSymbolReference());
         if (it == driven.end())
             return;
-        const auto select = directSelectedRange(lhs);
-        if (!select || select->member != symbol) {
-            driven.erase(it);
-            return;
+        auto& coverage = it->second;
+        auto& writers = coverage.writers;
+        size_t start = 0;
+        const auto width = lhs.type->getBitWidth();
+        if (lhs.kind != ExpressionKind::NamedValue) {
+            const auto range = resolveWireRange(lhs, {}, width);
+            if (!range || coverage.start(*range) + width > writers.size()) {
+                // A dynamic or unresolved write could cover any bit.
+                std::fill(writers.begin(), writers.end(), 2);
+                return;
+            }
+            start = coverage.start(*range);
         }
-        const auto low = std::min(select->left, select->right);
-        const auto high = std::max(select->left, select->right);
-        const auto declared = symbol->as<ValueSymbol>().getType().getFixedRange();
-        for (auto index = low; index <= high; ++index)
-            it->second[std::abs(index - declared.right)] = true;
+        for (size_t bit = start; bit < start + width; ++bit) {
+            if (writers[bit] < 2)
+                ++writers[bit];
+        }
     };
     auto visitor = makeVisitor(
         [](auto& v, const GenerateBlockSymbol& block) {
@@ -3060,15 +3090,46 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         });
     top.body.visit(visitor);
 
+    // Only propagate a proven hole through a sole exact copy. Constant
+    // padding and additional writers stay covered. Each bit can clear once.
+    std::vector<Coverage*> pending;
+    auto enqueue = [&](Coverage& coverage) {
+        if (!coverage.queued && !coverage.copies.empty()) {
+            coverage.queued = true;
+            pending.push_back(&coverage);
+        }
+    };
+    for (auto& [_, coverage] : driven) {
+        if (std::find(coverage.writers.begin(), coverage.writers.end(), 0) != coverage.writers.end())
+            enqueue(coverage);
+    }
+    while (!pending.empty()) {
+        auto& source = *pending.back();
+        pending.pop_back();
+        source.queued = false;
+        for (const auto* link : source.copies) {
+            auto& dest = driven.at(link->destSymbol);
+            const auto from = source.start(link->source) + link->sourceOffset;
+            const auto to = dest.start(link->dest) + link->destOffset;
+            if (from + link->width > source.writers.size() || to + link->width > dest.writers.size())
+                continue;
+            for (uint32_t bit = 0; bit < link->width; ++bit) {
+                if (!source.writers[from + bit] && dest.writers[to + bit] == 1) {
+                    dest.writers[to + bit] = 0;
+                    enqueue(dest);
+                }
+            }
+        }
+    }
+
     for (const auto& load : rangeBindings_) {
         if (!load.input)
             continue;
         auto it = driven.find(namedBaseSymbol(*load.input));
         if (it == driven.end())
             continue;
-        const auto declared = it->first->as<ValueSymbol>().getType().getFixedRange();
-        const auto start = static_cast<size_t>(std::abs(load.wire.right - declared.right));
-        const auto& mask = it->second;
+        const auto start = it->second.start(load.wire);
+        const auto& mask = it->second.writers;
         if (start + load.width() > mask.size())
             continue;
         const auto offset = std::abs(load.portRight.value_or(load.wire.right) - load.wire.right);
@@ -3352,6 +3413,9 @@ void ConnectionExtractor::resolveConnections() {
         return bit >= std::min(binding.wire.left, binding.wire.right) &&
                bit <= std::max(binding.wire.left, binding.wire.right);
     };
+    auto selectedPort = [](const RangeBinding& binding) {
+        return (!binding.portRight || binding.input) && binding.originalKey != binding.wire.baseKey;
+    };
     for (const auto& [start, edges] : bitEdges) {
         auto drivers = rangesByNet.find(start.key);
         if (drivers == rangesByNet.end())
@@ -3377,18 +3441,19 @@ void ConnectionExtractor::resolveConnections() {
                 if (visited[state.node] & flag)
                     continue;
                 visited[state.node] |= flag;
-                if (state.interesting) {
-                    if (auto loads = rangesByNet.find(state.node.key); loads != rangesByNet.end()) {
-                        for (const auto* load : loads->second) {
-                            if (load->isDriver || !covers(*load, state.node.bit) ||
-                                driver->port.fullPath() == load->port.fullPath())
-                                continue;
-                            bitConnections.push_back(
-                                {driver, load, sourceBit,
-                                 std::abs(state.node.bit - load->portRight.value_or(load->wire.right)),
-                                 state.approximate || driver->kind == ConnectionKind::Approximate ||
-                                     load->kind == ConnectionKind::Approximate});
-                        }
+                if (auto loads = rangesByNet.find(state.node.key); loads != rangesByNet.end()) {
+                    for (const auto* load : loads->second) {
+                        // Whole copies normally use the alias map, but a port
+                        // slice has a distinct key from the wire it selects.
+                        if (!state.interesting && !selectedPort(*driver) && !selectedPort(*load))
+                            continue;
+                        if (load->isDriver || !covers(*load, state.node.bit) ||
+                            driver->port.fullPath() == load->port.fullPath())
+                            continue;
+                        bitConnections.push_back({driver, load, sourceBit,
+                                                  std::abs(state.node.bit - load->portRight.value_or(load->wire.right)),
+                                                  state.approximate || driver->kind == ConnectionKind::Approximate ||
+                                                      load->kind == ConnectionKind::Approximate});
                     }
                 }
                 if (auto next = bitEdges.find(state.node); next != bitEdges.end()) {

@@ -106,8 +106,12 @@ remain individually unadjudicated; see the [patch snapshot](../../docs/benchmark
 
 Tracking narrow input bindings adds nine direct rows for the explicit
 `DataMaxWidth` cast in `tlul_rsp_intg_gen.sv` and 42 approximate rows for
-`{fetch_addr_n[31:1], 1'b0}` in `ibex_if_stage.sv`. The SoC now has
-97,601 connection rows. All 20 sampled rows are unchanged.
+`{fetch_addr_n[31:1], 1'b0}` in `ibex_if_stage.sv`, bringing the SoC to
+97,601 connection rows. Preserving port slices through whole copies adds
+2,001 direct rows, including the HMAC FIFO-empty interrupt data path
+(`hmac.sv:234` to `hmac_reg_top.sv:289`) and UART TX FIFO write enable
+(`uart_core.sv:180`). All previous rows remain in the 99,602-row report.
+The same 20 sampled rows retain their labels.
 
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional

@@ -253,6 +253,18 @@ json "$T/floating/connect_report.json" '[(i["type"], i["port"]) for i in r["diff
 run "$T/floating.sv" --top high_tied --no-check-undriven --format json -o "$T/skip"
 [ "$RC" -eq 0 ] || fail "--no-check-undriven: exit $RC"
 
+# A whole packed-struct copy can feed a selected field across a module port.
+STRUCT=tests/sv/struct_wire_copy.sv
+run "$STRUCT" --top selected_load --format json -o "$T/selected"
+[ "$RC" -eq 0 ] || fail "packed field load: exit $RC"
+json "$T/selected/connect_report.json" '[(c["kind"], c["source_bits"], c["dest_bits"])
+    for c in r["connections"] if c["dest"] == "selected_load.reader.sink.data[3:0]"] == [
+    ("direct", {"low": 4, "high": 7}, {"low": 0, "high": 3})]'
+run "$STRUCT" --top missing_field --format json -o "$T/missing"
+[ "$RC" -eq 1 ] || fail "missing packed field: exit $RC, want 1"
+json "$T/missing/connect_report.json" '[(i["type"], i["port"], i["detail"].endswith("[7:4]"))
+    for i in r["issues"]] == [("UNDRIVEN_INPUT", "missing_field.sink.data", True)]'
+
 # --- diff compares issues, is written to JSON, and can gate (conn-03, rs-01, gap-02)
 # Baseline edits: drop the DANGLING_OUTPUT issue (-> new issue), drop one
 # connection (-> added), change one status (-> changed), add an issue that

@@ -2735,6 +2735,60 @@ TEST_CASE("Extractor: undriven inputs account for local writers and overlapping 
     }
 }
 
+TEST_CASE("Extractor: split port lanes survive whole wire and packed struct copies", "[extractor][struct-copy]") {
+    auto result = compileFile("sv/struct_wire_copy.sv");
+    REQUIRE(result);
+    for (const auto* top : {"split_struct", "split_wire"}) {
+        DYNAMIC_SECTION(top) {
+            const auto graph = ConnectionExtractor(*result.compilation, top).extract();
+            REQUIRE(graph.connections.size() == 2);
+            std::set<std::string> drivers;
+            for (const auto& conn : graph.connections) {
+                drivers.insert(conn.source.instancePath);
+                const int low = conn.source.instancePath == std::string(top) + ".lower" ? 0 : 4;
+                REQUIRE(conn.sourceBits);
+                REQUIRE(conn.destBits);
+                CHECK(conn.kind == ConnectionKind::Direct);
+                CHECK(conn.dest.fullPath() == std::string(top) + ".sink.data");
+                CHECK(conn.sourceBits->low == 0);
+                CHECK(conn.sourceBits->high == 3);
+                CHECK(conn.destBits->low == low);
+                CHECK(conn.destBits->high == low + 3);
+            }
+            CHECK(drivers == std::set<std::string>{std::string(top) + ".lower", std::string(top) + ".upper"});
+            CHECK(UndrivenChecker().check(graph).empty());
+            CHECK(WidthChecker().check(graph).empty());
+        }
+    }
+}
+
+TEST_CASE("Extractor: uncovered bits follow exact copies through packed fields", "[extractor][struct-copy]") {
+    auto result = compileFile("sv/struct_wire_copy.sv");
+    REQUIRE(result);
+    for (const auto& [top, missing, low] :
+         {std::tuple{"missing_input", "[7:4]", 0}, std::tuple{"missing_field", "[7:4]", 0},
+          std::tuple{"missing_swapped", "[3:0]", 4}, std::tuple{"tied_field", "", 0},
+          std::tuple{"other_writer", "", 0}}) {
+        DYNAMIC_SECTION(top) {
+            const auto graph = ConnectionExtractor(*result.compilation, top).extract();
+            const auto issues = UndrivenChecker().check(graph);
+            if (*missing) {
+                REQUIRE(issues.size() == 1);
+                CHECK(issues.front().port.fullPath() == std::string(top) + ".sink.data");
+                CHECK(issues.front().detail.ends_with(missing));
+            } else {
+                CHECK(issues.empty());
+            }
+            REQUIRE(graph.connections.size() == 1);
+            const auto& conn = graph.connections.front();
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.destBits);
+            CHECK(conn.destBits->low == low);
+            CHECK(conn.destBits->high == low + 3);
+        }
+    }
+}
+
 TEST_CASE("Extractor: sign-changing type cast stays approximate", "[extractor][slice][conversion]") {
     auto result = compileFile("sv/unsupported_width_cast.sv");
     REQUIRE(result);

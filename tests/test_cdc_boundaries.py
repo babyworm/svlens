@@ -444,6 +444,34 @@ assign y={^last, 1'b0};
                                  ["top.first"] if parallel else [])
                 self.assertEqual([r["category"] for r in rows if r["rule"] == "Reset_release"], ["INFO"])
 
+    def test_sgdc_reset_pair_requires_matching_sample_and_polarity(self):
+        rtl = """
+logic [3:0] first, last;
+wire inv = ~sel;
+always_ff @(posedge clk_a or negedge sel) if (!sel) first<=0; else first<=d;
+always_ff @(CLK or RESET) if (ASSERTED) last<=0; else last<=first;
+assign y=last[1:0];
+"""
+        for clk, reset, asserted, pair in (("posedge clk_a", "negedge sel", "!sel", True),
+                                          ("posedge clk_a", "posedge inv", "inv", True),
+                                          ("posedge clk_a", "posedge sel", "sel", False),
+                                          ("posedge clk_a", "negedge inv", "!inv", False),
+                                          ("negedge clk_a", "negedge sel", "!sel", False),
+                                          ("posedge clk_b", "negedge sel", "!sel", False)):
+            with self.subTest(clk=clk, reset=reset):
+                body = rtl.replace("CLK", clk).replace("RESET", reset).replace("ASSERTED", asserted)
+                rows = self.sgdc_rows(body)
+                self.assertEqual([(r["source"], r["dest"], r["dest_domain"]) for r in rows
+                                  if r["rule"] == "Reset_duplicate"],
+                                 [("top.sel", "top.first", "clk_a")] if pair else [])
+                if clk != "posedge clk_a":
+                    self.assertEqual([r["category"] for r in rows if r["rule"] == "Ac_cdc01"
+                                      and r["source"] == "top.first" and r["dest"] == "top.last"],
+                                     ["CAUTION" if clk == "negedge clk_a" else "VIOLATION"])
+                elif not pair:
+                    self.assertCountEqual([r["rule"] for r in rows if r["category"] == "CAUTION"
+                                           and r["dest"] == "top.last"], ["Reset_polarity", "Rdc_crossing"])
+
     def test_sgdc_gray_bus_keeps_encoding_evidence_and_skew_review(self):
         body = """
 logic [2:0] count, g, first, last;

@@ -2037,11 +2037,11 @@ static bool hasConstantReset(const ResetSplitWrites& writes, const std::string& 
            !asserted.front()->in_loop && resetValueOf(writes, var, reg).has_value();
 }
 
-// A zero prefix leaves the corresponding binary OR/XOR lanes unchanged.
+// A zero OR/XOR or an all-ones AND passes its binary input unchanged.
 // Keep the full operand widths and reject casts, selects and arithmetic.
-static FFNode::UpperCopy upperCopyInput(const ResetSplitWrites& writes, const std::string& var,
-                                        const slang::ast::VariableSymbol& reg,
-                                        const std::vector<std::string>& unstated) {
+static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const std::string& var,
+                                          const slang::ast::VariableSymbol& reg,
+                                          const std::vector<std::string>& unstated) {
     using namespace slang::ast;
     const auto& loads = writesOf(writes.runningOf, var);
     if (loads.size() != 1 || updateGuard(writes, var) != "" || !writesWholeRegister(*loads[0], reg))
@@ -2051,7 +2051,9 @@ static FFNode::UpperCopy upperCopyInput(const ResetSplitWrites& writes, const st
         a->isCompound() || &a->left() != loads[0]->target)
         return {};
     const auto* op = a->right().as_if<BinaryExpression>();
-    if (!op || (op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryOr) ||
+    if (!op ||
+        (op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryOr &&
+         op->op != BinaryOperator::BinaryAnd) ||
         !reg.getType().isSimpleBitVector())
         return {};
     const auto width = reg.getType().getBitWidth();
@@ -2063,16 +2065,29 @@ static FFNode::UpperCopy upperCopyInput(const ResetSplitWrites& writes, const st
             mask->type->getBitWidth() != width)
             continue;
         const auto parts = mask->operands();
-        if (parts.size() < 2 || !parts[0])
-            continue;
-        const auto* prefix = parts[0]->as_if<IntegerLiteral>();
-        if (!prefix || prefix->isDeclaredUnsized || prefix->getValue().hasUnknown() ||
-            prefix->getValue().as<uint64_t>() != 0 || prefix->type->getBitWidth() < 2 ||
-            prefix->type->getBitWidth() >= width)
+        auto neutral = [&](const Expression* part) {
+            const auto* literal = part->as_if<IntegerLiteral>();
+            if (!literal || literal->isDeclaredUnsized || literal->getValue().hasUnknown())
+                return false;
+            const auto ones = literal->getValue().countOnes();
+            return op->op == BinaryOperator::BinaryAnd ? ones == literal->type->getBitWidth() : ones == 0;
+        };
+        int lo = 0, hi = static_cast<int>(width);
+        for (const auto* part : parts) {
+            if (!neutral(part))
+                break;
+            hi -= part->type->getBitWidth();
+        }
+        for (const auto* part : std::views::reverse(parts)) {
+            if (!neutral(part))
+                break;
+            lo += part->type->getBitWidth();
+        }
+        if (hi <= lo || (lo == 0 && hi == static_cast<int>(width)))
             continue;
         auto path = input->symbol.getHierarchicalPath();
         if (std::ranges::find(unstated, path) == unstated.end())
-            return {path, static_cast<int>(width - prefix->type->getBitWidth())};
+            return {path, lo, hi};
     }
     return {};
 }
@@ -3566,7 +3581,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 }
                         }
                         if (!shape.plain && shape.every_clock && ff->width > 2 && clock_db.declaredReset(*ff))
-                            ff->upper_copy = upperCopyInput(functional, var_name, *varSymbol, unstated);
+                            ff->masked_copy = maskedCopyInput(functional, var_name, *varSymbol, unstated);
                         ff->unit_counter = isUnitCounter(functional, var_name, *varSymbol, drivers);
                         if (ff->unit_counter)
                             ff->counter_next = counterNextOf(functional, var_name);

@@ -381,28 +381,30 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
         return {};
     const auto* next = it->second.front();
     const auto* second = next->dest;
-    if (!second || second->upper_copy.input != first->hier_path || second->width != first->width ||
+    if (!second || second->masked_copy.input != first->hier_path || second->width != first->width ||
         !sameCaptureDomain(first->domain, second->domain) || sameCaptureDomain(edge.source->domain, second->domain) ||
         next->bit_mapping_missing || next->control_only || ambiguous_ff_paths_.contains(second->hier_path))
         return {};
-    const auto low = second->upper_copy.low;
+    const auto& mask = second->masked_copy;
+    const int width = first->width;
     if (std::ranges::none_of(edge.bit_routes, [&](const BitRoute& r) {
-            return r.positional && !r.control && r.dst_lo <= low && r.dst_hi == first->width;
+            return r.positional && !r.control && r.dst_lo == 0 && r.dst_hi == width;
         }))
         return {};
-    // The bus caution needs only a copied slice. A full partition also
-    // requires a direct first load and an isolated copy of each upper bit.
-    const int width = first->width;
     const BitRoute whole{0, width, 0, width, false, true};
     if (row.category == ViolationCategory::Violation && row.sync_type == SyncType::None && required_stages_ <= 2 &&
-        low > 0 && low < width && !ambiguous_ff_paths_.contains(edge.source->hier_path) &&
-        !edge.source->storage_depth && first->copied_from == edge.source && edge.bit_routes.size() == 1 &&
-        edge.bit_routes.front() == whole && second->fanin_signals.size() == 2 && !next->indexed_write &&
-        !next->reconvergent && next->bit_routes.size() == 1 && next->bit_routes.front() == whole) {
-        row.lane_evidence = {{0, 0, low, "unsafe", {}}, {low, low, width - low, "chain", second->hier_path}};
+        !ambiguous_ff_paths_.contains(edge.source->hier_path) && !edge.source->storage_depth &&
+        first->copied_from == edge.source && edge.bit_routes.size() == 1 && edge.bit_routes.front() == whole &&
+        second->fanin_signals.size() == 2 && !next->indexed_write && !next->reconvergent &&
+        next->bit_routes.size() == 1 && next->bit_routes.front() == whole) {
+        if (mask.lo > 0)
+            row.lane_evidence.push_back({0, 0, mask.lo, "chain", second->hier_path});
+        row.lane_evidence.push_back({mask.lo, mask.lo, mask.hi - mask.lo, "unsafe", {}});
+        if (mask.hi < width)
+            row.lane_evidence.push_back({mask.hi, mask.hi, width - mask.hi, "chain", second->hier_path});
     }
-    return " Only packed offsets [" + std::to_string(first->width - 1) + ":" + std::to_string(low) +
-           "] have a second binary copy at " + second->hier_path + ". Lower bits remain unprotected.";
+    return " Only packed offsets outside [" + std::to_string(mask.hi - 1) + ":" + std::to_string(mask.lo) +
+           "] have a second binary copy at " + second->hier_path + ".";
 }
 
 // Count uses of first-stage slices, not result bits. A register split into

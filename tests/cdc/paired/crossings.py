@@ -144,6 +144,27 @@ class Crossings(PairedCDC):
             self.hit(sample, "Ac_cdc01", "I", "rgray", "rs1")
             self.sites(sample, "Bus_coherency", ("C", "wgray", "ws1"), ("C", "rgray", "rs1"))
 
+    def test_partition_masked_second_stage(self):
+        name = "gray_fifo__gray_one_ff"
+        for expr, unsafe in (("ws1 ^ {2'b0,rd_en,1'b0}", 1), ("ws1 | {rd_en,3'b0}", 3),
+                             ("{1'b1,rd_en,2'b11} & ws1", 2)):
+            with self.subTest(expr=expr):
+                rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
+                row = self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+                self.assertEqual(row["sync_type"], "none")
+                expected = []
+                for lo, hi in ((0, unsafe), (unsafe, unsafe + 1), (unsafe + 1, 4)):
+                    if lo == hi:
+                        continue
+                    lane = dict(source_lo=lo, dest_lo=lo, width=hi-lo, kind="unsafe")
+                    if lo != unsafe:
+                        lane.update(kind="chain", witness="top.ws2")
+                    expected.append(lane)
+                self.assertEqual(row.get("lane_evidence"), expected)
+        for expr in ("ws1 ^ {2'bx,rd_en,1'bx}", "ws1 & {3'b000,rd_en}", "ws1 ^ {4{rd_en}}"):
+            rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
+            self.assertNotIn("lane_evidence", self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1"))
+
     def test_pulse__no_toggle(self):
         name = "pulse__no_toggle"
         rows = self.run_case(name)

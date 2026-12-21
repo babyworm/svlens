@@ -83,3 +83,16 @@ check(UNKNOWN, ["top.b", "top.c"], extra=("--ignore-unknown-modules",))
 check(UNKNOWN.replace("if (1)", "if (0)"), ["top.a", "top.b", "top.c"], extra=("--ignore-unknown-modules",))
 check(UNKNOWN.replace("missing m", "sink m") + "\nmodule sink(input wire b,c); wire x=b^c; endmodule",
       ["top.a", "top.b", "top.c"])
+
+# A bit-select on a write target still consumes its index. A partial
+# net alias can serve an external reader without another data reference.
+INDEXED = """module top(input logic clk, d, input wire [2:0] lane,
+    input wire [7:0] data, output logic [7:0] q, output wire seen);
+    wire [1:0] tap;
+    alias tap = data[3:2];
+    always_ff @(posedge clk) q[lane] <= d;
+    assign seen = ^tap;
+endmodule"""
+check(INDEXED, [])
+check(INDEXED.replace("q[lane]", "q[0]"), ["top.lane"])
+check(INDEXED.replace("alias tap = data[3:2];", "assign tap = 2'b00;"), ["top.data"])

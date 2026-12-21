@@ -3660,33 +3660,42 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
         activeDrives_[symbol].push_back({low, high});
 }
 
-// A write must reach the same declaration on both sides of every
-// conditional. Multiple updates or a missing branch are inconclusive.
-ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt,
-                                                                  bool nonblocking) const {
+// Intersect writes across branches. For driver checks a default assignment
+// survives optional overrides only when every possible write is known.
+// Input grading keeps the stricter one-write-per-path requirement.
+ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking,
+                                                                  bool* allKnown) const {
     using namespace slang::ast;
-    if (stmt.kind == StatementKind::Block)
-        return guaranteedWrites(stmt.as<BlockStatement>().body, nonblocking);
+    if (stmt.kind == StatementKind::Block) {
+        const auto& block = stmt.as<BlockStatement>();
+        if (allKnown && block.blockKind != StatementBlockKind::Sequential) {
+            *allKnown = false;
+            return {};
+        }
+        return guaranteedWrites(block.body, nonblocking, allKnown);
+    }
     if (stmt.kind == StatementKind::Conditional) {
         const auto& branch = stmt.as<ConditionalStatement>();
+        if (!branch.ifFalse && !allKnown)
+            return {};
+        auto yes = guaranteedWrites(branch.ifTrue, nonblocking, allKnown);
         if (!branch.ifFalse)
             return {};
-        auto yes = guaranteedWrites(branch.ifTrue, nonblocking);
-        const auto no = guaranteedWrites(*branch.ifFalse, nonblocking);
+        const auto no = guaranteedWrites(*branch.ifFalse, nonblocking, allKnown);
         std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
         return yes;
     }
-    // A case in always_comb must cover even selectors unmatched by a
-    // label. Do not infer completeness from an enum or a unique qualifier.
-    if (!nonblocking && stmt.kind == StatementKind::Case) {
+    // A case without a default cannot establish a driver by itself.
+    // Still inspect every arm for a high-impedance override.
+    if (allKnown && stmt.kind == StatementKind::Case) {
         const auto& branch = stmt.as<CaseStatement>();
-        if (branch.condition != CaseStatementCondition::Normal || !branch.defaultCase)
+        if (branch.condition != CaseStatementCondition::Normal) {
+            *allKnown = false;
             return {};
-        auto common = guaranteedWrites(*branch.defaultCase, nonblocking);
+        }
+        auto common = branch.defaultCase ? guaranteedWrites(*branch.defaultCase, nonblocking, allKnown) : Writes{};
         for (const auto& item : branch.items) {
-            if (common.empty())
-                break;
-            const auto targets = guaranteedWrites(*item.stmt, nonblocking);
+            const auto targets = guaranteedWrites(*item.stmt, nonblocking, allKnown);
             std::erase_if(common, [&](const auto* symbol) { return !targets.contains(symbol); });
         }
         return common;
@@ -3698,17 +3707,32 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
                result.insert(namedBaseSymbol(copy->left())).second;
     };
     if (stmt.kind == StatementKind::List) {
-        for (const auto* child : stmt.as<StatementList>().list)
-            if (!child || !add(*child))
+        for (const auto* child : stmt.as<StatementList>().list) {
+            if (!child) {
+                if (allKnown)
+                    *allKnown = false;
                 return {};
-    } else if (!add(stmt))
+            }
+            if (allKnown)
+                result.merge(guaranteedWrites(*child, nonblocking, allKnown));
+            else if (!add(*child))
+                return {};
+        }
+    } else if (!add(stmt)) {
+        if (allKnown)
+            *allKnown = false;
         return {};
+    }
     return result;
 }
 
 void ConnectionExtractor::recordGuardedOutputs(const slang::ast::Statement& body, bool nonblocking) {
     using namespace slang::ast;
-    for (const auto* symbol : guaranteedWrites(body, nonblocking)) {
+    bool allKnown = true;
+    auto outputs = guaranteedWrites(body, nonblocking, &allKnown);
+    if (!allKnown)
+        return;
+    for (const auto* symbol : outputs) {
         if (symbol->kind != SymbolKind::Variable)
             continue;
         const auto& variable = symbol->as<ValueSymbol>();

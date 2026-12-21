@@ -9,8 +9,66 @@ import unittest
 BINARY = Path(sys.argv.pop(1)).resolve()
 RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
 
+GUARDED = """module tx(input wire clk, rst_n, sel, input wire [3:0] d,
+          output logic [3:0] alt, decoder, status, choice, output logic tag);
+    always_comb begin
+        alt = ~d;
+        if (sel) alt = d;
+    end
+    always_comb begin
+        decoder = d;
+        case (sel)
+            1'b1: decoder = ~d;
+        endcase
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin status <= 0; tag <= 0; end
+        else begin status <= d; if (sel) tag <= d[0]; end
+    end
+    always_ff @(posedge clk) case (sel)
+        1'b1: choice <= d;
+        default: choice <= ~d;
+    endcase
+endmodule
+module top(input wire clk, rst_n, sel, input wire [3:0] a, b,
+           output wire [3:0] alt, decoder, status, choice, output wire tag_a, tag_b);
+    tx left(clk, rst_n, sel, a, alt, decoder, status, choice, tag_a);
+    tx right(clk, rst_n, sel, b, alt, decoder, status, choice, tag_b);
+endmodule
+"""
+
 
 class Drivers(unittest.TestCase):
+    def test_complete_guarded_outputs(self):
+        expected = {"top." + signal: [(0, 3)] for signal in ("alt", "decoder", "status", "choice")}
+        for combined in (False, True):
+            self.check(GUARDED, expected, combined=combined)
+            self.check(GUARDED, {}, disabled=True, combined=combined)
+        self.check(GUARDED.replace("b, alt, decoder, status, choice, tag_b", "b, , , , , tag_b"), {})
+        for old, new, skipped in (
+            ("alt = ~d;", "", "alt"),
+            ("if (sel) alt = d;", "if (sel) alt = 'z;", "alt"),
+            ("1'b1: decoder = ~d;", "1'b1: decoder = 'x;", "decoder"),
+            ("status <= d;", "if (sel) status <= d;", "status"),
+            ("default: choice <= ~d;", "", "choice"),
+            ("default: choice <= ~d;", "default: choice <= 'z;", "choice"),
+        ):
+            with self.subTest(change=old, replacement=new):
+                self.check(GUARDED.replace(old, new), {k: v for k, v in expected.items() if k != "top." + skipped})
+
+    def test_clocked_case_input_gap(self):
+        # A clocked case proves a conflict only. Preserve input-gap severity.
+        gap = GUARDED.split("module top")[0] + """
+            module sink(input wire [7:0] data, output wire y); assign y = ^data; endmodule
+            module top(input wire clk, rst_n, sel, input wire [3:0] d, output wire y);
+              wire [7:0] bus;
+              tx leaf(clk, rst_n, sel, d, , , , bus[3:0], );
+              sink s(bus, y);
+            endmodule"""
+        rows = self.check(gap, {}, warn_partial=True)
+        self.assertEqual([(i["port"], i["severity"]) for i in rows if i["type"] == "UNDRIVEN_INPUT"],
+                         [("top.s.data", "ERROR")])
+
     def test_reset_driven_registers(self):
         rtl = (Path(__file__).parent / "conn/paired/guarded_registers.sv").read_text()
         for combined in (False, True):

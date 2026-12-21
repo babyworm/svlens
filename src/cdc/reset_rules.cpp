@@ -821,13 +821,13 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
     }
 
-    std::unordered_set<std::string> firstStages;
+    std::unordered_map<std::string, bool> firstStages;
     std::unordered_set<const FFNode*> protectedStages;
     if (!graph.clocks.sgdc_resets.empty()) {
         for (const auto& c : reports)
             if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
                 c.relationship == "asynchronous")
-                firstStages.insert(c.dest_signal);
+                firstStages[c.dest_signal] |= c.parallel_capture || c.rule == "Bus_coherency";
         for (const auto& [_, chain] : chains)
             if (chain.depth >= requiredStages)
                 protectedStages.insert(chain.stages.begin(), chain.stages.end());
@@ -852,9 +852,9 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             else if (local != group.localPin)
                 group.localPin = pin.path;
             group.receivers.push_back(node->hier_path);
-            if (firstStages.contains(node->hier_path)) {
+            if (auto it = firstStages.find(node->hier_path); it != firstStages.end()) {
                 group.syncStarts.push_back(node->hier_path);
-                group.parallel |= node->width > 1 && !node->self_shift;
+                group.parallel |= it->second;
             }
         }
     }

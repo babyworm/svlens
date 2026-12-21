@@ -938,6 +938,8 @@ struct DriverIndex {
 
 // Facts about one instance that do not depend on its hierarchical path.
 struct InstanceFacts {
+    // A bidirectional or opaque terminal can drive an alias or expose a stage.
+    std::unordered_set<const slang::ast::ValueSymbol*> opaque;
     std::unordered_map<const slang::ast::Symbol*, std::vector<Driver>> drivers;
     std::unordered_map<const slang::ast::Symbol*, DriverIndex> driver_index;
     // Input port (its net or variable) -> its connection in the instantiating scope.
@@ -1022,10 +1024,25 @@ private:
 void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_path, InstanceFacts& facts) {
     using SK = slang::ast::SymbolKind;
     DynamicWriters dynamic(scope);
+    auto opaque = [&](const slang::ast::Expression* pin) {
+        if (!pin)
+            return;
+        auto visitor = slang::ast::makeVisitor(
+            [&](auto&, const slang::ast::NamedValueExpression& ref) { facts.opaque.insert(&ref.symbol); });
+        pin->visit(visitor);
+    };
     facts.scope_paths.emplace(&scope, rel_path);
     facts.scopes.emplace(rel_path, &scope);
     for (const auto& member : instanceMembers(scope)) {
         switch (member.kind) {
+        case SK::NetAlias:
+            for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences())
+                opaque(pin);
+            break;
+        case SK::PrimitiveInstance:
+            for (const auto* pin : member.as<slang::ast::PrimitiveInstanceSymbol>().getPortConnections())
+                opaque(pin);
+            break;
         case SK::ContinuousAssign: {
             DriverCollector collector(facts);
             member.as<slang::ast::ContinuousAssignSymbol>().getAssignment().visit(collector);
@@ -1103,6 +1120,9 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 if (!conn || conn->port.kind != SK::Port)
                     continue;
                 const auto& port = conn->port.as<slang::ast::PortSymbol>();
+                if (port.direction == slang::ast::ArgumentDirection::InOut ||
+                    port.direction == slang::ast::ArgumentDirection::Ref)
+                    opaque(conn->getExpression());
                 if (port.direction != slang::ast::ArgumentDirection::Out || !port.internalSymbol ||
                     !slang::ast::ValueSymbol::isKind(port.internalSymbol->kind))
                     continue;
@@ -1606,6 +1626,7 @@ void coalesce(Feed& feed) {
 void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput = false) {
     assert(!into.shared);
     into.incomplete |= from.incomplete;
+    into.logic |= from.logic;
     const auto& routes = from.routes();
     // A pathological expression can produce a Cartesian product of slices.
     // Bound only supplemental bit evidence, never the regular FF graph.
@@ -1907,6 +1928,13 @@ struct WriteConditions {
     }
 };
 
+const InstanceFacts& factsOf(InstanceFactsCache& cache, const slang::ast::InstanceSymbol& inst) {
+    auto it = cache.find(&inst);
+    if (it == cache.end())
+        it = cache.emplace(&inst, collectInstanceFacts(inst)).first;
+    return it->second;
+}
+
 // Resolves signals through the instance hierarchy, depth first on a stack of
 // its own, so a long chain of assigns does not deepen the call stack. Each
 // (instance, signal, bits) is resolved once per run and kept, except while
@@ -2005,18 +2033,11 @@ private:
         size_t low = kNoLoop; // the lowest depth of a signal still being resolved that it reaches
     };
 
-    const InstanceFacts& factsOf(const slang::ast::InstanceSymbol& inst) {
-        auto it = facts_.find(&inst);
-        if (it == facts_.end())
-            it = facts_.emplace(&inst, collectInstanceFacts(inst)).first;
-        return it->second;
-    }
-
     // The net or variable `name` names in `scope` of `frame`'s instance or a
     // scope enclosing it there; null for anything else.
     const slang::ast::ValueSymbol* lookup(const InstanceFrame& frame, const std::string& scope,
                                           const std::string& name) {
-        const auto& facts = factsOf(frame.inst);
+        const auto& facts = factsOf(facts_, frame.inst);
         for (std::string at = scope;;) {
             if (const auto it = facts.scopes.find(at); it != facts.scopes.end()) {
                 if (const auto* symbol = it->second->find(name)) {
@@ -2047,6 +2068,7 @@ private:
     static void acceptRoutes(Feed& into, const Feed& cached, const std::deque<Task>& stack) {
         if (stack.empty()) {
             into.incomplete = cached.incomplete;
+            into.logic = cached.logic;
             into.shared = &cached.routes();
             return;
         }
@@ -2142,7 +2164,7 @@ private:
             return;
         }
         const auto& symbol = *signal.symbol;
-        const auto& facts = factsOf(frame.inst);
+        const auto& facts = factsOf(facts_, frame.inst);
         // The generate scope declaring the signal; none: not of this instance.
         auto declared = facts.scope_paths.end();
         for (const auto* scope = symbol.getParentScope(); scope && declared == facts.scope_paths.end();
@@ -2159,9 +2181,13 @@ private:
         if (bits.empty())
             return;
 
+        if (tracing() &&
+            (facts.opaque.contains(&symbol) || (facts.inputs.contains(&symbol) && facts.drivers.contains(&symbol))))
+            task.feed.logic = true;
         if (tracing() && !frame.parent) {
             const auto port = g_extended->ports.find(&symbol);
             if (port != g_extended->ports.end() && port->second.input) {
+                task.feed.logic |= facts.drivers.contains(&symbol);
                 task.feed.origins.push_back({nullptr, &symbol, bits, bits});
                 return;
             }
@@ -2183,6 +2209,12 @@ private:
                 bool logic = driver->logic || !driver->exact;
                 for (const auto* other : active)
                     logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
+                // Bit positions alone cannot prove a transparent alias. A
+                // second constant driver or inversion can leave one origin.
+                if (tracing())
+                    task.feed.logic |=
+                        logic || driver->child || !driver->value ||
+                        driver->value->unwrapImplicitConversions().kind != slang::ast::ExpressionKind::NamedValue;
                 const auto value_bits =
                     driver->exact ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)
                                   : BitRange{driver->offset,
@@ -2258,6 +2290,8 @@ private:
             std::vector<SignalBits> reads;
             bool logic = false;
             if (tracing()) {
+                task.feed.logic |=
+                    input->second->unwrapImplicitConversions().kind != slang::ast::ExpressionKind::NamedValue;
                 routeReads(*input->second, bits, {bits, true}, [&](SignalBits read, Projection via) {
                     task.pending.push_back({frame.parent, std::move(read), false, via});
                 });
@@ -2399,6 +2433,21 @@ static void resolveToFFs(
 
 namespace {
 
+std::string portSlice(const Boundary& port, const slang::ast::Type& type, BitRange bits) {
+    if (port.width <= 1 || port.width == kAllBits)
+        return port.path;
+    // Only simple vectors have one declared index per packed bit.
+    auto index = [&](int64_t bit) {
+        if (type.hasFixedRange()) {
+            const auto range = type.getFixedRange();
+            if (range.width() == port.width)
+                bit = range.right + (range.isLittleEndian() ? bit : -bit);
+        }
+        return std::to_string(bit);
+    };
+    return port.path + "[" + (bits.hi > bits.lo + 1 ? index(bits.hi - 1) + ":" : "") + index(bits.lo) + "]";
+}
+
 void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals) {
@@ -2433,21 +2482,34 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
                                return origin.port && !origin.inactive;
                            });
-    if (g_extended->summary && dest->width == 1 && !feed.incomplete && feed.origins.size() == 1) {
+    if (g_extended->summary && width == 1 && dest->nonblocking_copy && !feed.incomplete && feed.origins.size() == 2 &&
+        feed.origins[0].port != feed.origins[1].port && std::ranges::all_of(feed.origins, [](const Origin& o) {
+            return o.port && !o.control && !o.inactive && o.positional && o.source.hi == o.source.lo + 1 &&
+                   (o.operation == "^" || o.operation == "&" || o.operation == "|");
+        })) {
+        for (const auto& o : feed.origins)
+            dest->input_logic_sources.push_back(portSlice(g_extended->ports.at(o.port), o.port->getType(), o.source));
+    }
+    if (g_extended->summary && dest->nonblocking_copy && !dest->storage_depth && assign.value && !feed.incomplete &&
+        !feed.logic && feed.origins.size() == 1) {
         const auto& origin = feed.origins.front();
-        if (origin.port && !origin.inactive && !origin.control && origin.positional && origin.operation.empty() &&
-            dest->fanin_signals.size() == 1 && dest->fanin_signals.front() == origin.port->name) {
+        const auto kind = assign.value->unwrapImplicitConversions().kind;
+        const bool plain = !origin.inactive && !origin.control && !origin.repeated && origin.positional &&
+                           origin.operation.empty() && origin.output.lo == 0 && origin.output.hi == width;
+        if (plain && origin.ff && kind == slang::ast::ExpressionKind::NamedValue && origin.source.lo == 0 &&
+            origin.source.hi == width && origin.ff->width == width)
+            dest->copied_from = origin.ff;
+        if (plain && origin.port &&
+            (kind == slang::ast::ExpressionKind::NamedValue ||
+             (width == 1 && kind == slang::ast::ExpressionKind::ElementSelect))) {
             const auto& port = g_extended->ports.at(origin.port);
-            if (port.path == dest->module_path + "." + dest->fanin_signals.front() &&
-                origin.source.hi == origin.source.lo + 1) {
-                const auto& type = origin.port->getType();
-                if (port.width == 1)
-                    dest->input_port = port.path;
-                else if (type.hasFixedRange() && type.getFixedRange().width() == port.width) {
-                    const auto range = type.getFixedRange();
-                    const auto bit = range.right + (range.isLittleEndian() ? origin.source.lo : -origin.source.lo);
-                    dest->input_port = port.path + "[" + std::to_string(bit) + "]";
-                }
+            const auto& type = origin.port->getType();
+            const bool whole = port.width == width && origin.source.lo == 0 && origin.source.hi == width;
+            const bool singleBit = width == 1 && kind == slang::ast::ExpressionKind::ElementSelect &&
+                                   origin.source.hi == origin.source.lo + 1;
+            if ((whole && width == 1) || ((whole || singleBit) && type.isIntegral() && type.hasFixedRange() &&
+                                          type.getFixedRange().width() == port.width)) {
+                dest->input_port = portSlice(port, type, origin.source);
             }
         }
     }
@@ -2627,21 +2689,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                     return crossing_sources.contains(endpoint.second);
                 }))
                 continue;
-            std::string key = port.path;
-            if (port.width > 1 && port.width != kAllBits) {
-                // A packed struct or multidimensional array has no single
-                // index for a bit. Only simple vectors use declared indices.
-                const auto& type = symbol->getType();
-                auto index = [&](int64_t bit) {
-                    if (type.hasFixedRange()) {
-                        const auto range = type.getFixedRange();
-                        if (range.width() == port.width)
-                            bit = range.right + (range.isLittleEndian() ? bit : -bit);
-                    }
-                    return std::to_string(bit);
-                };
-                key += "[" + (hi > *lo + 1 ? index(hi - 1) + ":" : "") + index(*lo) + "]";
-            }
+            const auto key = portSlice(port, symbol->getType(), {*lo, hi});
             auto& r = findings[key];
             r.rule = port.input ? "Port_input" : "Port_output";
             r.id = "CAUTION-PORT-0";
@@ -2947,6 +2995,14 @@ static void processInstanceEdges(
                                 std::string>>& parent_port_chain = {})
 {
     const InstanceFrameScope frame(inst, inst_path);
+    if (g_extended && g_extended->summary && g_instance_facts && g_walk_memo) {
+        for (const auto* pin : factsOf(*g_instance_facts, inst).opaque) {
+            HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
+            for (auto* ff :
+                 walk.trace(*g_instance_frame, SignalBits{pin, {}, {0, widthOf(&pin->getType())}, true, {}}).flops)
+                ff->drives_event_or_primitive = true;
+        }
+    }
     DynamicWriters dynamic(inst.body);
 
     // Build port map for this instance (port_name -> actual_signal in parent)

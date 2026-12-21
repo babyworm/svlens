@@ -140,6 +140,7 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
 std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
     std::vector<CrossingReport> reductions;
     std::deque<Stage> stages;
+    std::unordered_map<const FFNode*, int> firstLane;
     std::unordered_map<std::string, std::vector<size_t>> cellInputs;
     std::vector<bool> joined(crossings_.size()), incomplete(crossings_.size());
     // A named SGDC domain normally shares one set of arrivals. A pairwise
@@ -257,6 +258,11 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                     if (copy.control || bits.lo >= bits.hi)
                         continue;
                     Bits middle{std::max(input.dst_lo, copy.src_lo), std::min(input.dst_hi, copy.src_hi)};
+                    if (first->width > 1) {
+                        // Padding and unused bits never reach a second capture.
+                        const auto lane = firstLane.try_emplace(first, middle.lo).first->second;
+                        c.parallel_capture |= lane != middle.lo || middle.hi - middle.lo > 1;
+                    }
                     stages.push_back({second, bits, i, 2, Capture{}.through(middle, copy)});
                     if (edge->has_comb_logic)
                         continue;

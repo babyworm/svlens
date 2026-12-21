@@ -264,7 +264,7 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
     for (const auto& c : crossings_)
         if (c.rule == "Ac_cdc02")
             ++drivers[c.dest_signal];
-    std::vector<CrossingReport> buses;
+    std::vector<CrossingReport> supplemental;
     std::unordered_set<std::string> reviewed;
     for (auto& c : crossings_) {
         if (c.rule == "Ac_cdc02" && c.category == ViolationCategory::Caution && drivers[c.dest_signal] > 1) {
@@ -272,6 +272,28 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
             c.severity = Severity::High;
             c.id = "VIOLATION-";
             c.rationale += " Multiple paths feed the first capture through combinational logic.";
+        }
+        if (c.relationship == "asynchronous" && isFlopChainSync(c.sync_type) &&
+            (c.rule == "Ac_cdc01" || c.rule == "Ac_cdc04")) {
+            const auto* edge = findEdge(c.source_signal, c.dest_signal);
+            if (edge && edge->dest->width > 1) {
+                const auto missing = uncopiedLanes(*edge);
+                if (!missing.empty()) {
+                    auto& raw = supplemental.emplace_back(c);
+                    raw.id = "VIOLATION-";
+                    raw.rule = "Ac_cdc01";
+                    raw.category = ViolationCategory::Violation;
+                    raw.severity = Severity::High;
+                    raw.sync_type = SyncType::None;
+                    raw.sync_stages.reset();
+                    raw.parallel_capture = false;
+                    raw.rationale = "Packed offsets " + missing +
+                                    " have no second capture. No downstream use of these offsets was found.";
+                    raw.recommendation = "[Ac_cdc01] Check for unused first-stage bits. Remove unused lanes or "
+                                         "synchronize them before use.";
+                    c.rationale += " Chain evidence applies only to the copied slice.";
+                }
+            }
         }
         // A structural Gray proof cannot bound skew at the capture flops.
         // Preserve the original chain evidence and report the remaining
@@ -292,10 +314,11 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
             if (evidence.empty())
                 continue;
             c.rationale += evidence;
-        }
+        } else if (!c.parallel_capture)
+            continue;
         if (!reviewed.insert(c.dest_signal).second)
             continue;
-        auto& bus = buses.emplace_back();
+        auto& bus = supplemental.emplace_back();
         bus.rule = "Bus_coherency";
         bus.id = "CAUTION-";
         bus.category = ViolationCategory::Caution;
@@ -308,9 +331,40 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
         bus.rationale = "Parallel synchronization does not establish bundle skew or coherent arrival." + evidence;
         bus.recommendation = "[Bus_coherency] Check inter-bit skew and source transition constraints.";
     }
-    for (auto& bus : buses)
-        crossings_.push_back(std::move(bus));
+    for (auto& row : supplemental)
+        crossings_.push_back(std::move(row));
     reviewSgdcPorts(boundaries);
+}
+
+// A full-width launch can have a second stage for only a fixed slice.
+// Keep its chain evidence separate from the remaining first-stage bits.
+std::string SyncVerifier::uncopiedLanes(const FFEdge& edge) const {
+    const auto* first = edge.dest;
+    const int width = first->width;
+    const auto it = edges_from_.find(first);
+    if (width < 2 || edge.source->width != width || !first->nonblocking_copy || edge.has_comb_logic ||
+        edge.bit_mapping_missing || edge.indexed_write || edge.bit_routes.size() != 1 ||
+        edge.bit_routes.front() != BitRoute{0, width, 0, width, false, true} || outputs_.contains(first) ||
+        first->drives_event_or_primitive || it == edges_from_.end() || it->second.size() != 1 ||
+        ambiguous_ff_paths_.contains(first->hier_path))
+        return {};
+    const auto* next = it->second.front();
+    if (!isSyncCopy(*next, edge.source->domain) || next->bit_mapping_missing || next->bit_routes.size() != 1 ||
+        ambiguous_ff_paths_.contains(next->dest->hier_path))
+        return {};
+    const auto& bits = next->bit_routes.front();
+    if (!bits.positional || bits.control || bits.dst_lo != 0 || bits.dst_hi != next->dest->width || bits.src_lo < 0 ||
+        bits.src_hi > width || bits.src_hi - bits.src_lo != bits.dst_hi)
+        return {};
+    auto range = [](int lo, int hi) {
+        return "[" + (hi > lo + 1 ? std::to_string(hi - 1) + ":" : "") + std::to_string(lo) + "]";
+    };
+    std::string missing;
+    if (bits.src_hi < width)
+        missing = range(bits.src_hi, width);
+    if (bits.src_lo > 0)
+        missing += (missing.empty() ? "" : ", ") + range(0, bits.src_lo);
+    return missing;
 }
 
 std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge) const {
@@ -337,37 +391,59 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge) const {
 
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
     // A shared input may have a mix of synchronized and unprotected branches.
-    auto unconditional = [](const FFNode* ff) {
-        return ff && ff->width == 1 && ff->nonblocking_copy && isSingleSourceFF(ff) &&
+    auto unconditional = [&](const FFNode* ff) {
+        return ff && ff->domain && !ff->storage_depth && !ff->self_shift && ff->nonblocking_copy &&
+               isSingleSourceFF(ff) && !ambiguous_ff_paths_.contains(ff->hier_path) &&
                ff->copy_conditions.size() == 1 && ff->copy_conditions.front().empty();
     };
     auto depth = [&](const FFNode* ff) {
-        const auto fanout = edges_from_.find(ff);
-        if (!unconditional(ff) || outputs_.contains(ff) || ff->drives_event_or_primitive ||
-            ambiguous_ff_paths_.contains(ff->hier_path) || fanout == edges_from_.end() || fanout->second.size() != 1)
+        if (!unconditional(ff))
             return 0;
-        const auto* second = findNextFF(ff);
-        if (!unconditional(second) || second == ff || ambiguous_ff_paths_.contains(second->hier_path) ||
-            std::ranges::any_of(fanout->second.front()->bit_routes, &BitRoute::control))
-            return 0;
-        const auto stages = countSyncStages(ff, nullptr);
-        auto* prior = second;
-        for (int i = 2; i < stages; ++i) {
-            if (prior->drives_event_or_primitive)
-                return i;
-            prior = findNextFF(prior);
-            if (!unconditional(prior) || ambiguous_ff_paths_.contains(prior->hier_path))
-                return i;
+        std::unordered_set<const FFNode*> seen{ff};
+        const BitRoute identity{0, ff->width, 0, ff->width, false, true};
+        while (!outputs_.contains(ff) && !ff->drives_event_or_primitive) {
+            const auto fanout = edges_from_.find(ff);
+            if (fanout == edges_from_.end() || fanout->second.size() != 1)
+                break;
+            const auto* edge = fanout->second.front();
+            const auto* next = edge->dest;
+            // A regular graph edge may label a wire assignment as logic.
+            // Require independent expression and bit evidence for every hop.
+            if (!unconditional(next) || next->copied_from != ff || edge->bit_mapping_missing || edge->indexed_write ||
+                edge->control_only || edge->bit_routes.size() != 1 || edge->bit_routes.front() != identity ||
+                (next->domain != ff->domain &&
+                 std::ranges::any_of(
+                     seen, [&](const auto* earlier) { return !sameCaptureDomain(earlier->domain, next->domain); })) ||
+                !seen.insert(next).second)
+                break;
+            ff = next;
         }
-        return stages;
+        return static_cast<int>(seen.size());
     };
+    std::unordered_set<const FFNode*> protectedInputs;
     const auto count = boundaries.size();
     for (const auto& ff : ff_nodes_) {
-        if (ff->input_port.empty())
+        if (ff->input_port.empty() && ff->input_logic_sources.empty())
             continue;
         const int stages = depth(ff.get());
         if (stages < required_stages_)
             continue;
+        if (!ff->input_logic_sources.empty()) {
+            auto& hazard = boundaries.emplace_back();
+            hazard.id = "VIOLATION-PORT-0";
+            hazard.rule = "Ac_cdc02";
+            hazard.relationship = "port_boundary";
+            hazard.category = ViolationCategory::Violation;
+            hazard.severity = Severity::High;
+            hazard.source_signal = ff->input_logic_sources.front();
+            hazard.dest_signal = ff->hier_path;
+            hazard.dest_domain = ff->domain;
+            hazard.path = ff->input_logic_sources;
+            hazard.rationale = "Multiple input ports combine before a synchronizer. A transient can be sampled.";
+            hazard.recommendation = "[Ac_cdc02] Register the combined value before synchronization.";
+            continue;
+        }
+        protectedInputs.insert(ff.get());
         auto& row = boundaries.emplace_back();
         row.id = "INFO-PORT-0";
         row.rule = "Port_sync";
@@ -377,7 +453,9 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         row.relationship = "port_boundary";
         row.sync_stages = stages;
         row.sync_type = flopChainSyncType(stages);
-        row.rationale = "Scalar input reaches an isolated first stage followed by a same-domain copy.";
+        row.rationale = ff->width == 1 ? "Scalar input reaches an isolated first stage followed by a same-domain copy."
+                                       : "Every input bit has an isolated first stage and a same-domain copy. "
+                                         "Independent chains do not establish bus coherence.";
         row.recommendation = "[Port_sync] Confirm the external source timing and pulse duration.";
     }
     for (size_t i = 0; i < count; ++i) {
@@ -394,6 +472,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         const auto source = boundaries[i].source_signal;
         const auto destinations = boundaries[i].path;
         bool allProtected = !destinations.empty();
+        std::string busReceivers;
         for (const auto& path : destinations) {
             const auto it = ff_by_path_.find(path);
             if (it == ff_by_path_.end()) {
@@ -406,8 +485,18 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 allProtected = false;
                 continue;
             }
-            if (ff->input_port == source && depth(ff) >= required_stages_)
-                continue;
+            if (protectedInputs.contains(ff)) {
+                // Other listeners may split a whole-port capture into subranges.
+                auto base = [](std::string_view name) { return name.substr(0, name.rfind('[')); };
+                if (ff->input_port == source || (ff->width > 1 && base(ff->input_port) == base(source))) {
+                    if (ff->width > 1) {
+                        if (!busReceivers.empty())
+                            busReceivers += ", ";
+                        busReceivers += path;
+                    }
+                    continue;
+                }
+            }
             allProtected = false;
             // An explicit asynchronous pair need not separate a third clock.
             if (std::ranges::none_of(destinations, [&](const auto& other) {
@@ -428,8 +517,12 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                             "synchronizer with an isolated first stage.";
             hit.recommendation = "[Port_unsync] Check the input timing contract and synchronize this branch.";
         }
-        if (allProtected) {
-            auto& row = boundaries[i];
+        auto& row = boundaries[i];
+        if (!busReceivers.empty()) {
+            row.rationale +=
+                ". Per-bit chains at " + busReceivers + " do not establish coherent arrival across the bus.";
+            row.recommendation += " Verify bundle skew and the source transition protocol.";
+        } else if (allProtected) {
             row.id = "INFO-PORT-0";
             row.category = ViolationCategory::Info;
             row.severity = Severity::None;

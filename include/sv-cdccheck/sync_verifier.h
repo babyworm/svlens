@@ -74,6 +74,7 @@ private:
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
+    std::string uncopiedLanes(const FFEdge& edge) const;
     std::string partialCopyEvidence(const FFEdge& edge) const;
     void reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const;
     bool sameCaptureDomain(const ClockDomain* a, const ClockDomain* b) const;

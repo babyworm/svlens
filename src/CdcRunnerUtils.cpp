@@ -444,6 +444,13 @@ void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
     // A missing enable or pulse-width contract needs its own review.
     if (c.rule == "Ac_cdc13" || c.rule == "Ac_cdc14" || !c.fifo_review.empty())
         return;
+    if (c.rule == "Bus_coherency")
+        return;
+    if (c.sync_stages && *c.sync_stages >= 2 && c.recommendation.starts_with("[Ac_cdc11]")) {
+        c.recommendation += ". This branch has a local chain. Check whether independent receivers can "
+                            "observe different cycles.";
+        return;
+    }
     if (c.recommendation.find("--declare") != std::string::npos)
         return;
     const std::string kind = suggestedDeclarationKind(c);

@@ -441,8 +441,10 @@ void CrossingDetector::analyze() {
         // proven here, so this hint never downgrades the crossing.
         if (report.category == ViolationCategory::Violation && edge.dest->width > 1) {
             std::string controls;
+            const auto* reset = clock_db_.declaredReset(*edge.dest);
             for (const auto& signal : report.capture_conditions) {
-                if (ClockTreeAnalyzer::isResetName(signal))
+                if (ClockTreeAnalyzer::isResetName(signal) ||
+                    (reset && signal == leafSignalName(edge.dest->async_guard.path)))
                     continue;
                 if (!controls.empty())
                     controls += ", ";

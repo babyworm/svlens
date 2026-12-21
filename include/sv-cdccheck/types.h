@@ -293,8 +293,10 @@ struct FFNode {
     int storage_depth = 0;
     // The sampled value depends on a top input without an intervening FF.
     bool samples_input = false;
-    // Direct scalar top input, before adding the assignment guards.
+    // Unmodified top input or a single input bit, before adding the assignment guards.
     std::string input_port;
+    std::vector<std::string> input_logic_sources; // primary inputs combined before this sample
+    const FFNode* copied_from = nullptr;          // sole unmodified register input, including wire aliases
     bool nonblocking_copy = false; // single unconditional load on an unqualified edge
     // Single memory write indexed by a named signal or one of its slices.
     std::string storage_index;
@@ -469,6 +471,7 @@ struct CrossingReport {
     // register counts its width). Empty when no chain was counted: sync
     // cells, mux-sync data paths, unsynchronized crossings.
     std::optional<int> sync_stages;
+    bool parallel_capture = false; // distinct first-stage bits reach a second capture
     std::string recommendation;
     std::string rule;  // SpyGlass-compatible rule ID, e.g. "Ac_cdc01"
     std::string relationship;   // asynchronous, divided, same_source, logically_exclusive, etc.

@@ -333,7 +333,12 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   `Bus_coherency`, `Port_sync`, `Port_unsync`, and reset receiver groups.
   For these port findings, `source` is the input or bit range and
   `dest` is the first receiving FF. A `Port_sync` record includes
-  `sync_stages` and the chain type.
+  `sync_stages` and the chain type. A full-vector input uses its declared
+  range in `source` and one row per receiving register. An input-side
+  `Ac_cdc02` lists the combining ports in `path`. A partially copied bus
+  can have both a chain record and an unsynchronized `Ac_cdc01` with the
+  same FF endpoints. Read the packed offsets in `rationale` before
+  grouping these records.
 - `relationship` -- one of `asynchronous`, `same_source`, `divided`,
   `physically_exclusive`, `logically_exclusive`, `gated`, or
   `not_applicable` (single-clock records such as `Ac_cdc05` clock-mux

@@ -51,12 +51,23 @@ violations before using this combination in a gate.
   net. A complete release chain does not count as another raw domain.
   A single raw domain still needs an external recovery/removal contract.
   `Reset_duplicate` also flags parallel first stages sharing the reset.
+  For a packed first stage, only lanes reaching the next capture count.
+  Padding and unused bits do not establish parallel chains.
   Blocking or delayed writes cannot establish a release chain.
 * `Port_unsync` identifies each unprotected receiver of an input range
-  shared across independent clocks. `Port_sync` records a direct scalar
-  or single-bit input with an isolated first stage and consecutive
-  unconditional copies. A shared input with only proven branches keeps
-  an informational summary. A mixed-domain `Port_output` is a violation.
+  shared across independent clocks. `Port_sync` records a scalar, a
+  selected bit or a whole packed vector reaching an isolated first
+  stage and consecutive unconditional copies. Simple wire aliases and
+  direct child inputs can preserve the proof. A second driver, an opaque
+  terminal or an early tap prevents it. Vector copies require an exact
+  mapping in packed order. A permutation or partial copy still needs
+  review. The shared-input summary stays at CAUTION for a bus because
+  per-bit synchronization cannot prove coherent arrival. A mixed-domain
+  `Port_output` is a violation.
+* A scalar wire combining two distinct primary inputs with bitwise
+  AND, OR or XOR before a chain can also trigger `Ac_cdc02`. Its `path`
+  lists both inputs. The glitch hazard and an unproven shared input
+  can refer to the same receiver.
 * Multiple launch paths feeding combinational logic before the same
   synchronizer raise `Ac_cdc02` to a violation. A packed reduction can
   join two lanes of one synchronized bus. `Ac_cdc03` gives the first-stage
@@ -66,8 +77,19 @@ violations before using this combination in a gate.
   prefix can leave upper lanes unchanged. The rationale can identify
   these packed offsets while the unprotected transfer remains a violation.
   This partial evidence does not promote a complete bus to synchronized.
+* When an entire register crosses but its only second capture reads a
+  fixed slice, a separate `Ac_cdc01` VIOLATION identifies the packed
+  offsets without a second capture. The chain record describes the
+  copied slice. Check whether synthesis removes the unused lanes before
+  interpreting the structural finding as a functional hazard.
 
 ## Evidence and limits
+
+The general data-flow analysis preserves field positions through a
+conditional between a packed struct and a same-width flat vector when
+both operands are direct names. A partial read keeps every selector bit
+and the corresponding data lanes. Computed operands, resizing and
+other layouts can still contribute conservative dependencies.
 
 * Both modes check whether the next synchronizer stage samples the
   captured bits. A disjoint lane cannot establish a second stage. An

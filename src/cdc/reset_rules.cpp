@@ -821,6 +821,29 @@ bool inputPair(const ResetGraph& graph, const FFNode& second, const std::unorder
            });
 }
 
+// Inverting fixed lanes preserves parallel release exposure. Never
+// count this as an unmodified second stage in the data synchronizer.
+bool fixedXorPair(const ResetGraph& graph, const FFNode& first, const FFNode& second) {
+    auto use = graph.uses.find(&second);
+    if (first.width != second.width || use == graph.uses.end() || !use->second.clockedCopies ||
+        !use->second.asyncHigh || !use->second.resetBits.empty())
+        return false;
+    const auto& capture = use->second.sides[*use->second.asyncHigh != use->second.test.high];
+    if (capture.writes != 1 || !capture.rhs)
+        return false;
+    const auto* op = capture.rhs->as_if<BinaryExpression>();
+    if (!op || op->op != BinaryOperator::BinaryXor)
+        return false;
+    auto matches = [&](const Expression& data, const Expression& mask) {
+        const auto* ref = data.as_if<NamedValueExpression>();
+        const auto* bits = mask.getConstant();
+        return ref && graph.flop(ref->symbol.getHierarchicalPath()) == &first &&
+               data.type->getBitWidth() == static_cast<unsigned>(first.width) && bits && bits->isInteger() &&
+               !bits->hasUnknown() && bits->integer().getBitWidth() == static_cast<unsigned>(first.width);
+    };
+    return matches(op->left(), op->right()) || matches(op->right(), op->left());
+}
+
 // A clock-local register pair can also release its parallel lanes on
 // different cycles. Require a full copy and exclude feedback or a split
 // first stage. Never infer multiple live lanes from register width alone.
@@ -837,9 +860,9 @@ std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const s
             }))
             driven.insert(second);
         if (!first->domain || first->domain != second->domain || first == second || !first->nonblocking_copy ||
-            !second->nonblocking_copy || second->copied_from != first || first->drives_event_or_primitive ||
-            !graph.pins.contains(first) || !graph.pins.contains(second) ||
-            graph.pins.at(first) != graph.pins.at(second)) {
+            first->drives_event_or_primitive || !graph.pins.contains(first) || !graph.pins.contains(second) ||
+            graph.pins.at(first) != graph.pins.at(second) ||
+            (!(second->nonblocking_copy && second->copied_from == first) && !fixedXorPair(graph, *first, *second))) {
             otherUses.insert(first);
             continue;
         }
@@ -966,7 +989,7 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                 // Preserve the separate evidence for incoming CDC chains.
                 for (const auto* bus : group.localBuses) {
                     auto& duplicate = report(reports, "Reset_duplicate", pin.path, *bus, nullptr,
-                                             prefix + "Parallel lanes feed a same-clock register copy and may "
+                                             prefix + "Parallel lanes reach a same-clock register and may "
                                                       "leave reset on different cycles.",
                                              "Check simultaneous release across the receiving lanes.");
                     duplicate.path = {bus->hier_path};

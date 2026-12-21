@@ -55,6 +55,17 @@ class Crossings(PairedCDC):
             join = self.hit(sample, "Reset_duplicate", "C", "rst_n", "wgray")
             self.assertEqual((join["dest_domain"], join["path"]), ("wr_clk", ["top.wgray"]))
             self.hit(sample, "Ac_cdc01", "V", "ws1", "ws2")
+        # XOR with a known mask preserves independent lanes, including
+        # inverted ones. This is reset evidence only.
+        for mask in ("0001", "0011", "0111", "1111", "0101"):
+            with self.subTest(mask=mask):
+                masked = self.run_case(name, [("ws1<=wgray", f"ws1<=wgray ^ 4'b{mask}")])
+                self.sites(masked, "Reset_duplicate", ("C", "rst_n", "rs1"), ("C", "rst_n", "wgray"))
+                self.hit(masked, "Ac_cdc01", "V", "ws1", "ws2")
+        for value in ("wgray ^ wbin", "wgray ^ 4'b00x1", "wgray + 4'b0001", "wgray & 4'b0001"):
+            with self.subTest(value=value):
+                masked = self.run_case(name, [("ws1<=wgray", "ws1<=" + value)])
+                self.sites(masked, "Reset_duplicate", ("C", "rst_n", "rs1"))
         no_copy = [("ws1<=wgray", "ws1<=wbin")]
         self.sites(self.run_case(name, no_copy), "Reset_duplicate", ("C", "rst_n", "rs1"))
         local = [("rs1<=rgray", "rs1<=wbin"), ("rs2<=rs1", "rs2<=wbin")]

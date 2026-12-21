@@ -390,6 +390,10 @@ Defaults: output directory `./connect_reports/`, `--format all`
   an input, the check compares its result width with the port width.
   Equal endpoints joined through a wider wire can still incur an implicit
   extension. The tool reports the padding once for that path.
+- `MULTIPLE_DRIVERS` is an error by default. `--no-check-drivers`
+  (`--conn-no-check-drivers` in `all`) disables this check.
+  `--ignore-nc` excludes matching ports. An internal wire with the
+  same leaf name remains in scope. See the [overlap offsets](schema/connect_report.md).
 - `--check-unread` (`--conn-check-unread` in `all`) enables `UNREAD_OUTPUT`.
   This warning identifies a child output whose direct binding is the sole
   reference to a whole local integral signal in the elaborated hierarchy.

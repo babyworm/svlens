@@ -43,7 +43,9 @@ counts paths before waivers and gated-data filtering.
 
 Combining [SGDC](cli-help.md#sgdc-clock-declarations) with
 `--extended-checks` enables the following checks. Inspect the new
-violations before using this combination in a gate.
+violations before using this combination in a gate. The
+[RTL comparison](benchmarks/spyglass-structural-2026-12-22.md)
+lists the matched sites and the remaining differences.
 
 * `Reset_release` reports a violation per unprotected receiving clock
   when a declared reset reaches independent domains directly. The
@@ -53,6 +55,9 @@ violations before using this combination in a gate.
   `Reset_duplicate` also flags parallel first stages sharing the reset.
   For a packed first stage, only lanes reaching the next capture count.
   Padding and unused bits do not establish parallel chains.
+  This review includes scalar input chains and clock-local parallel
+  copies with the same reset. A fixed XOR inversion can preserve the
+  release risk even when the data no longer forms a simple copy.
   Blocking or delayed writes cannot establish a release chain.
 * `Port_unsync` identifies each unprotected receiver of an input range
   shared across independent clocks. `Port_sync` records a scalar, a
@@ -62,10 +67,15 @@ violations before using this combination in a gate.
   terminal or an early tap prevents it. A later stage can reorder bits
   by concatenating constant slices of the previous register when each
   input bit occurs exactly once. Gaps, overlaps, dynamic indices and
-  operators do not qualify. The shared-input summary stays at CAUTION for a bus because
+  operators do not qualify. For constant slices with a gap or overlap,
+  `lane_evidence` can show how often each input lane was copied.
+  The shared-input summary stays at CAUTION for a bus because
   per-bit synchronization cannot prove coherent arrival. A mixed-domain
   `Port_output` is a violation.
-* A scalar wire combining two distinct primary inputs with bitwise
+* `Port_logic_chain` identifies two register stages after a scalar
+  bitwise AND, OR or XOR involving an input. This INFO record gives
+  no synchronization credit. Check the first stage for glitches.
+  A direct expression or wire combining two distinct primary inputs with bitwise
   AND, OR or XOR before a chain can also trigger `Ac_cdc02`. Its `path`
   lists both inputs. The glitch hazard and an unproven shared input
   can refer to the same receiver.

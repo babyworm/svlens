@@ -29,10 +29,10 @@ flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
 
 ## Paired detection and false-positive checks
 
-Run the CDC pairs and both connectivity suites from a configured build.
+Run the CDC pairs and connectivity suites from a configured build.
 
 ```bash
-ctest --test-dir build -R '^(cdc_pair_|conn_(port|width)_pairs$)' --output-on-failure
+ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|unread)$)' --output-on-failure
 ```
 
 Each [paired](paired/) test starts with an authored RTL example and the SGDC
@@ -46,20 +46,17 @@ The tests use the public CLI and require no commercial tools.
 | [Receivers](paired/receivers.py) | 3 | Reset fanout, independent domains and shared inputs across instances |
 | [Ports](paired/ports.py) | 9 | First-stage exposure, enable, XOR, bus copying and missing lanes |
 
-Of these, 22 examples cover 43 extended-mode differences from the SpyGlass
-comparison with valid setup. The tests check 35 svlens-only sites directly.
-For the eight reference-only sites, five checks follow output aliases to
-internal receivers and one checks the grouped evidence for `bus_logic`.
-The two `Reset_sync04` differences in the clock-swap examples remain open.
-Their controls create and remove parallel receivers explicitly. A passing
-test does not establish agreement on the original reset groups.
+The [structural comparison](../../docs/benchmarks/spyglass-structural-2026-12-22.md)
+started with 43 differences on 22 of these designs. The clock-swap cases
+now require the independent reset receivers. `bus_logic` requires a
+receiver-specific coherency caution. The five output aliases must resolve
+to FFs in the reported paths, even when those paths include other receivers.
 
-The two additional examples, `handshake__req_comb_before` and
-`gray_fifo__gray_one_ff`, guard the bus warning when bit zero has a distinct
-dependency. The upper lanes have no separate protection verdict yet.
-`bus_shift` preserves the conservative warning for permutations. A plain
-two-stage copy must clear the unsafe-branch finding while keeping the
-independent skew review.
+The other two designs, `handshake__req_comb_before` and
+`gray_fifo__gray_one_ff`, require separate evidence for bit zero and the
+upper lanes. Both keep the bus violation. A pure permutation in `bus_shift`
+clears the branch violation while keeping the bus skew review. `bus_drop`
+checks the missing, repeated and single-copy lanes separately.
 
 The [port suite](../test_conn_port_pairs.py) repairs one of 26 findings at
 a time across 28 ports and keeps eight clean bindings in scope. The
@@ -67,6 +64,12 @@ a time across 28 ports and keeps eight clean bindings in scope. The
 seven padding or extension cases and an arithmetic expression. It also
 checks that `all` with an 8 ns SGDC produces the same connectivity report
 as `conn` under both width policies.
+
+The [driver suite](../test_conn_drivers.py) exercises overlapping slices,
+registered outputs, high impedance, parent bindings and port filters.
+The [origin suite](../test_conn_origins.py) follows missing bits upstream.
+The [unread suite](../test_conn_unread.py) checks optional whole-signal
+warnings with readers, open bindings and assertion-only readers.
 
 The [OpenTitan SPI test](../../bench/opentitan/cdc_audit/test_spi_paths.py)
 uses a [prepared checkout](../../bench/opentitan/README.md) and skips with

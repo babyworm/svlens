@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,18 +8,18 @@ import audit
 
 class TimingReview(unittest.TestCase):
     def setUp(self):
-        self.row = dict(id="CAUTION-1", source="a", dest="b", source_domain="src",
+        self.row = dict(id="CAUTION-1", category="CAUTION", source="a", dest="b", source_domain="src",
                         dest_domain="dst", relationship="divided", rule="Ac_cdc01",
                         sdc_multicycle_setup_cycles=None, sdc_multicycle_hold_cycles=None,
                         sdc_multicycle_start_referenced=False, sdc_multicycle_ambiguous=False,
                         sdc_false_path=False)
         self.header = "source_domain\tdest_domain\toffset_ps\treason\n"
 
-    def phases(self, body):
+    def phases(self, body, rows=None):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "phases.tsv"
             path.write_text(self.header + body)
-            return audit.read_phases(path, [self.row])
+            return audit.read_phases(path, rows or [self.row])
 
     def test_offset(self):
         for delta in ("0", "-90", "+50"):
@@ -41,6 +42,126 @@ class TimingReview(unittest.TestCase):
             row = dict(self.row, sdc_multicycle_setup_cycles=setup, sdc_multicycle_hold_cycles=hold,
                        sdc_multicycle_ambiguous=ambiguous)
             self.assertIn(expected, audit.timing(row, phases)["review"])
+
+    def native(self):
+        phase = dict(id="CLK-1", source_domain="src", dest_domain="dst",
+                     source_edge="negedge", dest_edge="posedge", offset_ps=0,
+                     owner="STA", date="2026-12-21", reason="test mode")
+        return dict(self.row, source_edge="negedge", dest_edge="posedge", clock_phase=phase)
+
+    def test_native_phase_and_exception_edges(self):
+        row = dict(self.native(), sdc_multicycle_setup_cycles=2, sdc_multicycle_hold_cycles=1,
+                   sdc_multicycle_setup_reference="start", sdc_multicycle_hold_reference="end",
+                   timing_review=["check setup", "check hold"])
+        reverse = dict(self.row, source_domain="dst", dest_domain="src",
+                       source_edge="posedge", dest_edge="negedge")
+        phases = audit.read_phases(None, [row, dict(row, id="CAUTION-2"), reverse])
+        result = audit.timing(row, phases)
+        self.assertEqual((result["offset_ps"], result["phase_reason"]), (0, "test mode"))
+        self.assertEqual((result["phase_id"], result["phase_owner"], result["phase_date"]),
+                         ("CLK-1", "STA", "2026-12-21"))
+        self.assertEqual((result["source_edge"], result["dest_edge"]), ("negedge", "posedge"))
+        self.assertEqual((result["setup_reference"], result["hold_reference"]), ("start", "end"))
+        self.assertIn("check hold", result["timing_review"])
+        self.assertIn("scope", result["review"])
+        self.assertIsNone(audit.timing(reverse, phases)["offset_ps"])
+
+    def test_separate_edges_and_legacy_tsv(self):
+        native = self.native()
+        other = dict(native, source_edge="posedge", clock_phase=None, sdc_multicycle_setup_cycles=3,
+                     sdc_multicycle_setup_reference="unspecified", sdc_multicycle_hold_reference=None)
+        phases = audit.read_phases(None, [native, other])
+        result = audit.timing(other, phases)
+        self.assertIsNone(result["offset_ps"])
+        self.assertEqual(result["setup_reference"], "unspecified")
+        self.assertIsNone(result["hold_reference"])
+        self.assertIn("unpaired", result["review"])
+        legacy = self.phases("src\tdst\t-10\tmode A", [other])
+        self.assertEqual(audit.timing(other, legacy)["offset_ps"], -10)
+
+    def test_no_ambiguous_or_conflicting_offsets(self):
+        native = self.native()
+        phase = native["clock_phase"]
+        assert isinstance(phase, dict)
+        opposite = dict(self.row, source_edge="posedge", dest_edge="posedge")
+        for rows in ([native], [opposite, dict(opposite, source_edge="negedge")]):
+            with self.assertRaises(ValueError):
+                self.phases("src\tdst\t0\tsame", rows)
+        for changes in (dict(dest_edge="negedge"), dict(offset_ps=2), dict(id="CLK-2")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                audit.read_phases(None, [native, dict(native, clock_phase=dict(phase, **changes))])
+        with self.assertRaises(ValueError):
+            audit.read_phases(None, [native, dict(native, clock_phase=None)])
+        with self.assertRaises(ValueError):
+            audit.read_phases(None, [native, dict(opposite, clock_phase=dict(phase, source_edge="posedge"))])
+
+    def test_templates_group_by_directed_edges(self):
+        a = dict(self.row, source_edge="posedge", dest_edge="posedge")
+        b = dict(a, dest_edge="negedge")
+        c = dict(a, source_domain="dst", dest_domain="src")
+        rows = [a, c, b, b, self.native()]
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            audit.clock_templates(out, rows)
+            text = (out / "clock-phases.yaml.txt").read_text()
+            self.assertTrue(all(line.startswith("#") for line in text.splitlines()))
+            self.assertEqual(text.count("kind: divided-clock"), 3)
+            self.assertLess(text.index('dest_edge: "negedge"'), text.index('dest_edge: "posedge"'))
+            self.assertIn("CLK-1", text)
+            self.assertNotIn("offset_ps: 0", text)
+            audit.clock_templates(out, [self.row])
+            legacy = (out / "clock-phases.yaml.txt").read_text()
+            self.assertNotIn("posedge", legacy)
+            self.assertNotIn("negedge", legacy)
+
+    def load(self, report):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            path.write_text(json.dumps(report))
+            return audit.load(path)
+
+    def test_schema_requires_edges_and_exact_pair_totals(self):
+        row = self.native()
+        rows = [row, dict(row, source="a2"), dict(row, source="a3", category="INFO")]
+        pair = dict(source_domain="src", dest_domain="dst", source_edge="negedge",
+                    dest_edge="posedge", cautions=2, phase_id="CLK-1")
+        report = dict(version="1.6", crossings=rows, divided_clock_pairs=[pair])
+        self.assertEqual(self.load(report), rows[:2])
+        for pairs in (None, [], [pair, pair], [dict(pair, cautions=1)], [dict(pair, phase_id=None)],
+                      [dict(pair, dest_edge="negedge")], [pair, dict(pair, source_domain="other")]):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                self.load(dict(report, divided_clock_pairs=pairs))
+        for version in ("1.4", "1.5"):
+            self.assertEqual(self.load(dict(version=version, crossings=[self.row])), [self.row])
+        with self.assertRaises(ValueError):
+            self.load(dict(report, version="unknown"))
+        for edge in ("", None, "rising"):
+            invalid = dict(self.row, source_edge=edge, dest_edge="posedge")
+            invalid_pair = dict(pair, source_edge=edge, cautions=1, phase_id=None)
+            with self.subTest(edge=edge), self.assertRaises(ValueError):
+                self.load(dict(report, crossings=[invalid], divided_clock_pairs=[invalid_pair]))
+        with self.assertRaises(ValueError):
+            self.load(dict(report, crossings=[self.row], divided_clock_pairs=[]))
+        plain = dict(report, crossings=[dict(row, clock_phase=None)],
+                     divided_clock_pairs=[dict(pair, cautions=1, phase_id=None)])
+        self.assertEqual(len(self.load(plain)), 1)
+        missing_id = dict(pair, cautions=1)
+        del missing_id["phase_id"]
+        with self.assertRaises(ValueError):
+            self.load(dict(plain, divided_clock_pairs=[missing_id]))
+
+    def test_divided_reports_must_agree_before_offsets(self):
+        row = self.native()
+        phase = row["clock_phase"]
+        assert isinstance(phase, dict)
+        before = [row, dict(row, source="a2")]
+        after = [dict(before[1], id="CAUTION-8"), row]
+        self.assertEqual(audit.checked_divided(before, after), before)
+        for change in (dict(dest="c"), dict(relationship="asynchronous"), dict(rule="Ac_cdc03"),
+                       dict(dest_edge="negedge"), dict(source_domain="another"), dict(clock_phase=None),
+                       dict(clock_phase=dict(phase, offset_ps=-50)), dict(clock_phase=dict(phase, reason="other"))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audit.checked_divided(before, [after[0], dict(row, **change)])
 
 
 if __name__ == "__main__":

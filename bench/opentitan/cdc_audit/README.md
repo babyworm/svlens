@@ -112,15 +112,45 @@ and 2 unclassified. The example leaves 2,049, changing only asynchronous
   reset release in prim_sync_reqack.sv lines 72–101 and 153–156. Depth
   is a graph property. It does not measure elapsed cycles.
 
-## Optional phase review
+## Divided-clock review
 
-Pass `--phases FILE` to audit.py for one operating mode at a time. Use a
-tab-separated header `source_domain`, `dest_domain`, `offset_ps`, `reason`.
-Use exact directed domain names from timing.tsv. Give the phase of the
-reference capture edge minus the reference launch edge in signed integer
-picoseconds, and identify the mode, edges, waveform and source in the reason.
-Duplicate pairs, unknown pairs, empty reasons and malformed offsets fail.
-The offset is recorded once per matching row. A single reference offset
-cannot describe every edge of divided clocks. A conflicting or unpaired MCP
-takes priority in the review instructions. This optional file is consumed
-only by the audit script. It has no effect on svlens severity or exit codes.
+Before applying TSV offsets or writing review files, the audit compares
+the divided CAUTIONs in both reports by signal endpoints, rule, directed
+domains, edges and full native phase declaration. Row order and finding
+IDs can change. In schema 1.6 each report must supply both sampling edges
+and exactly one `divided_clock_pairs` entry per group. Its `cautions` count
+and `phase_id` (null when absent) must agree with the individual crossings.
+Schemas 1.4 and 1.5 can omit edges and the group table.
+
+`clock-phases.yaml.txt` groups the 1,501 divided CAUTION rows from the
+first JSON input by directed domain pair and both clock edges, largest
+groups first. The pinned design has 15 groups. Both clocks use rising
+edges in 1,499 rows. Two rows have opposite edges, one in each direction.
+Four of the 1,501 rows describe request/acknowledge port boundaries.
+These identify clock domains without establishing an internal FF path.
+Older reports leave missing edges blank.
+`summary.json` records `clock_groups` and `disabled_clock_templates`.
+
+Every line in the template is commented. For one operating mode at a time,
+verify both edges and the waveform in STA. Fill in the signed integer
+`offset_ps` (reference capture edge minus reference launch edge), reason,
+owner and date. Copy only reviewed `kind: divided-clock` entries into
+the same `declarations` list as other `--declare` entries. Use unique IDs.
+Regenerate the first report with the phase declarations alone and the
+second with the same phases plus the supplied signal declarations.
+One reference offset cannot describe every edge of divided clocks.
+
+`timing.tsv` retains both edges and the native `clock_phase` ID, offset,
+reason, owner and date. A group already declared in the first report gets
+a comment in place of a duplicate proposal. Inconsistent declarations
+within a group or a phase ID shared across groups fail the audit.
+`setup_reference` and `hold_reference` preserve separate MCP references
+including `unspecified`. Missing references stay blank. `timing_review`
+lists the native checks. Conflicting or unpaired exceptions take priority
+in the review instructions. Phase annotations leave severity unchanged.
+
+For older inputs, `audit.py --phases FILE` accepts a tab-separated header
+`source_domain`, `dest_domain`, `offset_ps`, `reason`. Use exact directed
+names from `timing.tsv` and identify the mode, edges, waveform and source
+in the reason. Unknown, duplicate, already declared or multi-edge pairs,
+empty reasons and malformed offsets fail. This TSV affects the audit only.

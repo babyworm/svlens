@@ -36,8 +36,13 @@ def write_table(path, rows):
 
 def load(path):
     with path.open() as stream:
-        rows = json.load(stream)["crossings"]
-    return [x for x in rows if x["category"] in ("VIOLATION", "CAUTION")]
+        report = json.load(stream)
+    rows = [x for x in report["crossings"] if x["category"] in ("VIOLATION", "CAUTION")]
+    if report.get("version") == "1.6":
+        check_clock_pairs(divided_cautions(rows), report.get("divided_clock_pairs"))
+    elif report.get("version") not in ("1.4", "1.5"):
+        raise ValueError(f"Unsupported CDC report version in {path}")
+    return rows
 
 
 def index(rows, category, expected):
@@ -77,31 +82,83 @@ def review(x, added):
                 incomplete=incomplete, review=("Resolve bit mapping first. " if incomplete else "") + task)
 
 
-def clock_pair(x):
-    return x["source_domain"], x["dest_domain"]
+CLOCK_FIELDS = ("source_domain", "dest_domain", "source_edge", "dest_edge")
 
 
-def read_phases(path, divided):
+def clock_key(x):
+    return tuple(x.get(k, "") for k in CLOCK_FIELDS)
+
+
+def divided_cautions(rows):
+    return [x for x in rows if x["category"] == "CAUTION" and x["relationship"] == "divided"]
+
+
+def checked_divided(base, declared):
+    # Row IDs may change when signal declarations lower unrelated findings.
+    def evidence(rows):
+        return {key(x): (x["rule"], clock_key(x), x.get("clock_phase")) for x in rows}
+
+    divided = divided_cautions(base)
+    if evidence(divided) != evidence(divided_cautions(declared)):
+        raise ValueError("Divided crossings, clock edges or native phases differ between reports")
+    return divided
+
+
+def check_clock_pairs(divided, pairs):
+    phases = read_phases(None, divided, require_edges=True)
+    counts = Counter(map(clock_key, divided))
+    if not isinstance(pairs, list) or len(pairs) != len(counts):
+        raise ValueError("Missing or inconsistent divided_clock_pairs")
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("Expected an object in divided_clock_pairs")
+        group = clock_key(pair)
+        if (type(pair.get("cautions")) is not int or pair["cautions"] != counts.pop(group, None) or
+                "phase_id" not in pair or pair["phase_id"] != (phases[group] or {}).get("id")):
+            raise ValueError(f"Divided clock counts or phase ID disagree with crossings for {group}")
+
+
+def read_phases(path, divided, require_edges=False):
+    known, phases, ids = {}, {}, {}
+    for x in divided:
+        group = clock_key(x)
+        native = x.get("clock_phase")
+        if any(not isinstance(domain, str) or not domain.strip() for domain in group[:2]):
+            raise ValueError(f"Invalid divided clock domains {group}")
+        if require_edges or native is not None or "source_edge" in x or "dest_edge" in x:
+            if any(edge not in ("posedge", "negedge") for edge in group[2:]):
+                raise ValueError(f"Invalid divided clock edges {group}")
+        known.setdefault(group[:2], set()).add(group)
+        if native is not None:
+            if (not isinstance(native, dict) or clock_key(native) != group or type(native.get("offset_ps")) is not int or
+                    not native.get("id") or not (native.get("reason") or "").strip()):
+                raise ValueError(f"Invalid native clock phase for {group}")
+            if ids.setdefault(native["id"], group) != group:
+                raise ValueError(f"Duplicate clock phase id {native['id']}")
+        if phases.setdefault(group, native) != native:
+            raise ValueError(f"Inconsistent native clock phases for {group}")
     if path is None:
-        return {}
-    known = set(map(clock_pair, divided))
-    phases = {}
+        return phases
     with path.open() as stream:
         rows = csv.DictReader(stream, delimiter="\t")
         if rows.fieldnames != ["source_domain", "dest_domain", "offset_ps", "reason"]:
             raise ValueError("Expected source_domain, dest_domain, offset_ps and reason columns")
         for row in rows:
-            pair = clock_pair(row)
-            if pair not in known or pair in phases:
-                raise ValueError(f"Unknown or duplicate divided clock pair {pair}")
+            pair = clock_key(row)[:2]
+            if pair not in known or len(known[pair]) != 1:
+                raise ValueError(f"Unknown or ambiguous divided clock pair {pair}")
+            group, = known[pair]
+            if phases[group] is not None:
+                raise ValueError(f"Duplicate divided clock phase for {group}")
             if None in row or not (row["reason"] or "").strip() or not re.fullmatch(r"[+-]?[0-9]+", row["offset_ps"] or ""):
                 raise ValueError(f"Provide a signed integer offset in ps and a reason for {pair}")
-            phases[pair] = (int(row["offset_ps"]), row["reason"].strip())
+            phases[group] = dict(offset_ps=int(row["offset_ps"]), reason=row["reason"].strip())
     return phases
 
 
 def timing(x, phases) -> dict:
-    offset, reason = phases.get(clock_pair(x), (None, ""))
+    phase = phases.get(clock_key(x)) or {}
+    offset = phase.get("offset_ps")
     setup = x["sdc_multicycle_setup_cycles"]
     hold = x["sdc_multicycle_hold_cycles"]
     if x["sdc_multicycle_ambiguous"]:
@@ -114,9 +171,32 @@ def timing(x, phases) -> dict:
         action = "Compare the declared phase against STA waveforms and verify both timing checks"
     else:
         action = "Check waveform, phase, enable alignment and both timing checks in STA"
-    return dict(endpoint(x), offset_ps=offset, phase_reason=reason, setup=setup, hold=hold,
-                start=x["sdc_multicycle_start_referenced"],
+    return dict(endpoint(x), source_edge=x.get("source_edge"), dest_edge=x.get("dest_edge"),
+                offset_ps=offset, phase_reason=phase.get("reason", ""), phase_id=phase.get("id"),
+                phase_owner=phase.get("owner"), phase_date=phase.get("date"), setup=setup, hold=hold,
+                setup_reference=x.get("sdc_multicycle_setup_reference"),
+                hold_reference=x.get("sdc_multicycle_hold_reference"),
+                timing_review=" | ".join(x.get("timing_review") or []),
+                start=x.get("sdc_multicycle_start_referenced"),
                 false_path=x["sdc_false_path"], review=action)
+
+
+def clock_templates(out, rows):
+    groups = Counter(map(clock_key, rows))
+    declared = {clock_key(x): x["clock_phase"]["id"] for x in rows if x.get("clock_phase")}
+    with (out / "clock-phases.yaml.txt").open("w") as stream:
+        print("# Verify both edges, waveform and mode before completing any entry.", file=stream)
+        print("# declarations:", file=stream)
+        for n, (group, count) in enumerate(sorted(groups.items(), key=lambda item: (-item[1], item[0])), 1):
+            if group in declared:
+                print(f"#   # {count} CAUTION rows for {json.dumps(group)} already have "
+                      f"phase {json.dumps(declared[group])}", file=stream)
+                continue
+            print(f"#   - id: CLOCK-REVIEW-{n:04}  # {count} CAUTION rows\n#     kind: divided-clock", file=stream)
+            for field, value in zip(CLOCK_FIELDS, group):
+                print(f"#     {field}: {json.dumps(value)}", file=stream)
+            print('#     offset_ps:  # signed integer ps\n#     reason: ""\n#     owner: ""\n#     date: ""', file=stream)
+    return len(groups) - len(declared)
 
 
 def templates(out, rows):
@@ -159,7 +239,7 @@ def main():
              if k in added or (x["fifo_structure"] or {}).get("role") in ("read_pointer", "write_pointer")]
     if len(joins) != 93:
         raise ValueError("Pointer population changed")
-    divided = [x for x in cautions.values() if x["relationship"] == "divided"]
+    divided = checked_divided(base, declared)
     phases = read_phases(args.phases, divided)
     write_table(out / "joins.tsv", joins)
     write_table(out / "timing.tsv", [timing(x, phases) for x in divided])
@@ -178,6 +258,8 @@ def main():
         "join_roles": Counter(x["role"] for x in joins),
         "incomplete_joins": sum(1 for x in joins if x["incomplete"]),
         "disabled_templates": templates(out, violations.values()),
+        "clock_groups": len(phases),
+        "disabled_clock_templates": clock_templates(out, divided),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 

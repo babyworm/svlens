@@ -80,18 +80,32 @@ def check(path):
         raise ValueError(f"Incomplete endpoint matrix: {totals}")
     # A renamed ACK or wake receiver must not make all its negative checks pass.
     unseen = {dest for _, dest in expected}
+    # With the filter bypass disabled, the state FF only appears as a
+    # source. Its input filter still captures the SPI output enable.
+    wake = "top_earlgrey.u_pinmux_aon.u_usbdev_aon_wake."
+    csb = "top_earlgrey.u_spi_host0.u_spi_core.u_fsm.gen_csb_gen[0].csb_q"
+    expected[csb, wake + "astate_q"] = "blocked"
+    for name in ("stored_value_q", "stored_vector_q"):
+        expected[csb, wake + "filter_activity." + name] = "filter"
     actual = defaultdict(list)
     with path.open() as stream:
         for row in json.load(stream)["crossings"]:
             pair = row["source"], row["dest"]
             unseen.discard(row["dest"])
+            if row["source"] == wake + "astate_q":
+                unseen.discard(row["source"])
             if pair in expected:
                 actual[pair].append((row["rule"], row["category"], row["relationship"]))
     if unseen:
         raise SystemExit(f"Missing receivers in this design: {sorted(unseen)}")
     failures = Counter()
     for pair, group in expected.items():
-        wanted = [] if group in ("unrelated", "wake") else [("Ac_cdc01", "CAUTION", "divided")]
+        if group == "filter":
+            wanted = [("Ac_cdc01", "VIOLATION", "asynchronous")]
+        elif group in ("review", "unknown"):
+            wanted = [("Ac_cdc01", "CAUTION", "divided")]
+        else:
+            wanted = []
         if actual[pair] != wanted:
             if failures[group] < 3:
                 print(f"{group}: {pair[0]} -> {pair[1]} expected {wanted}, got {actual[pair]}")

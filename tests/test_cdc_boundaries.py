@@ -562,6 +562,49 @@ assign y={a,c};
             self.assertFalse([r for r in rows if r["rule"] == "Port_sync"])
             self.assertTrue([r for r in rows if r["rule"] == "Port_unsync" and r["dest"] == "top.b"])
 
+    def test_child_filter_bypass_depends_on_the_actual_enable(self):
+        leaf = """
+module sample_filter(input wire clk, active, incoming, output wire filtered);
+    logic stored;
+    always_ff @(posedge clk) stored <= incoming;
+    assign filtered = active ? stored : incoming;
+endmodule
+"""
+        body = """
+logic tx, rx;
+wire f;
+always_ff @(posedge clk_a) tx <= d[0];
+sample_filter dut(clk_b, ACTIVE, tx, f);
+always_ff @(posedge clk_b) rx <= f;
+assign y = {rx, f};
+"""
+        def paths(select, module=leaf, extra="", extended=False):
+            rtl = body.replace("ACTIVE", select).replace("rx <= f;", "rx <= f" + extra + ";")
+            rows = self.report(rtl, extra=module, extended=extended)["crossings"]
+            return {r["dest"] for r in rows if r["source"] == "top.tx" and r["rule"] == "Ac_cdc01"}
+
+        for extended in (False, True):
+            with self.subTest(extended=extended):
+                self.assertEqual(paths("1'b1", extended=extended), {"top.dut.stored"})
+                for select in ("1'b0", "1'bx", "1'bz", "sel"):
+                    self.assertIn("top.rx", paths(select, extended=extended))
+                self.assertIn("top.rx", paths("1'b1", extra=" ^ tx", extended=extended))
+                swapped = leaf.replace("stored : incoming", "incoming : stored")
+                self.assertEqual(paths("1'b0", swapped, extended=extended), {"top.dut.stored"})
+                self.assertIn("top.rx", paths("1'b1", swapped, extended=extended))
+                contested = leaf.replace("logic stored;", "logic stored; assign active = incoming;")
+                self.assertIn("top.rx", paths("1'b1", contested, extended=extended))
+
+        # Two instances of the same definition must use their own binding.
+        pair = body.replace("ACTIVE", "1'b1").replace(
+            "assign y = {rx, f};",
+            "wire g; logic other; sample_filter alt(clk_b, 1'b0, tx, g); "
+            "always_ff @(posedge clk_b) other <= g; assign y = {rx, other};")
+        rows = self.report(pair, extra=leaf)["crossings"]
+        sinks = {r["dest"] for r in rows if r["source"] == "top.tx" and r["rule"] == "Ac_cdc01"}
+        self.assertIn("top.other", sinks)
+        self.assertNotIn("top.rx", sinks)
+
     def test_sgdc_partial_bus_copy_keeps_unsafe_lanes_blocking(self):
         body = """
 logic [3:0] tx, rx, n;

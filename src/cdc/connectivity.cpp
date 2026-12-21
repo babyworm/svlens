@@ -1942,6 +1942,25 @@ struct WriteConditions {
     }
 };
 
+// A child input wired to a literal can disable a bypass around a
+// register. Resolve the actual on this instance, never on the definition.
+const slang::ast::Expression* tiedMuxArm(const slang::ast::Expression& expr, const InstanceFacts& facts) {
+    using namespace slang::ast;
+    const auto* mux = expr.as_if<ConditionalExpression>();
+    if (!mux || mux->conditions.size() != 1 || mux->conditions.front().pattern)
+        return nullptr;
+    const auto* pin = mux->conditions.front().expr->as_if<NamedValueExpression>();
+    if (!pin || widthOf(*pin) != 1 || facts.drivers.contains(&pin->symbol) || facts.opaque.contains(&pin->symbol))
+        return nullptr;
+    const auto binding = facts.inputs.find(&pin->symbol);
+    if (binding == facts.inputs.end())
+        return nullptr;
+    const auto* bit = binding->second->unwrapImplicitConversions().as_if<IntegerLiteral>();
+    if (!bit || bit->isDeclaredUnsized || widthOf(*bit) != 1 || bit->getValue().hasUnknown())
+        return nullptr;
+    return bit->getValue().countOnes() ? &mux->left() : &mux->right();
+}
+
 const InstanceFacts& factsOf(InstanceFactsCache& cache, const slang::ast::InstanceSymbol& inst) {
     auto it = cache.find(&inst);
     if (it == cache.end())
@@ -2273,6 +2292,8 @@ private:
                     const auto* selected = write_ && frame.path == write_->root.path && !driver->block && !driver->logic
                                                ? write_->simplify(*driver->value)
                                                : nullptr;
+                    if (!selected && frame.parent && !driver->block && !driver->logic)
+                        selected = tiedMuxArm(*driver->value, facts);
                     if (selected) {
                         routeReads(*driver->value, value_bits, {target, driver->exact, false, {}, true}, push);
                         routeReads(*selected, value_bits, {target, driver->exact}, push);

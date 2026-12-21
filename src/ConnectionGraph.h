@@ -176,6 +176,7 @@ struct ConnectionGraph {
     std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal port or register input bits
     // Receiving port -> local wire -> proven holes in the wire's own ordinal space.
     std::unordered_map<std::string, std::map<std::string, std::vector<BitRange>>> undrivenOrigins;
+    std::unordered_set<std::string> directInputGaps; // all missing bits originate on the actual wires
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero

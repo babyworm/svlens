@@ -3839,11 +3839,15 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         const auto offset = std::abs(load.portRight.value_or(load.wire.right) - load.wire.right);
         if (offset + load.width() > load.port.width)
             return;
+        const auto& origins = it->second.origins;
+        bool direct = !capture && load.kind == ConnectionKind::Direct && !load.implicitExtension() && !origins.empty();
         std::vector<BitRange> missing;
         for (uint32_t bit = 0; bit < load.width(); ++bit) {
             const auto ordinal = offset + bit;
             if (mask[start + bit] || (load.kind == ConnectionKind::Approximate && possible.at(load.actual)[ordinal]))
                 continue;
+            if (direct && origins[start + bit].wire != it->first)
+                direct = false;
             if (missing.empty() || missing.back().high + 1 != ordinal)
                 missing.push_back({ordinal, ordinal});
             else
@@ -3855,8 +3859,13 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             missing.back().high = load.port.width - 1;
         const auto path = load.port.fullPath();
         auto& ranges = graph_.undrivenBits[path];
+        // One upstream or uncertain operand disqualifies the whole binding,
+        // independent of the order in which a concatenation was visited.
+        if (!direct)
+            graph_.directInputGaps.erase(path);
+        else if (ranges.empty())
+            graph_.directInputGaps.insert(path);
         ranges.insert(ranges.end(), missing.begin(), missing.end());
-        const auto& origins = it->second.origins;
         if (!localReads_.empty() && !origins.empty()) {
             for (uint32_t bit = 0; bit < load.width(); ++bit)
                 localReads_.erase(origins[start + bit].wire);

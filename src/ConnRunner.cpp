@@ -43,6 +43,7 @@ void connect::printConnUsage() {
         "  --no-check-dangling     Disable dangling output checking\n"
         "  --no-check-undriven     Disable undriven input checking\n\n"
         "Optional checks (off by default):\n"
+        "  --warn-partial-inputs   Warn on partial input gaps proven local to the binding\n"
         "  --strict-width          Report every width mismatch as ERROR, including sign and zero extension\n"
         "  --check-undriven-nets   Report undriven local wire bits read by continuous assignments\n"
         "  --check-unread          Warn on child outputs connected to unread local signals\n"
@@ -257,6 +258,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.checkDrivers, false);
         } else if (arg == "--no-check-width") {
             flag(opts.checkWidth, false);
+        } else if (arg == "--warn-partial-inputs") {
+            flag(opts.warnPartialInputs, true);
         } else if (arg == "--strict-width") {
             flag(opts.strictWidth, true);
         } else if (arg == "--no-check-type") {
@@ -320,6 +323,10 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
         return false;
     }
 
+    if (opts.warnPartialInputs && !opts.checkUndriven) {
+        printConnError("--warn-partial-inputs conflicts with --no-check-undriven");
+        return false;
+    }
     if (opts.strictWidth && !opts.checkWidth) {
         printConnError("--strict-width conflicts with --no-check-width");
         return false;

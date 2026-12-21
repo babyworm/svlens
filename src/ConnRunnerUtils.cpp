@@ -142,6 +142,18 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
             issues.push_back(std::move(issue));
         }
     }
+    if (opts.warnPartialInputs) {
+        for (auto& issue : issues) {
+            if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+                continue;
+            const auto path = issue.port.fullPath();
+            if (!graph.directInputGaps.contains(path))
+                continue;
+            const auto& gaps = graph.undrivenBits.at(path);
+            if (gaps.size() > 1 || (!gaps.empty() && gaps.front().width() < issue.port.width))
+                issue.severity = Issue::Severity::WARN;
+        }
+    }
     if (opts.strictWidth) {
         for (auto& issue : issues)
             if (issue.type == Issue::Type::WIDTH_MISMATCH)

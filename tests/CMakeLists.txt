@@ -207,6 +207,8 @@ add_test(NAME conn_width_pairs
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_width_pairs.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_driver_pairs
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_drivers.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_partial_inputs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_partial_inputs.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_origins
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_origins.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_unread

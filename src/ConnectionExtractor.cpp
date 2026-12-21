@@ -2834,7 +2834,7 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
                     if (auto range = resolveWireRange(lhs, scopePath, lhs.type->getBitWidth()))
                         recordDrive(namedBaseSymbol(lhs), *range);
                 } else {
-                    recordGuardedOutputs(body);
+                    recordGuardedOutputs(body, /*nonblocking=*/true);
                 }
             }
             auto captures =
@@ -2870,6 +2870,8 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
             std::unordered_set<const slang::ast::Symbol*> loopVars;
             scanClockedArrayWrites(block.getBody(), loopVars, /*inResetBranch=*/false);
         } else if (isComb) {
+            if (block.procedureKind == ProceduralBlockKind::AlwaysComb)
+                recordGuardedOutputs(block.getBody(), /*nonblocking=*/false);
             // Mark array element-select reads on assignment RHS sides
             // throughout the combinational body.
             collectArrayCombReadsInStatement(block.getBody());
@@ -3660,22 +3662,23 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
 
 // A write must reach the same declaration on both sides of every
 // conditional. Multiple updates or a missing branch are inconclusive.
-ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt) const {
+ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt,
+                                                                  bool nonblocking) const {
     using namespace slang::ast;
     if (stmt.kind == StatementKind::Block)
-        return guaranteedWrites(stmt.as<BlockStatement>().body);
+        return guaranteedWrites(stmt.as<BlockStatement>().body, nonblocking);
     if (stmt.kind == StatementKind::Conditional) {
         const auto& branch = stmt.as<ConditionalStatement>();
         if (!branch.ifFalse)
             return {};
-        auto yes = guaranteedWrites(branch.ifTrue);
-        const auto no = guaranteedWrites(*branch.ifFalse);
+        auto yes = guaranteedWrites(branch.ifTrue, nonblocking);
+        const auto no = guaranteedWrites(*branch.ifFalse, nonblocking);
         std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
         return yes;
     }
     Writes result;
     auto add = [&](const Statement& leaf) {
-        const auto* copy = singleAssignment(leaf, true);
+        const auto* copy = singleAssignment(leaf, nonblocking);
         return copy && copy->left().kind == ExpressionKind::NamedValue && definiteDrive(copy->right()) &&
                result.insert(namedBaseSymbol(copy->left())).second;
     };
@@ -3688,9 +3691,9 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
     return result;
 }
 
-void ConnectionExtractor::recordGuardedOutputs(const slang::ast::Statement& body) {
+void ConnectionExtractor::recordGuardedOutputs(const slang::ast::Statement& body, bool nonblocking) {
     using namespace slang::ast;
-    for (const auto* symbol : guaranteedWrites(body)) {
+    for (const auto* symbol : guaranteedWrites(body, nonblocking)) {
         if (symbol->kind != SymbolKind::Variable)
             continue;
         const auto& variable = symbol->as<ValueSymbol>();
@@ -3945,7 +3948,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         },
         [&](auto& v, const ProceduralBlockSymbol& block) {
             if (checkPartialInputs_ && block.getBody().kind == StatementKind::Timed) {
-                for (const auto* reg : guaranteedWrites(block.getBody().as<TimedStatement>().stmt)) {
+                for (const auto* reg : guaranteedWrites(block.getBody().as<TimedStatement>().stmt, true)) {
                     auto it = driven.find(reg);
                     if (it != driven.end())
                         it->second.proven.assign(it->second.writers.size(), true);

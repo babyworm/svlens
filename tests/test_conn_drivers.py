@@ -22,6 +22,26 @@ class Drivers(unittest.TestCase):
                 self.check(rtl.replace("else q <= d;", update), {})
         self.check(rtl.replace("b, shared", "4'bz, shared"), {})
 
+    def test_combinational_mux_overlap(self):
+        rtl = (Path(__file__).parent / "conn/paired/guarded_muxes.sv").read_text()
+        for combined in (False, True):
+            self.check(rtl, {"top.clash": [(2, 3)]}, combined=combined)
+        for update in ("", "else q = 'z;", "else q = 'x;", "else begin q = ~d; q = 'z; end"):
+            with self.subTest(update=update):
+                self.check(rtl.replace("else q = ~d;", update), {})
+        self.check(rtl.replace("b, clash[5:2]", "4'bz, clash[5:2]"), {})
+
+        # A conflict proof must not change the grade of a separate input gap.
+        gap = rtl.split("module top")[0] + """
+            module sink(input wire [7:0] data, output wire y); assign y = ^data; endmodule
+            module top(input wire clk, sel, input wire [3:0] a, output wire q);
+              wire [7:0] x;
+              mux4 m(sel, a, x[3:0]);
+              sink v(x, q);
+            endmodule"""
+        issue, = self.check(gap, {}, warn_partial=True)
+        self.assertEqual((issue["type"], issue["port"], issue["severity"]), ("UNDRIVEN_INPUT", "top.v.data", "ERROR"))
+
     def test_ignore_nc_only_excludes_ports(self):
         rtl = """module tx(input wire a, b, output wire unused);
             assign unused = a;
@@ -92,7 +112,7 @@ class Drivers(unittest.TestCase):
             endmodule""".replace("LOWER", slices)
             self.check(rtl, {"top.q": expected})
 
-    def check(self, rtl, expected, *, combined=False, disabled=False, ignore_nc=False):
+    def check(self, rtl, expected, *, combined=False, disabled=False, ignore_nc=False, warn_partial=False):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "design.sv").write_text(rtl)
             Path(tmp, "clocks.sgdc").write_text(
@@ -102,6 +122,8 @@ class Drivers(unittest.TestCase):
                 cmd.extend(["--cdc-sgdc", "clocks.sgdc", "--cdc-format", "json", "--conn-format", "json"])
             else:
                 cmd.extend(["--format", "json", "--fail-on", "error"])
+            if warn_partial:
+                cmd.append("--conn-warn-partial-inputs" if combined else "--warn-partial-inputs")
             if ignore_nc:
                 cmd.append("--conn-ignore-nc" if combined else "--ignore-nc")
             if disabled:
@@ -120,6 +142,8 @@ class Drivers(unittest.TestCase):
                               if r["port"] == issue["port"]], ["HIGH"])
         if not combined:
             self.assertEqual(proc.returncode, sum(i["severity"] == "ERROR" for i in doc["issues"]))
+
+        return doc["issues"]
 
     def test_output_and_assign_collisions(self):
         # Same RTL and 8 ns SGDC as the W415 run. The split and tri buses are controls.

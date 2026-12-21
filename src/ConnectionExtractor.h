@@ -66,8 +66,8 @@ private:
 
     void resolveConnections();
     using Writes = std::unordered_set<const slang::ast::Symbol*>;
-    Writes guaranteedWrites(const slang::ast::Statement& stmt) const;
-    void recordGuardedOutputs(const slang::ast::Statement& body);
+    Writes guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking) const;
+    void recordGuardedOutputs(const slang::ast::Statement& body, bool nonblocking);
     Writes guardedOutputs_;
     void projectOutputDrives();
     void findDriverConflicts();

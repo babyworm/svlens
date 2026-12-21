@@ -426,7 +426,7 @@ void SyncVerifier::detectResetSyncIssues() {
     };
     std::unordered_map<const FFNode*, ResetDriver> reset_driver_of;
     for (const auto& ff : ff_nodes_) {
-        if (!ff->reset || !ff->reset->is_async)
+        if (!ff->reset || !ff->reset->is_async || !ff->reset_stage_value)
             continue;
         if (const auto resolution = findResetDriver(ff->reset->hier_path)) {
             const bool pin_asserted = ff->reset->polarity == ResetSignal::Polarity::ActiveHigh;
@@ -443,7 +443,7 @@ void SyncVerifier::detectResetSyncIssues() {
         const auto driver = reset_driver_of.find(dest);
         const auto pred_driver = reset_driver_of.find(edge.source);
         if (driver == reset_driver_of.end() || pred_driver == reset_driver_of.end() ||
-            driver->second != pred_driver->second)
+            driver->second != pred_driver->second || dest->reset_stage_value != edge.source->reset_stage_value)
             continue;
         // A plain copy has one data source; a second candidate means the
         // copy source is not established.
@@ -1063,7 +1063,8 @@ void SyncVerifier::detectAsyncFifoStructures() {
         const auto src = ff_by_path_.find(c.source_signal);
         if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal))
             continue;
-        if (src->second->width < 1)
+        // A binary increment contradicts a Gray name, except for a one-bit toggle.
+        if (src->second->width < 1 || (src->second->width > 1 && src->second->unit_counter))
             continue;
         const auto* edge = findEdge(c.source_signal, c.dest_signal);
         if (!edge || edge->control_only || edge->has_comb_logic || edge->indexed_write)

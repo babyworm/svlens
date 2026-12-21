@@ -1999,7 +1999,8 @@ struct PureEvaluator {
         if (!type.isIntegral() || !type.hasFixedRange())
             return std::nullopt;
         const auto range = type.getFixedRange();
-        if (index < range.lower() || index > range.upper())
+        // Element indices are bit offsets only for a single-bit stride.
+        if (range.width() != type.getBitWidth() || index < range.lower() || index > range.upper())
             return std::nullopt;
         const int64_t offset = range.left >= range.right ? index - range.right : range.right - index;
         return static_cast<int>(offset);
@@ -3233,6 +3234,27 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                                 }) == 1;
                         if (vectorShift || fieldShift)
                             classifyShift(*ff, *varSymbol, scope, shape.every_clock);
+                    }
+                    // A conditional choice of constants can also have no data fanin.
+                    // Check the actual load before treating it as a reset synchronizer.
+                    if (asyncReset && inner_stmt && varSymbol && ff->width == 1 &&
+                        (ff->plain_capture || ff->fanin_signals.empty())) {
+                        if (!blockWrites)
+                            blockWrites = splitAtReset(*inner_stmt, &*asyncReset);
+                        const auto& loads = writesOf(blockWrites->runningOf, var_name);
+                        if (loads.size() == 1 && writesWholeRegister(*loads.front(), *varSymbol) &&
+                            updateGuard(*blockWrites, var_name) == "") {
+                            if (const auto reset = resetValueOf(*blockWrites, var_name, *varSymbol)) {
+                                slang::ast::EvalContext eval(*varSymbol);
+                                if (ff->plain_capture) {
+                                    ff->reset_stage_value = *reset != 0;
+                                } else if (const auto load = loads.front()->value->eval(eval);
+                                           load.isInteger() && !load.integer().hasUnknown() &&
+                                           load.isTrue() != (*reset != 0)) {
+                                    ff->reset_stage_value = *reset != 0;
+                                }
+                            }
+                        }
                     }
                     // A twisted ring reads only itself, a gray conversion only its binary
                     // value or net, a counter itself and its step or its next-value net.

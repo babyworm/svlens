@@ -50,6 +50,7 @@ struct ClockSource {
     std::string yaml_signal;
     std::string sgdc_domain;                             // explicit logical group, separate from the physical source
     std::optional<std::pair<double, double>> sgdc_edges; // rising, falling (ns)
+    bool duty_cycle_specified = false;
 };
 
 // ─── Clock Net: a hierarchical net carrying a clock ───
@@ -269,6 +270,8 @@ struct FFNode {
     // asynchronous reset loads (at most 64 bits). A gray register matches its
     // counter only when it resets to the gray code of the counter's reset.
     std::optional<uint64_t> reset_value;
+    // Reset level for a scalar with one unconditional constant load or copy.
+    std::optional<bool> reset_stage_value;
     // Unpacked memory reads use flattened offsets. Keep the storage span
     // separate from the width of a single sampled value.
     int storage_bits = 0;

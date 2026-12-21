@@ -336,5 +336,6 @@ check_fixture "128_neg_gray_shift_count_width" "neg_gray_shift_count_width"
 check_fixture "129_neg_gray_default_guard_labels" "neg_gray_default_guard_labels"
 check_fixture "130_neg_gray_custom_encoding_reset" "neg_gray_custom_encoding_reset"
 check_fixture "131_neg_gray_conversion_signedness_guard" "neg_gray_conversion_signedness_guard"
+check_fixture "132_generated_duty_cycle" "generated_duty_cycle"
 
 echo "=== All CDC golden tests passed ==="

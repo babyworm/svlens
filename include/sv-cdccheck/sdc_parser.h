@@ -33,6 +33,7 @@ struct SdcGeneratedClockDef {
     std::string target_kind; // "ports", "pins", "nets", or ""
     size_t line = 0;         // 1-based line of the command in the SDC file
     std::string source_kind; // clocks have a distinct namespace from ports, pins and nets
+    bool duty_cycle_specified = false;
 };
 
 /// Parsed SDC clock group: set_clock_groups

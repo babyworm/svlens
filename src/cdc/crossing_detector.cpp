@@ -65,9 +65,10 @@ bool declaredSameClockCopy(const FFEdge& edge) {
     if (a->edge != b->edge || !a->source || !b->source || a->source == b->source || a->source->is_unsafe_comb_clock ||
         b->source->is_unsafe_comb_clock)
         return false;
-    auto unitStep = [](const ClockSource* clock) {
+    // A duty-cycle override may move the falling edge even at a unit ratio.
+    auto unitStep = [edgeKind = a->edge](const ClockSource* clock) {
         return clock->type == ClockSource::Type::Generated && clock->master && clock->divide_by == 1 &&
-               clock->multiply_by == 1 && !clock->invert;
+               clock->multiply_by == 1 && !clock->invert && (edgeKind == Edge::Posedge || !clock->duty_cycle_specified);
     };
     std::unordered_set<const ClockSource*> ancestors;
     for (const ClockSource* clock = a->source; clock && ancestors.insert(clock).second;

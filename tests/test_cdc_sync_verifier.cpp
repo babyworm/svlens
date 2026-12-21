@@ -83,6 +83,28 @@ struct FullPipeline {
     }
 };
 
+TEST_CASE("CDC Ac_cdc06: reset chains need matching reset values and unconditional stages", "[cdc][cdc06][reset]") {
+    auto check = [](const std::string& reset, const std::string& running) {
+        INFO(reset);
+        INFO(running);
+        auto compiled = testutils::cdc::compileInlineSV("module chain(input logic clk_a, clk_b, d, en, output logic q);"
+                                                        "logic rst_n, s; always_ff @(posedge clk_a) rst_n <= d;"
+                                                        "always_ff @(posedge clk_b or negedge rst_n)"
+                                                        " if (!rst_n) begin s <= 1'b0; q <= " +
+                                                            reset + "; end else begin " + running + " end endmodule",
+                                                        "chain");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(std::ranges::count_if(pipeline.crossings, [](const auto& c) {
+                  return c.rule == "Ac_cdc06" && c.category == ViolationCategory::Violation;
+              }) == 2);
+    };
+    check("1'b1", "s <= 1'b1; q <= s;");
+    check("1'b0", "if (en) s <= 1'b1; else s <= 1'b0; q <= s;");
+    check("1'b0", "s <= 1'b1; if (en) q <= s; else q <= 1'b1;");
+}
+
 TEST_CASE("CDC Ac_cdc06: exact registered reset source in another domain is reported", "[cdc][cdc06][reset]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module exact_reset_source(input logic clk_a, clk_b, rst_n, d_i, output logic q_o);
@@ -2062,6 +2084,9 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
                    " unused_msb = decval_in[2]; decval_in[2] = 1'b0;"
                    " dec2gray = decval_in; dec2gray ^= (decval_in >> 1);"
                    " dec2gray[2] = decval[2]; endfunction ";
+    else if (pointerKind == "packed")
+        // v[0] is the full binary word. The transition from 1 to 2 changes two bits.
+        function = "function automatic logic [2:0] dec2gray(input logic [0:0][2:0] v); return v[0]; endfunction ";
     else if (pointerKind == "fake")
         function = "function automatic logic [2:0] dec2gray(input logic [2:0] v); return v; endfunction ";
     else if (pointerKind == "global")
@@ -2185,9 +2210,15 @@ TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep
 }
 
 TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO", "[cdc][fifo][structure]") {
-    for (const std::string kind : {"binary", "oneway"}) {
+    for (const std::string kind : {"binary", "named_binary", "oneway"}) {
         INFO(kind);
-        auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
+        auto design = asyncFifoDesign(kind == "named_binary" ? "binary" : kind);
+        if (kind == "named_binary") {
+            // A misleading name must not override a known binary increment.
+            for (size_t pos = 0; (pos = design.find("ptr_q", pos)) != std::string::npos;)
+                design.replace(pos, 5, "ptr_gray_q");
+        }
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
         REQUIRE(compiled);
         FullPipeline pipeline;
         pipeline.run(*compiled.compilation);
@@ -2227,7 +2258,7 @@ TEST_CASE("CDC SyncVerifier: an unproven dec2gray keeps named evidence", "[cdc][
     // the gray-pointer names still recognize the storage path with
     // named evidence (fixture 99 pins the pointer Ac_cdc04 CAUTIONs
     // where the pointer bits reconverge downstream).
-    for (const std::string kind : {"fake", "global"}) {
+    for (const std::string kind : {"fake", "global", "packed"}) {
         INFO(kind);
         auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
         REQUIRE(compiled);

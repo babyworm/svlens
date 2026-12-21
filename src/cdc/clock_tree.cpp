@@ -509,6 +509,7 @@ void ClockTreeAnalyzer::importSdcClocks() {
         src->divide_by = gen.divide_by;
         src->multiply_by = gen.multiply_by;
         src->invert = gen.invert;
+        src->duty_cycle_specified = gen.duty_cycle_specified;
 
         generated_.push_back(addClock(std::move(src)));
     }
@@ -1119,9 +1120,17 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                        definition == "prim_clock_gating_sync" || definition == "prim_clock_div") {
                 // Gate/divider output shares an origin, not a clock domain.
                 // This edge is never added to the transparent alias graph.
-                root_edges[path + ".clk_i"].push_back(path + ".clk_o");
-                if (definition == "prim_clock_div")
+                if (definition == "prim_clock_div") {
                     branches.origins.insert(path + ".clk_o");
+                    // A divider name cannot establish which input clocks the output.
+                    const bool otherClock = std::ranges::any_of(inst->body.getPortList(), [&](const auto* port) {
+                        return port && port->name != "clk_i" && isPortUsedAsClock(*inst, std::string(port->name));
+                    });
+                    if (!otherClock && isPortUsedAsClock(*inst, "clk_i"))
+                        root_edges[path + ".clk_i"].push_back(path + ".clk_o");
+                } else {
+                    root_edges[path + ".clk_i"].push_back(path + ".clk_o");
+                }
             }
             for (auto* conn : inst->getPortConnections()) {
                 if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)

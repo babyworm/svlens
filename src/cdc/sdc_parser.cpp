@@ -480,8 +480,11 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
             invalid = true;
             problems.push_back("unsupported create_generated_clock " + tokens[i] + ", master and period unresolved");
             ++i;
-        } else if (tokens[i] == "-duty_cycle" || tokens[i] == "-comment") {
-            ++i; // value not used by CDC analysis
+        } else if (tokens[i] == "-duty_cycle") {
+            def.duty_cycle_specified = true;
+            ++i;
+        } else if (tokens[i] == "-comment") {
+            ++i;
         } else if (tokens[i].starts_with("[get_")) {
             def.target_kind = selectorKind(tokens[i]);
             def.target = extractTarget(tokens[i]);

@@ -1812,35 +1812,38 @@ static bool writesWholeRegister(const AssignInfo& write, const slang::ast::Varia
 }
 
 // A concatenation writes adjacent output slices by construction. Its inputs
-// must partition one register, including when the declared range ascends.
-static std::string permutationInput(const slang::ast::Expression& rhs, int width) {
+// form a permutation only if they partition the whole source register.
+static void recordInputSlices(FFNode& ff, const slang::ast::Expression& rhs) {
     using namespace slang::ast;
     const auto* concat = rhs.as_if<ConcatenationExpression>();
-    if (!concat || concat->operands().size() < 2)
-        return {};
+    if (!concat || concat->operands().size() < 2 || concat->type->getBitWidth() != static_cast<unsigned>(ff.width))
+        return;
     const Symbol* source = nullptr;
     BitIntervals spans;
     for (const auto* part : concat->operands()) {
         const auto span = part ? constantBitSpan(*part) : std::nullopt;
-        if (!span || span->total != width)
-            return {};
+        if (!span || span->total != ff.width)
+            return;
         const auto* base = part->kind == ExpressionKind::RangeSelect     ? &part->as<RangeSelectExpression>().value()
                            : part->kind == ExpressionKind::ElementSelect ? &part->as<ElementSelectExpression>().value()
                                                                          : nullptr;
         const auto* input = base ? base->as_if<NamedValueExpression>() : nullptr;
         if (!input || !base->type->isSimpleBitVector() || (source && source != &input->symbol))
-            return {};
+            return;
         source = &input->symbol;
         spans.emplace_back(span->lsb, span->lsb + span->width);
     }
+    ff.slice_input = source->getHierarchicalPath();
     std::ranges::sort(spans);
     int64_t end = 0;
     for (auto [lo, hi] : spans) {
-        if (lo != end)
-            return {};
+        if (lo != end) {
+            ff.partial_slices = true;
+            return;
+        }
         end = hi;
     }
-    return source && end == width ? source->getHierarchicalPath() : std::string{};
+    ff.partial_slices = end != ff.width;
 }
 
 // FFNode::twisted_ring for `reg`, from the writes of its block. Only the
@@ -3549,7 +3552,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                     containsDirectWrite(*functional.runningBody, loads.front()->target) &&
                                     std::ranges::all_of(writesOf(functional.resetOf, var_name),
                                                         [](const auto* w) { return w->rhs_signals.empty(); }))
-                                    ff->permutation_input = permutationInput(a->right(), ff->width);
+                                    recordInputSlices(*ff, a->right());
                             }
                         }
                         if (ff->fanin_signals.size() == 1) {

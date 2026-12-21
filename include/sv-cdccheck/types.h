@@ -311,8 +311,9 @@ struct FFNode {
         std::string input;
         int low = 0;
     } upper_copy;
-    // SGDC input chains only. A permutation does not preserve packed order.
-    std::string permutation_input;
+    // SGDC input chains only. Static slices need not preserve order or coverage.
+    std::string slice_input;
+    bool partial_slices = false;
     // A scalar expression is sampled on every active edge. It is not a copy.
     bool unconditional_logic_load = false;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
@@ -508,6 +509,7 @@ struct CrossingReport {
         int source_lo, dest_lo, width; // ordinal offsets from the packed LSB
         std::string kind;
         std::string witness;
+        std::optional<int> copies = std::nullopt;
     };
     std::vector<LaneEvidence> lane_evidence;
 };

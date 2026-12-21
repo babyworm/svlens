@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
@@ -404,6 +405,31 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
            "] have a second binary copy at " + second->hier_path + ". Lower bits remain unprotected.";
 }
 
+// Count uses of first-stage slices, not result bits. A register split into
+// several adjacent slices can still have exactly one copy across the whole run.
+static void describeInputSlices(CrossingReport& row, const FFEdge& edge) {
+    const int width = edge.source->width;
+    std::map<int, int> changes{{width, 0}};
+    int64_t total = 0;
+    for (const auto& route : edge.bit_routes) {
+        ++changes[route.src_lo];
+        --changes[route.src_hi];
+        total += route.src_hi - route.src_lo;
+    }
+    if (total != width)
+        return;
+    int lo = 0, copies = 0;
+    for (auto [hi, delta] : changes) {
+        if (delta == 0 && hi < width)
+            continue;
+        if (hi > lo)
+            row.lane_evidence.push_back(
+                {lo, lo, hi - lo, copies == 1 ? "chain" : "unsafe", copies == 1 ? edge.dest->hier_path : "", copies});
+        copies += delta;
+        lo = hi;
+    }
+}
+
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
     // A shared input may have a mix of synchronized and unprotected branches.
     auto unconditional = [&](const FFNode* ff, bool first = false) {
@@ -412,11 +438,12 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         if (first && ff->unconditional_logic_load && !ff->input_logic_sources.empty())
             return true;
         return isSingleSourceFF(ff) &&
-               (!ff->permutation_input.empty() ||
+               (!ff->slice_input.empty() ||
                 (ff->nonblocking_copy && ff->copy_conditions.size() == 1 && ff->copy_conditions.front().empty()));
     };
+    std::unordered_map<const FFNode*, const FFEdge*> partial;
     auto depth = [&](const FFNode* ff) {
-        if (!unconditional(ff, true))
+        if (!unconditional(ff, true) || ff->partial_slices)
             return 0;
         std::unordered_set<const FFNode*> seen{ff};
         const BitRoute identity{0, ff->width, 0, ff->width, false, true};
@@ -432,12 +459,17 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 break;
             const bool ordered =
                 next->copied_from == ff && edge->bit_routes.size() == 1 && edge->bit_routes.front() == identity;
-            const bool permuted = !next->permutation_input.empty() && next->permutation_input == ff->hier_path &&
-                                  next->width == ff->width && !edge->reconvergent && !edge->bit_routes.empty() &&
-                                  std::ranges::all_of(edge->bit_routes, [](const BitRoute& route) {
-                                      return route.positional && !route.control;
-                                  });
-            if ((!ordered && !permuted) ||
+            const bool slices = !next->slice_input.empty() && next->slice_input == ff->hier_path &&
+                                next->width == ff->width && !edge->reconvergent && !edge->bit_routes.empty() &&
+                                std::ranges::all_of(edge->bit_routes, [](const BitRoute& route) {
+                                    return route.positional && !route.control;
+                                });
+            if (slices && next->partial_slices) {
+                if (seen.size() == 1 && required_stages_ <= 2 && sameCaptureDomain(ff->domain, next->domain))
+                    partial.emplace(ff, edge);
+                break;
+            }
+            if ((!ordered && !slices) ||
                 (next->domain != ff->domain &&
                  std::ranges::any_of(
                      seen, [&](const auto* earlier) { return !sameCaptureDomain(earlier->domain, next->domain); })) ||
@@ -581,6 +613,8 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             hit.dest_signal = path;
             hit.dest_domain = ff->domain;
             hit.relationship = "port_boundary";
+            if (const auto it = partial.find(ff); it != partial.end() && ff->input_port == source)
+                describeInputSlices(hit, *it->second);
             hit.rationale = "The same input bits reach independent domains. This receiver lacks a proven "
                             "synchronizer with an isolated first stage.";
             hit.recommendation = "[Port_unsync] Check the input timing contract and synchronize this branch.";

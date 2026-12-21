@@ -270,8 +270,8 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
-- Optional `lane_evidence` gives partial structural evidence on an
-  asynchronous data violation under `--sgdc --extended-checks`. The array
+- Optional `lane_evidence` gives partial structural evidence on a
+  data or shared input violation under `--sgdc --extended-checks`. The array
   partitions the destination in increasing offset order. Each entry has
   integer `source_lo`, `dest_lo` and positive `width`, pairing the two
   ranges in order. Offset zero is the least significant packed bit, even
@@ -282,10 +282,16 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
     The other bits still require a hold-time and protocol check. Any
     combinational hazard in the qualifier is reported separately.
   - `kind: chain` names the second receiving flop in `witness`. The
-    first capture copies the whole source. A binary OR or XOR with a
+    first capture copies the whole source. For FF transfers, OR or XOR with a
     literal zero prefix copies the high lanes at the next capture. The
     low lanes lack that proof. This two-stage evidence is omitted when
     `--sync-stages` requires more stages. Skew still needs review.
+  - On `Port_unsync`, offsets pair the port with its first receiver.
+    `copies` counts uses of each first-stage bit in a fixed-width
+    concatenation at the isolated second hop. One use gives `kind: chain`
+    and a `witness` even when the bit moves. Zero (missing) and two or
+    more (duplicated) give `kind: unsafe`. Shared bus skew still needs
+    review.
   - Missing evidence has no safety implication. Multiple load branches,
     ambiguous bit mappings, early taps and insufficient stages can prevent
     a partition. The whole crossing retains its violation, with

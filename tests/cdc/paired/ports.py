@@ -107,6 +107,15 @@ class Ports(PairedCDC):
 
     def test_bus_drop(self):
         self.vector("bus_drop", "[3:0]", "{b[3:2],b[1],b[1]}")
+        rows = self.run_case("bus_drop")
+        row = self.hit(rows, "Port_unsync", "V", "p[3:0]", "b")
+        self.assertEqual(row["sync_type"], "none")
+        self.assertEqual(row.get("lane_evidence"), [
+            dict(source_lo=0, dest_lo=0, width=1, kind="unsafe", copies=0),
+            dict(source_lo=1, dest_lo=1, width=1, kind="unsafe", copies=2),
+            dict(source_lo=2, dest_lo=2, width=2, kind="chain", copies=1, witness="top.right"),
+        ])
+        self.assertEqual([r["dest"] for r in rows if "lane_evidence" in r], ["top.b"])
 
     def test_bus_logic(self):
         self.vector("bus_logic", "[3:0]", "b ^ m")

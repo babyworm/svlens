@@ -183,6 +183,38 @@ assign y={^e,^c};
             with self.subTest(new=new):
                 check(rotated.replace(old, new), "[3:0]", False)
 
+    def test_sgdc_input_slice_counts_need_an_isolated_direct_hop(self):
+        body = """
+logic [2:5] a, b, c, e;
+always_ff @(posedge clk_a) begin a<=d; e<=a; end
+always_ff @(posedge clk_b) begin b<=d; c<=COPY; end
+assign y={^e,^c};
+"""
+        def evidence(expr, rtl=body, *args):
+            rows = self.report(rtl.replace("COPY", expr), vector="[2:5]", options=("--sgdc", "design.sgdc", *args),
+                               files={"design.sgdc": self.clocks})["crossings"]
+            [branch] = [r for r in rows if r["rule"] == "Port_unsync" and r["dest"] == "top.b"]
+            self.assertEqual(branch["category"], "VIOLATION")
+            self.assertEqual([r["category"] for r in rows if r["rule"] == "Port_input"], ["CAUTION"])
+            return branch.get("lane_evidence", [])
+
+        expr = "{b[2],b[5],b[5],b[5]}"
+        self.assertEqual(evidence(expr), [
+            dict(source_lo=0, dest_lo=0, width=1, kind="unsafe", copies=3),
+            dict(source_lo=1, dest_lo=1, width=2, kind="unsafe", copies=0),
+            dict(source_lo=3, dest_lo=3, width=1, kind="chain", copies=1, witness="top.c"),
+        ])
+        self.assertEqual(evidence("{b[2:3],b[2:3]}"), [
+            dict(source_lo=0, dest_lo=0, width=2, kind="unsafe", copies=0),
+            dict(source_lo=2, dest_lo=2, width=2, kind="unsafe", copies=2),
+        ])
+        self.assertFalse(evidence(expr, body, "--sync-stages", "3"))
+        self.assertFalse(evidence(expr, body.replace("^c", "^c ^ b[2]")))
+        alias = body.replace("a, b, c, e;", "a, b, c, e; wire [2:5] link=b;")
+        self.assertFalse(evidence(expr.replace("b[", "link["), alias))
+        for other in ("{b[2],b[5],b[5],b[{sel,sel}]}", "{b[2],b[5],b[5],~b[5]}", "{b[2],b[5],b[5]}"):
+            self.assertFalse(evidence(other))
+
     def test_sgdc_mixed_input_bus_reviews_each_isolated_chain(self):
         rtl = """
 logic [3:0] mixed, masked, x1, x2, z1, z2;

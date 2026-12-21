@@ -1309,6 +1309,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     out << ", ";
                 out << "{\"source_lo\": " << lane.source_lo << ", \"dest_lo\": " << lane.dest_lo
                     << ", \"width\": " << lane.width << ", \"kind\": \"" << lane.kind << "\"";
+                if (lane.copies)
+                    out << ", \"copies\": " << *lane.copies;
                 if (!lane.witness.empty())
                     out << ", \"witness\": \"" << jsonEscape(lane.witness) << "\"";
                 out << "}";

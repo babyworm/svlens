@@ -501,6 +501,13 @@ struct CrossingReport {
     std::optional<bool> sdc_multicycle_setup_start;
     std::optional<bool> sdc_multicycle_hold_start;
     std::shared_ptr<const ClockPhase> clock_phase;
+    // A partial structural witness never changes this crossing's verdict.
+    struct LaneEvidence {
+        int source_lo, dest_lo, width; // ordinal offsets from the packed LSB
+        std::string kind;
+        std::string witness;
+    };
+    std::vector<LaneEvidence> lane_evidence;
 };
 
 // ─── Clock Database: owns all clock-related objects ───

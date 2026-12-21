@@ -1297,6 +1297,19 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
         if (c.sync_stages)
             out << ", \"sync_stages\": " << *c.sync_stages;
+        if (!c.lane_evidence.empty()) {
+            out << ", \"lane_evidence\": [";
+            for (const auto& lane : c.lane_evidence) {
+                if (&lane != &c.lane_evidence.front())
+                    out << ", ";
+                out << "{\"source_lo\": " << lane.source_lo << ", \"dest_lo\": " << lane.dest_lo
+                    << ", \"width\": " << lane.width << ", \"kind\": \"" << lane.kind << "\"";
+                if (!lane.witness.empty())
+                    out << ", \"witness\": \"" << jsonEscape(lane.witness) << "\"";
+                out << "}";
+            }
+            out << "]";
+        }
         writeSourceLocation("source", c.source_signal);
         writeSourceLocation("dest", c.dest_signal);
 

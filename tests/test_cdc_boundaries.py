@@ -493,6 +493,34 @@ always_ff @(posedge clk_b) begin s<=grant; t<=s; if (t) y<=payload[SLICE]; end
             self.assertEqual([r["category"] for r in rows if r["rule"] == "Ac_cdc02"],
                              ["VIOLATION", "VIOLATION"])
 
+    def test_qualifier_overlap_reports_packed_offsets_only_for_exact_routes(self):
+        body = """
+logic req, s, t;
+logic [2:5] payload;
+logic [6:4] bundle;
+always_ff @(posedge clk_a) begin req<=sel; payload<=d; end
+wire grant = req & payload[3];
+always_ff @(posedge clk_b) begin s<=grant; t<=s; if(t) bundle<=payload[2:4]; end
+assign y=bundle[5:4];
+"""
+        def evidence(rtl, *args):
+            rows = self.report(rtl, options=("--sgdc", "design.sgdc", *args),
+                               files={"design.sgdc": self.clocks})["crossings"]
+            return [r["lane_evidence"] for r in rows if r["source"] == "top.payload" and
+                    r["dest"] == "top.bundle" and "lane_evidence" in r]
+
+        self.assertEqual(evidence(body), [[dict(source_lo=1, dest_lo=0, width=1, kind="enable", witness="top.t"),
+                                           dict(source_lo=2, dest_lo=1, width=1, kind="unsafe"),
+                                           dict(source_lo=3, dest_lo=2, width=1, kind="enable", witness="top.t")]])
+        self.assertFalse(evidence(body, "--sync-stages", "3"))
+        for before, after in (("payload[3]", "payload[d[1:0]]"),
+                              ("payload[2:4]", "payload[2:4] + 3'd1"),
+                              ("if(t)", "if(t) bundle<=payload[3:5]; else if(req)"),
+                              ("if(t)", "if(t) bundle<=payload[3:5]; if(t)"),
+                              ("t<=s;", "if(sel) t<=s;"), ("assign y=", "assign y={s,1'b0} ^ ")):
+            with self.subTest(after=after):
+                self.assertFalse(evidence(body.replace(before, after)))
+
     def test_output_port_extension(self):
         extra = """
 module child(input logic c, input logic [1:0] d, output logic SIGN [1:0] o);

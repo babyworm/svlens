@@ -190,6 +190,9 @@ private:
     /// Post-processing: unsynchronized data captured under a synchronized
     /// enable from its own source domain is INFO mux_sync
     void detectSyncedEnableCapture();
+    void reviewEnableOverlap(CrossingReport& row, const FFEdge& data, const FFEdge& qualifier) const;
+    // Data path -> overlapping enable input for the later SGDC review.
+    std::unordered_map<const FFEdge*, const FFEdge*> overlapping_enables_;
 
     /// Post-processing: detect fan-out before sync completion
     void detectFanoutBeforeSync();

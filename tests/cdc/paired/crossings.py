@@ -71,9 +71,16 @@ class Crossings(PairedCDC):
         name = "handshake__req_comb_before"
         rows = self.run_case(name)
         self.sites(rows, "Ac_cdc02", ("V", "req_a", "r1"), ("V", "data_a", "r1"))
-        self.hit(rows, "Ac_cdc01", "V", "data_a", "data_b")
+        payload = self.hit(rows, "Ac_cdc01", "V", "data_a", "data_b")
+        self.assertEqual(payload["sync_type"], "none")
+        self.assertEqual(payload.get("lane_evidence"), [
+            dict(source_lo=0, dest_lo=0, width=1, kind="unsafe"),
+            dict(source_lo=1, dest_lo=1, width=7, kind="enable", witness="top.r2"),
+        ])
+        self.assertEqual([r["dest"] for r in rows if "lane_evidence" in r], ["top.data_b"])
         direct = self.run_case(name, [("r1<=gw", "r1<=req_a")])
         self.sites(direct, "Ac_cdc02")
+        self.assertFalse(any("lane_evidence" in r for r in direct))
         self.assertEqual(self.hit(direct, "Ac_cdc01", "I", "data_a", "data_b")["sync_type"], "mux_sync")
         for sample in (rows, direct):
             self.hit(sample, "Ac_cdc01", "I", "ack_b", "a1")

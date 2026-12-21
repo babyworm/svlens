@@ -308,6 +308,10 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
                     return !route.control && route.src_hi - route.src_lo > 1 && route.dst_hi - route.dst_lo > 1;
                 }))
             continue;
+        if (const auto it = overlapping_enables_.find(edge); it != overlapping_enables_.end() &&
+                                                             c.category == ViolationCategory::Violation &&
+                                                             c.sync_type == SyncType::None)
+            reviewEnableOverlap(c, *edge, *it->second);
         std::string evidence;
         if (!c.sync_stages || *c.sync_stages < 2) {
             evidence = partialCopyEvidence(*edge);
@@ -2057,7 +2061,41 @@ void SyncVerifier::detectPulseSyncPattern() {
     }
 }
 
+// Give the unaffected lanes an enable witness only for one exact payload
+// transfer and one isolated scalar synchronizer. The shared bit stays unsafe.
+void SyncVerifier::reviewEnableOverlap(CrossingReport& row, const FFEdge& data, const FFEdge& qualifier) const {
+    const auto* first = qualifier.dest;
+    const auto fanout = edges_from_.find(first);
+    if (data.source->storage_depth || data.dest->storage_depth || data.dest->samples_input ||
+        data.bit_mapping_missing || data.indexed_write || data.has_comb_logic || data.bit_routes.size() != 1 ||
+        qualifier.bit_mapping_missing || qualifier.indexed_write || qualifier.bit_routes.size() != 1 ||
+        first->width != 1 || !first->nonblocking_copy || outputs_.contains(first) || first->drives_event_or_primitive ||
+        ambiguous_ff_paths_.contains(first->hier_path) || ambiguous_ff_paths_.contains(data.source->hier_path) ||
+        fanout == edges_from_.end() || fanout->second.size() != 1)
+        return;
+    const auto* next = fanout->second.front();
+    const auto* stage = next->dest;
+    if (!stage || stage->copied_from != first || stage->declared_path != data.dest->load_gates.front().front().signal ||
+        next->bit_mapping_missing || ambiguous_ff_paths_.contains(stage->hier_path))
+        return;
+    const auto& d = data.bit_routes.front();
+    const auto& q = qualifier.bit_routes.front();
+    if (!d.positional || d.control || d.dst_lo != 0 || d.dst_hi != data.dest->width ||
+        d.src_hi - d.src_lo != d.dst_hi || !q.positional || q.control || q.src_hi - q.src_lo != 1 ||
+        q.src_lo < d.src_lo || q.src_hi > d.src_hi)
+        return;
+    auto add = [&](int lo, int hi, bool unsafe) {
+        if (lo < hi)
+            row.lane_evidence.push_back(
+                {lo, lo - d.src_lo, hi - lo, unsafe ? "unsafe" : "enable", unsafe ? "" : stage->hier_path});
+    };
+    add(d.src_lo, q.src_lo, false);
+    add(q.src_lo, q.src_hi, true);
+    add(q.src_hi, d.src_hi, false);
+}
+
 void SyncVerifier::detectSyncedEnableCapture() {
+    overlapping_enables_.clear();
     // An unsynchronized data crossing whose destination loads only while a
     // stage of a recognized synchronizer chain at least --sync-stages deep
     // (never the first), carrying a signal from the data's own source domain
@@ -2166,7 +2204,7 @@ void SyncVerifier::detectSyncedEnableCapture() {
             });
         if (!local)
             continue;
-        bool overlap = false;
+        const FFEdge* overlap = nullptr;
         auto synced = [&](const FFNode* stage) {
             const auto it = stage ? synced_stage_source.find(stage) : synced_stage_source.end();
             if (it == synced_stage_source.end() || !sameCaptureDomain(it->second.source, c.source_domain) ||
@@ -2185,7 +2223,7 @@ void SyncVerifier::detectSyncedEnableCapture() {
                     });
                 }))
                 return true;
-            overlap = true;
+            overlap = qualifier;
             return false;
         };
         const FFNode* enable = nullptr;
@@ -2207,8 +2245,12 @@ void SyncVerifier::detectSyncedEnableCapture() {
             });
         });
         if (!gated) {
-            if (overlap)
+            if (overlap) {
                 c.rationale += " The enable depends on the same source as the payload. Disjoint bits are not proven.";
+                if (extended_checks_ && ff.load_gates.size() == 1 && ff.load_gates.front().size() == 1 &&
+                    ff.load_gates.front().front().partner.empty())
+                    overlapping_enables_.emplace(data, overlap);
+            }
             continue;
         }
         c.sync_type = SyncType::MuxSync;

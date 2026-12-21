@@ -265,6 +265,21 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
+- Optional `lane_evidence` gives partial structural evidence on an
+  asynchronous data violation under `--sgdc --extended-checks`. The array
+  partitions the destination in increasing offset order. Each entry has
+  integer `source_lo`, `dest_lo` and positive `width`, pairing the two
+  ranges in order. Offset zero is the least significant packed bit, even
+  for ascending or nonzero-based declarations.
+  - `kind: unsafe` marks lanes without the indicated protection.
+  - `kind: enable` gives the hierarchical `witness` of the synchronized
+    enable. One payload bit also feeds the qualifier and remains unsafe.
+    The other bits still require a hold-time and protocol check. Any
+    combinational hazard in the qualifier is reported separately.
+  - Missing evidence has no safety implication. Multiple load branches,
+    ambiguous bit mappings, early taps and insufficient stages can prevent
+    a partition. The whole crossing retains its violation, with
+    `sync_type: none`, before any explicit declaration or waiver.
 - optional `sync_stages` -- integer; counted synchronizer stages. Stage 1 is
   the recognized capture flop. A control-only dependency (enable, case
   selector or address) does not start a chain. Control uses count as fanout.

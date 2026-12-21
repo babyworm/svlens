@@ -863,10 +863,19 @@ std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const s
                 return !lane.control && lane.src_hi - lane.src_lo > 1 && lane.dst_hi - lane.dst_lo > 1;
             }))
             driven.insert(second);
+        // The slice classifier proves a bijection. Reordering preserves
+        // independent reset lanes, but repeated or dropped bits do not
+        // establish a full second capture.
+        const bool permuted =
+            !second->partial_slices && !second->slice_input.empty() && graph.flop(second->slice_input) == first &&
+            first->width == second->width && !edge.indexed_write && !edge.bit_mapping_missing && !edge.reconvergent &&
+            !edge.bit_routes.empty() &&
+            std::ranges::all_of(edge.bit_routes, [](const BitRoute& lane) { return !lane.control && lane.positional; });
         if (!first->domain || first->domain != second->domain || first == second || !first->nonblocking_copy ||
             first->drives_event_or_primitive || !graph.pins.contains(first) || !graph.pins.contains(second) ||
             graph.pins.at(first) != graph.pins.at(second) ||
-            (!(second->nonblocking_copy && second->copied_from == first) && !fixedXorPair(graph, *first, *second))) {
+            (!(second->nonblocking_copy && second->copied_from == first) && !permuted &&
+             !fixedXorPair(graph, *first, *second))) {
             otherUses.insert(first);
             continue;
         }

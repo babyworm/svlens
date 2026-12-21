@@ -425,6 +425,25 @@ assign y=x[3:2];
             with self.subTest(new=new):
                 self.assertFalse(duplicates(rtl.replace(old, new)))
 
+    def test_sgdc_parallel_reset_after_fixed_permutation(self):
+        rtl = """
+logic RANGE first, last;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) begin first<=0; last<=0; end else begin first<=d; last<=COPY; end
+assign y={^last, 1'b0};
+"""
+        for bounds, expr, parallel in (("[3:0]", "{first[1],first[3],first[0],first[2]}", True),
+                                       ("[2:5]", "{first[4:5],first[2:3]}", True),
+                                       ("[3:0]", "{first[0],first[0],first[0],first[0]}", False),
+                                       ("[3:0]", "{first[0],first[1],first[2],first[d[1:0]]}", False)):
+            with self.subTest(expr=expr):
+                rows = self.sgdc_rows(rtl.replace("RANGE", bounds).replace("COPY", expr))
+                self.assertEqual([r["path"] for r in rows if r["rule"] == "Reset_duplicate"],
+                                 [["top.first"]] if parallel else [])
+                self.assertEqual([r["dest"] for r in rows if r["rule"] == "Port_sync"],
+                                 ["top.first"] if parallel else [])
+                self.assertEqual([r["category"] for r in rows if r["rule"] == "Reset_release"], ["INFO"])
+
     def test_sgdc_gray_bus_keeps_encoding_evidence_and_skew_review(self):
         body = """
 logic [2:0] count, g, first, last;

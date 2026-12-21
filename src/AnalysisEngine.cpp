@@ -106,14 +106,24 @@ std::vector<CouplingEdge> AnalysisEngine::computeCoupling(const ReportData& data
 }
 
 // A stricter gate can promote extensions to errors. Check the actual bit flow.
-static bool truncatesBits(const Issue& issue, const ConnectionGraph& graph) {
-    if (const auto& conn = issue.connection)
-        return conn->narrowing || (!conn->extendedFrom && conn->source.width > conn->dest.width);
+static void classifyWidth(RiskItem& item, const ConnectionGraph& graph) {
+    const auto& issue = item.issue;
+    bool truncates = false;
     const auto actual = graph.implicitWidthChanges.find(issue.port.fullPath());
-    if (actual == graph.implicitWidthChanges.end())
-        return false;
-    return issue.port.direction == slang::ast::ArgumentDirection::In ? actual->second.width > issue.port.width
-                                                                     : issue.port.width > actual->second.width;
+    if (actual != graph.implicitWidthChanges.end() && actual->second.dropsOnlyPadding) {
+        item.level = RiskItem::Level::LOW;
+        item.reason = "only padding is discarded";
+        return;
+    }
+    if (const auto& conn = issue.connection) {
+        truncates = conn->narrowing || (!conn->extendedFrom && conn->source.width > conn->dest.width);
+    } else if (actual != graph.implicitWidthChanges.end()) {
+        truncates = issue.port.direction == slang::ast::ArgumentDirection::In ? actual->second.width > issue.port.width
+                                                                              : issue.port.width > actual->second.width;
+    }
+    item.level = truncates ? RiskItem::Level::HIGH : RiskItem::Level::LOW;
+    item.reason = truncates ? "width truncation may silently lose data bits"
+                            : "width extension is typically safe (zero/sign extension)";
 }
 
 std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) const {
@@ -126,13 +136,7 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) cons
 
         switch (issue.type) {
             case Issue::Type::WIDTH_MISMATCH:
-                if (truncatesBits(issue, data.graph)) {
-                    item.level = RiskItem::Level::HIGH;
-                    item.reason = "width truncation may silently lose data bits";
-                } else {
-                    item.level = RiskItem::Level::LOW;
-                    item.reason = "width extension is typically safe (zero/sign extension)";
-                }
+                classifyWidth(item, data.graph);
                 break;
 
             case Issue::Type::TYPE_MISMATCH:

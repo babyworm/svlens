@@ -109,6 +109,31 @@ void writeUndrivenBits(std::ostream& out, const std::vector<BitRange>& bits) {
     out << "]";
 }
 
+// A path-level loss can span two distinct implicit conversions at the ports.
+void writePortWidths(std::ostream& out, const Issue& issue, const ConnectionGraph& graph) {
+    if (issue.type != Issue::Type::WIDTH_MISMATCH || graph.implicitWidthChanges.empty())
+        return;
+    bool written = false;
+    auto emit = [&](const PortInfo& port) {
+        const auto actual = graph.implicitWidthChanges.find(port.fullPath());
+        if (actual == graph.implicitWidthChanges.end())
+            return;
+        const auto direction = port.direction == slang::ast::ArgumentDirection::In ? "input" : "output";
+        out << (written ? ", " : "      \"port_widths\": [");
+        out << fmt::format("{{\"port\": \"{}\", \"direction\": \"{}\", \"formal_width\": {}, \"actual_width\": {}}}",
+                           escapeJson(actual->first), direction, port.width, actual->second.width);
+        written = true;
+    };
+    if (issue.connection) {
+        emit(issue.connection->source);
+        emit(issue.connection->dest);
+    } else {
+        emit(issue.port);
+    }
+    if (written)
+        out << "],\n";
+}
+
 void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     out << "    {\n";
     out << fmt::format("      \"type\": \"{}\",\n", Issue::typeToString(issue.type));
@@ -116,6 +141,7 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+    writePortWidths(out, issue, data.graph);
 
     if (const auto bits = undrivenBits(issue, data); !bits.empty()) {
         out << "      ";

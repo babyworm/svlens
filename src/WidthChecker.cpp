@@ -11,12 +11,12 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     std::unordered_set<std::string> narrowings;
     std::unordered_set<std::string> extensions;
     auto unpaired = graph.implicitWidthChanges;
-    auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail) {
+    auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail, bool atDest = false) {
         Issue issue;
         issue.type = Issue::Type::WIDTH_MISMATCH;
         issue.severity = severity;
         issue.connection = conn;
-        issue.port = conn.source;
+        issue.port = atDest ? conn.dest : conn.source;
         issue.detail = std::move(detail);
         issues.push_back(std::move(issue));
     };
@@ -54,6 +54,12 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
                                  : conn.sourceBits ? conn.sourceBits->width()
                                                    : conn.source.width;
         const auto destWidth = !conn.extendedFrom && conn.destBits ? conn.destBits->width() : conn.dest.width;
+        if (sourceWidth < destWidth && !conn.sourceBits && !conn.destBits && !graph.explicitExtensions.empty()) {
+            const auto cast = graph.explicitExtensions.find(conn.dest.fullPath());
+            if (cast != graph.explicitExtensions.end() && cast->second == sourceWidth &&
+                !graph.implicitWidthChanges.contains(conn.source.fullPath()))
+                continue;
+        }
         if (sourceWidth == destWidth) {
             // Equal endpoints can hide a wider intermediate net. Only padding is dropped.
             if (!graph.implicitWidthChanges.empty() && !conn.sourceBits && !conn.destBits) {
@@ -65,6 +71,15 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
                     report(conn, Issue::Severity::WARN,
                            fmt::format("Implicit extension: {} → {} on net '{}', then back to {}", bits(sourceWidth),
                                        bits(src->second.width), src->second.net, bits(destWidth)));
+                else if (src != changes.end() && dst == changes.end() && src->second.width > sourceWidth)
+                    report(conn, conn.source.isSigned ? Issue::Severity::INFO : Issue::Severity::WARN,
+                           fmt::format("Implicit extension: {} → {} at '{}'", bits(sourceWidth),
+                                       bits(src->second.width), conn.source.fullPath()));
+                else if (src == changes.end() && dst != changes.end() && dst->second.dropsOnlyPadding)
+                    report(conn, Issue::Severity::WARN,
+                           fmt::format("Discarded padding: {} → {} at '{}'", bits(dst->second.width), bits(destWidth),
+                                       conn.dest.fullPath()),
+                           true);
             }
             continue;
         }
@@ -92,11 +107,14 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             Issue issue;
             issue.type = Issue::Type::WIDTH_MISMATCH;
             issue.port = port;
-            issue.severity = from > to ? Issue::Severity::ERROR : sign ? Issue::Severity::INFO : Issue::Severity::WARN;
+            issue.severity = from > to && !it->second.dropsOnlyPadding ? Issue::Severity::ERROR
+                             : sign                                    ? Issue::Severity::INFO
+                                                                       : Issue::Severity::WARN;
             issue.detail = fmt::format("{}: {} → {} at '{}'",
-                                       from > to ? "Truncation"
-                                       : sign    ? "Sign-extension"
-                                                 : "Zero-extension",
+                                       it->second.dropsOnlyPadding ? "Discarded padding"
+                                       : from > to                 ? "Truncation"
+                                       : sign                      ? "Sign-extension"
+                                                                   : "Zero-extension",
                                        bits(from), bits(to), port.fullPath());
             issues.push_back(std::move(issue));
         }

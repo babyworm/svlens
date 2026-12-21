@@ -2331,12 +2331,32 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                        actual.kind == EK::RangeSelect || actual.kind == EK::ElementSelect);
         const bool sizedInput = pinfo.direction == slang::ast::ArgumentDirection::In &&
                                 (actual.kind == EK::Concatenation || actual.kind == EK::Conversion);
+        if (sizedInput && actual.kind == EK::Conversion && widths && !widths->name.empty() &&
+            actual.type->getBitWidth() == pinfo.width && widths->net < pinfo.width && widths->narrowest == widths->net)
+            graph_.explicitExtensions[pinfo.fullPath()] = widths->net;
         if ((direct || sizedInput) && !resolved.tieOff && selectors.empty() && pinfo.width &&
             (pinfo.direction == slang::ast::ArgumentDirection::In ||
              pinfo.direction == slang::ast::ArgumentDirection::Out) &&
-            actual.type->isIntegral() && actual.type->getBitWidth() != pinfo.width)
-            graph_.implicitWidthChanges[pinfo.fullPath()] = {actual.type->getBitWidth(), actual.type->isSigned(),
-                                                             direct ? widths->name : ""};
+            actual.type->isIntegral() && actual.type->getBitWidth() != pinfo.width) {
+            auto& change = graph_.implicitWidthChanges[pinfo.fullPath()];
+            change = {actual.type->getBitWidth(), actual.type->isSigned(), direct ? widths->name : ""};
+            if (actual.kind == EK::Concatenation && change.width > pinfo.width) {
+                // Only complete, known-zero operands at the MSB end prove padding.
+                uint32_t zeros = 0;
+                for (const auto* part : actual.as<slang::ast::ConcatenationExpression>().operands()) {
+                    const auto* value = part->getConstant();
+                    if (!value || !value->isInteger() || value->integer().hasUnknown() ||
+                        value->integer().getActiveBits())
+                        break;
+                    zeros += part->type->getBitWidth();
+                }
+                change.dropsOnlyPadding = zeros >= change.width - pinfo.width;
+            } else if (actual.kind == EK::Conversion && widths && !widths->name.empty() && change.width > pinfo.width &&
+                       widths->net <= pinfo.width && widths->narrowest == widths->net) {
+                // The named operand fits the input. Only cast-generated sign or zero bits are discarded.
+                change.dropsOnlyPadding = true;
+            }
+        }
 
         for (const auto& netName : resolved.netNames) {
             std::string netKey = netKeyForExpression(*expr, netName, resolved.is_absolute, scopePath);

@@ -193,8 +193,11 @@ struct ConnectionGraph {
         uint32_t width;
         bool isSigned;
         std::string net;
+        bool dropsOnlyPadding = false;
     };
     std::unordered_map<std::string, ActualWidth> implicitWidthChanges;
+    // Net widths before an explicit lossless resize to the input port width.
+    std::unordered_map<std::string, uint32_t> explicitExtensions;
 };
 
 } // namespace connect

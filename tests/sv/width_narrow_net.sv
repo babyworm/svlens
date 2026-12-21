@@ -143,3 +143,31 @@ module width_expression_top(input logic [11:0] a, input logic [3:0] b);
     narrow_net_snk8 u_packed(.i_data({a[11:8], b}));
     narrow_net_snk8 u_constant(.i_data({2'b00, 2'b11}));
 endmodule
+
+module width_cast_peer_top;
+    wire [3:0] d;
+    narrow_net_src4 u_src(.o_data(d));
+    narrow_net_snk8 u_sized(.i_data(8'(d)));
+    narrow_net_snk8 u_nested(.i_data(8'(12'(d))));
+    narrow_net_snk8 u_implicit(.i_data(d));
+    narrow_net_snk8 u_loss(.i_data(8'(2'(d))));
+endmodule
+
+module width_zero_pad_top(input logic [7:0] d);
+    narrow_net_snk8 u_pad(.i_data({4'b0, d}));
+    narrow_net_snk8 u_partial(.i_data({3'b0, d[0], d}));
+    narrow_net_snk8 u_packed(.i_data({4'b0, d[3:0]}));
+    narrow_net_snk8 u_unknown(.i_data({4'bx, d}));
+    narrow_net_snk8 u_nonzero(.i_data({4'b1, d}));
+endmodule
+
+module width_equal_cast_top;
+    wire [11:0] wide;
+    wire [7:0] data;
+    narrow_net_src8 u_out(.o_data(wide));
+    narrow_net_snk8 u_cast(.i_data(8'(wide)));
+    narrow_net_src8 u_src(.o_data(data));
+    narrow_net_snk8 u_pad(.i_data(12'(data)));
+    narrow_net_snk8 u_exact(.i_data(8'(data)));
+    narrow_net_snk8 u_loss(.i_data(12'(4'(data))));
+endmodule

@@ -334,7 +334,13 @@ svlens all -f rtl/filelist.f --top soc_top --cdc-sgdc syn/clocks.sgdc \
 
 The CDC pass reads SGDC. The connection pass checks RTL bindings.
 `--conn-strict-width` treats every reported implicit width change as an
-error, including extensions. See the [connection options](docs/cli-help.md#ci-gating)
+error, including extensions. For each reported binding, the optional
+[`port_widths` array](docs/schema/connect_report.md) records the formal
+and actual widths at each affected port. A path can contain two different
+conversions. A lossless explicit resize that matches the input port needs
+no implicit resize. Discarding only proven padding remains low risk even
+when the strict gate promotes the finding.
+See the [connection options](docs/cli-help.md#ci-gating)
 and [SGDC review rules](docs/cdc-extended-checks.md#sgdc-review).
 
 The optional [extended structural checks](docs/cdc-extended-checks.md) add

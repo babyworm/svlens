@@ -69,6 +69,15 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   falls back to matching by issue identity.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
+- optional `port_widths` (provisional) lists the implicit port conversions
+  established for a `WIDTH_MISMATCH`. Each entry gives the full port path
+  (`port`), `direction` (`input` or `output`), declared `formal_width` and
+  connected expression's `actual_width` in bits. A sized cast contributes
+  its result width. The array follows source then destination order when
+  both differ. A single issue may cover both conversions or have no
+  recorded implicit conversion, for example if an inner cast loses bits.
+  The same evidence accompanies waived findings and does not affect diff
+  matching.
 - optional `file` (source path of the finding or of the port declaration,
   emitted only when a trusted location is available)
 - optional `line` (since v0.3.3, integer; emitted when known and non-zero)

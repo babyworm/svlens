@@ -430,6 +430,23 @@ static void describeInputSlices(CrossingReport& row, const FFEdge& edge) {
     }
 }
 
+// One fixed output slice bypasses the second stage. Only that slice
+// loses isolation when the entire register otherwise has a direct copy.
+static void describeInputTap(CrossingReport& row, const FFEdge& edge, const OutputRoute& tap) {
+    const auto& bits = tap.bits;
+    const int width = edge.source->width;
+    if (!tap.operation.empty() || !bits.positional || bits.control || bits.src_lo < 0 || bits.src_hi > width ||
+        bits.src_lo >= bits.src_hi || bits.src_hi - bits.src_lo != bits.dst_hi - bits.dst_lo ||
+        bits.src_hi - bits.src_lo == width)
+        return;
+    if (bits.src_lo)
+        row.lane_evidence.push_back({0, 0, bits.src_lo, "chain", edge.dest->hier_path});
+    row.lane_evidence.push_back({bits.src_lo, bits.src_lo, bits.src_hi - bits.src_lo, "unsafe", tap.port});
+    if (bits.src_hi < width)
+        row.lane_evidence.push_back({bits.src_hi, bits.src_hi, width - bits.src_hi, "chain", edge.dest->hier_path});
+    row.rationale += " Output " + tap.port + " observes part of the first stage before " + edge.dest->hier_path + ".";
+}
+
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
     // A shared input may have a mix of synchronized and unprotected branches.
     auto unconditional = [&](const FFNode* ff, bool first = false) {
@@ -598,7 +615,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 continue;
             // Require a whole-bus operation before the second capture. A
             // missing proof or a partial copy alone does not show mixing.
-            const FFEdge* logic = nullptr;
+            const FFEdge* whole = nullptr;
             if (ff->width > 1 && ff->input_port == source) {
                 const auto fanout = edges_from_.find(ff);
                 if (fanout != edges_from_.end() && std::ranges::any_of(fanout->second, [&](const FFEdge* edge) {
@@ -616,11 +633,9 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                     if (next && next->width == ff->width && sameCaptureDomain(ff->domain, next->domain) &&
                         !ambiguous_ff_paths_.contains(ff->hier_path) &&
                         !ambiguous_ff_paths_.contains(next->hier_path) && !edge->reconvergent && !edge->indexed_write &&
-                        !edge->bit_mapping_missing &&
-                        (edge->operation == "^" || edge->operation == "|" || edge->operation == "&") &&
-                        edge->bit_routes.size() == 1 &&
+                        !edge->bit_mapping_missing && !edge->control_only && edge->bit_routes.size() == 1 &&
                         edge->bit_routes.front() == BitRoute{0, ff->width, 0, ff->width, false, true})
-                        logic = edge;
+                        whole = edge;
                 }
             }
             auto& hit = boundaries.emplace_back();
@@ -636,10 +651,15 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 describeInputSlices(hit, *it->second);
             hit.rationale = "The same input bits reach independent domains. This receiver lacks a proven "
                             "synchronizer with an isolated first stage.";
-            if (logic) {
-                hit.path = {path, logic->dest->hier_path};
-                hit.rationale += " The full-width path to " + logic->dest->hier_path + " includes bitwise " +
-                                 logic->operation + " logic.";
+            if (whole && (whole->operation == "^" || whole->operation == "|" || whole->operation == "&")) {
+                hit.path = {path, whole->dest->hier_path};
+                hit.rationale += " The full-width path to " + whole->dest->hier_path + " includes bitwise " +
+                                 whole->operation + " logic.";
+            } else if (whole && required_stages_ <= 2 && whole->dest->copied_from == ff &&
+                       !ff->drives_event_or_primitive && unconditional(ff) && unconditional(whole->dest)) {
+                const auto taps = outputs_.find(ff);
+                if (taps != outputs_.end() && taps->second.size() == 1)
+                    describeInputTap(hit, *whole, *taps->second.front());
             }
             hit.recommendation = "[Port_unsync] Check the input timing contract and synchronize this branch.";
         }

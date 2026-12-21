@@ -90,6 +90,32 @@ class Ports(PairedCDC):
 
     def test_bus4(self):
         self.vector("bus4", "[3:0]")
+        for name, bounds, bit in (("bus4", "[3:0]", "1"), ("bus_asc", "[2:5]", "4")):
+            def tapped(expr):
+                return self.run_case(name, [("left,right", "left,right,output wire tap"),
+                                            ("endmodule", "assign tap=" + expr + "; endmodule")])
+
+            with self.subTest(name=name):
+                source = "p" + bounds
+                early = tapped("b[" + bit + "]")
+                self.sites(early, "Port_sync", ("I", source, "a"))
+                row = self.hit(early, "Port_unsync", "V", source, "b")
+                self.assertEqual(row.get("lane_evidence"), [
+                    dict(source_lo=0, dest_lo=0, width=1, kind="chain", witness="top.right"),
+                    dict(source_lo=1, dest_lo=1, width=1, kind="unsafe", witness="top.tap"),
+                    dict(source_lo=2, dest_lo=2, width=2, kind="chain", witness="top.right"),
+                ])
+                late = tapped("right[" + bit + "]")
+                self.sites(late, "Port_unsync")
+                self.sites(late, "Port_sync", ("I", source, "a"), ("I", source, "b"))
+                uncertain = self.hit(tapped("^b"), "Port_unsync", "V", source, "b")
+                self.assertNotIn("lane_evidence", uncertain)
+
+        for change in (("right<=b;", "if(m[0]) right<=b;"), ("right<=b;", "right<=b ^ m;"),
+                       ("logic [3:0] a,b;", "logic [3:0] a,b; logic listener; always_ff @(posedge cb) listener<=b[0];")):
+            edits = [("left,right", "left,right,output wire tap"), change, ("endmodule", "assign tap=b[1]; endmodule")]
+            unsafe = self.hit(self.run_case("bus4", edits), "Port_unsync", "V", "p[3:0]", "b")
+            self.assertNotIn("lane_evidence", unsafe)
 
     def test_bus_asc(self):
         self.vector("bus_asc", "[2:5]")

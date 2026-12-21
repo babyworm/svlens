@@ -30,6 +30,18 @@ class Ports(PairedCDC):
     def test_logic_alias(self):
         self.scalar("logic_alias", ("pad=p ^ en", "pad=p"), glitch=True)
 
+        rows = self.run_case("logic_alias")
+        self.sites(rows, "Port_logic_chain", ("I", "p", "s"), ("I", "en", "s"))
+        for source in ("p", "en"):
+            chain = self.hit(rows, "Port_logic_chain", "I", source, "s")
+            self.assertEqual(chain["path"], ["top.s", "top.r"])
+            self.assertEqual(chain["sync_type"], "none")
+            self.assertNotIn("sync_stages", chain)
+        for edit in (("right=r", "right=s ^ r"), ("r<=s", "if(en) r<=s"), ("r<=s", "r<=~s"),
+                     ("s<=pad", "if(p) s<=pad"), ("s<=pad", "s=pad"), ("pad=p ^ en", "pad=p ^ 1'b1"),
+                     ("pad=p ^ en", "pad=p ^ r")):
+            self.sites(self.run_case("logic_alias", [edit]), "Port_logic_chain")
+
     def test_conditional(self):
         self.scalar("conditional", ("if(en) s<=p", "s<=p"))
 

@@ -406,14 +406,17 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
 
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
     // A shared input may have a mix of synchronized and unprotected branches.
-    auto unconditional = [&](const FFNode* ff) {
-        return ff && ff->domain && !ff->storage_depth && !ff->self_shift && isSingleSourceFF(ff) &&
-               !ambiguous_ff_paths_.contains(ff->hier_path) &&
+    auto unconditional = [&](const FFNode* ff, bool first = false) {
+        if (!ff || !ff->domain || ff->storage_depth || ff->self_shift || ambiguous_ff_paths_.contains(ff->hier_path))
+            return false;
+        if (first && ff->unconditional_logic_load && !ff->input_logic_sources.empty())
+            return true;
+        return isSingleSourceFF(ff) &&
                (!ff->permutation_input.empty() ||
                 (ff->nonblocking_copy && ff->copy_conditions.size() == 1 && ff->copy_conditions.front().empty()));
     };
     auto depth = [&](const FFNode* ff) {
-        if (!unconditional(ff))
+        if (!unconditional(ff, true))
             return 0;
         std::unordered_set<const FFNode*> seen{ff};
         const BitRoute identity{0, ff->width, 0, ff->width, false, true};
@@ -453,6 +456,30 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         if (stages < required_stages_)
             continue;
         if (!ff->input_logic_sources.empty()) {
+            // The first two registers are a structural witness only. Logic
+            // ahead of them can still glitch, so do not credit this input.
+            if (stages >= 2) {
+                const auto* second = edges_from_.at(ff.get()).front()->dest;
+                const auto uses = edges_from_.find(second);
+                if (ff->input_logic_sources.size() == 1 && uses != edges_from_.end() &&
+                    std::ranges::any_of(uses->second, [&](const FFEdge* edge) { return edge->dest == ff.get(); }))
+                    continue;
+                for (const auto& source : ff->input_logic_sources) {
+                    auto& chain = boundaries.emplace_back();
+                    chain.id = "INFO-PORT-0";
+                    chain.rule = "Port_logic_chain";
+                    chain.relationship = "port_boundary";
+                    chain.source_signal = source;
+                    chain.dest_signal = ff->hier_path;
+                    chain.dest_domain = ff->domain;
+                    chain.path = {ff->hier_path, second->hier_path};
+                    chain.rationale = "Input logic feeds an isolated first stage and a same-domain copy. "
+                                      "The registers do not establish glitch-free sampling.";
+                    chain.recommendation = "[Port_logic_chain] Check for transients before the first stage.";
+                }
+            }
+            if (ff->input_logic_sources.size() != 2)
+                continue;
             auto& hazard = boundaries.emplace_back();
             hazard.id = "VIOLATION-PORT-0";
             hazard.rule = "Ac_cdc02";

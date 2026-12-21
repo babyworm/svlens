@@ -3527,8 +3527,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         if (!blockWrites)
                             blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
                         const auto& functional = declaredGuard ? *guardWrites : *blockWrites;
-                        if ((shape.plain || (shape.every_clock && ff->width > 1)) && ff->fanin_signals.size() == 1 &&
-                            !multi_clock) {
+                        const bool scalarLogic = ff->width == 1 && !shape.plain && ff->fanin_signals.size() == 2;
+                        const bool copy =
+                            (shape.plain || (shape.every_clock && ff->width > 1)) && ff->fanin_signals.size() == 1;
+                        if ((copy || scalarLogic) && !multi_clock) {
                             const auto* event = timing->as_if<slang::ast::SignalEventControl>();
                             const bool clocked =
                                 event ? !event->iffCondition && (event->edge == slang::ast::EdgeKind::PosEdge ||
@@ -3541,7 +3543,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                                     !loads.front()->in_loop && loads.front()->guards.empty() &&
                                                     updateGuard(functional, var_name) == "";
                                 ff->nonblocking_copy = shape.plain && direct;
-                                if (!shape.plain && direct && varSymbol->getType().isSimpleBitVector() &&
+                                ff->unconditional_logic_load = scalarLogic && direct;
+                                if (copy && !shape.plain && direct && varSymbol->getType().isSimpleBitVector() &&
                                     functional.runningBody &&
                                     containsDirectWrite(*functional.runningBody, loads.front()->target) &&
                                     std::ranges::all_of(writesOf(functional.resetOf, var_name),

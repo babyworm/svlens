@@ -313,6 +313,8 @@ struct FFNode {
     } upper_copy;
     // SGDC input chains only. A permutation does not preserve packed order.
     std::string permutation_input;
+    // A scalar expression is sampled on every active edge. It is not a copy.
+    bool unconditional_logic_load = false;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 

@@ -23,6 +23,14 @@ class Crossings(PairedCDC):
         original = self.hit(rows, "Reset_release", "V", "rst_n", "r1")
         self.assertEqual(original["dest_domain"], "clk_b")
         self.assertCountEqual(original["path"], ["top.r1", "top.r2", "top.ack_b", "top.data_b", "top.a1"])
+        self.sites(rows, "Port_logic_chain", ("I", "ack_in", "ack_b"))
+        chain = self.hit(rows, "Port_logic_chain", "I", "ack_in", "ack_b")
+        self.assertEqual(chain["path"], ["top.ack_b", "top.a1"])
+        self.assertEqual(chain["sync_type"], "none")
+        self.assertNotIn("sync_stages", chain)
+        for edit in (("ack_b<=ack_in", "if(r2) ack_b<=ack_in"), ("q=a2", "q=a2 ^ ack_b"),
+                     ("ack_in ^ r2", "1'b1 ^ r2"), ("ack_in ^ r2", "r1 ^ r2")):
+            self.sites(self.run_case(name, [edit]), "Port_logic_chain")
         # Independent first stages share reset even when one samples a primary
         # input through logic. Only an unconditional second copy counts.
         for source in ("ack_in ^ r2", "ack_in", "req_a"):
@@ -37,6 +45,7 @@ class Crossings(PairedCDC):
             with self.subTest(edit=edit):
                 local = self.run_case(name, [edit])
                 self.sites(local, "Reset_duplicate")
+                self.sites(local, "Port_logic_chain")
                 self.hit(local, "Ac_cdc01", "I", "req_a", "r1")
 
     def test_gray_fifo__gray_clock_swap(self):

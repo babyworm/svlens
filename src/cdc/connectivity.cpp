@@ -2482,13 +2482,16 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
                                return origin.port && !origin.inactive;
                            });
-    if (g_extended->summary && width == 1 && dest->nonblocking_copy && !feed.incomplete && feed.origins.size() == 2 &&
-        feed.origins[0].port != feed.origins[1].port && std::ranges::all_of(feed.origins, [](const Origin& o) {
-            return o.port && !o.control && !o.inactive && o.positional && o.source.hi == o.source.lo + 1 &&
-                   (o.operation == "^" || o.operation == "&" || o.operation == "|");
+    if (g_extended->summary && width == 1 && (dest->nonblocking_copy || dest->unconditional_logic_load) &&
+        !feed.incomplete && feed.origins.size() == 2 && feed.origins[0].port != feed.origins[1].port &&
+        std::ranges::all_of(feed.origins, [dest](const Origin& o) {
+            return (o.port || (o.ff && o.ff != dest)) && !o.control && !o.inactive && o.positional &&
+                   o.source.hi == o.source.lo + 1 && (o.operation == "^" || o.operation == "&" || o.operation == "|");
         })) {
         for (const auto& o : feed.origins)
-            dest->input_logic_sources.push_back(portSlice(g_extended->ports.at(o.port), o.port->getType(), o.source));
+            if (o.port)
+                dest->input_logic_sources.push_back(
+                    portSlice(g_extended->ports.at(o.port), o.port->getType(), o.source));
     }
     if (g_extended->summary && dest->nonblocking_copy && !dest->storage_depth && assign.value && !feed.incomplete &&
         !feed.logic && feed.origins.size() == 1) {

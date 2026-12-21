@@ -118,6 +118,8 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                 if (!seen.insert(sink).second)
                     uncertain();
                 const auto binding = graph.pathBindings.find(sink);
+                if (binding != graph.pathBindings.end() && graph.driverConflicts.contains(binding->second))
+                    uncertain();
                 const auto it = incoming.find(sink);
                 if (it == incoming.end()) {
                     if (!graph.connectedPorts.contains(sink) || graph.tieOffPorts.contains(sink))
@@ -155,10 +157,10 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                 if (!edge)
                     uncertain();
                 projected.erase(edge->source.fullPath());
-                if (edge->source.fullPath() == rule.from) {
+                if (edge->source.fullPath() == rule.from)
                     match = edge;
+                if (match && projected.empty())
                     break;
-                }
                 // Port dependencies are only a may-read relation. Advance
                 // exclusively through a proven whole-input copy.
                 const auto& owner = edge->source.instancePath;
@@ -176,8 +178,8 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                     uncertain();
             }
             // A second driver through an alias can look like an upstream
-            // projection. Never claim absence with unexplained sources.
-            if (!match && !projected.empty())
+            // projection, even when the requested source matches directly.
+            if (!projected.empty())
                 uncertain();
             if (rule.required == bool(match))
                 continue;
@@ -186,7 +188,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             issue.severity = Issue::Severity::ERROR;
             issue.port = *from;
             issue.sgdcTarget = rule.to;
-            if (match && sink == rule.to)
+            if (match && match->dest.fullPath() == rule.to)
                 issue.connection = *match;
             issue.detail = fmt::format("{}: {} -> {} (SGDC line {})",
                                        rule.required ? "Required path not found" : "Forbidden path found", rule.from,

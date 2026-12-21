@@ -83,6 +83,19 @@ class SgdcPaths(unittest.TestCase):
                 with self.subTest(command=command, rtl=rtl):
                     self.check(spec, rtl=rtl, error="uncertain path")
 
+    def test_requested_source_is_one_of_several_drivers(self):
+        for command in ("require_path", "illegal_path"):
+            spec = f"{command} -from top.u0.o -to top.r0.i"
+            for extra in ("assign x=w;", "assign x=1'b0;"):
+                with self.subTest(command=command, extra=extra):
+                    rtl = RTL.replace("wire x,w;", "wire x,w; " + extra)
+                    self.check(spec, rtl=rtl, extra=("--no-check-drivers",), error="uncertain path")
+        # A genuine upstream copy also appears next to its direct driver.
+        wired = RTL.replace("wire x,w;", "wire x,w,m; tx pass(x,m);").replace("r0(x,y)", "r0(m,y)")
+        self.assertEqual(self.check("require_path -from top.pass.o -to top.r0.i", rtl=wired), [])
+        hit, = self.check("illegal_path -from top.pass.o -to top.r0.i", rtl=wired)
+        self.assertEqual(hit["source"]["instance"], "top.pass")
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

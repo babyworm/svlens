@@ -135,6 +135,18 @@ class SgdcPaths(unittest.TestCase):
                     self.check("require_path" + pair, rtl=rtl.replace("tx t(i,o);", bad),
                                error="uncertain path", extra=("--no-check-drivers",))
 
+    def test_whole_select_preserves_driver_checks(self):
+        pair = " -from top.u0.o -to top.r0.i"
+        for bounds in ("[1:0]", "[2:3]"):
+            rtl = RTL.replace("logic ", f"logic {bounds} ").replace("wire ", f"wire {bounds} ")
+            rtl = rtl.replace("r0(x,y)", f"r0(x{bounds},y)")
+            self.assertEqual(self.check("require_path" + pair, rtl=rtl), [])
+            for command in ("require_path", "illegal_path"):
+                for added in ("assign x='0;", "assign x=w;"):
+                    with self.subTest(bounds=bounds, command=command, added=added):
+                        changed = rtl.replace("rx r0", added + " rx r0")
+                        self.check(command + pair, rtl=changed, error="uncertain path", extra=("--no-check-drivers",))
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

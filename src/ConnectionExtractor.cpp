@@ -450,6 +450,21 @@ std::optional<SelectedRange> directSelectedRange(const slang::ast::Expression& e
     return SelectedRange{member, left, right};
 }
 
+// The spelling of a complete packed range must not bypass a driver check.
+const slang::ast::Symbol* wholeSignal(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (const auto* named = expr.as_if<NamedValueExpression>())
+        return &named->symbol;
+    const auto* part = expr.as_if<RangeSelectExpression>();
+    if (!part || part->value().kind != ExpressionKind::NamedValue)
+        return nullptr;
+    const auto selected = directSelectedRange(expr);
+    if (!selected)
+        return nullptr;
+    const auto declared = part->value().type->getFixedRange();
+    return selected->left == declared.left && selected->right == declared.right ? selected->member : nullptr;
+}
+
 // Slang expands named pattern members in declaration order.
 std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
     using namespace slang::ast;
@@ -2426,10 +2441,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
                                  ? expr->as<slang::ast::AssignmentExpression>().left()
                                  : expr->unwrapImplicitConversions();
-        if (recordPathBindings_ && canBridge && actual.kind == slang::ast::ExpressionKind::NamedValue &&
-            actual.type->isSimpleBitVector() && actual.type->getBitWidth() == pinfo.width) {
-            const auto& symbol = actual.as<slang::ast::NamedValueExpression>().symbol;
-            graph_.pathBindings.emplace(pinfo.fullPath(), symbol.getHierarchicalPath());
+        if (recordPathBindings_ && canBridge && actual.type->isSimpleBitVector() &&
+            actual.type->getBitWidth() == pinfo.width) {
+            if (const auto* symbol = wholeSignal(actual))
+                graph_.pathBindings.emplace(pinfo.fullPath(), symbol->getHierarchicalPath());
         }
         if (recordUnreadOutputs_ && pinfo.direction == slang::ast::ArgumentDirection::Out &&
             actual.kind == slang::ast::ExpressionKind::NamedValue && actual.type->isIntegral()) {
@@ -3768,17 +3783,8 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
         const auto& lhs = copy->left();
         if (lhs.kind == ExpressionKind::NamedValue)
             return result.insert(namedBaseSymbol(lhs)).second;
-        // A guarded output represents the entire declaration. A partial
-        // select must never supply evidence for its unwritten lanes.
-        const auto* part = lhs.as_if<RangeSelectExpression>();
-        if (!allKnown || !part || part->value().kind != ExpressionKind::NamedValue)
-            return false;
-        const auto selected = directSelectedRange(lhs);
-        if (!selected)
-            return false;
-        const auto declared = part->value().type->getFixedRange();
-        return selected->left == declared.left && selected->right == declared.right &&
-               result.insert(selected->member).second;
+        const auto* signal = allKnown ? wholeSignal(lhs) : nullptr;
+        return signal && result.insert(signal).second;
     };
     if (stmt.kind == StatementKind::List) {
         for (const auto* child : stmt.as<StatementList>().list) {

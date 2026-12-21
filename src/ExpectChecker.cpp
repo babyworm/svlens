@@ -162,14 +162,12 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                         (candidate->sourceBits && candidate->sourceBits->width() != candidate->source.width) ||
                         (candidate->destBits && candidate->destBits->width() != candidate->dest.width))
                         uncertain();
-                    if (it->second.size() > 1) {
-                        const auto src = graph.pathBindings.find(candidate->source.fullPath());
-                        if (src == graph.pathBindings.end() || binding == graph.pathBindings.end())
-                            uncertain();
-                        if (src->second != net) {
-                            projected.emplace(candidate->source.fullPath(), candidate);
-                            continue;
-                        }
+                    const auto src = graph.pathBindings.find(candidate->source.fullPath());
+                    if (src == graph.pathBindings.end() || binding == graph.pathBindings.end())
+                        uncertain();
+                    if (src->second != net) {
+                        projected.emplace(candidate->source.fullPath(), candidate);
+                        continue;
                     }
                     if (edge)
                         uncertain();

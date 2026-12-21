@@ -33,21 +33,21 @@ before, 540 and 2,049 after) is also supported. The two profiles share all
 
 ## What the sample measures
 
-Of 3,108 unsuppressed VIOLATION rows from 881 sources, **10 of 100 sampled
+Of 3,108 unsuppressed VIOLATION rows from 881 sources, **9 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
-for the fraction labelled FP is 5.5–17.4%. The denominator is reported
+for the fraction labelled FP is 4.8–16.2%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
 known negative cases. The effect of human judgement is outside this interval.
 
-* FP (10) means an infeasible dependency, wrong bit, register boundary or
+* FP (9) means an infeasible dependency, wrong bit, register boundary or
   related functional clock pair. Half-cycle timing and scan modes remain open.
 * TP (1) is a confirmed structural dependency with a reproduced transfer
   failure. The original review overlooked the depth-two generate branch.
-  The other 99 labels are carried forward from the original review.
-* REVIEW (64) means a plausible data or control crossing that merits a check.
+  The other 98 labels are carried forward from the original review.
+* REVIEW (65) means a plausible data or control crossing that merits a check.
   This includes documented stability assumptions. A review is not a defect.
 * UNKNOWN (25) means an unresolved route, bit mapping or operating mode.
-  Assigning all unknowns to FP would give 35 of these 100. This is a sensitivity
+  Assigning all unknowns to FP would give 34 of these 100. This is a sensitivity
   check on the sample only.
 
 The unit is a row, so high fanout sources have proportionately more weight.
@@ -58,6 +58,17 @@ judgment. IDs locate the original report only. This is an AI-assisted RTL
 review without independent owner adjudication. The earlier 91.9% estimate
 used stratification on 10,045 rows and different criteria. Do not infer an
 improvement in precision from the difference.
+
+## SPI output enable and USB wake
+
+The earlier review followed the CSB data pin at index 15. The same
+registered chip select gates SD0 output enable in `spi_host_fsm.sv`
+lines 469–494. SD0 enable goes to index 0 in `top_earlgrey.sv` line 3088.
+The default USB pullup index is also 0. Thus the filter can observe a
+change even though the CSB pin is elsewhere. Removing only the CSB guard
+in a temporary copy removes this sampled path. It requires review for the
+actual target configuration. This reclassification and the FIFO finding
+change the original 11 FP labels to 9 without changing the sample.
 
 ## Depth-two FIFO counterexample
 

@@ -14,6 +14,12 @@ class Population(unittest.TestCase):
         self.assertEqual(hit["verdict"], "TP")
         self.assertIn("rvalid_o", hit["evidence"])
 
+    def test_spi_output_enable_reaches_the_wake_filter(self):
+        hit, = [r for r in audit.read_table("sample.tsv") if r["source"].endswith("gen_csb_gen[0].csb_q")
+                and r["dest"].endswith("filter_activity.stored_value_q")]
+        self.assertEqual(hit["verdict"], "REVIEW")
+        self.assertIn("sd_en_o", hit["evidence"])
+
     def test_pinned_profiles_cannot_be_mixed(self):
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "current")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")

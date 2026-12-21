@@ -940,6 +940,7 @@ struct DriverIndex {
 struct InstanceFacts {
     // A bidirectional or opaque terminal can drive an alias or expose a stage.
     std::unordered_set<const slang::ast::ValueSymbol*> opaque;
+    std::unordered_map<const slang::ast::ValueSymbol*, std::vector<BitRange>> aliased_bits;
     std::unordered_map<const slang::ast::Symbol*, std::vector<Driver>> drivers;
     std::unordered_map<const slang::ast::Symbol*, DriverIndex> driver_index;
     // Input port (its net or variable) -> its connection in the instantiating scope.
@@ -1035,10 +1036,17 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
     facts.scopes.emplace(rel_path, &scope);
     for (const auto& member : instanceMembers(scope)) {
         switch (member.kind) {
-        case SK::NetAlias:
-            for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences())
+        case SK::NetAlias: {
+            std::vector<SignalBits> terminals;
+            for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences()) {
                 opaque(pin);
+                collectReads(*pin, terminals);
+            }
+            for (const auto& term : terminals)
+                if (term.symbol)
+                    facts.aliased_bits[term.symbol].push_back(term.exact ? term.bits : BitRange{});
             break;
+        }
         case SK::PrimitiveInstance:
             for (const auto* pin : member.as<slang::ast::PrimitiveInstanceSymbol>().getPortConnections())
                 opaque(pin);
@@ -2187,6 +2195,13 @@ private:
         if (tracing() &&
             (facts.opaque.contains(&symbol) || (facts.inputs.contains(&symbol) && facts.drivers.contains(&symbol))))
             task.feed.logic = true;
+        // A bidirectional alias can import a driver that is invisible to
+        // the assignment walk. Only the connected lanes lose the witness.
+        if (tracing() && !facts.aliased_bits.empty()) {
+            if (auto it = facts.aliased_bits.find(&symbol); it != facts.aliased_bits.end())
+                task.feed.ambiguous_driver =
+                    std::ranges::any_of(it->second, [&](BitRange range) { return !intersect(range, bits).empty(); });
+        }
         if (tracing() && !frame.parent) {
             const auto port = g_extended->ports.find(&symbol);
             if (port != g_extended->ports.end() && port->second.input) {

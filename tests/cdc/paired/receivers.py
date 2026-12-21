@@ -133,6 +133,21 @@ class Receivers(PairedCDC):
         rows = self.leaf_pair("leaf_duet_probe", ("local_o",))
         self.sites(rows, "Ac_cdc01", ("C", "captured", EAST[0]), ("V", "captured", "local_o"))
         self.check_branch(rows, EAST[0], "ca")
+        # A bidirectional alias inside a child can connect an additional
+        # driver without adding an assignment to the selected bit.
+        for alias, owners in (("alias tie = lanes[2];", []), ("alias tie = lanes[3];", ["far_o"]),
+                              ("alias tie = o;", []), ("wire [1:0] z = '0; alias z = lanes;", [])):
+            with self.subTest(alias=alias):
+                cell = ("module branch(input wire i, output wire o); wire [3:2] lanes={1'b1,i}; "
+                        f"wire tie=1'b0; {alias} assign o=lanes[2]; endmodule\n")
+                rtl = "wire tap; relay east(ca,kill,captured,tap); branch b(tap,far_o);"
+                changed = self.run_case("leaf_duet_probe", [("module top(", cell + "module top("),
+                                                             ("relay east(ca,kill,captured,far_o);", rtl)])
+                self.assertEqual("driver_aliases" in self.ports["top.far_o"], bool(owners))
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, owners)
+                self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
+                                     ["captured", *EAST, "local_o"], owners)
+
         # In an ascending declaration the rightmost lane is the low bit.
         # All fixed one-bit selects must identify the same receiver.
         for select in ("5", "5:5", "5 +: 1", "5 -: 1", "4:4", "mark + 4 +: 1"):

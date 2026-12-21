@@ -192,6 +192,22 @@ class Crossings(PairedCDC):
             self.assertEqual(len(candidates), 1, expr)
             self.assertNotIn("lane_evidence", candidates[0])
 
+    def test_scattered_second_stage_logic(self):
+        name = "gray_fifo__gray_one_ff"
+        for expr, touched in (("ws1 ^ {rd_en,1'b0,rd_en,1'b0}", {1, 3}),
+                              ("ws1 | {rd_en,2'b00,rd_en}", {0, 3}),
+                              ("ws1 & {1'b1,rd_en,1'b1,rd_en}", {0, 2}),
+                              ("{ws1[3] ^ rd_en,ws1[2],ws1[1] ^ rd_en,ws1[0]}", {1, 3})):
+            with self.subTest(expr=expr):
+                rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
+                row = self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+                offsets = []
+                for lane in row.get("lane_evidence", []):
+                    self.assertEqual(lane["dest_lo"], len(offsets))
+                    self.assertEqual(lane["source_lo"], len(offsets))
+                    offsets.extend([lane["kind"]] * lane["width"])
+                self.assertEqual(offsets, ["unsafe" if bit in touched else "chain" for bit in range(4)])
+
     def test_pulse__no_toggle(self):
         name = "pulse__no_toggle"
         rows = self.run_case(name)

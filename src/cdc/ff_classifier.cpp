@@ -2057,18 +2057,30 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
         return op.op == BinaryOperator::BinaryXor || op.op == BinaryOperator::BinaryOr ||
                op.op == BinaryOperator::BinaryAnd;
     };
+    FFNode::MaskedCopy result;
+    auto mark = [&](int lo, int hi) {
+        if (hi <= lo)
+            return;
+        if (!result.affected.empty() && result.affected.back().second == lo)
+            result.affected.back().second = hi;
+        else
+            result.affected.emplace_back(lo, hi);
+    };
+    auto mixed = [&] {
+        return !result.affected.empty() &&
+               (result.affected.size() > 1 || result.affected.front() != std::pair{0, static_cast<int>(width)});
+    };
     // The same mask can be written with the operation inside a slice.
     // Every slice, including the operated one, must occupy its original lanes.
     if (const auto* concat = a->right().as_if<ConcatenationExpression>()) {
         if (concat->operands().size() < 2 || concat->type->getBitWidth() != width)
             return {};
         const Symbol* source = nullptr;
-        FFNode::MaskedCopy result;
         int offset = 0;
         for (const auto* part : std::views::reverse(concat->operands())) {
             const auto* slice = part;
             if (const auto* op = part->as_if<BinaryExpression>()) {
-                if (!bitwise(*op) || result.hi)
+                if (!bitwise(*op))
                     return {};
                 const auto* control = op->left().as_if<NamedValueExpression>();
                 slice = &op->right();
@@ -2078,8 +2090,7 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
                 }
                 if (!control || control->type->getBitWidth() != part->type->getBitWidth())
                     return {};
-                result.lo = offset;
-                result.hi = offset + part->type->getBitWidth();
+                mark(offset, offset + part->type->getBitWidth());
             }
             const auto span = constantBitSpan(*slice);
             const auto* input = slice->getSymbolReference();
@@ -2089,7 +2100,7 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
             source = input;
             offset += span->width;
         }
-        if (!result.hi || !source || offset != static_cast<int>(width))
+        if (!mixed() || !source || offset != static_cast<int>(width))
             return {};
         result.input = source->getHierarchicalPath();
         if (std::ranges::find(unstated, result.input) == unstated.end())
@@ -2106,30 +2117,32 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
             !input->type->isSimpleBitVector() || input->type->getBitWidth() != width ||
             mask->type->getBitWidth() != width)
             continue;
-        const auto parts = mask->operands();
-        auto neutral = [&](const Expression* part) {
+        int offset = 0;
+        const bool identity = op->op == BinaryOperator::BinaryAnd;
+        for (const auto* part : std::views::reverse(mask->operands())) {
+            const int size = static_cast<int>(part->type->getBitWidth());
             const auto* literal = part->as_if<IntegerLiteral>();
-            if (!literal || literal->isDeclaredUnsized || literal->getValue().hasUnknown())
-                return false;
-            const auto ones = literal->getValue().countOnes();
-            return op->op == BinaryOperator::BinaryAnd ? ones == literal->type->getBitWidth() : ones == 0;
-        };
-        int lo = 0, hi = static_cast<int>(width);
-        for (const auto* part : parts) {
-            if (!neutral(part))
-                break;
-            hi -= part->type->getBitWidth();
+            if (!literal || literal->isDeclaredUnsized || literal->getValue().hasUnknown()) {
+                mark(offset, offset + size);
+            } else {
+                const auto& value = literal->getValue();
+                const auto ones = value.countOnes();
+                if (ones == 0 || ones == value.getBitWidth()) {
+                    if ((ones != 0) != identity)
+                        mark(offset, offset + size);
+                } else {
+                    for (int bit = 0; bit < size; ++bit) {
+                        if (value[bit].value != identity)
+                            mark(offset + bit, offset + bit + 1);
+                    }
+                }
+            }
+            offset += size;
         }
-        for (const auto* part : std::views::reverse(parts)) {
-            if (!neutral(part))
-                break;
-            lo += part->type->getBitWidth();
-        }
-        if (hi <= lo || (lo == 0 && hi == static_cast<int>(width)))
-            continue;
-        auto path = input->symbol.getHierarchicalPath();
-        if (std::ranges::find(unstated, path) == unstated.end())
-            return {path, lo, hi};
+        result.input = input->symbol.getHierarchicalPath();
+        if (mixed() && std::ranges::find(unstated, result.input) == unstated.end())
+            return result;
+        return {};
     }
     return {};
 }

@@ -399,14 +399,23 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
         std::ranges::all_of(next->bit_routes, [](const BitRoute& r) {
             return r.positional && !r.control && r.src_lo == r.dst_lo && r.src_hi == r.dst_hi;
         })) {
-        if (mask.lo > 0)
-            row.lane_evidence.push_back({0, 0, mask.lo, "chain", second->hier_path});
-        row.lane_evidence.push_back({mask.lo, mask.lo, mask.hi - mask.lo, "unsafe", {}});
-        if (mask.hi < width)
-            row.lane_evidence.push_back({mask.hi, mask.hi, width - mask.hi, "chain", second->hier_path});
+        int cursor = 0;
+        for (const auto& [lo, hi] : mask.affected) {
+            if (lo > cursor)
+                row.lane_evidence.push_back({cursor, cursor, lo - cursor, "chain", second->hier_path});
+            row.lane_evidence.push_back({lo, lo, hi - lo, "unsafe", {}});
+            cursor = hi;
+        }
+        if (cursor < width)
+            row.lane_evidence.push_back({cursor, cursor, width - cursor, "chain", second->hier_path});
     }
-    return " Only packed offsets outside [" + std::to_string(mask.hi - 1) + ":" + std::to_string(mask.lo) +
-           "] have a second binary copy at " + second->hier_path + ".";
+    std::string ranges;
+    for (const auto& [lo, hi] : mask.affected) {
+        if (!ranges.empty())
+            ranges += ", ";
+        ranges += "[" + std::to_string(hi - 1) + ":" + std::to_string(lo) + "]";
+    }
+    return " Only packed offsets outside " + ranges + " have a second binary copy at " + second->hier_path + ".";
 }
 
 // Count uses of first-stage slices, not result bits. A register split into

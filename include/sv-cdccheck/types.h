@@ -305,12 +305,11 @@ struct FFNode {
     // A structural reset candidate only for this flop's control edge.
     // Keep data dependencies and Gray/SVA reset assumptions separate.
     SignalLevel async_guard;
-    // Outside [lo,hi) a neutral binary mask preserves the input lanes.
-    // It never proves a full synchronizer stage.
+    // Sorted, disjoint half-open intervals where the second stage
+    // does more than copy. A mixed result cannot prove a full chain.
     struct MaskedCopy {
         std::string input;
-        int lo = 0;
-        int hi = 0;
+        std::vector<std::pair<int, int>> affected;
     } masked_copy;
     // SGDC input chains only. Static slices need not preserve order or coverage.
     std::string slice_input;

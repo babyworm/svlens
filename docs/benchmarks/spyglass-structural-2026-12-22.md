@@ -1,16 +1,17 @@
 # Structural CDC and connectivity comparison, 2026-12-22
 
-The extended SGDC checks match 376 of 381 reference sites and grades.
-Five output names still differ. svlens reports 34 additional sites.
-These numbers measure agreement on the reviewed designs. They cannot
-estimate the false-positive rate in a production design.
+The extended SGDC checks match all 381 reference sites and grades on
+104 designs with valid setup. svlens also reports 29 sites. Five new
+matches come from naming existing receivers. The comparison measures
+agreement on these examples. It cannot estimate the false-positive rate
+in a production design.
 
 ## Method
 
 The reference used SpyGlass V-2023.12-SP2 on ARGO, with
 `cdc/cdc_setup_check`, `cdc/cdc_verify_struct` and `lint/lint_rtl`.
 Both CDC passes used the same authored RTL and SGDC. The comparison
-replays normalized reference data. New driver and reset examples were
+replays normalized reference data. New driver, input and reset examples were
 also run on ARGO. The connectivity comparison covers selected lint checks.
 In svlens, `conn` reads RTL and the CDC stage of `all` consumes SGDC.
 
@@ -23,15 +24,17 @@ The corpus was used during development.
 
 | Extended SGDC | Designs | Exact before | Exact after | Additional after |
 |---|---:|---:|---:|---:|
-| E2 | 56 | 279/281 | 281/281 | 7 |
+| E2 | 56 | 281/281 | 281/281 | 7 |
 | Independent | 16 | 48/48 | 48/48 | 2 |
-| Hierarchy | 16 | 32/37 | 32/37 | 10 |
-| Direct ports | 16 | 14/15 | 15/15 | 15 |
+| Hierarchy | 16 | 32/37 | 37/37 | 5 |
+| Direct ports | 16 | 15/15 | 15/15 | 15 |
 
-The baseline is `2d6581e`. Totals moved from 373 to 376 exact matches
-and from 35 to 34 additional sites (10 VIOLATION, 24 CAUTION after).
-With SGDC alone, both versions match 59/381 exactly, differ in grade
-at 12 sites, miss 310 and add 9. Use `--extended-checks` for this review.
+The table compares `ded001c` with `a12a1f2`. Exact matches moved from
+373 at `2d6581e` to 376 and then 381. Additional sites went from 35 to
+34 and then 29 (7 VIOLATION and 22 CAUTION). No grade differs on a
+matched site. With SGDC alone, the result remains 59/381 exact, 12
+grade differences, 310 misses and 9 additional sites. Enable
+`--extended-checks` to reproduce the table.
 
 ## Gaps addressed with paired RTL tests
 
@@ -48,51 +51,110 @@ links the executable cases.
 | Mixed data protection | Show an enable or a second copy on upper lanes while retaining bit zero as unsafe. | `16b316c`, `2f63f11` |
 | Endpoint evidence | Resolve unique, transparent output aliases. Show two registers after scalar input logic as INFO while preserving hazard checks. | `dd15c0e`, `0abe92c` |
 
-## Remaining differences
+## Sixteen additional RTL iterations
+
+The first seven changes in this round added receiver aliases, split reset
+groups, single-clock input pairs and opt-in connectivity checks. The
+following iterations tested those changes. Each row used new RTL or a
+mutation. Two rows preserved already correct behavior. The other fourteen
+started with a failing test. The same controls run without a commercial
+tool. The additional cases are separate from the 381-site denominator.
+
+| # | RTL contrast and expected result | Local commit |
+|---:|---|---|
+| 1 | 4,096 versus 4,097 bits, both concatenation orders. An untracked wire supplies no positive drive evidence. | `3598d18` |
+| 2 | Known constant padding can support WARN. X, Z and a driven slice outside the binding cannot. | `5a8e8bf` |
+| 3 | A full static permutation preserves reset pair evidence. Duplicated or dynamic lanes do not qualify. | `5c66a0a` |
+| 4 | Control only. Opposite clock edges and reset polarity exclude an independent pair. Equivalent inversion aliases still qualify. | `43119cf` |
+| 5 | Exposing or branching the first scalar stage disqualifies a supplemental reset pair. A second-stage tap is allowed. | `699ffe1` |
+| 6 | An unresolved wildcard may consume a visible input. Explicit opens and shadowed names remain distinguishable. | `bdb805d` |
+| 7 | Control only. Remove an assignment index or a partial alias to recover exactly the newly unused port. | `b171f5f` |
+| 8 | An active default assertion disable condition reads its reset. An inactive generate branch has no effect. | `309598d` |
+| 9 | A second writer on the selected lane blocks an alias. A writer on another lane leaves it intact. | `b041988` |
+| 10 | Fixed one-bit part selects and bit selects agree on ascending ranges. A runtime selector gives no alias. | `991ec9a` |
+| 11 | A fixed child input owns its own gaps. A separate local read on the same wire can still fail. | `cc995fd` |
+| 12 | A dead branch or a write later overwritten with Z cannot establish drive evidence. A complete reset pair can. | `4cc9107` |
+| 13 | An invalid select or zero divisor cannot justify a warning grade. Check valid selections and arithmetic too. | `6fd4771` |
+| 14 | Keep independent local gaps when another slice feeds a cast, expression or child output. Preserve opaque exclusions. | `2690c86` |
+| 15 | Check a floating operand beside replicated constants and parameters, including unknown and zero repetitions. | `3a5288a` |
+| 16 | Check an entire replicated binding, each destination interval, deduplicated origins and an all-driven repair. | `a12a1f2` |
+
+## Interpreting the additional sites
 
 * **Output names.** Three Reset_sync02 and two Clock_sync05a sites use
-  `far_o` or `local_o` in the two `leaf_duet` designs. The internal FFs
-  from `driver_aliases` occur in the corresponding paths at the expected
-  grade and, for reset, clock. The paths contain additional receivers.
-  They remain outside the exact score.
-* **Reset grouping.** In 17 further RTL variants, the normalized reset,
-  receiving clock and receiver groups matched in 8, including 3 with no
-  findings. In 8 more, svlens also flagged `rs1`. One grouped `rs1`
-  with `wgray`. A shared reset does not prove simultaneous release.
-  Review the additional chain before considering any suppression.
+  `far_o` or `local_o` in the two `leaf_duet` designs. The report now
+  appends proven output names to existing receiver paths. The unchanged
+  scorer finds those five names. The FF identity, grade and waiver target
+  stay unchanged. Dynamic selections and overlapping writes are excluded.
+* **Additional violations.** All seven are `Port_unsync`. The examples
+  have a single sampled stage (`shared_pad_probe`), logic before sampling
+  (`logic_alias`), an enabled capture (`conditional`), a visible first
+  stage (`early_tap`, `leaf_tap`), XOR before the second vector register
+  (`bus_logic`) or a dropped and repeated lane (`bus_drop`). External
+  stability, enable timing and downstream use still require review.
+* **Additional cautions.** Eleven concern input fanout, five are
+  Ac_cdc11 annotations, two concern resets used as data, two concern
+  reset release or independent receivers, one concerns a bus and one
+  concerns sampling on both edges. They can overlap another finding.
+* **Reset grouping.** On 36 separate RTL variants, 16 matched the
+  normalized reset, receiving clock and receiver groups exactly. In 20,
+  svlens included every reference group and reported further independent
+  receivers. The earlier counts were 11 exact, 10 with extras and 15
+  missing at least one group. The comparison collapses bit indices.
+  A waiver for one vector no longer covers a different receiver.
 * **Protection.** The frozen whole-FF comparison across all 105 designs
   still matches 141/143 pairs. Two have mixed protection. On direct inputs
   the chain comparison gives 12/14 scalar and 32/34 vector lanes, up from
   28/34 vector lanes. `Port_logic_chain` and partial `lane_evidence` remain
   supplemental. All 256 mappings of four lanes yielded 24 complete
   permutations and 232 unsafe branches.
-* **Connectivity.** All 28 previously reviewed ports were located.
-  Grade agreement was 16/28 by default and 26/28 with `--strict-width`.
-  Both remaining strict differences concern partially undriven inputs
-  graded ERROR locally and Warning in the reference. A separate clocked
-  design matched 12/12 W110 port widths under both policies. The two W415
-  designs matched eight overlap ranges on seven wires. The opt-in check
-  found 28/28 selected W528 bindings and no hits on 28 read controls.
-  The W123 origin fields add context to an existing finding. They do
-  not enumerate all floating internal nets.
-* **OpenTitan.** The synthesis filelist for `top_earlgrey` yielded 158,313
-  connections, zero errors and 8,464 warnings. `--check-unread` added 30
-  warnings. In 17 instances, `rspfifo_wready` feeds only an assertion
-  removed by `SYNTHESIS`. The other 13 use `unused_*` names. Intent is
-  unconfirmed. None were suppressed by name.
+## Connectivity and warning review
 
-Next work includes reset grouping across independent vector chains,
-per-bit readers, conditional output drivers and opaque aliases. The
-[SGDC subset](../cli-help.md#sgdc-clock-declarations) has limited syntax.
-FIFO protocol, full functional connectivity and timing closure require
-separate verification.
+* On 28 previously reviewed ports the grade matches 16 by default,
+  26 with `--strict-width`, and 28 with both `--strict-width` and
+  `--warn-partial-inputs`. All three policies locate all 28 ports.
+  The latter option only affects proven direct gaps. An X or Z alone
+  gives insufficient evidence.
+* A separate clocked design matches 12/12 W110 widths. Two W415 designs
+  match eight overlap intervals on seven wires. The W528 check finds
+  28/28 selected output bindings and zero of 28 read controls.
+* The local W123 example identifies four undriven wire ranges. On a
+  split wire, a child input and a local read of the same floating slice
+  share one diagnostic. A disjoint local slice has its own finding.
+  In the W240 controls, svlens reports 4, 0 and 5 inputs. The reference
+  reports 4, 0 and 3, using a representative for repeated instances.
+* The padding and replication probes expose a remaining difference.
+  In `input_pads.sv`, svlens retains ERROR on `c`, `e`, `f` and `g`
+  where only unknown or high-impedance padding accompanies a gap.
+  The reference reports W287a warnings there. It also omits `b` in
+  that fixture and `f` in `input_repeat.sv`. svlens keeps their visible
+  missing lanes. Neither probe counts toward the 28-port result.
+* The OpenTitan synthesis filelist yields 158,323 connections. The new
+  replication handling adds ten paths to `u_rom.u_prince.data_i`.
+  The default issues are unchanged at zero errors and 8,464 warnings.
+  The three optional read checks add zero local wire errors, 30 unused
+  outputs and 755 unused inputs. Of the outputs, 17 feed only an assertion
+  removed by `SYNTHESIS` and 13 have `unused_*` names.
+* The 755 input warnings cover 19 source declarations. The elaborated
+  parameters confirm 306 pass-through FIFOs with `Depth=0` (612 clock
+  and reset pins) and one KMAC with `EnMasking=0` (two EDN pins). A
+  source check found 134 more clock or reset pins and seven other
+  inputs mentioned only at declaration in their module file. The latter
+  are `dmactive_i`, two `sram_error` pins and two pairs of `wipe_secret`
+  and `wipe_v`. These are review candidates. Design intent is unconfirmed.
+  No name-based suppression is applied.
+
+Remaining work includes per-bit readers, conditional output drivers and
+opaque aliases. The [SGDC subset](../cli-help.md#sgdc-clock-declarations)
+has limited syntax. FIFO protocol, full functional connectivity and
+timing closure require separate verification.
 
 ## Running the checks
 
 ```sh
-ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|unread)$)' --output-on-failure
+ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|partial_inputs|unread|unread_inputs)$)' --output-on-failure
 svlens cdc --top top --sgdc clocks.sgdc --extended-checks --format json -o cdc-out design.sv
-svlens all --top top --cdc-sgdc clocks.sgdc --cdc-extended-checks --conn-check-unread --conn-format json --cdc-format json -o all-out design.sv
+svlens all --top top --cdc-sgdc clocks.sgdc --cdc-extended-checks --conn-strict-width --conn-warn-partial-inputs --conn-format json --cdc-format json -o all-out design.sv
 ```
 
 Active findings can produce a nonzero exit. Inspect the reports and

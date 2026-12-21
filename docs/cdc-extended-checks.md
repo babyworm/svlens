@@ -18,13 +18,22 @@ also match a new finding. Check `waiver.original_category` and `rule` when
 comparing runs. The [JSON inventory](schema/cdc_report.md#structural)
 counts paths before waivers and gated-data filtering.
 
+## Output names on receiver paths
+
+For `Port_input` and external `Reset_release` findings, a unique transparent
+output alias may follow the receiver names in JSON `path`. When present,
+`receiver_count` gives the number of leading receivers. The suffix helps
+match reports that name an output instead of its internal FF. The original
+FF remains the waiver target. A fixed one-bit selection can carry an alias.
+Dynamic selections and overlapping writers give no such evidence.
+
 ## Interpreting the findings
 
 | svlens rule | What to check |
 |---|---|
 | `Rdc_crossing` | A source FF can change asynchronously while a same-clock receiver has a different effective reset or no active asynchronous reset. Review reset ordering and isolation. `path` lists the source reset, both FFs and the destination reset when present. |
 | `Reset_release` | Review the destination clock, assertion polarity, release value and consecutive copies. A short chain or use of an intermediate tap needs review. Unknown external release and recognized complete chains are informational. Existing foreign-driver findings keep `Ac_cdc06` (a VIOLATION; recognized async-assert / sync-deassert chain stages are exempt). |
-| `Reset_duplicate` | Independent chains release the same reset into one clock domain. Sharing the final stage does not create an independent chain. |
+| `Reset_duplicate` | Independent chains release the same reset into one clock domain. Each independent vector pair has its own finding and waiver target. A full input bus can qualify on a single receiving clock. Review fixed lane permutations and first-stage fanout. A shared final stage is a single chain. |
 | `Reset_logic` | A reset cone combines inputs or uses a runtime selector. Look for diverging paths that meet again. The representative pin and fanout count identify the affected group. |
 | `Reset_data`, `Reset_style`, `Reset_polarity` | A reset also feeds data or control, selects a synchronous constant load, or has conflicting effective polarities. A normal outer asynchronous guard and release-stage copies are excluded. |
 | `Reset_constant`, `Clock_constant`, `Clock_data_constant` | Check whether a tied-off reset, clock or single unconditional D input is intentional in this elaboration. The D-input hint is informational. A value that calls a user function is not evaluated, so it gives none of these. |

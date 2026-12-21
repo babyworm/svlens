@@ -40,7 +40,7 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 ## `issues[*]`
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
   `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `UNDRIVEN_NET`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
-  `EXPECT_FORBIDDEN`, `SYNTH_RISK`, or `UNREAD_OUTPUT`
+  `EXPECT_FORBIDDEN`, `SYNTH_RISK`, `UNREAD_INPUT`, or `UNREAD_OUTPUT`
 - optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
   `--user-rules` checker id, or a built-in convention rule id (see
   [`cli-help.md`](../cli-help.md#convention-rules)). Each built-in
@@ -66,10 +66,16 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   or `all --conn-check-undriven-nets`. One finding groups all proven
   missing bits read from an ordinary local wire of up to 4,096 bits.
   The checker handles direct reads, constant selects and reductions
-  in continuous assignments, including wire initializers. It skips wires
-  connected to child ports, aliases, primitives or unresolved instances,
-  and origins already identified on a receiving input or register.
+  in continuous assignments, including wire initializers. It skips
+  ambiguous child connections, aliases, primitives, unresolved instances
+  and bits already identified at a receiving input or register. A fixed
+  child slice leaves disjoint local lanes eligible.
   `--no-check-undriven` controls the input check independently.
+- `UNREAD_INPUT` is an opt-in warning for an unreferenced integral input.
+  `port` identifies the declared input in each instance. Partial use of
+  a bus excludes the whole port from this check.
+- With `--warn-partial-inputs`, a proven partial gap on the actual wire
+  can have `severity` WARN. The bit ranges, origins and risk remain the same.
 - optional `undriven_bits` -- for `UNDRIVEN_INPUT` or `UNDRIVEN_NET` with known ranges, an
   array of inclusive ordinal intervals such as `[{"low": 4, "high": 7}]`.
   A register input uses the destination register's bit positions. Its

@@ -394,6 +394,21 @@ Defaults: output directory `./connect_reports/`, `--format all`
   (`--conn-no-check-drivers` in `all`) disables this check.
   `--ignore-nc` excludes matching ports. An internal wire with the
   same leaf name remains in scope. See the [overlap offsets](schema/connect_report.md).
+- `--warn-partial-inputs` (`--conn-warn-partial-inputs` in `all`) changes
+  `UNDRIVEN_INPUT` from ERROR to WARN only for a directly connected wire
+  gap with evidence of a driven lane in the same binding. Open or wholly
+  floating inputs, register captures and gaps propagated through an
+  upstream copy keep ERROR. Unknown padding gives no drive evidence.
+  This option conflicts with `--no-check-undriven`. Risk records are unchanged.
+- `--check-undriven-nets` (`--conn-check-undriven-nets` in `all`) reports
+  `UNDRIVEN_NET` errors for proven gaps on directly read local wires of
+  up to 4,096 bits. A fixed child port slice can coexist with local
+  reads of other lanes. Input and register findings own their reported
+  bits. The local check runs independently of `--no-check-undriven`.
+- `--check-unread-inputs` (`--conn-check-unread-inputs` in `all`) enables
+  `UNREAD_INPUT` warnings for whole integral inputs with no reference
+  in the elaborated hierarchy. Findings are per instance. A reference
+  to any lane, an alias or an assertion guard can keep the port in use.
 - `--check-unread` (`--conn-check-unread` in `all`) enables `UNREAD_OUTPUT`.
   This warning identifies a child output whose direct binding is the sole
   reference to a whole local integral signal in the elaborated hierarchy.
@@ -443,7 +458,7 @@ port locator is the issue's `port` field: a hierarchical port path, or
 `<file>:<line>` for source-text findings, with the file relative below the
 run directory and absolute otherwise, never `../` as typed. Issue
 types are `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
-`MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
+`MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `UNDRIVEN_NET`, `UNREAD_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
 `EXPECT_FORBIDDEN`, `SYNTH_RISK` and `UNREAD_OUTPUT`. Unknown keys and unknown types are
 errors (exit 255); a null `type` is an error, not `*`. A conn waiver file that
 holds the CDC key `crossing` is rejected with a hint to use `--cdc-waiver` in

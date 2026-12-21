@@ -32,7 +32,7 @@ flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
 Run the CDC pairs and connectivity suites from a configured build.
 
 ```bash
-ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|unread)$)' --output-on-failure
+ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|partial_inputs|unread|unread_inputs)$)' --output-on-failure
 ```
 
 Each [paired](paired/) test starts with an authored RTL example and the SGDC
@@ -64,6 +64,13 @@ a time across 28 ports and keeps eight clean bindings in scope. The
 seven padding or extension cases and an arithmetic expression. It also
 checks that `all` with an 8 ns SGDC produces the same connectivity report
 as `conn` under both width policies.
+
+The [partial input suite](../test_conn_partial_inputs.py) checks actual
+wire gaps, constants, replication, unknowns, register branches and the
+4,096-bit tracking boundary. The [origin suite](../test_conn_origins.py)
+separates local reads from bits already diagnosed at a receiver. The
+[unread input suite](../test_conn_unread_inputs.py) covers aliases, array
+indices, generates, assertion guards and unresolved wildcard bindings.
 
 The [driver suite](../test_conn_drivers.py) exercises overlapping slices,
 registered outputs, high impedance, parent bindings and port filters.

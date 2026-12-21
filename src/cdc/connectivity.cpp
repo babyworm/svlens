@@ -1032,21 +1032,25 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
             [&](auto&, const slang::ast::NamedValueExpression& ref) { facts.opaque.insert(&ref.symbol); });
         pin->visit(visitor);
     };
+    auto bidirectional = [&](const slang::ast::Expression* pin) {
+        if (!pin)
+            return;
+        opaque(pin);
+        std::vector<SignalBits> terminals;
+        const auto* assign = pin->as_if<slang::ast::AssignmentExpression>();
+        collectReads(assign ? assign->left() : *pin, terminals);
+        for (const auto& term : terminals)
+            if (term.symbol)
+                facts.aliased_bits[term.symbol].push_back(term.exact ? term.bits : BitRange{});
+    };
     facts.scope_paths.emplace(&scope, rel_path);
     facts.scopes.emplace(rel_path, &scope);
     for (const auto& member : instanceMembers(scope)) {
         switch (member.kind) {
-        case SK::NetAlias: {
-            std::vector<SignalBits> terminals;
-            for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences()) {
-                opaque(pin);
-                collectReads(*pin, terminals);
-            }
-            for (const auto& term : terminals)
-                if (term.symbol)
-                    facts.aliased_bits[term.symbol].push_back(term.exact ? term.bits : BitRange{});
+        case SK::NetAlias:
+            for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences())
+                bidirectional(pin);
             break;
-        }
         case SK::PrimitiveInstance:
             for (const auto* pin : member.as<slang::ast::PrimitiveInstanceSymbol>().getPortConnections())
                 opaque(pin);
@@ -1130,7 +1134,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 const auto& port = conn->port.as<slang::ast::PortSymbol>();
                 if (port.direction == slang::ast::ArgumentDirection::InOut ||
                     port.direction == slang::ast::ArgumentDirection::Ref)
-                    opaque(conn->getExpression());
+                    bidirectional(conn->getExpression());
                 if (port.direction != slang::ast::ArgumentDirection::Out || !port.internalSymbol ||
                     !slang::ast::ValueSymbol::isKind(port.internalSymbol->kind))
                     continue;

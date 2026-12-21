@@ -107,6 +107,17 @@ class Receivers(PairedCDC):
                 self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
                                      ["captured", *EAST, *WEST], [*outputs, "local_o"])
 
+        # An inout on an entire bus can drive the selected bit from a child.
+        for decl, actual, outputs in (("[1:0]", "bus", []), ("", "bus[0]", []), ("", "bus[1]", ["far_o"])):
+            with self.subTest(actual=actual):
+                cell = f"module drive(inout wire {decl} pins); assign pins='0; endmodule\n"
+                rtl = ("wire tap; relay east(ca,kill,captured,tap); wire [1:0] bus={mark,tap}; "
+                       f"drive driver({actual}); assign far_o=bus[0];")
+                changed = self.run_case(name, [("module top(", cell + "module top("),
+                                               ("relay east(ca,kill,captured,far_o);", rtl)])
+                self.assertEqual("driver_aliases" in self.ports["top.far_o"], bool(outputs))
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, outputs)
+
         # A second procedural writer can have the same FF path as the first.
         self.run_case(name, [("logic early;", "logic early; always @(posedge ck) level <= src;"),
                              ("always_ff @(posedge ck", "always @(posedge ck")])

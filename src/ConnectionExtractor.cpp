@@ -475,6 +475,14 @@ bool hasKnownPadding(const slang::ast::Expression& value) {
         return false;
     if (value.kind == ExpressionKind::IntegerLiteral)
         return !value.as<IntegerLiteral>().getValue().hasUnknown();
+    if (const auto* literal = value.as_if<UnbasedUnsizedIntegerLiteral>())
+        return !literal->getValue().hasUnknown();
+    if (const auto* ref = value.as_if<NamedValueExpression>(); ref && ref->symbol.kind == SymbolKind::Parameter) {
+        const auto& constant = ref->symbol.as<ParameterSymbol>().getValue();
+        return constant.isInteger() && !constant.integer().hasUnknown();
+    }
+    if (const auto* repeat = value.as_if<ReplicationExpression>())
+        return hasKnownPadding(repeat->concat());
     if (const auto* constant = value.getConstant(); constant && constant->isInteger())
         return !constant->integer().hasUnknown();
     return std::ranges::any_of(packedParts(value), [](const auto* part) { return hasKnownPadding(*part); });
@@ -2104,8 +2112,28 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         return true;
     }
     const bool driver = port.direction == ArgumentDirection::Out;
-    if (!driver && (value.kind == ExpressionKind::IntegerLiteral || isConstantOnly(&value)))
+    const auto* ref = value.as_if<NamedValueExpression>();
+    if (!driver &&
+        (value.kind == ExpressionKind::IntegerLiteral || value.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral ||
+         (ref && ref->symbol.kind == SymbolKind::Parameter) || isConstantOnly(&value)))
         return true;
+    if (const auto* repeat = value.as_if<ReplicationExpression>(); repeat && !driver) {
+        // Elaboration fixes the total width. A zero repetition occupies no lanes.
+        const auto total = value.type->getBitWidth();
+        if (!total)
+            return true;
+        const auto width = repeat->concat().type->getBitWidth();
+        if (!width || total % width || total > port.width || offset > port.width - total)
+            return false;
+        const auto before = bindings.size();
+        for (uint32_t bit = 0; bit < total; bit += width) {
+            if (!bindParts(repeat->concat(), scopePath, port, offset + bit, bindings)) {
+                bindings.resize(before);
+                return false;
+            }
+        }
+        return true;
+    }
     auto add = [&](const WireRange& wire, int64_t shift, ConnectionKind kind) {
         const auto right = wire.right + (wire.left >= wire.right ? -shift : shift);
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});

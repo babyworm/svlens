@@ -75,6 +75,21 @@ for high in (4095, 4096):
         gap_case(f"wire [3:0] m; wire [{high}:0] jumbo;", actual, "ERROR")
 gap_case("wire [3:0] m;", "{m,d[3:0]}", "WARN")
 
+# Constant padding must preserve the adjacent hole in both operand orders.
+for pad, grade in (("{4{1'b0}}", "WARN"), ("{4{1'bz}}", "ERROR"), ("{4{1'bx}}", "ERROR"),
+                   ("{4{'0}}", "WARN"), ("{4{'z}}", "ERROR"), ("{2{{2{1'b0}}}}", "WARN"),
+                   ("NIL", "WARN"), ("FLOATING", "ERROR"), ("{N{1'b1}}", "WARN")):
+    decl = "localparam int N=4; localparam logic [3:0] NIL='0, FLOATING='z;"
+    for expr, low in (("{missing," + pad + "}", 4), ("{" + pad + ",missing}", 0)):
+        rtl = RTL.replace("wire [3:0] missing;", "wire [3:0] missing; " + decl).replace("{missing,d[3:0]}", expr)
+        for enabled, expected in ((False, all_errors), (True, {**review, "top.b.d": grade})):
+            doc = check(rtl, expected, enabled=enabled)
+            hit, = [i for i in doc["issues"] if i["port"] == "top.b.d" and i["type"] == "UNDRIVEN_INPUT"]
+            assert hit["undriven_bits"] == [{"low": low, "high": low + 3}], hit
+gap_case("wire [3:0] m;", "{m,{0{1'b1}},4'bz}", "ERROR")
+gap_case("wire [3:0] m;", "{m,{4{m[0]}}}", "ERROR")
+gap_case("wire [3:0] m;", "{m,{4{d[0]}}}", "WARN")
+
 # Known padding contributes a real lane. An X/Z literal, a forwarded Z
 # or an unrelated driven slice cannot justify reducing a port's grade.
 pads = (Path(__file__).parent / "conn/paired/input_pads.sv").read_text()

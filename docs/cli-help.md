@@ -21,6 +21,7 @@ mode: help pages, option syntax, exit codes, error messages, filelists, and
   exit-code summary, the product boundary, and a docs pointer
   (`<prefix>/share/doc/svlens/`, the release archive's `docs/`, and
   <https://github.com/babyworm/svlens/tree/main/docs>)
+- `svlens help check` / `svlens check --help` -- compilation without structural reports
 - `svlens help conn` / `svlens conn --help` -- connectivity options and contract
 - `svlens help cdc` / `svlens cdc --help` -- CDC options and contract
 - `svlens help metrics` / `svlens metrics --help` -- metrics options and contract
@@ -29,18 +30,24 @@ mode: help pages, option syntax, exit codes, error messages, filelists, and
 - `svlens --version` / `svlens <mode> --version` -- `svlens <version>` or
   `svlens <mode> <version>`
 
-Every mode page has the sections `Usage`, `Required`, `Common`, `Outputs`,
+Each structural analysis help page has the sections `Usage`, `Required`, `Common`, `Outputs`,
 `Examples`, `Exit Codes`, `Limitations` and `Notes` (metrics adds
 `Metrics-specific`), and lists `-h, --help`. The usage lines are the same in
 the root help and in each mode's page:
 
 ```text
+svlens check [OPTIONS] [--top <module>] {-f <filelist> | <SV_FILES...>}
 svlens conn [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens cdc [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens metrics [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] --top <module> {-f <filelist> | <SV_FILES...>}
-svlens help [conn|cdc|metrics|all]
+svlens help [check|conn|cdc|metrics|all]
 ```
+
+Use `svlens check` to compile sources and run slang's post-elaboration
+checks, including conflicting drivers. Omit `--top` to infer all roots,
+including designs with hierarchical references between top modules.
+No structural report is written. The analysis modes still require a top.
 
 An unknown mode or help topic, or `svlens` with no arguments, prints the
 error and the usage on stderr and exits 255. `svlens <mode>` with no
@@ -96,6 +103,7 @@ repeat it per mode.
 
 | Mode | 0 | 1-254 | 2 | 255 |
 |---|---|---|---|---|
+| `check` | accepted | 1 on compiler rejection | -- | invalid options, unreadable inputs or tool error |
 | `conn` | no counted finding | number of counted findings, capped at 254 | -- | error |
 | `cdc` | no VIOLATION (and no CAUTION with `--strict`) | number of VIOLATIONs, plus CAUTIONs with `--strict`, capped at 254 | -- | error |
 | `metrics` | analysis completed | -- | a root regressed and `--fail-on-regression` was given | error |
@@ -146,7 +154,7 @@ worded the same way in every mode:
 | A number that is not a whole number, or is below the option's minimum (`--depth`, `--sync-stages`, `--topk`, ...) | `svlens <mode>: error: <option> requires an integer >= <minimum>, got '<value>'` |
 | A whole number above 2147483647 for one of those options | `svlens <mode>: error: <option> '<value>' is out of range (maximum 2147483647)` |
 | A value outside the option's fixed set (`--format`, conn's `--fail-on`, metrics' `--roots`) | `svlens <mode>: error: invalid <option> '<value>' (expected <a>, <b>, or <c>)`; `svlens all` adds why for `--metrics-format`: `invalid --metrics-format 'md' (expected json); svlens all writes the metrics report as JSON only (...)` |
-| An unknown mode or help topic | `svlens: error: unknown mode '<name>' (expected conn, cdc, metrics, or all)`, or `unknown help topic '<name>' (...)`, followed by the usage |
+| An unknown mode or help topic | `svlens: error: unknown mode '<name>' (expected check, conn, cdc, metrics, or all)`, or `unknown help topic '<name>' (...)`, followed by the usage |
 | An input file that does not exist | `svlens <mode>: error: <option> '<path>': cannot open file` |
 | An input file that exists but cannot be read | `svlens <mode>: error: <option> '<path>': cannot open file: <OS reason>`, for example `cannot open file: Permission denied` or `cannot open file: Is a directory` |
 | An input file with bad content | `svlens <mode>: error: <option> '<path>': <reason>` |
@@ -569,6 +577,13 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
   VIOLATION (and per CAUTION with `--strict`), then the `=== CDC Summary ===`
   counts.
 - `-q` / `--quiet`: the same finding lines plus a one-line summary.
+- `--group-by-source` prints one line per source that contributes to
+  the exit code, in JSON `source_groups` order. For example,
+  `SOURCE top.cfg_q VIOLATION=8` groups eight crossings. With
+  `--strict`, the line also includes `CAUTION=N` and sources with
+  only cautions appear. The option works with `-q`. Summary counts,
+  report files and exit codes still use individual crossings.
+  Use `--cdc-group-by-source` in `svlens all`.
 - A run that passes (no VIOLATION) with CAUTIONs open appends
   `N caution(s) not gating (exit 0; use --strict to gate CAUTIONs)` to the
   summary, in both modes, so exit 0 is never mistaken for a clean design.

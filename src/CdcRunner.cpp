@@ -77,7 +77,7 @@ void cdccli::printCdcUsage() {
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
         "  --declare <file>        Declaration YAML file (SGDC-style intent): entries need\n"
-        "                          an id, a kind (quasi-static, async-input, or\n"
+        "                          a unique id, a kind (quasi-static, async-input, or\n"
         "                          protocol-assumed), a signal/crossing/pattern, and a\n"
         "                          non-empty reason. A matching asynchronous VIOLATION\n"
         "                          or CAUTION is downgraded to INFO on the designer's\n"
@@ -89,6 +89,8 @@ void cdccli::printCdcUsage() {
         "                          (e.g. Ac_cdc02) if it has one. Sync cells and mux-sync data\n"
         "                          paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
+        "  --group-by-source       Print counts per source instead of individual findings\n"
+        "                          on stdout. Reports and exit codes still count crossings\n"
         "  --extended-checks       Check reset domains, gate controls, bit-level joins and input ports.\n"
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
@@ -235,6 +237,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
 
         if (arg == "--strict")
             flag(opts.strict, true);
+        else if (arg == "--group-by-source")
+            flag(opts.groupBySource, true);
         else if (arg == "--extended-checks")
             flag(opts.extendedChecks, true);
         else if (arg == "--ignore-gated")

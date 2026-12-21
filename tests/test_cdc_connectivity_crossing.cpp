@@ -1637,3 +1637,67 @@ TEST_CASE("CDC Connectivity: split writes to a field in a fixed array row keep b
     pipeline.run(*compiled.compilation);
     CHECK(crossingSources(pipeline, "fields.q") == std::vector<std::string>{"fields.mem[0].hi[3:2]"});
 }
+
+TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate paths", "[cdc][fifo][gate]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module top(input logic clk_i, clk_b, en, d, output logic q, q_other, q_fall);
+            logic held, gated, ptr, other_held, other_gated;
+            always_latch if (!clk_i) held = en;
+            assign gated = held & clk_i;
+            always_latch if (!clk_b) other_held = en;
+            assign other_gated = other_held & clk_b;
+            always_ff @(posedge clk_i) ptr <= d;
+            always_ff @(posedge gated) q <= ptr;
+            always_ff @(negedge gated) q_fall <= ptr;
+            always_ff @(posedge other_gated) q_other <= ptr;
+        endmodule
+    )",
+                                                    "top");
+    REQUIRE(compiled);
+    SdcConstraints sdc;
+    sdc.clocks.push_back({"SRC", 10.0, "clk_i", "ports"});
+    sdc.generated_clocks.push_back({"GATE", "SRC", "gated"});
+    // The SDC names SRC as master, but this gate physically uses clk_b.
+    sdc.generated_clocks.push_back({"OTHER", "SRC", "other_gated"});
+    auto check = [&](bool covered) {
+        ClockDatabase db;
+        ClockTreeAnalyzer analyzer(*compiled.compilation, db);
+        analyzer.loadSdc(sdc);
+        analyzer.analyze();
+        FFClassifier classifier(*compiled.compilation, db);
+        classifier.analyze();
+        const auto& nodes = classifier.getFFNodes();
+        auto find = [&](const std::string& name) {
+            const auto it = std::ranges::find_if(nodes, [&](const auto& ff) { return ff->hier_path == name; });
+            REQUIRE(it != nodes.end());
+            return it->get();
+        };
+        auto* ptr = find("top.ptr");
+        CHECK(db.sameFifoReadClock(*ptr, *find("top.q")) == covered);
+        CHECK_FALSE(db.sameFifoReadClock(*ptr, *find("top.q_fall")));
+        CHECK_FALSE(db.sameFifoReadClock(*ptr, *find("top.q_other")));
+    };
+    check(true);
+    SECTION("explicit async") {
+        sdc.clock_groups.push_back({SdcClockGroup::Type::Asynchronous, {{"SRC"}, {"GATE"}}});
+    }
+    SECTION("explicit exclusive") {
+        sdc.clock_groups.push_back({SdcClockGroup::Type::Exclusive, {{"SRC"}, {"GATE"}}});
+    }
+    SECTION("ambiguous master") {
+        sdc.clocks.push_back({"SRC", 10.0, "clk_b", "ports"});
+    }
+    SECTION("divider") {
+        sdc.generated_clocks.front().divide_by = 2;
+    }
+    SECTION("inversion") {
+        sdc.generated_clocks.front().invert = true;
+    }
+    SECTION("waveform override") {
+        sdc.generated_clocks.front().duty_cycle_specified = true;
+    }
+    SECTION("ambiguous target") {
+        sdc.generated_clocks.push_back({"GATE2", "SRC", "gated"});
+    }
+    check(false);
+}

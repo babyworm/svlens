@@ -2390,7 +2390,13 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         } else
             resolve(signal, via);
     };
-    if (assign.value)
+    if (const auto shift = fixed && assign.assignment ? packedShift(*assign.assignment) : std::nullopt;
+        shift && (assign.target == shift->tail || assign.target == shift->pipe)) {
+        // The tail takes the high word of the old pipe. The low words of
+        // the full RHS feed the pipe, including the new first stage.
+        const int64_t offset = assign.target == shift->tail ? widthOf(*shift->pipe) : 0;
+        routeReads(assign.assignment->right(), shifted(slice, offset), {slice, true}, push);
+    } else if (assign.value)
         routeReads(*assign.value, {}, {slice, fixed && widthOf(*assign.value) == slice.hi - slice.lo}, push);
     else if (assign.assignment)
         routeReads(assign.assignment->right(), {}, {slice, false}, push);

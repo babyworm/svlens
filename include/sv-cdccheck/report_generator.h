@@ -2,6 +2,7 @@
 
 #include "sv-cdccheck/types.h"
 #include <string>
+#include <string_view>
 #include <filesystem>
 #include <ostream>
 
@@ -27,6 +28,9 @@ public:
     /// --strict). Entries carry an empty reason, which the waiver loader
     /// rejects, so the template cannot waive anything until it is reviewed.
     bool generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions = false) const;
+
+    /// One line per source contributing to the exit code, in source_groups order.
+    void writeFindingsBySource(std::ostream& out, bool includeCautions, std::string_view indent) const;
 
     /// Emit SystemVerilog Assertions (SVA) for each crossing in the report.
     /// VIOLATION crossings produce a `cover property` when the source path is

@@ -1540,6 +1540,35 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     }
     usedClocks.merge(plainEvents);
     branches.resolve(usedClocks, clock_db_);
+    // Preserve the normal event walk's stop at every generated clock.
+    // For FIFO reads only, validate each declared unit copy independently
+    // against the RTL path to the very next clock boundary.
+    const auto declaredNames = clock_db_.constraintSources();
+    auto uniqueClock = [&](const std::string& path, ClockSource* source) {
+        const auto it = candidates.find(path);
+        const auto name = declaredNames.find(source->name);
+        return !source->name.empty() && name != declaredNames.end() && name->second == source &&
+               it != candidates.end() && it->second.size() == 1 && it->second.contains(source);
+    };
+    for (const auto& [path, source] : seeds) {
+        if (source->declaration != ClockSource::Declaration::Sdc || !source->master || source->divide_by != 1 ||
+            source->multiply_by != 1 || source->invert || source->duty_cycle_specified || !uniqueClock(path, source))
+            continue;
+        GatePaths::Branch branch{path, false};
+        std::unordered_set<std::string> seen;
+        while (seen.insert(branch.origin).second) {
+            const auto parent = branches.parents.find(branch.origin);
+            if (parent == branches.parents.end() || parent->second.origin.empty())
+                break;
+            branch.gated |= parent->second.gated;
+            branch.origin = parent->second.origin;
+            if (branches.origins.contains(branch.origin) || declared.contains(branch.origin)) {
+                if (uniqueClock(branch.origin, source->master))
+                    clock_db_.verified_gate_masters.emplace(path, branch);
+                break;
+            }
+        }
+    }
     clock_db_.directed_aliases = std::move(aliases);
     clock_db_.reset_inversions = std::move(resetInversions);
     clock_db_.reset_selected_aliases = std::move(resetSelectedAliases);

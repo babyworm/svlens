@@ -431,12 +431,36 @@ grep -Eq '^  VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missi
 run normal_clean 0 "${TWO[@]}" -o "$W/n2" --format json
 lacks normal_clean out "=== CDC Findings ==="
 
+# Group only the exit-relevant rows. Reports and exit codes still count crossings.
+BANK=(--top regbank_top "$F/103_register_bank_crossings.sv" --format json)
+run bank 24 "${BANK[@]}" -o "$W/bank"
+run grouped 24 "${BANK[@]}" -o "$W/grouped" --group-by-source
+has grouped out "=== CDC Findings by Source ==="
+lacks grouped out "VIOLATION-"
+[ "$(grep -c '^  SOURCE ' "$W/grouped.out")" -eq 3 ] || fail "expected three sources"
+for i in 0 1 2; do
+    has grouped out "SOURCE regbank_top.u_ip.u_reg.cfg${i}_q VIOLATION=8"
+done
+has grouped out "VIOLATION:  24"
+cmp "$W/bank/cdc_report.json" "$W/grouped/cdc_report.json"
+run grouped_quiet 8 --top cnt_bitwise "$SR" --format json -o "$W/gq" --group-by-source --strict -q
+[ "$(wc -l <"$W/grouped_quiet.out")" -eq 2 ] || fail "expected one grouped line and summary"
+has grouped_quiet out "SOURCE cnt_bitwise.wr_count VIOLATION=0 CAUTION=8"
+has grouped_quiet out "svlens cdc: 0 violation(s), 8 caution(s)"
+run grouped_pass 0 --top cnt_bitwise "$SR" --format json -o "$W/gp" --group-by-source
+lacks grouped_pass out "=== CDC Findings"
+lacks grouped_pass out "SOURCE "
+has grouped_pass out "8 caution(s) not gating"
+run grouped_value 255 "${MS[@]}" -o "$W/gv" --group-by-source=true
+has grouped_value err "--group-by-source does not take a value"
+
 # --- 254 cap: more findings than fit in an exit code saturate below 255 (error)
 run many 254 --top many_violations "$U/many_violations.sv" -o "$W/many" --format json -q
 has many out "svlens cdc: 300 violation(s)"
 
 # --- cdc-16 / int-14 / inp-06: help text
 run help 0 --help
+has help out "--group-by-source"
 # --help wins over every other problem, wherever it is (also after a
 # value option such as --sync-stages, which used to take it as its value).
 run help_after_top 0 --top --help
@@ -587,6 +611,11 @@ run declare_none 1 "${MS[@]}" -o "$W/dn" --format json --declare "$W/declare_non
 lacks declare_none err "--declare"
 run declare_dup 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_one.yaml" --declare "$W/declare_none.yaml"
 has declare_dup err "svlens cdc: error: --declare given more than once"
+sed 's/DECL-UNUSED/DECL-1/' "$W/declare.yaml" >"$W/duplicate_id.yaml"
+run duplicate_id 255 "${MS[@]}" -o "$W/dup_id" --declare "$W/duplicate_id.yaml"
+one_error_line duplicate_id
+has duplicate_id err "declaration entry #2 (id DECL-1): duplicate id"
+[ ! -e "$W/dup_id/cdc_report.json" ] || fail "duplicate declaration id produced a report"
 
 # --- cdc-11 / gap-06 / cdc-18: SDC Tcl forms and diagnostics
 {
@@ -711,5 +740,26 @@ printf 'domain_groups:\n  async:\n    - [aclk, no_such_clk]\n' >"$W/eoc2.yaml"
 run eoc_unknown 1 --top event_only_clocks "$U/event_only_clocks.sv" -o "$W/eoc2" --format json --clock-yaml "$W/eoc2.yaml"
 has eoc_unknown err "domain group clock 'no_such_clk' matches no clock in the design"
 lacks eoc_unknown err "'aclk' matches no clock"
+
+# The event contract cannot be inferred from signal names or stage count.
+cat > "$W/level.sv" <<'SV'
+module level(input logic a, b, d, output logic q);
+  logic src, first, settled, delayed;
+  always_ff @(posedge a) src <= d;
+  always_ff @(posedge b) begin
+    first <= src;
+    settled <= first;
+    delayed <= settled;
+  end
+  assign q = settled ^ delayed;
+endmodule
+SV
+LEVEL=(--top level "$W/level.sv" --format json)
+run level 0 "${LEVEL[@]}" -o "$W/level"
+file_has "$W/level/cdc_report.json" '"rule": "Ac_cdc14"'
+file_has "$W/level/cdc_report.json" '"sync_stages": 2'
+run level_strict 1 "${LEVEL[@]}" -o "$W/level_strict" --strict
+run level_short 1 "${LEVEL[@]}" -o "$W/level_short" --sync-stages 3
+file_has "$W/level_short/cdc_report.json" '"category": "VIOLATION"'
 
 echo "PASS: cdc cli usage"

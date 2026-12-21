@@ -404,8 +404,10 @@ declarations:
     reason: "config bundle held stable while the rdy synchronizer covers it"
 ```
 
-- `id`, `kind` and a non-empty `reason` are required; `owner` and `date`
-  are optional. `kind` is one of `quasi-static` (stable while captured),
+- Each declaration requires an `id`, a `kind` and a non-empty `reason`.
+  IDs must be unique within the file after trimming surrounding whitespace.
+  A duplicate ID rejects the entire file with exit 255.
+  `owner` and `date` are optional. `kind` is one of `quasi-static` (stable while captured),
   `async-input` (an asynchronous input whose level/protocol the receiver
   tolerates) and `protocol-assumed` (a protocol guarantee structure
   cannot prove). Unknown keys and unknown kinds are errors (exit 255); a

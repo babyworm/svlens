@@ -21,6 +21,7 @@ struct CdcCliOptions {
     std::string svaOutputFile; // --emit-sva: optional SVA output path
     int syncStages = 2;
     bool strict = false;
+    bool groupBySource = false;
     bool quiet = false;
     bool verbose = false;
     bool ignoreGated = false;

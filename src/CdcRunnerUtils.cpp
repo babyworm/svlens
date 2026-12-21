@@ -403,6 +403,9 @@ std::string suggestedDeclarationKind(const sv_cdccheck::CrossingReport& c) {
 }
 
 void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
+    // A missing enable or pulse-width contract needs its own review.
+    if (c.rule == "Ac_cdc13" || c.rule == "Ac_cdc14")
+        return;
     if (c.recommendation.find("--declare") != std::string::npos)
         return;
     const std::string kind = suggestedDeclarationKind(c);
@@ -912,47 +915,48 @@ void printCdcSummary(const CdcCliOptions& opts,
                      const sv_cdccheck::AnalysisResult& result) {
     // Every mode lists the findings that set the exit code: VIOLATIONs, plus
     // CAUTIONs with --strict.
-    std::vector<const sv_cdccheck::CrossingReport*> gating;
-    for (const auto& c : result.crossings) {
-        if (c.category == sv_cdccheck::ViolationCategory::Violation ||
-            (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution))
-            gating.push_back(&c);
+    const auto violations = result.violation_count();
+    const auto cautions = result.caution_count();
+    if (violations || (opts.strict && cautions)) {
+        if (!opts.quiet)
+            std::cout << (opts.groupBySource ? "\n  === CDC Findings by Source ===\n" : "\n  === CDC Findings ===\n");
+        const char* indent = opts.quiet ? "" : "  ";
+        if (opts.groupBySource) {
+            sv_cdccheck::ReportGenerator(result).writeFindingsBySource(std::cout, opts.strict, indent);
+        } else {
+            for (const auto& c : result.crossings) {
+                if (c.category == sv_cdccheck::ViolationCategory::Violation ||
+                    (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution)) {
+                    std::cout << indent;
+                    printFindingLine(c);
+                }
+            }
+        }
     }
 
     // A passing gate with open CAUTIONs must say so: without --strict those
     // findings (comb-before-sync, wide bus, reconvergence, ...) do not fail
     // the run, and a bare "0 violation(s)" reads as a clean design.
-    const bool cautionsNotGating = !opts.strict && result.violation_count() == 0 && result.caution_count() > 0;
+    const bool cautionsNotGating = !opts.strict && violations == 0 && cautions > 0;
 
     if (opts.quiet) {
-        for (const auto* c : gating)
-            printFindingLine(*c);
-        std::cout << "svlens cdc: " << result.violation_count() << " violation(s), " << result.caution_count()
-                  << " caution(s), " << result.convention_count() << " convention(s), " << result.info_count()
-                  << " info, " << result.waived_count() << " waived";
+        std::cout << "svlens cdc: " << violations << " violation(s), " << cautions << " caution(s), "
+                  << result.convention_count() << " convention(s), " << result.info_count() << " info, "
+                  << result.waived_count() << " waived";
         if (cautionsNotGating)
-            std::cout << "; warning: " << result.caution_count()
-                      << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)";
+            std::cout << "; warning: " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)";
         std::cout << "\n";
         return;
     }
 
-    if (!gating.empty()) {
-        std::cout << "\n  === CDC Findings ===\n";
-        for (const auto* c : gating) {
-            std::cout << "  ";
-            printFindingLine(*c);
-        }
-    }
     std::cout << "\n  === CDC Summary ===\n";
-    std::cout << "  VIOLATION:  " << result.violation_count() << "\n";
-    std::cout << "  CAUTION:    " << result.caution_count() << "\n";
+    std::cout << "  VIOLATION:  " << violations << "\n";
+    std::cout << "  CAUTION:    " << cautions << "\n";
     std::cout << "  CONVENTION: " << result.convention_count() << "\n";
     std::cout << "  INFO:       " << result.info_count() << "\n";
     std::cout << "  WAIVED:     " << result.waived_count() << "\n";
     if (cautionsNotGating)
-        std::cout << "  WARNING:    " << result.caution_count()
-                  << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
+        std::cout << "  WARNING:    " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
     std::cout << "\n  Reports written to: " << opts.outputDir << "/\n";
 }
 

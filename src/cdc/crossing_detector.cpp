@@ -137,6 +137,51 @@ bool ClockDatabase::sameGateOrigin(const FFNode& launch, const FFNode& capture) 
     });
 }
 
+bool ClockDatabase::sameFifoReadClock(const FFNode& pointer, const FFNode& capture) const {
+    if (sameGateOrigin(pointer, capture))
+        return true;
+    if (verified_gate_masters.empty() || !pointer.domain || !capture.domain ||
+        pointer.domain->edge != capture.domain->edge)
+        return false;
+
+    // Only bridge a generated-clock boundary if the declaration and
+    // physical gate chain agree. Stop at the first non-unit origin.
+    std::unordered_set<const ClockSource*> lineage;
+    auto trace = [&](const FFNode& ff) -> GateBranch {
+        const auto event = gate_branches.find(ff.clock_path);
+        if (event == gate_branches.end())
+            return {};
+        GateBranch branch = event->second;
+        const auto* source = ff.domain->source;
+        std::unordered_set<const ClockSource*> seen;
+        while (source && !source->is_unsafe_comb_clock && seen.insert(source).second) {
+            if (source->type == ClockSource::Type::Generated && !source->master)
+                break;
+            const auto net = net_by_path.find(branch.origin);
+            if (net == net_by_path.end() || net->second->source != source)
+                break;
+            lineage.insert(source);
+            const auto link = verified_gate_masters.find(branch.origin);
+            if (link == verified_gate_masters.end())
+                return branch;
+            branch.gated |= link->second.gated;
+            branch.origin = link->second.origin;
+            source = source->master;
+        }
+        return {};
+    };
+    const auto from = trace(pointer);
+    const auto to = trace(capture);
+    if (from.origin.empty() || from.origin != to.origin || !(from.gated || to.gated) || lineage.size() < 2)
+        return false;
+    // A shared generated master creates a Divided record. An explicit
+    // async/exclusive group or YAML constraint anywhere in the chain wins.
+    return std::ranges::none_of(relationships, [&](const auto& rel) {
+        return (rel.sdc_declared || rel.relationship != DomainRelationship::Type::Divided) && lineage.contains(rel.a) &&
+               lineage.contains(rel.b);
+    });
+}
+
 CrossingDetector::CrossingDetector(const std::vector<FFEdge>& edges,
                                    const ClockDatabase& clock_db)
     : edges_(edges), clock_db_(clock_db) {}

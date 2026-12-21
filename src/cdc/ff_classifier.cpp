@@ -1447,7 +1447,7 @@ private:
 // has the same fanin names. Only count every stage for an unconditional
 // shift with no consumers of the intermediate elements.
 static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, const slang::ast::Scope& scope,
-                          bool everyClock) {
+                          bool everyClock, int packedStages) {
     const auto& type = reg.getType();
     if (!type.isIntegral() || !type.hasFixedRange())
         return;
@@ -1458,6 +1458,15 @@ static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, con
         return;
     ShiftRegisterReads reads(reg);
     body->asSymbol().as<slang::ast::InstanceBodySymbol>().visit(reads);
+    if (packedStages) {
+        // The joint assignment already transfers the oldest word to
+        // the tail. Any other read can expose an intermediate stage.
+        if (everyClock && reads.shift_shaped && !reads.other.whole && reads.other.bits.empty()) {
+            ff.self_shift = true;
+            ff.shift_stages = packedStages;
+        }
+        return;
+    }
     const auto range = type.getFixedRange();
     if (range.width() < 2 || !reads.shift_shaped || reads.own.whole ||
         reads.own.bits.size() + 1 != static_cast<size_t>(range.width()))
@@ -1480,6 +1489,7 @@ static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, con
 // The writes of a block statement `body` whose asynchronous reset is
 // `reset`: those in the branch that reset selects, and every other one.
 struct ResetSplitWrites {
+    const slang::ast::Statement* runningBody = nullptr;
     std::vector<AssignInfo> reset;
     std::vector<AssignInfo> running;
     // Per running write, the if/case branches around it (collectGuardedAssignments).
@@ -1705,6 +1715,7 @@ static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const As
             running = *inReset ? cond.ifFalse : &cond.ifTrue;
         }
     }
+    writes.runningBody = running;
     if (running)
         collectGuardedAssignments(*running, {}, writes.running, writes.runningGuard);
     for (const auto& write : writes.reset)
@@ -1712,6 +1723,60 @@ static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const As
     for (const auto& write : writes.running)
         writes.runningOf[write.lhs_name].push_back(&write);
     return writes;
+}
+
+// Keep polarity and reject partial evidence. An OR or a nested condition
+// cannot be approximated by the set of signals its expression reads.
+static bool collectEnableLevels(const slang::ast::Expression& expr, std::vector<SignalLevel>& levels) {
+    using namespace slang::ast;
+    if (expr.kind == ExpressionKind::BinaryOp) {
+        const auto& op = expr.as<BinaryExpression>();
+        if (op.op == BinaryOperator::LogicalAnd || op.op == BinaryOperator::BinaryAnd)
+            return collectEnableLevels(op.left(), levels) && collectEnableLevels(op.right(), levels);
+    }
+    auto level = levelWhenTrue(expr);
+    if (!level || std::ranges::any_of(levels, [&](const auto& l) { return l.path == level->path; }))
+        return false;
+    levels.push_back(std::move(*level));
+    return true;
+}
+
+static bool containsDirectWrite(const slang::ast::Statement& stmt, const slang::ast::Expression* target) {
+    using namespace slang::ast;
+    if (stmt.kind == StatementKind::Block)
+        return containsDirectWrite(stmt.as<BlockStatement>().body, target);
+    if (stmt.kind == StatementKind::List)
+        return std::ranges::any_of(stmt.as<StatementList>().list,
+                                   [&](auto* child) { return child && containsDirectWrite(*child, target); });
+    if (stmt.kind != StatementKind::ExpressionStatement)
+        return false;
+    const auto& expr = stmt.as<ExpressionStatement>().expr;
+    return expr.kind == ExpressionKind::Assignment && &expr.as<AssignmentExpression>().left() == target;
+}
+
+static void recordWriteEnable(FFNode& ff, const ResetSplitWrites& block, const std::string& var) {
+    using namespace slang::ast;
+    const auto& writes = writesOf(block.runningOf, var);
+    auto* body = block.runningBody;
+    while (body && body->kind == StatementKind::Block)
+        body = &body->as<BlockStatement>().body;
+    if (!body || body->kind != StatementKind::Conditional || writes.size() != 1)
+        return;
+    const auto& cond = body->as<ConditionalStatement>();
+    const auto* target = writes.front()->target;
+    if (!target || cond.conditions.size() != 1 || cond.conditions[0].pattern ||
+        !containsDirectWrite(cond.ifTrue, target))
+        return;
+    if (ff.storage_depth > 1 && target->kind == ExpressionKind::ElementSelect) {
+        const auto& index = withoutConversions(target->as<ElementSelectExpression>().selector());
+        const auto& base =
+            index.kind == ExpressionKind::RangeSelect ? index.as<RangeSelectExpression>().value() : index;
+        if (base.kind == ExpressionKind::NamedValue)
+            ff.storage_index = eventSignalPath(base);
+    }
+    if ((ff.unit_counter || !ff.storage_index.empty()) &&
+        !collectEnableLevels(*cond.conditions[0].expr, ff.write_enable))
+        ff.write_enable.clear();
 }
 
 // FFNode::update_guard for `var`: the branches all its running writes share.
@@ -1724,6 +1789,19 @@ static std::optional<std::string> updateGuard(const ResetSplitWrites& writes, co
         guard = key;
     }
     return guard;
+}
+
+static int packedShiftDepth(const ResetSplitWrites& writes, const std::string& var) {
+    const auto& loads = writesOf(writes.runningOf, var);
+    if (loads.size() != 1 || !loads.front()->assignment || updateGuard(writes, var) != "")
+        return 0;
+    const auto shift = packedShift(*loads.front()->assignment);
+    if (!shift || shift->pipe != loads.front()->target)
+        return 0;
+    for (const auto* reset : writesOf(writes.resetOf, var))
+        if (!reset->rhs_signals.empty())
+            return 0;
+    return shift->stages;
 }
 
 // True when `write` sets all of `reg` at once.
@@ -2664,7 +2742,7 @@ struct PureEvaluator {
 // `width` bits including the wrap. Returns the code of 0, which the
 // reset correspondence needs, or nullopt when evaluation fails or a
 // step changes more than one bit. The width cap keeps the exhaustive
-// check bounded; wider pointers stay name-evidenced.
+// check bounded; wider custom conversions remain unproven.
 struct ProvenConversion {
     uint64_t code_at_zero;
     bool standard; // codes[i] == i ^ (i >> 1) for every i
@@ -3232,8 +3310,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                                 std::ranges::count_if(ff->fanin_signals, [&](const auto& name) {
                                                     return !name.starts_with(var_name + ".");
                                                 }) == 1;
-                        if (vectorShift || fieldShift)
-                            classifyShift(*ff, *varSymbol, scope, shape.every_clock);
+                        if (vectorShift || fieldShift) {
+                            int packedStages = 0;
+                            if (vectorShift && inner_stmt && shape.every_clock) {
+                                if (!blockWrites)
+                                    blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                                packedStages = packedShiftDepth(*blockWrites, var_name);
+                            }
+                            classifyShift(*ff, *varSymbol, scope, shape.every_clock, packedStages);
+                        }
                     }
                     // A conditional choice of constants can also have no data fanin.
                     // Check the actual load before treating it as a reset synchronizer.
@@ -3280,6 +3365,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         }
                     }
 
+                    if (inner_stmt && (ff->unit_counter || ff->storage_depth > 1)) {
+                        if (!blockWrites)
+                            blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                        recordWriteEnable(*ff, *blockWrites, var_name);
+                    }
                     ff_nodes.push_back(std::move(ff));
                 }
             }

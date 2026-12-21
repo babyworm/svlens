@@ -102,7 +102,7 @@ private:
     void detectGrayCodePattern();
 
     /// Post-processing: recognize an async-FIFO structure -- one storage
-    /// memory plus equal-width gray pointers synchronized in both
+    /// memory plus equal-width, proven Gray pointers synchronized in both
     /// directions inside one instance scope -- and annotate its pointer
     /// and storage crossings with CrossingReport::fifo_structure. The
     /// annotation alone changes no category. Runs while
@@ -110,16 +110,9 @@ private:
     /// needs it.
     void detectAsyncFifoStructures();
 
-    /// Post-processing: a storage crossing of a recognized async FIFO
-    /// (fifo_structure role "storage", annotated only when the capture
-    /// domain is the FIFO read domain or a proven same-edge gated
-    /// branch) is the FIFO data path, not an independent
-    /// unsynchronized crossing: VIOLATION Ac_cdc01 with no synchronizer
-    /// becomes INFO async_fifo. Everything else keeps its verdict --
-    /// pointer crossings (a gray name does not prove the encoding),
-    /// CAUTIONs, related-clock crossings -- and the empty/full
-    /// protocol and reset sequencing stay unverified. Runs late so
-    /// every other phase still sees the original verdict.
+    /// Downgrade only plain Ac_cdc01 violations on an annotated FIFO
+    /// storage path with both Gray encodings proven. The empty/full
+    /// protocol and reset sequencing remain unverified.
     void propagateAsyncFifoStorage();
 
     /// Post-processing: a plain unsynchronized VIOLATION traced into the

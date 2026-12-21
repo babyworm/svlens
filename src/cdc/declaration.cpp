@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace sv_cdccheck {
 
@@ -91,6 +92,7 @@ bool DeclarationManager::parseYaml(const std::string& content) {
     }
 
     std::vector<DeclarationEntry> parsed;
+    std::unordered_set<std::string> ids;
     for (size_t index = 0; index < list.size(); ++index) {
         const YAML::Node node = list[index];
         if (!node.IsMap()) {
@@ -135,6 +137,10 @@ bool DeclarationManager::parseYaml(const std::string& content) {
         }
         if (entry.id.empty()) {
             error_ = entryLabel(index, "") + " has no 'id'";
+            return false;
+        }
+        if (!ids.insert(entry.id).second) {
+            error_ = entryLabel(index, entry.id) + ": duplicate id";
             return false;
         }
         if (entry.kind.empty()) {

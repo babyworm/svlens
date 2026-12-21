@@ -47,6 +47,20 @@ TEST_CASE("CDC SdcParser: parses generated clocks and clock groups", "[cdc][sdc]
     CHECK(sdc.clock_groups[0].type == SdcClockGroup::Type::Asynchronous);
 }
 
+TEST_CASE("CDC SdcParser: unsupported generated waveforms cannot become unit copies", "[cdc][sdc][gate]") {
+    for (const std::string option :
+         {"-phase 90", "-phase_shift 2", "-offset 1", "-waveform {1 6}", "-edges {1 3 5}", "-edge_shift {1 1 1}"}) {
+        CAPTURE(option);
+        auto path =
+            writeTempSdc("create_generated_clock -name G -source [get_ports clk] " + option + " [get_pins u/clk_o]\n");
+        auto sdc = SdcParser::parse(path);
+        fs::remove(path);
+        REQUIRE(sdc.generated_clocks.size() == 1);
+        CHECK(sdc.generated_clocks.front().divide_by == 0);
+        CHECK_FALSE(sdc.warnings.empty());
+    }
+}
+
 TEST_CASE("SDC: set_false_path parsing", "[cdc][sdc]") {
     auto tmp = std::filesystem::temp_directory_path() / "test_false_path.sdc";
     {

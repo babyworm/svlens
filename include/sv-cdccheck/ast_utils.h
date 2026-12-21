@@ -128,6 +128,15 @@ void collectAssignments(const slang::ast::Statement& stmt,
 /// Block-local variables written before use on every invocation.
 std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes);
 
+/// {tail, pipe} <= {pipe, input}, with two or more complete words in pipe.
+struct PackedShift {
+    const slang::ast::Expression* tail;
+    const slang::ast::Expression* pipe;
+    const slang::ast::Expression* previous;
+    int stages;
+};
+std::optional<PackedShift> packedShift(const slang::ast::AssignmentExpression& assign);
+
 /// Split an Assignment expression into one (lhs_name, rhs_signals) pair per
 /// LHS sub-target and invoke `emit` for each. Handles three LHS kinds:
 ///   - NamedValue: emits one pair with the full RHS fanin.
@@ -136,6 +145,7 @@ std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const Ass
 ///     its matching RHS slice's fanin -- avoids the false direct edge
 ///     that a full-fanin broadcast would introduce in the ZipCPU
 ///     `{wq2,wq1} <= {wq1,rgray}` 2-FF idiom).
+///   - PackedShift: only the previous pipe value feeds the tail.
 ///   - Concatenation in any other shape (RHS not a concat, or arity /
 ///     widths mismatch): broadcasts the full RHS fanin to each LHS
 ///     operand.

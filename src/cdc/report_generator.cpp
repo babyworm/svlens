@@ -646,6 +646,17 @@ static std::vector<SourceGroup> collectSourceGroups(const AnalysisResult& result
     return groups;
 }
 
+void ReportGenerator::writeFindingsBySource(std::ostream& out, bool includeCautions, std::string_view indent) const {
+    for (const auto& group : collectSourceGroups(result_)) {
+        if (!group.violations && !(includeCautions && group.cautions))
+            continue;
+        out << indent << "SOURCE " << group.source << " VIOLATION=" << group.violations;
+        if (includeCautions)
+            out << " CAUTION=" << group.cautions;
+        out << "\n";
+    }
+}
+
 static bool finishWrite(std::ofstream& out) {
     out.flush();
     return out.good();

@@ -476,7 +476,8 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
             }
         } else if (tokens[i] == "-invert") {
             def.invert = true;
-        } else if (tokens[i] == "-edges" || tokens[i] == "-edge_shift" || tokens[i] == "-master_clock") {
+        } else if (key == "-edges" || key == "-edge_shift" || key == "-master_clock" || key == "-phase" ||
+                   key == "-phase_shift" || key == "-offset" || key == "-waveform") {
             invalid = true;
             problems.push_back("unsupported create_generated_clock " + tokens[i] + ", master and period unresolved");
             ++i;

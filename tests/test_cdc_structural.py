@@ -33,6 +33,25 @@ endmodule
     def violation(self, body, extra="", dest="q"):
         self.assertEqual(self.crossings(body, extra), [("top.src", "top." + dest, "VIOLATION", "none")])
 
+    def test_sampled_level_edge_detector(self):
+        chain = "logic a,b,c; " + FF + "begin a<=src; b<=a; c<=b; end "
+        for consumer in ("assign q=b ^ c;", FF + "q<=c ^ b;",
+                         "logic delay; " + FF + "delay<=c; assign q=delay ^ c;"):
+            with self.subTest(consumer=consumer):
+                self.assertEqual(self.crossings(chain + consumer),
+                                 [("top.src", "top.a", "CAUTION", "three_ff" if "delay" in consumer else "two_ff")])
+        for consumer in ("assign q=b & c;", "assign q=c;", "assign q=b ^ other;"):
+            with self.subTest(consumer=consumer):
+                self.assertEqual(self.crossings(chain + consumer)[0][2], "INFO")
+
+        self.assertEqual(self.crossings(chain + FF + "q<=b & c;"),
+                         [("top.src", "top.a", "INFO", "two_ff")])
+
+    def test_event_toggle(self):
+        body = ("logic a,b,c,t; always_ff @(posedge clk_a) if(d) t<=~t; " + FF +
+                "begin a<=t; b<=a; c<=b; end assign q=b ^ c;")
+        self.assertEqual(self.crossings(body), [("top.t", "top.a", "INFO", "two_ff")])
+
     def test_index_is_not_a_second_stage(self):
         self.violation("logic s1; logic [1:0] v; " + FF +
                        "begin v <= {other,d}; s1 <= src; q <= v[s1]; end", dest="s1")

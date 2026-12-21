@@ -88,6 +88,19 @@ TEST_CASE("CDC DeclarationManager: empty list loads, empty document does not", "
     CHECK_FALSE(mgr.loadFile("/nonexistent/declarations.yaml"));
 }
 
+TEST_CASE("CDC DeclarationManager: ids are unique after trimming within one file", "[cdc][declaration]") {
+    DeclarationManager mgr;
+    CHECK_FALSE(mgr.loadString(R"(
+declarations:
+  - {id: D1, kind: quasi-static, signal: top.cfg, reason: stable}
+  - {id: " D1 ", kind: async-input, signal: top.irq, reason: held}
+)"));
+    CHECK(mgr.error().find("declaration entry #2 (id D1): duplicate id") != std::string::npos);
+    CHECK(mgr.getDeclarations().empty());
+    REQUIRE(mgr.loadString("declarations: [{id: D1, kind: async-input, signal: top.irq, reason: held}]"));
+    CHECK(mgr.getDeclarations().size() == 1);
+}
+
 TEST_CASE("CDC DeclarationManager: invalid entries are rejected", "[cdc][declaration]") {
     DeclarationManager mgr;
     // Empty reason.

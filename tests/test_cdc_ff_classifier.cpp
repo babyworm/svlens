@@ -3,6 +3,8 @@
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
+#include "sv-cdccheck/crossing_detector.h"
+#include "sv-cdccheck/sync_verifier.h"
 
 using namespace sv_cdccheck;
 
@@ -311,4 +313,72 @@ TEST_CASE("CDC FFClassifier: generated-clock declaration applies only to its sco
     REQUIRE(alt->domain);
     CHECK(decl->domain->source == declared_clock);
     CHECK(alt->domain->source->origin_signal == "clk_alt");
+}
+
+TEST_CASE("CDC FFClassifier: a packed shift feeds its tail with the oldest complete word", "[cdc][ff][packed-shift]") {
+    auto check = [](int width, std::string action, std::string tap, int stages) {
+        CAPTURE(width, action, tap);
+        auto compiled = testutils::cdc::compileInlineSV(
+            "module chain(input logic a, b, rst_n, en, input logic [2:0] d, output logic [2:0] q);"
+            "logic [2:0] src; logic [" +
+                std::to_string(width - 1) +
+                ":0] pipe;"
+                "always_ff @(posedge a) src <= d;"
+                "always_ff @(posedge b or negedge rst_n) if (!rst_n) {q,pipe} <= 0; else " +
+                action + " " + tap + " endmodule",
+            "chain");
+        REQUIRE(compiled);
+        ClockDatabase db;
+        ClockTreeAnalyzer clocks(*compiled.compilation, db);
+        clocks.analyze();
+        FFClassifier classifier(*compiled.compilation, db);
+        classifier.analyze();
+        ConnectivityBuilder connectivity(*compiled.compilation, classifier.getFFNodes());
+        std::vector<OutputRoute> outputs;
+        connectivity.analyzeWithRoutes(outputs, nullptr, nullptr, &db);
+        bool found = false;
+        for (const auto& ff : classifier.getFFNodes()) {
+            if (ff->hier_path != "chain.pipe")
+                continue;
+            found = true;
+            CHECK(ff->shift_stages == stages);
+            CHECK(ff->self_shift == (stages > 0));
+        }
+        REQUIRE(found);
+        const auto& edges = connectivity.getEdges();
+        CrossingDetector detector(edges, db);
+        detector.analyze();
+        auto crossings = detector.getCrossings();
+        SyncVerifier verifier(crossings, classifier.getFFNodes(), edges, &db);
+        verifier.analyze();
+        REQUIRE_FALSE(crossings.empty());
+        if (!stages) {
+            for (const auto& crossing : crossings)
+                CHECK(crossing.category == ViolationCategory::Violation);
+            return;
+        }
+        REQUIRE(crossings.size() == 1);
+        CHECK(crossings.front().sync_stages == stages + 1);
+        CHECK(crossings.front().category == ViolationCategory::Caution);
+        REQUIRE(edges.size() == 2);
+        for (const auto& edge : edges) {
+            REQUIRE(edge.bit_routes.size() == 1);
+            if (edge.dest->hier_path == "chain.q") {
+                CHECK(edge.source->hier_path == "chain.pipe");
+                CHECK(edge.bit_routes.front() == BitRoute{width - 3, width, 0, 3, false, true});
+                CHECK(edge.dest->plain_capture);
+            } else {
+                CHECK(edge.source->hier_path == "chain.src");
+                CHECK(edge.dest->hier_path == "chain.pipe");
+                CHECK(edge.bit_routes.front() == BitRoute{0, 3, 0, 3, false, true});
+            }
+        }
+    };
+    check(6, "{q,pipe} <= {pipe,src};", "", 2);
+    check(9, "{q,pipe} <= {pipe,src};", "", 3);
+    check(5, "{q,pipe} <= {pipe,src};", "", 0);
+    check(6, "{q,pipe} <= {pipe,src[1:0]};", "", 0);
+    check(6, "{q,pipe} <= {pipe,src};", "wire early = pipe[0];", 0);
+    check(6, "if (en) {q,pipe} <= {pipe,src};", "", 0);
+    check(6, "begin {q,pipe} <= {pipe,src}; pipe <= 0; end", "", 0);
 }

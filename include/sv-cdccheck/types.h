@@ -282,6 +282,10 @@ struct FFNode {
     int storage_depth = 0;
     // The sampled value depends on a top input without an intervening FF.
     bool samples_input = false;
+    // Single memory write indexed by a named signal or one of its slices.
+    std::string storage_index;
+    // Nonempty only for an exact conjunction guarding a single running write.
+    std::vector<SignalLevel> write_enable;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -389,10 +393,8 @@ struct FifoTransferContract {
 /// both directions inside one instance scope (SyncVerifier phase 5b).
 /// `role` is "storage" for the data path out of the memory,
 /// "write_pointer" / "read_pointer" for the pointer synchronizers.
-/// `gray_proven` is true only when both pointers' gray encoding is
-/// proven by structure (isGrayCounter); otherwise the encoding rests
-/// on the pointer names (gray/gry + ptr/addr) plus the surrounding
-/// structure, which is weaker evidence and is reported as such.
+/// The verifier requires structural proof for both Gray pointers.
+/// A legacy annotation with gray_proven=false cannot lower severity.
 struct FifoStructure {
     std::string instance_path;
     std::string role;
@@ -490,6 +492,9 @@ struct ClockDatabase {
         bool gated;
     };
     std::unordered_map<std::string, GateBranch> gate_branches;
+    // A generated pin to its declared master, only for unit copies
+    // independently traced through RTL aliases and low-latched gates.
+    std::unordered_map<std::string, GateBranch> verified_gate_masters;
     // Directed direct-assignment and port aliases. The reset checker uses
     // these to find a unique FF driver without a global same-leaf guess.
     // This is not a complete reset tree.
@@ -518,6 +523,7 @@ struct ClockDatabase {
     std::unordered_map<std::string, ClockSource*> constraintSources() const;
     bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
     bool sameGateOrigin(const FFNode& launch, const FFNode& capture) const;
+    bool sameFifoReadClock(const FFNode& pointer, const FFNode& capture) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,
                                                                 const ClockDomain* b) const;

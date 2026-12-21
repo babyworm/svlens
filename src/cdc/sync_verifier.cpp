@@ -726,7 +726,7 @@ void SyncVerifier::analyze() {
     detectQuasiStaticSignals();
 
     // Phase 12b: Recognized async-FIFO storage data path (phase 5b
-    // annotation) is INFO async_fifo, not an independent VIOLATION.
+    // annotation) is INFO unless a write guard mismatch raises Ac_cdc13.
     propagateAsyncFifoStorage();
 
     // Phase 12c: Held-data/control traces into a recognized req/ack
@@ -751,25 +751,8 @@ void SyncVerifier::analyze() {
 
 void SyncVerifier::detectLegacyBusCrossings() {
     // Phase 3b: Detect wide-bus crossings without gray code or handshake.
-    // A multi-bit register crossing through a plain TwoFF/ThreeFF chain
-    // suffers per-bit metastability skew at the sync output -- some bits
-    // resolve a cycle before others, so the receiver can momentarily see
-    // intermediate values. Cummings' canonical fix is gray coding (only
-    // one bit changes at a time) or single-bit handshake. Flag this as
-    // Ac_cdc04 so users see the hazard. Skip when the crossing already
-    // has a more specific rule (e.g., Ac_cdc02 / Ac_cdc06) and skip
-    // names containing "gray" or "gry" only for compatibility. Extended
-    // checks require structural evidence of the encoding.
-    // Look at the leaf signal name only (chars after the last `.`); the
-    // enclosing module path can legitimately contain words like "gray"
-    // (e.g. fixture 15 `bus_cdc_no_gray.data_a`) and we don't want to
-    // suppress the bus-CDC rule on those.
-    auto looks_like_gray = [](const std::string& path) {
-        std::string leaf = path.substr(path.rfind('.') + 1);
-        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
-    };
+    // Bit mappings can be incomplete. A bus still needs a proven
+    // single-bit-change encoding to skip the default wide-bus check.
     for (auto& c : crossings_) {
         if (!isFlopChainSync(c.sync_type))
             continue;
@@ -781,10 +764,6 @@ void SyncVerifier::detectLegacyBusCrossings() {
         // A Johnson counter or a gray-coded register changes one bit per
         // clock (detectJohnsonCounter, detectGrayCodePattern).
         if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
-            continue;
-        // Legacy naming is only a fallback. It cannot override a known
-        // binary counter or an encoder that failed the structural checks.
-        if (!src_it->second->unit_counter && src_it->second->gray_counter.empty() && looks_like_gray(c.source_signal))
             continue;
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
@@ -985,32 +964,8 @@ std::string parentPath(const std::string& path) {
     return pos == std::string::npos ? std::string{} : path.substr(0, pos);
 }
 
-std::string leafName(const std::string& path) {
-    const auto pos = path.rfind('.');
-    return pos == std::string::npos ? path : path.substr(pos + 1);
-}
-
 bool isUnderScope(const std::string& path, const std::string& scope) {
     return path.size() > scope.size() && path.starts_with(scope) && path[scope.size()] == '.';
-}
-
-std::string lowerCopy(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
-}
-
-// A pointer name that claims gray coding: gray/gry plus a pointer
-// token, on the leaf only (fifo_wptr_gray_q, rgray_ptr). A binary
-// pointer (fifo_wptr_q) and a gray-coded non-pointer (gray_counter_q)
-// both fail, deliberately: the name is only half the evidence, the
-// surrounding FIFO structure is the other half.
-bool looksLikeGrayPointer(const std::string& path) {
-    const std::string leaf = lowerCopy(leafName(path));
-    const bool gray = leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
-    const bool pointer = leaf.find("ptr") != std::string::npos || leaf.find("addr") != std::string::npos ||
-                         leaf.find("pointer") != std::string::npos;
-    return gray && pointer;
 }
 
 } // namespace
@@ -1036,13 +991,8 @@ void SyncVerifier::detectAsyncFifoStructures() {
     //   * exactly one such storage and one pointer per direction in
     //     the scope -- ambiguity means no recognition.
     //
-    // Gray evidence per pointer is either structural proof
-    // (isGrayCounter, which follows a dec2gray function call or a
-    // concatenation conversion and evaluates it on every input) or a
-    // gray-pointer name. The name-only form is recorded as
-    // gray_proven=false so consumers can tell the two apart. A binary
-    // pointer, a missing direction, combinational logic before the
-    // first sync stage, or a control-only route each veto recognition.
+    // Both pointers require a proven encoding. Neither a pointer
+    // name nor a conversion function's name proves how its bits change.
     //
     // This pass only annotates (fifo_structure). Storage crossings are
     // annotated only when the capturing domain is the read domain or a
@@ -1051,7 +1001,6 @@ void SyncVerifier::detectAsyncFifoStructures() {
     struct PointerCandidate {
         size_t crossing;
         const FFNode* source;
-        bool proven;
     };
     std::vector<PointerCandidate> pointers;
     for (size_t i = 0; i < crossings_.size(); ++i) {
@@ -1063,16 +1012,13 @@ void SyncVerifier::detectAsyncFifoStructures() {
         const auto src = ff_by_path_.find(c.source_signal);
         if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal))
             continue;
-        // A binary increment contradicts a Gray name, except for a one-bit toggle.
         if (src->second->width < 1 || (src->second->width > 1 && src->second->unit_counter))
             continue;
         const auto* edge = findEdge(c.source_signal, c.dest_signal);
         if (!edge || edge->control_only || edge->has_comb_logic || edge->indexed_write)
             continue;
-        const bool proven = isGrayCounter(*src->second);
-        if (!proven && !looksLikeGrayPointer(c.source_signal))
-            continue;
-        pointers.push_back({i, src->second, proven});
+        if (isGrayCounter(*src->second))
+            pointers.push_back({i, src->second});
     }
     if (pointers.empty())
         return;
@@ -1147,10 +1093,9 @@ void SyncVerifier::detectAsyncFifoStructures() {
             if (!sameCaptureDomain(writeCrossing.dest_domain, readCrossing.source_domain) ||
                 writePtr->source->width != readPtr->source->width)
                 break;
-            const bool proven = writePtr->proven && readPtr->proven;
             const ClockDomain* readDomain = readCrossing.source_domain;
-            crossings_[writePtr->crossing].fifo_structure = FifoStructure{scope, "write_pointer", proven};
-            crossings_[readPtr->crossing].fifo_structure = FifoStructure{scope, "read_pointer", proven};
+            crossings_[writePtr->crossing].fifo_structure = FifoStructure{scope, "write_pointer", true};
+            crossings_[readPtr->crossing].fifo_structure = FifoStructure{scope, "read_pointer", true};
             for (auto& c : crossings_) {
                 if (c.source_signal != storage->hier_path || c.fifo_structure)
                     continue;
@@ -1160,8 +1105,8 @@ void SyncVerifier::detectAsyncFifoStructures() {
                 const auto dest = ff_by_path_.find(c.dest_signal);
                 if (sameCaptureDomain(c.dest_domain, readDomain) ||
                     (clock_db_ && dest != ff_by_path_.end() && !ambiguous_ff_paths_.contains(c.dest_signal) &&
-                     clock_db_->sameGateOrigin(*readPtr->source, *dest->second)))
-                    c.fifo_structure = FifoStructure{scope, "storage", proven};
+                     clock_db_->sameFifoReadClock(*readPtr->source, *dest->second)))
+                    c.fifo_structure = FifoStructure{scope, "storage", true};
             }
             break;
         }
@@ -1169,39 +1114,60 @@ void SyncVerifier::detectAsyncFifoStructures() {
 }
 
 void SyncVerifier::propagateAsyncFifoStorage() {
-    // The annotation from detectAsyncFifoStructures already encodes
-    // the narrow conditions: recognized structure (storage + both
-    // gray-pointer directions, unambiguous scope) and capture in the
-    // read domain or a proven same-edge gated branch. What remains
-    // is to not overreach on verdicts: only the plain unsynchronized
-    // VIOLATION the FIFO protocol answers for is downgraded. A
-    // CAUTION (comb logic into a sync cell, related-clock capture)
-    // asks a question the structure does not answer, and a pointer
-    // crossing with only named gray evidence keeps its CAUTION
-    // because the name does not prove the encoding (a proven gray
-    // pointer is already INFO from the wide-bus phase). Data
-    // captured without regard to empty/full
-    // is a protocol misuse this structural check cannot see; the
-    // rationale says so instead of claiming safety.
+    // Match the memory address to the binary counter behind this instance's
+    // proven write pointer before comparing write enables.
+    std::unordered_map<std::string, const FFNode*> counters;
+    for (const auto& c : crossings_) {
+        if (!c.fifo_structure || c.fifo_structure->role != "write_pointer" || !c.fifo_structure->gray_proven)
+            continue;
+        const auto ptr = ff_by_path_.find(c.source_signal);
+        if (ptr == ff_by_path_.end())
+            continue;
+        const auto counter = ff_by_declared_path_.find(ptr->second->gray_counter);
+        if (counter != ff_by_declared_path_.end())
+            counters[c.fifo_structure->instance_path] = counter->second;
+    }
+    // A proven pointer pair covers only the storage data path in the
+    // read domain. Other findings and unproven annotations stay intact.
     for (auto& c : crossings_) {
-        if (!c.fifo_structure || c.fifo_structure->role != "storage")
+        if (!c.fifo_structure || !c.fifo_structure->gray_proven || c.fifo_structure->role != "storage")
             continue;
         if (c.category != ViolationCategory::Violation || c.rule != "Ac_cdc01" || c.sync_type != SyncType::None ||
             c.relationship != "asynchronous")
             continue;
+        c.sync_type = SyncType::AsyncFIFO;
+        const auto counter = counters.find(c.fifo_structure->instance_path);
+        const auto storage = ff_by_path_.find(c.source_signal);
+        if (counter != counters.end() && storage != ff_by_path_.end() && !storage->second->storage_index.empty() &&
+            storage->second->storage_index == counter->second->declared_path) {
+            const auto& store = storage->second->write_enable;
+            const auto& advance = counter->second->write_enable;
+            if (!store.empty() && store.size() < advance.size() && std::ranges::all_of(store, [&](const auto& term) {
+                    return std::ranges::find(advance, term) != advance.end();
+                })) {
+                c.category = ViolationCategory::Caution;
+                c.severity = Severity::Medium;
+                c.rule = "Ac_cdc13";
+                c.id = "CAUTION-" + std::to_string(++caution_counter_);
+                c.rationale = "FIFO storage uses a strict subset of the write pointer enable terms. "
+                              "The pointer can stall while the memory write remains enabled.";
+                c.recommendation = "Check for overwrite while full. Verify that storage writes and pointer "
+                                   "advances accept the same requests. Additional pointer conditions:";
+                for (const auto& term : advance)
+                    if (std::ranges::find(store, term) == store.end())
+                        c.recommendation += (term.high ? " " : " !") + term.path;
+                continue;
+            }
+        }
         c.category = ViolationCategory::Info;
         c.severity = Severity::Info;
-        c.sync_type = SyncType::AsyncFIFO;
         c.id = "INFO-" + std::to_string(++info_counter_);
         c.recommendation = "Async FIFO data path recognized at " + c.fifo_structure->instance_path +
                            ": storage read data captured in the read domain. Verify the empty/full "
                            "protocol and reset sequencing; they are not checked structurally.";
-        c.rationale = "Source is the storage memory of a recognized async FIFO (gray pointers synchronized in "
-                      "both directions, gray evidence " +
-                      std::string(c.fifo_structure->gray_proven ? "proven by structure" : "named") +
-                      ") and the capture domain is its read domain or a proven same-edge gated branch, "
-                      "so this is the FIFO data path rather than an independent unsynchronized crossing. "
-                      "Capture gated by the synchronized empty/full flags is assumed, not verified.";
+        c.rationale = "The FIFO has structurally proven Gray pointers synchronized in both directions. "
+                      "The storage data is captured in the read domain or a proven same-edge gated branch. "
+                      "Capture gated by synchronized empty/full flags is assumed, not verified.";
     }
 }
 
@@ -1547,8 +1513,34 @@ void SyncVerifier::detectHandshakePattern() {
 }
 
 void SyncVerifier::detectPulseSyncPattern() {
-    // For each crossing with 2-FF sync, check if the sync chain output
-    // feeds into a XOR/XNOR with a delayed version (detected via fanin_signals).
+    // An XOR of adjacent settled samples can expose both transitions of
+    // a level. A short event can disappear before either sample sees it.
+    auto hasEdgeDetector = [&](const FFNode* tap, const FFNode* delayed) {
+        const auto a = outputs_.find(tap);
+        const auto b = outputs_.find(delayed);
+        if (a != outputs_.end() && b != outputs_.end()) {
+            for (const auto* left : a->second) {
+                if (left->operation != "^" || left->bits.control)
+                    continue;
+                for (const auto* right : b->second) {
+                    if (right->operation == "^" && !right->bits.control && right->port == left->port &&
+                        left->bits.dst_lo == right->bits.dst_lo && left->bits.dst_hi == right->bits.dst_hi)
+                        return true;
+                }
+            }
+        }
+        if (const auto it = edges_from_.find(tap); it != edges_from_.end()) {
+            for (const auto* edge : it->second) {
+                if (!edge->dest || edge->dest->domain != tap->domain || edge->dest->width != 1 || edge->control_only ||
+                    edge->operation != "^")
+                    continue;
+                const auto* other = findEdge(delayed->hier_path, edge->dest->hier_path);
+                if (other && !other->control_only && other->operation == "^")
+                    return true;
+            }
+        }
+        return false;
+    };
     for (auto& crossing : crossings_) {
         if (!isFlopChainSync(crossing.sync_type))
             continue;
@@ -1558,37 +1550,39 @@ void SyncVerifier::detectPulseSyncPattern() {
         if (ff_it == ff_by_path_.end()) continue;
         const FFNode* dest_ff = ff_it->second;
 
-        // Walk the sync chain to find the last stage
-        const FFNode* second = findNextFF(dest_ff, findEdge(crossing.source_signal, crossing.dest_signal));
-        if (!second) continue;
+        const auto* launch = findEdge(crossing.source_signal, crossing.dest_signal);
+        const FFNode* second = findNextFF(dest_ff, launch);
+        if (!second)
+            continue;
 
-        const FFNode* last_sync = second;
+        // The observed tap terminates the counted chain. Its delay
+        // register is functional logic, not another synchronizer stage.
+        const auto* tap = second;
+        for (int i = 2; tap && i < crossing.sync_stages.value_or(2); ++i)
+            tap = findNextFF(tap);
+        const auto* delayed = tap ? findNextFF(tap) : nullptr;
+        if (launch && crossing.category == ViolationCategory::Info && crossing.relationship == "asynchronous" &&
+            launch->source->samples_input && launch->source->plain_capture && launch->source->width == 1 &&
+            dest_ff->width == 1 && second->width == 1 && delayed && delayed->width == 1 && delayed->plain_capture &&
+            hasEdgeDetector(tap, delayed)) {
+            crossing.category = ViolationCategory::Caution;
+            crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
+            crossing.severity = Severity::Medium;
+            crossing.rule = "Ac_cdc14";
+            crossing.rationale += " An XOR combines the synchronized level with its delayed copy. "
+                                  "The launch register copies a level without a proven event toggle.";
+            crossing.recommendation = "[Ac_cdc14] Verify input hold time and whether both edges are intended. "
+                                      "For short pulses use an event toggle with adequate spacing or a handshake.";
+            continue;
+        }
+
         const FFNode* third = findNextFF(second);
-        if (third) last_sync = third;
-
+        const FFNode* last_sync = third ? third : second;
         auto edge_it = edges_from_.find(last_sync);
         if (edge_it == edges_from_.end()) continue;
 
-        // Build the set of chain FFs (the synced source plus its
-        // delay copies). A true pulse-sync XOR edge detector reads
-        // BOTH the last sync output AND a delayed copy in the same
-        // always_ff body, so the candidate dest FF must have edges
-        // incoming from at least TWO distinct chain FFs.
-        //
-        // Why not just `fanin.size() >= 2` like the earlier
-        // relaxation? Because a downstream FF may have two fanin
-        // signals where only ONE comes from the sync chain (e.g.,
-        // `q <= synced & local_en`); that's a data merge, not a
-        // pulse synchronizer, and would be silently false-classified
-        // as PulseSync if we only counted dest-side fanin.
-        // (Code-reviewer Round 8 Finding #1.)
-        //
-        // Limitation: the forward extension below walks ONE hop
-        // from last_sync. Designs that tap the XOR pair through a
-        // multi-hop delay register (rare, e.g. `s3 -> s4 -> XOR
-        // with s4_d`) will not have the deeper delay register in
-        // chain_ffs. The canonical Cummings 2008 / pulp_sync_wedge
-        // pattern is one-hop and fully covered.
+        // A registered edge detector must use two different chain
+        // stages. Older graph producers may omit the operator.
         std::unordered_set<const FFNode*> chain_ffs;
         chain_ffs.insert(dest_ff);
         chain_ffs.insert(second);
@@ -1653,7 +1647,9 @@ void SyncVerifier::detectPulseSyncPattern() {
                 auto ce_it = edges_from_.find(chain_ff);
                 if (ce_it == edges_from_.end()) continue;
                 for (auto* ce : ce_it->second) {
-                    if (!ce->control_only && ce->dest == candidate) {
+                    if (!ce->control_only && ce->dest == candidate &&
+                        (ce->operation.empty() || ce->operation == "^" || ce->operation == "~^" ||
+                         ce->operation == "!=")) {
                         ++chain_inputs;
                         break;
                     }
@@ -1875,13 +1871,38 @@ void SyncVerifier::detectFanoutBeforeSync() {
 }
 
 void SyncVerifier::detectNonPow2FIFO() {
-    // For each crossing classified as AsyncFIFO or GrayCode, check if
-    // a non-power-of-2 depth can be inferred. Two approaches:
-    //   1. Count how many crossings share the same prefix (= bit width of pointer)
-    //      and check if 2^width matches a natural overflow (power-of-2 depth).
-    //   2. Heuristic: if the source signal name contains a comparison-based
-    //      wrap pattern (ptr == CONST → ptr <= 0), flag non-pow2.
-    //
+    // Phase 5b pairs two proven Gray pointers with one storage instance.
+    // Its unpacked array bound survives parameter folding. A Gray code
+    // proof alone does not establish that the address stays in bounds.
+    std::unordered_map<std::string, int> nonPow2Depth;
+    for (const auto& c : crossings_) {
+        const auto& fifo = c.fifo_structure;
+        if (!fifo || !fifo->gray_proven || fifo->role != "storage")
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal))
+            continue;
+        const int depth = src->second->storage_depth;
+        if (depth > 0 && !isPowerOf2(depth))
+            nonPow2Depth.emplace(fifo->instance_path, depth);
+    }
+    for (auto& c : crossings_) {
+        const auto& fifo = c.fifo_structure;
+        if (!fifo || !fifo->gray_proven || (fifo->role != "write_pointer" && fifo->role != "read_pointer") ||
+            c.category != ViolationCategory::Info || !isFlopChainSync(c.sync_type) ||
+            (!c.rule.empty() && c.rule != "Ac_cdc01"))
+            continue;
+        const auto depth = nonPow2Depth.find(fifo->instance_path);
+        if (depth == nonPow2Depth.end())
+            continue;
+        c.category = ViolationCategory::Caution;
+        c.severity = Severity::Medium;
+        c.id = "CAUTION-" + std::to_string(++caution_counter_);
+        c.rule = "Ac_cdc07";
+        c.recommendation = "[Ac_cdc07] Non-power-of-2 FIFO storage at " + fifo->instance_path + " (" +
+                           std::to_string(depth->second) + " entries). Verify pointer wrap and address bounds.";
+    }
+
     // A pointer that crosses as one bus is a single flop-chain crossing,
     // never AsyncFIFO/GrayCode (those labels need per-bit crossings), and
     // an explicit wrap compare is exactly what breaks the gray-counter
@@ -1894,7 +1915,7 @@ void SyncVerifier::detectNonPow2FIFO() {
     // answers the wrap question.
     //
     // Limitation: This does not inspect RTL parameters from parent modules.
-    // It relies on the pointer bit width and crossing count, and the wrap
+    // The fallback relies on pointer width and crossing count. Its wrap
     // evidence must be in the source flop's own fanin: a compare hidden
     // behind a next-value net is not followed.
 

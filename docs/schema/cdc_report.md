@@ -285,7 +285,7 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   reports can record the release stage count with `sync_type: none`. `sync_type` and `sync_stages`
   always agree for flop chains, including the `Ac_cdc12` quasi-static hint
   record.
-- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc12`, a convention rule or
+- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc14`, a convention rule or
   an [extended rule](../cdc-extended-checks.md#interpreting-the-findings)).
   When `--sync-stages` makes a short chain a VIOLATION, `rule` keeps a more
   specific rule the crossing already had (`Ac_cdc02`, `Ac_cdc03`,
@@ -367,20 +367,27 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   inside one instance scope. Keys: `instance` (the FIFO instance
   path), `role` (`storage` for the memory data path,
   `write_pointer` / `read_pointer` for the pointer synchronizers),
-  and `gray_evidence` (`proven` when both pointers' gray encoding is
-  proven by structure -- the standard `b ^ (b >> 1)`, or a conversion
-  function (`dec2gray(b)`) or concatenation (`{b[MSB], ^b}`) evaluated
-  on every input of the pointer width, at most 12 bits, and checked
-  to change at most one bit per unit step -- and `named` when it
-  rests on gray-pointer names plus the surrounding structure).
-  Storage crossings are annotated only
-  when the capturing domain is the FIFO read domain or a proven gated
-  branch with the same sampling edge. A divided clock or opposite edge
-  does not qualify. A `storage` crossing that would otherwise
-  be an unsynchronized `Ac_cdc01` VIOLATION is reported as INFO
-  `async_fifo` (the FIFO data path); pointer crossings with only
-  named evidence and CAUTIONs keep their verdicts. The empty/full protocol and reset sequencing
-  are not verified.
+  and `gray_evidence` (`proven`). Both pointer encodings must be
+  proven structurally, as described under `gray_code`. Older reports
+  may contain `named`. A pointer or function name alone no longer
+  qualifies for a FIFO annotation or a lower severity.
+  Storage crossings qualify only in the FIFO read domain or a proven
+  gated branch with the same sampling edge. An SDC unit copy can
+  bridge a clock boundary only if RTL gates or aliases verify each step.
+  Inverted, divided, ambiguous or explicitly asynchronous or exclusive
+  branches do not qualify. General phase, setup and hold remain STA checks.
+  A plain unsynchronized `Ac_cdc01` VIOLATION on that storage path
+  normally becomes INFO `async_fifo`. The checker does not prove
+  empty/full generation or reset sequencing.
+  * `Ac_cdc13` keeps the storage path at CAUTION if the same binary
+    counter indexes the memory and the write condition is a proper
+    nonempty subset of the pointer enable terms. This requires single
+    guarded writes and simple conjunctions of one-bit signals with
+    matching polarity. Check whether the missing guard can allow a
+    write while full. Other guard shapes remain unverified.
+  * Packed pointer stages such as `{tail, pipe} <= {pipe, word}` count
+    when the pipe consists of whole words and shifts unconditionally.
+    A tap on an intermediate word prevents full stage credit.
 - optional `source_file`, `source_line`, `source_column` -- source FF
   declaration location when known (`source_file` is relative to the
   directory svlens ran in when the file is below it, and absolute
@@ -559,30 +566,25 @@ or a waiver handled it.
   name) below the top, and no flop chain is recognized inside it. A cell
   whose flops form a visible chain is reported as `two_ff` / `three_ff` /
   `n_ff` instead, with `sync_stages`, and is gated by `--sync-stages`
-- `gray_code` -- three or more bits of one gray-coded register, each
-  crossing on its own flop chain into the same domain. The register is
-  gray-coded when, outside its asynchronous reset (which may load a
-  constant), every write loads the whole register with a binary-to-gray
-  conversion `b ^ (b >> 1)`, directly or through a net or variable one
-  continuous assignment drives with it, and `b` is a counter flop of the
-  same clock domain stepping by one (`cnt <= cnt + 1`, or `+ en` with a
-  1-bit `en`, directly or through one continuous assignment), or a net
-  driven with `cnt + 1` / `cnt + en` that the counter itself loads
-  (`cnt <= cnt_next`, so both take the same step). The register must update
-  in the same if/case branches as the counter: both unconditionally, or
-  under the same `if` in one `always_ff`. Both must share an asynchronous
-  reset root and effective polarity through any direct or inverted aliases.
-  Both reset to constants, the register to the gray code of the counter's reset value
-  (both 0, for example). The gray code of a data register, of a counter
-  stepping by more than one, of an input port, of a next-value net the
-  counter does not load, a gray register that samples the counter only now
-  and then, or one whose reset does not match is a plain bus.
-  A function call (`bin2gray(b)`), an `always_comb` driver, a synchronous
-  load or clear is not recognized, and a name alone never is. A counter
-  that wraps early (a non-power-of-2 depth) is not a unit-step counter.
-  Such a crossing is INFO and not an `Ac_cdc03` / `Ac_cdc04` finding; a
-  gray-coded register synchronized as one bus keeps its flop-chain
-  `sync_type` and is not an `Ac_cdc04` finding either
+- `gray_code` -- three or more bits of one Gray-coded register, each
+  crossing on its own flop chain into the same domain. The source
+  register must load an encoding of a unit-step binary counter in its
+  domain. The verifier recognizes `b ^ (b >> 1)` directly or through
+  one continuous assignment. It also checks supported pure functions
+  and concatenations (for example, `{b[MSB], ^b}`) for widths of 2 to
+  12 bits by evaluating every input. Each transition, including wrap,
+  must change at most one bit. A one-bit toggle can serve as a pointer
+  in a depth-1 FIFO.
+  The counter increments by one or by a one-bit enable. The encoder may
+  use the counter or its next value. Both registers must update under
+  equivalent conditions, including identical enables in separate
+  `always_ff` blocks, and share an asynchronous reset root and effective
+  polarity. The encoder's reset value must encode the counter's reset
+  value. For a nonstandard encoding, the counter must reset to zero.
+  An early wrap, mismatched enables, or an unproven encoding leaves
+  the ordinary bus checks in effect, regardless of signal names.
+  A proven Gray bus synchronized as a single bus keeps its flop-chain
+  `sync_type` and does not trigger `Ac_cdc04`
 - `johnson_counter` -- a synchronized crossing (bit by bit or as one bus)
   from a Johnson (twisted-ring) counter: a register whose every write shifts
   it one place and feeds the bit shifted out back in inverted
@@ -613,7 +615,13 @@ or a waiver handled it.
   requirement, so with `--sync-stages 3` a 2-stage enable qualifies no data. A flop chain whose capture flop also reads the source of
   another synchronized crossing into the same domain is labeled `mux_sync`
   too
-- `pulse_sync` -- toggle + 2-FF + XOR edge-detector pulse synchronizer
+- `pulse_sync` -- a registered consumer of two chain taps suggests a
+  pulse detector. A separate `Ac_cdc14` CAUTION keeps the counted chain
+  when a plain one-bit source samples an input and the synchronized
+  level and a delayed copy feed an XOR on the same output lane or the
+  same receiving register. Verify event spacing, pulse width and whether
+  both transitions are intended. A short pulse may be missed, and a
+  long level may produce two events. No signal name determines intent.
 - `handshake` -- single-bit req/ack chains crossing in opposite directions.
   The ack responds to the synchronized request, or both registered endpoints
   belong to the same `prim_sync_reqack` instance. Protocol timing is unverified.
@@ -629,7 +637,10 @@ or a waiver handled it.
   while the synchronized request is active is not checked.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
   `ptr`, `addr` or `fifo` (a FIFO pointer), or the storage data path
-  of a recognized async-FIFO structure (see `fifo_structure`)
+  of a recognized async-FIFO structure (see `fifo_structure`).
+  For a recognized FIFO with non-power-of-two unpacked storage depth,
+  otherwise informational synchronized pointer chains receive an
+  `Ac_cdc07` CAUTION to check address bounds and wrap logic.
 - `multirail` -- a wide-bus `Ac_cdc04` CAUTION whose source is the
   `prim_flop` inside a `prim_lc_sender` and whose capture flop is the
   `prim_flop` inside `prim_flop_2sync` inside a `prim_lc_sync`, at the

@@ -769,7 +769,33 @@ static void splitConcatPair(const slang::ast::Expression& lhs, const slang::ast:
     }
 }
 
+std::optional<PackedShift> packedShift(const slang::ast::AssignmentExpression& assign) {
+    using namespace slang::ast;
+    const auto* lhs = assign.left().as_if<ConcatenationExpression>();
+    const auto* rhs = assign.right().as_if<ConcatenationExpression>();
+    if (!assign.isNonBlocking() || !lhs || !rhs || lhs->operands().size() != 2 || rhs->operands().size() != 2)
+        return std::nullopt;
+    const auto left = lhs->operands(), right = rhs->operands();
+    for (const auto* part : {left[0], left[1], right[0], right[1]})
+        if (!part || part->kind != ExpressionKind::NamedValue || !part->type || !part->type->isIntegral())
+            return std::nullopt;
+    const auto& pipe = left[1]->as<NamedValueExpression>().symbol;
+    const auto& tail = left[0]->as<NamedValueExpression>().symbol;
+    const auto& input = right[1]->as<NamedValueExpression>().symbol;
+    const auto word = left[0]->type->getBitWidth();
+    const auto width = left[1]->type->getBitWidth();
+    if (&pipe != &right[0]->as<NamedValueExpression>().symbol || &pipe == &input || &tail == &pipe || &tail == &input ||
+        !word || word != right[1]->type->getBitWidth() || width <= word || width % word)
+        return std::nullopt;
+    return PackedShift{left[0], left[1], right[0], static_cast<int>(width / word)};
+}
+
 void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, const TargetEmit& emit) {
+    if (const auto shift = packedShift(assign)) {
+        splitConcatPair(*shift->tail, *shift->previous, emit);
+        splitConcatPair(*shift->pipe, assign.right(), emit);
+        return;
+    }
     splitConcatPair(assign.left(), assign.right(), emit);
 }
 
@@ -1267,9 +1293,9 @@ void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit)
 {
-    splitConcatPair(assign.left(), assign.right(),
-                    [&emit](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression&,
-                            const slang::ast::Expression*) { emit(std::move(lhs_name), std::move(rhs_signals)); });
+    splitAssignmentTargets(
+        assign, [&emit](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression&,
+                        const slang::ast::Expression*) { emit(std::move(lhs_name), std::move(rhs_signals)); });
 }
 
 // The value of an index expression: its folded constant, or with `eval`

@@ -900,6 +900,7 @@ using namespace clock_detail;
 struct GatePaths {
     using Branch = ClockDatabase::GateBranch;
     std::unordered_map<std::string, Branch> parents;
+    std::unordered_set<std::string> ambiguousRoutes;
     std::unordered_set<std::string> origins;
     std::unordered_map<std::string, std::string> lowLatches;
     struct AndGate {
@@ -909,8 +910,10 @@ struct GatePaths {
 
     void driver(const std::string& output, const std::string& input, bool gated = false) {
         auto [it, inserted] = parents.emplace(output, Branch{input, gated});
-        if (!inserted)
-            it->second.origin.clear(); // multiple drivers
+        if (!inserted) {
+            ambiguousRoutes.insert(output);
+            it->second.origin.clear();
+        }
     }
 
     void latch(const slang::ast::Statement& body, const std::string& path) {
@@ -1107,6 +1110,13 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             resetInversions[std::move(source)].push_back(std::move(lhs));
     };
 
+    // Split targets and primitive terminals can drive a net even when
+    // there is no direct alias edge for the assignment.
+    auto opaque = [&](const slang::ast::Expression& expr, const std::string& path) {
+        for (const auto& net : expressionDependencies(expr, path))
+            branches.ambiguousRoutes.insert(net);
+    };
+
     auto visitScope = [&](auto&& self, const slang::ast::Scope& scope, const std::string& path,
                           const std::string& parent_path, const slang::ast::InstanceSymbol* inst) -> void {
         if (inst && !parent_path.empty()) {
@@ -1205,6 +1215,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                         }
                     }
                 }
+                if (port.direction == slang::ast::ArgumentDirection::InOut ||
+                    (outer.empty() && !selectedBit && port.direction == slang::ast::ArgumentDirection::Out))
+                    opaque(*expr, parent_path);
                 if (outer.empty())
                     continue;
                 auto link = [&](const std::string& suffix, bool indexedResetField = false) {
@@ -1256,12 +1269,26 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 if (assign.kind != slang::ast::ExpressionKind::Assignment)
                     continue;
                 const auto& expr = assign.as<slang::ast::AssignmentExpression>();
-                recordDriver(clockPath(expr.left(), path), *expr.left().type, expr.right(), path);
+                const auto lhs = clockPath(expr.left(), path);
+                if (lhs.empty())
+                    opaque(expr.left(), path);
+                recordDriver(lhs, *expr.left().type, expr.right(), path);
                 recordResetInversion(expr, path);
+            } else if (member.kind == slang::ast::SymbolKind::PrimitiveInstance) {
+                for (const auto* pin : member.as<slang::ast::PrimitiveInstanceSymbol>().getPortConnections())
+                    if (pin)
+                        opaque(*pin, path);
             } else if (member.kind == slang::ast::SymbolKind::Net) {
                 const auto& net = member.as<slang::ast::NetSymbol>();
-                if (const auto* value = net.getInitializer())
-                    recordDriver(net.getHierarchicalPath(), net.getType(), *value, path);
+                if (const auto* value = net.getInitializer()) {
+                    const auto lhs = net.getHierarchicalPath();
+                    recordDriver(lhs, net.getType(), *value, path);
+                    if (net.getType().getBitWidth() == 1) {
+                        auto source = oneBitInversionSource(*value, path);
+                        if (!source.empty())
+                            resetInversions[std::move(source)].push_back(lhs);
+                    }
+                }
             } else if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
                 const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
                 if (block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysFF ||
@@ -1554,6 +1581,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     }
     usedClocks.merge(plainEvents);
     branches.resolve(usedClocks, clock_db_);
+    clock_db_.ambiguous_reset_routes = std::move(branches.ambiguousRoutes);
     // Preserve the normal event walk's stop at every generated clock.
     // For FIFO reads only, validate each declared unit copy independently
     // against the RTL path to the very next clock boundary.

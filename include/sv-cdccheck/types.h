@@ -276,8 +276,13 @@ struct FFNode {
     // asynchronous reset loads (at most 64 bits). A gray register matches its
     // counter only when it resets to the gray code of the counter's reset.
     std::optional<uint64_t> reset_value;
-    // Reset level for a scalar with one unconditional constant load or copy.
-    std::optional<bool> reset_stage_value;
+    struct ResetStage {
+        bool asserted_value;
+        std::string input; // empty for the constant-load first stage
+    };
+    std::optional<ResetStage> reset_stage;
+    // Uses missing from the data fanout, including a gated clock or reset.
+    bool drives_event_or_primitive = false;
     // Unpacked memory reads use flattened offsets. Keep the storage span
     // separate from the width of a single sampled value.
     int storage_bits = 0;
@@ -292,9 +297,9 @@ struct FFNode {
     std::string storage_index;
     // Nonempty only for an exact conjunction guarding a single running write.
     std::vector<SignalLevel> write_enable;
-    // Diagnostic evidence only. Never suppress a data edge or assume
-    // reset behavior in a synchronization proof based on this guard.
-    std::string async_guard_path;
+    // A structural reset candidate only for this flop's control edge.
+    // Keep data dependencies and Gray/SVA reset assumptions separate.
+    SignalLevel async_guard;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -515,6 +520,8 @@ struct ClockDatabase {
     // these to find a unique FF driver without a global same-leaf guess.
     // This is not a complete reset tree.
     std::unordered_map<std::string, std::vector<std::string>> directed_aliases;
+    // Multiple drivers and opaque net connections prevent a release proof.
+    std::unordered_set<std::string> ambiguous_reset_routes;
     // Reset-only one-bit inversion edges. These must not merge clock domains
     // or propagate clock roots as transparent aliases.
     std::unordered_map<std::string, std::vector<std::string>> reset_inversions;

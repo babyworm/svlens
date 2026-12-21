@@ -186,13 +186,23 @@ different clock domain
 through direct assignments, directed module ports (including scalar reset
 fields of packed structs), exact hierarchical
 references, or simple one-bit inversions.
-Inversions are reset-only provenance; conditional/multiply assigned procedural
-resets and conflicting polarity paths remain unresolved. The stages of a
-constant-load async-assert / sync-deassert chain (stage 1 loads a constant,
-later stages plainly copy the previous stage, all under the same foreign
-async reset) are exempt; a lone constant-load stage is not. The rule does
-not establish external reset lineage or safe deassertion timing for resets
-it cannot resolve.
+A one-bit inversion in a net initializer or assignment affects reset
+polarity only. Conditional logic and conflicting polarity can prevent
+resolution.
+
+For an async-assert / sync-deassert chain, the first scalar stage loads
+the opposite of its reset value and feeds only its successor. Later stages
+copy their predecessor unconditionally on the same clock edge. All stages
+must share the reset driver, effective polarity and reset value. The proof
+requires nonblocking writes and unambiguous connections. An extra consumer
+of the first stage, including a clock or reset pin, blocks the exemption.
+
+A two-edge block can meet these conditions even if its reset has an
+unfamiliar name. The asserted branch must match the event edge. Only the
+proven control crossings are removed. Independent data uses and consumers
+that bypass the chain stay subject to CDC checks. A lone stage still needs
+review. This structural check cannot establish external reset lineage,
+recovery or removal timing, or reset sequencing.
 The fixed-selected vector-to-scalar route is not a complete reset-array tree.
 Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.

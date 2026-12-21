@@ -43,17 +43,22 @@ AliasPredecessors buildAliasPredecessors(const ClockDatabase& clock_db, bool inc
 
 // Resolve the asserted level only across unique reset aliases. A mux or
 // ambiguous bit selection cannot establish that two reset pins are tied.
-SignalLevel resetRoot(const ResetSignal& reset, const AliasPredecessors& predecessors) {
-    SignalLevel pin{reset.declared_path, reset.polarity == ResetSignal::Polarity::ActiveHigh};
+std::optional<SignalLevel> resetRoot(SignalLevel pin, const AliasPredecessors& predecessors,
+                                     const ClockDatabase* clocks, const std::unordered_set<std::string>& ambiguous) {
     std::unordered_set<std::string> seen;
     while (seen.insert(pin.path).second) {
+        // A second driver (e.g. a gate) may have no alias edge.
+        if (ambiguous.contains(pin.path) || (clocks && clocks->ambiguous_reset_routes.contains(pin.path)))
+            return std::nullopt;
         const auto it = predecessors.find(pin.path);
-        if (it == predecessors.end() || it->second.size() != 1)
-            break;
+        if (it == predecessors.end())
+            return pin;
+        if (it->second.size() != 1)
+            return std::nullopt;
         const auto& [parent, inverted] = it->second.front();
         pin = {parent, pin.high != inverted};
     }
-    return pin;
+    return std::nullopt;
 }
 
 std::optional<ResolvedFFDriver>
@@ -424,12 +429,22 @@ void SyncVerifier::detectResetSyncIssues() {
         bool asserted_level;
         bool operator==(const ResetDriver&) const = default;
     };
+    auto uniqueRoute = [&](const std::string& path, const ResolvedFFDriver& expected) {
+        const auto root = resetRoot({path, true}, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+        return root && root->path == expected.ff->hier_path && root->high != expected.inverted;
+    };
     std::unordered_map<const FFNode*, ResetDriver> reset_driver_of;
     for (const auto& ff : ff_nodes_) {
-        if (!ff->reset || !ff->reset->is_async || !ff->reset_stage_value)
+        if (!ff->reset_stage || ambiguous_ff_paths_.contains(ff->hier_path))
             continue;
-        if (const auto resolution = findResetDriver(ff->reset->hier_path)) {
-            const bool pin_asserted = ff->reset->polarity == ResetSignal::Polarity::ActiveHigh;
+        const auto* pin = ff->reset;
+        if (pin ? !pin->is_async : ff->async_guard.path.empty())
+            continue;
+        const auto& path = pin ? pin->hier_path : ff->async_guard.path;
+        if (const auto resolution = findResetDriver(path)) {
+            if (!uniqueRoute(path, *resolution))
+                continue;
+            const bool pin_asserted = pin ? pin->polarity == ResetSignal::Polarity::ActiveHigh : ff->async_guard.high;
             reset_driver_of[ff.get()] = {resolution->ff, pin_asserted != resolution->inverted};
         }
     }
@@ -443,7 +458,9 @@ void SyncVerifier::detectResetSyncIssues() {
         const auto driver = reset_driver_of.find(dest);
         const auto pred_driver = reset_driver_of.find(edge.source);
         if (driver == reset_driver_of.end() || pred_driver == reset_driver_of.end() ||
-            driver->second != pred_driver->second || dest->reset_stage_value != edge.source->reset_stage_value)
+            driver->second != pred_driver->second || edge.indexed_write ||
+            dest->reset_stage->asserted_value != edge.source->reset_stage->asserted_value ||
+            !uniqueRoute(dest->reset_stage->input, {edge.source, false}))
             continue;
         // A plain copy has one data source; a second candidate means the
         // copy source is not established.
@@ -459,8 +476,12 @@ void SyncVerifier::detectResetSyncIssues() {
         if (!visiting.insert(ff).second)
             return 0; // a ring of copies has no constant-load first stage
         int depth = 0;
-        if (reset_driver_of.contains(ff) && ff->fanin_populated && ff->fanin_signals.empty()) {
-            depth = 1; // loads a constant outside its async reset branch
+        if (reset_driver_of.contains(ff) && ff->reset_stage->input.empty()) {
+            // Only the second stage may observe the first stage's release.
+            const auto fanout = edges_from_.find(ff);
+            if (fanout != edges_from_.end() && fanout->second.size() == 1 && !outputs_.contains(ff) &&
+                !ff->drives_event_or_primitive)
+                depth = 1;
         } else if (const auto it = stage_predecessor.find(ff); it != stage_predecessor.end() && it->second != nullptr) {
             if (const int pred = depthOf(it->second, visiting); pred > 0)
                 depth = pred + 1;
@@ -479,13 +500,12 @@ void SyncVerifier::detectResetSyncIssues() {
         }
     }
 
+    std::unordered_set<size_t> reset_controls;
     for (auto& ff : ff_nodes_) {
         auto* reset = ff->reset;
-        // Preserve the existing finding for a possible release stage.
-        // An unnamed guard cannot establish a full synchronizer chain.
-        if (!reset && (ff->async_guard_path.empty() || ff->plain_capture || ff->fanin_signals.empty()))
+        if (!reset && ff->async_guard.path.empty())
             continue;
-        const auto resolution = findResetDriver(reset ? reset->hier_path : ff->async_guard_path);
+        const auto resolution = findResetDriver(reset ? reset->hier_path : ff->async_guard.path);
         const FFNode* reset_source_ff = resolution ? resolution->ff : nullptr;
         if (reset) {
             reset->driver_ff_path.clear();
@@ -500,21 +520,25 @@ void SyncVerifier::detectResetSyncIssues() {
         if ((reset && !reset->is_async) || !ff->domain || !reset_source_ff || !reset_source_ff->domain ||
             sameCaptureDomain(reset_source_ff->domain, ff->domain))
             continue;
-        // A stage of a recognized async-assert / sync-deassert chain (see
-        // above) is protected by construction.
-        if (protected_stages.contains(ff.get()))
+        if (reset && protected_stages.contains(ff.get()))
             continue;
 
         const std::string pair_key = reset_source_ff->hier_path + "|" + ff->hier_path;
         auto cx_it = crossing_index.find(pair_key);
         if (!reset) {
-            // Only refine an existing control violation. A separate use
-            // of the same signal as data must keep its own diagnosis.
+            // The connectivity walk retains unnamed guards. Remove only
+            // the proven release pin, never an independent data use.
             const auto* edge = findEdge(reset_source_ff->hier_path, ff->hier_path);
-            if (cx_it == crossing_index.end() || !edge || !edge->control_only)
+            if (cx_it == crossing_index.end() || !edge || edge->dest != ff.get() || !edge->control_only)
                 continue;
             const auto& report = crossings_[cx_it->second];
-            if (report.rule != "Ac_cdc01" || report.category != ViolationCategory::Violation)
+            if (report.rule != "Ac_cdc01")
+                continue;
+            if (protected_stages.contains(ff.get())) {
+                reset_controls.insert(cx_it->second);
+                continue;
+            }
+            if (report.category != ViolationCategory::Violation || !uniqueRoute(ff->async_guard.path, *resolution))
                 continue;
         }
         const std::string recommendation =
@@ -553,6 +577,22 @@ void SyncVerifier::detectResetSyncIssues() {
             crossing_index[pair_key] = crossings_.size();
             crossings_.push_back(std::move(report));
         }
+    }
+    // Short-chain checks still use the original detector ID by index.
+    if (!reset_controls.empty()) {
+        auto removeControls = [&](auto& rows) {
+            size_t kept = 0;
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (reset_controls.contains(i))
+                    continue;
+                if (kept != i)
+                    rows[kept] = std::move(rows[i]);
+                ++kept;
+            }
+            rows.resize(kept);
+        };
+        removeControls(crossings_);
+        removeControls(detector_ids_);
     }
 }
 
@@ -855,11 +895,24 @@ bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
         ff.reset_value && counter && counter->reset_value &&
         (ff.gray_code_at_zero ? (*counter->reset_value == 0 && *ff.reset_value == *ff.gray_code_at_zero)
                               : *ff.reset_value == (*counter->reset_value ^ (*counter->reset_value >> 1)));
-    return counter && counter->unit_counter && counter->domain && sameCaptureDomain(counter->domain, ff.domain) &&
-           ff.reset && counter->reset && !ff.reset->declared_path.empty() &&
-           resetRoot(*ff.reset, reset_predecessors_) == resetRoot(*counter->reset, reset_predecessors_) &&
-           ff.update_guard && ff.update_guard == counter->update_guard &&
-           (ff.gray_next.empty() || ff.gray_next == counter->counter_next) && resetMatches;
+    if (!counter || !resetMatches || !counter->unit_counter || !counter->domain ||
+        !sameCaptureDomain(counter->domain, ff.domain) || !ff.reset || !counter->reset ||
+        ff.reset->declared_path.empty())
+        return false;
+    auto sameReset = [&] {
+        // Two flops on the very same pin see the same level even when
+        // that pin's upstream driver cannot be resolved.
+        if (ff.reset->declared_path == counter->reset->declared_path)
+            return ff.reset->polarity == counter->reset->polarity;
+        auto rootOf = [&](const ResetSignal& pin) {
+            return resetRoot({pin.declared_path, pin.polarity == ResetSignal::Polarity::ActiveHigh},
+                             reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+        };
+        const auto root = rootOf(*ff.reset);
+        return root && root == rootOf(*counter->reset);
+    };
+    return sameReset() && ff.update_guard && ff.update_guard == counter->update_guard &&
+           (ff.gray_next.empty() || ff.gray_next == counter->counter_next);
 }
 
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {

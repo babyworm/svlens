@@ -1995,6 +1995,38 @@ static std::optional<uint64_t> resetValueOf(const ResetSplitWrites& writes, cons
     return value;
 }
 
+// A reset release chain starts with a constant transition and continues
+// through unconditional copies. A gated clear or a blocking update can
+// let the second stage see an uncontrolled value on the release edge.
+static std::optional<FFNode::ResetStage> resetStage(const ResetSplitWrites& writes, const std::string& var,
+                                                    const slang::ast::VariableSymbol& reg, bool copy) {
+    const auto& asserted = writesOf(writes.resetOf, var);
+    const auto& loads = writesOf(writes.runningOf, var);
+    auto direct = [&](const AssignInfo* write) {
+        return write->assignment && write->assignment->isNonBlocking() && !write->assignment->timingControl &&
+               !write->assignment->isCompound() && !write->in_loop && write->guards.empty() &&
+               writesWholeRegister(*write, reg);
+    };
+    if (asserted.size() != 1 || !direct(asserted.front()) || loads.size() != 1 || !direct(loads.front()) ||
+        updateGuard(writes, var) != "")
+        return std::nullopt;
+    const auto reset = resetValueOf(writes, var, reg);
+    if (!reset)
+        return std::nullopt;
+    FFNode::ResetStage stage{*reset != 0, {}};
+    if (copy) {
+        stage.input = eventSignalPath(*loads.front()->value);
+        if (stage.input.empty())
+            return std::nullopt;
+    } else {
+        slang::ast::EvalContext eval(reg);
+        const auto load = loads.front()->value->eval(eval);
+        if (!load.isInteger() || load.integer().hasUnknown() || load.isTrue() == stage.asserted_value)
+            return std::nullopt;
+    }
+    return stage;
+}
+
 // An unnamed second edge is not enough to infer a reset. Check its
 // asserted branch separately, leaving the classifier's data model intact.
 static std::optional<AsyncReset> asyncGuard(const slang::ast::TimingControl& timing, const std::string& clockPath) {
@@ -3269,7 +3301,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         const auto& asserted = writesOf(guardWrites->resetOf, var_name);
                         if (asserted.size() == 1 && asserted.front()->guards.empty() && !asserted.front()->in_loop &&
                             resetValueOf(*guardWrites, var_name, *varSymbol))
-                            ff->async_guard_path = guard->path;
+                            ff->async_guard = {guard->path, guard->asserted_level};
                     }
                     const auto& var_infos = infos_by_var[var_name];
                     if (ff->storage_depth == 0) {
@@ -3375,26 +3407,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             classifyShift(*ff, *varSymbol, scope, shape.every_clock, packedStages);
                         }
                     }
-                    // A conditional choice of constants can also have no data fanin.
-                    // Check the actual load before treating it as a reset synchronizer.
-                    if (asyncReset && inner_stmt && varSymbol && ff->width == 1 &&
-                        (ff->plain_capture || ff->fanin_signals.empty())) {
-                        if (!blockWrites)
+                    if (inner_stmt && varSymbol && ff->width == 1 && (ff->plain_capture || ff->fanin_signals.empty())) {
+                        if (asyncReset && !blockWrites)
                             blockWrites = splitAtReset(*inner_stmt, &*asyncReset);
-                        const auto& loads = writesOf(blockWrites->runningOf, var_name);
-                        if (loads.size() == 1 && writesWholeRegister(*loads.front(), *varSymbol) &&
-                            updateGuard(*blockWrites, var_name) == "") {
-                            if (const auto reset = resetValueOf(*blockWrites, var_name, *varSymbol)) {
-                                slang::ast::EvalContext eval(*varSymbol);
-                                if (ff->plain_capture) {
-                                    ff->reset_stage_value = *reset != 0;
-                                } else if (const auto load = loads.front()->value->eval(eval);
-                                           load.isInteger() && !load.integer().hasUnknown() &&
-                                           load.isTrue() != (*reset != 0)) {
-                                    ff->reset_stage_value = *reset != 0;
-                                }
-                            }
-                        }
+                        if (asyncReset || !ff->async_guard.path.empty())
+                            ff->reset_stage = resetStage(asyncReset ? *blockWrites : *guardWrites, var_name, *varSymbol,
+                                                         ff->plain_capture);
                     }
                     // A twisted ring reads only itself, a gray conversion only its binary
                     // value or net, a counter itself and its step or its next-value net.

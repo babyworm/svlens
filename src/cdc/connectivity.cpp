@@ -2655,6 +2655,26 @@ static void resolveSymbol(const slang::ast::ValueSymbol& symbol, const std::vect
     }
 }
 
+// A first reset stage must feed only its successor. Named asynchronous
+// controls, clocks and primitive terminals can consume it without a data
+// edge. Use the same bit walk as ordinary reads, including through logic.
+static void markPinSources(const slang::ast::Expression& expr,
+                           const std::unordered_map<std::string, FFNode*>& output_map) {
+    std::vector<SignalBits> reads;
+    collectReads(expr, reads);
+    HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
+    for (const auto& read : reads)
+        for (auto* ff : walk.trace(*g_instance_frame, read).flops)
+            ff->drives_event_or_primitive = true;
+}
+
+static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst,
+                                 const std::unordered_map<std::string, FFNode*>& output_map) {
+    for (const auto* pin : inst.getPortConnections())
+        if (pin)
+            markPinSources(*pin, output_map);
+}
+
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(
@@ -2664,6 +2684,16 @@ static void processBlockEdges(
     const std::unordered_map<std::string, FFNode*>& wire_map, const ContAssigns& cont_assigns,
     const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
     std::vector<FFEdge>& edges) {
+    if (const auto* timed = body.as_if<slang::ast::TimedStatement>()) {
+        auto events = slang::ast::makeVisitor([&](auto&, const slang::ast::SignalEventControl& event) {
+            if (event.edge != slang::ast::EdgeKind::None) {
+                markPinSources(event.expr, output_map);
+                if (event.iffCondition)
+                    markPinSources(*event.iffCondition, output_map);
+            }
+        });
+        timed->timing.visit(events);
+    }
     std::vector<AssignInfo> assignments;
     collectAssignments(body, assignments);
     const auto temps = blockTemporaries(assignments);
@@ -2829,6 +2859,8 @@ static void processScopeForEdges(
             continue;
         }
 
+        if (body_member.kind == slang::ast::SymbolKind::PrimitiveInstance)
+            markPrimitiveSources(body_member.as<slang::ast::PrimitiveInstanceSymbol>(), output_map);
         if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -2874,6 +2906,8 @@ static void processInstanceEdges(
     collectContinuousAssigns(inst, cont_assigns);
 
     for (auto& body_member : instanceMembers(inst.body)) {
+        if (body_member.kind == slang::ast::SymbolKind::PrimitiveInstance)
+            markPrimitiveSources(body_member.as<slang::ast::PrimitiveInstanceSymbol>(), output_map);
         if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&

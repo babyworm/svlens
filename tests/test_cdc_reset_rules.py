@@ -27,7 +27,7 @@ def chain(tag="s", reset="rst_a_n"):
 
 
 class ResetRules(unittest.TestCase):
-    def run_case(self, body, *args, prefix="", sgdc=None):
+    def run_case(self, body, *args, prefix="", sgdc=None, extended=True):
         rtl = prefix + """
 module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q, r);
 """ + body + "\nendmodule\n"
@@ -36,15 +36,18 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
             if sgdc is not None:
                 Path(tmp, "clocks.sgdc").write_text(sgdc)
                 args = (*args, "--sgdc", "clocks.sgdc")
+            if extended:
+                args = (*args, "--extended-checks")
             proc = subprocess.run([BINARY, "cdc", "--top", "top", "case.sv", "--strict",
-                                   "--extended-checks", "--format", "json", "-o", "out", "-q", *args],
+                                   "--format", "json", "-o", "out", "-q", *args],
                                   cwd=tmp, text=True, capture_output=True)
             self.assertGreaterEqual(proc.returncode, 0, proc.stderr)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
             self.assertEqual(proc.returncode, report["summary"]["violations"] + report["summary"]["cautions"])
-            self.assertEqual(sum(row["edges"] for row in report["structural"]["rdc_matrix"]),
-                             sum(row["rule"] == "Rdc_crossing" for row in report["crossings"]))
+            if extended:
+                self.assertEqual(sum(row["edges"] for row in report["structural"]["rdc_matrix"]),
+                                 sum(row["rule"] == "Rdc_crossing" for row in report["crossings"]))
             return report["crossings"]
 
     def findings(self, rule, *args, **kwargs):
@@ -73,11 +76,105 @@ always_ff @(posedge clk_b or {edge} event_n)
                 rows = self.run_case(source + target.replace(before, after))
                 self.assertFalse(any(c["rule"] == "Ac_cdc06" for c in rows))
 
-    def test_unnamed_guard_does_not_reclassify_possible_release_stages(self):
-        body = ("logic event_n;" + ff("event_n", "d", None)
-                + ff("q", "1'b1", "event_n", "clk_b") + ff("r", "q", "event_n", "clk_b"))
-        rows = self.run_case(body)
-        self.assertFalse(any(c["rule"] == "Ac_cdc06" for c in rows))
+    def test_release_chain_does_not_depend_on_reset_name(self):
+        for name in ("rst_gen_q", "event_n"):
+            for high in (False, True):
+                for extended in (False, True):
+                    with self.subTest(name=name, high=high, extended=extended):
+                        body = (f"logic {name}, s, t;" + ff(name, "d", None)
+                                + ff("s", str(int(not high)), name, "clk_b", high, str(int(high)))
+                                + ff("t", "s", name, "clk_b", high, str(int(high)))
+                                + ff("q", "~q", "t", "clk_b", high))
+                        rows = self.run_case(body, extended=extended)
+                        self.assertFalse([c for c in rows if c["category"] in ("VIOLATION", "CAUTION")])
+
+    def test_unnamed_release_chain_does_not_cover_bypasses(self):
+        source = "logic event_n, s, t;" + ff("event_n", "d", None)
+        stages = (ff("s", "1", "event_n", "clk_b") + "wire a = ~event_n;"
+                  + ff("t", "s", "a", "clk_b", high=True))
+        bypass = ff("q", "~q", "event_n", "clk_b") + ff("r", "event_n", None, "clk_b")
+        for extended in (False, True):
+            rows = self.run_case(source + stages + bypass, extended=extended)
+            self.assertCountEqual([(c["dest"], c["rule"]) for c in rows if c["category"] == "VIOLATION"],
+                                  [("top.q", "Ac_cdc06"), ("top.r", "Ac_cdc01")])
+
+    def test_release_chain_keeps_short_data_chain_and_raw_consumer(self):
+        body = ("logic event_n, s, t, data_a, m;" + ff("event_n", "d", None)
+                + ff("s", "1", "event_n", "clk_b") + ff("t", "s", "event_n", "clk_b")
+                + ff("data_a", "e", None) + ff("m", "data_a", None, "clk_b")
+                + ff("q", "m", None, "clk_b") + ff("r", "event_n", None, "clk_b"))
+        for extended in (False, True):
+            rows = self.run_case(body, "--sync-stages", "3", extended=extended)
+            hits = [c for c in rows if c["category"] == "VIOLATION"]
+            self.assertCountEqual([(c["dest"], c.get("sync_stages")) for c in hits],
+                                  [("top.m", 2), ("top.r", None)])
+            self.assertEqual([c["id"] for c in hits], ["VIOLATION-1", "VIOLATION-2"])
+
+    def test_reset_release_requires_matching_edges_and_unconditional_loads(self):
+        first = ff("s", "1", "event_n", "clk_b")
+        second = ff("r", "s", "event_n", "clk_b")
+        for a, b in ((first, ff("r", "s", "event_n", "clk_b", high=True)),
+                     (first, ff("r", "s", "event_n", "clk_b", init="1")),
+                     (first, second.replace("else r", "else if (sel) r")),
+                     (first, second.replace("r <= 0", "if (sel) r <= 0")),
+                     (first, second.replace("r <= s", "r <= s & event_n")),
+                     (first.replace("s <= 1", "s <= 0"), second),
+                     (first.replace("s <= 1", "s <= r"), second),
+                     (first.replace("s <= 1", "s = 1"), second)):
+            with self.subTest(a=a, b=b):
+                body = "logic event_n, s;" + ff("event_n", "d", None) + a + b
+                rows = self.run_case(body, extended=False)
+                self.assertCountEqual([c["dest"] for c in rows if c["category"] == "VIOLATION"],
+                                      ["top.s", "top.r"])
+
+    def test_release_stage_one_cannot_be_tapped_or_forked(self):
+        for source, first in (("event_n", "s"), ("rst_gen_q", "rst_s")):
+            body = (f"logic {source}, {first}, t;" + ff(source, "d", None)
+                    + ff(first, "1", source, "clk_b") + ff("t", first, source, "clk_b"))
+            for tap in (f"assign q = {first} ^ t;", f"buf(q, {first});",
+                        f"wire a = {first} ^ d; buf(q, a);",
+                        f"wire rst_n = {first} & sel;" + ff("q", "e", "rst_n", "clk_b"),
+                        f"wire a = {first} & sel;" + ff("q", "e", None, "a"),
+                        f"always_ff @(posedge clk_b) if ({first}) q <= e;",
+                        ff("q", "d", first, "clk_b"), ff("q", first, source, "clk_b"),
+                        ff("q", first + " ^ d", None, "clk_b")):
+                with self.subTest(source=source, tap=tap):
+                    rows = self.run_case(body + tap, extended=False)
+                    self.assertIn(("top." + source, "top." + first),
+                                  [(c["source"], c["dest"]) for c in rows if c["category"] == "VIOLATION"])
+
+    def test_release_requires_a_unique_driver_at_every_step(self):
+        body = "logic event_n, s;" + ff("event_n", "d", None) + ff("s", "1", "event_n", "clk_b")
+        for alias, value, pin, high in (("wand a = event_n; assign a = e;", "s", "a", False),
+                                        ("wand a = event_n; buf(a, e);", "s", "a", False),
+                                        ("wire a = event_n; assign {a} = e;", "s", "a", False),
+                                        ("wor a = ~event_n; assign a = e;", "s", "a", True),
+                                        ("wire a = event_n; assign a = d & sel;", "s", "a", False),
+                                        ("wand a = s; assign a = e;", "a", "event_n", False)):
+            with self.subTest(alias=alias):
+                rows = self.run_case(body + alias + ff("q", value, pin, "clk_b", high), extended=False)
+                self.assertIn("top.s", [c["dest"] for c in rows if c["category"] == "VIOLATION"])
+                if pin == "a":
+                    self.assertFalse([c for c in rows if c["dest"] == "top.q" and c["rule"] == "Ac_cdc06"])
+
+    def test_gray_counter_reset_pins_require_matching_levels(self):
+        body = """
+logic [2:0] count, g, m, n;
+wire [2:0] step = count + 3'd1;
+always_ff @(posedge clk_a or negedge rst_a_n)
+  if (!rst_a_n) count <= 0; else count <= step;
+always_ff @(posedge clk_a or posedge rst_hi)
+  if (rst_hi) g <= 0; else g <= (step >> 1) ^ step;
+always_ff @(posedge clk_b) begin m <= g; n <= m; end
+"""
+        mixed = "wor rst_hi = ~rst_a_n; assign rst_hi = e;"
+        shared = body.replace("negedge rst_a_n", "posedge rst_hi").replace("!rst_a_n", "rst_hi")
+        for rtl, expected in (("wire rst_hi = ~rst_a_n;" + body, "INFO"),
+                              ("wire rst_hi = ~rst_b_n;" + body, "CAUTION"),
+                              (mixed + body, "CAUTION"), (mixed + shared, "INFO")):
+            with self.subTest(rtl=rtl):
+                [row] = self.run_case(rtl, extended=False)
+                self.assertEqual((row["source"], row["category"]), ("top.g", expected))
 
     def test_async_guard_is_not_data(self):
         for name in ("clear_n", "rst_sync_n"):

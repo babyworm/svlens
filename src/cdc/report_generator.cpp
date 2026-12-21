@@ -738,7 +738,31 @@ void writePhase(std::ostream& out, const ClockPhase& p) {
 }
 } // namespace
 
+// Keep aliases in the reports only. The verifier counts FFs in these
+// groups and waivers still target the actual capture endpoint.
+struct ReceiverOutputs {
+    std::unordered_map<std::string_view, std::vector<const std::string*>> names;
+
+    explicit ReceiverOutputs(const AnalysisResult& result) {
+        if (result.structural)
+            for (const auto& p : result.structural->ports)
+                if (!p.input && !p.driver_aliases.empty())
+                    names[p.driver_aliases.front()].push_back(&p.port);
+    }
+
+    std::vector<const std::string*> forGroup(const CrossingReport& c) const {
+        std::vector<const std::string*> outputs;
+        if (names.empty() || (c.rule != "Port_input" && (c.rule != "Reset_release" || c.source_domain)))
+            return outputs;
+        for (const auto& pin : c.path)
+            if (auto it = names.find(pin); it != names.end())
+                outputs.insert(outputs.end(), it->second.begin(), it->second.end());
+        return outputs;
+    }
+};
+
 bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path) const {
+    const ReceiverOutputs receiverOutputs(result_);
     // Escape pipe characters that would break markdown table cells
     auto mdEscape = [](const std::string& s) -> std::string {
         std::string out;
@@ -874,6 +898,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             }
             out << "\n";
         }
+        for (const auto* port : receiverOutputs.forGroup(c))
+            out << "- Receiver output alias: " << mdEscape(*port) << "\n";
         out << "- Synchronizer: ";
         if (c.sync_type == SyncType::None)
             out << "none recognized";
@@ -1252,6 +1278,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "  ],\n";
 
     const auto svaIds = includeSvaIds_ ? svaUniqueIds(result_.crossings) : std::vector<std::string>{};
+    const ReceiverOutputs receiverOutputs(result_);
     const ReportIndex index(result_, includeSvaIds_);
     std::unordered_map<std::string, std::string> escapedPaths;
     auto writeSourceLocation = [&](const char* prefix, const std::string& signal) {
@@ -1294,7 +1321,12 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << "\"" << jsonEscape(c.path[j]) << "\"";
             if (j + 1 < c.path.size()) out << ", ";
         }
+        const auto outputs = receiverOutputs.forGroup(c);
+        for (const auto* port : outputs)
+            out << ", \"" << jsonEscape(*port) << "\"";
         out << "]";
+        if (!outputs.empty())
+            out << ", \"receiver_count\": " << c.path.size();
 
         // Category, severity, sync_type
         out << ", \"category\": \"" << categoryToString(c.category) << "\"";

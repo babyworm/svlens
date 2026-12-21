@@ -12,6 +12,13 @@ CC = "Z -period 14 -edge {0 7}"
 
 
 class Receivers(PairedCDC):
+    def check_receivers(self, row, receivers, outputs):
+        # A port alias names an existing receiver. It must not count as a new FF.
+        pins = ["top." + pin for pin in receivers]
+        self.assertCountEqual(row["path"][:len(pins)], pins)
+        self.assertEqual(row["path"][len(pins):], ["top." + port for port in outputs])
+        self.assertEqual(row.get("receiver_count"), len(pins) if outputs else None)
+
     def leaf_pair(self, name, other):
         rows = self.run_case(name)
         self.assertEqual(self.ports["top.far_o"].get("driver_aliases"),
@@ -28,10 +35,12 @@ class Receivers(PairedCDC):
         for clock, pins in groups:
             reset = self.hit(rows, "Reset_release", "V", "kill", pins[0])
             self.assertEqual(reset["dest_domain"], clock)
-            self.assertCountEqual(reset["path"], ["top." + pin for pin in pins])
+            outputs = {EAST: ["far_o"], WEST: ["local_o"]}.get(pins, [])
+            self.check_receivers(reset, pins, outputs)
         self.sites(rows, "Port_input", ("C", "kill", "captured"))
         shared = self.hit(rows, "Port_input", "C", "kill", "captured")
-        self.assertCountEqual(shared["path"], ["top." + pin for _, pins in groups for pin in pins])
+        outputs = ["far_o", "local_o"] if other == WEST else ["far_o"]
+        self.check_receivers(shared, [pin for _, pins in groups for pin in pins], outputs)
 
         # With one declared receiving domain, keep the reset inventory only.
         same = self.run_case(name, sgdc_edits=((CB, CA), (CC, CA)))
@@ -65,9 +74,10 @@ class Receivers(PairedCDC):
 
         for rhs in ("~tap", "tap ^ mark", "mark ? tap : 1'b0"):
             with self.subTest(rhs=rhs):
-                self.run_case(name, [("relay east(ca,kill,captured,far_o);",
+                changed = self.run_case(name, [("relay east(ca,kill,captured,far_o);",
                                       f"wire tap; relay east(ca,kill,captured,tap); assign far_o={rhs};")])
                 self.assertNotIn("driver_aliases", self.ports["top.far_o"])
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, [])
                 self.assertEqual(self.ports["top.local_o"]["driver_aliases"][0], "top.west.cell_a.level")
 
         # A second procedural writer can have the same FF path as the first.
@@ -90,7 +100,7 @@ class Receivers(PairedCDC):
                    ("V", "kill", "captured"), ("V", "kill", WEST[0]))
         self.sites(split, "Port_input", ("C", "kill", "captured"))
         shared = self.hit(split, "Port_input", "C", "kill", "captured")
-        self.assertCountEqual(shared["path"], ["top.captured", *("top." + pin for pin in WEST)])
+        self.check_receivers(shared, ["captured", *WEST], ["local_o"])
 
     def test_leaf_duet_probe(self):
         rows = self.leaf_pair("leaf_duet_probe", ("local_o",))

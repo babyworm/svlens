@@ -89,7 +89,8 @@ elaborated design before waiver application and gated-crossing filtering.
   from an FF with a declared SGDC reset, `driver_aliases` lists the
   internal FF first and the intermediate alias names in order toward
   the output. A mux, inversion or ambiguous driver breaks this evidence.
-  The original port and reset receiver paths stay unchanged.
+  The receiver group in the report can include this output name.
+  The FF endpoint used for waivers stays unchanged.
 
 ## `domains[*]`
 - `name`
@@ -265,7 +266,13 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   wide-bus async crossing can carry an `Ac_cdc08` recommendation while
   remaining a `VIOLATION`.
 - `path` -- list of the combinational signals between source and
-  destination (`[]` for a direct flop-to-flop connection)
+  destination (`[]` for a direct flop-to-flop connection). For shared
+  `Port_input` and raw declared `Reset_release` groups it lists the
+  receiving FFs. When a receiver also has proven top-level output
+  aliases, these names follow the FFs. The optional `receiver_count`
+  is the number of FFs before that suffix. Resolve an alias to its FF
+  using `structural.ports[].driver_aliases[0]`. No alias is a new FF,
+  a separate finding or a new waiver target.
 - `category` -- `VIOLATION`, `CAUTION`, `CONVENTION`, `INFO`, or `WAIVED`
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.

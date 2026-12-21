@@ -34,7 +34,8 @@ struct Issue {
         CONVENTION,
         EXPECT_MISSING,
         EXPECT_FORBIDDEN,
-        SYNTH_RISK
+        SYNTH_RISK,
+        MULTIPLE_DRIVERS
     };
 
     enum class Severity {
@@ -72,6 +73,7 @@ struct Issue {
 
     static const char* typeToString(Type t) {
         switch (t) {
+            case Type::MULTIPLE_DRIVERS: return "MULTIPLE_DRIVERS";
             case Type::WIDTH_MISMATCH:  return "WIDTH_MISMATCH";
             case Type::TYPE_MISMATCH:   return "TYPE_MISMATCH";
             case Type::DANGLING_OUTPUT: return "DANGLING_OUTPUT";
@@ -91,7 +93,8 @@ struct Issue {
     static const std::vector<std::string>& allTypeNames() {
         static const std::vector<std::string> names = {"WIDTH_MISMATCH", "TYPE_MISMATCH",       "DANGLING_OUTPUT",
                                                        "UNDRIVEN_INPUT", "PROTOCOL_INCOMPLETE", "CONVENTION",
-                                                       "EXPECT_MISSING", "EXPECT_FORBIDDEN",    "SYNTH_RISK"};
+                                                       "EXPECT_MISSING", "EXPECT_FORBIDDEN",    "SYNTH_RISK",
+                                                       "MULTIPLE_DRIVERS"};
         return names;
     }
 

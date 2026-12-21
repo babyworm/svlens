@@ -1630,6 +1630,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
 ConnectionGraph ConnectionExtractor::extract() {
     graph_ = ConnectionGraph{};
     graph_.topModule = topModule_;
+    activeDrives_.clear();
     netMap_.clear();
     rangeBindings_.clear();
     selectorTargets_.clear();
@@ -1686,6 +1687,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     }
 
     visitInstance(*topInst, topPath);
+    findDriverConflicts();
     findUndrivenBits(*topInst);
     resolveConnections();
 
@@ -2439,6 +2441,29 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         summarizePortDependencies(childInst, childPath);
 }
 
+// Local wire reads may forward a tri-state driver through an alias. Only
+// accept direct input data and known constants at this proof boundary.
+static bool definiteDrive(const slang::ast::Expression& value) {
+    using namespace slang::ast;
+    bool definite = true;
+    auto check = makeVisitor(
+        [&](auto&, const IntegerLiteral& literal) { definite &= !literal.getValue().hasUnknown(); },
+        [&](auto&, const UnbasedUnsizedIntegerLiteral& literal) { definite &= !literal.getValue().hasUnknown(); },
+        [&](auto&, const NamedValueExpression& ref) {
+            if (ref.symbol.kind == SymbolKind::Parameter) {
+                const auto& v = ref.symbol.as<ParameterSymbol>().getValue();
+                definite &= v.isInteger() && !v.integer().hasUnknown();
+                return;
+            }
+            const auto* port = ref.symbol.getFirstPortBackref();
+            definite &= port && port->port->direction == ArgumentDirection::In;
+        },
+        [&](auto&, const HierarchicalValueExpression&) { definite = false; },
+        [&](auto&, const CallExpression&) { definite = false; });
+    value.visit(check);
+    return definite;
+}
+
 void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& target,
                                                   const slang::ast::Expression& value, const std::string& scopePath) {
     // Round 39 US-39B: any continuous assign means this module has
@@ -2448,6 +2473,11 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& 
     // unpacked-array element-select read on its RHS (run before the
     // element-select early-return below).
     collectArrayCombReads(&value);
+    if (const auto* net = namedBaseSymbol(target);
+        net && net->kind == slang::ast::SymbolKind::Net && definiteDrive(value)) {
+        if (auto range = resolveWireRange(target, scopePath, target.type->getBitWidth()))
+            recordDrive(net, *range);
+    }
     const auto isModportMember = [](const slang::ast::Expression& expr) {
         if (expr.kind == slang::ast::ExpressionKind::MemberAccess)
             return expr.as<slang::ast::MemberAccessExpression>().member.kind == slang::ast::SymbolKind::ModportPort;
@@ -3379,6 +3409,68 @@ std::string ConnectionExtractor::findCanonical(const std::string& key) {
 
 bool ConnectionExtractor::RangeBinding::implicitExtension() const {
     return actual && !portRight && width() < port.width && actual->type->getBitWidth() == width();
+}
+
+// Driver ranges are ordinal, counted from the declared right bound.
+void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const WireRange& range) {
+    using namespace slang::ast;
+    if (!symbol || symbol->kind != SymbolKind::Net)
+        return;
+    const auto& net = symbol->as<NetSymbol>();
+    const auto& type = net.getType();
+    if (net.netType.netKind != NetType::Wire || !type.isSimpleBitVector() || !type.hasFixedRange())
+        return;
+    const auto bounds = type.getFixedRange();
+    const auto low = std::abs(range.right - bounds.right);
+    const auto high = std::abs(range.left - bounds.right);
+    if (low <= high && high < type.getBitWidth())
+        activeDrives_[symbol].push_back({low, high});
+}
+
+void ConnectionExtractor::findDriverConflicts() {
+    using namespace slang::ast;
+    // Visit a child's drivers before projecting them onto its parent.
+    // The same port still counts as one driver if its internal writes overlap.
+    for (const auto& link : std::views::reverse(outputCopies_)) {
+        auto it = activeDrives_.find(link.sourceSymbol);
+        if (it == activeDrives_.end())
+            continue;
+        const auto declared = link.sourceSymbol->as<NetSymbol>().getType().getFixedRange();
+        const auto offset = std::abs(link.source.right - declared.right);
+        auto driven = it->second;
+        mergeBitRanges(driven);
+        for (const auto& bits : driven) {
+            const auto low = std::max<int64_t>(0, bits.low - offset);
+            const auto high = std::min<int64_t>(link.width - 1, bits.high - offset);
+            if (low > high)
+                continue;
+            auto projected = link.dest;
+            const int step = projected.left >= projected.right ? 1 : -1;
+            projected.left = link.dest.right + step * high;
+            projected.right = link.dest.right + step * low;
+            recordDrive(link.destSymbol, projected);
+        }
+    }
+    for (auto& [symbol, ranges] : activeDrives_) {
+        if (ranges.size() < 2)
+            continue;
+        std::ranges::sort(ranges, {}, &BitRange::low);
+        int64_t end = -1;
+        std::vector<BitRange> overlap;
+        for (const auto& range : ranges) {
+            if (range.low <= end)
+                overlap.push_back({range.low, std::min(end, range.high)});
+            end = std::max(end, range.high);
+        }
+        if (overlap.empty())
+            continue;
+        mergeBitRanges(overlap);
+        const auto path = symbol->getHierarchicalPath();
+        const auto& net = symbol->as<NetSymbol>();
+        PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name), ArgumentDirection::Out,
+                      net.getType().getBitWidth(), net.getType().isSigned(), net.location};
+        graph_.driverConflicts.emplace(path, ConnectionGraph::DriverConflict{port, std::move(overlap)});
+    }
 }
 
 // Port edges omit constants, local registers and most procedural writes.

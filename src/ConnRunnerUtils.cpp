@@ -126,6 +126,18 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
     }
 
     auto issues = runner.runAll(graph);
+    if (opts.checkDrivers) {
+        for (const auto& [path, conflict] : graph.driverConflicts) {
+            Issue issue;
+            issue.type = Issue::Type::MULTIPLE_DRIVERS;
+            issue.severity = Issue::Severity::ERROR;
+            issue.port = conflict.net;
+            issue.detail = path + " has overlapping continuous drivers on bit offsets";
+            for (const auto& bits : conflict.overlap)
+                issue.detail += fmt::format(" [{}:{}]", bits.high, bits.low);
+            issues.push_back(std::move(issue));
+        }
+    }
     if (opts.strictWidth) {
         for (auto& issue : issues)
             if (issue.type == Issue::Type::WIDTH_MISMATCH)

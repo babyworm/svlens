@@ -185,6 +185,11 @@ struct ConnectionGraph {
     std::vector<DeclarationCapture> instances;
     std::vector<DeclarationCapture> signals;
     std::vector<SynthRisk> synthRisks;
+    struct DriverConflict {
+        PortInfo net;
+        std::vector<BitRange> overlap;
+    };
+    std::map<std::string, DriverConflict> driverConflicts;
     // --trace only, keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges

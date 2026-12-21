@@ -1,0 +1,76 @@
+"""Keep independent continuous drivers distinct from data dependencies."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
+
+
+class Drivers(unittest.TestCase):
+    def test_named_high_impedance(self):
+        rtl = """module top(input wire a, b, en, output wire q, z);
+            localparam logic OFF=1'bz;
+            assign q = en ? a : OFF;
+            assign q = en ? OFF : b;
+            wire u = en ? a : 1'bz;
+            wire v = en ? 1'bz : b;
+            assign z = u;
+            assign z = v;
+        endmodule"""
+        self.check(rtl, {})
+
+    def test_child_slices(self):
+        for slices, expected in (("assign y[1:0] = v[1:0];", [(0, 3)]), ("", [(2, 3)])):
+            rtl = """module tx(input wire [3:0] v, output wire [3:0] y);
+                assign y[3:2] = v[3:2];
+                LOWER
+            endmodule
+            module top(input wire [3:0] a, b, output wire [3:0] q);
+                tx first(a,q), second(b,q);
+            endmodule""".replace("LOWER", slices)
+            self.check(rtl, {"top.q": expected})
+
+    def check(self, rtl, expected, *, combined=False, disabled=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "design.sv").write_text(rtl)
+            Path(tmp, "clocks.sgdc").write_text(
+                "current_design top\nclock -name top.clk -period 8 -edge {0 4} -domain SRC\n")
+            cmd = [BINARY, "all" if combined else "conn", "--top", "top", "design.sv", "-o", "out"]
+            if combined:
+                cmd.extend(["--cdc-sgdc", "clocks.sgdc", "--cdc-format", "json", "--conn-format", "json"])
+            else:
+                cmd.extend(["--format", "json", "--fail-on", "error"])
+            if disabled:
+                cmd.append("--conn-no-check-drivers" if combined else "--no-check-drivers")
+            proc = subprocess.run(cmd, cwd=tmp, timeout=30, capture_output=True, text=True)
+            self.assertIn(proc.returncode, range(255), proc.stderr)
+            report = Path(tmp, "out/conn" if combined else "out", "connect_report.json")
+            doc = json.loads(report.read_text())
+        hits = [i for i in doc["issues"] if i["type"] == "MULTIPLE_DRIVERS"]
+        self.assertCountEqual([i["port"] for i in hits], expected)
+        for issue in hits:
+            self.assertEqual(issue["severity"], "ERROR")
+            self.assertEqual(issue["driver_overlap"], [
+                dict(low=low, high=high) for low, high in expected[issue["port"]]])
+            self.assertEqual([r["level"] for r in doc["analysis"]["risks"]
+                              if r["port"] == issue["port"]], ["HIGH"])
+        if not combined:
+            self.assertEqual(proc.returncode, sum(i["severity"] == "ERROR" for i in doc["issues"]))
+
+    def test_output_and_assign_collisions(self):
+        # Same RTL and 8 ns SGDC as the W415 run. The split and tri buses are controls.
+        expected = {"top.dual": [(0, 3)], "top.overlap": [(2, 3)], "top.direct": [(0, 3)]}
+        for combined in (False, True):
+            self.check(RTL, expected, combined=combined)
+            self.check(RTL, {}, combined=combined, disabled=True)
+        fixed = RTL.replace("r(b,dual)", "r(b,)").replace("h(b,overlap[5:2])", "h(b,)").replace(
+            "assign direct = b;", "")
+        self.check(fixed, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

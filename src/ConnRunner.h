@@ -16,6 +16,7 @@ struct ConnCliOptions {
     std::string format = "all";
     std::string waiverFile;
     int depth = -1;
+    bool checkDrivers = true;
     bool checkWidth = true;
     bool checkType = true;
     bool checkDangling = true;

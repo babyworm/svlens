@@ -61,6 +61,8 @@ private:
                                     std::vector<std::string> guardKeys = {});
 
     void resolveConnections();
+    void findDriverConflicts();
+    std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
     void findUndrivenBits(const slang::ast::InstanceSymbol& top);
 
     static ResolvedExpr resolveExpr(const slang::ast::Expression* expr);
@@ -70,6 +72,7 @@ private:
         int64_t right = 0;
         uint64_t storageOffset = 0; // unpacked element offset for driver coverage only
     };
+    void recordDrive(const slang::ast::Symbol* symbol, const WireRange& range);
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth);
     struct Candidate {

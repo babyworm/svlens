@@ -102,8 +102,8 @@ std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
     return {};
 }
 
-void writeUndrivenBits(std::ostream& out, const std::vector<BitRange>& bits) {
-    out << "\"undriven_bits\": [";
+void writeBitRanges(std::ostream& out, const std::vector<BitRange>& bits, const char* name) {
+    out << '\"' << name << "\": [";
     for (size_t i = 0; i < bits.size(); ++i)
         out << (i ? ", " : "") << fmt::format("{{\"low\": {}, \"high\": {}}}", bits[i].low, bits[i].high);
     out << "]";
@@ -142,10 +142,18 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
     writePortWidths(out, issue, data.graph);
+    if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
+        const auto it = data.graph.driverConflicts.find(issue.subject());
+        if (it != data.graph.driverConflicts.end()) {
+            out << "      ";
+            writeBitRanges(out, it->second.overlap, "driver_overlap");
+            out << ",\n";
+        }
+    }
 
     if (const auto bits = undrivenBits(issue, data); !bits.empty()) {
         out << "      ";
-        writeUndrivenBits(out, bits);
+        writeBitRanges(out, bits, "undriven_bits");
         out << ",\n";
     }
 
@@ -214,7 +222,7 @@ void writeDiffIssues(std::ostream& out, const char* name, const std::vector<Diff
         out << fmt::format(", \"port\": \"{}\"", escapeJson(d.port));
         if (!d.undrivenBits.empty()) {
             out << ", ";
-            writeUndrivenBits(out, d.undrivenBits);
+            writeBitRanges(out, d.undrivenBits, "undriven_bits");
         }
         if (!d.source.empty())
             out << fmt::format(", \"source\": \"{}\"", escapeJson(d.source));

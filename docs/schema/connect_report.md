@@ -39,7 +39,7 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 
 ## `issues[*]`
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
-  `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
+  `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
   `EXPECT_FORBIDDEN`, or `SYNTH_RISK`
 - optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
   `--user-rules` checker id, or a built-in convention rule id (see
@@ -58,6 +58,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   is its final position at the input. For a bounded runtime read, a bit is
   missing only if all candidate sources for that position lack a driver.
   A runtime write counts as a possible driver of each candidate bit.
+- optional `driver_overlap` lists inclusive bit offsets with multiple
+  continuous drivers. The `MULTIPLE_DRIVERS` error names the wire in
+  `port`. Offset zero is the declared right bound. Adjacent intervals
+  merge into one range within the same finding.
 - optional `undriven_bits` -- for `UNDRIVEN_INPUT` with known ranges, an
   array of inclusive ordinal intervals such as `[{"low": 4, "high": 7}]`.
   A register input uses the destination register's bit positions. Its

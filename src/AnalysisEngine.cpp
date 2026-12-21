@@ -139,6 +139,11 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) cons
                 classifyWidth(item, data.graph);
                 break;
 
+            case Issue::Type::MULTIPLE_DRIVERS:
+                item.level = RiskItem::Level::HIGH;
+                item.reason = "overlapping active drivers can resolve to an indeterminate value";
+                break;
+
             case Issue::Type::TYPE_MISMATCH:
                 item.level = RiskItem::Level::MEDIUM;
                 item.reason = "type mismatch may cause unexpected sign extension or interpretation";

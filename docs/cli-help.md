@@ -432,7 +432,7 @@ port locator is the issue's `port` field: a hierarchical port path, or
 `<file>:<line>` for source-text findings, with the file relative below the
 run directory and absolute otherwise, never `../` as typed. Issue
 types are `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
-`UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
+`MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
 `EXPECT_FORBIDDEN` and `SYNTH_RISK`. Unknown keys and unknown types are
 errors (exit 255); a null `type` is an error, not `*`. A conn waiver file that
 holds the CDC key `crossing` is rejected with a hint to use `--cdc-waiver` in

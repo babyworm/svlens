@@ -37,6 +37,7 @@ void connect::printConnUsage() {
         commoncli::passThroughNote() +
         "\n\n"
         "Default checks (use --no-* to disable):\n"
+        "  --no-check-drivers      Disable overlapping wire driver checking\n"
         "  --no-check-width        Disable width mismatch checking\n"
         "  --no-check-type         Disable type mismatch checking\n"
         "  --no-check-dangling     Disable dangling output checking\n"
@@ -63,7 +64,7 @@ void connect::printConnUsage() {
         "    - pattern: \"soc_top.u_dbg.*\"   glob over the issue's 'port' locator (port path, or file:line)\n"
         "      type: DANGLING_OUTPUT        '*', a rule_id (convention rule or --user-rules checker), or one of\n"
         "                                   WIDTH_MISMATCH, TYPE_MISMATCH, DANGLING_OUTPUT, UNDRIVEN_INPUT,\n"
-        "                                   PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
+        "                                   MULTIPLE_DRIVERS, PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
         "                                   EXPECT_FORBIDDEN, SYNTH_RISK\n"
         "      reason: \"debug-only port\"    optional: id, owner, date (all copied into waived_issues)\n"
         "  Use 'source: <exact locator>' instead of 'pattern' for an exact match.\n"
@@ -250,6 +251,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.showVersion, true);
         } else if (arg == "-q" || arg == "--quiet") {
             flag(opts.quiet, true);
+        } else if (arg == "--no-check-drivers") {
+            flag(opts.checkDrivers, false);
         } else if (arg == "--no-check-width") {
             flag(opts.checkWidth, false);
         } else if (arg == "--strict-width") {

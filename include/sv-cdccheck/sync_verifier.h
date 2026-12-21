@@ -75,7 +75,7 @@ private:
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
     std::string uncopiedLanes(const FFEdge& edge) const;
-    std::string partialCopyEvidence(const FFEdge& edge) const;
+    std::string partialCopyEvidence(const FFEdge& edge, CrossingReport& row) const;
     void reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const;
     bool sameCaptureDomain(const ClockDomain* a, const ClockDomain* b) const;
     bool isSyncCopy(const FFEdge& edge, const ClockDomain* launch) const;

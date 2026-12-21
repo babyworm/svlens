@@ -314,7 +314,7 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
             reviewEnableOverlap(c, *edge, *it->second);
         std::string evidence;
         if (!c.sync_stages || *c.sync_stages < 2) {
-            evidence = partialCopyEvidence(*edge);
+            evidence = partialCopyEvidence(*edge, c);
             if (evidence.empty())
                 continue;
             c.rationale += evidence;
@@ -371,7 +371,7 @@ std::string SyncVerifier::uncopiedLanes(const FFEdge& edge) const {
     return missing;
 }
 
-std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge) const {
+std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport& row) const {
     const auto* first = edge.dest;
     const auto it = edges_from_.find(first);
     if (!first->nonblocking_copy || edge.has_comb_logic || edge.bit_mapping_missing || edge.indexed_write ||
@@ -389,6 +389,17 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge) const {
             return r.positional && !r.control && r.dst_lo <= low && r.dst_hi == first->width;
         }))
         return {};
+    // The bus caution needs only a copied slice. A full partition also
+    // requires a direct first load and an isolated copy of each upper bit.
+    const int width = first->width;
+    const BitRoute whole{0, width, 0, width, false, true};
+    if (row.category == ViolationCategory::Violation && row.sync_type == SyncType::None && required_stages_ <= 2 &&
+        low > 0 && low < width && !ambiguous_ff_paths_.contains(edge.source->hier_path) &&
+        !edge.source->storage_depth && first->copied_from == edge.source && edge.bit_routes.size() == 1 &&
+        edge.bit_routes.front() == whole && second->fanin_signals.size() == 2 && !next->indexed_write &&
+        !next->reconvergent && next->bit_routes.size() == 1 && next->bit_routes.front() == whole) {
+        row.lane_evidence = {{0, 0, low, "unsafe", {}}, {low, low, width - low, "chain", second->hier_path}};
+    }
     return " Only packed offsets [" + std::to_string(first->width - 1) + ":" + std::to_string(low) +
            "] have a second binary copy at " + second->hier_path + ". Lower bits remain unprotected.";
 }

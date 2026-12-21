@@ -438,7 +438,13 @@ assign y=n[1:0];
             rows = self.sgdc_rows(rtl)
             bus = [r for r in rows if r["rule"] == "Bus_coherency" and r["dest"] == "top.rx"]
             self.assertEqual(bool(bus), low is not None, expr)
-            if low is not None:
+            evidence = [r["lane_evidence"] for r in rows if "lane_evidence" in r]
+            if low is None:
+                self.assertFalse(evidence)
+            else:
+                self.assertEqual(evidence, [[dict(source_lo=0, dest_lo=0, width=low, kind="unsafe"),
+                                             dict(source_lo=low, dest_lo=low, width=4-low, kind="chain",
+                                                  witness="top.n")]])
                 self.assertIn(f"[3:{low}]", bus[0]["rationale"])
                 self.assertTrue([r for r in rows if r["rule"] == "Reset_duplicate"])
             self.assertTrue([r for r in rows if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"
@@ -446,6 +452,19 @@ assign y=n[1:0];
         for change in ("if(d[0]) n<=EXPR;", "n<=EXPR; n<=d;"):
             rows = self.sgdc_rows(body.replace("n<=EXPR;", change).replace("EXPR", "rx ^ {3'b0, d[0]}"))
             self.assertFalse([r for r in rows if r["rule"] == "Bus_coherency"])
+
+        exact = body.replace("EXPR", "rx ^ {3'b0, d[0]}")
+        clocks = self.clocks + "reset -name top.sel -value 0\n"
+        deeper = self.report(exact, options=("--sgdc", "design.sgdc", "--sync-stages", "3"),
+                             files={"design.sgdc": clocks})["crossings"]
+        self.assertFalse(any("lane_evidence" in r for r in deeper))
+        for original, altered in (("assign y=n", "assign y=rx"), ("rx<=tx", "rx<=tx ^ d"),
+                                  ("rx<=tx", "if(d[0]) rx<=tx"), ("d[0]}", "rx[2]}"),
+                                  ("d[0]}", "1'b0}"), ("n<=rx", "if(d[1]) n<=rx"),
+                                  ("assign y=", "logic tap; always_ff @(posedge clk_b) tap<=rx[3]; assign y=")):
+            with self.subTest(altered=altered):
+                rows = self.sgdc_rows(exact.replace(original, altered))
+                self.assertFalse(any("lane_evidence" in r for r in rows))
 
     def test_sgdc_intermediate_primitive_tap_breaks_requested_depth(self):
         body = """

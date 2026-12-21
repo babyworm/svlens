@@ -88,9 +88,16 @@ class Crossings(PairedCDC):
     def test_gray_fifo__gray_one_ff(self):
         name = "gray_fifo__gray_one_ff"
         rows = self.run_case(name)
-        self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+        row = self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+        self.assertEqual(row["sync_type"], "none")
+        self.assertEqual(row.get("lane_evidence"), [
+            dict(source_lo=0, dest_lo=0, width=1, kind="unsafe"),
+            dict(source_lo=1, dest_lo=1, width=3, kind="chain", witness="top.ws2"),
+        ])
+        self.assertEqual([r["dest"] for r in rows if "lane_evidence" in r], ["top.ws1"])
         copied = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", "ws1")])
         self.assertEqual(self.hit(copied, "Ac_cdc01", "I", "wgray", "ws1")["sync_stages"], 2)
+        self.assertFalse(any("lane_evidence" in r for r in copied))
         for sample in (rows, copied):
             self.hit(sample, "Ac_cdc01", "I", "rgray", "rs1")
             self.sites(sample, "Bus_coherency", ("C", "wgray", "ws1"), ("C", "rgray", "rs1"))

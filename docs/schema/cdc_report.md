@@ -281,6 +281,11 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
     enable. One payload bit also feeds the qualifier and remains unsafe.
     The other bits still require a hold-time and protocol check. Any
     combinational hazard in the qualifier is reported separately.
+  - `kind: chain` names the second receiving flop in `witness`. The
+    first capture copies the whole source. A binary OR or XOR with a
+    literal zero prefix copies the high lanes at the next capture. The
+    low lanes lack that proof. This two-stage evidence is omitted when
+    `--sync-stages` requires more stages. Skew still needs review.
   - Missing evidence has no safety implication. Multiple load branches,
     ambiguous bit mappings, early taps and insufficient stages can prevent
     a partition. The whole crossing retains its violation, with

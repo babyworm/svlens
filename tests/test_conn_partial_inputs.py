@@ -96,3 +96,9 @@ for branch in ("if (1'b0) x<=d[3:0]; else x<='z;", "x<=d[3:0]; x<='z;",
     register_case(branch, "ERROR")
 register_case("if (!d[5]) x<='0; else x<=d[3:0];", "WARN")
 register_case("x<=d[3:0];", "WARN")
+
+# Valid operands alone do not make the expression a known drive.
+for value in ("4'd1 / 4'd0", "d[3:0] % 4'd0", "4'd1 / 4'bx", "d[31:28]", "{4{d[10]}}", "d[d[5:2] +: 4]"):
+    gap_case(f"wire [3:0] m, x; assign x={value};", "{m,x}", "ERROR")
+for value in ("d[3:0]", "{4{d[0]}}", "d[3:0] / 4'd2", "d[7:4] & d[3:0]"):
+    gap_case(f"wire [3:0] m, x; assign x={value};", "{m,x}", "WARN")

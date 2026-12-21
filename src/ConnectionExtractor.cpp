@@ -2589,6 +2589,27 @@ bool ConnectionExtractor::definiteDrive(const slang::ast::Expression& value) con
             }
             definite &= drivenInputs_.contains(&ref.symbol);
         },
+        [&](auto& self, const ElementSelectExpression& select) {
+            definite &= directSelectedRange(select).has_value();
+            self.visitDefault(select);
+        },
+        [&](auto& self, const RangeSelectExpression& select) {
+            definite &= directSelectedRange(select).has_value();
+            self.visitDefault(select);
+        },
+        [&](auto& self, const BinaryExpression& op) {
+            // A divide by zero produces X even with known operands.
+            if (op.op == BinaryOperator::Divide || op.op == BinaryOperator::Mod) {
+                const auto& rhs = op.right().unwrapImplicitConversions();
+                const auto* value = rhs.getConstant();
+                if (const auto* literal = rhs.as_if<IntegerLiteral>())
+                    definite &= !literal->getValue().hasUnknown() && literal->getValue().getActiveBits() != 0;
+                else
+                    definite &= value && value->isInteger() && !value->integer().hasUnknown() &&
+                                value->integer().getActiveBits() != 0;
+            }
+            self.visitDefault(op);
+        },
         [&](auto&, const HierarchicalValueExpression&) { definite = false; },
         [&](auto&, const CallExpression&) { definite = false; });
     value.visit(check);

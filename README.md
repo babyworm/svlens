@@ -325,6 +325,21 @@ handshake syncs. The exit code is the number of VIOLATIONs
 (plus CAUTIONs with `--strict`), capped at 254; 255 means a usage, input,
 compile or write error.
 
+Severity policy: a finding gates by default when the structure alone
+establishes the defect -- no synchronizer, a one-stage chain, first-stage
+fanout (`Ac_cdc05`), a combinational clock mux, or a foreign FF-generated
+async reset with no destination reset synchronizer (`Ac_cdc06`). Findings
+whose safety depends on protocol or intent stay CAUTION and gate only with
+`--strict`: combinational logic before a synchronizer (`Ac_cdc02`),
+reconvergence (`Ac_cdc03`), a wide bus without gray code or handshake
+(`Ac_cdc04`), and raw-source fanout at an output port (`Port_output`).
+When a run passes with CAUTIONs open, the summary says so explicitly
+(`N caution(s) not gating (exit 0; use --strict to gate CAUTIONs)`).
+Recommended CI gate: `--strict -q` once CAUTIONs are waived or fixed;
+before that, gate on VIOLATIONs and track the CAUTION count so it cannot
+grow unnoticed (see
+[`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-in-ci)).
+
 Key options (the full list is in `svlens help cdc`; the rules behind them in
 [`docs/cli-help.md`](docs/cli-help.md#cdc-reference)):
 
@@ -347,9 +362,9 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
   child modules; selects fixed at elaboration (parameters) are not flagged.
-  `Ac_cdc05` also marks a CAUTION crossing whose capture flop feeds flops
-  other than its second stage; `--no-check-clock-mux` turns off only the
-  clock-mux check, not that CAUTION.
+  `Ac_cdc05` also marks a VIOLATION crossing whose capture flop feeds flops
+  other than its second stage (or drives an output); `--no-check-clock-mux`
+  turns off only the clock-mux check, not that VIOLATION.
 - `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
   and parse, else the run stops with exit 255. An empty `--sgdc`, `--waiver` or
   `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
@@ -370,7 +385,7 @@ is `./cdc_reports/`.
 | `json` | machine-readable CDC report | `cdc_report.json` |
 | `html` | self-contained crossing explorer | `cdc_report.html` |
 | `sdc` | review-only timing template (comments; no executable constraints) | `cdc_constraints.sdc` |
-| `waiver` | waiver template (never written over the `--waiver` file) | `cdc_waiver_template.yaml` |
+| `waiver` | suggested waivers folded by source, largest first (never written over the `--waiver` file) | `cdc_waiver_template.yaml` |
 | (`--dump-graph <file>`) | DOT graph; unsynchronized crossings in red | the given file |
 
 ---

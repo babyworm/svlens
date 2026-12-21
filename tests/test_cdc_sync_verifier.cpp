@@ -649,8 +649,8 @@ TEST_CASE("CDC Ac_cdc06: single-statement always_comb reset inversion is traced"
         if (crossing.rule == "Ac_cdc06" && crossing.source_signal == "procedural_inverted_reset.reset_q" &&
             crossing.dest_signal == "procedural_inverted_reset.q_o") {
             found = true;
-            CHECK(crossing.recommendation.find("verify") != std::string::npos);
-            CHECK(crossing.recommendation.find("without reset synchronizer") == std::string::npos);
+            CHECK(crossing.category == ViolationCategory::Violation);
+            CHECK(crossing.recommendation.find("without a destination-domain") != std::string::npos);
         }
     }
     CHECK(found);
@@ -1944,7 +1944,8 @@ TEST_CASE("CDC SyncVerifier: handshake names cannot hide fanout or unrelated cha
         } else {
             CHECK(crossing.sync_type == SyncType::TwoFF);
             if (crossing.source_signal == "pairs.frequency") {
-                CHECK(crossing.category == ViolationCategory::Caution);
+                // First-stage fanout gates like a one-stage synchronizer.
+                CHECK(crossing.category == ViolationCategory::Violation);
                 CHECK(crossing.rule == "Ac_cdc05");
             }
         }

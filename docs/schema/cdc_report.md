@@ -9,9 +9,10 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.0"` (see [Versions](#versions))
+- `version` -- report format version, `"1.1"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
+- `source_groups`
 - `structural` (only with `--extended-checks`)
 - `domains`
 - `reset_usage`
@@ -28,6 +29,28 @@ modules in the sources are not reported.
 
 The exit code is `violations` (plus `cautions` with `--strict`), capped at
 254; see [`cli-help.md`](../cli-help.md#exit-codes).
+
+## `source_groups[*]`
+
+Every crossing in `crossings`, folded by its exact `source` signal: one
+entry per distinct source, worst first (by `violations`, then `cautions`,
+`conventions`, `info`, `waived`, ties by source name). Always present;
+`[]` when there are no crossings. The Markdown report shows the same
+folding as a "Findings by Source" table (top 20 sources with findings).
+
+- `source` -- the crossings' `source` value
+- `violations`, `cautions`, `conventions`, `info`, `waived` -- crossings
+  from this source in each category; each field sums over all groups to
+  the matching `summary` count
+- `total` -- the five counts summed
+
+This is a triage index only. Grouping changes no classification, severity
+or exit code, and no crossing is removed or merged: a source with 5,220
+`VIOLATION` rows (an async FIFO storage flop whose value re-crosses into
+thousands of sinks) still has all 5,220 rows in `crossings`, plus one
+`source_groups` entry with `violations: 5220`. Read a large group as
+"review this source once, then waive or fix it", not as proof that its
+crossings share a cause.
 
 ## `structural`
 
@@ -143,15 +166,19 @@ elaborated design before waiver application and gated-crossing filtering.
 This is a sink-side reset inventory with limited registered-driver and mux
 topology evidence. It does not trace the full reset tree or classify all
 reset-domain crossings.
-Separately, `Ac_cdc06` reports a
-unique FF-generated asynchronous reset reaching a different clock domain
+Separately, `Ac_cdc06` reports (as a VIOLATION) a
+unique FF-generated asynchronous reset reaching a functional flop in a
+different clock domain
 through direct assignments, directed module ports (including scalar reset
 fields of packed structs), exact hierarchical
 references, or simple one-bit inversions.
 Inversions are reset-only provenance; conditional/multiply assigned procedural
-resets and conflicting polarity paths remain unresolved. The rule does not
-prove a reset synchronizer is absent, nor establish external reset lineage or
-safe deassertion timing.
+resets and conflicting polarity paths remain unresolved. The stages of a
+constant-load async-assert / sync-deassert chain (stage 1 loads a constant,
+later stages plainly copy the previous stage, all under the same foreign
+async reset) are exempt; a lone constant-load stage is not. The rule does
+not establish external reset lineage or safe deassertion timing for resets
+it cannot resolve.
 The fixed-selected vector-to-scalar route is not a complete reset-array tree.
 Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
@@ -220,7 +247,7 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   forms the recognized pair with the capture flop and need not be a plain
   copy: it may be enabled, written in `case` items, or read only part of the
   capture flop, and the capture flop may also feed other flops (that makes
-  the crossing an `Ac_cdc05` CAUTION). Each further stage (3 and up) is a
+  the crossing an `Ac_cdc05` VIOLATION). Each further stage (3 and up) is a
   flop on the destination clock, fed directly by the previous stage at the
   same width, with the previous stage driving no other flop, that is a plain
   copy of it: on every pass through its always block, outside the branch its
@@ -504,6 +531,10 @@ earlier entry already waived it.
   `ptr`, `addr` or `fifo` (a FIFO pointer)
 
 ## Versions
+- `1.1`, first written by svlens builds after the 0.5.3 release (their
+  `tool_version` can still say `0.5.3`). Differs from `1.0` by the
+  `source_groups` key; every `1.0` key keeps its meaning, so a `1.0`
+  reader can ignore the new key.
 - `1.0`, first written by svlens 0.4.0. Reports from earlier svlens
   versions have no `version` or `tool_version`.
 

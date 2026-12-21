@@ -578,6 +578,48 @@ static std::string waiverSummary(const WaiverRecord& waiver) {
     return text;
 }
 
+// Crossings folded by source signal, for triage: one downstream explosion
+// (e.g. an async FIFO storage flop re-crossing into thousands of sinks)
+// reads as one group instead of thousands of rows. This is a count index
+// over crossings[] only -- classification, exit code and the crossing rows
+// themselves are unchanged, and every category count sums to `summary`.
+struct SourceGroup {
+    std::string source;
+    size_t violations = 0;
+    size_t cautions = 0;
+    size_t conventions = 0;
+    size_t info = 0;
+    size_t waived = 0;
+    [[nodiscard]] size_t total() const { return violations + cautions + conventions + info + waived; }
+    [[nodiscard]] bool hasFindings() const { return violations + cautions + conventions > 0; }
+};
+
+static std::vector<SourceGroup> collectSourceGroups(const AnalysisResult& result) {
+    std::vector<SourceGroup> groups;
+    std::unordered_map<std::string_view, size_t> bySource;
+    bySource.reserve(result.crossings.size());
+    for (const auto& c : result.crossings) {
+        auto [it, inserted] = bySource.try_emplace(c.source_signal, groups.size());
+        if (inserted)
+            groups.push_back(SourceGroup{c.source_signal});
+        auto& group = groups[it->second];
+        switch (c.category) {
+            case ViolationCategory::Violation: ++group.violations; break;
+            case ViolationCategory::Caution: ++group.cautions; break;
+            case ViolationCategory::Convention: ++group.conventions; break;
+            case ViolationCategory::Info: ++group.info; break;
+            case ViolationCategory::Waived: ++group.waived; break;
+        }
+    }
+    // Worst first, so the head of the list is the triage order; the source
+    // name breaks ties to keep the report deterministic.
+    std::sort(groups.begin(), groups.end(), [](const SourceGroup& a, const SourceGroup& b) {
+        return std::tie(b.violations, b.cautions, b.conventions, b.info, b.waived, a.source) <
+               std::tie(a.violations, a.cautions, a.conventions, a.info, a.waived, b.source);
+    });
+    return groups;
+}
+
 static bool finishWrite(std::ofstream& out) {
     out.flush();
     return out.good();
@@ -606,6 +648,34 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     out << "| CONVENTION | " << result_.convention_count() << " |\n";
     out << "| INFO | " << result_.info_count() << " |\n";
     out << "| WAIVED | " << result_.waived_count() << " |\n\n";
+
+    // Findings folded by source signal (see collectSourceGroups): the
+    // table is a triage index, not a filter -- every crossing is still
+    // listed under Crossings below. Omitted when nothing needs review.
+    const auto sourceGroups = collectSourceGroups(result_);
+    const size_t findingGroups =
+        static_cast<size_t>(std::count_if(sourceGroups.begin(), sourceGroups.end(),
+                                          [](const SourceGroup& g) { return g.hasFindings(); }));
+    if (findingGroups > 0) {
+        constexpr size_t kMaxListedGroups = 20;
+        const size_t listed = std::min(findingGroups, kMaxListedGroups);
+        out << "## Findings by Source\n\n";
+        out << "Crossings grouped by source signal, worst first. Counts only: "
+               "grouping does not change any classification, and every crossing "
+               "is still listed below";
+        if (listed < findingGroups)
+            out << ". Showing the top " << listed << " of " << findingGroups
+                << " source(s) with findings; `cdc_report.json` `source_groups` lists them all";
+        out << ".\n\n";
+        out << "| Source | VIOLATION | CAUTION | CONVENTION |\n";
+        out << "|--------|-----------|---------|------------|\n";
+        for (size_t i = 0; i < listed; ++i) {
+            const auto& g = sourceGroups[i];
+            out << "| " << mdEscape(g.source) << " | " << g.violations << " | " << g.cautions << " | "
+                << g.conventions << " |\n";
+        }
+        out << "\n";
+    }
 
     // Count FFs per domain
     std::unordered_map<std::string, int> ff_per_domain;
@@ -844,6 +914,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "    \"info\": " << result_.info_count() << ",\n";
     out << "    \"waived\": " << result_.waived_count() << "\n";
     out << "  },\n";
+
+    const auto sourceGroups = collectSourceGroups(result_);
+    out << "  \"source_groups\": [";
+    for (size_t i = 0; i < sourceGroups.size(); ++i) {
+        const auto& g = sourceGroups[i];
+        out << (i ? "," : "") << "\n    {\"source\": \"" << jsonEscape(g.source)
+            << "\", \"violations\": " << g.violations << ", \"cautions\": " << g.cautions
+            << ", \"conventions\": " << g.conventions << ", \"info\": " << g.info << ", \"waived\": " << g.waived
+            << ", \"total\": " << g.total() << "}";
+    }
+    out << (sourceGroups.empty() ? "],\n" : "\n  ],\n");
 
     if (result_.structural)
         writeStructuralSummary(out, result_);
@@ -1793,24 +1874,166 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
 }
 
 bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions) const {
+    // Suggested waivers, folded by source signal (the source_groups triage
+    // order): a source with two or more open findings gets one grouped
+    // suggestion, "src -> *", instead of one entry per downstream row, so
+    // the reviewer decides once per source. A source with a single open
+    // finding keeps the exact crossing -- grouping buys nothing there and
+    // would only widen the waiver. Nothing here is applied: every entry
+    // still needs a reviewed 'reason' (an empty one is rejected by
+    // --waiver), and the comments state what each suggestion would also
+    // waive beyond the open findings it was suggested for.
+    struct Suggestion {
+        std::string source;
+        const CrossingReport* single = nullptr; // the only open finding, when open() == 1
+        size_t openViolations = 0;
+        size_t openCautions = 0;
+        // Crossings from this source that are not open findings; a grouped
+        // "src -> *" entry waives these too, so they are counted up front.
+        size_t otherCautions = 0;
+        size_t otherConventions = 0;
+        size_t otherInfo = 0;
+        size_t otherWaived = 0;
+        std::set<std::string> rules;
+        std::set<std::string> destDomains;
+        std::set<std::string> destSignals;
+        [[nodiscard]] size_t open() const { return openViolations + openCautions; }
+        [[nodiscard]] size_t other() const {
+            return otherCautions + otherConventions + otherInfo + otherWaived;
+        }
+    };
+    std::vector<Suggestion> suggestions;
+    std::unordered_map<std::string_view, size_t> bySource;
+    bySource.reserve(result_.crossings.size());
+    size_t openTotal = 0;
+    for (const auto& c : result_.crossings) {
+        auto [it, inserted] = bySource.try_emplace(c.source_signal, suggestions.size());
+        if (inserted)
+            suggestions.push_back(Suggestion{c.source_signal});
+        auto& g = suggestions[it->second];
+        const bool open = c.category == ViolationCategory::Violation ||
+                          (includeCautions && c.category == ViolationCategory::Caution);
+        if (!open) {
+            switch (c.category) {
+                case ViolationCategory::Caution: ++g.otherCautions; break;
+                case ViolationCategory::Convention: ++g.otherConventions; break;
+                case ViolationCategory::Info: ++g.otherInfo; break;
+                case ViolationCategory::Waived: ++g.otherWaived; break;
+                case ViolationCategory::Violation: break; // unreachable: violations are open
+            }
+            continue;
+        }
+        ++openTotal;
+        if (c.category == ViolationCategory::Violation)
+            ++g.openViolations;
+        else
+            ++g.openCautions;
+        g.single = &c;
+        if (!c.rule.empty())
+            g.rules.insert(c.rule);
+        g.destDomains.insert(c.dest_domain ? c.dest_domain->canonical_name : "(no dest domain)");
+        g.destSignals.insert(c.dest_signal);
+    }
+    std::erase_if(suggestions, [](const Suggestion& g) { return g.open() == 0; });
+    // Largest source first: the head of the file is where one reviewed
+    // decision removes the most rows. Name breaks ties deterministically.
+    std::sort(suggestions.begin(), suggestions.end(), [](const Suggestion& a, const Suggestion& b) {
+        return std::make_tuple(b.open(), b.openViolations, a.source) <
+               std::make_tuple(a.open(), a.openViolations, b.source);
+    });
+    const size_t grouped = static_cast<size_t>(
+        std::count_if(suggestions.begin(), suggestions.end(), [](const Suggestion& g) { return g.open() >= 2; }));
+    const size_t groupedOpen = [&] {
+        size_t n = 0;
+        for (const auto& g : suggestions)
+            if (g.open() >= 2)
+                n += g.open();
+        return n;
+    }();
+
+    auto yamlQuoted = [](const std::string& text) {
+        std::string quoted = "\"";
+        for (const char ch : text) {
+            if (ch == '"' || ch == '\\')
+                quoted += '\\';
+            quoted += ch;
+        }
+        return quoted + "\"";
+    };
+    auto joinCapped = [](const std::set<std::string>& values) {
+        std::string joined;
+        size_t shown = 0;
+        for (const auto& value : values) {
+            if (shown == 6) {
+                joined += ", +" + std::to_string(values.size() - shown) + " more";
+                break;
+            }
+            joined += (shown++ == 0 ? "" : ", ") + value;
+        }
+        return joined;
+    };
+
     std::ofstream out(output_path);
     if (!out.is_open())
         return false;
-    out << "# svlens cdc waiver template: one entry per open finding.\n";
-    out << "# Fill in 'reason' (required; entries with an empty reason are rejected),\n";
+    out << "# svlens cdc waiver suggestions: open findings folded by source signal,\n";
+    out << "# largest source first. " << openTotal << " open finding(s) in " << suggestions.size() << " entr"
+        << (suggestions.size() == 1 ? "y" : "ies") << ": " << grouped << " grouped suggestion(s) covering "
+        << groupedOpen << " finding(s), " << (suggestions.size() - grouped) << " single exact crossing(s).\n";
+    out << "# Suggestions only -- nothing is waived by this file. Review each source,\n";
+    out << "# fill in 'reason' (required; entries with an empty reason are rejected),\n";
     out << "# delete entries you do not intend to waive, then pass the file with --waiver.\n";
+    out << "# A grouped \"src -> *\" entry waives every crossing from that source --\n";
+    out << "# including the non-open crossings counted in its comment and any future\n";
+    out << "# crossing from the same source -- so narrow it (exact dest, or a dest\n";
+    out << "# glob) when only some destinations are reviewed.\n";
     out << "waivers:\n";
     int waiver_num = 0;
-    for (auto& c : result_.crossings) {
-        const bool open =
-            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
-        if (!open)
-            continue;
+    size_t covered = 0;
+    for (const auto& g : suggestions) {
         waiver_num++;
+        covered += g.open();
         char id_buf[24];
         snprintf(id_buf, sizeof(id_buf), "WAIVE-%03d", waiver_num);
-        out << "  - id: " << id_buf << "  # " << c.id << (c.rule.empty() ? "" : " " + c.rule) << "\n";
-        out << "    crossing: \"" << c.source_signal << " -> " << c.dest_signal << "\"\n";
+        const bool isGrouped = g.open() >= 2;
+        if (isGrouped) {
+            out << "  # SUGGESTED GROUP: " << g.open() << " open finding(s) from this source (" << g.openViolations
+                << " VIOLATION, " << g.openCautions << " CAUTION); rules: "
+                << (g.rules.empty() ? "(none)" : joinCapped(g.rules)) << "; dest domain(s): " << g.destDomains.size()
+                << " (" << joinCapped(g.destDomains) << "); distinct dest(s): " << g.destSignals.size() << "\n";
+            char percent[16];
+            snprintf(percent, sizeof(percent), "%.1f",
+                     openTotal == 0 ? 0.0 : 100.0 * static_cast<double>(covered) / static_cast<double>(openTotal));
+            out << "  #   Entries up to here cover " << covered << "/" << openTotal << " open finding(s) (" << percent
+                << "%).\n";
+            if (g.other() > 0) {
+                out << "  #   Also waives " << g.other() << " non-open crossing(s) from this source:";
+                const std::pair<size_t, const char*> parts[] = {{g.otherCautions, "CAUTION"},
+                                                                {g.otherConventions, "CONVENTION"},
+                                                                {g.otherInfo, "INFO"},
+                                                                {g.otherWaived, "already WAIVED"}};
+                bool first = true;
+                for (const auto& [count, label] : parts) {
+                    if (count == 0)
+                        continue;
+                    out << (first ? " " : ", ") << count << " " << label;
+                    first = false;
+                }
+                out << ".\n";
+            }
+            if (g.rules.size() > 1 || g.destDomains.size() > 1)
+                out << "  #   WARNING: mixed rules and/or dest domains -- one waiver here can hide distinct\n"
+                       "  #   real problems among the noise; review per rule/domain or narrow the crossing.\n";
+        }
+        if (g.source.find_first_of("*?") != std::string::npos)
+            out << "  #   WARNING: the source name contains glob characters (* or ?), so this entry\n"
+                   "  #   matches more than this one source; check what it captures before use.\n";
+        out << "  - id: " << id_buf;
+        if (!isGrouped && g.single)
+            out << "  # " << g.single->id << (g.single->rule.empty() ? "" : " " + g.single->rule);
+        out << "\n";
+        out << "    crossing: "
+            << yamlQuoted(isGrouped ? g.source + " -> *" : g.source + " -> " + g.single->dest_signal) << "\n";
         out << "    reason: \"\"\n";
         out << "    owner: \"\"\n";
         out << "    date: \"\"\n";

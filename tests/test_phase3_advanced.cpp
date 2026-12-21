@@ -217,7 +217,7 @@ TEST_CASE("Phase3: async reset from different domain flagged without reset sync"
         if (c.recommendation.find("reset") != std::string::npos ||
             c.recommendation.find("Reset") != std::string::npos) {
             found_reset_warning = true;
-            CHECK(c.category == ViolationCategory::Caution);
+            CHECK(c.category == ViolationCategory::Violation);
         }
     }
     CHECK(found_reset_warning);

@@ -343,13 +343,13 @@ TEST_CASE("SyncPattern: fanout before sync detected when first FF used elsewhere
 
     REQUIRE(!pipeline.crossings.empty());
 
-    // The crossing should be flagged as CAUTION due to fanout
+    // The crossing should be flagged as VIOLATION due to fanout
     bool found_fanout_warning = false;
     for (auto& c : pipeline.crossings) {
         if (c.recommendation.find("sync chain") != std::string::npos ||
             c.recommendation.find("fanout") != std::string::npos) {
             found_fanout_warning = true;
-            CHECK(c.category == ViolationCategory::Caution);
+            CHECK(c.category == ViolationCategory::Violation);
         }
     }
     CHECK(found_fanout_warning);

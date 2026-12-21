@@ -84,7 +84,9 @@ TEST_CASE("CdcRunner: clock-as-data JSON preserves the connected signal path", "
     REQUIRE(file.good());
     const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     CHECK(json.find("\"rule\": \"Ac_cdc09\"") != std::string::npos);
-    CHECK(json.find("\"source\": \"clock_as_data_alias.u_child.data_i\"") != std::string::npos);
+    const auto crossings = json.find("\"crossings\": [");
+    REQUIRE(crossings != std::string::npos);
+    CHECK(json.find("\"source\": \"clock_as_data_alias.u_child.data_i\"", crossings) != std::string::npos);
     CHECK(json.find("\"dest\": \"clock_as_data_alias.u_child.q_o\"") != std::string::npos);
 }
 
@@ -295,7 +297,7 @@ TEST_CASE("CdcRunner: reset usage links a unique cross-instance FF driver", "[cd
     opts.topModule = "registered_reset_alias";
     opts.outputDir = out.string();
     opts.format = "json";
-    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 0);
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
 
     std::ifstream file(out / "cdc_report.json");
     REQUIRE(file.good());
@@ -322,7 +324,7 @@ TEST_CASE("CdcRunner: one-bit inverted reset retains registered-driver provenanc
     opts.topModule = "inverted_reset_alias";
     opts.outputDir = out.string();
     opts.format = "json";
-    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 0);
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
 
     std::ifstream file(out / "cdc_report.json");
     REQUIRE(file.good());
@@ -687,8 +689,10 @@ TEST_CASE("CdcRunner: dual-port SVA qualifies memory addresses in the RTL scope"
         CHECK(sva.find("// cover property skipped.") != std::string::npos);
     } else {
         const std::string scope = "dual_port_sva.u_ram.";
+        const auto crossings = json.find("\"crossings\": [");
+        REQUIRE(crossings != std::string::npos);
         for (const std::string addr : {"addr_a", "addr_b"}) {
-            CHECK(json.find("\"source\": \"" + scope + "mem[" + addr + "]\"") != std::string::npos);
+            CHECK(json.find("\"source\": \"" + scope + "mem[" + addr + "]\"", crossings) != std::string::npos);
             CHECK(sva.find("!$stable(" + scope + "mem[" + scope + addr + "])") != std::string::npos);
         }
     }
@@ -1054,8 +1058,10 @@ TEST_CASE("CdcRunner: qualified reqack-data contracts link SVA and JSON", "[cdc]
     CHECK(sva.find("u_buffered.data_i") == std::string::npos);
     CHECK(sva.find("u_partial.data_i") == std::string::npos);
 
+    const auto crossings = json.find("\"crossings\": [");
+    REQUIRE(crossings != std::string::npos);
     auto crossingRecord = [&](const std::string& source) {
-        const auto pos = json.find("\"source\": \"" + source + "\"");
+        const auto pos = json.find("\"source\": \"" + source + "\"", crossings);
         if (pos == std::string::npos)
             return std::string{};
         const auto end = json.find('\n', pos);

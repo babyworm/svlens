@@ -189,10 +189,17 @@ run en_shadowed 2 --top en_shadowed "$SR" -o "$W/shadow" --format json -q
 has en_shadowed out "VIOLATION-1 [Ac_cdc01] en_shadowed.data_a"
 has en_shadowed out "VIOLATION-2 [Ac_cdc01] en_shadowed.v_a"
 file_lacks "$W/shadow/cdc_report.json" "mux_sync"
-for top in en_or_port en_or_tick en_active_low en_select_both \
-           en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
+for top in en_or_port en_or_tick en_active_low en_select_both; do
     run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
     has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
+    file_lacks "$W/$top/cdc_report.json" "mux_sync"
+done
+# Using a first stage as (part of) the capture enable is also an Ac_cdc05
+# first-stage fanout VIOLATION, on top of the unsynchronized data crossing.
+for top in en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
+    run "$top" 2 --top "$top" "$SR" -o "$W/$top" --format json -q
+    has "$top" out "[Ac_cdc01] $top.data_a"
+    has "$top" out "[Ac_cdc05]"
     file_lacks "$W/$top/cdc_report.json" "mux_sync"
 done
 # An edge-detected enable, and a generate block reading the module's
@@ -409,6 +416,13 @@ grep -Eq '^VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missing
 has quiet out "svlens cdc: 1 violation(s), 0 caution(s)"
 run quiet_strict 1 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/qs" --format json -q --strict
 grep -Eq '^CAUTION-[0-9]+ \[Ac_cdc' "$W/quiet_strict.out" || { cat "$W/quiet_strict.out" >&2; fail "quiet --strict lists CAUTION"; }
+# A CAUTION-only design passes without --strict, and the summary must say
+# the cautions are not gating instead of reading as a clean design.
+run caution_pass 0 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/cp" --format json -q
+has caution_pass out "warning: 1 caution(s) not gating (exit 0; use --strict to gate CAUTIONs)"
+run caution_pass_normal 0 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/cpn" --format json
+has caution_pass_normal out "WARNING:    1 caution(s) not gating (exit 0; use --strict to gate CAUTIONs)"
+lacks quiet_strict out "not gating"
 run normal 1 "${MS[@]}" -o "$W/n" --format json
 has normal out "=== CDC Summary ==="
 has normal out "=== CDC Findings ==="
@@ -537,7 +551,7 @@ has sdc_gen_bad err "$W/gen_bad.sdc:2: create_clock 'cd': get_pins 'g_cg[0]/u_xx
 run clkmux 1 --top clock_mux "$F/21_clock_mux.sv" -o "$W/r21" --format json
 file_lacks "$W/r21/cdc_report.json" '"relationship": ""'
 file_has "$W/r21/cdc_report.json" '"relationship": "not_applicable"'
-run reset_sync 0 --top missing_reset_sync "$F/19_missing_reset_sync.sv" -o "$W/r19" --format json
+run reset_sync 1 --top missing_reset_sync "$F/19_missing_reset_sync.sv" -o "$W/r19" --format json
 file_lacks "$W/r19/cdc_report.json" '"relationship": ""'
 run gated 0 --top gated_clock_low_sev "$F/51_gated_clock_low_sev.sv" --sdc "$F/51_gated_clock_low_sev.sdc" \
     -o "$W/r51" --format json

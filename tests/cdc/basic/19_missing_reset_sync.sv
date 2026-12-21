@@ -7,8 +7,8 @@
 // reset signal is asynchronously consumed (sensitivity list edge) is
 // what `detectResetSyncIssues` (Ac_cdc06) is built to catch.
 //
-// Expected: at least one CAUTION on rst_gen_q -> consumer_q with
-//           rule Ac_cdc06. crossing count >= 1.
+// Expected: 1 VIOLATION on rst_gen_q -> consumer_q with rule
+//           Ac_cdc06 (gates without --strict), 1 crossing.
 
 module missing_reset_sync (
     input  logic clk_a,

@@ -340,12 +340,22 @@ svlens cdc -F filelist.f --top soc_top --format waiver -o reports/cdc
 cp reports/cdc/cdc_waiver_template.yaml waivers/cdc_waivers.yaml
 ```
 
-The template lists one entry per open VIOLATION (and CAUTION with
-`--strict`) with an empty `reason`. Copy it out of the output directory
-before editing: svlens never writes the template over the `--waiver` file,
-and an unedited template (empty reasons) is rejected when passed to
-`--waiver`. Fill in each `reason`, delete the entries you do not intend to
-waive, then pass the file with `--waiver`.
+The template suggests waivers folded by source signal (the `source_groups`
+triage order), largest source first, each with an empty `reason`. A source
+with two or more open VIOLATIONs (CAUTIONs too, with `--strict`) gets one
+grouped suggestion, `crossing: "<source> -> *"`, whose comment states how
+many open findings it covers (and the cumulative share up to that entry),
+its rules, dest domains and distinct dests, and how many non-open
+crossings from the same source it would also waive; mixed rules or dest
+domains are flagged, because one waiver there can hide distinct real
+problems among the noise. A source with a single open finding keeps the
+exact crossing. A grouped entry also waives any future crossing from that
+source, so narrow it when only some destinations are reviewed. These are
+suggestions only: copy the template out of the output directory before
+editing (svlens never writes it over the `--waiver` file), fill in each
+`reason` -- an unedited template is rejected when passed to `--waiver` --
+delete the entries you do not intend to waive, then pass the file with
+`--waiver`.
 
 ---
 
@@ -365,11 +375,15 @@ Recommended progression:
 
 Recommended progression:
 
-1. fail on active `VIOLATION` (the default exit code counts VIOLATIONs)
+1. fail on active `VIOLATION` (the default exit code counts VIOLATIONs;
+   first-stage fanout `Ac_cdc05` and an unsynchronized foreign async reset
+   `Ac_cdc06` already gate here)
 2. keep reviewed intentional paths in a CDC waiver file
 3. keep clock intent (`--sdc` or `--clock-yaml`) under version control
-4. track `CAUTION` trends even if they do not block merges; `--strict` makes
-   them count
+4. track `CAUTION` trends even if they do not block merges -- a passing run
+   with open CAUTIONs prints `N caution(s) not gating` -- then fix or waive
+   them and switch the gate to `--strict -q` so combinational-before-sync,
+   reconvergence, wide-bus and output-fanout findings block merges too
 5. raise `--sync-stages` only after checking which synchronizers it gates:
    with `--sync-stages 3`, 2-FF gray-code, FIFO-pointer and handshake syncs
    fail too

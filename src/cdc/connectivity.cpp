@@ -27,12 +27,10 @@
 #include "slang/ast/ASTVisitor.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <iostream>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -1653,6 +1651,11 @@ using WalkMemo = std::unordered_map<std::string, WalkEntry>;
 struct ExtendedWalk {
     std::vector<PortSummary>* summary;
     const ClockDatabase* clocks;
+    // Crossing-source fanout at an output port (Port_output) is
+    // reported in default mode too; other port findings and the
+    // structural port summary stay behind --extended-checks
+    // (see reportPorts).
+    bool report_output_boundaries = false;
     std::set<std::string> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     WalkMemo memo;
@@ -2469,10 +2472,30 @@ void registerPorts(const slang::ast::InstanceSymbol& inst) {
 }
 
 void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_map<std::string, FFNode*>& outputs,
-                 std::vector<CrossingReport>& results, std::vector<OutputRoute>& routes) {
+                 std::vector<CrossingReport>& results, std::vector<OutputRoute>& routes,
+                 const std::vector<FFEdge>& edges) {
     const InstanceFrame frame{inst, std::string(inst.name)};
     HierarchyWalk walk(outputs, g_extended->memo, *g_instance_facts);
     std::map<std::string, CrossingReport> findings;
+    // Default mode (no structural summary) only reports an output whose
+    // participating drivers include a crossing source: that flop's raw
+    // value escapes combinationally at the port while another copy is
+    // synchronized into a receiving domain. An output that merely
+    // combines independent drivers from several domains (synchronized
+    // status bits, say) is an external-contract review item and stays
+    // extended-only, like Port_input.
+    std::set<const FFNode*> crossing_sources;
+    if (!g_extended->summary) {
+        for (const auto& edge : edges) {
+            if (!edge.source || !edge.dest || !edge.source->domain || !edge.dest->domain)
+                continue;
+            const bool same = g_extended->clocks
+                                  ? g_extended->clocks->sameCaptureDomain(*edge.source->domain, *edge.dest->domain)
+                                  : edge.source->domain->canonical_name == edge.dest->domain->canonical_name;
+            if (!same)
+                crossing_sources.insert(edge.source);
+        }
+    }
     for (auto& [symbol, port] : g_extended->ports) {
         if (!port.input) {
             const auto from = walk.trace(frame, {symbol, {}, {0, port.width}});
@@ -2491,13 +2514,24 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                                       std::string(origin.operation)});
                 }
         }
-        if (!g_extended->summary)
+        if (!g_extended->summary && !g_extended->report_output_boundaries)
             continue;
-        std::set<std::string> names;
-        for (const auto& use : port.uses)
-            if (use.ff->domain)
-                names.insert(use.ff->domain->canonical_name);
-        g_extended->summary->push_back({port.path, port.input, {names.begin(), names.end()}});
+        if (g_extended->summary) {
+            std::set<std::string> names;
+            for (const auto& use : port.uses)
+                if (use.ff->domain)
+                    names.insert(use.ff->domain->canonical_name);
+            g_extended->summary->push_back({port.path, port.input, {names.begin(), names.end()}});
+        }
+        // An output combining last drivers from several domains has no
+        // FF-to-FF crossing to catch it. When a participating driver is
+        // itself a crossing source, its raw value fans out past the
+        // synchronizer, so that Port_output case is a default check
+        // (filtered below). An input captured in several domains is
+        // often the intended contract (reset, configuration,
+        // quasi-static), so Port_input stays an extended review hint.
+        if (!g_extended->report_output_boundaries || (port.input && !g_extended->summary))
+            continue;
         std::set<int64_t> cuts;
         for (auto& use : port.uses) {
             cuts.insert(use.bits.lo);
@@ -2520,6 +2554,11 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             if (g_extended->clocks && std::ranges::all_of(domains, [&](const auto* a) {
                     return std::ranges::all_of(
                         domains, [&](const auto* b) { return g_extended->clocks->sameCaptureDomain(*a, *b); });
+                }))
+                continue;
+            if (!g_extended->summary &&
+                std::ranges::none_of(endpoints, [&](const auto& endpoint) {
+                    return crossing_sources.contains(endpoint.second);
                 }))
                 continue;
             std::string key = port.path;
@@ -2775,24 +2814,16 @@ static void processScopeForEdges(
                                          : path_prefix);
             // Push the enclosing scope's cont_assigns so the child can
             // chase ancestor always_comb / assign renames during port
-            // resolution. Round 34 CDC-3 fix: surface depth-cap drifts
-            // before they OOM on pathological generators (deeply
-            // nested generate-for or recursive submodule patterns).
-            constexpr size_t kMaxParentChain = 32;
-            if (g_parent_cont_chain.size() >= kMaxParentChain) {
-                static std::atomic<bool> warned{false};
-                if (!warned.exchange(true)) {
-                    std::cerr << "svlens cdc: warning: parent-context "
-                              << "chain depth >= " << kMaxParentChain
-                              << " in connectivity recursion; deeper "
-                              << "ancestor renames will be skipped\n";
-                }
-            } else {
-                g_parent_cont_chain.push_back(&cont_assigns);
-                processInstanceEdges(child, child_path, output_map,
-                                     combined_wire_map, edges, child_chain);
-                g_parent_cont_chain.pop_back();
-            }
+            // resolution. No depth cap: the chain holds one pointer per
+            // hierarchy level, and the depth itself is already bounded
+            // by slang elaboration (which rejects hierarchies past its
+            // max depth). The former cap of 32 did not just skip
+            // ancestor renames -- it skipped the whole subtree, so every
+            // crossing below depth 32 vanished from the report with
+            // exit 0 (fixtures 77/78).
+            g_parent_cont_chain.push_back(&cont_assigns);
+            processInstanceEdges(child, child_path, output_map, combined_wire_map, edges, child_chain);
+            g_parent_cont_chain.pop_back();
             continue;
         }
 
@@ -2863,24 +2894,12 @@ static void processInstanceEdges(
             std::string child_path = inst_path + "." + instanceName(child);
             auto child_chain = parent_port_chain;
             child_chain.emplace_back(port_map, inst_path);
-            // Round 34 CDC-3 fix (mirror of the recursion-cap added at
-            // the other push site): bound g_parent_cont_chain to avoid
-            // unbounded TLS growth on pathological hierarchies.
-            constexpr size_t kMaxParentChain = 32;
-            if (g_parent_cont_chain.size() >= kMaxParentChain) {
-                static std::atomic<bool> warned{false};
-                if (!warned.exchange(true)) {
-                    std::cerr << "svlens cdc: warning: parent-context "
-                              << "chain depth >= " << kMaxParentChain
-                              << " in scope recursion; deeper ancestor "
-                              << "renames will be skipped\n";
-                }
-            } else {
-                g_parent_cont_chain.push_back(&cont_assigns);
-                processInstanceEdges(child, child_path, output_map, combined_wire_map,
-                                     edges, child_chain);
-                g_parent_cont_chain.pop_back();
-            }
+            // No depth cap here either (see the generate-scope push
+            // site): capping the chain skipped the whole subtree and
+            // silently dropped every crossing below depth 32.
+            g_parent_cont_chain.push_back(&cont_assigns);
+            processInstanceEdges(child, child_path, output_map, combined_wire_map, edges, child_chain);
+            g_parent_cont_chain.pop_back();
         }
     }
 
@@ -2921,7 +2940,7 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
             registerPorts(*inst);
         processInstanceEdges(*inst, std::string(inst->name), output_map, empty_wire_map, edges_);
         if (g_extended) {
-            reportPorts(*inst, output_map, *boundaries, *outputs);
+            reportPorts(*inst, output_map, *boundaries, *outputs, edges_);
             g_extended->ports.clear();
         }
     }
@@ -2929,7 +2948,7 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
 
 void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
                                             std::vector<PortSummary>* ports, const ClockDatabase* clocks) {
-    ExtendedWalk context{ports, clocks};
+    ExtendedWalk context{ports, clocks, boundaries != nullptr};
     std::vector<CrossingReport> unused;
     g_extended = &context;
     struct Restore {

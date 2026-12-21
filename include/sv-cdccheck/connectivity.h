@@ -16,8 +16,10 @@ public:
                         const std::vector<std::unique_ptr<FFNode>>& ff_nodes);
 
     void analyze();
-    /// Collect routes needed to verify synchronizers. Boundary reports and
-    /// full port dependency tracking are optional for the CLI.
+    /// Collect routes needed to verify synchronizers. Boundary reports
+    /// (crossing-source fanout at output ports; every multi-domain port
+    /// when a port summary is requested) and full port dependency
+    /// tracking are optional for the CLI.
     void analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
                            std::vector<PortSummary>* ports, const ClockDatabase* clocks = nullptr);
     void analyzeExtended(std::vector<CrossingReport>& boundaries, std::vector<OutputRoute>& outputs,

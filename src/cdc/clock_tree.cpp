@@ -102,9 +102,10 @@ const slang::ast::Symbol* outputConnectionSymbol(const slang::ast::PortConnectio
 // instance output. Registered glitch-free mux cells are trusted, as are
 // recognized clock gates and PLLs, which have their own clock modelling.
 bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, const slang::ast::PortSymbol& port,
-                                    const std::unordered_set<std::string>& safe_mux_cells, int depth) {
-    if (depth > 32)
-        return false;
+                                    const std::unordered_set<std::string>& safe_mux_cells) {
+    // No depth cap: the walk follows the elaborated instance tree,
+    // whose depth slang already bounds, and returning false past an
+    // arbitrary depth silently missed a clock mux nested deeper.
     const std::string def_name(child.getDefinition().name);
     if (safe_mux_cells.count(def_name) || isICGName(def_name) || isPLLName(def_name))
         return false;
@@ -134,7 +135,7 @@ bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, con
                 if (inner.direction != slang::ast::ArgumentDirection::Out)
                     continue;
                 if (outputConnectionSymbol(*conn) == internal &&
-                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells, depth + 1))
+                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells))
                     return true;
             }
         }
@@ -262,7 +263,7 @@ void scanInstanceForUnsafeClockDrivers(
             const std::string wire(driven->name);
             if (!clock_signals.count(wire) || safe_driven_wires.count(wire))
                 continue;
-            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells, 0))
+            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells))
                 markUnsafe(wire);
         }
     }

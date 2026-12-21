@@ -2,7 +2,7 @@
 // parallel is not an 8-stage synchronizer. Its shift has the same form as a
 // shift-register synchronizer, but every bit leaves the register, so only
 // the two stages any recognized flop chain has are counted.
-// Expected: 1 crossing, CAUTION Ac_cdc05, two_ff, sync_stages 2.
+// Expected: 1 crossing, VIOLATION Ac_cdc05, two_ff, sync_stages 2.
 // The parallel output exposes the first capture before synchronization.
 
 module deserializer_stage_core (

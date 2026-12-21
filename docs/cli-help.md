@@ -569,6 +569,9 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
   VIOLATION (and per CAUTION with `--strict`), then the `=== CDC Summary ===`
   counts.
 - `-q` / `--quiet`: the same finding lines plus a one-line summary.
+- A run that passes (no VIOLATION) with CAUTIONs open appends
+  `N caution(s) not gating (exit 0; use --strict to gate CAUTIONs)` to the
+  summary, in both modes, so exit 0 is never mistaken for a clean design.
 - `--verbose` adds detailed progress. `-v` is not a verbose alias: it is
   slang's `-v <file>` (library file).
 
@@ -605,9 +608,11 @@ How stages are counted:
   uses the first stage to enable its own copy (`if (m) q <= m;`) cannot
   establish a second stage.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
-  but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
-  synchronizer chain completes). `--no-check-clock-mux` does not turn this
-  CAUTION off; it disables only the clock-mux use of `Ac_cdc05` below.
+  but the crossing becomes a VIOLATION with `Ac_cdc05` (data used before the
+  synchronizer chain completes; only the second stage may fan out, and a
+  first stage driving an output port is the same finding).
+  `--no-check-clock-mux` does not turn this VIOLATION off; it disables only
+  the clock-mux use of `Ac_cdc05` below.
 - From stage 3 on, a flop counts only when it is fed directly by the
   previous stage, with no logic in between, at the same width, the previous
   stage drives no other flop, and the flop is a plain copy of it. A plain
@@ -647,6 +652,25 @@ How stages are counted:
 more. With `--sync-stages 3`, every 2-stage synchronizer -- including 2-FF
 gray-code and FIFO-pointer syncs, handshake syncs, and a pair whose second
 flop is enabled -- becomes a VIOLATION.
+
+### Severity and the CI gate
+
+VIOLATION means the structure alone establishes the defect, so it gates
+without `--strict`: no synchronizer (`Ac_cdc01`), a chain shorter than
+`--sync-stages`, first-stage fanout or output tap (`Ac_cdc05`), a
+combinational clock mux (`Ac_cdc05`), and a foreign FF-generated async
+reset reaching a functional flop with no destination-domain reset
+synchronizer (`Ac_cdc06`; the stages of a constant-load async-assert /
+sync-deassert chain are exempt). CAUTION means safety depends on protocol
+or intent the structure cannot prove, so it gates only with `--strict`:
+combinational logic before a synchronizer (`Ac_cdc02`), reconvergence
+(`Ac_cdc03`), a wide bus without gray code or handshake (`Ac_cdc04`), and
+raw-source fanout at an output port (`Port_output`).
+
+Recommended CI progression: gate on VIOLATIONs first and track the CAUTION
+count (the summary warns when CAUTIONs pass ungated); then fix or waive
+the CAUTIONs and switch the gate to `--strict -q`
+(`--cdc-strict` in `svlens all`).
 
 ### Synchronizer and clock-mux cells
 
@@ -794,7 +818,14 @@ Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
 For `--waiver`, see [`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format). In short:
 `id` and a non-empty `reason` are required, `crossing` (`src -> dst`) and
 `pattern` are globs, unknown keys are errors, and waivers that match no
-crossing are warned about and listed in `unused_waivers`.
+crossing are warned about and listed in `unused_waivers`. `--format waiver`
+writes suggested waivers folded by source signal to
+`cdc_waiver_template.yaml`: a source with two or more open findings gets one
+`"<source> -> *"` suggestion with its finding count, rules, dest domains and
+non-open collateral in comments (mixed rules/domains flagged), a lone
+finding keeps its exact crossing, and empty `reason`s keep the unedited
+template from waiving anything. See
+[`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format).
 
 ### Scope
 

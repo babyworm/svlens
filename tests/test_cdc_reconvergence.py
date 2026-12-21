@@ -642,8 +642,8 @@ always_ff @(posedge clk_b) begin first <= payload; q <= first[1]; end
                 ('[2:0]', '{m[1:0],s}', (0, 1, 2)),
                 ('[2:0]', '{s,m[2:1]}', (2, 1, 0)),
                 ('[0:2]', '{m[1:2],s}', (2, 1, 0))):
-            for tap, category in ((f'm[{bits[0]}]', 'CAUTION'), (f'm[{bits[1]}]', 'INFO'),
-                                  (f'm[{bits[2]}]', 'INFO'), ('^m', 'CAUTION')):
+            for tap, category in ((f'm[{bits[0]}]', 'VIOLATION'), (f'm[{bits[1]}]', 'INFO'),
+                                  (f'm[{bits[2]}]', 'INFO'), ('^m', 'VIOLATION')):
                 for extended in (False, True):
                     with self.subTest(decl=decl, expr=expr, tap=tap, extended=extended):
                         row, = self.run_cdc(f"""
@@ -654,7 +654,7 @@ always_ff @(posedge clk_b) m <= {expr};
 assign q = {tap};
 """, extended=extended)
                         self.assertEqual(row['category'], category)
-                        if category == 'CAUTION':
+                        if category == 'VIOLATION':
                             self.assertEqual(row['rule'], 'Ac_cdc05')
                             self.assertIn('top.q', row['rationale'])
                         elif tap == f'm[{bits[2]}]':
@@ -662,7 +662,7 @@ assign q = {tap};
 
     def test_packed_struct_shift_must_link_each_stage(self):
         for shift, tap, expected in (
-                ('{m.mid, m.head, s}', 'head', ('CAUTION', 'Ac_cdc05', 'two_ff')),
+                ('{m.mid, m.head, s}', 'head', ('VIOLATION', 'Ac_cdc05', 'two_ff')),
                 ('{m.mid, m.head, s}', 'tail', ('INFO', 'Ac_cdc01', 'three_ff')),
                 ('{s, m.tail, m.mid}', 'head', ('INFO', 'Ac_cdc01', 'three_ff')),
                 ('{m.head, m.mid, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none')),
@@ -762,7 +762,7 @@ assign r = meta[1];
                         self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
                         self.assertIn("bit", row["rationale"])
                     else:
-                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+                        self.assertEqual((row["category"], row["rule"]), ("VIOLATION", "Ac_cdc05"))
 
     def test_first_stage_output_tap_is_bit_specific(self):
         for extended in (False, True):
@@ -779,7 +779,7 @@ end
 assign r = {tap};
 """, extended=extended)
                     if "meta[1]" in tap:
-                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+                        self.assertEqual((row["category"], row["rule"]), ("VIOLATION", "Ac_cdc05"))
                         self.assertIn("top.r", row["rationale"])
                     else:
                         self.assertEqual(row["category"], "INFO")

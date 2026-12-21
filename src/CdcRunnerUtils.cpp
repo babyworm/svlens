@@ -576,7 +576,13 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     sv_cdccheck::AnalysisResult result;
     // The synchronizer verifier needs exact lanes and observable first-stage
     // taps even when the extra boundary diagnostics are disabled.
-    connectivity.analyzeWithRoutes(outputRoutes, opts.extendedChecks ? &boundaries : nullptr,
+    // Crossing-source fanout at an output port is part of the default
+    // checks: a raw source flop combined combinationally with its
+    // synchronized copy at an output port has no FF-to-FF crossing, so
+    // default mode used to miss it entirely. Other port findings and
+    // the structural port summary stay behind --extended-checks, whose
+    // reset domain findings would otherwise flood the report.
+    connectivity.analyzeWithRoutes(outputRoutes, &boundaries,
                                    opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb);
 
     if (opts.verbose)
@@ -789,12 +795,22 @@ void printCdcSummary(const CdcCliOptions& opts,
             gating.push_back(&c);
     }
 
+    // A passing gate with open CAUTIONs must say so: without --strict those
+    // findings (comb-before-sync, wide bus, reconvergence, ...) do not fail
+    // the run, and a bare "0 violation(s)" reads as a clean design.
+    const bool cautionsNotGating =
+        !opts.strict && result.violation_count() == 0 && result.caution_count() > 0;
+
     if (opts.quiet) {
         for (const auto* c : gating)
             printFindingLine(*c);
         std::cout << "svlens cdc: " << result.violation_count() << " violation(s), " << result.caution_count()
                   << " caution(s), " << result.convention_count() << " convention(s), " << result.info_count()
-                  << " info, " << result.waived_count() << " waived\n";
+                  << " info, " << result.waived_count() << " waived";
+        if (cautionsNotGating)
+            std::cout << "; warning: " << result.caution_count()
+                      << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)";
+        std::cout << "\n";
         return;
     }
 
@@ -811,6 +827,9 @@ void printCdcSummary(const CdcCliOptions& opts,
     std::cout << "  CONVENTION: " << result.convention_count() << "\n";
     std::cout << "  INFO:       " << result.info_count() << "\n";
     std::cout << "  WAIVED:     " << result.waived_count() << "\n";
+    if (cautionsNotGating)
+        std::cout << "  WARNING:    " << result.caution_count()
+                  << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
     std::cout << "\n  Reports written to: " << opts.outputDir << "/\n";
 }
 

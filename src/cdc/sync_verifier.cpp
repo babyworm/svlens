@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
@@ -393,6 +394,67 @@ void SyncVerifier::detectResetSyncIssues() {
         crossing_index[crossings_[i].source_signal + "|" + crossings_[i].dest_signal] = i;
     }
 
+    // The textbook async-assert / sync-deassert reset synchronizer is itself
+    // asynchronously reset by the foreign signal: stage 1 loads a constant
+    // and each later stage plainly copies the previous one, all under the
+    // same foreign async reset. Those stages are the protection, not the
+    // defect, so a chain of at least two of them is exempt below. A lone
+    // constant-load flop is only one stage and stays reported, as does any
+    // functional flop (its data is not a constant or a copy of a stage).
+    std::unordered_map<const FFNode*, const FFNode*> reset_driver_of;
+    for (const auto& ff : ff_nodes_) {
+        if (!ff->reset || !ff->reset->is_async)
+            continue;
+        if (const auto resolution = findResetDriver(ff->reset->hier_path))
+            reset_driver_of[ff.get()] = resolution->ff;
+    }
+    std::unordered_map<const FFNode*, const FFNode*> stage_predecessor;
+    for (const auto& edge : edges_) {
+        if (!edge.source || !edge.dest || edge.has_comb_logic || edge.control_only)
+            continue;
+        const FFNode* dest = edge.dest;
+        if (!dest->plain_capture || !sameCaptureDomain(edge.source->domain, dest->domain))
+            continue;
+        const auto driver = reset_driver_of.find(dest);
+        const auto pred_driver = reset_driver_of.find(edge.source);
+        if (driver == reset_driver_of.end() || pred_driver == reset_driver_of.end() ||
+            driver->second != pred_driver->second)
+            continue;
+        // A plain copy has one data source; a second candidate means the
+        // copy source is not established.
+        if (const auto [it, inserted] = stage_predecessor.emplace(dest, edge.source);
+            !inserted && it->second != edge.source)
+            it->second = nullptr;
+    }
+    std::unordered_map<const FFNode*, int> stage_depth;
+    std::function<int(const FFNode*, std::unordered_set<const FFNode*>&)> depthOf =
+        [&](const FFNode* ff, std::unordered_set<const FFNode*>& visiting) -> int {
+        if (const auto it = stage_depth.find(ff); it != stage_depth.end())
+            return it->second;
+        if (!visiting.insert(ff).second)
+            return 0; // a ring of copies has no constant-load first stage
+        int depth = 0;
+        if (reset_driver_of.contains(ff) && ff->fanin_populated && ff->fanin_signals.empty()) {
+            depth = 1; // loads a constant outside its async reset branch
+        } else if (const auto it = stage_predecessor.find(ff);
+                   it != stage_predecessor.end() && it->second != nullptr) {
+            if (const int pred = depthOf(it->second, visiting); pred > 0)
+                depth = pred + 1;
+        }
+        visiting.erase(ff);
+        stage_depth[ff] = depth;
+        return depth;
+    };
+    std::unordered_set<const FFNode*> protected_stages;
+    for (const auto& ff : ff_nodes_) {
+        std::unordered_set<const FFNode*> visiting;
+        if (depthOf(ff.get(), visiting) >= 2) {
+            protected_stages.insert(ff.get());
+            if (const auto it = stage_predecessor.find(ff.get()); it != stage_predecessor.end() && it->second)
+                protected_stages.insert(it->second);
+        }
+    }
+
     for (auto& ff : ff_nodes_) {
         if (!ff->reset)
             continue;
@@ -409,21 +471,28 @@ void SyncVerifier::detectResetSyncIssues() {
         if (!ff->reset->is_async || !ff->domain || !reset_source_ff || !reset_source_ff->domain ||
             sameCaptureDomain(reset_source_ff->domain, ff->domain))
             continue;
+        // A stage of a recognized async-assert / sync-deassert chain (see
+        // above) is protected by construction.
+        if (protected_stages.contains(ff.get()))
+            continue;
 
         const std::string pair_key = reset_source_ff->hier_path + "|" + ff->hier_path;
         const std::string recommendation =
-            "[Ac_cdc06] FF-generated async reset crosses clock domains; verify whether a destination-domain "
-            "reset synchronizer protects deassertion and review timing. Use async-assert, sync-deassert where required.";
+            "[Ac_cdc06] FF-generated async reset crosses clock domains without a destination-domain "
+            "reset synchronizer; deassertion is not aligned with the destination clock. "
+            "Use async-assert, sync-deassert (or waive a reviewed quasi-static reset).";
         const std::string rationale =
             "A unique FF driver reaches this asynchronous reset through a structurally resolved route "
-            "(possibly an indexed bit, fixed mux choice, or one-bit inversion); a separate data synchronizer "
+            "(possibly an indexed bit, fixed mux choice, or one-bit inversion), and this flop is not a "
+            "stage of a constant-load reset synchronizer chain; a separate data synchronizer "
             "does not validate reset deassertion.";
         auto cx_it = crossing_index.find(pair_key);
         if (cx_it != crossing_index.end()) {
             auto& c = crossings_[cx_it->second];
-            c.category = ViolationCategory::Caution;
+            c.category = ViolationCategory::Violation;
             c.severity = Severity::High;
-            c.id = "CAUTION-" + std::to_string(++caution_counter_);
+            if (!c.id.starts_with("VIOLATION-"))
+                c.id = "VIOLATION-" + std::to_string(++violation_counter_);
             c.sync_type = SyncType::None;
             c.sync_stages.reset();
             c.rule = "Ac_cdc06";
@@ -436,9 +505,9 @@ void SyncVerifier::detectResetSyncIssues() {
             report.source_signal = reset_source_ff->hier_path;
             report.dest_signal = ff->hier_path;
             report.sync_type = SyncType::None;
-            report.category = ViolationCategory::Caution;
+            report.category = ViolationCategory::Violation;
             report.severity = Severity::High;
-            report.id = "CAUTION-" + std::to_string(++caution_counter_);
+            report.id = "VIOLATION-" + std::to_string(++violation_counter_);
             report.rule = "Ac_cdc06";
             report.recommendation = recommendation;
             report.rationale = rationale;
@@ -1218,10 +1287,13 @@ void SyncVerifier::detectFanoutBeforeSync() {
         if (tap || fanout) {
             if (tap)
                 crossing.rationale += " First stage drives output " + tap->port + " before synchronization completes.";
-            crossing.category = ViolationCategory::Caution;
-            crossing.severity = Severity::Medium;
-            if (crossing.id.find("CAUTION") == std::string::npos)
-                crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
+            // Using the first (metastable) stage anywhere else is the same
+            // defect as consuming a one-stage synchronizer, which gates as a
+            // VIOLATION; only the second stage may fan out.
+            crossing.category = ViolationCategory::Violation;
+            crossing.severity = Severity::High;
+            if (!crossing.id.starts_with("VIOLATION-"))
+                crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
             crossing.rule = "Ac_cdc05";
             crossing.recommendation =
                 tap ? "[Ac_cdc05] First stage drives an output before synchronization completes."

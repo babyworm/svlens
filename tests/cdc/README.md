@@ -75,7 +75,7 @@ anyway) on every rule.
 | `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection) | `28_neg_ac_cdc02_clean_path` (1 INFO) |
 | `Ac_cdc02` | a function that computes (`!a` in its body, `!x` of its argument) at a synchronizer input | `func_logic_sync` (2 CAUT) | `func_logic_sync` `s2_copy` (a function returning its argument between the stages) and `s1_local` (returning a local set to its argument): 2 INFO two_ff; `s2_mid` (logic between the stages: 1 VIOL) |
 | `Ac_cdc03` | reconvergence (multiple bits, same domain pair) | `12_multi_crossing_mixed` (2 CAUT + 1 VIOL) | `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |
-| `Ac_cdc06` | FF-generated async reset crossing requiring deassertion review | `19_missing_reset_sync` (1 CAUT), `inverted_reset_alias` (runner CAUT) | `30_neg_ac_cdc06_synced_reset` (1 INFO); conditional/overwritten inversion unit tests stay unresolved |
+| `Ac_cdc06` | FF-generated async reset crossing without a destination reset synchronizer (VIOLATION; gates without `--strict`) | `19_missing_reset_sync` (1 VIOL), `inverted_reset_alias` (runner VIOL) | `30_neg_ac_cdc06_synced_reset` (1 INFO), `80_neg_async_assert_reset_sync` (async-assert/sync-deassert chain stages exempt, 0 crossings); conditional/overwritten inversion unit tests stay unresolved |
 | `Ac_cdc11` | source signal crosses to multiple async domains | `20_fanout_mixed_sync` (1 VIOL + 1 CAUT) | `03_two_ff_sync` (1 INFO, single dest) |
 | `Ac_cdc04` | wide-bus crossing without gray code or handshake | `15_bus_cdc_no_gray` (1 CAUT) | `32_neg_ac_cdc04_single_bit` (1 INFO) |
 | `Ac_cdc05` | flop clock driven by combinational expression (raw mux without glitch-free primitive or SDC declaration), or by a `sel ? a : b` mux inside a child instance | `21_clock_mux` (1 VIOL), `usage/submodule_clock_mux` (CLI test, 1 VIOL) | `34_neg_ac_cdc05_safe_mux_cell` (registered safe cell via `--glitch-free-mux-cell`, 0/0/0; 1 VIOL without the flag, checked by `test_cdc_cli_usage.sh`), `35_neg_ac_cdc05_sdc_clock_mux` (SDC `create_generated_clock`, 0/0/0) |
@@ -229,7 +229,7 @@ assertion, and its id keeps the chain's `_<N>ff`.
 |---------|---------|
 | `53_neg_unused_module_flops` | Only the `--top` hierarchy is analyzed: an uninstantiated module's crossing neither appears nor turns the real 2-FF sync into an Ac_cdc03 CAUTION (1 INFO two_ff). |
 | `54_shift_sync_tail_flop` | pulp `sync.sv` shift register (3 stages) followed by a 1-bit flop: n_ff, sync_stages 4. |
-| `55_neg_deserializer_stage_count` | An 8-bit deserializer read in parallel exposes its first stage (Ac_cdc05 CAUTION, two_ff, sync_stages 2). |
+| `55_neg_deserializer_stage_count` | An 8-bit deserializer read in parallel exposes its first stage (Ac_cdc05 VIOLATION, two_ff, sync_stages 2). |
 | `56_neg_enabled_reg_after_sync` | An enabled register after a 2-FF sync is no third stage: two_ff, sync_stages 2. |
 | `57_sync_clear_tail_sva` | Third stage with a 1-bit synchronous clear: three_ff/3, every stage asserted under `!clr \|=>` (simulated by `make test-sva-sim`). |
 | `58_sync_clear_unstated_sva` | Third stage cleared on a 2-bit mode: three_ff/3, stages 1-2 asserted, id `cdc_INFO_1_3ff` (labels check). |
@@ -277,10 +277,14 @@ Ac_cdc02 CAUTION.
 | `73_generate_loop_same_names_xdom` | Loop g_src's clk_a flop `r` feeds loop g_dst's clk_b flop `r`: 1 VIOL `g_src[0].r -> g_dst[0].r` (used to be 0 crossings: both were `genblk0.r`). |
 | `74_generate_written_var_xdom` | Module-scope `q[i]` written in loop g_ch and `p` written in if-generate g_if on clk_a, read in the module on clk_b: 3 VIOL, one per written flop (used to be 0 crossings). |
 | `75_generate_self_written_var_xdom` | If-generate g_rw writes `q[2]` on clk_b and reads `q[0]` (written in loop g_w on clk_a) and its own `q[2]`: 1 VIOL `g_w[0].q -> g_rw.z` (used to be 0 crossings: the read found g_rw's own flop). |
+| `77_deep_hierarchy_missing_sync` | Unsynchronized crossing 41 hierarchy levels below the top: 1 VIOL (used to be 0 crossings, exit 0: the connectivity walk stopped descending at ancestor-chain depth 32). |
+| `78_deep_hierarchy_two_ff_sync` | Proper 2-FF synchronizer at the same depth: 1 INFO `two_ff` (used to vanish the same way). |
+| `79_comb_output_fanout` | Raw clk_a source combined with its synchronized copy at the output (`q = s2 & qa`): 1 INFO `two_ff` + 1 CAUTION `Port_output` in default mode (used to need `--extended-checks`). |
+| `80_neg_async_assert_reset_sync` | Async-assert / sync-deassert reset chain (constant-load stage 1, plain-copy stage 2, both async-reset by the clk_a flop): no finding (used to be 2 Ac_cdc06 CAUTIONs on the chain stages). |
 
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 75 onwards).
+1. Pick the next free number `NN` (currently 81 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.

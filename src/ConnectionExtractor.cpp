@@ -2683,6 +2683,21 @@ void ConnectionExtractor::recordLocalRead(const slang::ast::Expression& value) {
 
 void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& target,
                                                   const slang::ast::Expression& value, const std::string& scopePath) {
+    if (recordPathBindings_) {
+        using namespace slang::ast;
+        const auto& rhs = value.unwrapImplicitConversions();
+        auto writes = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+            const auto key = ref.symbol.getHierarchicalPath();
+            auto [it, fresh] = graph_.pathAssignments.try_emplace(key);
+            if (fresh && target.kind == ExpressionKind::NamedValue && rhs.kind == ExpressionKind::NamedValue &&
+                target.type->isSimpleBitVector() && rhs.type->isSimpleBitVector() &&
+                target.type->getBitWidth() == rhs.type->getBitWidth() && !hasNonIdentityConversion(value))
+                it->second = rhs.as<NamedValueExpression>().symbol.getHierarchicalPath();
+            else
+                it->second.clear();
+        });
+        target.visit(writes);
+    }
     if (recordLocalReads_)
         recordLocalRead(value);
     // Round 39 US-39B: any continuous assign means this module has

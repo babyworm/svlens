@@ -96,6 +96,10 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
         std::unordered_map<std::string, std::vector<const Connection*>> incoming;
         for (const auto& edge : graph.connections)
             incoming[edge.dest.fullPath()].push_back(&edge);
+        std::unordered_set<std::string> driven;
+        for (const auto& [name, signal] : graph.pathBindings)
+            if (ports.at(name)->direction == ArgumentDirection::Out)
+                driven.insert(signal);
         for (const auto& rule : paths_) {
             auto fail = [&](const std::string& why) {
                 throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
@@ -118,8 +122,20 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                 if (!seen.insert(sink).second)
                     uncertain();
                 const auto binding = graph.pathBindings.find(sink);
-                if (binding != graph.pathBindings.end() && graph.driverConflicts.contains(binding->second))
-                    uncertain();
+                // A local assignment can contend with a second driver
+                // without either being proven active for MULTIPLE_DRIVERS.
+                std::string net = binding == graph.pathBindings.end() ? "" : binding->second;
+                std::unordered_set<std::string> aliases;
+                while (!net.empty()) {
+                    if (graph.driverConflicts.contains(net) || !aliases.insert(net).second)
+                        uncertain();
+                    const auto writer = graph.pathAssignments.find(net);
+                    if (writer == graph.pathAssignments.end())
+                        break;
+                    if (writer->second.empty() || driven.contains(net))
+                        uncertain();
+                    net = writer->second;
+                }
                 const auto it = incoming.find(sink);
                 if (it == incoming.end()) {
                     if (!graph.connectedPorts.contains(sink) || graph.tieOffPorts.contains(sink))

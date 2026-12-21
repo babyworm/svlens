@@ -96,6 +96,17 @@ class SgdcPaths(unittest.TestCase):
         hit, = self.check("illegal_path -from top.pass.o -to top.r0.i", rtl=wired)
         self.assertEqual(hit["source"]["instance"], "top.pass")
 
+    def test_contested_aliases(self):
+        pair = " -from top.u0.o -to top.r0.i"
+        for binding in ("wire n=x;", "wire n; assign n=x;"):
+            chain = RTL.replace("wire x,w;", "wire x,w; " + binding + " wire m=n;").replace("r0(x,y)", "r0(m,y)")
+            self.assertEqual(self.check("require_path" + pair, rtl=chain), [])
+            for other in ("assign n=1'b1;", "assign n=a&b;", "assign n=x;", "assign m=1'b0;", "assign x=1'b0;"):
+                conflict = chain.replace("tx u0", other + " tx u0")
+                for command in ("require_path", "illegal_path"):
+                    with self.subTest(other=other, command=command, binding=binding):
+                        self.check(command + pair, rtl=conflict, error="uncertain path", extra=("--no-check-drivers",))
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

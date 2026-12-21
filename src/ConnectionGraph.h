@@ -195,6 +195,8 @@ struct ConnectionGraph {
     std::map<std::string, DriverConflict> driverConflicts;
     // --sgdc only: whole-port bindings to a single signal in the parent.
     std::unordered_map<std::string, std::string> pathBindings;
+    // Directed whole-signal assignments. Empty means multiple or opaque writers.
+    std::unordered_map<std::string, std::string> pathAssignments;
     // Keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits

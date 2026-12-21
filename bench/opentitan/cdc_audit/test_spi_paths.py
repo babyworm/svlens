@@ -74,7 +74,7 @@ def endpoints():
 
 
 def check(path):
-    expected = dict(endpoints())
+    expected: dict[tuple[str, str], str] = dict(endpoints())
     totals = Counter(expected.values())
     if totals != {"unrelated": 572, "wake": 24, "review": 54, "unknown": 144}:
         raise ValueError(f"Incomplete endpoint matrix: {totals}")

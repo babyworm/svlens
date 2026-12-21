@@ -48,11 +48,22 @@ def load(path):
 def population(before_v, before_c, after_v, after_c):
     # The two report files must come from the same revision of the checker.
     counts = before_v, before_c, after_v, after_c
-    if counts == (3108, 1615, 540, 1477):
+    if counts == (3078, 1614, 524, 1477):
         return "current"
+    if counts == (3108, 1615, 540, 1477):
+        return "before_filter"
     if counts == (3132, 2187, 540, 2049):
         return "original"
     raise ValueError(f"Unknown or mixed audit populations {counts}. Recheck the input revision.")
+
+
+def reviewed_sample(profile):
+    rows = read_table("sample.tsv")
+    if profile == "current":
+        return rows
+    # Removing a disabled filter bypass retired one sampled pair. The next
+    # ranked endpoint entered at rank 100. Reconstruct the old order by hash.
+    return sorted(rows[:-1] + read_table("retired.tsv"), key=rank)
 
 
 def index(rows, category, expected):
@@ -240,7 +251,7 @@ def main():
     kept = index(declared, "CAUTION", after["CAUTION"])
     if not (residual.keys() <= violations.keys() and kept.keys() <= cautions.keys()):
         raise ValueError("The declared report introduces new pairs")
-    sample = read_table("sample.tsv")
+    sample = reviewed_sample(profile)
     if [key(x) for x in sample] != sorted(violations, key=lambda pair: rank(violations[pair]))[:100]:
         raise ValueError("The original sample no longer matches. Re-adjudicate changed paths.")
     if any(x["rule"] != "Ac_cdc01" or x["relationship"] != "asynchronous" for x in violations.values()):

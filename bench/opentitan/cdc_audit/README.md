@@ -1,7 +1,7 @@
 # OpenTitan CDC audit, 2026-12-22
 
 The pinned design is lowRISC OpenTitan ed044fc9760bdf9fc075d0015ba1db07fa075355
-(earlgrey_silver_release_v5). The reference checker is svlens 40f0ba1 in
+(earlgrey_silver_release_v5). The reference checker is svlens 8703e08 in
 Release mode. The default run uses no SDC. Use the filelist from the
 [parent benchmark](../README.md) and a current Release build.
 
@@ -26,35 +26,44 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The current pair contains 3,108 violations and 1,615 cautions before
-declarations, 540 and 1,477 after. The original pair (3,132 and 2,187
-before, 540 and 2,049 after) is also supported. The two profiles share all
-100 sampled endpoints. Mixing reports fails. The summary records the profile.
+The current pair contains 3,078 violations and 1,614 cautions before
+declarations, 524 and 1,477 after. Two earlier pairs remain available
+for replay. The original had 3,132 and 2,187 before, 540 and 2,049 after.
+Before filter pruning the counts were 3,108 and 1,615 before, 540 and
+1,477 after. Mixing reports fails. The summary records the profile.
+
+A literal high input selects the registered value of `prim_filter` at
+line 48. It prevents a direct path through the bypass. This removed 27
+violations at the USB wake state FF while preserving all 27 corresponding
+captures in the filter. Three further violations and one caution came
+from the USB link filter. The [retired sample](retired.tsv) covers one
+blocked path. The next ranked endpoint is the Ibex fetch-enable flag,
+which feeds CPU sleep and can influence reset cause on low-power entry.
 
 ## What the sample measures
 
-Of 3,108 unsuppressed VIOLATION rows from 881 sources, **9 of 100 sampled
+Of 3,078 unsuppressed VIOLATION rows from 881 sources, **8 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
-for the fraction labelled FP is 4.8–16.2%. The denominator is reported
+for the fraction labelled FP is 4.1–15.0%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
 known negative cases. The effect of human judgement is outside this interval.
 
-* FP (9) means an infeasible dependency, wrong bit, register boundary or
+* FP (8) means an infeasible dependency, wrong bit, register boundary or
   related functional clock pair. Half-cycle timing and scan modes remain open.
 * TP (1) is a confirmed structural dependency with a reproduced transfer
   failure. The original review overlooked the depth-two generate branch.
-  The other 98 labels are carried forward from the original review.
-* REVIEW (65) means a plausible data or control crossing that merits a check.
+  Of the 100 current labels, 97 are carried forward from the original review.
+* REVIEW (66) means a plausible data or control crossing that merits a check.
   This includes documented stability assumptions. A review is not a defect.
 * UNKNOWN (25) means an unresolved route, bit mapping or operating mode.
-  Assigning all unknowns to FP would give 34 of these 100. This is a sensitivity
+  Assigning all unknowns to FP would give 33 of these 100. This is a sensitivity
   check on the sample only.
 
 The unit is a row, so high fanout sources have proportionately more weight.
 Rank distinct (source, destination) pairs by SHA-256 of UTF-8 seed
 `svlens-20261221`, NUL, source, NUL, destination. Take the lowest 100
 without replacement. [sample.tsv](sample.tsv) gives RTL evidence for each
-judgment. IDs locate the original report only. This is an AI-assisted RTL
+judgment. The endpoint pair identifies each finding across runs. IDs belong to the report in which each pair was first sampled. This is an AI-assisted RTL
 review without independent owner adjudication. The earlier 91.9% estimate
 used stratification on 10,045 rows and different criteria. Do not infer an
 improvement in precision from the difference.
@@ -89,8 +98,8 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 3,108 and 3,075 violations, or 540
-and 507 with declarations. These deltas measure an RTL change. The
+The original and modified runs give 3,078 and 3,045 violations, or 524
+and 491 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
 ```sh
@@ -107,15 +116,15 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,568 violations and 138 cautions become INFO. The matched
-sample includes 59 REVIEW, 19 UNKNOWN and 7 FP rows. An assumption can
+DFT and reset. 2,554 violations and 137 cautions become INFO. The matched
+sample includes 59 REVIEW, 19 UNKNOWN and 6 FP rows. An assumption can
 therefore hide a useful review.
 
-All **540** residual violations are asynchronous Ac_cdc01 with no recognized
-synchronizer, from 231 sources. USB supplies 93, SPI device 83, system reset
-83, pinmux 43, lifecycle 42 and SPI host 0 another 42. The largest destination
-is pinmux (139). Of 540, 515 have combinational hints, 240 mention conditional
-wide capture and 183 involve independent destinations. Hints overlap.
+All **524** residual violations are asynchronous Ac_cdc01 with no recognized
+synchronizer, from 231 sources. USB supplies 93, SPI device 82, system reset
+83, pinmux 42, lifecycle 42 and SPI host 0 another 28. The largest destination
+is pinmux (123). Of 524, 499 have combinational hints, 240 mention conditional
+wide capture and 168 involve independent destinations. Hints overlap.
 `residual.tsv` gives every pair, domain, IP and secondary hint.
 `summary.json` gives the full counts. `candidates.yaml.txt` groups existing
 quasi-static suggestions by source. Every line is commented and reasons are
@@ -123,7 +132,7 @@ empty. Never turn these into declarations without reviewing the capture windows.
 
 ## CAUTION policy
 
-Baseline 1,615 consists of 929 divided, 618 asynchronous, 66 port-boundary
+Baseline 1,614 consists of 929 divided, 617 asynchronous, 66 port-boundary
 and 2 unclassified. The example leaves 1,477, changing only asynchronous
 (480). The 66 ports belong to CAUTION. Review their external timing contracts.
 

@@ -21,11 +21,24 @@ class Population(unittest.TestCase):
         self.assertIn("sd_en_o", hit["evidence"])
 
     def test_pinned_profiles_cannot_be_mixed(self):
-        self.assertEqual(audit.population(3108, 1615, 540, 1477), "current")
+        self.assertEqual(audit.population(3078, 1614, 524, 1477), "current")
+        self.assertEqual(audit.population(3108, 1615, 540, 1477), "before_filter")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
         for counts in ((3108, 1615, 540, 2049), (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
             with self.assertRaises(ValueError):
                 audit.population(*counts)
+
+    def test_filter_changes_one_reviewed_sample_pair(self):
+        original = audit.reviewed_sample("original")
+        current = audit.reviewed_sample("current")
+        self.assertEqual(original, audit.reviewed_sample("before_filter"))
+        for group in (original, current):
+            self.assertEqual(len(set(map(audit.key, group))), 100)
+            self.assertEqual(group, sorted(group, key=audit.rank))
+        dropped, = set(map(audit.key, original)) - set(map(audit.key, current))
+        self.assertTrue(dropped[1].endswith("u_usbdev_aon_wake.astate_q"))
+        added, = set(map(audit.key, current)) - set(map(audit.key, original))
+        self.assertTrue(added[0].endswith("u_core.fetch_enable_q"))
 
     def test_duplicate_pairs_cannot_replace_distinct_crossings(self):
         row = dict(source="a", dest="b", category="VIOLATION")

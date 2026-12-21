@@ -122,6 +122,19 @@ class SgdcPaths(unittest.TestCase):
                 self.check("require_path" + route, rtl=rtl.replace("rx r0", "assign n=w; rx r0"),
                            error="uncertain path")
 
+    def test_wrapped_driver(self):
+        wrapper = "module wrap(input wire i,output wire o); tx t(i,o); endmodule\n"
+        rtl = wrapper + RTL.replace("tx u0(a,x),u1(b,w);", "wrap u0(a,x); tx u1(b,w);")
+        for source in ("u0", "u0.t"):
+            pair = f" -from top.{source}.o -to top.r0.i"
+            with self.subTest(source=source):
+                self.assertEqual(self.check("require_path" + pair, rtl=rtl), [])
+                issue, = self.check("illegal_path" + pair, rtl=rtl)
+                self.assertEqual(issue["type"], "EXPECT_FORBIDDEN")
+                for bad in ("tx t(i,o),v(i,o);", "tx t(i,o); assign o=1'b0;"):
+                    self.check("require_path" + pair, rtl=rtl.replace("tx t(i,o);", bad),
+                               error="uncertain path", extra=("--no-check-drivers",))
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

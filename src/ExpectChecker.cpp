@@ -96,10 +96,14 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
         std::unordered_map<std::string, std::vector<const Connection*>> incoming;
         for (const auto& edge : graph.connections)
             incoming[edge.dest.fullPath()].push_back(&edge);
-        std::unordered_set<std::string> driven;
-        for (const auto& [name, signal] : graph.pathBindings)
-            if (ports.at(name)->direction == ArgumentDirection::Out)
-                driven.insert(signal);
+        std::unordered_map<std::string, std::string> driven;
+        for (const auto& [name, signal] : graph.pathBindings) {
+            if (ports.at(name)->direction != ArgumentDirection::Out)
+                continue;
+            auto [it, unique] = driven.emplace(signal, name);
+            if (!unique)
+                it->second.clear();
+        }
         for (const auto& rule : paths_) {
             auto fail = [&](const std::string& why) {
                 throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
@@ -116,7 +120,8 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             endpoint(rule.to, ArgumentDirection::In);
             const Connection* match = nullptr;
             auto uncertain = [&]() { fail("uncertain path " + rule.from + " -> " + rule.to); };
-            std::unordered_set<std::string> seen, projected;
+            std::unordered_set<std::string> seen;
+            std::unordered_map<std::string, const Connection*> projected;
             auto sink = rule.to;
             while (true) {
                 if (!seen.insert(sink).second)
@@ -162,7 +167,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                         if (src == graph.pathBindings.end() || binding == graph.pathBindings.end())
                             uncertain();
                         if (src->second != net) {
-                            projected.insert(candidate->source.fullPath());
+                            projected.emplace(candidate->source.fullPath(), candidate);
                             continue;
                         }
                     }
@@ -172,9 +177,22 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                 }
                 if (!edge)
                     uncertain();
-                projected.erase(edge->source.fullPath());
-                if (edge->source.fullPath() == rule.from)
-                    match = edge;
+                // A child output bound to its enclosing output projects a
+                // second edge onto the same sink. Both name the same route.
+                while (true) {
+                    const auto source = edge->source.fullPath();
+                    projected.erase(source);
+                    if (source == rule.from)
+                        match = edge;
+                    const auto child = driven.find(source);
+                    if (child == driven.end())
+                        break;
+                    const auto nested = projected.find(child->second);
+                    if (nested == projected.end() || nested->second->dest.fullPath() != sink ||
+                        graph.pathAssignments.contains(source) || graph.driverConflicts.contains(source))
+                        uncertain();
+                    edge = nested->second;
+                }
                 if (match && projected.empty())
                     break;
                 // Port dependencies are only a may-read relation. Advance

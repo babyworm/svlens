@@ -3703,8 +3703,22 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
     Writes result;
     auto add = [&](const Statement& leaf) {
         const auto* copy = singleAssignment(leaf, nonblocking);
-        return copy && copy->left().kind == ExpressionKind::NamedValue && definiteDrive(copy->right()) &&
-               result.insert(namedBaseSymbol(copy->left())).second;
+        if (!copy || !definiteDrive(copy->right()))
+            return false;
+        const auto& lhs = copy->left();
+        if (lhs.kind == ExpressionKind::NamedValue)
+            return result.insert(namedBaseSymbol(lhs)).second;
+        // A guarded output represents the entire declaration. A partial
+        // select must never supply evidence for its unwritten lanes.
+        const auto* part = lhs.as_if<RangeSelectExpression>();
+        if (!allKnown || !part || part->value().kind != ExpressionKind::NamedValue)
+            return false;
+        const auto selected = directSelectedRange(lhs);
+        if (!selected)
+            return false;
+        const auto declared = part->value().type->getFixedRange();
+        return selected->left == declared.left && selected->right == declared.right &&
+               result.insert(selected->member).second;
     };
     if (stmt.kind == StatementKind::List) {
         for (const auto* child : stmt.as<StatementList>().list) {

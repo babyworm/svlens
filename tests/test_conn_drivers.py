@@ -38,7 +38,28 @@ endmodule
 """
 
 
+GUARDED_SELECT = """module tx(input wire sel, input wire [3:0] d, output logic [3:0] q);
+    always_comb if (sel) q[3:0] = d; else q[3:0] = ~d;
+endmodule
+module top(input wire clk, sel, input wire [3:0] a, b, output wire [0:5] shared);
+    tx left(sel, a, shared[0:3]), right(sel, b, shared[2:5]);
+endmodule
+"""
+
+
 class Drivers(unittest.TestCase):
+    def test_guarded_select(self):
+        rtl = GUARDED_SELECT
+        for combined in (False, True):
+            self.check(rtl, {"top.shared": [(2, 3)]}, combined=combined)
+        self.check(rtl.replace("[3:0] q", "[1:4] q").replace("q[3:0]", "q[1:4]"),
+                   {"top.shared": [(2, 3)]})
+        for replacement in ("q[2:0] = d[2:0];", "q[sel] = d[0];", "q[3:0] = 'z;"):
+            with self.subTest(replacement=replacement):
+                self.check(rtl.replace("q[3:0] = d;", replacement), {})
+        self.check(rtl.replace("b, shared[2:5]", "b, "), {})
+
+
     def test_complete_guarded_outputs(self):
         expected = {"top." + signal: [(0, 3)] for signal in ("alt", "decoder", "status", "choice")}
         for combined in (False, True):

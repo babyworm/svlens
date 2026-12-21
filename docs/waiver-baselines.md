@@ -372,17 +372,19 @@ delete the entries you do not intend to waive, then pass the file with
 
 ## CDC declaration format (`--declare`)
 
-Some crossings are safe only under design intent that structure cannot
-prove: a configuration register that is stable while it is captured, a
-level interrupt held until serviced, a bundled-data transfer whose hold
-interval a protocol guarantees. svlens does not infer that intent from
-names or encodings. What structure proves is recognized automatically;
-everything else is downgraded only by an explicit SGDC-style declaration
-in a `--declare` file (`--cdc-declare` in `svlens all`), and the report
-records that the downgrade rests on the designer's declaration, not on
-structural evidence. An open asynchronous VIOLATION/CAUTION says so in
-its recommendation: it names the declaration kind that would apply
-*if* the intent holds, and otherwise asks for a synchronizer.
+Pass one YAML file to `--declare` (`--cdc-declare` in `svlens all`). Its
+`declarations` list can contain both signal intent and [divided-clock
+phase](#divided-clock-phase) entries. Each needs a `kind`, a non-empty
+`reason` and an `id` unique across the entire file after trimming whitespace.
+`owner` and `date` are optional. Duplicate IDs, unknown keys or kinds and
+empty documents cause exit 255. Use `declarations: []` to declare nothing.
+
+### Signal intent
+
+Use signal declarations only when a designer can establish the stated
+guarantee. A configuration register might be stable during capture, an
+interrupt held until serviced, or bundled data held by protocol. svlens
+does not infer these guarantees from signal names or encodings.
 
 ```yaml
 declarations:
@@ -404,23 +406,17 @@ declarations:
     reason: "config bundle held stable while the rdy synchronizer covers it"
 ```
 
-- Each declaration requires an `id`, a `kind` and a non-empty `reason`.
-  IDs must be unique within the file after trimming surrounding whitespace.
-  A duplicate ID rejects the entire file with exit 255.
-  `owner` and `date` are optional. `kind` is one of `quasi-static` (stable while captured),
+- Signal declarations take one of three kinds, `quasi-static` (stable while captured),
   `async-input` (an asynchronous input whose level/protocol the receiver
   tolerates) and `protocol-assumed` (a protocol guarantee structure
-  cannot prove). Unknown keys and unknown kinds are errors (exit 255); a
-  waiver file passed to `--declare` is named as such, and vice versa.
+  cannot prove). Clock phase fields are invalid on these entries.
 - At least one selector is required: `signal` (a glob matched against
   the **source** signal only -- the declared intent is about the source),
   `pattern` (a glob matched against either endpoint, as in a waiver) or
   `crossing` (`"<source> -> <dest>"`, both sides globs). When several
   are given, any one matching is enough. Globs work as in waivers (`*`,
   `?`; no glob character means exact).
-- An empty file, or one that holds only comments or an empty YAML
-  document, is an error; write `declarations: []` to declare nothing.
-- A declaration downgrades only a matching **asynchronous**
+- A signal declaration downgrades only a matching **asynchronous**
   VIOLATION/CAUTION to INFO. It never touches an already-INFO crossing,
   and it does not apply to divided/related crossings (a quasi-static or
   protocol declaration does not prove phase, setup or hold, so those
@@ -450,7 +446,7 @@ declarations:
   as used, even when an earlier declaration or a waiver already
   handled it.
 
-### Declaration advice
+### Signal declaration advice
 
 - Prefer `signal:` naming the declared source as narrowly as the intent
   allows; a broad `pattern:` also covers future crossings from
@@ -462,6 +458,53 @@ declarations:
   `unused_declarations` after a design or tool change: if structure
   later proves the crossing (a synchronizer appears), the declaration
   should go away with it.
+
+### Divided-clock phase
+
+Use one YAML document per declaration file. Duplicate keys or a second
+document cause an input error. Run `svlens cdc --format json` first. For a CAUTION with
+`relationship: divided`, copy the canonical `source_domain`, `dest_domain`,
+`source_edge` and `dest_edge` from that row. Each edge must be `posedge`
+or `negedge`. The match is directional and exact. Each name and edge must
+identify a unique domain in this design. Literal numeric indices
+such as `gen[1]` are allowed. Globs, signal selectors and duplicate
+domain-and-edge combinations are errors.
+
+For a synthetic example, take a falling launch edge at 5,000 ps and a
+falling capture edge at 2,500 ps in the same reference window. Save this
+as `phase.yaml` or append its entry to an existing `declarations` list.
+
+```yaml
+declarations:
+  - id: CLOCK-DEMO
+    kind: divided-clock
+    source_domain: sdc_clk_a
+    dest_domain: sdc_gen_clk_b
+    source_edge: negedge
+    dest_edge: negedge
+    offset_ps: -2500
+    reason: "Demo mode, falling edges at 5000 ps launch and 2500 ps capture"
+    owner: "demo-sta"
+    date: "2026-12-21"
+```
+
+```bash
+svlens cdc --top generated_duty_cycle tests/cdc/basic/132_generated_duty_cycle.sv \
+  --sdc tests/cdc/basic/132_generated_duty_cycle.sdc --declare phase.yaml --format json
+```
+
+`offset_ps` is a signed 64-bit decimal integer, capture time minus launch
+time for the stated reference edges. svlens preserves the sign, does not
+reduce the offset modulo a period and infers no other offsets. Verify the
+mode, waveforms, setup and hold in STA. A phase entry adds `clock_phase`
+to each matching divided CAUTION. It changes neither severity nor the
+`--strict` exit code and emits no timing constraint.
+
+Matching happens before waivers. A later waiver does not make a matching
+phase stale. An unmatched phase warns on stderr and appears separately in
+`unused_clock_phases`. The [OpenTitan audit](../bench/opentitan/cdc_audit/README.md#divided-clock-review)
+generates a commented `clock-phases.yaml.txt` grouped by directed clock
+pair and edges. Fill in verified offsets and reasons before enabling any entries.
 
 ---
 

@@ -307,7 +307,7 @@ svlens cdc -f rtl/filelist.f --top soc_top --clock-yaml clock_domains.yaml
 # Apply waivers and require 3-stage synchronizers
 svlens cdc -f rtl/filelist.f --top soc_top --waiver waivers/cdc_waivers.yaml --sync-stages 3
 
-# Declare quasi-static / async-input / protocol intent structure cannot prove
+# Supply reviewed signal intent and divided-clock reference offsets in one file
 svlens cdc -f rtl/filelist.f --top soc_top --declare waivers/cdc_declarations.yaml
 
 # Strict CI mode (JSON only, quiet: prints the failing crossings and a summary line)
@@ -384,12 +384,12 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - CDC waiver `crossing` and `pattern` entries are globs: write
   `top.u_dbg.*`, not `top.u_dbg.`. See
   [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-waiver-format).
-- `--declare <yaml>` records SGDC-style intent (quasi-static, async
-  input, protocol assumption) that structure cannot prove: a matching
-  asynchronous VIOLATION/CAUTION becomes INFO on the designer's
-  declaration, and the report says so. Open asynchronous findings name
-  the kind that would apply if the intent holds. See
-  [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-declaration-format---declare).
+- `--declare <yaml>` accepts one [declarations list](docs/waiver-baselines.md#cdc-declaration-format---declare).
+  Signal intent (`quasi-static`, `async-input`, `protocol-assumed`) lowers a
+  matching asynchronous VIOLATION or CAUTION to INFO on the designer's
+  declaration. A [`divided-clock` entry](docs/waiver-baselines.md#divided-clock-phase)
+  records a signed reference offset in picoseconds for an exact directed
+  clock pair and its edges. The divided crossing stays CAUTION for timing review.
 
 ### CDC outputs
 

@@ -767,14 +767,15 @@ elements (`g_cg[0]/u_cg/clk_o`) resolve; symbolic indices and wildcards are
 not checked. SDC timing is context only: it never waives or downgrades a
 crossing. A clock-to-clock `set_multicycle_path <cycles> [-setup|-hold]
 [-start|-end] -from [get_clocks A] -to [get_clocks B]` is recorded on
-matching crossings (`sdc_multicycle_setup_cycles` /
-`sdc_multicycle_hold_cycles`); a setup and a hold declaration together are
-the normal pair. Pin/port targets, `-through` filters and edge selectors
-are skipped with a warning, and two declarations of the same kind for one
-pair are marked ambiguous with no cycle count selected. A multicycle path
-relaxes STA capture edges -- it is not synchronization and does not change
-the CDC category; data stability over the declared window and the hold
-relationship remain for STA and design review.
+matching FF crossings. Setup takes a positive cycle count. Hold also
+accepts zero. Each check retains its own explicit `-start` or `-end` in
+JSON. An omitted reference remains `unspecified`. Repeated setup or
+repeated hold for a pair clears both counts and references as ambiguous.
+Pin/port targets, `-through` filters and edge selectors are skipped with
+a warning. [Timing review codes](schema/cdc_report.md#crossings)
+identify missing checks, mixed references and exception overlaps. Verify
+data stability, exception scope and both check edges in STA. CDC
+categories and exit policy are unchanged.
 
 For generated clocks, `get_clocks` selects an SDC declaration while
 `get_ports` and `get_pins` follow physical paths through transparent wiring.
@@ -869,24 +870,26 @@ template from waiving anything. See
 
 #### Declarations
 
-For `--declare`, see
-[`waiver-baselines.md`](waiver-baselines.md#cdc-declaration-format---declare).
-In short: each entry needs an `id`, a `kind` (`quasi-static`,
-`async-input` or `protocol-assumed`), at least one selector (`signal`
-matched against the source only, `pattern` against either endpoint, or
-`crossing`), and a non-empty `reason`; unknown keys and kinds are
-errors. A declaration downgrades only a matching asynchronous
-VIOLATION/CAUTION to INFO, on the designer's declared intent rather
-than structural evidence, and the crossing carries a `declaration`
-object saying so. Divided/related crossings are not downgraded (the
-declaration does not prove phase, setup or hold), already-INFO
-crossings are untouched, and a waiver on the same crossing wins.
-Declarations that match no eligible crossing are warned about and
-listed in `unused_declarations`. An open asynchronous finding's
-recommendation names the kind that would apply if the intent holds --
-conditional guidance, not a suggestion to declare -- and otherwise
-asks for a synchronizer. In `svlens all`, pass declarations with
-`--cdc-declare`.
+Pass one YAML file to `--declare` (`--cdc-declare` in `svlens all`).
+Each entry in `declarations` needs a unique `id`, a `kind` and a non-empty
+`reason`. Unknown keys or kinds are errors. See the
+[format and examples](waiver-baselines.md#cdc-declaration-format---declare).
+
+* Signal intent (`quasi-static`, `async-input`, `protocol-assumed`) needs
+  a selector. Use `signal` for the source, `pattern` for either endpoint
+  or `crossing` for a directed path. A matching asynchronous VIOLATION or
+  CAUTION becomes INFO with a `declaration` recording the designer's intent.
+  An explicit waiver takes precedence. Open findings suggest a kind only
+  if the stated assumption holds. Stale entries warn on stderr and appear
+  in `unused_declarations`.
+* [`divided-clock`](waiver-baselines.md#divided-clock-phase) matches a divided
+  CAUTION before waivers by the exact canonical `source_domain`, `dest_domain`,
+  `source_edge` and `dest_edge` in the report. Each edge is `posedge` or
+  `negedge`. The `clock_phase` annotation records `offset_ps` as reference
+  capture time minus reference launch time in signed integer picoseconds.
+  svlens neither infers offsets nor reduces them modulo a period. Severity
+  and `--strict` behavior stay unchanged. Stale entries warn on stderr and
+  appear separately in `unused_clock_phases`.
 
 ### Scope
 

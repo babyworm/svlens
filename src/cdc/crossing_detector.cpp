@@ -271,17 +271,13 @@ void CrossingDetector::analyze() {
             report.sdc_max_delay_datapath_only = declaredMaxDelay->datapath_only;
         }
 
-        // A multicycle path relaxes which STA edges are checked; it does
-        // not synchronize anything. Record the declared setup/hold pair
-        // for this clock pair as context (a setup and a hold declaration
-        // together are the normal form, not a conflict), without ever
-        // changing the category below. Two declarations of the same kind,
-        // or a clock name resolving to multiple sources, is ambiguous and
-        // no cycle count is selected -- same policy as set_max_delay.
+        // Keep the STA reference of each check independently. A duplicate
+        // kind or ambiguous clock name invalidates the entire pair.
         for (const auto& constraint : multicycle_paths_) {
             if (!report.source_domain->source || !report.dest_domain->source ||
                 constraint.from != report.source_domain->source->name ||
-                constraint.to != report.dest_domain->source->name || constraint.cycles <= 0)
+                constraint.to != report.dest_domain->source->name || constraint.cycles < 0 ||
+                (constraint.cycles == 0 && !constraint.hold))
                 continue;
             const auto* from = names.at(constraint.from);
             const auto* to = names.at(constraint.to);
@@ -289,6 +285,8 @@ void CrossingDetector::analyze() {
                 report.sdc_multicycle_ambiguous = true;
                 report.sdc_multicycle_setup_cycles.reset();
                 report.sdc_multicycle_hold_cycles.reset();
+                report.sdc_multicycle_setup_start.reset();
+                report.sdc_multicycle_hold_start.reset();
                 report.sdc_multicycle_start_referenced = false;
             };
             if (!from || !to) {
@@ -298,12 +296,15 @@ void CrossingDetector::analyze() {
             if (from != report.source_domain->source || to != report.dest_domain->source)
                 continue;
             auto& slot = constraint.hold ? report.sdc_multicycle_hold_cycles : report.sdc_multicycle_setup_cycles;
-            if (slot) {
+            if (slot || (constraint.start && constraint.end)) {
                 markAmbiguous();
                 break;
             }
             slot = constraint.cycles;
-            report.sdc_multicycle_start_referenced = report.sdc_multicycle_start_referenced || constraint.start;
+            auto& reference = constraint.hold ? report.sdc_multicycle_hold_start : report.sdc_multicycle_setup_start;
+            if (constraint.start || constraint.end)
+                reference = constraint.start;
+            report.sdc_multicycle_start_referenced |= constraint.start;
         }
 
         if (isIsochronousHandshakePair(edge)) {
@@ -493,26 +494,26 @@ void CrossingDetector::analyze() {
         }
         if (report.sdc_multicycle_setup_cycles || report.sdc_multicycle_hold_cycles) {
             report.rationale += " A declared SDC multicycle path (";
-            bool first = true;
-            if (report.sdc_multicycle_setup_cycles) {
-                report.rationale += "setup " + std::to_string(*report.sdc_multicycle_setup_cycles) +
-                                    (*report.sdc_multicycle_setup_cycles == 1 ? " cycle" : " cycles");
-                first = false;
-            }
-            if (report.sdc_multicycle_hold_cycles) {
-                report.rationale += std::string(first ? "" : ", ") + "hold " +
-                                    std::to_string(*report.sdc_multicycle_hold_cycles) +
-                                    (*report.sdc_multicycle_hold_cycles == 1 ? " cycle" : " cycles");
-            }
-            if (report.sdc_multicycle_start_referenced)
-                report.rationale += ", start-referenced";
-            report.rationale += ") relaxes STA capture edges; it does not establish synchronization or CDC "
-                                "safety. Verify the source data stays stable for the declared window and the "
-                                "hold relationship in STA.";
+            auto describe = [&](const char* kind, int cycles, std::optional<bool> start) {
+                report.rationale += kind;
+                report.rationale += std::to_string(cycles) + (cycles == 1 ? " cycle" : " cycles");
+                if (start.has_value())
+                    report.rationale += *start ? " -start" : " -end";
+                else
+                    report.rationale += " (reference unspecified)";
+            };
+            if (report.sdc_multicycle_setup_cycles)
+                describe("setup ", *report.sdc_multicycle_setup_cycles, report.sdc_multicycle_setup_start);
+            if (report.sdc_multicycle_setup_cycles && report.sdc_multicycle_hold_cycles)
+                report.rationale += ", ";
+            if (report.sdc_multicycle_hold_cycles)
+                describe("hold ", *report.sdc_multicycle_hold_cycles, report.sdc_multicycle_hold_start);
+            report.rationale += ") specifies timing intent. It does not establish synchronization or CDC safety. "
+                                "Verify data stability and check the setup and hold edges in STA.";
             report.recommendation += ". Review the SDC multicycle path independently of CDC classification";
         } else if (report.sdc_multicycle_ambiguous) {
-            report.rationale += " Multiple SDC multicycle-path constraints match this clock pair; "
-                                "the active timing requirement is unresolved.";
+            report.rationale += " A clock name or SDC multicycle declaration is ambiguous for this clock pair. "
+                                "The active timing requirement is unresolved.";
         }
 
         crossings_.push_back(std::move(report));

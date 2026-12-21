@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sv-cdccheck/declaration.h"
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -17,6 +18,10 @@ namespace sv_cdccheck {
 
 // ─── Clock edge ───
 enum class Edge { Posedge, Negedge };
+
+inline const char* edgeName(Edge edge) {
+    return edge == Edge::Posedge ? "posedge" : "negedge";
+}
 
 // ─── Clock Source: the physical origin of a clock ───
 struct ClockSource {
@@ -469,6 +474,10 @@ struct CrossingReport {
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
     std::optional<FifoStructure> fifo_structure;                // recognized async-FIFO structure membership
     std::vector<std::string> fifo_review; // Local protocol concerns on an unresolved storage crossing
+    // Preserve explicit -start / -end independently. Missing options stay unspecified.
+    std::optional<bool> sdc_multicycle_setup_start;
+    std::optional<bool> sdc_multicycle_hold_start;
+    std::shared_ptr<const ClockPhase> clock_phase;
 };
 
 // ─── Clock Database: owns all clock-related objects ───
@@ -525,6 +534,8 @@ struct ClockDatabase {
     bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
     bool sameGateOrigin(const FFNode& launch, const FFNode& capture) const;
     bool sameFifoReadClock(const FFNode& pointer, const FFNode& capture) const;
+    std::string relationshipFor(const CrossingReport& crossing) const;
+    bool isDividedCaution(const CrossingReport& crossing) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,
                                                                 const ClockDomain* b) const;
@@ -557,6 +568,7 @@ struct AnalysisResult {
     const slang::SourceManager* sourceManager = nullptr;
     // Populated only by extended CDC runs, including designs with no ports.
     std::optional<StructuralSummary> structural;
+    std::vector<ClockPhase> unused_clock_phases;
 
     [[nodiscard]] int violation_count() const;
     [[nodiscard]] int caution_count() const;

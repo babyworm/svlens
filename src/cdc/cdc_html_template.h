@@ -62,12 +62,15 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   .detail { padding: 18px; min-height: 210px; }
   .detail h3 { margin: 0 0 12px; color: #bed6fa; font-size: 15px; }
   .meta { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 15px; }
-  .meta span { background: #263958; padding: 4px 8px; border-radius: 5px; color: #c5d1e0; }
+  .meta span { background: #263958; padding: 4px 8px; border-radius: 5px; color: #c5d1e0; overflow-wrap: anywhere; }
   .trace { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 15px; }
   .trace .node { background: #263d5f; border: 1px solid #3d6389; color: #d4e9ff;
                  border-radius: 6px; padding: 7px 10px; overflow-wrap: anywhere; }
   .trace .arrow { color: var(--pink); font-weight: 800; }
   .detail p { color: #c5cfdd; margin: 7px 0; }
+  .timing { overflow-wrap: anywhere; }
+  #timing-review { color: #ffd6a3; }
+  #unused-phases li { padding: 5px 18px 5px 0; }
   .empty { color: var(--muted); padding: 18px; }
   @media (max-width: 900px) { .stats { grid-template-columns: repeat(2, 1fr); }
     .workspace { grid-template-columns: 1fr; } }
@@ -91,7 +94,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       <select id="module-filter"><option value="">All modules</option></select>
       <label for="category-filter">Category</label>
       <select id="category-filter"><option value="">All categories</option></select>
-      <label for="search-input">Signal or rule</label>
+      <label for="search-input">Signal, rule or timing</label>
       <input id="search-input" type="search" placeholder="Filter crossings...">
       <p class="hint">Select a crossing to inspect its signal trace, clock relationship, and recommendation.</p>
     </div></aside>
@@ -104,7 +107,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
         <h3 id="detail-title">Select a crossing</h3>
         <div class="meta" id="detail-meta"></div>
         <div class="trace" id="trace-path"></div>
+        <p class="timing" id="detail-phase"></p>
+        <p class="timing" id="timing-review"></p>
         <p id="detail-rationale"></p><p id="detail-recommendation"></p>
+      </section>
+      <section class="panel timing" id="unused-phases" hidden>
+        <h2>Unused divided-clock declarations</h2>
+        <ul id="unused-phase-list"></ul>
       </section>
     </div>
   </div>
@@ -112,7 +121,14 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
 <script id="report-data" type="application/json">{{JSON_DATA}}</script>
 <script>
 (() => {
-  const report = JSON.parse(document.getElementById('report-data').textContent);
+  const raw = document.getElementById('report-data').textContent;
+  // An int64 offset may exceed JavaScript's exact integer range.
+  function exactOffset(key, value, context) {
+    if (key === 'offset_ps' && typeof value === 'number' && !Number.isSafeInteger(value))
+      return context?.source ?? null;
+    return value;
+  }
+  const report = JSON.parse(raw, /"offset_ps"\s*:\s*-?\d{16}/.test(raw) ? exactOffset : undefined);
   const crossings = report.crossings || [];
   const $ = id => document.getElementById(id);
   const moduleOf = value => {
@@ -138,19 +154,46 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   $('stat-domains').textContent = (report.domains || []).length;
   $('crossing-count').textContent = crossings.length + ' crossings';
 
+  function clockPair(item) {
+    const phase = item.clock_phase;
+    const clock = (domain, edge) => (domain || '?') + (edge ? ' (' + edge + ')' : '');
+    const source = clock(item.source_domain || phase?.source_domain, item.source_edge || phase?.source_edge);
+    const dest = clock(item.dest_domain || phase?.dest_domain, item.dest_edge || phase?.dest_edge);
+    return source + ' → ' + dest;
+  }
+  function phaseText(phase) {
+    const offset = phase.offset_ps == null ? 'See JSON for exact offset' : phase.offset_ps + ' ps';
+    return [phase.id, offset, phase.reason, phase.owner, phase.date].filter(Boolean).join(' · ');
+  }
+  for (const phase of report.unused_clock_phases || []) {
+    const item = document.createElement('li');
+    item.textContent = clockPair(phase) + ' · ' + phaseText(phase);
+    $('unused-phase-list').append(item);
+    $('unused-phases').hidden = false;
+  }
+
   let selectedId = null;
   function showDetail(crossing) {
     selectedId = crossing.id;
     $('detail-title').textContent = crossing.id + ' · ' + crossing.category;
     const meta = $('detail-meta');
     meta.replaceChildren();
-    for (const item of [crossing.rule, crossing.sync_type,
-                         (crossing.source_domain || '?') + ' → ' + (crossing.dest_domain || '?'),
-                         crossing.relationship].filter(Boolean)) {
+    const items = [crossing.rule, crossing.sync_type, clockPair(crossing), crossing.relationship];
+    for (const [check, cycles, reference] of [
+      ['setup', crossing.sdc_multicycle_setup_cycles, crossing.sdc_multicycle_setup_reference],
+      ['hold', crossing.sdc_multicycle_hold_cycles, crossing.sdc_multicycle_hold_reference]
+    ]) {
+      if (cycles != null)
+        items.push('Multicycle ' + check + ' ' + cycles + (reference ? ' (' + reference + ')' : ''));
+    }
+    for (const item of items.filter(Boolean)) {
       const span = document.createElement('span');
       span.textContent = item;
       meta.append(span);
     }
+    $('detail-phase').textContent = crossing.clock_phase ? 'Declared phase · ' + phaseText(crossing.clock_phase) : '';
+    $('timing-review').textContent = crossing.timing_review?.length
+      ? 'Timing review · ' + crossing.timing_review.join(' · ') : '';
     const trace = $('trace-path');
     trace.replaceChildren();
     const points = [crossing.source, ...(crossing.path || []), crossing.dest].filter(Boolean);
@@ -179,11 +222,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       const inModule = !module || [c.source, c.dest].some(path =>
         String(path || '').startsWith(module + '.'));
       const inCategory = !category || c.category === category;
-      const inSearch = !query || [c.source, c.dest, c.rule, c.id]
+      const inSearch = !query || [c.source, c.dest, c.rule, c.id, c.source_domain, c.dest_domain,
+                                  c.clock_phase?.id, ...(c.timing_review || [])]
         .some(value => String(value || '').toLowerCase().includes(query));
       return inModule && inCategory && inSearch;
     });
     $('stat-visible').textContent = visible.length;
+    $('trace-panel').hidden = !visible.length;
     const list = $('crossing-list');
     list.replaceChildren();
     for (const c of visible) {

@@ -194,5 +194,123 @@ endmodule
         self.violation("logic m; always_comb begin m=src; m=m & d; end " + FF + "q<=m;")
 
 
+class TimingCDC(unittest.TestCase):
+    def check_timing(self, constraints=(), phase="", waived=False, asynchronous=False, falling=False):
+        case = "95_multicycle_missing_sync" if asynchronous else "92_neg_declared_divided_clock"
+        fixture = Path(__file__).parent / "cdc/basic" / case
+        with tempfile.TemporaryDirectory() as tmp:
+            top = case[3:]
+            rtl = fixture.with_suffix(".sv").read_text()
+            if falling:
+                rtl = rtl.replace("posedge clk_gated_b", "negedge clk_gated_b")
+            Path(tmp, "top.sv").write_text(rtl)
+            sdc = fixture.with_suffix(".sdc").read_text()
+            for option in constraints:
+                sdc += f"\n{option} -from [get_clocks clk_gated_a] -to [get_clocks clk_gated_b]\n"
+            Path(tmp, "case.sdc").write_text(sdc)
+            args = [BINARY, "cdc", "top.sv", "--top", top, "--strict", "--sdc", "case.sdc",
+                    "--format", "all", "-o", "out", "-q"]
+            if phase:
+                Path(tmp, "decl.yaml").write_text("declarations:\n" + phase)
+                args.extend(["--declare", "decl.yaml"])
+            if waived:
+                Path(tmp, "waive.yaml").write_text("waivers:\n  - id: W\n    pattern: '*.q_a'\n    reason: test\n")
+                args.extend(["--waiver", "waive.yaml"])
+            proc = subprocess.run(args, cwd=tmp, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0 if waived else 1, proc.stderr)
+            report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+            self.assertEqual(len(report["crossings"]), 1)
+            row = report["crossings"][0]
+            category = "WAIVED" if waived else "VIOLATION" if asynchronous else "CAUTION"
+            self.assertEqual(row["category"], category)
+            self.assertEqual(bool(report["unused_clock_phases"]), "matched no unique divided" in proc.stderr)
+            self.assertFalse(report["unused_declarations"])
+            self.assertEqual(sum(p["cautions"] for p in report["divided_clock_pairs"]), int(category == "CAUTION"))
+            self.md = Path(tmp, "out/cdc_report.md").read_text()
+            self.report = report
+            return row
+
+    phase = """  - id: CLK1
+    kind: divided-clock
+    source_domain: clk_gated_a
+    dest_domain: clk_gated_b
+    source_edge: posedge
+    dest_edge: posedge
+    offset_ps: -25
+    reason: 'illustrative | waveform'
+    owner: STA
+"""
+
+    def test_phase_direction_edge_and_waiver(self):
+        reverse = self.phase.replace("CLK1", "REV").replace("gated_a", "gated_c").replace(
+            "gated_b", "gated_a").replace("gated_c", "gated_b")
+        neg = self.phase.replace("CLK1", "NEG").replace("dest_edge: posedge", "dest_edge: negedge")
+        row = self.check_timing(phase=reverse + neg)
+        self.assertEqual(row["timing_review"], ["phase_missing"])
+        self.assertNotIn("clock_phase", row)
+        self.assertEqual([p["id"] for p in self.report["unused_clock_phases"]], ["REV", "NEG"])
+        row = self.check_timing(phase=self.phase + neg)
+        self.assertEqual(row["clock_phase"]["offset_ps"], -25)
+        self.assertEqual(row["clock_phase"]["owner"], "STA")
+        self.assertEqual(row["timing_review"], ["phase_declared"])
+        self.assertIn(r"illustrative \| waveform", self.md)
+        self.assertEqual(self.report["divided_clock_pairs"][0]["phase_id"], "CLK1")
+        row = self.check_timing(phase=neg.replace("clk_gated_b", "sdc_gen_clk_gated_b").replace("-25", "+0"),
+                                falling=True)
+        self.assertEqual((row["source_edge"], row["dest_edge"]), ("posedge", "negedge"))
+        self.assertEqual(row["clock_phase"]["offset_ps"], 0)
+        row = self.check_timing(phase=self.phase, waived=True)
+        self.assertEqual(row["clock_phase"]["id"], "CLK1")
+        self.assertFalse(self.report["unused_clock_phases"])
+
+    def test_opaque_reqack_uses_the_reported_clock_relationship(self):
+        fixture = Path(__file__).parent.resolve() / "cdc/basic/named_reqack_primitive.sv"
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "case.sdc").write_text(
+                "create_clock -name clk_a -period 10 [get_ports clk_a]\n"
+                "create_generated_clock -name clk_b -source [get_ports clk_a] -divide_by 2 [get_ports clk_b]\n")
+            Path(tmp, "decl.yaml").write_text("declarations:\n" + self.phase.replace("gated_", ""))
+            proc = subprocess.run([BINARY, "cdc", fixture, "--top", "named_reqack_top", "--strict",
+                                   "--sdc", "case.sdc", "--declare", "decl.yaml", "--format", "json",
+                                   "-o", "out", "-q"], cwd=tmp, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+        self.assertEqual([p["cautions"] for p in report["divided_clock_pairs"]], [1, 1])
+        self.assertEqual([p["phase_id"] for p in report["divided_clock_pairs"]], ["CLK1", None])
+        self.assertFalse(report["unused_clock_phases"])
+        for row in report["crossings"]:
+            self.assertEqual(row["relationship"], "divided")
+            self.assertEqual((row["source_edge"], row["dest_edge"]), ("posedge", "posedge"))
+            self.assertEqual("clock_phase" in row, row["source_domain"] == "clk_a")
+
+    def test_mcp_context(self):
+        setup = "set_multicycle_path 2 -setup -start"
+        hold = "set_multicycle_path 0 -hold -end"
+        row = self.check_timing([setup, hold], self.phase)
+        self.assertEqual(row["sdc_multicycle_hold_cycles"], 0)
+        self.assertEqual(row["sdc_multicycle_setup_reference"], "start")
+        self.assertEqual(row["sdc_multicycle_hold_reference"], "end")
+        self.assertEqual(row["timing_review"], ["phase_declared", "mcp_mixed_references"])
+        self.assertIn("hold 0 cycles (-end)", self.md)
+        row = self.check_timing([setup, "set_false_path", "set_max_delay 5"])
+        self.assertEqual(row["timing_review"], ["phase_missing", "mcp_setup_only",
+                                                "mcp_false_path_overlap", "mcp_max_delay_overlap"])
+        self.assertIn("mcp_hold_only", self.check_timing([hold])["timing_review"])
+        row = self.check_timing([setup, setup, hold])
+        self.assertIn("mcp_ambiguous", row["timing_review"])
+        self.assertIsNone(row.get("sdc_multicycle_setup_reference"))
+        self.assertIsNone(row.get("sdc_multicycle_hold_reference"))
+        row = self.check_timing([setup, hold.replace("-end", "-start")])
+        self.assertIn("mcp_check_edges", row["timing_review"])
+
+    def test_async_rejects_phase_and_retains_violation(self):
+        row = self.check_timing(phase=self.phase.replace("gated_", ""), asynchronous=True)
+        self.assertNotIn("clock_phase", row)
+        self.assertEqual(len(self.report["unused_clock_phases"]), 1)
+        self.assertEqual(row["sdc_multicycle_setup_reference"], "unspecified")
+        self.assertEqual(row["sdc_multicycle_hold_reference"], "unspecified")
+        self.assertEqual(row["timing_review"], ["mcp_reference_unspecified", "mcp_asynchronous"])
+
+
 if __name__ == "__main__":
     unittest.main()

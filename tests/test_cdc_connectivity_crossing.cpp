@@ -249,6 +249,10 @@ TEST_CASE("CDC CrossingDetector: declared multicycle path is context, not CDC sa
     CHECK(crossings[0].category == ViolationCategory::Violation);
     CHECK(crossings[0].sdc_multicycle_setup_cycles == 2);
     CHECK(crossings[0].sdc_multicycle_hold_cycles == 1);
+    // Legacy five-field aggregates with start=false leave the reference unspecified.
+    CHECK_FALSE(crossings[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(crossings[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(crossings[0].sdc_multicycle_start_referenced);
     CHECK_FALSE(crossings[0].sdc_multicycle_ambiguous);
     CHECK(crossings[0].rationale.find("multicycle") != std::string::npos);
     CHECK(crossings[0].rationale.find("does not establish synchronization") != std::string::npos);
@@ -256,15 +260,63 @@ TEST_CASE("CDC CrossingDetector: declared multicycle path is context, not CDC sa
     CHECK_FALSE(crossings[1].sdc_multicycle_setup_cycles);
     CHECK_FALSE(crossings[1].sdc_multicycle_hold_cycles);
 
+    CrossingDetector mixed(edges, db);
+    mixed.setMulticyclePaths(
+        {{0, "clk_a", "clk_b", true, true}, {1, "clk_a", "clk_b", false, false, true}, {2, "clk_b", "clk_a"}});
+    mixed.analyze();
+    const auto references = mixed.getCrossings();
+    REQUIRE(references.size() == 2);
+    CHECK(references[0].category == ViolationCategory::Violation);
+    CHECK(references[0].sdc_multicycle_setup_start == false);
+    CHECK(references[0].sdc_multicycle_hold_start == true);
+    CHECK(references[0].sdc_multicycle_hold_cycles == 0);
+    CHECK(references[0].sdc_multicycle_start_referenced);
+    CHECK_FALSE(references[0].sdc_multicycle_ambiguous);
+    CHECK(references[0].rationale.find("setup 1 cycle -end, hold 0 cycles -start") != std::string::npos);
+    CHECK(references[1].sdc_multicycle_setup_cycles == 2);
+    CHECK_FALSE(references[1].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(references[1].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(references[1].sdc_multicycle_start_referenced);
+    CHECK(references[1].rationale.find("reference unspecified") != std::string::npos);
+
     // Two setup declarations for one pair conflict: no count is selected.
     CrossingDetector ambiguous(edges, db);
-    ambiguous.setMulticyclePaths({{2, "clk_a", "clk_b", false, false}, {3, "clk_a", "clk_b", false, false}});
+    ambiguous.setMulticyclePaths(
+        {{2, "clk_a", "clk_b", false, true}, {0, "clk_a", "clk_b", true, false}, {3, "clk_a", "clk_b", false, false}});
     ambiguous.analyze();
     const auto ambiguousCrossings = ambiguous.getCrossings();
     REQUIRE(ambiguousCrossings.size() == 2);
     CHECK(ambiguousCrossings[0].category == ViolationCategory::Violation);
     CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_setup_cycles);
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_hold_cycles);
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_start_referenced);
     CHECK(ambiguousCrossings[0].sdc_multicycle_ambiguous);
+
+    // A zero hold still occupies its slot. A second hold conflicts.
+    CrossingDetector duplicateHold(edges, db);
+    duplicateHold.setMulticyclePaths({{0, "clk_a", "clk_b", true, true}, {1, "clk_a", "clk_b", true, false}});
+    duplicateHold.analyze();
+    const auto holds = duplicateHold.getCrossings();
+    REQUIRE(holds.size() == 2);
+    CHECK(holds[0].sdc_multicycle_ambiguous);
+    CHECK_FALSE(holds[0].sdc_multicycle_hold_cycles.has_value());
+    CHECK_FALSE(holds[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(holds[0].sdc_multicycle_start_referenced);
+
+    // Callers constructing paths directly can supply contradictory reference flags.
+    CrossingDetector conflicting(edges, db);
+    conflicting.setMulticyclePaths({{2, "clk_a", "clk_b", false, true}, {0, "clk_a", "clk_b", true, true, true}});
+    conflicting.analyze();
+    const auto conflicts = conflicting.getCrossings();
+    REQUIRE(conflicts.size() == 2);
+    CHECK(conflicts[0].sdc_multicycle_ambiguous);
+    CHECK_FALSE(conflicts[0].sdc_multicycle_setup_cycles.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_hold_cycles.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_start_referenced);
 
     // A clock name resolving to multiple sources is likewise ambiguous.
     auto duplicateA = std::make_unique<ClockSource>();

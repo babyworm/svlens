@@ -203,6 +203,7 @@ TEST_CASE("SDC: multicycle parser keeps setup/hold clock-pair declarations", "[c
     CHECK(constraints.multicycle_paths[0].cycles == 2);
     CHECK_FALSE(constraints.multicycle_paths[0].hold);
     CHECK_FALSE(constraints.multicycle_paths[0].start);
+    CHECK_FALSE(constraints.multicycle_paths[0].end);
     CHECK(constraints.multicycle_paths[0].from == "clkA");
     CHECK(constraints.multicycle_paths[0].to == "clkB");
     CHECK(constraints.multicycle_paths[1].cycles == 1);
@@ -211,8 +212,33 @@ TEST_CASE("SDC: multicycle parser keeps setup/hold clock-pair declarations", "[c
     CHECK(constraints.multicycle_paths[2].cycles == 3);
     CHECK_FALSE(constraints.multicycle_paths[2].hold);
     CHECK(constraints.multicycle_paths[2].start);
+    CHECK_FALSE(constraints.multicycle_paths[2].end);
     CHECK(constraints.skipped_multicycle_paths == 0);
     CHECK(constraints.warnings.empty());
+}
+
+TEST_CASE("SDC: multicycle reference and zero hold are independent of option order", "[cdc][sdc][multicycle]") {
+    const auto path = writeTempSdc("set_multicycle_path 0 -hold -end -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path -start -hold 0 -from [get_clocks b] -to [get_clocks a]\n"
+                                   "set_multicycle_path -setup 1 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 0 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path -hold -1 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 2 -end -start -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 2 -end -end -from [get_clocks a] -to [get_clocks b]\n");
+    const auto sdc = SdcParser::parse(path);
+    fs::remove(path);
+    REQUIRE(sdc.multicycle_paths.size() == 3);
+    CHECK(sdc.skipped_multicycle_paths == 4);
+    CHECK(sdc.multicycle_paths[0].hold);
+    CHECK(sdc.multicycle_paths[0].cycles == 0);
+    CHECK_FALSE(sdc.multicycle_paths[0].start);
+    CHECK(sdc.multicycle_paths[0].end);
+    CHECK(sdc.multicycle_paths[1].hold);
+    CHECK(sdc.multicycle_paths[1].cycles == 0);
+    CHECK(sdc.multicycle_paths[1].start);
+    CHECK_FALSE(sdc.multicycle_paths[1].end);
+    CHECK_FALSE(sdc.multicycle_paths[2].start);
+    CHECK_FALSE(sdc.multicycle_paths[2].end);
 }
 
 TEST_CASE("SDC: multicycle parser rejects non-clock or malformed declarations", "[cdc][sdc][multicycle]") {

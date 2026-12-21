@@ -31,6 +31,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -368,7 +369,49 @@ bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
            sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0 && sdc.skipped_multicycle_paths == 0;
 }
 
-// A declaration (--declare) states intent structure cannot prove, so it
+// Resolve exact name/edge pairs against this design. Ambiguous names never
+// select a clock, even if only one of the candidates has an open finding.
+void applyClockPhases(const std::vector<sv_cdccheck::ClockPhase>& phases, const std::string& file,
+                      const sv_cdccheck::ClockDatabase& db, std::vector<sv_cdccheck::CrossingReport>& crossings,
+                      std::vector<sv_cdccheck::ClockPhase>& unused) {
+    if (phases.empty())
+        return;
+    using Domain = const sv_cdccheck::ClockDomain*;
+    std::map<std::pair<std::string_view, std::string_view>, Domain> domains;
+    for (const auto& d : db.domains) {
+        auto [it, unique] = domains.try_emplace({d->canonical_name, edgeName(d->edge)}, d.get());
+        if (!unique)
+            it->second = nullptr;
+    }
+    std::map<std::pair<Domain, Domain>, size_t> byPair;
+    for (size_t i = 0; i < phases.size(); ++i) {
+        const auto& p = phases[i];
+        const auto from = domains.find({p.source_domain, p.source_edge});
+        const auto to = domains.find({p.dest_domain, p.dest_edge});
+        if (from != domains.end() && to != domains.end() && from->second && to->second)
+            byPair.emplace(std::make_pair(from->second, to->second), i);
+    }
+    std::vector<std::shared_ptr<const sv_cdccheck::ClockPhase>> used(phases.size());
+    for (auto& c : crossings) {
+        if (!db.isDividedCaution(c))
+            continue;
+        if (auto it = byPair.find({c.source_domain, c.dest_domain}); it != byPair.end()) {
+            auto& phase = used[it->second];
+            if (!phase)
+                phase = std::make_shared<const sv_cdccheck::ClockPhase>(phases[it->second]);
+            c.clock_phase = phase;
+        }
+    }
+    for (size_t i = 0; i < phases.size(); ++i) {
+        if (!used[i]) {
+            unused.push_back(phases[i]);
+            std::cerr << "svlens cdc: warning: --declare '" << file << "': phase " << phases[i].id
+                      << " matched no unique divided CAUTION crossing; check clock direction and sampling edges\n";
+        }
+    }
+}
+
+// A signal declaration (--declare) states intent structure cannot prove, so it
 // applies only where that intent is the missing evidence: an asynchronous
 // VIOLATION/CAUTION. Divided/related crossings stay CAUTION because a
 // quasi-static or protocol declaration does not prove phase, setup or
@@ -378,12 +421,7 @@ bool declarationEligible(const sv_cdccheck::CrossingReport& c, const sv_cdccheck
     if (c.category != sv_cdccheck::ViolationCategory::Violation &&
         c.category != sv_cdccheck::ViolationCategory::Caution)
         return false;
-    if (!c.relationship.empty())
-        return c.relationship == "asynchronous";
-    if (!c.source_domain || !c.dest_domain)
-        return false;
-    const auto relationship = clockDb.relationshipBetween(c.source_domain, c.dest_domain);
-    return !relationship || *relationship == sv_cdccheck::DomainRelationship::Type::Asynchronous;
+    return clockDb.relationshipFor(c) == "asynchronous";
 }
 
 // Which declaration kind to name in the guidance on an open asynchronous
@@ -765,8 +803,10 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (opts.verbose && !opts.waiverFile.empty())
         std::cout << "  Waivers loaded: " << waivers.size() << "\n";
     const auto& declarations = inputs.declarations.getDeclarations();
+    const auto& phases = inputs.declarations.getClockPhases();
     if (opts.verbose && !opts.declareFile.empty())
-        std::cout << "  Declarations loaded: " << declarations.size() << "\n";
+        std::cout << "  Declarations loaded: " << declarations.size() + phases.size() << "\n";
+    applyClockPhases(phases, opts.declareFile, clockDb, crossings, result.unused_clock_phases);
     std::vector<bool> waiverUsed(waivers.size(), false);
     std::vector<bool> declarationUsed(declarations.size(), false);
     svlens::InlineWaiver inlineWaiver;

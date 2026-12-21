@@ -57,11 +57,11 @@ std::optional<double> parsePositiveNumber(const std::string& text, bool allowZer
     }
 }
 
-std::optional<int> parsePositiveInt(const std::string& text) {
+std::optional<int> parsePositiveInt(const std::string& text, bool allowZero = false) {
     try {
         size_t parsed = 0;
         const int value = std::stoi(text, &parsed);
-        if (parsed != text.size() || value <= 0)
+        if (parsed != text.size() || value < 0 || (!allowZero && value == 0))
             return std::nullopt;
         return value;
     } catch (const std::exception&) {
@@ -687,7 +687,6 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
     bool haveFrom = false;
     bool haveTo = false;
     bool haveKind = false;
-    bool haveReference = false;
     auto clockName = [&](const std::string& selector) -> std::optional<std::string> {
         if (!isSelector(selector, "[get_clocks"))
             return std::nullopt;
@@ -719,14 +718,15 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
             mp.hold = tokens[i] == "-hold";
             haveKind = true;
         } else if (tokens[i] == "-start" || tokens[i] == "-end") {
-            if (haveReference)
+            if (mp.start || mp.end)
                 return std::nullopt;
             mp.start = tokens[i] == "-start";
-            haveReference = true;
+            mp.end = tokens[i] == "-end";
         } else if (!tokens[i].empty() && tokens[i].front() != '-') {
             if (haveCycles)
                 return std::nullopt;
-            auto cycles = parsePositiveInt(tokens[i]);
+            // -hold can follow its cycle count. Validate zero after all options.
+            auto cycles = parsePositiveInt(tokens[i], /*allowZero=*/true);
             if (!cycles)
                 return std::nullopt;
             mp.cycles = *cycles;
@@ -735,7 +735,7 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
             return std::nullopt;
         }
     }
-    if (!haveCycles || !haveFrom || !haveTo)
+    if (!haveCycles || !haveFrom || !haveTo || (mp.cycles == 0 && !mp.hold))
         return std::nullopt;
     return mp;
 }

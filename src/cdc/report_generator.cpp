@@ -530,13 +530,23 @@ ReportGenerator::ReportGenerator(const AnalysisResult& result, bool includeSvaId
     : result_(result), includeSvaIds_(includeSvaIds) {}
 
 std::string ReportGenerator::relationshipFor(const CrossingReport& crossing) const {
+    return result_.clock_db.relationshipFor(crossing);
+}
+
+bool ClockDatabase::isDividedCaution(const CrossingReport& c) const {
+    const auto category = c.waiver ? c.waiver->original_category : c.category;
+    return category == ViolationCategory::Caution && c.source_domain && c.dest_domain &&
+           relationshipFor(c) == "divided";
+}
+
+std::string ClockDatabase::relationshipFor(const CrossingReport& crossing) const {
     if (!crossing.relationship.empty())
         return crossing.relationship;
     // Records built outside the pair detector (reset, req/ack, clock-mux rules)
     // still get a value: the domain-pair relationship when both ends are known.
     if (!crossing.source_domain || !crossing.dest_domain)
         return "not_applicable";
-    if (auto relationship = result_.clock_db.relationshipBetween(crossing.source_domain, crossing.dest_domain))
+    if (auto relationship = relationshipBetween(crossing.source_domain, crossing.dest_domain))
         return relationshipToString(*relationship);
     return "asynchronous";
 }
@@ -662,6 +672,72 @@ static bool finishWrite(std::ofstream& out) {
     return out.good();
 }
 
+namespace {
+struct DividedPair {
+    const CrossingReport* example;
+    size_t cautions;
+};
+
+std::vector<DividedPair> dividedPairs(const AnalysisResult& result) {
+    std::map<std::array<std::string_view, 4>, DividedPair> groups;
+    for (const auto& c : result.crossings) {
+        if (c.category != ViolationCategory::Caution || !result.clock_db.isDividedCaution(c))
+            continue;
+        auto& group = groups[{c.source_domain->canonical_name, c.dest_domain->canonical_name,
+                              edgeName(c.source_domain->edge), edgeName(c.dest_domain->edge)}];
+        group.example = &c;
+        ++group.cautions;
+    }
+    std::vector<DividedPair> pairs;
+    for (const auto& [_, group] : groups)
+        pairs.push_back(group);
+    std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.cautions > b.cautions; });
+    return pairs;
+}
+
+const char* mcpReference(std::optional<bool> start) {
+    return !start ? "unspecified" : *start ? "start" : "end";
+}
+
+// Describe what STA needs to resolve. Even a fully specified exception
+// supplies neither measured delays nor a proof of capture enable behavior.
+std::vector<std::string_view> timingReview(const CrossingReport& c, const ClockDatabase& db) {
+    std::vector<std::string_view> review;
+    if (db.isDividedCaution(c))
+        review.push_back(c.clock_phase ? "phase_declared" : "phase_missing");
+    if (c.sdc_multicycle_ambiguous)
+        review.push_back("mcp_ambiguous");
+    else if (!c.sdc_multicycle_setup_cycles && !c.sdc_multicycle_hold_cycles)
+        return review;
+    else if (!c.sdc_multicycle_hold_cycles)
+        review.push_back("mcp_setup_only");
+    else if (!c.sdc_multicycle_setup_cycles)
+        review.push_back("mcp_hold_only");
+    else if (!c.sdc_multicycle_setup_start || !c.sdc_multicycle_hold_start)
+        review.push_back("mcp_reference_unspecified");
+    else if (c.sdc_multicycle_setup_start != c.sdc_multicycle_hold_start)
+        review.push_back("mcp_mixed_references");
+    else
+        review.push_back("mcp_check_edges");
+    if (c.relationship == "asynchronous")
+        review.push_back("mcp_asynchronous");
+    if (c.sdc_false_path)
+        review.push_back("mcp_false_path_overlap");
+    if (c.sdc_max_delay_constraint_ns || c.sdc_max_delay_ambiguous)
+        review.push_back("mcp_max_delay_overlap");
+    return review;
+}
+
+void writePhase(std::ostream& out, const ClockPhase& p) {
+    auto quote = [](const std::string& text) { return "\"" + ReportGenerator::jsonEscape(text) + "\""; };
+    out << "{\"id\": " << quote(p.id) << ", \"source_domain\": " << quote(p.source_domain)
+        << ", \"dest_domain\": " << quote(p.dest_domain) << ", \"source_edge\": " << quote(p.source_edge)
+        << ", \"dest_edge\": " << quote(p.dest_edge) << ", \"offset_ps\": " << p.offset_ps
+        << ", \"reason\": " << quote(p.reason) << ", \"owner\": " << quote(p.owner) << ", \"date\": " << quote(p.date)
+        << "}";
+}
+} // namespace
+
 bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path) const {
     // Escape pipe characters that would break markdown table cells
     auto mdEscape = [](const std::string& s) -> std::string {
@@ -741,6 +817,24 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             << " |\n";
     }
 
+    const auto pairs = dividedPairs(result_);
+    if (!pairs.empty()) {
+        out << "\n## Divided Clock Review\n\n"
+               "Verify the launch and capture waveforms, enable alignment, setup and hold in STA. "
+               "Offsets are declared capture minus launch times. All counts are open CAUTIONs.\n\n"
+               "| Launch | Capture | CAUTIONs | Phase ID | Offset (ps) |\n"
+               "|--------|---------|----------|----------|-------------|\n";
+        for (const auto& [row, count] : pairs) {
+            out << "| " << mdEscape(row->source_domain->canonical_name) << " " << edgeName(row->source_domain->edge)
+                << " | " << mdEscape(row->dest_domain->canonical_name) << " " << edgeName(row->dest_domain->edge)
+                << " | " << count << " | ";
+            if (row->clock_phase)
+                out << mdEscape(row->clock_phase->id) << " | " << row->clock_phase->offset_ps;
+            else
+                out << "undeclared | unknown";
+            out << " |\n";
+        }
+    }
     out << "\n## Crossings\n\n";
     for (auto& c : result_.crossings) {
         out << "### " << c.id << ": ";
@@ -802,16 +896,33 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << (c.sdc_max_delay_datapath_only ? " (datapath only)" : "") << "; not measured path delay\n";
         if (c.sdc_max_delay_ambiguous)
             out << "- SDC Max Delay: multiple matching constraints; resolve in STA\n";
+        if (c.clock_phase) {
+            const auto& p = *c.clock_phase;
+            out << "- Declared clock phase " << mdEscape(p.id) << " (" << p.source_edge << " to " << p.dest_edge
+                << "): " << p.offset_ps << " ps, " << mdEscape(p.reason);
+            if (!p.owner.empty())
+                out << ", owner " << mdEscape(p.owner);
+            if (!p.date.empty())
+                out << ", date " << mdEscape(p.date);
+            out << "\n";
+        }
         if (c.sdc_multicycle_setup_cycles || c.sdc_multicycle_hold_cycles) {
             out << "- Declared SDC Multicycle Path:";
+            auto check = [&](const char* label, int cycles, std::optional<bool> start) {
+                out << " " << label << " " << cycles << " cycles (" << (start ? "-" : "reference ")
+                    << mcpReference(start) << ")";
+            };
             if (c.sdc_multicycle_setup_cycles)
-                out << " setup " << *c.sdc_multicycle_setup_cycles << " cycles";
+                check("setup", *c.sdc_multicycle_setup_cycles, c.sdc_multicycle_setup_start);
             if (c.sdc_multicycle_hold_cycles)
-                out << (c.sdc_multicycle_setup_cycles ? "," : "") << " hold " << *c.sdc_multicycle_hold_cycles
-                    << " cycles";
-            if (c.sdc_multicycle_start_referenced)
-                out << " (start-referenced)";
-            out << "; timing exception only, CDC classification unchanged\n";
+                check("hold", *c.sdc_multicycle_hold_cycles, c.sdc_multicycle_hold_start);
+            out << ". Timing exception only, CDC classification unchanged.\n";
+        }
+        if (const auto review = timingReview(c, result_.clock_db); !review.empty()) {
+            out << "- Verify in STA:";
+            for (auto code : review)
+                out << " " << code;
+            out << "\n";
         }
         if (c.sdc_multicycle_ambiguous)
             out << "- SDC Multicycle Path: multiple matching constraints; resolve in STA\n";
@@ -850,6 +961,12 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             out << "\n";
         }
         out << "\n";
+    }
+    if (!result_.unused_clock_phases.empty()) {
+        out << "## Unused Clock Phases\n\n";
+        for (const auto& p : result_.unused_clock_phases)
+            out << "- " << mdEscape(p.id) << " from " << mdEscape(p.source_domain) << " " << p.source_edge << " to "
+                << mdEscape(p.dest_domain) << " " << p.dest_edge << "\n";
     }
     return finishWrite(out);
 }
@@ -1000,6 +1117,22 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             << ", \"total\": " << g.total() << "}";
     }
     out << (sourceGroups.empty() ? "],\n" : "\n  ],\n");
+
+    const auto pairs = dividedPairs(result_);
+    out << "  \"divided_clock_pairs\": [";
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        const auto& [row, count] = pairs[i];
+        out << (i ? "," : "") << "\n    {\"source_domain\": \"" << jsonEscape(row->source_domain->canonical_name)
+            << "\", \"dest_domain\": \"" << jsonEscape(row->dest_domain->canonical_name) << "\", \"source_edge\": \""
+            << edgeName(row->source_domain->edge) << "\", \"dest_edge\": \"" << edgeName(row->dest_domain->edge)
+            << "\", \"cautions\": " << count << ", \"phase_id\": ";
+        if (row->clock_phase)
+            out << "\"" << jsonEscape(row->clock_phase->id) << "\"";
+        else
+            out << "null";
+        out << "}";
+    }
+    out << (pairs.empty() ? "],\n" : "\n  ],\n");
 
     if (result_.structural)
         writeStructuralSummary(out, result_);
@@ -1245,6 +1378,23 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"sdc_multicycle_hold_cycles\": null";
         out << ", \"sdc_multicycle_start_referenced\": " << (c.sdc_multicycle_start_referenced ? "true" : "false");
         out << ", \"sdc_multicycle_ambiguous\": " << (c.sdc_multicycle_ambiguous ? "true" : "false");
+        if (c.sdc_multicycle_setup_cycles)
+            out << ", \"sdc_multicycle_setup_reference\": \"" << mcpReference(c.sdc_multicycle_setup_start) << "\"";
+        if (c.sdc_multicycle_hold_cycles)
+            out << ", \"sdc_multicycle_hold_reference\": \"" << mcpReference(c.sdc_multicycle_hold_start) << "\"";
+        if (const auto review = timingReview(c, result_.clock_db); !review.empty()) {
+            if (c.source_domain && c.dest_domain)
+                out << ", \"source_edge\": \"" << edgeName(c.source_domain->edge) << "\", \"dest_edge\": \""
+                    << edgeName(c.dest_domain->edge) << "\"";
+            out << ", \"timing_review\": [";
+            for (size_t j = 0; j < review.size(); ++j)
+                out << (j ? ", " : "") << "\"" << review[j] << "\"";
+            out << "]";
+        }
+        if (c.clock_phase) {
+            out << ", \"clock_phase\": ";
+            writePhase(out, *c.clock_phase);
+        }
         if (!c.fifo_review.empty()) {
             out << ", \"fifo_review\": [";
             for (size_t j = 0; j < c.fifo_review.size(); ++j)
@@ -1272,6 +1422,13 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << (i ? ", " : "") << "{\"waiver_id\": \"" << jsonEscape(w.id) << "\", \"crossing\": \""
             << jsonEscape(w.crossing) << "\", \"pattern\": \"" << jsonEscape(w.pattern) << "\", \"reason\": \""
             << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner) << "\"}";
+    }
+    out << "],\n";
+    out << "  \"unused_clock_phases\": [";
+    for (size_t i = 0; i < result_.unused_clock_phases.size(); ++i) {
+        if (i)
+            out << ", ";
+        writePhase(out, result_.unused_clock_phases[i]);
     }
     out << "],\n";
     // Declaration-file entries that matched no eligible crossing in this run.

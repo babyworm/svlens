@@ -75,7 +75,7 @@ conn_analysis = {'overall_score', 'total_ports', 'total_connections', 'total_iss
 conn_issue = {'type', 'severity', 'port', 'detail'}
 conn_connection = {'source', 'dest', 'status'}
 
-cdc_top = {'summary', 'source_groups', 'domains', 'crossings'}
+cdc_top = {'summary', 'source_groups', 'domains', 'crossings', 'divided_clock_pairs', 'unused_clock_phases'}
 cdc_summary = {'violations', 'cautions', 'conventions', 'info', 'waived'}
 cdc_domain = {'name', 'source'}
 cdc_crossing = {'id', 'source', 'dest', 'source_domain', 'dest_domain', 'path', 'category', 'severity', 'sync_type', 'rule', 'recommendation'}
@@ -97,7 +97,7 @@ assert conn['top'] == 'dangling_top', conn['top']
 version_line = next(line for line in pathlib.Path('CMakeLists.txt').read_text().splitlines()
                     if line.startswith('project(svlens VERSION '))
 tool_version = version_line.split()[2]
-for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.5'),
+for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.6'),
                               ('svlens_summary', both, '1.0')):
     assert report.get('version') == version, (name, report.get('version'))
     assert report.get('tool_version') == tool_version, (name, report.get('tool_version'))
@@ -116,6 +116,7 @@ assert all(row['kind'] == 'approximate' and row['source_bits']['high'] == row['s
            and row['dest_bits'] == {'low': 0, 'high': 0} for row in candidate_rows), candidate_rows
 
 assert cdc_top.issubset(cdc.keys()), cdc.keys()
+assert cdc['divided_clock_pairs'] == [] and cdc['unused_clock_phases'] == []
 assert cdc_summary.issubset(cdc['summary'].keys()), cdc['summary'].keys()
 assert cdc['domains'], 'cdc_report.json should contain at least one domain'
 assert cdc_domain.issubset(cdc['domains'][0].keys()), cdc['domains'][0].keys()

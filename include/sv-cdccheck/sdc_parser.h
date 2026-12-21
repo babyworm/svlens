@@ -60,15 +60,15 @@ struct SdcMaxDelay {
 };
 
 /// Parsed static clock-to-clock SDC multicycle path: set_multicycle_path.
-/// A setup and a hold declaration for the same pair are the normal pair,
-/// not a conflict; `hold` distinguishes them. `start` records -start
-/// (launch-clock referenced) versus the default -end.
+/// Setup and hold declarations for one directed pair keep separate
+/// references. An omitted reference stays unspecified.
 struct SdcMulticyclePath {
     int cycles = 0;
     std::string from;
     std::string to;
     bool hold = false;
     bool start = false;
+    bool end = false; // appended so legacy five-field aggregates keep their meaning
 };
 
 /// A parser note tied to a line of the SDC file (malformed or ignored command)

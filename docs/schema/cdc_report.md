@@ -9,17 +9,19 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.5"` (see [Versions](#versions))
+- `version` -- report format version, `"1.6"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `source_groups`
+- `divided_clock_pairs` lists open divided CAUTIONs by directed edge pair.
 - `structural` (only with `--extended-checks`)
 - `domains`
 - `reset_usage`
 - `crossings`
 - `unused_waivers` -- waiver-file entries that matched no crossing (always
   present; `[]` when none)
-- `unused_declarations` -- declaration-file entries that matched no eligible
+- `unused_clock_phases` lists unmatched divided-clock declarations.
+- `unused_declarations` -- signal declaration entries that matched no eligible
   asynchronous VIOLATION/CAUTION (always present; `[]` when none)
 
 ## `summary`
@@ -53,6 +55,15 @@ thousands of sinks) still has all 5,220 rows in `crossings`, plus one
 `source_groups` entry with `violations: 5220`. Read a large group as
 "review this source once, then waive or fix it", not as proof that its
 crossings share a cause.
+
+## `divided_clock_pairs[*]`
+
+Each row groups open divided CAUTIONs by `source_domain`, `dest_domain`,
+`source_edge` and `dest_edge`. Rows sort by descending `cautions` and then
+by these four fields in order. `phase_id` is the matching declaration ID
+or null. The sum excludes waived findings. The list includes named
+request/acknowledge port reviews when their clock domains are divided.
+It is empty when no such CAUTION remains.
 
 ## `structural`
 
@@ -354,13 +365,39 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   uniquely matched. A timing exception, not synchronization or proof of
   data stability. It does not alter CDC category or severity.
 - `sdc_multicycle_hold_cycles` -- nullable integer; the declared hold
-  cycles likewise. A setup and a hold declaration for the same pair are
-  the normal pair, not a conflict.
+  cycles likewise. Explicit `-hold 0` is preserved. Setup requires a
+  positive count. Setup and hold may each appear once per directed pair.
 - `sdc_multicycle_start_referenced` -- boolean; whether a uniquely matched
-  declaration specified `-start` (launch-clock referenced; default `-end`).
+  setup or hold declaration specified `-start`. This aggregate does not
+  identify which check uses which reference.
+- `sdc_multicycle_setup_reference` and `sdc_multicycle_hold_reference` are
+  present only with a corresponding non-null cycle count. Each value is
+  `start`, `end` or `unspecified` according to the explicit SDC option.
+  svlens leaves implicit defaults to the STA tool.
 - `sdc_multicycle_ambiguous` -- boolean; more than one declaration of the
   same kind (setup or hold) matches, or either matched clock name resolves
   to multiple sources. No cycle count is selected in that case.
+- `source_edge` and `dest_edge` are the resolved clock domain edges
+  (`posedge` or `negedge`) on a crossing with `timing_review`. For an
+  opaque primitive they describe the port clock domains. They cannot
+  establish internal sampling behavior.
+- `clock_phase` is present only on a matching divided CAUTION, including
+  one subsequently waived. See [phase fields](#clock_phase-and-unused_clock_phases).
+- `timing_review` is an optional list of checks for STA review. The
+  following codes have no effect on severity, classification or gating.
+  * `phase_missing` or `phase_declared` records whether a divided CAUTION
+    has a unique phase match. Verify both waveforms and the enable alignment.
+  * `mcp_ambiguous` means the multicycle exception cannot be resolved.
+  * `mcp_setup_only` and `mcp_hold_only` flag a missing companion check.
+  * For a matched pair, `mcp_reference_unspecified` means at least one
+    reference was omitted. `mcp_mixed_references` means they differ.
+    `mcp_check_edges` means both explicitly use the same reference.
+    Verify setup, hold and data stability for all three cases.
+  * `mcp_asynchronous` flags an exception crossing asynchronous domains.
+    `mcp_false_path_overlap` and `mcp_max_delay_overlap` flag other
+    declarations on the same pair. Check their scope and precedence.
+    MCP checks apply to the detected FF paths. svlens does not infer
+    an internal FF path through opaque clock ports.
 - `fifo_review` is an optional array of protocol review codes on an
   unresolved `Ac_cdc01` memory-to-pipeline path. Codes add context to
   the existing violation. They have no effect on the exit code or
@@ -559,9 +596,22 @@ never downgraded, and an already-INFO crossing is untouched.
 - `original_category` -- the category before downgrading (`VIOLATION`
   or `CAUTION`)
 
+## `clock_phase` and `unused_clock_phases`
+
+The per-crossing object and each entry in the always-present unused array
+share the same fields. A [divided-clock declaration](../waiver-baselines.md#divided-clock-phase)
+has `id`, `reason`, `owner` and `date` strings. Missing owner or date is
+an empty string. Exact `source_domain`, `dest_domain`, `source_edge` and
+`dest_edge` identify a directed clock pair. `offset_ps` is the designer's
+signed 64-bit integer capture time minus launch time in picoseconds.
+Readers must preserve integer precision. Zero is explicit. No modulo or
+reverse-direction conversion is applied. An unmatched entry warns on stderr
+and remains in file order in `unused_clock_phases`. A matching entry
+retains its ID even if a separate waiver removes the CAUTION from the count.
+
 ## `unused_declarations[*]`
 
-Declaration-file entries that matched no eligible asynchronous
+Signal declaration entries that matched no eligible asynchronous
 VIOLATION/CAUTION in this run (also warned about on stderr) --
 including an entry whose signal is already synchronized (INFO) or only
 crosses divided clocks. Every entry that matches an eligible crossing
@@ -695,6 +745,9 @@ or a waiver handled it.
   handshake protocol are not checked
 
 ## Versions
+- `1.6` adds `divided_clock_pairs`, `unused_clock_phases`, per-crossing
+  edge, phase and timing review fields, and independent MCP references.
+  A zero hold exception now appears as 0. The existing CDC gates are unchanged.
 - `1.5` adds the optional `fifo_review` array on storage crossings.
   Existing keys and severity thresholds are unchanged.
 - `1.4`, first written by svlens builds after the 0.5.3 release. Differs

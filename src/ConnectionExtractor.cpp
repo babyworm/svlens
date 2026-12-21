@@ -467,6 +467,19 @@ std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Exp
     }
 }
 
+// Constant operands have no wire binding. Only a known lane can show
+// that a gap elsewhere in a width-preserving input is partial.
+bool hasKnownPadding(const slang::ast::Expression& value) {
+    using namespace slang::ast;
+    if (!value.type->getBitWidth())
+        return false;
+    if (value.kind == ExpressionKind::IntegerLiteral)
+        return !value.as<IntegerLiteral>().getValue().hasUnknown();
+    if (const auto* constant = value.getConstant(); constant && constant->isInteger())
+        return !constant->integer().hasUnknown();
+    return std::ranges::any_of(packedParts(value), [](const auto* part) { return hasKnownPadding(*part); });
+}
+
 // Whole-interface ports have no declared modport direction. Infer a member's
 // local use from the child's elaborated assignments and control expressions.
 // Unused members are omitted, avoiding fabricated links across the bundle.
@@ -1632,6 +1645,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_.topModule = topModule_;
     activeDrives_.clear();
     drivenInputs_.clear();
+    partialInputDrivers_.clear();
     netMap_.clear();
     unreadCandidates_.clear();
     localReads_.clear();
@@ -2370,6 +2384,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             const auto begin = rangeBindings_.size();
             if ((!packedParts(actual).empty() || !selectors.empty()) && actual.type->getBitWidth() == pinfo.width &&
                 bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
+                if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
+                    hasKnownPadding(actual))
+                    partialInputDrivers_.insert(pinfo.fullPath());
                 for (size_t i = begin; i < rangeBindings_.size(); ++i) {
                     auto& part = rangeBindings_[i];
                     bridge(part.wire, *part.actual, std::abs(*part.portRight - part.wire.right), part.width(),
@@ -3886,7 +3903,6 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     }
     // A missing slice beside an untracked operand can be part of a fully
     // floating port. Require a positive driver on the selected lanes.
-    std::unordered_set<std::string> withDriver;
     auto check = [&](const RangeBinding& load, bool capture) {
         if (load.isDriver || !load.actual)
             return;
@@ -3894,7 +3910,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         const bool eligible =
             checkPartialInputs_ && !capture && load.kind == ConnectionKind::Direct && !load.implicitExtension();
         if (eligible && drivenInputs_.contains(symbol))
-            withDriver.insert(load.port.fullPath());
+            partialInputDrivers_.insert(load.port.fullPath());
         auto it = driven.find(symbol);
         if (it == driven.end())
             return;
@@ -3910,7 +3926,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         const auto& proven = it->second.proven;
         if (eligible && !proven.empty() &&
             std::any_of(proven.begin() + start, proven.begin() + start + load.width(), [](bool bit) { return bit; }))
-            withDriver.insert(load.port.fullPath());
+            partialInputDrivers_.insert(load.port.fullPath());
         std::vector<BitRange> missing;
         for (uint32_t bit = 0; bit < load.width(); ++bit) {
             const auto ordinal = offset + bit;
@@ -3956,7 +3972,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     for (const auto& load : captureInputs_)
         check(load, true);
 
-    std::erase_if(graph_.directInputGaps, [&](const auto& path) { return !withDriver.contains(path); });
+    std::erase_if(graph_.directInputGaps, [&](const auto& path) { return !partialInputDrivers_.contains(path); });
 
     // Report only holes present before propagation. A chain of wire
     // copies must not produce one finding per intermediate declaration.

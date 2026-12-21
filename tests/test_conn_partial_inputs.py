@@ -74,3 +74,13 @@ for high in (4095, 4096):
     for actual in ("{m,jumbo[3:0]}", "{jumbo[3:0],m}"):
         gap_case(f"wire [3:0] m; wire [{high}:0] jumbo;", actual, "ERROR")
 gap_case("wire [3:0] m;", "{m,d[3:0]}", "WARN")
+
+# Known padding contributes a real lane. An X/Z literal, a forwarded Z
+# or an unrelated driven slice cannot justify reducing a port's grade.
+pads = (Path(__file__).parent / "conn/paired/input_pads.sv").read_text()
+pad_grades = {f"top.{pin}.d": ("WARN" if pin in "abh" else "ERROR") for pin in "abcefghj"}
+check(pads, pad_grades)
+check(pads, pad_grades, combined=True)
+gap_case("wire [3:0] m;", "{m,{2'b0,2'b11}}", "WARN")
+gap_case("wire [4096:0] jumbo; wire [7:0] a; assign a[3:0] = jumbo[3:0];", "a", "ERROR")
+gap_case("wire [3:0] m; wire [3:0] a; assign a = d[7] ? d[3:0] : 4'bz;", "{m,a}", "ERROR")

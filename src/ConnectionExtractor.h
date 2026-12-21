@@ -70,6 +70,7 @@ private:
     std::unordered_set<const slang::ast::Symbol*> drivenInputs_;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
     bool checkPartialInputs_ = false;
+    std::unordered_set<std::string> partialInputDrivers_;
     bool recordLocalReads_ = false;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> localReads_;
     void recordLocalRead(const slang::ast::Expression& value);

@@ -45,6 +45,16 @@ def load(path):
     return rows
 
 
+def population(before_v, before_c, after_v, after_c):
+    # The two report files must come from the same revision of the checker.
+    counts = before_v, before_c, after_v, after_c
+    if counts == (3108, 1615, 540, 1477):
+        return "current"
+    if counts == (3132, 2187, 540, 2049):
+        return "original"
+    raise ValueError(f"Unknown or mixed audit populations {counts}. Recheck the input revision.")
+
+
 def index(rows, category, expected):
     subset = [x for x in rows if x["category"] == category]
     by_pair = {key(x): x for x in subset}
@@ -221,10 +231,13 @@ def main():
     out = args.output
     out.mkdir(exist_ok=True, parents=True)
     base, declared = load(args.baseline), load(args.declared)
-    violations = index(base, "VIOLATION", 3132)
-    cautions = index(base, "CAUTION", 2187)
-    residual = index(declared, "VIOLATION", 540)
-    kept = index(declared, "CAUTION", 2049)
+    before = Counter(x["category"] for x in base)
+    after = Counter(x["category"] for x in declared)
+    profile = population(before["VIOLATION"], before["CAUTION"], after["VIOLATION"], after["CAUTION"])
+    violations = index(base, "VIOLATION", before["VIOLATION"])
+    cautions = index(base, "CAUTION", before["CAUTION"])
+    residual = index(declared, "VIOLATION", after["VIOLATION"])
+    kept = index(declared, "CAUTION", after["CAUTION"])
     if not (residual.keys() <= violations.keys() and kept.keys() <= cautions.keys()):
         raise ValueError("The declared report introduces new pairs")
     sample = read_table("sample.tsv")
@@ -248,6 +261,7 @@ def main():
              hints=" ".join(tag for tag in ("Ac_cdc02", "Ac_cdc08", "Ac_cdc11") if tag in x["recommendation"]))
         for x in residual.values()])
     summary = {
+        "population": profile,
         "sample": Counter(x["verdict"] for x in sample),
         "sample_still_violations": Counter(x["verdict"] for x in sample if key(x) in residual),
         "residual_by_source": Counter(x["source"].split(".")[1] for x in residual.values()),

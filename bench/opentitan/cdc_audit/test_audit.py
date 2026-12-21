@@ -6,6 +6,20 @@ from pathlib import Path
 import audit
 
 
+class Population(unittest.TestCase):
+    def test_pinned_profiles_cannot_be_mixed(self):
+        self.assertEqual(audit.population(3108, 1615, 540, 1477), "current")
+        self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
+        for counts in ((3108, 1615, 540, 2049), (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
+            with self.assertRaises(ValueError):
+                audit.population(*counts)
+
+    def test_duplicate_pairs_cannot_replace_distinct_crossings(self):
+        row = dict(source="a", dest="b", category="VIOLATION")
+        with self.assertRaises(ValueError):
+            audit.index([row, row], "VIOLATION", 2)
+
+
 class TimingReview(unittest.TestCase):
     def setUp(self):
         self.row = dict(id="CAUTION-1", category="CAUTION", source="a", dest="b", source_domain="src",

@@ -1,7 +1,7 @@
-# OpenTitan CDC audit, 2026-12-21
+# OpenTitan CDC audit, 2026-12-22
 
 The pinned design is lowRISC OpenTitan ed044fc9760bdf9fc075d0015ba1db07fa075355
-(earlgrey_silver_release_v5). The reference checker is svlens 9ec3834 in
+(earlgrey_silver_release_v5). The reference checker is svlens 40f0ba1 in
 Release mode. The default run uses no SDC. Use the filelist from the
 [parent benchmark](../README.md) and a current Release build.
 
@@ -26,9 +26,14 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
+The current pair contains 3,108 violations and 1,615 cautions before
+declarations, 540 and 1,477 after. The original pair (3,132 and 2,187
+before, 540 and 2,049 after) is also supported. The two profiles share all
+100 sampled endpoints. Mixing reports fails. The summary records the profile.
+
 ## What the sample measures
 
-Of 3,132 unsuppressed VIOLATION rows from 889 sources, **11 of 100 sampled
+Of 3,108 unsuppressed VIOLATION rows from 881 sources, **11 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
 for the fraction labelled FP is 6.3–18.6%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
@@ -57,7 +62,7 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,592 violations and 138 cautions become INFO. The matched
+DFT and reset. 2,568 violations and 138 cautions become INFO. The matched
 sample includes 59 REVIEW, 19 UNKNOWN and 7 FP rows. An assumption can
 therefore hide a useful review.
 
@@ -73,12 +78,12 @@ empty. Never turn these into declarations without reviewing the capture windows.
 
 ## CAUTION policy
 
-Baseline 2,187 consists of 1,501 divided, 618 asynchronous, 66 port-boundary
-and 2 unclassified. The example leaves 2,049, changing only asynchronous
+Baseline 1,615 consists of 929 divided, 618 asynchronous, 66 port-boundary
+and 2 unclassified. The example leaves 1,477, changing only asynchronous
 (480). The 66 ports belong to CAUTION. Review their external timing contracts.
 
-* Send `timing.tsv` to static timing analysis (STA). Of 1,501 rows, 677 go
-  from IO div4 peripheral to IO peripheral and 677 to IO div2 peripheral.
+* Send `timing.tsv` to static timing analysis (STA). Of 929 rows, 391 go
+  from IO div4 peripheral to IO peripheral and 391 to IO div2 peripheral.
   Record master waveform, edge, phase and mode. Check the gate enables,
   both setup and hold, exact exception endpoints and start/end references.
   Retain CAUTION even with a declared phase or multicycle count. A conflicting
@@ -89,7 +94,7 @@ and 2 unclassified. The example leaves 2,049, changing only asynchronous
   came from u_xbar_main.u_asf_29.reqfifo.g_storage_mux.storage. Verifying
   each declared unit copy against RTL gates now restores those storage
   paths to INFO (2,207 IO_DIV4_PERI_CLK, 1,496 IO_DIV4_POWERUP_CLK).
-  The generated run now has 3,132 violations and 2,183 cautions.
+  That separate comparison recorded 3,132 violations and 2,183 cautions.
   Explicit conflicting relationships and unsupported phase options
   prevent this extension.
 * The FIFO pointer and divided sets overlap on 8 rows. `joins.tsv` lists
@@ -122,11 +127,11 @@ and exactly one `divided_clock_pairs` entry per group. Its `cautions` count
 and `phase_id` (null when absent) must agree with the individual crossings.
 Schemas 1.4 and 1.5 can omit edges and the group table.
 
-`clock-phases.yaml.txt` groups the 1,501 divided CAUTION rows from the
+`clock-phases.yaml.txt` groups the 929 divided CAUTION rows from the
 first JSON input by directed domain pair and both clock edges, largest
 groups first. The pinned design has 15 groups. Both clocks use rising
-edges in 1,499 rows. Two rows have opposite edges, one in each direction.
-Four of the 1,501 rows describe request/acknowledge port boundaries.
+edges in 927 rows. Two rows have opposite edges, one in each direction.
+Four of the 929 rows describe request/acknowledge port boundaries.
 These identify clock domains without establishing an internal FF path.
 Older reports leave missing edges blank.
 `summary.json` records `clock_groups` and `disabled_clock_templates`.

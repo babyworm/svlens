@@ -2641,10 +2641,15 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
     const auto* clocks = g_extended->clocks;
     std::unordered_map<std::string, std::string_view> parents;
     if (g_extended->summary && clocks && !clocks->sgdc_resets.empty()) {
+        auto link = [&](const std::string& src, const std::string& dest) {
+            if (auto [it, inserted] = parents.emplace(dest, src); !inserted)
+                it->second = {};
+        };
         for (const auto& [src, dests] : clocks->directed_aliases)
             for (const auto& dest : dests)
-                if (auto [it, inserted] = parents.emplace(dest, src); !inserted)
-                    it->second = {};
+                link(src, dest);
+        for (const auto& [src, dest] : clocks->output_slice_aliases)
+            link(src, dest);
     }
     for (auto& [symbol, port] : g_extended->ports) {
         std::vector<std::string> aliases;

@@ -119,6 +119,24 @@ class Receivers(PairedCDC):
         rows = self.leaf_pair("leaf_duet_probe", ("local_o",))
         self.sites(rows, "Ac_cdc01", ("C", "captured", EAST[0]), ("V", "captured", "local_o"))
         self.check_branch(rows, EAST[0], "ca")
+        # In an ascending declaration the rightmost lane is the low bit.
+        # All fixed one-bit selects must identify the same receiver.
+        for select in ("5", "5:5", "5 +: 1", "5 -: 1", "4:4", "mark + 4 +: 1"):
+            with self.subTest(select=select):
+                rtl = ("wire tap; relay east(ca,kill,captured,tap); wire [4:5] lanes = {captured,tap}; "
+                       f"assign far_o = lanes[{select}];")
+                changed = self.run_case("leaf_duet_probe", [("relay east(ca,kill,captured,far_o);", rtl)])
+                east = select.startswith("5")
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]),
+                                     EAST, ["far_o"] if east else [])
+                if east:
+                    self.assertEqual(self.ports["top.far_o"].get("driver_aliases"),
+                                     ["top.east.cell_a.level", "top.east.out", "top.tap", "top.lanes[5]"])
+                elif select == "4:4":
+                    self.assertEqual(self.ports["top.far_o"].get("driver_aliases"),
+                                     ["top.captured", "top.lanes[4]"])
+                else:
+                    self.assertNotIn("driver_aliases", self.ports["top.far_o"])
         direct = self.hit(rows, "Ac_cdc01", "V", "captured", "local_o")
         self.assertEqual((direct["dest_domain"], direct["sync_type"]), ("cc", "none"))
 

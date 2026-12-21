@@ -553,6 +553,9 @@ struct ClockDatabase {
     // these to find a unique FF driver without a global same-leaf guess.
     // This is not a complete reset tree.
     std::unordered_map<std::string, std::vector<std::string>> directed_aliases;
+    // Static one-bit part selects supplement output names only. These
+    // edges do not propagate clock domains or reset declarations.
+    std::vector<std::pair<std::string, std::string>> output_slice_aliases;
     // Multiple drivers and opaque net connections prevent a release proof.
     std::unordered_set<std::string> ambiguous_reset_routes;
     // Reset-only one-bit inversion edges. These must not merge clock domains

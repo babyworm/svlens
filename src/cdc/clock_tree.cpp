@@ -1,5 +1,6 @@
 #include "clock_rules.h"
 #include "instance_members.h"
+#include "slice_writers.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ast_utils.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
@@ -1033,6 +1034,7 @@ static void recordToggle(const slang::ast::TimedStatement& timed, std::map<std::
 
 void ClockTreeAnalyzer::propagateTransparentAliases() {
     GatePaths branches;
+    clock_db_.output_slice_aliases.clear();
     std::map<std::string, std::string> toggles;
     // Direct assignments and directed port connections form a clock-alias
     // graph. Compute it before the ordinary top-down walk so a clock-manager
@@ -1070,6 +1072,16 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         addAlias(input, lhs);
         const auto& rhs = value.unwrapImplicitConversions();
         if (input.empty() && type.getBitWidth() == 1) {
+            // A scalar part select has the same output name as its element
+            // select. Keep this evidence separate from clock and reset roots.
+            if (const auto* part = value.as_if<RangeSelectExpression>();
+                part && sdc_ && !sdc_->resets.empty() && value.type->getBitWidth() == 1 &&
+                part->value().kind == ExpressionKind::NamedValue && part->value().type->isSimpleBitVector()) {
+                const auto range = selectedIndices(*part, part->value());
+                const auto base = directAliasPathFromExpr(part->value(), path);
+                if (range && range->width() == 1 && !base.empty())
+                    clock_db_.output_slice_aliases.emplace_back(base + "[" + std::to_string(range->right) + "]", lhs);
+            }
             const auto* op = rhs.as_if<BinaryExpression>();
             if (op && op->op == BinaryOperator::BinaryAnd && op->left().type->getBitWidth() == 1 &&
                 op->right().type->getBitWidth() == 1)

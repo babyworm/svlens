@@ -70,6 +70,17 @@ class Receivers(PairedCDC):
                 self.assertNotIn("driver_aliases", self.ports["top.far_o"])
                 self.assertEqual(self.ports["top.local_o"]["driver_aliases"][0], "top.west.cell_a.level")
 
+        # A second procedural writer can have the same FF path as the first.
+        self.run_case(name, [("logic early;", "logic early; always @(posedge ck) level <= src;"),
+                             ("always_ff @(posedge ck", "always @(posedge ck")])
+        for output in ("top.far_o", "top.local_o"):
+            self.assertNotIn("driver_aliases", self.ports[output])
+        self.run_case(name, [("output logic far_o", "output wire far_o"),
+                             ("relay east(ca,kill,captured,far_o);",
+                              "relay east(ca,kill,captured,far_o); relay other(cc,kill,mark,far_o);")])
+        self.assertNotIn("driver_aliases", self.ports["top.far_o"])
+        self.assertIn("driver_aliases", self.ports["top.local_o"])
+
         # Both relay instances still have local pins called kill.
         split = self.run_case(name, edits=(("input logic mark,", "input logic mark, east_stop,"),
                                            ("relay east(ca,kill,", "relay east(ca,east_stop,")),

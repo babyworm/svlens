@@ -49,7 +49,7 @@ ConnectivityBuilder::ConnectivityBuilder(slang::ast::Compilation& compilation,
 std::unordered_map<std::string, FFNode*> ConnectivityBuilder::buildFFOutputMap() const {
     std::unordered_map<std::string, FFNode*> map;
     for (auto& ff : ff_nodes_) {
-        // Primary key: full hierarchical path (unique, no collisions)
+        // Multiple procedural writers may share a hierarchical path.
         map[ff->hier_path] = ff.get();
     }
     return map;
@@ -3141,7 +3141,19 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
     struct Restore {
         ~Restore() { g_extended = nullptr; }
     } restore;
-    findFFtoFFEdges(buildFFOutputMap(), boundaries ? boundaries : &unused, &outputs);
+    const auto drivers = buildFFOutputMap();
+    findFFtoFFEdges(drivers, boundaries ? boundaries : &unused, &outputs);
+    if (ports && drivers.size() != ff_nodes_.size()) {
+        // The graph keeps one representative per path. An alias must have
+        // one procedural writer even if several writers share that path.
+        std::unordered_set<std::string_view> ambiguous;
+        for (const auto& ff : ff_nodes_)
+            if (drivers.at(ff->hier_path) != ff.get())
+                ambiguous.insert(ff->hier_path);
+        for (auto& port : *ports)
+            if (!port.driver_aliases.empty() && ambiguous.contains(port.driver_aliases.front()))
+                port.driver_aliases.clear();
+    }
     // A live use on any assignment to the same FF wins. Keep unresolved
     // edges when a loop or resource limit interrupted the bit walk.
     for (const auto index : context.masked) {

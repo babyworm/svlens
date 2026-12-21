@@ -88,6 +88,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
     extractor.setRecordPortDependencies(!opts.traceSignal.empty());
     extractor.setRecordUnreadOutputs(opts.checkUnread);
     extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
+    extractor.setCheckPartialInputs(opts.warnPartialInputs);
     extractor.setRecordLocalReads(opts.checkUndrivenNets);
     graph = extractor.extract();
 

@@ -3605,6 +3605,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     struct Coverage {
         int64_t right;
         std::vector<Origin> origins;
+        std::vector<bool> proven;     // positive evidence, separate from possible writers
         std::vector<uint8_t> writers; // zero, one, or multiple possible writers
         std::vector<const BitFlowLink*> copies;
         bool queued = false;
@@ -3749,6 +3750,12 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         },
         [&](auto& v, const AssignmentExpression& assignment) {
             write(write, assignment.left());
+            if (checkPartialInputs_ && assignment.isNonBlocking() &&
+                assignment.left().kind == ExpressionKind::NamedValue) {
+                auto it = driven.find(namedBaseSymbol(assignment.left()));
+                if (it != driven.end() && definiteDrive(assignment.right()))
+                    it->second.proven.assign(it->second.writers.size(), true);
+            }
             v.visitDefault(assignment);
         },
         [&](auto& v, const CallExpression& call) {
@@ -3781,6 +3788,16 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         }
     };
     for (auto& [symbol, coverage] : driven) {
+        if (checkPartialInputs_) {
+            auto it = activeDrives_.find(symbol);
+            if (it != activeDrives_.end()) {
+                coverage.proven.resize(coverage.writers.size());
+                for (const auto& range : it->second)
+                    std::fill(coverage.proven.begin() + range.low, coverage.proven.begin() + range.high + 1, true);
+            }
+            if (!coverage.proven.empty())
+                enqueue(coverage);
+        }
         if (std::find(coverage.writers.begin(), coverage.writers.end(), 0) == coverage.writers.end())
             continue;
         enqueue(coverage);
@@ -3826,6 +3843,14 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             if (from + link->width > source.writers.size() || to + link->width > dest.writers.size())
                 continue;
             for (uint32_t bit = 0; bit < link->width; ++bit) {
+                if (!link->runtimeRead && !link->approximate && !source.proven.empty() && source.proven[from + bit] &&
+                    dest.writers[to + bit] == 1) {
+                    dest.proven.resize(dest.writers.size());
+                    if (!dest.proven[to + bit]) {
+                        dest.proven[to + bit] = true;
+                        enqueue(dest);
+                    }
+                }
                 if (!source.writers[from + bit] && dest.writers[to + bit] == 1 &&
                     (!link->runtimeRead || !possible.at(&dest)[to + bit])) {
                     dest.writers[to + bit] = 0;
@@ -3859,10 +3884,18 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 mask[to + bit] |= from + bit >= it->second.writers.size() || it->second.writers[from + bit];
         }
     }
+    // A missing slice beside an untracked operand can be part of a fully
+    // floating port. Require a positive driver on the selected lanes.
+    std::unordered_set<std::string> withDriver;
     auto check = [&](const RangeBinding& load, bool capture) {
         if (load.isDriver || !load.actual)
             return;
-        auto it = driven.find(namedBaseSymbol(*load.actual));
+        const auto* symbol = namedBaseSymbol(*load.actual);
+        const bool eligible =
+            checkPartialInputs_ && !capture && load.kind == ConnectionKind::Direct && !load.implicitExtension();
+        if (eligible && drivenInputs_.contains(symbol))
+            withDriver.insert(load.port.fullPath());
+        auto it = driven.find(symbol);
         if (it == driven.end())
             return;
         const auto start = it->second.start(load.wire);
@@ -3873,7 +3906,11 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         if (offset + load.width() > load.port.width)
             return;
         const auto& origins = it->second.origins;
-        bool direct = !capture && load.kind == ConnectionKind::Direct && !load.implicitExtension() && !origins.empty();
+        bool direct = eligible && !origins.empty();
+        const auto& proven = it->second.proven;
+        if (eligible && !proven.empty() &&
+            std::any_of(proven.begin() + start, proven.begin() + start + load.width(), [](bool bit) { return bit; }))
+            withDriver.insert(load.port.fullPath());
         std::vector<BitRange> missing;
         for (uint32_t bit = 0; bit < load.width(); ++bit) {
             const auto ordinal = offset + bit;
@@ -3918,6 +3955,8 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         check(load, false);
     for (const auto& load : captureInputs_)
         check(load, true);
+
+    std::erase_if(graph_.directInputGaps, [&](const auto& path) { return !withDriver.contains(path); });
 
     // Report only holes present before propagation. A chain of wire
     // copies must not produce one finding per intermediate declaration.

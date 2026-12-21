@@ -55,3 +55,22 @@ with tempfile.TemporaryDirectory() as tmp:
                         "--top", "top", "-o", tmp, Path(__file__).parent / "conn/paired/input_gaps.sv"],
                        text=True, capture_output=True, timeout=30)
     assert p.returncode == 255 and "conflicts" in p.stderr, p.stderr
+
+
+def gap_case(declarations, expr, grade):
+    rtl = f"""module sink(input wire [7:0] d, output wire y);
+ assign y = ^d;
+endmodule
+module top(input wire [7:0] d, output wire y);
+ {declarations}
+ sink u({expr}, y);
+endmodule
+"""
+    check(rtl, {"top.u.d": grade})
+
+
+# An untracked operand must never qualify its partner for the lower grade.
+for high in (4095, 4096):
+    for actual in ("{m,jumbo[3:0]}", "{jumbo[3:0],m}"):
+        gap_case(f"wire [3:0] m; wire [{high}:0] jumbo;", actual, "ERROR")
+gap_case("wire [3:0] m;", "{m,d[3:0]}", "WARN")

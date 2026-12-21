@@ -25,6 +25,7 @@ public:
 
     // Fill ConnectionGraph::portDependencies for --trace.
     void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
+    void setCheckPartialInputs(bool on) { checkPartialInputs_ = on; }
     void setRecordLocalReads(bool on) { recordLocalReads_ = on; }
     void setRecordUnreadInputs(bool on) { recordUnreadInputs_ = on; }
     void setRecordUnreadOutputs(bool on) { recordUnreadOutputs_ = on; }
@@ -68,6 +69,7 @@ private:
     bool definiteDrive(const slang::ast::Expression& value) const;
     std::unordered_set<const slang::ast::Symbol*> drivenInputs_;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
+    bool checkPartialInputs_ = false;
     bool recordLocalReads_ = false;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> localReads_;
     void recordLocalRead(const slang::ast::Expression& value);

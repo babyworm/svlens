@@ -11,6 +11,25 @@ RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
 
 
 class Drivers(unittest.TestCase):
+    def test_forwarded_high_impedance(self):
+        rtl = """module tx(input wire i, output wire o);
+            assign o = i;
+        endmodule
+        module wrap(input wire d, output wire q);
+            tx inner(d, q);
+        endmodule
+        module top(input wire a, b, en, output wire q);
+            wire parked = en ? 1'bz : b;
+            tx x(a, q);
+            wrap y(DATA, q);
+        endmodule"""
+        for data in ("1'bz", "en ? 1'bz : b", "parked", ""):
+            with self.subTest(data=data):
+                self.check(rtl.replace("DATA", data), {})
+        for data in ("b", "1'b1", "en ? b : a"):
+            with self.subTest(data=data):
+                self.check(rtl.replace("DATA", data), {"top.q": [(0, 0)]})
+
     def test_variable_output_drivers(self):
         rtl = (Path(__file__).parent / "conn/paired/driven_variables.sv").read_text()
         # [2:11] declares offset zero on the right. Two independent W415

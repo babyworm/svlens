@@ -63,6 +63,8 @@ private:
 
     void resolveConnections();
     void findDriverConflicts();
+    bool definiteDrive(const slang::ast::Expression& value) const;
+    std::unordered_set<const slang::ast::Symbol*> drivenInputs_;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
     void findUndrivenBits(const slang::ast::InstanceSymbol& top);
 

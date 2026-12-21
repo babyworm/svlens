@@ -1631,6 +1631,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_ = ConnectionGraph{};
     graph_.topModule = topModule_;
     activeDrives_.clear();
+    drivenInputs_.clear();
     netMap_.clear();
     unreadCandidates_.clear();
     rangeBindings_.clear();
@@ -1675,6 +1676,8 @@ ConnectionGraph ConnectionExtractor::extract() {
         pinfo.location = port_member->location;
         if (port_member->kind == slang::ast::SymbolKind::Port) {
             auto& port = port_member->as<slang::ast::PortSymbol>();
+            if (port.direction == slang::ast::ArgumentDirection::In && port.internalSymbol)
+                drivenInputs_.insert(port.internalSymbol);
             auto& portType = port.getType();
             pinfo.direction = port.direction;
             pinfo.width = portType.getBitWidth();
@@ -2255,6 +2258,13 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (resolved.tieOff && isConstantZero(expr))
             graph_.constantZeroTieOffPorts.insert(pinfo.fullPath());
 
+        // A child may forward a floating or tri-state parent binding verbatim.
+        if (portSym.kind == slang::ast::SymbolKind::Port && pinfo.direction == slang::ast::ArgumentDirection::In) {
+            const auto* input = portSym.as<slang::ast::PortSymbol>().internalSymbol;
+            if (input && definiteDrive(*expr))
+                drivenInputs_.insert(input);
+        }
+
         const bool canBridge = portSym.kind == slang::ast::SymbolKind::Port &&
                                (pinfo.direction == slang::ast::ArgumentDirection::In ||
                                 pinfo.direction == slang::ast::ArgumentDirection::Out) &&
@@ -2474,7 +2484,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
 
 // Local wire reads may forward a tri-state driver through an alias. Only
 // accept direct input data and known constants at this proof boundary.
-static bool definiteDrive(const slang::ast::Expression& value) {
+bool ConnectionExtractor::definiteDrive(const slang::ast::Expression& value) const {
     using namespace slang::ast;
     bool definite = true;
     auto check = makeVisitor(
@@ -2486,8 +2496,7 @@ static bool definiteDrive(const slang::ast::Expression& value) {
                 definite &= v.isInteger() && !v.integer().hasUnknown();
                 return;
             }
-            const auto* port = ref.symbol.getFirstPortBackref();
-            definite &= port && port->port->direction == ArgumentDirection::In;
+            definite &= drivenInputs_.contains(&ref.symbol);
         },
         [&](auto&, const HierarchicalValueExpression&) { definite = false; },
         [&](auto&, const CallExpression&) { definite = false; });

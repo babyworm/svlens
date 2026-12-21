@@ -341,6 +341,10 @@ static const char* syncTypeToString(SyncType st) {
         return "johnson_counter";
     case SyncType::SyncCell:
         return "sync_cell";
+    case SyncType::Multirail:
+        return "multirail";
+    case SyncType::DiffPair:
+        return "diff_pair";
     case SyncType::NFF:
         return "n_ff";
     }

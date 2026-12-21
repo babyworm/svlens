@@ -2819,13 +2819,15 @@ static std::optional<GrayConversion> grayCounterOf(const ResetSplitWrites& write
 static void processInstance(const slang::ast::InstanceSymbol& inst,
                             const std::string& prefix,
                             const std::string& primitive_name,
+                            const std::vector<std::string>& ancestors,
                             ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes,
                             std::vector<LatchWarning>& latch_warnings,
                             std::vector<FFClassificationError>& errors);
 
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
-                           const std::string& primitive_name, ClockDatabase& clock_db,
+                           const std::string& primitive_name, const std::vector<std::string>& ancestors,
+                           ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
                            std::vector<FFClassificationError>& errors, const ContinuousDrivers& drivers);
 
@@ -2833,19 +2835,22 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 static void processInstance(const slang::ast::InstanceSymbol& inst,
                             const std::string& prefix,
                             const std::string& primitive_name,
+                            const std::vector<std::string>& ancestors,
                             ClockDatabase& clock_db,
                             std::vector<std::unique_ptr<FFNode>>& ff_nodes,
                             std::vector<LatchWarning>& latch_warnings,
                             std::vector<FFClassificationError>& errors) {
     std::string inst_path = prefix.empty() ? instanceName(inst) : prefix + "." + instanceName(inst);
 
-    processMembers(inst.body, inst_path, inst_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
+    processMembers(inst.body, inst_path, inst_path, primitive_name, ancestors, clock_db, ff_nodes, latch_warnings,
+                   errors,
                    continuousDrivers(inst.body));
 }
 
 // Walk members of any scope (InstanceBody, GenerateBlock, etc.)
 static void processMembers(const slang::ast::Scope& scope, const std::string& inst_path, const std::string& module_path,
-                           const std::string& primitive_name, ClockDatabase& clock_db,
+                           const std::string& primitive_name, const std::vector<std::string>& ancestors,
+                           ClockDatabase& clock_db,
                            std::vector<std::unique_ptr<FFNode>>& ff_nodes, std::vector<LatchWarning>& latch_warnings,
                            std::vector<FFClassificationError>& errors, const ContinuousDrivers& drivers) {
     DynamicWriters dynamic(scope);
@@ -3034,6 +3039,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->clock_path = sens.clock_path;
                 ff->reset = reset_ptr;
                 ff->primitive_name = primitive_name;
+                ff->ancestor_primitives = ancestors;
                 ff->module_path = module_path;
                 ff->fanin_populated = true;
                 ff->location = block.location;
@@ -3047,6 +3053,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ff->clock_path = sens.clock_path;
                     ff->reset = reset_ptr;
                     ff->primitive_name = primitive_name;
+                    ff->ancestor_primitives = ancestors;
                     ff->module_path = module_path;
                     ff->location = block.location;
 
@@ -3266,14 +3273,21 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->hier_path = child_path;
                 ff->domain = domain;
                 ff->primitive_name = def_name;
+                ff->ancestor_primitives.reserve(ancestors.size() + 1);
+                ff->ancestor_primitives.push_back(primitive_name);
+                ff->ancestor_primitives.insert(ff->ancestor_primitives.end(), ancestors.begin(), ancestors.end());
                 ff->module_path = child_path;
                 ff->location = child_inst.location;
                 ff->plain_capture = true; // a flip-flop cell: D to Q, no logic svlens can see
                 ff_nodes.push_back(std::move(ff));
             } else {
                 // Recurse into child instances (non-library cells)
-                processInstance(child_inst,
-                              inst_path, def_name, clock_db, ff_nodes, latch_warnings, errors);
+                std::vector<std::string> child_ancestors;
+                child_ancestors.reserve(ancestors.size() + 1);
+                child_ancestors.push_back(primitive_name);
+                child_ancestors.insert(child_ancestors.end(), ancestors.begin(), ancestors.end());
+                processInstance(child_inst, inst_path, def_name, child_ancestors, clock_db, ff_nodes, latch_warnings,
+                                errors);
             }
         }
 
@@ -3285,7 +3299,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 std::string gen_path = inst_path;
                 if (!gen_name.empty())
                     gen_path = inst_path + "." + gen_name;
-                processMembers(gen, gen_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings, errors,
+                processMembers(gen, gen_path, module_path, primitive_name, ancestors, clock_db, ff_nodes,
+                               latch_warnings, errors,
                                drivers);
             }
         }
@@ -3295,7 +3310,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             for (auto* entry : arr.entries) {
                 if (entry && !entry->isUninstantiated) {
                     std::string entry_path = inst_path + "." + generateBlockName(*entry);
-                    processMembers(*entry, entry_path, module_path, primitive_name, clock_db, ff_nodes, latch_warnings,
+                    processMembers(*entry, entry_path, module_path, primitive_name, ancestors, clock_db, ff_nodes,
+                                   latch_warnings,
                                    errors, drivers);
                 }
             }
@@ -3311,7 +3327,7 @@ void FFClassifier::analyze() {
     for (const auto* inst : compilation_.getRoot().topInstances) {
         if (!inst)
             continue;
-        processInstance(*inst, "", std::string(inst->getDefinition().name), clock_db_, ff_nodes_, latch_warnings_,
+        processInstance(*inst, "", std::string(inst->getDefinition().name), {}, clock_db_, ff_nodes_, latch_warnings_,
                         errors_);
     }
 }

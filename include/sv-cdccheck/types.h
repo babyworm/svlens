@@ -136,6 +136,14 @@ struct FFNode {
     ResetSignal* reset = nullptr;
     std::vector<std::string> fanin_signals;
     std::string primitive_name;
+    // Definition names of the modules enclosing this flop's module,
+    // innermost first (for a flop in prim_flop inside prim_lc_sender:
+    // {"prim_lc_sender", ...}). Empty for a flop in the top module and
+    // for nodes built outside ff_classifier. Lets a recognizer require
+    // a primitive's internal structure (prim_flop inside prim_lc_sender,
+    // prim_flop inside prim_flop_2sync inside prim_lc_sync) instead of
+    // trusting an instance or module name alone.
+    std::vector<std::string> ancestor_primitives;
     // Bit width of the underlying variable. Populated by ff_classifier
     // when the slang VariableSymbol is available; left at 1 as a safe
     // default. Used by sync_verifier to flag wide-bus crossings without
@@ -286,6 +294,8 @@ enum class SyncType {
     PulseSync,
     JohnsonCounter,
     SyncCell, // capture inside a registered (--sync-cell) synchronizer instance
+    Multirail, // prim_lc_sender multirail encoding into prim_lc_sync's flop chain
+    DiffPair,  // prim_alert_sender/receiver differential pair into prim_diff_decode
     NFF       // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
 };
 
@@ -447,8 +457,10 @@ struct ClockDatabase {
 
     // Lookup: hierarchical signal path → ClockNet
     std::unordered_map<std::string, ClockNet*> net_by_path;
-    // Structural root provenance, including known gates/dividers. This is
-    // metadata only: matching roots do not imply a safe CDC relationship.
+    // Structural root provenance, including known gates/dividers. A
+    // unique matching root proves only a divided/related relationship
+    // (a timing-review CAUTION), never a safe capture; ambiguous roots
+    // are absent and prove nothing.
     std::unordered_map<std::string, ClockSource*> root_by_path;
     // A physical event path reached through direct aliases and zero or
     // more low-latched AND gates. The origin stops at a clock divider.

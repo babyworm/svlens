@@ -720,6 +720,21 @@ void SyncVerifier::analyze() {
     // annotation) is INFO async_fifo, not an independent VIOLATION.
     propagateAsyncFifoStorage();
 
+    // Phase 12c: Held-data/control traces into a recognized req/ack
+    // primitive's destination FSM are INFO handshake, not independent
+    // VIOLATIONs (see propagateReqAckControl).
+    propagateReqAckControl();
+
+    // Phase 12d: Recognized prim_lc_sender -> prim_lc_sync multirail
+    // transfer is INFO multirail, not a wide-bus Ac_cdc04 CAUTION (see
+    // recognizeLcMultirailSync).
+    recognizeLcMultirailSync();
+
+    // Phase 12e: Recognized alert differential pair into
+    // prim_diff_decode is INFO diff_pair, not a wide-bus Ac_cdc04
+    // CAUTION (see recognizeAlertDiffPairSync).
+    recognizeAlertDiffPairSync();
+
     // Phase 13: --sync-stages is a requirement, so a short chain stays a
     // VIOLATION whatever review hint a later phase attached to it.
     enforceRequiredStages();
@@ -1203,6 +1218,312 @@ void SyncVerifier::propagateAsyncFifoStorage() {
             ") and the capture domain is its read domain or a gated branch of the same clock root, "
             "so this is the FIFO data path rather than an independent unsynchronized crossing. "
             "Capture gated by the synchronized empty/full flags is assumed, not verified.";
+    }
+}
+
+void SyncVerifier::propagateReqAckControl() {
+    // The destination side of prim_sync_reqack (dst_fsm_cs, dst_ack_q)
+    // is clocked by the destination domain and, by the primitive's
+    // contract, only ever sees the internally synchronized request
+    // (dst_req via req_sync) and dst_ack_i, which the caller asserts
+    // only while that synchronized request is active. When the
+    // caller's ack combinationally reads data held stable for the
+    // handshake (spi_host_command_cdc: core_ready reads the held
+    // command word, ack = (ready | sw_rst) & synchronized req), the
+    // fan-in cone of dst_fsm_cs/dst_ack_q reaches every launch-domain
+    // register behind the held word. Counting each as an independent
+    // unsynchronized crossing double-counts the handshake: the req/ack
+    // pair itself is already the reported crossing. This is the same
+    // protocol assumption detectSyncedEnableCapture makes for data
+    // captured under a synchronized enable, narrowed to the primitive
+    // whose structure proves the synchronized request exists.
+    //
+    // Narrow conditions, all required: the instance's own req crossing
+    // (src_req_q into req_sync) and ack crossing (dst_ack_q into
+    // ack_sync) are both recognized handshakes, so a module merely
+    // named prim_sync_reqack without synchronizers inside proves
+    // nothing; the traced source is outside the primitive and in the
+    // request's launch domain, the only domain whose data the protocol
+    // holds (a third domain's control stays a VIOLATION); and only the
+    // plain asynchronous Ac_cdc01 VIOLATION is downgraded, as in
+    // propagateAsyncFifoStorage. Whether the caller really holds the
+    // data and asserts ack only under the synchronized request is a
+    // protocol contract this structural check cannot verify; the
+    // rationale says so instead of claiming safety.
+    struct ReqAckInstance {
+        const CrossingReport* req = nullptr;
+        const CrossingReport* ack = nullptr;
+    };
+    std::unordered_map<std::string, ReqAckInstance> instances;
+    auto leafOf = [](const std::string& path) {
+        const auto dot = path.rfind('.');
+        return dot == std::string::npos ? path : path.substr(dot + 1);
+    };
+    auto prefixOf = [](const std::string& path) {
+        const auto dot = path.rfind('.');
+        return dot == std::string::npos ? std::string{} : path.substr(0, dot);
+    };
+    for (const auto& c : crossings_) {
+        if (c.sync_type != SyncType::Handshake || !c.source_domain || !c.dest_domain)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) ||
+            src->second->primitive_name != "prim_sync_reqack" || src->second->width != 1)
+            continue;
+        const std::string prefix = prefixOf(c.source_signal);
+        if (prefix.empty())
+            continue;
+        if (leafOf(c.source_signal) == "src_req_q" &&
+            c.dest_signal.starts_with(prefix + ".req_sync."))
+            instances[prefix].req = &c;
+        else if (leafOf(c.source_signal) == "dst_ack_q" &&
+                 c.dest_signal.starts_with(prefix + ".ack_sync."))
+            instances[prefix].ack = &c;
+    }
+
+    for (auto& c : crossings_) {
+        if (c.category != ViolationCategory::Violation || c.rule != "Ac_cdc01" ||
+            c.sync_type != SyncType::None || c.relationship != "asynchronous" ||
+            !c.source_domain || !c.dest_domain)
+            continue;
+        const auto dest = ff_by_path_.find(c.dest_signal);
+        if (dest == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.dest_signal) ||
+            dest->second->primitive_name != "prim_sync_reqack" || dest->second->width != 1)
+            continue;
+        const std::string leaf = leafOf(c.dest_signal);
+        if (leaf != "dst_fsm_cs" && leaf != "dst_ack_q")
+            continue;
+        const std::string prefix = prefixOf(c.dest_signal);
+        const auto instance = instances.find(prefix);
+        if (instance == instances.end() || !instance->second.req || !instance->second.ack)
+            continue;
+        const CrossingReport& req = *instance->second.req;
+        const CrossingReport& ack = *instance->second.ack;
+        // The ack must mirror the req (dst -> src); detectHandshakePattern
+        // already pairs them that way, but do not rely on it here.
+        if (!sameCaptureDomain(ack.source_domain, req.dest_domain) ||
+            !sameCaptureDomain(ack.dest_domain, req.source_domain))
+            continue;
+        // Only the request launch domain's held data/control is answered
+        // by the protocol, and only from outside the primitive: an
+        // internal source reaching dst_fsm_cs directly would bypass
+        // req_sync, which is exactly the bug this must not hide.
+        if (c.source_signal.starts_with(prefix + ".") ||
+            !sameCaptureDomain(c.source_domain, req.source_domain) ||
+            !sameCaptureDomain(c.dest_domain, req.dest_domain))
+            continue;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::Handshake;
+        c.sync_stages.reset();
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation =
+            "Req/ack handshake control path recognized at " + prefix +
+            ": destination FSM/ack capture under the synchronized request. Verify the caller "
+            "holds launch-domain data stable and asserts ack only while the synchronized "
+            "request is active; that contract is not checked structurally.";
+        c.rationale =
+            "Destination is " + leaf +
+            " inside a prim_sync_reqack instance whose req and ack crossings are both "
+            "recognized handshakes, so its capture condition is the internally synchronized "
+            "request and the caller's ack, not the traced launch-domain source directly. "
+            "The source is held-data/control of the handshake protocol rather than an "
+            "independent unsynchronized crossing; the hold/ack contract is assumed, not "
+            "verified.";
+    }
+}
+
+void SyncVerifier::recognizeLcMultirailSync() {
+    // OpenTitan life-cycle control signals are multirail encoded
+    // (lc_tx_t: On = 4'b1010, Off = 4'b0101). prim_lc_sender registers
+    // the encoding in a hand-picked prim_flop so synthesis cannot
+    // collapse the rails, and each receiver captures it in prim_lc_sync,
+    // a prim_flop_2sync whose output the receiver decodes by equality
+    // against On. Phase 3b flags that capture Ac_cdc04 because a plain
+    // wide bus through per-bit synchronizers can resolve incoherently;
+    // here incoherence is the design: skew between rails can only
+    // produce transient values that are neither On nor Off, and the
+    // equality decode reads those as disabled, never as a spurious On.
+    //
+    // Narrow conditions, all required: the plain asynchronous Ac_cdc04
+    // CAUTION on a counted flop chain (the only verdict this structure
+    // answers; a VIOLATION means no synchronizer captured the signal at
+    // all, which the encoding does not excuse), the source flop is the
+    // prim_flop inside a prim_lc_sender, the capture flop is the
+    // prim_flop inside prim_flop_2sync inside a prim_lc_sync, and both
+    // are the same multirail width -- so a module merely named
+    // prim_lc_sender/prim_lc_sync without that internal structure, or a
+    // resized capture, proves nothing. The encoding values themselves,
+    // the sender being quasi-static, and the receiver actually decoding
+    // fail-safe are protocol contracts this structural check cannot
+    // verify; the rationale says so instead of claiming safety.
+    // sync_stages is kept so enforceRequiredStages still gates a chain
+    // shorter than --sync-stages.
+    auto inside = [](const FFNode& ff, std::initializer_list<const char*> chain) {
+        if (ff.primitive_name != "prim_flop" || ff.ancestor_primitives.size() < chain.size())
+            return false;
+        size_t i = 0;
+        for (const char* name : chain) {
+            if (ff.ancestor_primitives[i++] != name)
+                return false;
+        }
+        return true;
+    };
+    for (auto& c : crossings_) {
+        if (c.category != ViolationCategory::Caution || c.rule != "Ac_cdc04" ||
+            !isFlopChainSync(c.sync_type) || c.relationship != "asynchronous" || !c.sync_stages ||
+            *c.sync_stages < 2)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        const auto dst = ff_by_path_.find(c.dest_signal);
+        if (src == ff_by_path_.end() || dst == ff_by_path_.end() ||
+            ambiguous_ff_paths_.contains(c.source_signal) || ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        if (src->second->width < 2 || dst->second->width != src->second->width ||
+            !inside(*src->second, {"prim_lc_sender"}) ||
+            !inside(*dst->second, {"prim_flop_2sync", "prim_lc_sync"}))
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || edge->indexed_write)
+            continue;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::Multirail;
+        c.rule = "Ac_cdc01";
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation =
+            "Life-cycle multirail synchronizer recognized: prim_lc_sender encoding captured by "
+            "prim_lc_sync. Verify the On/Off encoding, that the sender is quasi-static, and that "
+            "the receiver decode treats every non-On value as disabled; those contracts are not "
+            "checked structurally.";
+        c.rationale =
+            "Source is the prim_flop inside a prim_lc_sender and the capture flop is the "
+            "prim_flop inside prim_flop_2sync inside a prim_lc_sync at the same multirail width, "
+            "so this is the recognized life-cycle multirail transfer rather than a plain wide bus: "
+            "per-bit skew at the synchronizer output can only produce transient values that are "
+            "neither the On nor the Off encoding. The encoding values, quasi-static sender and "
+            "fail-safe receiver decode are assumed, not verified.";
+    }
+}
+
+
+void SyncVerifier::recognizeAlertDiffPairSync() {
+    // OpenTitan alert signals are differentially encoded pairs
+    // (alert_p/n, ping_p/n, ack_p/n): the sender registers the pair in
+    // a hand-picked 2-bit prim_generic_flop (idle 2'b10, active 2'b01)
+    // so synthesis cannot collapse it, and the receiver captures each
+    // leg in its own prim_flop_2sync inside prim_diff_decode. Phase 3
+    // flags each leg Ac_cdc04 because a plain 2-bit bus through split
+    // synchronizers can resolve incoherently; here incoherence is the
+    // design: both legs flip together, prim_diff_decode's skew FSM
+    // tolerates them being sampled one cycle apart, and only a
+    // persistent inconsistent pair raises sigint. This is the same
+    // shape as the life-cycle multirail transfer (Phase 12d), with a
+    // skew-tolerant decoder instead of an equality decode.
+    //
+    // Narrow conditions, all required: the plain asynchronous Ac_cdc04
+    // CAUTION on a counted flop chain (the only verdict this structure
+    // answers; a VIOLATION means no synchronizer captured the leg at
+    // all, which the encoding does not excuse), the source flop is the
+    // 2-bit prim_generic_flop inside a prim_alert_sender or
+    // prim_alert_receiver, the capture flop is the 1-bit prim_flop
+    // inside prim_flop_2sync inside prim_diff_decode inside the
+    // opposite primitive, the edge carries exactly one source bit with
+    // no combinational logic in front of the leg, and the sibling leg
+    // (the other source bit) is captured by the same prim_diff_decode
+    // instance -- so a module merely named prim_alert_sender without
+    // the internal prim_generic_flop, a plain split capture, or a
+    // single leg reaching the decoder proves nothing. The encoding
+    // values, the leg skew staying below the shortest clock period
+    // (the prim_alert_sender integration requirement), and the
+    // four-phase handshake protocol are contracts this structural
+    // check cannot verify; the rationale says so instead of claiming
+    // safety. sync_stages is kept so enforceRequiredStages still
+    // gates a chain shorter than --sync-stages.
+    struct Candidate {
+        size_t index;
+        int leg;               // source bit captured by this leg
+        std::string decoder;   // prim_diff_decode instance scope
+    };
+    std::vector<Candidate> candidates;
+    for (size_t i = 0; i < crossings_.size(); ++i) {
+        const auto& c = crossings_[i];
+        if (c.category != ViolationCategory::Caution || c.rule != "Ac_cdc04" ||
+            !isFlopChainSync(c.sync_type) || c.relationship != "asynchronous" || !c.sync_stages ||
+            *c.sync_stages < 2)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        const auto dst = ff_by_path_.find(c.dest_signal);
+        if (src == ff_by_path_.end() || dst == ff_by_path_.end() ||
+            ambiguous_ff_paths_.contains(c.source_signal) || ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        const FFNode& source = *src->second;
+        const FFNode& dest = *dst->second;
+        if (source.primitive_name != "prim_generic_flop" || source.width != 2 ||
+            source.ancestor_primitives.empty() ||
+            (source.ancestor_primitives[0] != "prim_alert_sender" &&
+             source.ancestor_primitives[0] != "prim_alert_receiver"))
+            continue;
+        const std::string opposite = source.ancestor_primitives[0] == "prim_alert_sender"
+                                         ? "prim_alert_receiver"
+                                         : "prim_alert_sender";
+        if (dest.primitive_name != "prim_flop" || dest.width != 1 ||
+            dest.ancestor_primitives.size() < 3 || dest.ancestor_primitives[0] != "prim_flop_2sync" ||
+            dest.ancestor_primitives[1] != "prim_diff_decode" || dest.ancestor_primitives[2] != opposite)
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || edge->indexed_write || edge->has_comb_logic ||
+            edge->bit_routes.size() != 1)
+            continue;
+        const auto& route = edge->bit_routes.front();
+        if (route.control || route.src_hi - route.src_lo != 1 || route.dst_lo != 0 || route.dst_hi != 1)
+            continue;
+        // The decoder instance scope: dest is
+        // <decoder>.gen_async.i_sync_p.u_sync_1.q_o, so strip the leaf,
+        // the stage instance and the leg synchronizer instance. The
+        // sibling leg must land in the same scope.
+        std::string decoder = c.dest_signal;
+        for (int strip = 0; strip < 3; ++strip) {
+            const auto pos = decoder.rfind('.');
+            if (pos == std::string::npos) {
+                decoder.clear();
+                break;
+            }
+            decoder.erase(pos);
+        }
+        if (decoder.empty())
+            continue;
+        candidates.push_back({i, route.src_lo, decoder});
+    }
+    for (const auto& candidate : candidates) {
+        const bool paired = std::ranges::any_of(candidates, [&](const Candidate& other) {
+            return other.index != candidate.index && other.leg != candidate.leg &&
+                   other.decoder == candidate.decoder &&
+                   crossings_[other.index].source_signal == crossings_[candidate.index].source_signal &&
+                   crossings_[other.index].dest_signal != crossings_[candidate.index].dest_signal;
+        });
+        if (!paired)
+            continue;
+        auto& c = crossings_[candidate.index];
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::DiffPair;
+        c.rule = "Ac_cdc01";
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation =
+            "Alert differential-pair synchronizer recognized: prim_alert_sender/receiver pair "
+            "captured by prim_diff_decode. Verify the differential encoding, that the leg skew "
+            "stays below the shortest clock period, and the handshake protocol; those contracts "
+            "are not checked structurally.";
+        c.rationale =
+            "Source is one leg of the 2-bit prim_generic_flop inside a prim_alert_sender or "
+            "prim_alert_receiver and the capture flop is the prim_flop inside prim_flop_2sync "
+            "inside prim_diff_decode inside the opposite primitive, with the sibling leg captured "
+            "by the same decoder instance, so this is the recognized alert differential transfer "
+            "rather than a plain wide bus: both legs flip together and the decoder's skew FSM "
+            "tolerates them resolving one cycle apart, raising sigint only on a persistent "
+            "inconsistent pair. The encoding values, leg skew bound and handshake protocol are "
+            "assumed, not verified.";
     }
 }
 

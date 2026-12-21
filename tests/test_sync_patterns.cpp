@@ -417,9 +417,11 @@ TEST_CASE("CrossingDetector: gated-clock crossing produces Severity::Low", "[cro
     src_b->master = src_a_ptr;
     auto* src_b_ptr = db.addSource(std::move(src_b));
 
-    // Establish a non-async relationship so isAsynchronous() returns false
+    // A gated copy of the same clock: SameSource, not Divided.  A
+    // divided pair stays a related-clock CAUTION even when gated
+    // (next test), because gating proves no capture phase.
     db.relationships.push_back({src_a_ptr, src_b_ptr,
-                                DomainRelationship::Type::Divided});
+                                DomainRelationship::Type::SameSource});
 
     // Add a gated clock net for src_b
     auto gated_net = std::make_unique<ClockNet>();
@@ -455,6 +457,57 @@ TEST_CASE("CrossingDetector: gated-clock crossing produces Severity::Low", "[cro
     CHECK(crossings[0].category == ViolationCategory::Info);
     CHECK(crossings[0].id.find("INFO-") != std::string::npos);
     CHECK(crossings[0].recommendation.find("Gated-clock") != std::string::npos);
+}
+
+TEST_CASE("CrossingDetector: divided gated branches stay CAUTION", "[crossing][gated]") {
+    // clkmgr peri branches are gated copies of divided clocks
+    // (clk_io_div4_peri -> clk_io_peri).  The divided relationship,
+    // declared or inferred from a shared structural root, is a
+    // timing-review CAUTION; the gate does not fold it into gated
+    // INFO.
+    ClockDatabase db;
+
+    auto src_a = std::make_unique<ClockSource>();
+    src_a->id = "clk_div4_peri";
+    src_a->name = "clk_div4_peri";
+    auto* src_a_ptr = db.addSource(std::move(src_a));
+
+    auto src_b = std::make_unique<ClockSource>();
+    src_b->id = "clk_io_peri";
+    src_b->name = "clk_io_peri";
+    auto* src_b_ptr = db.addSource(std::move(src_b));
+
+    db.relationships.push_back({src_a_ptr, src_b_ptr,
+                                DomainRelationship::Type::Divided, false, true});
+
+    for (auto* src : {src_a_ptr, src_b_ptr}) {
+        auto gated_net = std::make_unique<ClockNet>();
+        gated_net->hier_path = "top." + src->name;
+        gated_net->source = src;
+        gated_net->is_gated = true;
+        gated_net->gate_enable = "top.clk_en";
+        db.addNet(std::move(gated_net));
+    }
+
+    FFNode ff_src;
+    ff_src.hier_path = "top.reg_q";
+    ff_src.domain = db.findOrCreateDomain(src_a_ptr, Edge::Posedge);
+    FFNode ff_dst;
+    ff_dst.hier_path = "top.core_q";
+    ff_dst.domain = db.findOrCreateDomain(src_b_ptr, Edge::Posedge);
+
+    FFEdge edge;
+    edge.source = &ff_src;
+    edge.dest = &ff_dst;
+    std::vector<FFEdge> edges = {edge};
+    CrossingDetector detector(edges, db);
+    detector.analyze();
+
+    auto crossings = detector.getCrossings();
+    REQUIRE(crossings.size() == 1);
+    CHECK(crossings[0].severity == Severity::Medium);
+    CHECK(crossings[0].category == ViolationCategory::Caution);
+    CHECK(crossings[0].relationship == "divided");
 }
 
 TEST_CASE("CrossingDetector: --ignore-gated filters out Severity::Low crossings", "[crossing][gated]") {

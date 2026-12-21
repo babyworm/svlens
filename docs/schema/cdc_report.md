@@ -77,7 +77,8 @@ elaborated design before waiver application and gated-crossing filtering.
 - `name`
 - `source` -- clock source name for this domain
 - `root_source` -- top-level clock provenance when structurally established;
-  otherwise empty. This is not a CDC safety classification.
+  otherwise empty. A unique equal root on both domains is divided/related
+  evidence (below), not a CDC safety classification.
 - `period_ns` -- finite positive period attached to this domain's clock source,
   or `null` when unknown. A declared/derived period is timing context, not a
   measured delay or a CDC safety classification.
@@ -309,7 +310,13 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
   clocks with different root sources that nothing relates; the clocks' names
   do not change it (before v0.4.0 a clock not named like one read
-  `inferred_asynchronous`). An exclusive label
+  `inferred_asynchronous`). `divided` is declared (SDC
+  `create_generated_clock` master chain, clock YAML) or inferred when both
+  clocks resolve uniquely to the same structural root through recognized
+  divider/gate structure; an explicit asynchronous declaration wins over
+  that inference, and an ambiguous root proves nothing. A divided label
+  leaves an unsynchronized crossing at `CAUTION` for phase/setup/hold
+  review; related clocks do not prove a safe capture. An exclusive label
   by itself leaves an unsynchronized crossing at `CAUTION`; it is not a CDC
   waiver or proof that data cannot be captured across a mode change.
 - `rationale` -- human-readable string explaining why the relationship
@@ -558,9 +565,48 @@ earlier entry already waived it.
 - `handshake` -- single-bit req/ack chains crossing in opposite directions.
   The ack responds to the synchronized request, or both registered endpoints
   belong to the same `prim_sync_reqack` instance. Protocol timing is unverified.
+  A plain asynchronous `Ac_cdc01` VIOLATION traced from the request's launch
+  domain into that instance's destination FSM/ack flop (`dst_fsm_cs` /
+  `dst_ack_q`), when both the req and ack crossings are recognized
+  handshakes, is also `handshake` INFO: the destination side sees only the
+  synchronized request and the caller's ack, so the trace is the protocol's
+  held-data/control path rather than an independent crossing. A source from
+  a third domain, a source inside the primitive, a same-named module without
+  the recognized handshake pair, and related-clock CAUTIONs keep their
+  verdicts; whether the caller holds the data stable and asserts ack only
+  while the synchronized request is active is not checked.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
   `ptr`, `addr` or `fifo` (a FIFO pointer), or the storage data path
   of a recognized async-FIFO structure (see `fifo_structure`)
+- `multirail` -- a wide-bus `Ac_cdc04` CAUTION whose source is the
+  `prim_flop` inside a `prim_lc_sender` and whose capture flop is the
+  `prim_flop` inside `prim_flop_2sync` inside a `prim_lc_sync`, at the
+  same width of at least 2, on a counted flop chain: the OpenTitan
+  life-cycle multirail transfer, where per-bit skew at the
+  synchronizer output can only produce transient values that are
+  neither the On nor the Off encoding. It is INFO and keeps
+  `sync_stages`, so `--sync-stages` still gates the chain. A same-named
+  sender or receiver without that internal structure, a width
+  mismatch, and every unsynchronized capture of the sender output
+  (direct, through a combinational decode, or through a `prim_lc_sync`
+  with its flops parameterized out) keep their verdicts; the encoding
+  values, the quasi-static sender, and the fail-safe receiver decode
+  are not checked
+- `diff_pair` -- a wide-bus `Ac_cdc04` CAUTION on one leg of an alert
+  differential pair whose source is the 2-bit `prim_generic_flop`
+  inside a `prim_alert_sender` or `prim_alert_receiver` and whose
+  capture flop is the `prim_flop` inside `prim_flop_2sync` inside
+  `prim_diff_decode` inside the opposite primitive, with the sibling
+  leg captured by the same decoder instance, on a counted flop chain:
+  the OpenTitan alert differential transfer, where both legs flip
+  together and the decoder's skew FSM tolerates them resolving one
+  cycle apart. It is INFO and keeps `sync_stages`, so `--sync-stages`
+  still gates the chain. A same-named sender without the internal
+  `prim_generic_flop`, a plain split capture with no
+  `prim_diff_decode`, a single leg reaching the decoder, logic in
+  front of a leg, and every unsynchronized capture keep their
+  verdicts; the encoding values, the leg skew bound, and the
+  handshake protocol are not checked
 
 ## Versions
 - `1.3`, first written by svlens builds after the 0.5.3 release. Differs

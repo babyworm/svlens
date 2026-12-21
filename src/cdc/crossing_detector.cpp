@@ -292,9 +292,13 @@ void CrossingDetector::analyze() {
             continue;
         }
 
-        // Check if this is a gated-clock crossing
+        // Check if this is a gated-clock crossing.  A proven same-origin
+        // gate branch is one clock even when the pair also has an
+        // inferred divided relationship (same structural root);
+        // sameGateOrigin itself rejects any explicit relationship, so
+        // a declared divided/async pair is never folded into gated.
         const bool is_gated = gated.contains(edge.source->domain->source) || gated.contains(edge.dest->domain->source);
-        const bool provenGate = is_async && sameGateOrigin(edge, clock_db_);
+        const bool provenGate = sameGateOrigin(edge, clock_db_);
         // An explicit asynchronous declaration still wins: only a related
         // pair can be a declared divide-by-1 copy of one clock.
         const bool declaredCopy = !is_async && declaredSameClockCopy(edge);
@@ -329,7 +333,13 @@ void CrossingDetector::analyze() {
             report.rationale =
                 "Exclusive clock groups exclude clock-pair timing, but mode exclusivity and CDC safety are not "
                 "verified structurally; review whether stored data can be captured across mode changes.";
-        } else if (provenGate || declaredCopy || (is_gated && !is_async)) {
+        } else if (provenGate || declaredCopy ||
+                   (is_gated && relationship &&
+                    *relationship == DomainRelationship::Type::SameSource)) {
+            // A divided pair stays a related-clock CAUTION below even
+            // when both branches are gated copies of their divided
+            // clocks (clkmgr peri branches): gating does not prove
+            // the capture phase or setup/hold window.
             report.severity = Severity::Low;
             report.category = ViolationCategory::Info;
             report.id = "INFO-" + std::to_string(++info_counter_);
@@ -353,7 +363,8 @@ void CrossingDetector::analyze() {
             report.recommendation = "[Ac_cdc01] Verify timing constraints for related-clock crossing";
             if (relationship && *relationship == DomainRelationship::Type::Divided) {
                 report.rationale =
-                    "Domains share a divided/generated relationship, so the crossing is timing-sensitive but not fully asynchronous.";
+                    "Domains share a divided/generated relationship, so the crossing is timing-sensitive but not fully asynchronous. "
+                    "Related clocks do not prove a safe capture: verify phase, setup/hold and any multicycle intent.";
             } else if (relationship && *relationship == DomainRelationship::Type::SameSource) {
                 report.rationale =
                     "Domains share a common source; verify edge/phase assumptions and timing constraints for the related-clock crossing.";

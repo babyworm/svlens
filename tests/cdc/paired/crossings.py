@@ -127,6 +127,27 @@ class Crossings(PairedCDC):
         for sample in (rows, direct):
             self.hit(sample, "Ac_cdc01", "I", "ack_b", "a1")
 
+    def test_multiple_enable_dependencies(self):
+        name = "handshake__req_comb_before"
+        for qualifier, unsafe in (("data_a[6]", {6}), ("data_a[4] & data_a[1]", {1, 4}),
+                                  ("(|data_a[3:2])", {2, 3})):
+            with self.subTest(qualifier=qualifier):
+                rows = self.run_case(name, [("data_a[0]", qualifier)])
+                row = self.hit(rows, "Ac_cdc01", "V", "data_a", "data_b")
+                self.assertEqual(row["sync_type"], "none")
+                actual = []
+                for lane in row.get("lane_evidence", []):
+                    self.assertEqual(lane["source_lo"], len(actual))
+                    self.assertEqual(lane["dest_lo"], len(actual))
+                    if lane["kind"] == "enable":
+                        self.assertEqual(lane["witness"], "top.r2")
+                    actual.extend([lane["kind"]] * lane["width"])
+                self.assertEqual(actual, ["unsafe" if i in unsafe else "enable" for i in range(8)])
+        for qualifier in ("data_a[data_in[2:0]]", "(|data_a)"):
+            rows = self.run_case(name, [("data_a[0]", qualifier)])
+            row = self.hit(rows, "Ac_cdc01", "V", "data_a", "data_b")
+            self.assertNotIn("lane_evidence", row)
+
     def test_gray_fifo__gray_one_ff(self):
         name = "gray_fifo__gray_one_ff"
         rows = self.run_case(name)

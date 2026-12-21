@@ -2180,14 +2180,14 @@ void SyncVerifier::detectPulseSyncPattern() {
 }
 
 // Give the unaffected lanes an enable witness only for one exact payload
-// transfer and one isolated scalar synchronizer. The shared bit stays unsafe.
+// transfer and one isolated scalar synchronizer. All shared bits stay unsafe.
 void SyncVerifier::reviewEnableOverlap(CrossingReport& row, const FFEdge& data, const FFEdge& qualifier) const {
     const auto* first = qualifier.dest;
     const auto fanout = edges_from_.find(first);
     if (data.source->storage_depth || data.dest->storage_depth || data.dest->samples_input ||
         data.bit_mapping_missing || data.indexed_write || data.has_comb_logic || data.bit_routes.size() != 1 ||
-        qualifier.bit_mapping_missing || qualifier.indexed_write || qualifier.bit_routes.size() != 1 ||
-        first->width != 1 || !first->nonblocking_copy || outputs_.contains(first) || first->drives_event_or_primitive ||
+        qualifier.bit_mapping_missing || qualifier.indexed_write || qualifier.bit_routes.empty() || first->width != 1 ||
+        !first->nonblocking_copy || outputs_.contains(first) || first->drives_event_or_primitive ||
         ambiguous_ff_paths_.contains(first->hier_path) || ambiguous_ff_paths_.contains(data.source->hier_path) ||
         fanout == edges_from_.end() || fanout->second.size() != 1)
         return;
@@ -2197,19 +2197,40 @@ void SyncVerifier::reviewEnableOverlap(CrossingReport& row, const FFEdge& data, 
         next->bit_mapping_missing || ambiguous_ff_paths_.contains(stage->hier_path))
         return;
     const auto& d = data.bit_routes.front();
-    const auto& q = qualifier.bit_routes.front();
-    if (!d.positional || d.control || d.dst_lo != 0 || d.dst_hi != data.dest->width ||
-        d.src_hi - d.src_lo != d.dst_hi || !q.positional || q.control || q.src_hi - q.src_lo != 1 ||
-        q.src_lo < d.src_lo || q.src_hi > d.src_hi)
+    if (!d.positional || d.control || d.dst_lo != 0 || d.dst_hi != data.dest->width || d.src_hi - d.src_lo != d.dst_hi)
+        return;
+    // A reduction into a single-bit enable need not be positional. Its
+    // entire source interval can affect the enable, including all aliases.
+    std::vector<std::pair<int, int>> affected;
+    for (const auto& q : qualifier.bit_routes) {
+        if (q.control || q.dst_lo != 0 || q.dst_hi != 1 || q.src_lo >= q.src_hi || q.src_lo < d.src_lo ||
+            q.src_hi > d.src_hi)
+            return;
+        affected.emplace_back(q.src_lo, q.src_hi);
+    }
+    std::ranges::sort(affected);
+    size_t count = 0;
+    for (auto [lo, hi] : affected) {
+        if (count && lo <= affected[count - 1].second)
+            affected[count - 1].second = std::max(affected[count - 1].second, hi);
+        else
+            affected[count++] = {lo, hi};
+    }
+    if (count == 1 && affected.front() == std::pair{d.src_lo, d.src_hi})
         return;
     auto add = [&](int lo, int hi, bool unsafe) {
         if (lo < hi)
             row.lane_evidence.push_back(
                 {lo, lo - d.src_lo, hi - lo, unsafe ? "unsafe" : "enable", unsafe ? "" : stage->hier_path});
     };
-    add(d.src_lo, q.src_lo, false);
-    add(q.src_lo, q.src_hi, true);
-    add(q.src_hi, d.src_hi, false);
+    int cursor = d.src_lo;
+    for (size_t i = 0; i < count; ++i) {
+        const auto [lo, hi] = affected[i];
+        add(cursor, lo, false);
+        add(lo, hi, true);
+        cursor = hi;
+    }
+    add(cursor, d.src_hi, false);
 }
 
 void SyncVerifier::detectSyncedEnableCapture() {

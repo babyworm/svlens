@@ -152,8 +152,7 @@ bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
     return changesRepresentation;
 }
 
-const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt,
-                                                       bool nonblocking = false) {
+const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt, bool nonblocking = false) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
     case SK::ExpressionStatement: {
@@ -3515,8 +3514,8 @@ void ConnectionExtractor::findDriverConflicts() {
         mergeBitRanges(overlap);
         const auto path = symbol->getHierarchicalPath();
         const auto& net = symbol->as<NetSymbol>();
-        PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name), ArgumentDirection::Out,
-                      net.getType().getBitWidth(), net.getType().isSigned(), net.location};
+        PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name),    ArgumentDirection::Out,
+                      net.getType().getBitWidth(),     net.getType().isSigned(), net.location};
         graph_.driverConflicts.emplace(path, ConnectionGraph::DriverConflict{port, std::move(overlap)});
     }
 }

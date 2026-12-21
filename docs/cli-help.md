@@ -379,6 +379,17 @@ Defaults: output directory `./connect_reports/`, `--format all`
 
 ### CI gating
 
+- `--strict-width` (`--conn-strict-width` in `all`) makes all
+  `WIDTH_MISMATCH` findings errors, including sign and zero extension.
+  It conflicts with `--no-check-width`. The risk assessment still
+  distinguishes lost data bits from padding. Combine with `--fail-on error`
+  to count only active errors. The default threshold also counts warnings
+  and informational findings.
+- Width checks include direct child bindings to local wires and parent
+  ports without a peer instance. For a packed concatenation or a cast on
+  an input, the check compares its result width with the port width.
+  Equal endpoints joined through a wider wire can still incur an implicit
+  extension. The tool reports the padding once for that path.
 - `--fail-on <level>` (`error|warn|info|none`, default `info`) chooses which
   active issues count toward the exit code. `--fail-on error` lets warnings
   and info through; `--fail-on none` never counts issues (use it with
@@ -824,6 +835,7 @@ current_design soc_top
 clock -name soc_top.clk_a -domain CORE -period 10 -edge {0 5} -tag A
 clock -name u_cpu/clk_i -domain CORE -period 10 -edge {0 5} -tag CPU
 clock -name clk_io -domain IO -period 10 -tag IO_CLK
+reset -name soc_top.por_n -value 0
 sg_clock_group -asynchronous -group1 {A CPU} -group2 IO_CLK
 ```
 
@@ -847,8 +859,18 @@ over a shared domain for pairs across the groups. A chain through a
 third clock cannot override that exception. Each side accepts one
 tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
 
+An optional `reset -name <signal> -value 0|1` states the asserted level.
+The same path syntax applies. A matching asynchronous edge and an
+unconditional constant assignment on assertion are required for each
+bound register. Direct aliases preserve polarity and a one-bit inverter
+reverses it. An unmatched target or conflicting polarity emits a warning.
+Use `--verbose` to inspect the number of matched flops per declaration.
+The declaration cannot establish safe release, clock phase or data stability.
+With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)
+can add violations even without `--strict`.
+
 There is no Tcl evaluation. Other commands produce warnings. No clock,
-duplicate targets, wildcards and unsupported clock options cause exit 255.
+duplicate targets, wildcards and unsupported clock or reset options cause exit 255.
 Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
 
 #### Waivers

@@ -327,7 +327,13 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   severity `high`, and its recommendation ends with `[Ac_cdc02, Ac_glitch01]
   combinational logic also feeds this crossing: register the value in the
   source domain before synchronizing it`. Only logic in front of a
-  recognized synchronizer makes an `Ac_cdc02` CAUTION.
+  recognized synchronizer makes an `Ac_cdc02` CAUTION. In an extended
+  SGDC run, multiple launch paths at this capture raise it to VIOLATION.
+  See [SGDC review](../cdc-extended-checks.md#sgdc-review) for
+  `Bus_coherency`, `Port_sync`, `Port_unsync`, and reset receiver groups.
+  For these port findings, `source` is the input or bit range and
+  `dest` is the first receiving FF. A `Port_sync` record includes
+  `sync_stages` and the chain type.
 - `relationship` -- one of `asynchronous`, `same_source`, `divided`,
   `physically_exclusive`, `logically_exclusive`, `gated`, or
   `not_applicable` (single-clock records such as `Ac_cdc05` clock-mux

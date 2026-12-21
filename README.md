@@ -322,7 +322,20 @@ svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 
 Use either `--sdc` or `--sgdc` (`--cdc-sdc` or `--cdc-sgdc` in `svlens all`).
 The [SGDC subset](docs/cli-help.md#sgdc-clock-declarations) accepts literal
-clock paths and explicit domains. Equal periods alone leave clocks independent.
+clock paths, explicit domains, tag groups and active reset levels.
+Equal periods alone leave clocks independent.
+
+To review port widths and structural CDC on one elaboration, run
+
+```sh
+svlens all -f rtl/filelist.f --top soc_top --cdc-sgdc syn/clocks.sgdc \
+  --cdc-extended-checks --conn-strict-width --conn-fail-on error
+```
+
+The CDC pass reads SGDC. The connection pass checks RTL bindings.
+`--conn-strict-width` treats every reported implicit width change as an
+error, including extensions. See the [connection options](docs/cli-help.md#ci-gating)
+and [SGDC review rules](docs/cdc-extended-checks.md#sgdc-review).
 
 The optional [extended structural checks](docs/cdc-extended-checks.md) add
 reset and clock diagnostics and refine synchronizer grouping. They can change

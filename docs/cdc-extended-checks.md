@@ -39,6 +39,34 @@ counts paths before waivers and gated-data filtering.
 | `Setup_false_path`, `Setup_cell`, `Setup_blackbox` | Check exception direction, uninstantiated or conflicting cell declarations and unresolved module boundaries. A timing exception cannot establish safe transfer. |
 | `Setup_trace` | `path` lists FF inputs and outputs with incomplete bit evidence due to a loop or traversal limit. Review these endpoints separately. |
 
+## SGDC review
+
+Combining [SGDC](cli-help.md#sgdc-clock-declarations) with
+`--extended-checks` enables the following checks. Inspect the new
+violations before using this combination in a gate.
+
+* `Reset_release` reports a violation per unprotected receiving clock
+  when a declared reset reaches independent domains directly. The
+  `path` lists the receivers and an inverted branch can name the local
+  net. A complete release chain does not count as another raw domain.
+  A single raw domain still needs an external recovery/removal contract.
+  `Reset_duplicate` also flags parallel first stages sharing the reset.
+  Blocking or delayed writes cannot establish a release chain.
+* `Port_unsync` identifies each unprotected receiver of an input range
+  shared across independent clocks. `Port_sync` records a direct scalar
+  or single-bit input with an isolated first stage and consecutive
+  unconditional copies. A shared input with only proven branches keeps
+  an informational summary. A mixed-domain `Port_output` is a violation.
+* Multiple launch paths feeding combinational logic before the same
+  synchronizer raise `Ac_cdc02` to a violation. A packed reduction can
+  join two lanes of one synchronized bus. `Ac_cdc03` gives the first-stage
+  offsets and the output bit where they meet.
+* `Bus_coherency` asks for skew and transition checks even when the Gray
+  encoding is structurally proven. An OR or XOR with a literal zero
+  prefix can leave upper lanes unchanged. The rationale can identify
+  these packed offsets while the unprotected transfer remains a violation.
+  This partial evidence does not promote a complete bus to synchronized.
+
 ## Evidence and limits
 
 * Both modes check whether the next synchronizer stage samples the
@@ -49,7 +77,9 @@ counts paths before waivers and gated-data filtering.
   of one-bit packed struct fields in a whole-register concatenation can
   form a shift chain. Extended checks also look for duplicate first
   captures in separate lanes of a packed register.
-* An enable that qualifies a bundled data transfer must have reached the
+* A payload that also feeds its own synchronized enable needs disjoint
+  source bits on the two paths. Missing bit evidence keeps the data alert.
+  An enable that qualifies a bundled data transfer must have reached the
   required synchronization depth. A first sample of a top-level input
   cannot serve as a settled qualifier, including when combined with a local
   register through a wire or a child module. The data stability requirement

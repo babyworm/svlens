@@ -59,6 +59,30 @@ class SgdcPaths(unittest.TestCase):
                     self.check(f"{command} -from top.u0.o -to top.r0.i",
                                rtl=RTL.replace("r0(x,y)", f"r0({expr},y)"), error="uncertain path")
 
+    def test_passthrough(self):
+        chain = RTL.replace("wire x,w;", "wire x,w,m,n; tx p0(x,m),p1(m,n);").replace("r0(x,y)", "r0(n,y)")
+        pair = " -from top.u0.o -to top.r0.i"
+        self.assertEqual(self.check("require_path" + pair, rtl=chain), [])
+        self.assertEqual(self.check("illegal_path" + pair.replace("u0", "u1"), rtl=chain), [])
+        issues = self.check("illegal_path" + pair, rtl=chain)
+        self.assertEqual([i["type"] for i in issues], ["EXPECT_FORBIDDEN"])
+        self.assertNotIn("source", issues[0])  # No fabricated direct edge.
+        missing = self.check("require_path" + pair.replace("u0", "u1"), rtl=chain)
+        self.assertEqual([i["type"] for i in missing], ["EXPECT_MISSING"])
+        self.assertEqual(self.check("require_path" + pair.replace("u0", "p1"), rtl=chain), [])
+
+    def test_uncertain_intermediate(self):
+        middle = "module mid(input logic i,output logic o); assign o = ~i; endmodule\n"
+        chain = middle + RTL.replace("wire x,w;", "wire x,w,m; mid p0(x,m);").replace("r0(x,y)", "r0(m,y)")
+        for command in ("require_path", "illegal_path"):
+            spec = f"{command} -from top.u0.o -to top.r0.i"
+            for rtl in (chain, chain.replace("~i", "i").replace("p0(x,m)", "p0(~x,m)"),
+                        RTL.replace("u1(b,w)", "u1(b,x)"),
+                        RTL.replace("wire x,w;", "wire x,w; assign w=x;").replace("r0(x,y)", "r0(w,y)"),
+                        RTL.replace("u1(b,w)", "u1(w,w)").replace("r0(x,y)", "r0(w,y)")):
+                with self.subTest(command=command, rtl=rtl):
+                    self.check(spec, rtl=rtl, error="uncertain path")
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

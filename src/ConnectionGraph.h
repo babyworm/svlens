@@ -152,7 +152,7 @@ struct SynthRisk {
     bool isError = false; // true -> ERROR severity (process-fatal); false -> WARN
 };
 
-// --trace only: which input/inout ports of one instance each of its output
+// --trace and --sgdc: which input/inout ports of one instance each of its output
 // ports can depend on, as a bit set (one bit per input) so that a wide
 // instance costs outputs x inputs bits, not that many path strings.
 struct PortDependencies {
@@ -193,7 +193,9 @@ struct ConnectionGraph {
         std::vector<BitRange> overlap;
     };
     std::map<std::string, DriverConflict> driverConflicts;
-    // --trace only, keyed by instance path (see PortDependencies).
+    // --sgdc only: whole-port bindings to a single signal in the parent.
+    std::unordered_map<std::string, std::string> pathBindings;
+    // Keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits
     std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges

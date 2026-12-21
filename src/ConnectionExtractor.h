@@ -23,8 +23,11 @@ public:
 
     ConnectionGraph extract();
 
-    // Fill ConnectionGraph::portDependencies for --trace.
-    void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
+    // SGDC also needs to distinguish physical bindings from derived peer edges.
+    void setRecordPortDependencies(bool trace, bool sgdc = false) {
+        recordPortDependencies_ = trace || sgdc;
+        recordPathBindings_ = sgdc;
+    }
     void setCheckPartialInputs(bool on) { checkPartialInputs_ = on; }
     void setRecordLocalReads(bool on) { recordLocalReads_ = on; }
     void setRecordUnreadInputs(bool on) { recordUnreadInputs_ = on; }
@@ -240,6 +243,7 @@ private:
     // already visited; an output that is absent is unknown.
     void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
     bool recordPortDependencies_ = false;
+    bool recordPathBindings_ = false;
     bool recordUnreadInputs_ = false;
     bool recordUnreadOutputs_ = false;
     struct UnreadBinding {

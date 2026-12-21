@@ -3,6 +3,7 @@
 #include <fmt/core.h>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <yaml-cpp/yaml.h>
 
 namespace connect {
@@ -90,14 +91,11 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
         std::unordered_map<std::string, const PortInfo*> ports;
         for (const auto& port : graph.allPorts)
             ports.emplace(port.fullPath(), &port);
-        // A connected input with no peer edge may be bound to a complex
-        // expression. It cannot establish absence of a forbidden path.
-        std::unordered_map<std::string, const Connection*> incoming;
-        for (const auto& edge : graph.connections) {
-            auto [it, added] = incoming.emplace(edge.dest.fullPath(), &edge);
-            if (!added)
-                it->second = nullptr;
-        }
+        // A copy may generate an additional transitive edge to the same
+        // sink. Distinguish it from two outputs driving the same signal.
+        std::unordered_map<std::string, std::vector<const Connection*>> incoming;
+        for (const auto& edge : graph.connections)
+            incoming[edge.dest.fullPath()].push_back(&edge);
         for (const auto& rule : paths_) {
             auto fail = [&](const std::string& why) {
                 throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
@@ -114,18 +112,73 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             endpoint(rule.to, ArgumentDirection::In);
             const Connection* match = nullptr;
             auto uncertain = [&]() { fail("uncertain path " + rule.from + " -> " + rule.to); };
-            if (const auto it = incoming.find(rule.to); it != incoming.end()) {
-                const auto* edge = it->second;
-                if (!edge || edge->kind != ConnectionKind::Direct || edge->narrowing || edge->extendedFrom ||
-                    !edge->source.width || edge->source.width != edge->dest.width ||
-                    (edge->sourceBits && edge->sourceBits->width() != edge->source.width) ||
-                    (edge->destBits && edge->destBits->width() != edge->dest.width))
+            std::unordered_set<std::string> seen, projected;
+            auto sink = rule.to;
+            while (true) {
+                if (!seen.insert(sink).second)
                     uncertain();
-                if (edge->source.fullPath() == rule.from)
+                const auto binding = graph.pathBindings.find(sink);
+                const auto it = incoming.find(sink);
+                if (it == incoming.end()) {
+                    if (!graph.connectedPorts.contains(sink) || graph.tieOffPorts.contains(sink))
+                        break;
+                    // A top input is a known boundary. Other expressions
+                    // without a peer edge cannot prove absence.
+                    if (binding == graph.pathBindings.end())
+                        uncertain();
+                    const auto port = ports.find(binding->second);
+                    if (port == ports.end() || port->second->instancePath != graph.topModule ||
+                        port->second->direction != ArgumentDirection::In)
+                        uncertain();
+                    break;
+                }
+                const Connection* edge = nullptr;
+                for (const auto* candidate : it->second) {
+                    if (candidate->kind != ConnectionKind::Direct || candidate->narrowing || candidate->extendedFrom ||
+                        !candidate->source.width || candidate->source.width != candidate->dest.width ||
+                        (candidate->sourceBits && candidate->sourceBits->width() != candidate->source.width) ||
+                        (candidate->destBits && candidate->destBits->width() != candidate->dest.width))
+                        uncertain();
+                    if (it->second.size() > 1) {
+                        const auto src = graph.pathBindings.find(candidate->source.fullPath());
+                        if (src == graph.pathBindings.end() || binding == graph.pathBindings.end())
+                            uncertain();
+                        if (src->second != binding->second) {
+                            projected.insert(candidate->source.fullPath());
+                            continue;
+                        }
+                    }
+                    if (edge)
+                        uncertain();
+                    edge = candidate;
+                }
+                if (!edge)
+                    uncertain();
+                projected.erase(edge->source.fullPath());
+                if (edge->source.fullPath() == rule.from) {
                     match = edge;
-            } else if (graph.connectedPorts.contains(rule.to) && !graph.tieOffPorts.contains(rule.to)) {
-                uncertain();
+                    break;
+                }
+                // Port dependencies are only a may-read relation. Advance
+                // exclusively through a proven whole-input copy.
+                const auto& owner = edge->source.instancePath;
+                const auto deps = graph.portDependencies.find(owner);
+                if (deps == graph.portDependencies.end())
+                    uncertain();
+                const auto copy = deps->second.copies.find(edge->source.portName);
+                if (copy == deps->second.copies.end() || copy->second.inputBits.low != 0 ||
+                    copy->second.inputBits.width() != edge->source.width)
+                    uncertain();
+                sink = owner + "." + copy->second.input;
+                const auto input = ports.find(sink);
+                if (input == ports.end() || input->second->direction != ArgumentDirection::In ||
+                    input->second->width != edge->source.width)
+                    uncertain();
             }
+            // A second driver through an alias can look like an upstream
+            // projection. Never claim absence with unexplained sources.
+            if (!match && !projected.empty())
+                uncertain();
             if (rule.required == bool(match))
                 continue;
             Issue issue;
@@ -133,7 +186,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             issue.severity = Issue::Severity::ERROR;
             issue.port = *from;
             issue.sgdcTarget = rule.to;
-            if (match)
+            if (match && sink == rule.to)
                 issue.connection = *match;
             issue.detail = fmt::format("{}: {} -> {} (SGDC line {})",
                                        rule.required ? "Required path not found" : "Forbidden path found", rule.from,

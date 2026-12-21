@@ -2425,6 +2425,11 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
                                  ? expr->as<slang::ast::AssignmentExpression>().left()
                                  : expr->unwrapImplicitConversions();
+        if (recordPathBindings_ && canBridge && actual.kind == slang::ast::ExpressionKind::NamedValue &&
+            actual.type->isSimpleBitVector() && actual.type->getBitWidth() == pinfo.width) {
+            const auto& symbol = actual.as<slang::ast::NamedValueExpression>().symbol;
+            graph_.pathBindings.emplace(pinfo.fullPath(), symbol.getHierarchicalPath());
+        }
         if (recordUnreadOutputs_ && pinfo.direction == slang::ast::ArgumentDirection::Out &&
             actual.kind == slang::ast::ExpressionKind::NamedValue && actual.type->isIntegral()) {
             const auto& symbol = actual.as<slang::ast::NamedValueExpression>().symbol;

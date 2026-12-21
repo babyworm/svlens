@@ -91,7 +91,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
-    extractor.setRecordPortDependencies(!opts.traceSignal.empty());
+    extractor.setRecordPortDependencies(!opts.traceSignal.empty(), !opts.sgdcFile.empty());
     extractor.setRecordUnreadOutputs(opts.checkUnread);
     extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
     extractor.setCheckPartialInputs(opts.warnPartialInputs);

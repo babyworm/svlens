@@ -32,7 +32,7 @@ flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
 Run the CDC pairs and connectivity suites from a configured build.
 
 ```bash
-ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|partial_inputs|unread|unread_inputs)$)' --output-on-failure
+ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|partial_inputs|unread|unread_inputs|sgdc_(paths|diff))$)' --output-on-failure
 ```
 
 Each [paired](paired/) test starts with an authored RTL example and the SGDC
@@ -57,6 +57,14 @@ The other two designs, `handshake__req_comb_before` and
 upper lanes. Both keep the bus violation. A pure permutation in `bus_shift`
 clears the branch violation while keeping the bus skew review. `bus_drop`
 checks the missing, repeated and single-copy lanes separately.
+Further mutations exercise disjoint masks, constant inversion, shared
+qualifiers and first-stage taps. Each mixed transfer remains blocking.
+
+The [SGDC path suite](../test_conn_sgdc.py) changes the wiring and the
+required or forbidden endpoints independently. It checks shared files,
+literal paths, nested outputs, aliases, contested drivers and unsupported
+logic. The [diff suite](../test_conn_sgdc_diff.py) changes a destination
+without touching the physical connections and checks the exit code.
 
 The [port suite](../test_conn_port_pairs.py) repairs one of 26 findings at
 a time across 28 ports and keeps eight clean bindings in scope. The

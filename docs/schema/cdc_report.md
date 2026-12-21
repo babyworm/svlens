@@ -285,20 +285,24 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   for ascending or nonzero-based declarations.
   - `kind: unsafe` marks lanes without the indicated protection.
   - `kind: enable` gives the hierarchical `witness` of the synchronized
-    enable. One payload bit also feeds the qualifier and remains unsafe.
+    enable. Payload ranges that also feed the qualifier remain unsafe.
     The other bits still require a hold-time and protocol check. Any
     combinational hazard in the qualifier is reported separately.
   - `kind: chain` names the second receiving flop in `witness`. The
-    first capture copies the whole source. For FF transfers, OR or XOR with a
-    literal zero prefix copies the high lanes at the next capture. The
-    low lanes lack that proof. This two-stage evidence is omitted when
+    first capture copies the whole source. For FF transfers, OR or XOR with
+    literal zero bits and AND with literal one bits preserve those positions.
+    Several disjoint ranges may survive. This two-stage evidence is omitted when
     `--sync-stages` requires more stages. Skew still needs review.
+  - `kind: inverted` identifies a constant XOR with one at the second
+    capture given by `witness`. The bit has a single structural source
+    with reversed polarity. Check whether the downstream logic expects it.
   - On `Port_unsync`, offsets pair the port with its first receiver.
     `copies` counts uses of each first-stage bit in a fixed-width
     concatenation at the isolated second hop. One use gives `kind: chain`
     and a `witness` even when the bit moves. Zero (missing) and two or
     more (duplicated) give `kind: unsafe`. Shared bus skew still needs
-    review.
+    review. A first-stage slice exposed at a primary output can instead
+    name that output as the unsafe range's `witness`.
   - Missing evidence has no safety implication. Multiple load branches,
     ambiguous bit mappings, early taps and insufficient stages can prevent
     a partition. The whole crossing retains its violation, with

@@ -50,6 +50,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   for an undriven capture input, a local wire path for `UNDRIVEN_NET`, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
   entries match this value.
+- Optional `sgdc_to` names the requested instance input for an
+  [SGDC path](../cli-help.md#sgdc-connectivity-paths) issue. The output
+  remains in `port`. The diff uses both endpoints even when there is no
+  direct edge to report. Moving a rule to another line preserves its identity.
 - `detail` -- for `UNDRIVEN_INPUT` on a connected port or register input, this lists
   missing ordinal input bits, for example `top.u.i — no driver for bits [1:0], [5:4]`.
   One finding covers all missing ranges on that input. Bit zero is the
@@ -59,7 +63,8 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   missing only if all candidate sources for that position lack a driver.
   A runtime write counts as a possible driver of each candidate bit.
 - optional `driver_overlap` lists inclusive bit offsets with multiple
-  continuous drivers. The `MULTIPLE_DRIVERS` error names the wire in
+  active drivers. These can include child outputs driven on every branch
+  of a register or mux assignment. The `MULTIPLE_DRIVERS` error names the wire in
   `port`. Offset zero is the declared right bound. Adjacent intervals
   merge into one range within the same finding.
 - `UNDRIVEN_NET` is an opt-in error from `conn --check-undriven-nets`

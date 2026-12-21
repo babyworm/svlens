@@ -169,7 +169,7 @@ worded the same way in every mode:
   '--conn-bogus' (svlens conn has no option '--bogus'; see 'svlens help
   conn')`.
 - Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
-  `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`, `--sgdc`,
+  `--expect`, `--sgdc`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`, `--sgdc`,
   `--waiver`, `--declare`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
   All of them are checked before any source is compiled.
 - The unknown-option message also covers options that reach slang's own
@@ -596,6 +596,42 @@ severities:
   not change.
 - `--user-rules <yaml>` registers name checkers; see
   [`user-rules.md`](user-rules.md).
+
+### SGDC connectivity paths
+
+Use `svlens conn --sgdc paths.sgdc` for literal instance paths. Choose
+either `--sgdc` or `--expect`. At least one path constraint is required.
+The following file also contains a [clock declaration](#sgdc-clock-declarations)
+so both analyses can read it.
+
+```text
+current_design top
+clock -name top.clk -period 8 -edge {0 4}
+require_path -from top.u0.o -to top.r0.i
+illegal_path -from top.u1.o -to top.r0.i
+```
+
+```sh
+svlens all --top top --conn-sgdc paths.sgdc --cdc-sgdc paths.sgdc --cdc-extended-checks design.sv
+```
+
+Use the same file name for both options to share the parsed constraints.
+Standalone `conn` accepts clock, group and reset declarations alongside
+the paths and needs no clock. The CDC stage still requires a clock.
+Passing a file only to the CDC stage does not check its paths.
+
+Each path runs from a whole instance output to a whole instance input.
+Use absolute dotted names starting at the elaborated top. The checker
+follows direct connections and proven copies through intermediate ports.
+A missing required path produces `EXPECT_MISSING`. An observed illegal
+path produces `EXPECT_FORBIDDEN`. Both have ERROR severity.
+
+Execution fails with exit code 255 for unknown endpoints, wrong directions,
+conflicting or duplicate constraints and unsupported commands. The path
+syntax excludes top-level ports, bit selectors, globs, Tcl substitutions
+and `-through`. Ambiguous drivers, cycles, conversions and unproven logic
+can prevent a structural decision and also return 255. This check does
+not establish functional reachability through gates or registers.
 
 ## cdc reference
 

@@ -1,5 +1,8 @@
 # Structural CDC and connectivity comparison, 2026-12-22
 
+See the [follow-up measurements](spyglass-structural-v3-2026-12-22.md) for literal
+connectivity paths, per-bit results and the corrected OpenTitan audit.
+
 The extended SGDC checks match all 381 reference sites and grades on
 104 designs with valid setup. svlens also reports 29 sites. Five new
 matches come from naming existing receivers. The comparison measures

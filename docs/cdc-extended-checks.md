@@ -77,7 +77,12 @@ lists the matched sites and the remaining differences.
   by concatenating constant slices of the previous register when each
   input bit occurs exactly once. Gaps, overlaps, dynamic indices and
   operators do not qualify. For constant slices with a gap or overlap,
-  `lane_evidence` can show how often each input lane was copied.
+  `lane_evidence` can show how often each input lane was copied. It can
+  also distinguish a bit captured by a scalar second stage or a slice
+  exposed before that stage. On FF crossings, masked operations and
+  qualifiers that read payload slices can leave several separate
+  [ranges with different protection](schema/cdc_report.md). This evidence
+  leaves the whole-bus violation in place.
   The shared-input summary stays at CAUTION for a bus because
   per-bit synchronization cannot prove coherent arrival. A mixed-domain
   `Port_output` is a violation.

@@ -73,9 +73,20 @@ below describe the measured run. The checks use specific paths.
 | `axis_address_zero`, `axis_force_valid` | 1 / 4 / 7 each | Read only row zero or set the first pipeline valid bit even on a bubble. |
 | `axis_bypass` | 3 / 2 / 8 | Both read-pointer receivers sample the source directly. Each must raise an `Ac_cdc01` violation. |
 
-The first seven edits preserve the default crossing signatures. Passing
-these checks means the storage finding remains visible. The tool does
-not distinguish each protocol change or establish a bug in the original.
+All seven edits preserve the original crossing counts. Each must add its
+own [fifo_review code](../../docs/schema/cdc_report.md) to the storage
+violation. The benchmark checks for the exact code and its absence on the
+original and bypass control. It also writes the codes to evaluation.json.
+
+| Edit | Required storage review |
+| --- | --- |
+| Binary write pointer | `binary_write_pointer` |
+| Advance the read pointer by two | `read_pointer_stride` |
+| Remove empty, full or synchronized reset control | `empty_guard`, `full_guard` or `clear_guard`, respectively |
+| Read row zero or force valid | `fixed_read_address` or `unconditional_valid`, respectively |
+
+These results measure diagnostic specificity on the selected edits. They
+do not count as new CI gate failures. The original already fails the gate.
 
 In the default RTL, `mem` can feed the output pipeline even when empty.
 The valid bit and pointer advance have additional guards. Reset can also
@@ -89,4 +100,4 @@ write pointer. These nine runs keep that mode disabled.
 
 A [separate Verilator run](protocol/README.md#axi-stream) distinguishes
 all seven edits using protocol and internal checks. The reset case uses
-LAST_ENABLE=0 with a matching control. Static results above are unchanged.
+LAST_ENABLE=0 with a matching control. The static check flags the missing condition even when a later frame flush can mask it.

@@ -72,6 +72,17 @@ def axis_cases(axis):
         yield "axis_" + name, "axis_async_fifo", change(axis, old, new)
 
 
+AXIS_REVIEW = {
+    "axis_binary": "binary_write_pointer",
+    "axis_step_two": "read_pointer_stride",
+    "axis_ignore_empty": "empty_guard",
+    "axis_ignore_full": "full_guard",
+    "axis_address_zero": "fixed_read_address",
+    "axis_ignore_reset": "clear_guard",
+    "axis_force_valid": "unconditional_valid",
+}
+
+
 def check_axis(case, rows):
     # Require evidence on the affected paths. New findings on other paths are welcome.
     def paths(src, dst):
@@ -82,7 +93,10 @@ def check_axis(case, rows):
         return any(r["category"] == "VIOLATION" and r["rule"] == "Ac_cdc01" and not r["fifo_structure"]
                    for r in paths(src, dst))
 
-    if not violation("mem", "m_axis_pipe_reg"):
+    expected = [AXIS_REVIEW[case]] if case in AXIS_REVIEW else []
+    storage = paths("mem", "m_axis_pipe_reg")
+    if (not violation("mem", "m_axis_pipe_reg") or len(storage) != 1 or
+            storage[0].get("fifo_review", []) != expected):
         return False
     if case == "axis_bypass":
         return all(violation("rd_ptr_gray_reg", f"rd_ptr_gray_sync{i}_reg") for i in (1, 2))
@@ -161,7 +175,10 @@ def main():
         roles = [r["fifo_structure"]["role"] for r in rows if r["fifo_structure"]]
         results[name] = {"verdict": status, "summary": counts, "fifo_roles": roles,
                          "source_sha256": hashlib.sha256(rtl.encode()).hexdigest()}
-        print(f"{name:<18} {status:<7} {counts['violations']}V {counts['cautions']}C {counts['info']}I  {roles}")
+        reviews = [code for r in rows for code in r.get("fifo_review", [])]
+        if reviews:
+            results[name]["fifo_review"] = reviews
+        print(f"{name:<18} {status:<7} {counts['violations']}V {counts['cautions']}C {counts['info']}I  {roles} {reviews}")
     evaluation = {"svlens_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
                   "revisions": {project: rev for project, rev, _ in SOURCES.values()}, "cases": results}
     (args.output / "evaluation.json").write_text(json.dumps(evaluation, indent=2) + "\n")

@@ -1245,6 +1245,12 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"sdc_multicycle_hold_cycles\": null";
         out << ", \"sdc_multicycle_start_referenced\": " << (c.sdc_multicycle_start_referenced ? "true" : "false");
         out << ", \"sdc_multicycle_ambiguous\": " << (c.sdc_multicycle_ambiguous ? "true" : "false");
+        if (!c.fifo_review.empty()) {
+            out << ", \"fifo_review\": [";
+            for (size_t j = 0; j < c.fifo_review.size(); ++j)
+                out << (j ? ", " : "") << "\"" << jsonEscape(c.fifo_review[j]) << "\"";
+            out << "]";
+        }
         if (c.fifo_structure) {
             out << ", \"fifo_structure\": {\"instance\": \"" << jsonEscape(c.fifo_structure->instance_path)
                 << "\", \"role\": \"" << jsonEscape(c.fifo_structure->role) << "\", \"gray_evidence\": \""

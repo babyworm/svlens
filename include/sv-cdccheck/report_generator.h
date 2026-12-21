@@ -9,7 +9,7 @@
 namespace sv_cdccheck {
 
 // cdc_report.json "version"; docs/schema/cdc_report.md lists what each one changed.
-inline constexpr const char* kCdcReportVersion = "1.4";
+inline constexpr const char* kCdcReportVersion = "1.5";
 
 /// Pass 6: Report generation
 class ReportGenerator {

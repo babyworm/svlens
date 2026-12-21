@@ -404,7 +404,7 @@ std::string suggestedDeclarationKind(const sv_cdccheck::CrossingReport& c) {
 
 void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
     // A missing enable or pulse-width contract needs its own review.
-    if (c.rule == "Ac_cdc13" || c.rule == "Ac_cdc14")
+    if (c.rule == "Ac_cdc13" || c.rule == "Ac_cdc14" || !c.fifo_review.empty())
         return;
     if (c.recommendation.find("--declare") != std::string::npos)
         return;
@@ -716,6 +716,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setRequiredStages(opts.syncStages);
     verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze();
+    verifier.reviewFifoProtocols(compilation);
     if (opts.extendedChecks) {
         sv_cdccheck::appendClockRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
                                       opts.syncStages, crossings, inputs.safeMuxCells, opts.checkClockMux);
@@ -823,10 +824,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                            "); downgraded to INFO on the designer's declaration, not on structural evidence. "
                            "Declaration reason: " +
                            d.reason;
+            const std::string review = c.fifo_review.empty() ? "" : " " + c.recommendation;
             c.recommendation = "Declared " + d.kind + " by " + d.id + ": " + d.reason +
                                ". This INFO rests on the designer's declaration, not structural evidence; if the "
                                "assumption does not hold, remove the declaration and add or repair the "
-                               "synchronizer (or use a coherent transfer scheme).";
+                               "synchronizer (or use a coherent transfer scheme)." +
+                               review;
             c.declaration = std::move(declaration);
             continue;
         }

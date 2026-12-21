@@ -1,4 +1,5 @@
 #include "instance_members.h"
+#include "continuous_drivers.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/clock_tree.h"
@@ -1876,9 +1877,7 @@ static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var
 // The right-hand side of the one continuous assignment that drives each
 // symbol of an instance body, its generate blocks included (nullptr for a
 // symbol more than one assignment, or a part-select, drives).
-using ContinuousDrivers = std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*>;
-
-static ContinuousDrivers continuousDrivers(const slang::ast::InstanceBodySymbol& body) {
+ContinuousDrivers continuousDrivers(const slang::ast::InstanceBodySymbol& body) {
     using EK = slang::ast::ExpressionKind;
     ContinuousDrivers drivers;
     std::function<void(const slang::ast::Scope&)> walk = [&](const slang::ast::Scope& scope) {
@@ -1914,7 +1913,7 @@ static ContinuousDrivers continuousDrivers(const slang::ast::InstanceBodySymbol&
 }
 
 // What one continuous assignment or a net declaration drives `symbol` with.
-static const slang::ast::Expression* driverOf(const slang::ast::Symbol& symbol, const ContinuousDrivers& drivers) {
+const slang::ast::Expression* driverOf(const slang::ast::Symbol& symbol, const ContinuousDrivers& drivers) {
     if (symbol.kind == slang::ast::SymbolKind::Net)
         if (const auto* init = symbol.as<slang::ast::NetSymbol>().getInitializer())
             return init;

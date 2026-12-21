@@ -9,7 +9,7 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.4"` (see [Versions](#versions))
+- `version` -- report format version, `"1.5"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `source_groups`
@@ -361,6 +361,29 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - `sdc_multicycle_ambiguous` -- boolean; more than one declaration of the
   same kind (setup or hold) matches, or either matched clock name resolves
   to multiple sources. No cycle count is selected in that case.
+- `fifo_review` is an optional array of protocol review codes on an
+  unresolved `Ac_cdc01` memory-to-pipeline path. Codes add context to
+  the existing violation. They have no effect on the exit code or
+  `fifo_structure`. An explicit declaration retains the codes alongside
+  the original category in `declaration`. Without a match the key is absent.
+  * `binary_write_pointer` or `binary_read_pointer` indicates a direct
+    copy of a binary count into the pointer crossing.
+  * `write_pointer_stride` or `read_pointer_stride` indicates an increment
+    other than one after truncation to pointer width.
+  * `full_guard` or `empty_guard` asks whether the corresponding comparison
+    inhibits a memory write or read advance.
+  * `fixed_read_address` reports a constant RAM read index.
+  * `unconditional_valid` asks whether the first pipeline stage can mark a
+    word valid without a read advance. `clear_guard` asks whether a pointer
+    clear blocks a read or flushes the valid pipeline.
+
+  This review looks for a power-of-two memory, an unpacked output pipeline,
+  two local two-stage chains in opposite directions, and comparisons with
+  the remote second stages. It follows paired pointer updates through a
+  blocking temporary. It can miss equivalent conditions, alternate encodings,
+  multiple writers and more complex pipelines. A guard hint means the
+  checker could not establish the expected condition in the supported
+  form. A missing hint carries no safety guarantee.
 - `fifo_structure` -- nullable object; present when the crossing
   belongs to a recognized async-FIFO structure: one storage memory
   plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
@@ -672,6 +695,8 @@ or a waiver handled it.
   handshake protocol are not checked
 
 ## Versions
+- `1.5` adds the optional `fifo_review` array on storage crossings.
+  Existing keys and severity thresholds are unchanged.
 - `1.4`, first written by svlens builds after the 0.5.3 release. Differs
   from `1.3` by the optional `declaration` crossing key and the
   `unused_declarations` top-level key; every `1.3` key keeps its

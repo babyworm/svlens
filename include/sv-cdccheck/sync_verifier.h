@@ -3,6 +3,10 @@
 #include "sv-cdccheck/types.h"
 #include <unordered_set>
 
+namespace slang::ast {
+class Compilation;
+}
+
 namespace sv_cdccheck {
 
 /// Pass 5: Synchronizer verification — pattern matching on crossing paths
@@ -19,6 +23,9 @@ public:
                  const ClockDatabase* clock_db = nullptr);
 
     void analyze();
+
+    /// After analyze(), attach review hints without granting FIFO recognition.
+    void reviewFifoProtocols(slang::ast::Compilation& compilation);
 
     /// Set minimum required synchronizer stages (default: 2).
     /// Every recognized flop-chain synchronizer (two_ff/three_ff/n_ff, and the

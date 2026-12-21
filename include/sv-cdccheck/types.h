@@ -468,6 +468,7 @@ struct CrossingReport {
     std::optional<ReqAckDataContract> reqack_data_contract;     // checked primitive port/parameter signature
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
     std::optional<FifoStructure> fifo_structure;                // recognized async-FIFO structure membership
+    std::vector<std::string> fifo_review; // Local protocol concerns on an unresolved storage crossing
 };
 
 // ─── Clock Database: owns all clock-related objects ───

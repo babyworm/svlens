@@ -33,6 +33,84 @@ endmodule
     def violation(self, body, extra="", dest="q"):
         self.assertEqual(self.crossings(body, extra), [("top.src", "top." + dest, "VIOLATION", "none")])
 
+    def test_fifo_review(self):
+        rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()
+        edits = [
+            ("", "", None),
+            ("put_next ^ (put_next >> 1)", "put_next", "binary_write_pointer"),
+            ("get_next = tail + 1;", "get_next = tail + 2;", "read_pointer_stride"),
+            ("!vacant && !remote_clear", "!remote_clear", "empty_guard"),
+            ("push && !blocked && !local_clear", "push && !local_clear", "full_guard"),
+            ("bank[tail[2:0]]", "bank[0]", "fixed_read_address"),
+            ("!vacant && !remote_clear", "!vacant", "clear_guard"),
+            ("valid[0] <= 1'b0;", "valid[0] <= 1'b1;", "unconditional_valid"),
+            ("valid[0] <= 1'b0;", "valid[0] <= 1'b1; valid[0] <= 1'b0;", None),
+            ("get_next = tail + 1;", "get_next = tail + 17;", None),
+            ("get_next = tail + 1;", "get_next = tail + 18;", "read_pointer_stride"),
+            ("get_next ^ (get_next >> 1)", "get_next", "binary_read_pointer"),
+            ("put_next = head + 1;", "put_next = head + 3;", "write_pointer_stride"),
+            ("push && !blocked && !local_clear", "push && blocked && !local_clear", "full_guard"),
+            ("if (remote_clear) begin", "if (local_clear) begin tail <= '0; seen <= '0; end "
+             "if (remote_clear) begin", "clear_guard"),
+            ("if (remote_clear) begin", "if (local_clear) begin tail <= '0; seen <= '0; valid <= '0; end "
+             "if (remote_clear) begin", None),
+            ("seen_b <= seen_a;", "seen_b <= seen;", None),
+            ("seen == sent_b", "seen == sent_a", None),
+        ]
+        with_debug = (rtl.replace("logic [1:0] valid;", "logic [1:0] valid, dbg;")
+                      .replace("valid[0] <=", "dbg[0] <= 1'b1; valid[0] <="))
+        edits.append((rtl, with_debug, None))
+        for old, new, expected in edits:
+            with self.subTest(edit=old, replacement=new), tempfile.TemporaryDirectory() as tmp:
+                if old:
+                    self.assertEqual(rtl.count(old), 1)
+                Path(tmp, "fifo.sv").write_text(rtl.replace(old, new))
+                proc = subprocess.run([BINARY, "cdc", "--top", "fifo_review", "fifo.sv",
+                                       "--format", "json", "-o", "out", "-q"],
+                                      cwd=tmp, text=True, capture_output=True)
+                self.assertNotEqual(proc.returncode, 255, proc.stderr)
+                report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+                self.assertEqual(proc.returncode, report["summary"]["violations"])
+                row, = [r for r in report["crossings"] if r["source"] == "fifo_review.bank"]
+                self.assertEqual((row["category"], row["rule"], row["fifo_structure"]),
+                                 ("VIOLATION", "Ac_cdc01", None))
+                self.assertEqual(row.get("fifo_review", []), [expected] if expected else [])
+                if expected:
+                    self.assertNotIn("--declare", row["recommendation"])
+
+    def test_fifo_hints_stay_local_and_survive_a_declaration(self):
+        rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()
+        rtl = rtl.replace("module fifo_review (", "module fifo_review #(parameter bit BYPASS = 0) (")
+        rtl = rtl.replace("!blocked", "(!blocked || BYPASS)").replace("!vacant", "(!vacant || BYPASS)")
+        rtl += """
+module top(input logic put_clk, get_clk, local_clear, remote_clear, push, input logic [7:0] payload);
+    fifo_review ok(.*, .ready(), .result());
+    fifo_review #(.BYPASS(1)) altered(.*, .ready(), .result());
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "fifo.sv").write_text(rtl)
+            Path(tmp, "intent.yaml").write_text("""declarations:
+  - id: example
+    kind: protocol-assumed
+    signal: top.altered.bank
+    reason: Test reporting under an explicit assumption
+""")
+            for flags in ([], ["--strict"], ["--extended-checks"], ["--declare", "intent.yaml"]):
+                with self.subTest(flags=flags):
+                    run = subprocess.run([BINARY, "cdc", "--top", "top", "fifo.sv", *flags,
+                                          "--format", "json", "-o", "out", "-q"],
+                                         cwd=tmp, text=True, capture_output=True)
+                    self.assertIn(run.returncode, range(1, 255), run.stderr)
+                    report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+                    paths = {r["source"]: r for r in report["crossings"] if r["source"].endswith(".bank")}
+                    self.assertNotIn("fifo_review", paths["top.ok.bank"])
+                    row = paths["top.altered.bank"]
+                    self.assertEqual(row["fifo_review"], ["full_guard", "empty_guard"])
+                    self.assertIn("backpressure", row["recommendation"])
+                    self.assertEqual(row["category"], "INFO" if "--declare" in flags else "VIOLATION")
+                    self.assertIsNone(row["fifo_structure"])
+
     def test_sampled_level_edge_detector(self):
         chain = "logic a,b,c; " + FF + "begin a<=src; b<=a; c<=b; end "
         for consumer in ("assign q=b ^ c;", FF + "q<=c ^ b;",

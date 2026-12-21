@@ -233,6 +233,8 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/declaration.cpp
     src/cdc/crossing_detector.cpp
     src/cdc/ff_classifier.cpp
+    src/cdc/fifo_pointer_review.cpp
+    src/cdc/fifo_review.cpp
     src/cdc/reconvergence.cpp
     src/cdc/reset_rules.cpp
     src/cdc/report_generator.cpp

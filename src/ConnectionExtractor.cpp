@@ -3778,7 +3778,24 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     };
     // A child binding has its own input diagnostic. Aliases, primitives
     // and unresolved instances may also provide drivers outside this scan.
-    auto exclude = makeVisitor([&](auto&, const ValueExpressionBase& ref) { localReads_.erase(&ref.symbol); });
+    // A fixed input slice consumes only its own lanes. Keep disjoint
+    // local reads eligible, even on a partially bound wire.
+    std::unordered_set<const Expression*> slicedLoads;
+    if (!localReads_.empty()) {
+        for (const auto& load : rangeBindings_) {
+            if (load.isDriver || !load.actual || load.kind != ConnectionKind::Direct ||
+                !localReads_.contains(namedBaseSymbol(*load.actual)) || !directSelectedRange(*load.actual))
+                continue;
+            if (auto* part = load.actual->as_if<RangeSelectExpression>())
+                slicedLoads.insert(&part->value());
+            if (auto* bit = load.actual->as_if<ElementSelectExpression>())
+                slicedLoads.insert(&bit->value());
+        }
+    }
+    auto exclude = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+        if (!slicedLoads.contains(&ref))
+            localReads_.erase(&ref.symbol);
+    });
     auto visitor = makeVisitor(
         [](auto& v, const GenerateBlockSymbol& block) {
             if (!block.isUninstantiated)
@@ -3941,6 +3958,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 mask[to + bit] |= from + bit >= it->second.writers.size() || it->second.writers[from + bit];
         }
     }
+    std::unordered_map<const Symbol*, std::vector<bool>> reported;
     // A missing slice beside an untracked operand can be part of a fully
     // floating port. Require a positive driver on the selected lanes.
     auto check = [&](const RangeBinding& load, bool capture) {
@@ -3993,8 +4011,14 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             graph_.directInputGaps.insert(path);
         ranges.insert(ranges.end(), missing.begin(), missing.end());
         if (!localReads_.empty() && !origins.empty()) {
-            for (uint32_t bit = 0; bit < load.width(); ++bit)
-                localReads_.erase(origins[start + bit].wire);
+            for (uint32_t bit = 0; bit < load.width(); ++bit) {
+                const auto& origin = origins[start + bit];
+                if (localReads_.contains(origin.wire)) {
+                    auto& claimed = reported[origin.wire];
+                    claimed.resize(driven.at(origin.wire).writers.size());
+                    claimed[origin.ordinal] = true;
+                }
+            }
         }
         if (!capture && load.kind == ConnectionKind::Direct && !origins.empty()) {
             for (uint32_t bit = 0; bit < load.width(); ++bit) {
@@ -4020,11 +4044,13 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         const auto& coverage = driven.at(wire);
         if (coverage.origins.empty())
             continue;
+        const auto claimed = reported.find(wire);
         mergeBitRanges(reads);
         std::vector<BitRange> missing;
         for (const auto& read : reads) {
             for (auto bit = read.low; bit <= read.high; ++bit) {
-                if (coverage.origins[bit].wire == wire && coverage.origins[bit].ordinal == bit)
+                if (coverage.origins[bit].wire == wire && coverage.origins[bit].ordinal == bit &&
+                    (claimed == reported.end() || !claimed->second[bit]))
                     missing.push_back({bit, bit});
             }
         }

@@ -133,3 +133,15 @@ if __name__ == "__main__":
         waiver = Path(tmp, "waiver.yaml")
         waiver.write_text("waivers:\n  - type: UNDRIVEN_NET\n    source: top.w\n    reason: unused probe\n")
         assert run(asc, flag, "--waiver", waiver) == []
+
+    # A child on one slice cannot account for a local read of the other.
+    split = (Path(__file__).parent / "conn/paired/split_reads.sv").read_text()
+    expected = {"top.a": [{"low": 4, "high": 7}], "top.second.d": [{"low": 0, "high": 3}]}
+    for result in (run(split, flag), run(split, "--conn-check-undriven-nets", combined=True)):
+        assert len(result) == 2 and {r["port"]: r["undriven_bits"] for r in result} == expected, result
+    # The second sink owns the low hole. Only the disjoint local lanes
+    # remain to be reported when both halves float.
+    both = split.replace("assign b[7:4] = d;", "").replace("t[4] = ^b[3:0]", "t[4] = ^b")
+    assert {r["port"]: r["undriven_bits"] for r in run(both, flag)} == {
+        **expected, "top.b": [{"low": 4, "high": 7}]}
+    assert [r["port"] for r in run(split.replace("a[7:4]", "a[3:0]"), flag)] == ["top.second.d"]

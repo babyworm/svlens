@@ -42,6 +42,7 @@ struct ConnCliOptions {
     bool warnPartialInputs = false;
     bool checkUnread = false;
     bool checkUndrivenNets = false;
+    bool checkUnreadInputs = false;
 };
 
 void printConnUsage();

@@ -87,6 +87,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
     extractor.setRecordPortDependencies(!opts.traceSignal.empty());
     extractor.setRecordUnreadOutputs(opts.checkUnread);
+    extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
     extractor.setRecordLocalReads(opts.checkUndrivenNets);
     graph = extractor.extract();
 
@@ -105,6 +106,8 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         runner.addChecker(std::make_unique<DanglingChecker>());
     if (opts.checkUndriven || opts.checkUndrivenNets)
         runner.addChecker(std::make_unique<UndrivenChecker>(opts.checkUndriven, opts.checkUndrivenNets));
+    if (opts.checkUnreadInputs)
+        runner.addChecker(std::make_unique<UnreadInputChecker>());
     if (opts.checkUnread)
         runner.addChecker(std::make_unique<UnreadOutputChecker>());
     if (opts.checkProtocol)

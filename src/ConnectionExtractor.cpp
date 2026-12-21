@@ -1694,13 +1694,26 @@ ConnectionGraph ConnectionExtractor::extract() {
     visitInstance(*topInst, topPath);
     findDriverConflicts();
     if (!unreadCandidates_.empty()) {
-        // Only a sole reference proves the local signal is unused. A slice,
-        // alias, extra writer or hierarchical reference disqualifies it.
+        // Only the output's own binding is exempt. Any other reference,
+        // including one bit, an alias or a hierarchical tap, disqualifies it.
         using namespace slang::ast;
         auto visitor = makeVisitor(
             [](auto& v, const GenerateBlockSymbol& block) {
                 if (!block.isUninstantiated)
                     v.visitDefault(block);
+            },
+            [&](auto&, const UninstantiatedDefSymbol& unknown) {
+                // Unresolved port expressions are outside the default visitor.
+                // Their direction is unknown, so keep input references conservative.
+                if (!recordUnreadInputs_)
+                    return;
+                auto input = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+                    const auto it = unreadCandidates_.find(&ref.symbol);
+                    if (it != unreadCandidates_.end() && !it->second.target)
+                        unreadCandidates_.erase(it);
+                });
+                for (const auto* port : unknown.getPortConnections())
+                    port->visit(input);
             },
             [&](auto&, const ValueExpressionBase& expr) {
                 const auto it = unreadCandidates_.find(&expr.symbol);
@@ -1708,8 +1721,12 @@ ConnectionGraph ConnectionExtractor::extract() {
                     unreadCandidates_.erase(it);
             });
         topInst->body.visit(visitor);
-        for (const auto& [symbol, binding] : unreadCandidates_)
-            graph_.unreadOutputs.emplace(binding.port, symbol->getHierarchicalPath());
+        for (const auto& [symbol, binding] : unreadCandidates_) {
+            if (binding.target)
+                graph_.unreadOutputs.emplace(binding.port, symbol->getHierarchicalPath());
+            else
+                graph_.unreadInputs.insert(binding.port);
+        }
     }
     findUndrivenBits(*topInst);
     resolveConnections();
@@ -1730,6 +1747,22 @@ void ConnectionExtractor::visitInstance(const slang::ast::InstanceSymbol& instan
     if (maxDepth_ >= 0 && static_cast<int>(instance.instanceDepth) > maxDepth_)
         return;
 
+    if (recordUnreadInputs_) {
+        using namespace slang::ast;
+        for (const auto* member : instance.body.getPortList()) {
+            if (!member || member->kind != SymbolKind::Port)
+                continue;
+            const auto& port = member->as<PortSymbol>();
+            const auto* symbol = port.internalSymbol;
+            if (port.direction != ArgumentDirection::In || !symbol || !port.getType().isIntegral() ||
+                (symbol->kind != SymbolKind::Net && symbol->kind != SymbolKind::Variable))
+                continue;
+            // A shared internal symbol cannot be attributed to just one public port.
+            const auto* ref = symbol->as<ValueSymbol>().getFirstPortBackref();
+            if (ref && !ref->getNextBackreference() && ref->port == &port)
+                unreadCandidates_.emplace(symbol, UnreadBinding{nullptr, parentPath + "." + std::string(port.name)});
+        }
+    }
     if (captureDeclarations_)
         graph_.modules.push_back(
             {parentPath, std::string(instance.getDefinition().name), instance.getDefinition().location});
@@ -2319,7 +2352,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                  scope->asSymbol().kind == SymbolKind::GenerateBlock) &&
                 (symbol.kind == SymbolKind::Net || symbol.kind == SymbolKind::Variable) &&
                 !symbol.getFirstPortBackref() && !symbol.isConnectedToRefPort() && !symbol.getInitializer())
-                unreadCandidates_.emplace(&symbol, OutputBinding{&actual, pinfo.fullPath()});
+                unreadCandidates_.emplace(&symbol, UnreadBinding{&actual, pinfo.fullPath()});
         }
         const auto selectors = runtimeSelectors(actual);
         // Controls still matter when a cast or the candidate bound prevents

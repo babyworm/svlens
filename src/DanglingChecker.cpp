@@ -32,6 +32,21 @@ std::vector<Issue> DanglingChecker::check(const ConnectionGraph& graph) const {
     return issues;
 }
 
+std::vector<Issue> UnreadInputChecker::check(const ConnectionGraph& graph) const {
+    std::vector<Issue> issues;
+    for (const auto& port : graph.allPorts) {
+        if (!graph.unreadInputs.contains(port.fullPath()))
+            continue;
+        Issue issue;
+        issue.type = Issue::Type::UNREAD_INPUT;
+        issue.severity = Issue::Severity::WARN;
+        issue.port = port;
+        issue.detail = fmt::format("{} is declared as an input but never referenced", port.fullPath());
+        issues.push_back(std::move(issue));
+    }
+    return issues;
+}
+
 std::vector<Issue> UnreadOutputChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
     for (const auto& port : graph.allPorts) {

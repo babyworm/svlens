@@ -211,6 +211,8 @@ add_test(NAME conn_partial_inputs
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_partial_inputs.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_origins
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_origins.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_unread_inputs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_unread_inputs.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_unread
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_unread.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_port_pairs

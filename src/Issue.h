@@ -37,7 +37,8 @@ struct Issue {
         SYNTH_RISK,
         MULTIPLE_DRIVERS,
         UNREAD_OUTPUT,
-        UNDRIVEN_NET
+        UNDRIVEN_NET,
+        UNREAD_INPUT
     };
 
     enum class Severity {
@@ -97,6 +98,8 @@ struct Issue {
             return "EXPECT_FORBIDDEN";
         case Type::SYNTH_RISK:
             return "SYNTH_RISK";
+        case Type::UNREAD_INPUT:
+            return "UNREAD_INPUT";
         case Type::UNREAD_OUTPUT:
             return "UNREAD_OUTPUT";
         }
@@ -106,10 +109,10 @@ struct Issue {
     // Every built-in type name, in enum order. Used to validate waiver
     // `type:` values so a typo cannot silently disable a waiver.
     static const std::vector<std::string>& allTypeNames() {
-        static const std::vector<std::string> names = {"WIDTH_MISMATCH",   "TYPE_MISMATCH",       "DANGLING_OUTPUT",
-                                                       "UNDRIVEN_INPUT",   "PROTOCOL_INCOMPLETE", "CONVENTION",
-                                                       "EXPECT_MISSING",   "EXPECT_FORBIDDEN",    "SYNTH_RISK",
-                                                       "MULTIPLE_DRIVERS", "UNREAD_OUTPUT",       "UNDRIVEN_NET"};
+        static const std::vector<std::string> names = {
+            "WIDTH_MISMATCH", "TYPE_MISMATCH",  "DANGLING_OUTPUT",  "UNDRIVEN_INPUT", "PROTOCOL_INCOMPLETE",
+            "CONVENTION",     "EXPECT_MISSING", "EXPECT_FORBIDDEN", "SYNTH_RISK",     "MULTIPLE_DRIVERS",
+            "UNREAD_OUTPUT",  "UNDRIVEN_NET",   "UNREAD_INPUT"};
         return names;
     }
 

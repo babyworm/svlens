@@ -164,6 +164,11 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) cons
                 item.reason = "undriven input will hold an indeterminate value";
                 break;
 
+            case Issue::Type::UNREAD_INPUT:
+                item.level = RiskItem::Level::LOW;
+                item.reason = "no reference to the input was found in the elaborated hierarchy";
+                break;
+
             case Issue::Type::UNREAD_OUTPUT:
                 item.level = RiskItem::Level::LOW;
                 item.reason = "the local signal has no reader in the elaborated hierarchy";

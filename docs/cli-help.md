@@ -390,6 +390,13 @@ Defaults: output directory `./connect_reports/`, `--format all`
   an input, the check compares its result width with the port width.
   Equal endpoints joined through a wider wire can still incur an implicit
   extension. The tool reports the padding once for that path.
+- `--check-unread` (`--conn-check-unread` in `all`) enables `UNREAD_OUTPUT`.
+  This warning identifies a child output whose direct binding is the sole
+  reference to a whole local integral signal in the elaborated hierarchy.
+  Any additional reference, including a bit read, alias or second writer,
+  excludes that signal. Ports, initialized signals and selected or
+  concatenated targets are excluded. An open output still uses
+  `DANGLING_OUTPUT`. The warning names the driving port and local signal.
 - `--fail-on <level>` (`error|warn|info|none`, default `info`) chooses which
   active issues count toward the exit code. `--fail-on error` lets warnings
   and info through; `--fail-on none` never counts issues (use it with
@@ -433,7 +440,7 @@ port locator is the issue's `port` field: a hierarchical port path, or
 run directory and absolute otherwise, never `../` as typed. Issue
 types are `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
 `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
-`EXPECT_FORBIDDEN` and `SYNTH_RISK`. Unknown keys and unknown types are
+`EXPECT_FORBIDDEN`, `SYNTH_RISK` and `UNREAD_OUTPUT`. Unknown keys and unknown types are
 errors (exit 255); a null `type` is an error, not `*`. A conn waiver file that
 holds the CDC key `crossing` is rejected with a hint to use `--cdc-waiver` in
 `svlens all`. An inline waiver is a source comment on, or on the line above,

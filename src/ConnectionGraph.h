@@ -203,6 +203,7 @@ struct ConnectionGraph {
     std::unordered_map<std::string, ActualWidth> implicitWidthChanges;
     // Net widths before an explicit lossless resize to the input port width.
     std::unordered_map<std::string, uint32_t> explicitExtensions;
+    std::unordered_map<std::string, std::string> unreadOutputs; // child port -> local signal
 };
 
 } // namespace connect

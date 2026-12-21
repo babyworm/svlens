@@ -1633,6 +1633,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_.topModule = topModule_;
     activeDrives_.clear();
     netMap_.clear();
+    unreadCandidates_.clear();
     rangeBindings_.clear();
     selectorTargets_.clear();
     captureInputs_.clear();
@@ -1689,6 +1690,24 @@ ConnectionGraph ConnectionExtractor::extract() {
 
     visitInstance(*topInst, topPath);
     findDriverConflicts();
+    if (!unreadCandidates_.empty()) {
+        // Only a sole reference proves the local signal is unused. A slice,
+        // alias, extra writer or hierarchical reference disqualifies it.
+        using namespace slang::ast;
+        auto visitor = makeVisitor(
+            [](auto& v, const GenerateBlockSymbol& block) {
+                if (!block.isUninstantiated)
+                    v.visitDefault(block);
+            },
+            [&](auto&, const ValueExpressionBase& expr) {
+                const auto it = unreadCandidates_.find(&expr.symbol);
+                if (it != unreadCandidates_.end() && it->second.target != &expr)
+                    unreadCandidates_.erase(it);
+            });
+        topInst->body.visit(visitor);
+        for (const auto& [symbol, binding] : unreadCandidates_)
+            graph_.unreadOutputs.emplace(binding.port, symbol->getHierarchicalPath());
+    }
     findUndrivenBits(*topInst);
     resolveConnections();
 
@@ -2280,6 +2299,18 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
                                  ? expr->as<slang::ast::AssignmentExpression>().left()
                                  : expr->unwrapImplicitConversions();
+        if (recordUnreadOutputs_ && pinfo.direction == slang::ast::ArgumentDirection::Out &&
+            actual.kind == slang::ast::ExpressionKind::NamedValue && actual.type->isIntegral()) {
+            const auto& symbol = actual.as<slang::ast::NamedValueExpression>().symbol;
+            using slang::ast::SymbolKind;
+            const auto* scope = symbol.getParentScope();
+            if (scope &&
+                (scope->asSymbol().kind == SymbolKind::InstanceBody ||
+                 scope->asSymbol().kind == SymbolKind::GenerateBlock) &&
+                (symbol.kind == SymbolKind::Net || symbol.kind == SymbolKind::Variable) &&
+                !symbol.getFirstPortBackref() && !symbol.isConnectedToRefPort() && !symbol.getInitializer())
+                unreadCandidates_.emplace(&symbol, OutputBinding{&actual, pinfo.fullPath()});
+        }
         const auto selectors = runtimeSelectors(actual);
         // Controls still matter when a cast or the candidate bound prevents
         // projecting individual data lanes.

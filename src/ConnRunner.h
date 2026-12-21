@@ -39,6 +39,7 @@ struct ConnCliOptions {
     bool failOnDiff = false;     // with --diff: diff changes also count toward the exit code
     std::string parseError;      // first command-line error; validateConnOptions rejects it
     bool strictWidth = false;
+    bool checkUnread = false;
 };
 
 void printConnUsage();

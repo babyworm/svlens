@@ -40,7 +40,7 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 ## `issues[*]`
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
   `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
-  `EXPECT_FORBIDDEN`, or `SYNTH_RISK`
+  `EXPECT_FORBIDDEN`, `SYNTH_RISK`, or `UNREAD_OUTPUT`
 - optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
   `--user-rules` checker id, or a built-in convention rule id (see
   [`cli-help.md`](../cli-help.md#convention-rules)). Each built-in

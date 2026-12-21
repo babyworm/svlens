@@ -31,4 +31,20 @@ std::vector<Issue> DanglingChecker::check(const ConnectionGraph& graph) const {
     }
     return issues;
 }
+
+std::vector<Issue> UnreadOutputChecker::check(const ConnectionGraph& graph) const {
+    std::vector<Issue> issues;
+    for (const auto& port : graph.allPorts) {
+        const auto it = graph.unreadOutputs.find(port.fullPath());
+        if (it == graph.unreadOutputs.end())
+            continue;
+        Issue issue;
+        issue.type = Issue::Type::UNREAD_OUTPUT;
+        issue.severity = Issue::Severity::WARN;
+        issue.port = port;
+        issue.detail = fmt::format("{} is connected to local signal '{}' with no reader", it->first, it->second);
+        issues.push_back(std::move(issue));
+    }
+    return issues;
+}
 } // namespace connect

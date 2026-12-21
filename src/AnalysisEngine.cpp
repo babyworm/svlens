@@ -159,6 +159,11 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) cons
                 item.reason = "undriven input will hold an indeterminate value";
                 break;
 
+            case Issue::Type::UNREAD_OUTPUT:
+                item.level = RiskItem::Level::LOW;
+                item.reason = "the local signal has no reader in the elaborated hierarchy";
+                break;
+
             case Issue::Type::DANGLING_OUTPUT:
                 item.level = RiskItem::Level::LOW;
                 item.reason = "unused output is benign but may indicate dead logic";

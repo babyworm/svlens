@@ -44,6 +44,7 @@ void connect::printConnUsage() {
         "  --no-check-undriven     Disable undriven input checking\n\n"
         "Optional checks (off by default):\n"
         "  --strict-width          Report every width mismatch as ERROR, including sign and zero extension\n"
+        "  --check-unread          Warn on child outputs connected to unread local signals\n"
         "  --check-protocol        Protocol completeness of flat AXI4 / AXI4-Lite / AXI-Stream / AHB / APB ports\n"
         "  --check-synth           Latch-inference checking: a register-file latch (clocked partial write,\n"
         "                          combinational read) is an ERROR; an incomplete always_comb assignment is a WARN\n"
@@ -65,7 +66,7 @@ void connect::printConnUsage() {
         "      type: DANGLING_OUTPUT        '*', a rule_id (convention rule or --user-rules checker), or one of\n"
         "                                   WIDTH_MISMATCH, TYPE_MISMATCH, DANGLING_OUTPUT, UNDRIVEN_INPUT,\n"
         "                                   MULTIPLE_DRIVERS, PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
-        "                                   EXPECT_FORBIDDEN, SYNTH_RISK\n"
+        "                                   EXPECT_FORBIDDEN, SYNTH_RISK, UNREAD_OUTPUT\n"
         "      reason: \"debug-only port\"    optional: id, owner, date (all copied into waived_issues)\n"
         "  Use 'source: <exact locator>' instead of 'pattern' for an exact match.\n"
         "  Inline: '// svlens: waive <TYPE> path=<port path> reason: <text>' on (or on the line above)\n"
@@ -263,6 +264,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.checkDangling, false);
         } else if (arg == "--no-check-undriven") {
             flag(opts.checkUndriven, false);
+        } else if (arg == "--check-unread") {
+            flag(opts.checkUnread, true);
         } else if (arg == "--check-protocol") {
             flag(opts.checkProtocol, true);
         } else if (arg == "--check-synth") {

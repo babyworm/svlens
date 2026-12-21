@@ -25,6 +25,7 @@ public:
 
     // Fill ConnectionGraph::portDependencies for --trace.
     void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
+    void setRecordUnreadOutputs(bool on) { recordUnreadOutputs_ = on; }
 
 private:
     struct ResolvedExpr {
@@ -224,6 +225,12 @@ private:
     // already visited; an output that is absent is unknown.
     void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
     bool recordPortDependencies_ = false;
+    bool recordUnreadOutputs_ = false;
+    struct OutputBinding {
+        const slang::ast::Expression* target;
+        std::string port;
+    };
+    std::unordered_map<const slang::ast::Symbol*, OutputBinding> unreadCandidates_;
     std::unordered_map<const slang::ast::InstanceSymbol*, const PortDependencies*> portSummaries_; // in graph_
     size_t portDependencyWork_ = 0;
 };

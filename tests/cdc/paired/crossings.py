@@ -201,6 +201,11 @@ class Crossings(PairedCDC):
             with self.subTest(expr=expr):
                 rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
                 row = self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+                bus, = [r for r in rows if r["rule"] == "Bus_coherency" and r["dest"] == "top.ws1"]
+                for lane in row["lane_evidence"]:
+                    lo = lane["dest_lo"]
+                    interval = f"[{lo + lane['width'] - 1}:{lo}]"
+                    self.assertEqual(interval in bus["rationale"], lane["kind"] == "chain")
                 offsets = []
                 for lane in row.get("lane_evidence", []):
                     self.assertEqual(lane["dest_lo"], len(offsets))

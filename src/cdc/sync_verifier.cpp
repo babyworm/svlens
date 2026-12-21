@@ -392,30 +392,33 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
         }))
         return {};
     const BitRoute whole{0, width, 0, width, false, true};
-    if (row.category == ViolationCategory::Violation && row.sync_type == SyncType::None && required_stages_ <= 2 &&
+    const bool describeLanes =
+        row.category == ViolationCategory::Violation && row.sync_type == SyncType::None && required_stages_ <= 2 &&
         !ambiguous_ff_paths_.contains(edge.source->hier_path) && !edge.source->storage_depth &&
         first->copied_from == edge.source && edge.bit_routes.size() == 1 && edge.bit_routes.front() == whole &&
         second->fanin_signals.size() == 2 && !next->indexed_write && !next->reconvergent && !next->bit_routes.empty() &&
         std::ranges::all_of(next->bit_routes, [](const BitRoute& r) {
             return r.positional && !r.control && r.src_lo == r.dst_lo && r.src_hi == r.dst_hi;
-        })) {
-        int cursor = 0;
-        for (const auto& [lo, hi] : mask.affected) {
-            if (lo > cursor)
-                row.lane_evidence.push_back({cursor, cursor, lo - cursor, "chain", second->hier_path});
-            row.lane_evidence.push_back({lo, lo, hi - lo, "unsafe", {}});
-            cursor = hi;
-        }
-        if (cursor < width)
-            row.lane_evidence.push_back({cursor, cursor, width - cursor, "chain", second->hier_path});
-    }
+        });
     std::string ranges;
-    for (const auto& [lo, hi] : mask.affected) {
+    auto copy = [&](int lo, int hi) {
+        if (lo == hi)
+            return;
+        if (describeLanes)
+            row.lane_evidence.push_back({lo, lo, hi - lo, "chain", second->hier_path});
         if (!ranges.empty())
             ranges += ", ";
         ranges += "[" + std::to_string(hi - 1) + ":" + std::to_string(lo) + "]";
+    };
+    int cursor = 0;
+    for (const auto& [lo, hi] : mask.affected) {
+        copy(cursor, lo);
+        if (describeLanes)
+            row.lane_evidence.push_back({lo, lo, hi - lo, "unsafe", {}});
+        cursor = hi;
     }
-    return " Only packed offsets outside " + ranges + " have a second binary copy at " + second->hier_path + ".";
+    copy(cursor, width);
+    return " Only packed offsets " + ranges + " have a second binary copy at " + second->hier_path + ".";
 }
 
 // Count uses of first-stage slices, not result bits. A register split into

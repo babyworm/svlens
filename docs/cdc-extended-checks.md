@@ -59,9 +59,10 @@ violations before using this combination in a gate.
   selected bit or a whole packed vector reaching an isolated first
   stage and consecutive unconditional copies. Simple wire aliases and
   direct child inputs can preserve the proof. A second driver, an opaque
-  terminal or an early tap prevents it. Vector copies require an exact
-  mapping in packed order. A permutation or partial copy still needs
-  review. The shared-input summary stays at CAUTION for a bus because
+  terminal or an early tap prevents it. A later stage can reorder bits
+  by concatenating constant slices of the previous register when each
+  input bit occurs exactly once. Gaps, overlaps, dynamic indices and
+  operators do not qualify. The shared-input summary stays at CAUTION for a bus because
   per-bit synchronization cannot prove coherent arrival. A mixed-domain
   `Port_output` is a violation.
 * A scalar wire combining two distinct primary inputs with bitwise

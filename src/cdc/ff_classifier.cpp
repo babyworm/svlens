@@ -1811,6 +1811,38 @@ static bool writesWholeRegister(const AssignInfo& write, const slang::ast::Varia
            &write.target->as<slang::ast::NamedValueExpression>().symbol == &reg;
 }
 
+// A concatenation writes adjacent output slices by construction. Its inputs
+// must partition one register, including when the declared range ascends.
+static std::string permutationInput(const slang::ast::Expression& rhs, int width) {
+    using namespace slang::ast;
+    const auto* concat = rhs.as_if<ConcatenationExpression>();
+    if (!concat || concat->operands().size() < 2)
+        return {};
+    const Symbol* source = nullptr;
+    BitIntervals spans;
+    for (const auto* part : concat->operands()) {
+        const auto span = part ? constantBitSpan(*part) : std::nullopt;
+        if (!span || span->total != width)
+            return {};
+        const auto* base = part->kind == ExpressionKind::RangeSelect     ? &part->as<RangeSelectExpression>().value()
+                           : part->kind == ExpressionKind::ElementSelect ? &part->as<ElementSelectExpression>().value()
+                                                                         : nullptr;
+        const auto* input = base ? base->as_if<NamedValueExpression>() : nullptr;
+        if (!input || !base->type->isSimpleBitVector() || (source && source != &input->symbol))
+            return {};
+        source = &input->symbol;
+        spans.emplace_back(span->lsb, span->lsb + span->width);
+    }
+    std::ranges::sort(spans);
+    int64_t end = 0;
+    for (auto [lo, hi] : spans) {
+        if (lo != end)
+            return {};
+        end = hi;
+    }
+    return source && end == width ? source->getHierarchicalPath() : std::string{};
+}
+
 // FFNode::twisted_ring for `reg`, from the writes of its block. Only the
 // asynchronous reset branch may load a constant (it must): a synchronous load
 // or clear changes several bits in one clock.
@@ -3495,7 +3527,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         if (!blockWrites)
                             blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
                         const auto& functional = declaredGuard ? *guardWrites : *blockWrites;
-                        if (shape.plain && ff->fanin_signals.size() == 1 && !multi_clock) {
+                        if ((shape.plain || (shape.every_clock && ff->width > 1)) && ff->fanin_signals.size() == 1 &&
+                            !multi_clock) {
                             const auto* event = timing->as_if<slang::ast::SignalEventControl>();
                             const bool clocked =
                                 event ? !event->iffCondition && (event->edge == slang::ast::EdgeKind::PosEdge ||
@@ -3504,10 +3537,16 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             const auto& loads = writesOf(functional.runningOf, var_name);
                             if (clocked && loads.size() == 1 && writesWholeRegister(*loads.front(), *varSymbol)) {
                                 const auto* a = loads.front()->assignment;
-                                ff->nonblocking_copy = a && a->isNonBlocking() && !a->timingControl &&
-                                                       !a->isCompound() && !loads.front()->in_loop &&
-                                                       loads.front()->guards.empty() &&
-                                                       updateGuard(functional, var_name) == "";
+                                const bool direct = a && a->isNonBlocking() && !a->timingControl && !a->isCompound() &&
+                                                    !loads.front()->in_loop && loads.front()->guards.empty() &&
+                                                    updateGuard(functional, var_name) == "";
+                                ff->nonblocking_copy = shape.plain && direct;
+                                if (!shape.plain && direct && varSymbol->getType().isSimpleBitVector() &&
+                                    functional.runningBody &&
+                                    containsDirectWrite(*functional.runningBody, loads.front()->target) &&
+                                    std::ranges::all_of(writesOf(functional.resetOf, var_name),
+                                                        [](const auto* w) { return w->rhs_signals.empty(); }))
+                                    ff->permutation_input = permutationInput(a->right(), ff->width);
                             }
                         }
                         if (ff->fanin_signals.size() == 1) {

@@ -392,9 +392,10 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge) const {
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
     // A shared input may have a mix of synchronized and unprotected branches.
     auto unconditional = [&](const FFNode* ff) {
-        return ff && ff->domain && !ff->storage_depth && !ff->self_shift && ff->nonblocking_copy &&
-               isSingleSourceFF(ff) && !ambiguous_ff_paths_.contains(ff->hier_path) &&
-               ff->copy_conditions.size() == 1 && ff->copy_conditions.front().empty();
+        return ff && ff->domain && !ff->storage_depth && !ff->self_shift && isSingleSourceFF(ff) &&
+               !ambiguous_ff_paths_.contains(ff->hier_path) &&
+               (!ff->permutation_input.empty() ||
+                (ff->nonblocking_copy && ff->copy_conditions.size() == 1 && ff->copy_conditions.front().empty()));
     };
     auto depth = [&](const FFNode* ff) {
         if (!unconditional(ff))
@@ -409,8 +410,16 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             const auto* next = edge->dest;
             // A regular graph edge may label a wire assignment as logic.
             // Require independent expression and bit evidence for every hop.
-            if (!unconditional(next) || next->copied_from != ff || edge->bit_mapping_missing || edge->indexed_write ||
-                edge->control_only || edge->bit_routes.size() != 1 || edge->bit_routes.front() != identity ||
+            if (!unconditional(next) || edge->bit_mapping_missing || edge->indexed_write || edge->control_only)
+                break;
+            const bool ordered =
+                next->copied_from == ff && edge->bit_routes.size() == 1 && edge->bit_routes.front() == identity;
+            const bool permuted = !next->permutation_input.empty() && next->permutation_input == ff->hier_path &&
+                                  next->width == ff->width && !edge->reconvergent && !edge->bit_routes.empty() &&
+                                  std::ranges::all_of(edge->bit_routes, [](const BitRoute& route) {
+                                      return route.positional && !route.control;
+                                  });
+            if ((!ordered && !permuted) ||
                 (next->domain != ff->domain &&
                  std::ranges::any_of(
                      seen, [&](const auto* earlier) { return !sameCaptureDomain(earlier->domain, next->domain); })) ||

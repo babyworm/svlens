@@ -311,6 +311,8 @@ struct FFNode {
         std::string input;
         int low = 0;
     } upper_copy;
+    // SGDC input chains only. A permutation does not preserve packed order.
+    std::string permutation_input;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 

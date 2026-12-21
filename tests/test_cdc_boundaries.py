@@ -131,7 +131,7 @@ leaf u(clk_b, PIN, y[1]);
             self.assertEqual([r["rule"] for r in rows if r["dest"] == "top.u.b" and
                               r["rule"] in ("Port_sync", "Port_unsync")], ["Port_sync" if protected else "Port_unsync"])
 
-    def test_sgdc_vector_needs_isolated_identity_copy_on_every_lane(self):
+    def test_sgdc_vector_needs_isolated_copy_on_every_lane(self):
         body = """
 logic RANGE a, b, c, e;
 always_ff @(posedge clk_a) begin a<=d; e<=a; end
@@ -146,13 +146,42 @@ assign y={^e,^c};
             self.assertFalse([r for r in rows if r["rule"] == "Port_unsync"])
             self.assertEqual([r["category"] for r in rows if r["rule"] == "Port_input"], ["CAUTION"])
         rtl = body.replace("RANGE", "[3:0]")
-        for rhs in ("{b[2:0],b[3]}", "{b[3:1],b[1]}", "b ^ 4'd1", "b[2:0]", "~b"):
+        for rhs in ("{b[3:1],b[1]}", "b ^ 4'd1", "b[2:0]", "~b"):
             with self.subTest(rhs=rhs):
                 rows = self.sgdc_rows(rtl.replace("c<=b;", "c<=" + rhs + ";"), reset=False)
                 self.assertEqual([r["dest"] for r in rows if r["rule"] == "Port_unsync"], ["top.b"])
         rows = self.sgdc_rows(rtl.replace("assign y=", "logic tap; always_ff @(posedge clk_b) tap<=d[2]; assign y="),
                               reset=False)
         self.assertEqual([r["dest"] for r in rows if r["rule"] == "Port_unsync"], ["top.tap"])
+
+    def test_sgdc_port_permutation_requires_one_copy_per_lane(self):
+        body = """
+logic RANGE a, b, c, e;
+always_ff @(posedge clk_a) begin a<=d; e<=a; end
+always_ff @(posedge clk_b) begin b<=d; c<=COPY; end
+assign y={^e,^c};
+"""
+        def check(rtl, bounds, safe):
+            rows = self.report(rtl.replace("RANGE", bounds), vector=bounds, options=("--sgdc", "design.sgdc"),
+                               files={"design.sgdc": self.clocks})["crossings"]
+            self.assertEqual([(r["rule"], r["category"]) for r in rows if r["dest"] == "top.b"
+                              and r["rule"] in ("Port_sync", "Port_unsync")],
+                             [("Port_sync", "INFO") if safe else ("Port_unsync", "VIOLATION")])
+            self.assertEqual([r["category"] for r in rows if r["rule"] == "Port_input"], ["CAUTION"])
+
+        for bounds, expr in (("[2:5]", "{b[4:5],b[2:3]}"), ("[3:0]", "{b[1],b[3],b[0],b[2]}")):
+            with self.subTest(expr=expr):
+                check(body.replace("COPY", expr), bounds, True)
+        for expr in ("{b[3:2],b[2:1]}", "{b[2:0],b[sel]}", "{b[2:0],~b[3]}",
+                     "{b[2:0],sel}", "{b[2:0],1'b0}", "{b[1:0],b[2]}"):
+            with self.subTest(expr=expr):
+                check(body.replace("COPY", expr), "[3:0]", False)
+        rotated = body.replace("COPY", "{b[2:0],b[3]}")
+        check(rotated, "[3:0]", True)
+        for old, new in (("c<=", "if(sel) c<="), ("c<=", "c="), ("^c", "^c ^ b[1]"),
+                         ("c<=", "c<=#1 "), ("c<=", "c<=0; c<=")):
+            with self.subTest(new=new):
+                check(rotated.replace(old, new), "[3:0]", False)
 
     def test_sgdc_mixed_input_bus_reviews_each_isolated_chain(self):
         rtl = """

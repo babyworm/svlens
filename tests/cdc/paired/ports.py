@@ -83,8 +83,15 @@ class Ports(PairedCDC):
         self.vector("bus_asc", "[2:5]")
 
     def test_bus_shift(self):
-        # A one-to-one permutation is still outside the current identity proof.
-        self.vector("bus_shift", "[4:1]", "{b[3:1],b[4]}")
+        rows = self.run_case("bus_shift")
+        self.sites(rows, "Port_input", ("C", "p[4:1]", "a"))
+        self.sites(rows, "Port_sync", ("I", "p[4:1]", "a"), ("I", "p[4:1]", "b"))
+        self.assertEqual(self.hit(rows, "Port_sync", "I", "p[4:1]", "b")["sync_stages"], 2)
+        self.sites(rows, "Port_unsync")
+        self.sites(rows, "Bus_coherency")
+        duplicate = self.run_case("bus_shift", [("{b[3:1],b[4]}", "{b[3:1],b[3]}")])
+        self.sites(duplicate, "Port_unsync", ("V", "p[4:1]", "b"))
+        self.sites(duplicate, "Port_sync", ("I", "p[4:1]", "a"))
 
     def test_bus_drop(self):
         self.vector("bus_drop", "[3:0]", "{b[3:2],b[1],b[1]}")

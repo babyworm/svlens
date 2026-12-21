@@ -203,6 +203,8 @@ add_cdc_pairs(Crossings
     hier_chain__skip_domain_b hier_chain__wrong_clock_submodule parallel release)
 add_cdc_pairs(Receivers leaf_duet_control leaf_duet_probe shared_pad_probe)
 add_cdc_pairs(Ports logic_alias conditional early_tap leaf_tap bus4 bus_asc bus_shift bus_drop bus_logic)
+add_test(NAME conn_sgdc_diff
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_sgdc_diff.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_sgdc_paths
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_sgdc.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_width_pairs

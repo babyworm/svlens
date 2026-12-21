@@ -123,6 +123,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             issue.type = rule.required ? Issue::Type::EXPECT_MISSING : Issue::Type::EXPECT_FORBIDDEN;
             issue.severity = Issue::Severity::ERROR;
             issue.port = *from;
+            issue.sgdcTarget = rule.to;
             if (match)
                 issue.connection = *match;
             issue.detail = fmt::format("{}: {} -> {} (SGDC line {})",

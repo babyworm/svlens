@@ -64,6 +64,9 @@ struct Issue {
     std::string file;
     std::optional<WaiverRef> waiver; // set only on waived issues
 
+    // A constraint can name a destination even when there is no connection.
+    std::string sgdcTarget;
+
     // Stable locator used in reports, waiver matching, and --diff keys:
     // the port path for port-anchored findings, otherwise `file:line`.
     std::string subject() const {

@@ -141,6 +141,8 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+    if (!issue.sgdcTarget.empty())
+        out << fmt::format("      \"sgdc_to\": \"{}\",\n", escapeJson(issue.sgdcTarget));
     writePortWidths(out, issue, data.graph);
     if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
         const auto it = data.graph.driverConflicts.find(issue.subject());
@@ -312,6 +314,9 @@ DiffInput diffInputFromReport(const ReportData& data) {
         if (issue.connection) {
             d.source = issue.connection->source.fullPath();
             d.dest = issue.connection->dest.fullPath();
+        } else if (!issue.sgdcTarget.empty()) {
+            d.source = d.port;
+            d.dest = issue.sgdcTarget;
         }
         d.detail = issue.detail;
         d.undrivenBits = undrivenBits(issue, data);

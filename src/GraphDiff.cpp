@@ -453,6 +453,11 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
                 issue.line = line.empty() ? 0 : static_cast<uint32_t>(std::stoul(line));
                 issue.source = endpoint(node, "source", jsonPath, "issues");
                 issue.dest = endpoint(node, "dest", jsonPath, "issues");
+                if (issue.dest.empty() && (issue.type == "EXPECT_MISSING" || issue.type == "EXPECT_FORBIDDEN")) {
+                    issue.dest = scalarOr(node, "sgdc_to", jsonPath, "issues");
+                    if (!issue.dest.empty())
+                        issue.source = issue.port;
+                }
                 if (issue.type.empty())
                     badBaseline(jsonPath, "an 'issues' entry without a 'type'");
                 input.issues.push_back(std::move(issue));

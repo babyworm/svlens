@@ -17,7 +17,9 @@
 #include "slang/ast/expressions/AssignmentExpressions.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/statements/ConditionalStatements.h"
@@ -27,6 +29,7 @@
 #include "slang/ast/ASTVisitor.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -1493,14 +1496,100 @@ writesOf(const std::unordered_map<std::string, std::vector<const AssignInfo*>>& 
     return it == writes.end() ? none : it->second;
 }
 
+// A guard condition as a structural key, so the same enable written
+// in two always blocks (prim_fifo_async's counter and gray pointer
+// are separate blocks under `if (fifo_incr_wptr)`) keys alike, while
+// different conditions do not. Calls are excluded: two calls in one
+// cycle need not return the same value. Nullopt for anything not
+// serialized, which falls back to the statement's identity.
+static std::optional<std::string> guardExprKey(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    auto join = [](const std::string& head, const std::vector<std::optional<std::string>>& parts) {
+        std::string key = head + "(";
+        for (const auto& part : parts) {
+            if (!part)
+                return std::optional<std::string>{};
+            key += *part + ",";
+        }
+        return std::optional<std::string>{key + ")"};
+    };
+    switch (expr.kind) {
+        case EK::NamedValue:
+            return "v:" + expr.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath();
+        case EK::HierarchicalValue:
+            return "v:" + expr.as<slang::ast::HierarchicalValueExpression>().symbol.getHierarchicalPath();
+        case EK::IntegerLiteral:
+        case EK::UnbasedUnsizedIntegerLiteral: {
+            const auto* constant = expr.getConstant();
+            if (!constant || !constant->isInteger() || constant->integer().hasUnknown())
+                return std::nullopt;
+            const auto bits = constant->integer().as<uint64_t>();
+            return bits ? std::optional<std::string>{"c:" + std::to_string(*bits)} : std::nullopt;
+        }
+        case EK::UnaryOp: {
+            const auto& unary = expr.as<slang::ast::UnaryExpression>();
+            return join("u" + std::to_string(static_cast<int>(unary.op)), {guardExprKey(unary.operand())});
+        }
+        case EK::BinaryOp: {
+            const auto& binary = expr.as<slang::ast::BinaryExpression>();
+            return join("b" + std::to_string(static_cast<int>(binary.op)),
+                        {guardExprKey(binary.left()), guardExprKey(binary.right())});
+        }
+        case EK::ConditionalOp: {
+            const auto& conditional = expr.as<slang::ast::ConditionalExpression>();
+            if (conditional.conditions.size() != 1 || conditional.conditions[0].pattern)
+                return std::nullopt;
+            return join("?:", {guardExprKey(*conditional.conditions[0].expr), guardExprKey(conditional.left()),
+                               guardExprKey(conditional.right())});
+        }
+        case EK::Concatenation: {
+            std::vector<std::optional<std::string>> parts;
+            for (const auto* operand : expr.as<slang::ast::ConcatenationExpression>().operands())
+                parts.push_back(guardExprKey(*operand));
+            return join("{}", parts);
+        }
+        case EK::Replication: {
+            const auto& replication = expr.as<slang::ast::ReplicationExpression>();
+            return join("rep", {guardExprKey(replication.count()), guardExprKey(replication.concat())});
+        }
+        case EK::ElementSelect: {
+            const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+            return join("[]", {guardExprKey(select.value()), guardExprKey(select.selector())});
+        }
+        case EK::RangeSelect: {
+            const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+            return join("[::" + std::to_string(static_cast<int>(select.getSelectionKind())),
+                        {guardExprKey(select.value()), guardExprKey(select.left()), guardExprKey(select.right())});
+        }
+        case EK::MemberAccess: {
+            const auto& member = expr.as<slang::ast::MemberAccessExpression>();
+            return join("." + std::string(member.member.name), {guardExprKey(member.value())});
+        }
+        case EK::Conversion: {
+            const auto& conversion = expr.as<slang::ast::ConversionExpression>();
+            const int width = expr.type ? static_cast<int>(expr.type->getBitWidth()) : 0;
+            return join("cast" + std::to_string(width), {guardExprKey(conversion.operand())});
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
 // collectAssignments, with each write's enclosing if/case branches below
-// `stmt` as a key: equal keys mean the same branches of the same
-// statements, "" means none.
+// `stmt` as a key: equal keys mean the same branches, "" means none. A
+// branch keys by its condition's structure (guardExprKey) when that
+// serializes, so separate blocks under the same enable match; otherwise
+// it keys by the statement's identity, which only matches itself.
 static void collectGuardedAssignments(const slang::ast::Statement& stmt, const std::string& guard,
                                       std::vector<AssignInfo>& writes, std::vector<std::string>& guards) {
     using SK = slang::ast::StatementKind;
     auto branch = [&guard](const slang::ast::Statement& at, const std::string& arm) {
         return guard + std::to_string(reinterpret_cast<std::uintptr_t>(&at)) + arm + "/";
+    };
+    auto conditionBranch = [&guard, &branch](const slang::ast::Statement& at,
+                                             const std::optional<std::string>& condition,
+                                             const std::string& arm) {
+        return condition ? guard + *condition + arm + "/" : branch(at, arm);
     };
     switch (stmt.kind) {
     case SK::Block:
@@ -1513,17 +1602,40 @@ static void collectGuardedAssignments(const slang::ast::Statement& stmt, const s
         return;
     case SK::Conditional: {
         const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
-        collectGuardedAssignments(cond.ifTrue, branch(stmt, "t"), writes, guards);
+        const auto key = cond.conditions.size() == 1 && !cond.conditions[0].pattern
+                             ? guardExprKey(*cond.conditions[0].expr)
+                             : std::nullopt;
+        collectGuardedAssignments(cond.ifTrue, conditionBranch(stmt, key, "t"), writes, guards);
         if (cond.ifFalse)
-            collectGuardedAssignments(*cond.ifFalse, branch(stmt, "f"), writes, guards);
+            collectGuardedAssignments(*cond.ifFalse, conditionBranch(stmt, key, "f"), writes, guards);
         return;
     }
     case SK::Case: {
         const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
-        for (size_t i = 0; i < caseStmt.items.size(); ++i)
-            collectGuardedAssignments(*caseStmt.items[i].stmt, branch(stmt, std::to_string(i)), writes, guards);
-        if (caseStmt.defaultCase)
-            collectGuardedAssignments(*caseStmt.defaultCase, branch(stmt, "d"), writes, guards);
+        const auto selector = guardExprKey(caseStmt.expr);
+        for (size_t i = 0; i < caseStmt.items.size(); ++i) {
+            std::optional<std::string> key;
+            if (selector) {
+                key = "case" + std::to_string(static_cast<int>(caseStmt.condition)) + "(" + *selector + ")=";
+                for (const auto* itemExpr : caseStmt.items[i].expressions) {
+                    const auto item = guardExprKey(*itemExpr);
+                    if (!item) {
+                        key = std::nullopt;
+                        break;
+                    }
+                    *key += *item + ",";
+                }
+            }
+            collectGuardedAssignments(*caseStmt.items[i].stmt, conditionBranch(stmt, key, "t"), writes, guards);
+        }
+        if (caseStmt.defaultCase) {
+            const auto key =
+                selector ? std::optional<std::string>{"case" +
+                                                      std::to_string(static_cast<int>(caseStmt.condition)) + "(" +
+                                                      *selector + ")=default"}
+                         : std::nullopt;
+            collectGuardedAssignments(*caseStmt.defaultCase, conditionBranch(stmt, key, "t"), writes, guards);
+        }
         return;
     }
     case SK::ForLoop:
@@ -1781,17 +1893,757 @@ static std::string counterNextOf(const ResetSplitWrites& writes, const std::stri
     return next ? next->getHierarchicalPath() : std::string{};
 }
 
+// A pure conversion function or expression (`dec2gray(b)`,
+// `{b[MSB], ^b}`) evaluated on concrete inputs, so the gray proof
+// below can check the one-bit-change property over every input
+// instead of trusting a name or one expression shape. The evaluator
+// is deliberately small and fails closed: only formals, locals and
+// the return variable are in scope (a read of anything else must be
+// an elaboration constant, a write to anything else fails), a local
+// read before it is assigned fails, and unsupported expressions or
+// statements fail. A failed evaluation is no proof, never a guess.
+struct PureValue {
+    uint64_t bits = 0;
+    int width = 0;
+};
+
+static uint64_t pureMask(int width) {
+    return width >= 64 ? ~uint64_t{0} : (uint64_t{1} << width) - 1;
+}
+
+static uint64_t pureExtend(PureValue value, int width, bool signExtend) {
+    uint64_t bits = value.bits & pureMask(value.width);
+    if (signExtend && width > value.width && value.width > 0 && (bits >> (value.width - 1)) & 1)
+        bits |= pureMask(width) & ~pureMask(value.width);
+    return bits & pureMask(width);
+}
+
+struct PureEnv {
+    // Declared formals, locals and the return variable; nullopt is
+    // declared but not yet assigned.
+    std::unordered_map<const slang::ast::Symbol*, std::optional<PureValue>> vars;
+    const slang::ast::Symbol* returnVar = nullptr;
+    std::optional<uint64_t> returned;
+    // The current left-hand value a compound assignment's right-hand
+    // side reads through an LValueReference placeholder.
+    std::optional<PureValue> lvalueRef;
+};
+
+struct PureEvaluator {
+    slang::ast::EvalContext& eval;
+    int budget = 100000;
+    int callDepth = 0;
+
+    bool spend() { return --budget >= 0; }
+
+    static int widthOf(const slang::ast::Expression& expr) {
+        if (!expr.type || !expr.type->isIntegral())
+            return 0;
+        const auto width = expr.type->getBitWidth();
+        return width >= 1 && width <= 64 ? static_cast<int>(width) : 0;
+    }
+
+    std::optional<PureValue> constantOf(const slang::ast::Expression& expr) {
+        const int width = widthOf(expr);
+        if (!width)
+            return std::nullopt;
+        const auto value = expr.eval(eval);
+        if (!value.isInteger() || value.integer().hasUnknown())
+            return std::nullopt;
+        const auto bits = value.integer().as<uint64_t>();
+        if (!bits)
+            return std::nullopt;
+        return PureValue{*bits & pureMask(width), width};
+    }
+
+    // Bit offset of `index` from the LSB of a packed value of `type`.
+    static std::optional<int> bitOffset(const slang::ast::Type& type, int64_t index) {
+        if (!type.isIntegral() || !type.hasFixedRange())
+            return std::nullopt;
+        const auto range = type.getFixedRange();
+        if (index < range.lower() || index > range.upper())
+            return std::nullopt;
+        const int64_t offset = range.left >= range.right ? index - range.right : range.right - index;
+        return static_cast<int>(offset);
+    }
+
+    std::optional<PureValue> applyBinary(slang::ast::BinaryOperator op, PureValue left, PureValue right,
+                                         int width, bool signedOperands) {
+        using BO = slang::ast::BinaryOperator;
+        const uint64_t mask = pureMask(width);
+        const uint64_t l = pureExtend(left, width, signedOperands);
+        const uint64_t r = pureExtend(right, width, signedOperands);
+        auto result = [&](uint64_t bits) { return std::optional<PureValue>{PureValue{bits & mask, width}}; };
+        auto boolean = [&](bool value) { return std::optional<PureValue>{PureValue{value ? 1u : 0u, 1}}; };
+        auto asSigned = [](uint64_t bits, int w) -> int64_t {
+            if (w >= 64)
+                return static_cast<int64_t>(bits);
+            return (bits >> (w - 1)) & 1 ? static_cast<int64_t>(bits | ~pureMask(w)) : static_cast<int64_t>(bits);
+        };
+        switch (op) {
+            case BO::Add: return result(l + r);
+            case BO::Subtract: return result(l - r);
+            case BO::Multiply: return result(l * r);
+            case BO::Divide:
+                if (signedOperands || r == 0)
+                    return std::nullopt;
+                return result(l / r);
+            case BO::Mod:
+                if (signedOperands || r == 0)
+                    return std::nullopt;
+                return result(l % r);
+            case BO::Power: {
+                if (signedOperands || r > 64)
+                    return std::nullopt;
+                uint64_t bits = 1;
+                for (uint64_t i = 0; i < r; ++i)
+                    bits = (bits * l) & mask;
+                return result(bits);
+            }
+            case BO::BinaryAnd: return result(l & r);
+            case BO::BinaryOr: return result(l | r);
+            case BO::BinaryXor: return result(l ^ r);
+            case BO::BinaryXnor: return result(~(l ^ r));
+            case BO::Equality:
+            case BO::CaseEquality: return boolean(l == r);
+            case BO::Inequality:
+            case BO::CaseInequality: return boolean(l != r);
+            case BO::GreaterThanEqual:
+                return boolean(signedOperands ? asSigned(l, width) >= asSigned(r, width) : l >= r);
+            case BO::GreaterThan:
+                return boolean(signedOperands ? asSigned(l, width) > asSigned(r, width) : l > r);
+            case BO::LessThanEqual:
+                return boolean(signedOperands ? asSigned(l, width) <= asSigned(r, width) : l <= r);
+            case BO::LessThan:
+                return boolean(signedOperands ? asSigned(l, width) < asSigned(r, width) : l < r);
+            case BO::LogicalAnd: return boolean(l != 0 && r != 0);
+            case BO::LogicalOr: return boolean(l != 0 || r != 0);
+            case BO::LogicalImplication: return boolean(l == 0 || r != 0);
+            case BO::LogicalEquivalence: return boolean((l != 0) == (r != 0));
+            case BO::LogicalShiftLeft:
+            case BO::ArithmeticShiftLeft:
+                return result(r >= 64 ? 0 : l << r);
+            case BO::LogicalShiftRight:
+                return result(r >= 64 ? 0 : l >> r);
+            case BO::ArithmeticShiftRight: {
+                if (r >= 64)
+                    return result(signedOperands && asSigned(l, width) < 0 ? mask : 0);
+                const uint64_t bits = l >> r;
+                if (signedOperands && width > 0 && (l >> (width - 1)) & 1 && r > 0)
+                    return result(bits | (mask & ~pureMask(width - static_cast<int>(std::min<uint64_t>(r, width)))));
+                return result(bits);
+            }
+            default: return std::nullopt;
+        }
+    }
+
+    struct LValue {
+        const slang::ast::Symbol* symbol;
+        int offset;
+        int width;
+        int baseWidth;
+    };
+
+    std::optional<LValue> lvalueOf(const slang::ast::Expression& expr, PureEnv& env) {
+        using EK = slang::ast::ExpressionKind;
+        const auto& e = withoutConversions(expr);
+        if (e.kind == EK::NamedValue) {
+            const auto& symbol = e.as<slang::ast::NamedValueExpression>().symbol;
+            if (!env.vars.contains(&symbol))
+                return std::nullopt;
+            const int width = widthOf(e);
+            return width ? std::optional<LValue>{LValue{&symbol, 0, width, width}} : std::nullopt;
+        }
+        if (e.kind != EK::ElementSelect && e.kind != EK::RangeSelect)
+            return std::nullopt;
+        const auto& base = e.kind == EK::ElementSelect
+                               ? e.as<slang::ast::ElementSelectExpression>().value()
+                               : e.as<slang::ast::RangeSelectExpression>().value();
+        const auto& named = withoutConversions(base);
+        if (named.kind != EK::NamedValue || !base.type)
+            return std::nullopt;
+        const auto& symbol = named.as<slang::ast::NamedValueExpression>().symbol;
+        if (!env.vars.contains(&symbol))
+            return std::nullopt;
+        const int baseWidth = widthOf(base);
+        if (!baseWidth)
+            return std::nullopt;
+        if (e.kind == EK::ElementSelect) {
+            const auto index = value(e.as<slang::ast::ElementSelectExpression>().selector(), env);
+            if (!index)
+                return std::nullopt;
+            const auto offset = bitOffset(*base.type, static_cast<int64_t>(index->bits));
+            return offset ? std::optional<LValue>{LValue{&symbol, *offset, 1, baseWidth}} : std::nullopt;
+        }
+        const auto& select = e.as<slang::ast::RangeSelectExpression>();
+        const auto left = value(select.left(), env);
+        const auto right = value(select.right(), env);
+        if (!left || !right)
+            return std::nullopt;
+        const int64_t first = static_cast<int64_t>(left->bits);
+        const int64_t second = static_cast<int64_t>(right->bits);
+        int64_t lowIndex = 0;
+        int64_t highIndex = 0;
+        switch (select.getSelectionKind()) {
+            case slang::ast::RangeSelectionKind::Simple:
+                lowIndex = std::min(first, second);
+                highIndex = std::max(first, second);
+                break;
+            case slang::ast::RangeSelectionKind::IndexedUp:
+                lowIndex = first;
+                highIndex = first + second - 1;
+                break;
+            case slang::ast::RangeSelectionKind::IndexedDown:
+                lowIndex = first - second + 1;
+                highIndex = first;
+                break;
+        }
+        const auto lowOffset = bitOffset(*base.type, lowIndex);
+        const auto highOffset = bitOffset(*base.type, highIndex);
+        if (!lowOffset || !highOffset)
+            return std::nullopt;
+        const int offset = std::min(*lowOffset, *highOffset);
+        const int width = std::abs(*highOffset - *lowOffset) + 1;
+        return LValue{&symbol, offset, width, baseWidth};
+    }
+
+    std::optional<PureValue> readLValue(const LValue& target, PureEnv& env) {
+        const auto it = env.vars.find(target.symbol);
+        if (it == env.vars.end() || !it->second)
+            return std::nullopt;
+        return PureValue{(it->second->bits >> target.offset) & pureMask(target.width), target.width};
+    }
+
+    std::optional<PureValue> assign(const slang::ast::AssignmentExpression& expr, PureEnv& env) {
+        if (expr.isNonBlocking() || expr.timingControl)
+            return std::nullopt;
+        const auto target = lvalueOf(expr.left(), env);
+        if (!target)
+            return std::nullopt;
+        // A compound assignment's right-hand side already contains the
+        // operation, reading the current left-hand value through an
+        // LValueReference placeholder; supply it and do not apply the
+        // operator again. Without the placeholder, apply it here.
+        bool placeholder = false;
+        if (expr.op)
+            expr.right().visit(slang::ast::makeVisitor(
+                [&](auto&, const slang::ast::LValueReferenceExpression&) { placeholder = true; }));
+        std::optional<PureValue> current;
+        if (expr.op) {
+            current = readLValue(*target, env);
+            if (!current)
+                return std::nullopt;
+        }
+        const auto savedRef = env.lvalueRef;
+        if (placeholder)
+            env.lvalueRef = current;
+        const auto rhs = value(expr.right(), env);
+        env.lvalueRef = savedRef;
+        if (!rhs)
+            return std::nullopt;
+        uint64_t bits = pureExtend(*rhs, target->width, expr.right().type && expr.right().type->isSigned());
+        if (expr.op && !placeholder) {
+            const auto combined = applyBinary(*expr.op, *current, PureValue{bits, target->width}, target->width,
+                                              expr.left().type && expr.left().type->isSigned() &&
+                                                  expr.right().type && expr.right().type->isSigned());
+            if (!combined)
+                return std::nullopt;
+            bits = combined->bits;
+        }
+        if (target->offset == 0 && target->width == target->baseWidth) {
+            env.vars[target->symbol] = PureValue{bits, target->baseWidth};
+        } else {
+            const auto current = readLValue(LValue{target->symbol, 0, target->baseWidth, target->baseWidth}, env);
+            if (!current)
+                return std::nullopt;
+            const uint64_t field = pureMask(target->width) << target->offset;
+            env.vars[target->symbol] =
+                PureValue{(current->bits & ~field) | ((bits << target->offset) & field), target->baseWidth};
+        }
+        return PureValue{bits, target->width};
+    }
+
+    std::optional<PureValue> call(const slang::ast::CallExpression& expr, PureEnv& env) {
+        if (expr.isSystemCall()) {
+            // Elaboration queries only; anything else ($random, $display)
+            // is not a pure conversion.
+            static constexpr std::string_view kQueries[] = {"$clog2", "$bits",  "$size",  "$left", "$right",
+                                                            "$low",   "$high",  "$increment", "$dimensions"};
+            const auto name = expr.getSubroutineName();
+            if (std::find(std::begin(kQueries), std::end(kQueries), name) == std::end(kQueries))
+                return std::nullopt;
+            return constantOf(expr);
+        }
+        const auto* sub = std::get<0>(expr.subroutine);
+        if (!sub || expr.thisClass() || sub->subroutineKind != slang::ast::SubroutineKind::Function ||
+            callDepth >= 8)
+            return std::nullopt;
+        const int returnWidth =
+            sub->getReturnType().isIntegral() ? static_cast<int>(sub->getReturnType().getBitWidth()) : 0;
+        if (returnWidth < 1 || returnWidth > 64)
+            return std::nullopt;
+        const auto formals = sub->getArguments();
+        const auto actuals = expr.arguments();
+        if (actuals.size() > formals.size())
+            return std::nullopt;
+        PureEnv frame;
+        frame.returnVar = sub->returnValVar;
+        if (sub->returnValVar)
+            frame.vars[sub->returnValVar] = std::nullopt;
+        for (size_t i = 0; i < formals.size(); ++i) {
+            const auto* formal = formals[i];
+            if (formal->direction != slang::ast::ArgumentDirection::In || !formal->getType().isIntegral())
+                return std::nullopt;
+            const int formalWidth = static_cast<int>(formal->getType().getBitWidth());
+            if (formalWidth < 1 || formalWidth > 64)
+                return std::nullopt;
+            const slang::ast::Expression* actual = i < actuals.size() ? actuals[i] : nullptr;
+            if (!actual || actual->kind == slang::ast::ExpressionKind::EmptyArgument)
+                actual = formal->getDefaultValue();
+            if (!actual)
+                return std::nullopt;
+            const auto arg = value(*actual, env);
+            if (!arg)
+                return std::nullopt;
+            frame.vars[formal] =
+                PureValue{pureExtend(*arg, formalWidth, actual->type && actual->type->isSigned()), formalWidth};
+            if (const auto* merged = formal->getMergedVariable())
+                frame.vars[merged] = frame.vars[formal];
+        }
+        // Locals declared at the top of the function body are scope
+        // members, not declaration statements; declare them in the
+        // frame (uninitialized, or with their initializer, which an
+        // automatic function runs at entry). A static initializer
+        // runs once and is not reproduced.
+        for (const auto& member : sub->members()) {
+            if (member.kind != slang::ast::SymbolKind::Variable || frame.vars.contains(&member))
+                continue;
+            const auto& local = member.as<slang::ast::VariableSymbol>();
+            if (!local.getType().isIntegral() || local.getType().getBitWidth() > 64)
+                continue;
+            const auto* initializer = local.getInitializer();
+            if (!initializer) {
+                frame.vars[&member] = std::nullopt;
+                continue;
+            }
+            if (local.lifetime == slang::ast::VariableLifetime::Static)
+                return std::nullopt;
+            const auto init = value(*initializer, frame);
+            if (!init)
+                return std::nullopt;
+            const int localWidth = static_cast<int>(local.getType().getBitWidth());
+            frame.vars[&member] =
+                PureValue{pureExtend(*init, localWidth, initializer->type && initializer->type->isSigned()),
+                          localWidth};
+        }
+        ++callDepth;
+        const Flow flow = exec(sub->getBody(), frame);
+        --callDepth;
+        if (flow == Flow::Fail || flow == Flow::Break || flow == Flow::Continue)
+            return std::nullopt;
+        if (frame.returned)
+            return PureValue{*frame.returned & pureMask(returnWidth), returnWidth};
+        if (sub->returnValVar) {
+            const auto it = frame.vars.find(sub->returnValVar);
+            if (it != frame.vars.end() && it->second)
+                return PureValue{it->second->bits & pureMask(returnWidth), returnWidth};
+        }
+        return std::nullopt;
+    }
+
+    std::optional<PureValue> value(const slang::ast::Expression& expr, PureEnv& env) {
+        using EK = slang::ast::ExpressionKind;
+        if (!spend())
+            return std::nullopt;
+        const int width = widthOf(expr);
+        switch (expr.kind) {
+            case EK::IntegerLiteral:
+            case EK::UnbasedUnsizedIntegerLiteral:
+                return constantOf(expr);
+            case EK::NamedValue: {
+                const auto& symbol = expr.as<slang::ast::NamedValueExpression>().symbol;
+                if (const auto it = env.vars.find(&symbol); it != env.vars.end())
+                    return it->second;
+                if (symbol.kind == slang::ast::SymbolKind::Parameter ||
+                    symbol.kind == slang::ast::SymbolKind::EnumValue)
+                    return constantOf(expr);
+                return std::nullopt;
+            }
+            case EK::Conversion: {
+                const auto& conversion = expr.as<slang::ast::ConversionExpression>();
+                const auto operand = value(conversion.operand(), env);
+                if (!operand || !width)
+                    return std::nullopt;
+                return PureValue{pureExtend(*operand, width,
+                                            conversion.operand().type && conversion.operand().type->isSigned()),
+                                 width};
+            }
+            case EK::Assignment:
+                return assign(expr.as<slang::ast::AssignmentExpression>(), env);
+            case EK::LValueReference:
+                return env.lvalueRef;
+            case EK::Call:
+                return call(expr.as<slang::ast::CallExpression>(), env);
+            case EK::UnaryOp: {
+                const auto& unary = expr.as<slang::ast::UnaryExpression>();
+                using UO = slang::ast::UnaryOperator;
+                if (unary.op == UO::Preincrement || unary.op == UO::Predecrement ||
+                    unary.op == UO::Postincrement || unary.op == UO::Postdecrement) {
+                    const auto target = lvalueOf(unary.operand(), env);
+                    const auto current = target ? readLValue(*target, env) : std::nullopt;
+                    if (!target || !current)
+                        return std::nullopt;
+                    const uint64_t delta =
+                        unary.op == UO::Preincrement || unary.op == UO::Postincrement ? 1 : ~uint64_t{0};
+                    const uint64_t updated = (current->bits + delta) & pureMask(target->width);
+                    // Whole-variable targets only: a bit-select increment
+                    // would need the splice `assign` does.
+                    if (target->offset != 0 || target->width != target->baseWidth)
+                        return std::nullopt;
+                    env.vars[target->symbol] = PureValue{updated, target->baseWidth};
+                    const bool post = unary.op == UO::Postincrement || unary.op == UO::Postdecrement;
+                    return PureValue{post ? current->bits : updated, target->width};
+                }
+                const auto operand = value(unary.operand(), env);
+                if (!operand || !width)
+                    return std::nullopt;
+                const uint64_t bits = pureExtend(*operand, width,
+                                                 unary.operand().type && unary.operand().type->isSigned());
+                switch (unary.op) {
+                    case UO::Plus: return PureValue{bits, width};
+                    case UO::Minus: return PureValue{(~bits + 1) & pureMask(width), width};
+                    case UO::BitwiseNot: return PureValue{~bits & pureMask(width), width};
+                    case UO::LogicalNot: return PureValue{operand->bits == 0 ? 1u : 0u, 1};
+                    case UO::BitwiseAnd:
+                        return PureValue{operand->bits == pureMask(operand->width) ? 1u : 0u, 1};
+                    case UO::BitwiseNand:
+                        return PureValue{operand->bits == pureMask(operand->width) ? 0u : 1u, 1};
+                    case UO::BitwiseOr: return PureValue{operand->bits != 0 ? 1u : 0u, 1};
+                    case UO::BitwiseNor: return PureValue{operand->bits != 0 ? 0u : 1u, 1};
+                    case UO::BitwiseXor:
+                        return PureValue{static_cast<uint64_t>(std::popcount(operand->bits) & 1), 1};
+                    case UO::BitwiseXnor:
+                        return PureValue{static_cast<uint64_t>(!(std::popcount(operand->bits) & 1)), 1};
+                    default: return std::nullopt;
+                }
+            }
+            case EK::BinaryOp: {
+                const auto& binary = expr.as<slang::ast::BinaryExpression>();
+                using BO = slang::ast::BinaryOperator;
+                if (binary.op == BO::LogicalAnd || binary.op == BO::LogicalOr) {
+                    const auto left = value(binary.left(), env);
+                    if (!left)
+                        return std::nullopt;
+                    if (binary.op == BO::LogicalAnd && left->bits == 0)
+                        return PureValue{0, 1};
+                    if (binary.op == BO::LogicalOr && left->bits != 0)
+                        return PureValue{1, 1};
+                    const auto right = value(binary.right(), env);
+                    return right ? std::optional<PureValue>{PureValue{right->bits != 0 ? 1u : 0u, 1}} : std::nullopt;
+                }
+                const auto left = value(binary.left(), env);
+                const auto right = value(binary.right(), env);
+                if (!left || !right)
+                    return std::nullopt;
+                const bool signedOperands = binary.left().type && binary.left().type->isSigned() &&
+                                            binary.right().type && binary.right().type->isSigned();
+                const bool comparison = slang::ast::OpInfo::isComparison(binary.op) ||
+                                        slang::ast::OpInfo::isRelational(binary.op);
+                const int operandWidth = comparison ? std::max(left->width, right->width) : width;
+                if (!operandWidth)
+                    return std::nullopt;
+                return applyBinary(binary.op, *left, *right, operandWidth, signedOperands);
+            }
+            case EK::ConditionalOp: {
+                const auto& conditional = expr.as<slang::ast::ConditionalExpression>();
+                if (conditional.conditions.size() != 1 || conditional.conditions[0].pattern || !width)
+                    return std::nullopt;
+                const auto cond = value(*conditional.conditions[0].expr, env);
+                if (!cond)
+                    return std::nullopt;
+                const auto& branch = cond->bits != 0 ? conditional.left() : conditional.right();
+                const auto selected = value(branch, env);
+                if (!selected)
+                    return std::nullopt;
+                return PureValue{pureExtend(*selected, width, branch.type && branch.type->isSigned()), width};
+            }
+            case EK::Concatenation: {
+                uint64_t bits = 0;
+                int total = 0;
+                for (const auto* operand : expr.as<slang::ast::ConcatenationExpression>().operands()) {
+                    const auto part = value(*operand, env);
+                    if (!part || total + part->width > 64)
+                        return std::nullopt;
+                    bits = (bits << part->width) | part->bits;
+                    total += part->width;
+                }
+                return width && total == width ? std::optional<PureValue>{PureValue{bits, width}} : std::nullopt;
+            }
+            case EK::Replication: {
+                const auto& replication = expr.as<slang::ast::ReplicationExpression>();
+                const auto count = value(replication.count(), env);
+                const auto part = value(replication.concat(), env);
+                if (!count || !part || !width || count->bits > 64)
+                    return std::nullopt;
+                uint64_t bits = 0;
+                for (uint64_t i = 0; i < count->bits; ++i)
+                    bits = (bits << part->width) | part->bits;
+                return PureValue{bits & pureMask(width), width};
+            }
+            case EK::ElementSelect: {
+                const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+                const auto base = value(select.value(), env);
+                const auto index = value(select.selector(), env);
+                if (!base || !index || !select.value().type)
+                    return std::nullopt;
+                const auto offset = bitOffset(*select.value().type, static_cast<int64_t>(index->bits));
+                return offset ? std::optional<PureValue>{PureValue{(base->bits >> *offset) & 1, 1}} : std::nullopt;
+            }
+            case EK::RangeSelect: {
+                // Reuse the lvalue range math on a value that is a plain
+                // named variable; a select of a computed value is rare
+                // in a conversion and fails closed.
+                const auto target = lvalueOf(expr, env);
+                return target ? readLValue(*target, env) : std::nullopt;
+            }
+            default:
+                return std::nullopt;
+        }
+    }
+
+    enum class Flow { Normal, Return, Break, Continue, Fail };
+
+    Flow exec(const slang::ast::Statement& stmt, PureEnv& env) {
+        using SK = slang::ast::StatementKind;
+        if (!spend())
+            return Flow::Fail;
+        switch (stmt.kind) {
+            case SK::Empty:
+                return Flow::Normal;
+            case SK::List:
+                for (const auto* child : stmt.as<slang::ast::StatementList>().list)
+                    if (const Flow flow = exec(*child, env); flow != Flow::Normal)
+                        return flow;
+                return Flow::Normal;
+            case SK::Block:
+                return exec(stmt.as<slang::ast::BlockStatement>().body, env);
+            case SK::ExpressionStatement:
+                return value(stmt.as<slang::ast::ExpressionStatement>().expr, env) ? Flow::Normal : Flow::Fail;
+            case SK::VariableDeclaration: {
+                const auto& symbol = stmt.as<slang::ast::VariableDeclStatement>().symbol;
+                if (!symbol.getType().isIntegral() || symbol.getType().getBitWidth() > 64)
+                    return Flow::Fail;
+                const auto* initializer = symbol.getInitializer();
+                // A static initializer runs once, not per call; the fresh
+                // frame would not reproduce it.
+                if (initializer && symbol.lifetime == slang::ast::VariableLifetime::Static)
+                    return Flow::Fail;
+                if (!initializer) {
+                    env.vars[&symbol] = std::nullopt;
+                    return Flow::Normal;
+                }
+                const auto init = value(*initializer, env);
+                if (!init)
+                    return Flow::Fail;
+                const int width = static_cast<int>(symbol.getType().getBitWidth());
+                env.vars[&symbol] =
+                    PureValue{pureExtend(*init, width, initializer->type && initializer->type->isSigned()), width};
+                return Flow::Normal;
+            }
+            case SK::Return: {
+                const auto& ret = stmt.as<slang::ast::ReturnStatement>();
+                if (ret.expr) {
+                    const auto result = value(*ret.expr, env);
+                    if (!result)
+                        return Flow::Fail;
+                    env.returned = result->bits;
+                } else if (env.returnVar) {
+                    const auto it = env.vars.find(env.returnVar);
+                    if (it == env.vars.end() || !it->second)
+                        return Flow::Fail;
+                    env.returned = it->second->bits;
+                } else {
+                    return Flow::Fail;
+                }
+                return Flow::Return;
+            }
+            case SK::Conditional: {
+                const auto& conditional = stmt.as<slang::ast::ConditionalStatement>();
+                if (conditional.conditions.size() != 1 || conditional.conditions[0].pattern)
+                    return Flow::Fail;
+                const auto cond = value(*conditional.conditions[0].expr, env);
+                if (!cond)
+                    return Flow::Fail;
+                if (cond->bits != 0)
+                    return exec(conditional.ifTrue, env);
+                return conditional.ifFalse ? exec(*conditional.ifFalse, env) : Flow::Normal;
+            }
+            case SK::Case: {
+                const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
+                if (caseStmt.condition != slang::ast::CaseStatementCondition::Normal)
+                    return Flow::Fail;
+                const auto selector = value(caseStmt.expr, env);
+                if (!selector)
+                    return Flow::Fail;
+                for (const auto& item : caseStmt.items) {
+                    for (const auto* itemExpr : item.expressions) {
+                        const auto candidate = value(*itemExpr, env);
+                        if (!candidate)
+                            return Flow::Fail;
+                        const int width = std::max(selector->width, candidate->width);
+                        if (pureExtend(*selector, width, false) == pureExtend(*candidate, width, false))
+                            return exec(*item.stmt, env);
+                    }
+                }
+                return caseStmt.defaultCase ? exec(*caseStmt.defaultCase, env) : Flow::Normal;
+            }
+            case SK::ForLoop: {
+                const auto& loop = stmt.as<slang::ast::ForLoopStatement>();
+                for (const auto* var : loop.loopVars) {
+                    if (!var->getType().isIntegral() || var->getType().getBitWidth() > 64)
+                        return Flow::Fail;
+                    const auto* initializer = var->getInitializer();
+                    if (!initializer) {
+                        env.vars[var] = std::nullopt;
+                        continue;
+                    }
+                    const auto init = value(*initializer, env);
+                    if (!init)
+                        return Flow::Fail;
+                    const int width = static_cast<int>(var->getType().getBitWidth());
+                    env.vars[var] = PureValue{pureExtend(*init, width, false), width};
+                }
+                for (const auto* initializer : loop.initializers)
+                    if (!value(*initializer, env))
+                        return Flow::Fail;
+                while (true) {
+                    if (!spend())
+                        return Flow::Fail;
+                    if (loop.stopExpr) {
+                        const auto stop = value(*loop.stopExpr, env);
+                        if (!stop)
+                            return Flow::Fail;
+                        if (stop->bits == 0)
+                            return Flow::Normal;
+                    }
+                    const Flow flow = exec(loop.body, env);
+                    if (flow == Flow::Break)
+                        return Flow::Normal;
+                    if (flow != Flow::Normal && flow != Flow::Continue)
+                        return flow;
+                    for (const auto* step : loop.steps)
+                        if (!value(*step, env))
+                            return Flow::Fail;
+                }
+            }
+            case SK::WhileLoop: {
+                const auto& loop = stmt.as<slang::ast::WhileLoopStatement>();
+                while (true) {
+                    if (!spend())
+                        return Flow::Fail;
+                    const auto cond = value(loop.cond, env);
+                    if (!cond)
+                        return Flow::Fail;
+                    if (cond->bits == 0)
+                        return Flow::Normal;
+                    const Flow flow = exec(loop.body, env);
+                    if (flow == Flow::Break)
+                        return Flow::Normal;
+                    if (flow != Flow::Normal && flow != Flow::Continue)
+                        return flow;
+                }
+            }
+            case SK::DoWhileLoop: {
+                const auto& loop = stmt.as<slang::ast::DoWhileLoopStatement>();
+                while (true) {
+                    if (!spend())
+                        return Flow::Fail;
+                    const Flow flow = exec(loop.body, env);
+                    if (flow == Flow::Break)
+                        return Flow::Normal;
+                    if (flow != Flow::Normal && flow != Flow::Continue)
+                        return flow;
+                    const auto cond = value(loop.cond, env);
+                    if (!cond)
+                        return Flow::Fail;
+                    if (cond->bits == 0)
+                        return Flow::Normal;
+                }
+            }
+            case SK::RepeatLoop: {
+                const auto& loop = stmt.as<slang::ast::RepeatLoopStatement>();
+                const auto count = value(loop.count, env);
+                if (!count || count->bits > 100000)
+                    return Flow::Fail;
+                for (uint64_t i = 0; i < count->bits; ++i) {
+                    if (!spend())
+                        return Flow::Fail;
+                    const Flow flow = exec(loop.body, env);
+                    if (flow == Flow::Break)
+                        return Flow::Normal;
+                    if (flow != Flow::Normal && flow != Flow::Continue)
+                        return flow;
+                }
+                return Flow::Normal;
+            }
+            case SK::Break:
+                return Flow::Break;
+            case SK::Continue:
+                return Flow::Continue;
+            default:
+                return Flow::Fail;
+        }
+    }
+};
+
+// The conversion `convert` (a call or an expression over one operand)
+// proven to change at most one bit per unit step, over every input of
+// `width` bits including the wrap. Returns the code of 0, which the
+// reset correspondence needs, or nullopt when evaluation fails or a
+// step changes more than one bit. The width cap keeps the exhaustive
+// check bounded; wider pointers stay name-evidenced.
+template <typename Convert>
+static std::optional<uint64_t> proveOneBitConversion(int width, Convert&& convert) {
+    if (width < 2 || width > 12)
+        return std::nullopt;
+    const uint64_t count = uint64_t{1} << width;
+    std::vector<uint64_t> codes;
+    codes.reserve(count);
+    for (uint64_t input = 0; input < count; ++input) {
+        const auto code = convert(input);
+        if (!code)
+            return std::nullopt;
+        codes.push_back(*code & pureMask(width));
+    }
+    for (uint64_t input = 0; input < count; ++input)
+        if (std::popcount(codes[input] ^ codes[(input + 1) % count]) > 1)
+            return std::nullopt;
+    return codes[0];
+}
+
 // FFNode::gray_counter for `reg`: the counter every write outside the
-// asynchronous reset (which loads a constant) loads the gray code of,
-// `b ^ (b >> 1)` directly or through a net or variable one continuous
-// assignment drives with it, where b is the counter or a net or variable
-// driven with `counter + step` (then `next` gets b, FFNode::gray_next).
-// Empty when the writes do not agree.
-static std::string grayCounterOf(const ResetSplitWrites& writes, const std::string& var,
-                                 const slang::ast::VariableSymbol& reg, const ContinuousDrivers& drivers,
-                                 std::string& next) {
+// asynchronous reset (which loads a constant) loads a proven one-bit
+// code of, where b is the counter or a net or variable driven with
+// `counter + step` (then `next` gets b, FFNode::gray_next). The code
+// is either the standard `b ^ (b >> 1)` directly or through a net or
+// variable one continuous assignment drives with it, or a conversion
+// through a function call (`dec2gray(b)`, prim_fifo_async's reflected
+// code included) or a concatenation (`{b[MSB], ^b}`, its depth-2
+// form) that proveOneBitConversion checks over every input; then
+// `code_at_zero` is the code of 0 for the reset correspondence.
+// Empty when the writes do not agree or no proof holds.
+struct GrayConversion {
+    std::string counter;
+    std::string next;
+    std::optional<uint64_t> code_at_zero;
+};
+
+static std::optional<GrayConversion> grayCounterOf(const ResetSplitWrites& writes, const std::string& var,
+                                                   const slang::ast::VariableSymbol& reg,
+                                                   const ContinuousDrivers& drivers) {
     using EK = slang::ast::ExpressionKind;
     slang::ast::EvalContext eval(reg);
+    const int regWidth = static_cast<int>(reg.getType().getBitWidth());
     // b of b ^ (b >> 1) or (b >> 1) ^ b.
     auto grayOperand = [&](const slang::ast::Expression& expr) -> const slang::ast::Symbol* {
         const auto& e = withoutConversions(expr);
@@ -1815,33 +2667,152 @@ static std::string grayCounterOf(const ResetSplitWrites& writes, const std::stri
             return b;
         return halfOf(x.left(), x.right());
     };
+    // The counter behind operand b: b itself, or the counter a
+    // continuous assignment drives b with `counter + step`.
+    auto counterBehind = [&](const slang::ast::Symbol* b) -> const slang::ast::Symbol* {
+        const auto* driver = driverOf(*b, drivers);
+        if (!driver)
+            return b;
+        return unitIncrementOf(*driver, eval);
+    };
+    struct WriteConversion {
+        const slang::ast::Symbol* counter;
+        const slang::ast::Symbol* operand;
+        std::optional<uint64_t> code_at_zero;
+    };
+    auto conversionOf = [&](const slang::ast::Expression& writeValue) -> std::optional<WriteConversion> {
+        const auto& value = withoutConversions(writeValue);
+        // Standard form, directly or through a driven net/variable.
+        const slang::ast::Symbol* b = grayOperand(value);
+        const slang::ast::Expression* conversion = &value;
+        if (!b) {
+            if (const auto* gray = namedSymbol(value))
+                if (const auto* driver = driverOf(*gray, drivers)) {
+                    conversion = &withoutConversions(*driver);
+                    b = grayOperand(*conversion);
+                }
+        }
+        if (b) {
+            const auto* counter = counterBehind(b);
+            return counter ? std::optional<WriteConversion>{WriteConversion{counter, b, std::nullopt}}
+                           : std::nullopt;
+        }
+        if (regWidth == 1) {
+            // A 1-bit code is a toggle: loading the counter or its
+            // next-value net (through identity aliases, prim_fifo_async's
+            // depth-1 gray_d = ptr_d) changes at most the one bit.
+            const slang::ast::Expression* alias = conversion;
+            const slang::ast::Symbol* operand = namedSymbol(*alias);
+            for (int hop = 0; operand && hop < 4; ++hop) {
+                const auto* driver = driverOf(*operand, drivers);
+                if (!driver || !namedSymbol(*driver))
+                    break;
+                alias = &withoutConversions(*driver);
+                operand = namedSymbol(*alias);
+            }
+            if (operand) {
+                if (const auto* counter = counterBehind(operand))
+                    return WriteConversion{counter, operand, uint64_t{0}};
+                return std::nullopt;
+            }
+            if (const auto* incremented = unitIncrementOf(*conversion, eval))
+                return WriteConversion{incremented, incremented, uint64_t{0}};
+            return std::nullopt;
+        }
+        // Function-call or concatenation conversion, proven by
+        // evaluation. The operand is the one signal the conversion
+        // reads; for a call it is the single argument, which may also
+        // be `counter + 1` written out (fixture 97).
+        if (conversion->kind != EK::Call && conversion->kind != EK::Concatenation)
+            return std::nullopt;
+        if (!conversion->type || static_cast<int>(conversion->type->getBitWidth()) != regWidth)
+            return std::nullopt;
+        const slang::ast::Symbol* operand = nullptr;
+        const slang::ast::Symbol* counter = nullptr;
+        bool argumentIsNext = false;
+        if (conversion->kind == EK::Call) {
+            const auto& call = conversion->as<slang::ast::CallExpression>();
+            if (call.isSystemCall() || call.arguments().size() != 1 || !call.arguments()[0])
+                return std::nullopt;
+            const auto* sub = std::get<0>(call.subroutine);
+            if (!sub || sub->getArguments().size() != 1 ||
+                static_cast<int>(sub->getArguments()[0]->getType().getBitWidth()) != regWidth)
+                return std::nullopt;
+            const auto& argument = withoutConversions(*call.arguments()[0]);
+            if (!argument.type || static_cast<int>(argument.type->getBitWidth()) != regWidth)
+                return std::nullopt;
+            if (const auto* named = namedSymbol(argument)) {
+                operand = named;
+                counter = counterBehind(named);
+            } else if (const auto* incremented = unitIncrementOf(argument, eval)) {
+                // Only a constant step of 1: a variable step could move
+                // the argument by two between updates.
+                const auto& add = argument.as<slang::ast::BinaryExpression>();
+                const auto step = namedSymbol(add.left()) == incremented ? add.right().eval(eval)
+                                                                          : add.left().eval(eval);
+                if (!step.isInteger() || step.integer().as<int64_t>() != 1)
+                    return std::nullopt;
+                operand = incremented;
+                counter = incremented;
+                argumentIsNext = true;
+            }
+            if (!counter)
+                return std::nullopt;
+        } else {
+            bool ambiguous = false;
+            conversion->visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
+                if (ref.symbol.kind == slang::ast::SymbolKind::Parameter ||
+                    ref.symbol.kind == slang::ast::SymbolKind::EnumValue)
+                    return;
+                if (operand && operand != &ref.symbol)
+                    ambiguous = true;
+                operand = &ref.symbol;
+                if (!ref.type || static_cast<int>(ref.type->getBitWidth()) != regWidth)
+                    ambiguous = true;
+            }));
+            if (ambiguous || !operand)
+                return std::nullopt;
+            counter = counterBehind(operand);
+            if (!counter)
+                return std::nullopt;
+        }
+        const auto codeAtZero = proveOneBitConversion(regWidth, [&](uint64_t input) -> std::optional<uint64_t> {
+            PureEvaluator evaluator{eval};
+            PureEnv env;
+            // For `dec2gray(counter + 1)` the counter is one behind the
+            // conversion input, so the code of 0 is still codes[0].
+            env.vars[operand] =
+                PureValue{argumentIsNext ? (input - 1) & pureMask(regWidth) : input, regWidth};
+            const auto code = evaluator.value(*conversion, env);
+            return code ? std::optional<uint64_t>{code->bits} : std::nullopt;
+        });
+        if (!codeAtZero)
+            return std::nullopt;
+        return WriteConversion{counter, operand, codeAtZero};
+    };
     for (const auto* write : writesOf(writes.resetOf, var)) {
         const auto value = writesWholeRegister(*write, reg) ? write->value->eval(eval) : slang::ConstantValue();
         if (!value.isInteger() || value.integer().hasUnknown())
-            return {};
+            return std::nullopt;
     }
-    const slang::ast::Symbol* counter = nullptr;
-    const slang::ast::Symbol* operand = nullptr;
+    std::optional<WriteConversion> agreed;
     for (const auto* write : writesOf(writes.runningOf, var)) {
         if (!writesWholeRegister(*write, reg))
-            return {};
-        const auto* b = grayOperand(*write->value);
-        if (const auto* gray = namedSymbol(*write->value); !b && gray)
-            if (const auto* driver = driverOf(*gray, drivers))
-                b = grayOperand(*driver);
-        if (!b || (operand && operand != b))
-            return {};
-        const auto* driver = driverOf(*b, drivers);
-        const auto* incremented = driver ? unitIncrementOf(*driver, eval) : nullptr;
-        if (driver && !incremented)
-            return {};
-        counter = incremented ? incremented : b;
-        operand = b;
+            return std::nullopt;
+        const auto conversion = conversionOf(*write->value);
+        if (!conversion)
+            return std::nullopt;
+        if (agreed && (agreed->counter != conversion->counter || agreed->operand != conversion->operand ||
+                       agreed->code_at_zero != conversion->code_at_zero))
+            return std::nullopt;
+        agreed = conversion;
     }
-    if (!counter)
-        return {};
-    next = counter == operand ? std::string{} : operand->getHierarchicalPath();
-    return counter->getHierarchicalPath();
+    if (!agreed)
+        return std::nullopt;
+    return GrayConversion{agreed->counter->getHierarchicalPath(),
+                          agreed->counter == agreed->operand ? std::string{}
+                                                             : agreed->operand->getHierarchicalPath(),
+                          agreed->code_at_zero};
 }
 
 // Forward declarations
@@ -2096,9 +3067,27 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             const auto bits = type.getBitstreamWidth();
                             if (bits <= std::numeric_limits<int>::max())
                                 ff->storage_bits = static_cast<int>(bits);
+                            ff->storage_depth = static_cast<int>(type.getFixedRange().width());
                         }
                     }
                     const auto& var_infos = infos_by_var[var_name];
+                    if (ff->storage_depth == 0) {
+                        // A memory written from a generate scope has no
+                        // varSymbol above; the write target still names
+                        // the array type (storage[0] of a depth-1 FIFO).
+                        for (const auto* ai : var_infos) {
+                            const slang::ast::Type* arrayType = nullptr;
+                            if (ai->target->kind == slang::ast::ExpressionKind::ElementSelect)
+                                arrayType = ai->target->as<slang::ast::ElementSelectExpression>().value().type;
+                            else if (ai->target->type && ai->target->type->isUnpackedArray())
+                                arrayType = ai->target->type;
+                            if (arrayType && arrayType->isUnpackedArray() && arrayType->hasFixedRange() &&
+                                arrayType->getArrayElementType()->isIntegral()) {
+                                ff->storage_depth = static_cast<int>(arrayType->getFixedRange().width());
+                                break;
+                            }
+                        }
+                    }
                     if (ff->declared_path.empty()) {
                         for (const auto* ai : var_infos) {
                             if (ai->lhs_width > 0) {
@@ -2187,8 +3176,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             ff->twisted_ring =
                                 ff->fanin_signals[0] == var_name && isTwistedRing(*blockWrites, var_name, *varSymbol);
                             if (!ff->twisted_ring)
-                                ff->gray_counter =
-                                    grayCounterOf(*blockWrites, var_name, *varSymbol, drivers, ff->gray_next);
+                                if (const auto gray = grayCounterOf(*blockWrites, var_name, *varSymbol, drivers)) {
+                                    ff->gray_counter = gray->counter;
+                                    ff->gray_next = gray->next;
+                                    ff->gray_code_at_zero = gray->code_at_zero;
+                                }
                         }
                         ff->unit_counter = isUnitCounter(*blockWrites, var_name, *varSymbol, drivers);
                         if (ff->unit_counter)

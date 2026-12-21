@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace cdccli {
 namespace {
@@ -129,6 +130,21 @@ struct Setup {
             if (sdc.skipped_max_delays)
                 note("Setup_constraint", "SDC", "max delay",
                      std::to_string(sdc.skipped_max_delays) + " unsupported or invalid max delay commands.");
+            std::set<std::tuple<std::string, std::string, bool>> multicycles;
+            for (const auto& mp : sdc.multicycle_paths) {
+                if (!multicycles.emplace(mp.from, mp.to, mp.hold).second)
+                    note("Setup_constraint", mp.from, mp.to,
+                         std::string("Multiple multicycle ") + (mp.hold ? "hold" : "setup") +
+                             " paths for one directed clock pair.",
+                         true);
+                else if (!pairs.contains({mp.from, mp.to}))
+                    note("Setup_constraint", mp.from, mp.to,
+                         "No directed FF crossing matches this multicycle path.");
+            }
+            if (sdc.skipped_multicycle_paths)
+                note("Setup_constraint", "SDC", "multicycle path",
+                     std::to_string(sdc.skipped_multicycle_paths) +
+                         " unsupported or invalid multicycle path commands.");
             for (const auto& warn : sdc.warnings)
                 note("Setup_constraint", sdc.sgdc ? "SGDC" : "SDC", std::to_string(warn.line), warn.message);
         }

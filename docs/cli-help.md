@@ -740,7 +740,8 @@ take precedence over related or exclusive pairs.
 `glitch_free_mux_cells` lists of module names. Any other key is an error.
 
 **SDC** (`--sdc`): `create_clock`, `create_generated_clock`,
-`set_clock_groups`, `set_false_path` and `set_max_delay` are read; other
+`set_clock_groups`, `set_false_path`, `set_max_delay` and
+`set_multicycle_path` are read; other
 commands are warned about once, with `file:line`. An unnamed `create_clock`
 takes its port or pin name. `;` separators, `;#` comments, a byte-order mark
 and backslash continuation are handled. `create_clock` and
@@ -748,13 +749,33 @@ and backslash continuation are handled. `create_clock` and
 Hierarchy may use `/` or `.`, and indexed generate entries or instance-array
 elements (`g_cg[0]/u_cg/clk_o`) resolve; symbolic indices and wildcards are
 not checked. SDC timing is context only: it never waives or downgrades a
-crossing.
+crossing. A clock-to-clock `set_multicycle_path <cycles> [-setup|-hold]
+[-start|-end] -from [get_clocks A] -to [get_clocks B]` is recorded on
+matching crossings (`sdc_multicycle_setup_cycles` /
+`sdc_multicycle_hold_cycles`); a setup and a hold declaration together are
+the normal pair. Pin/port targets, `-through` filters and edge selectors
+are skipped with a warning, and two declarations of the same kind for one
+pair are marked ambiguous with no cycle count selected. A multicycle path
+relaxes STA capture edges -- it is not synchronization and does not change
+the CDC category; data stability over the declared window and the hold
+relationship remain for STA and design review.
 
 For generated clocks, `get_clocks` selects an SDC declaration while
 `get_ports` and `get_pins` follow physical paths through transparent wiring.
 An invalid ratio, repeated source or ratio option, or unsupported
 `-edges`, `-edge_shift` or `-master_clock` leaves the master and period
 unresolved and produces a warning.
+
+A generated clock declared with `-divide_by 1` (the default), no
+`-multiply_by` and no `-invert` is the same clock as its master -- a gated
+or buffered copy -- so transfers between two such copies, or between a copy
+and the master, report as gated-clock INFO instead of a related-clock
+CAUTION per branch pair. Declare every branch that carries flops: a branch
+left undeclared keeps its inferred source and can look asynchronous to its
+declared siblings. Declarations are trusted as written; svlens does not
+verify the divider, gate or mux structure behind a declared master
+relationship, so a wrong declaration can hide a real crossing the same way
+a wrong `set_clock_groups` can.
 
 Clock groups and clock-to-clock timing exceptions use the declared clock
 name before considering an inferred source of that name. Duplicate
@@ -823,7 +844,10 @@ writes suggested waivers folded by source signal to
 `cdc_waiver_template.yaml`: a source with two or more open findings gets one
 `"<source> -> *"` suggestion with its finding count, rules, dest domains and
 non-open collateral in comments (mixed rules/domains flagged), a lone
-finding keeps its exact crossing, and empty `reason`s keep the unedited
+finding keeps its exact crossing, and a tight register-bank subtree
+(at least 3 sibling sources, 20 open findings, non-open collateral at
+most half the open count, never a whole top-level IP) may fold into one
+source-side `"<prefix>.* -> *"` suggestion. Empty `reason`s keep the unedited
 template from waiving anything. See
 [`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format).
 

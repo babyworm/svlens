@@ -175,7 +175,7 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     };
 
     const auto json = readReport(true);
-    CHECK(json.find("\"version\": \"1.1\"") != std::string::npos);
+    CHECK(json.find("\"version\": \"1.3\"") != std::string::npos);
     // Summary and every crossing row are untouched by the folding.
     CHECK(json.find("\"violations\": 2") != std::string::npos);
     CHECK(json.find("\"cautions\": 4") != std::string::npos);
@@ -318,6 +318,76 @@ TEST_CASE("CDC ReportGenerator: waiver template suggests one grouped entry per e
     CHECK_FALSE(waivers.isWaived("top.u_other.q", "top.u_b.q1"));
     CHECK(waivers.isWaived("top.u_lone.q", "top.u_b.q6"));
     CHECK_FALSE(waivers.isWaived("top.u_lone.q", "top.u_b.q7"));
+    fs::remove(path);
+}
+
+TEST_CASE("CDC ReportGenerator: waiver template folds a tight register-bank subtree",
+          "[cdc][report][waiver][suggest][subtree]") {
+    auto result = makeCdcResult();
+    result.crossings.clear();
+    auto* sysDom = result.clock_db.domains[0].get();
+    auto* extDom = result.clock_db.domains[1].get();
+    auto add = [&](ViolationCategory category, const std::string& source, const std::string& dest) {
+        CrossingReport c;
+        c.id = "X";
+        c.category = category;
+        c.source_signal = source;
+        c.dest_signal = dest;
+        c.source_domain = sysDom;
+        c.dest_domain = extDom;
+        c.rule = "Ac_cdc01";
+        result.crossings.push_back(c);
+    };
+    // Register bank: 3 sibling sources under top.u_ip.u_reg, 8 open each.
+    for (const char* reg : {"cfg0_q", "cfg1_q", "cfg2_q"})
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_ip.u_reg.") + reg,
+                "top.u_b.q" + std::to_string(i));
+    // A few non-open rows from the bank (within the purity bound).
+    add(ViolationCategory::Info, "top.u_ip.u_reg.cfg0_q", "top.u_b.sync_q");
+    // Same shape directly under a top-level IP: never a subtree suggestion.
+    for (const char* reg : {"a_q", "b_q", "c_q"})
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_other.") + reg,
+                "top.u_b.r" + std::to_string(i));
+    // A subtree mostly waiving non-open rows is not suggested either.
+    for (const char* reg : {"x_q", "y_q", "z_q"}) {
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_mixed.u_reg.") + reg,
+                "top.u_b.s" + std::to_string(i));
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Info, std::string("top.u_mixed.u_reg.") + reg,
+                "top.u_b.t" + std::to_string(i));
+    }
+
+    auto path = fs::temp_directory_path() / ("svlens_waiver_subtree_" + std::to_string(::getpid()) + ".yaml");
+    REQUIRE(ReportGenerator(result).generateWaiverTemplate(path, /*includeCautions=*/false));
+    std::ifstream ifs(path);
+    const std::string yaml((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    ifs.close();
+
+    // 72 open findings: bank folds to 1 subtree entry, the other six
+    // sources stay per-source groups.
+    CHECK(yaml.find("72 open finding(s) in 7 entries") != std::string::npos);
+    CHECK(yaml.find("1 of the grouped suggestion(s) fold a whole subtree") != std::string::npos);
+    CHECK(yaml.find("SUGGESTED SUBTREE: 24 open finding(s) from 3 source(s) under this subtree") !=
+          std::string::npos);
+    CHECK(yaml.find("crossing: \"top.u_ip.u_reg.* -> *\"") != std::string::npos);
+    CHECK(yaml.find("Also waives 1 non-open crossing(s) from this subtree: 1 INFO") != std::string::npos);
+    CHECK(yaml.find("WARNING: subtree entry") != std::string::npos);
+    CHECK(yaml.find("top.u_other.*") == std::string::npos);
+    CHECK(yaml.find("top.u_mixed.u_reg.*") == std::string::npos);
+    CHECK(yaml.find("crossing: \"top.u_other.a_q -> *\"") != std::string::npos);
+
+    // Reviewed, the subtree entry waives bank sources only, source-side:
+    // a crossing into the bank from outside is not waived.
+    std::string reviewed = yaml;
+    for (size_t pos = 0; (pos = reviewed.find("reason: \"\"", pos)) != std::string::npos; pos += 16)
+        reviewed.replace(pos, 10, "reason: \"reviewed\"");
+    WaiverManager waivers;
+    REQUIRE(waivers.loadString(reviewed));
+    CHECK(waivers.isWaived("top.u_ip.u_reg.cfg9_q", "top.anything.q"));
+    CHECK_FALSE(waivers.isWaived("top.u_outside.q", "top.u_ip.u_reg.cfg0_q"));
     fs::remove(path);
 }
 

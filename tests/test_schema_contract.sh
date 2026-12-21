@@ -97,7 +97,7 @@ assert conn['top'] == 'dangling_top', conn['top']
 version_line = next(line for line in pathlib.Path('CMakeLists.txt').read_text().splitlines()
                     if line.startswith('project(svlens VERSION '))
 tool_version = version_line.split()[2]
-for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.1'),
+for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.3'),
                               ('svlens_summary', both, '1.0')):
     assert report.get('version') == version, (name, report.get('version'))
     assert report.get('tool_version') == tool_version, (name, report.get('tool_version'))

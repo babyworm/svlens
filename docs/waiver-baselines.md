@@ -349,7 +349,17 @@ its rules, dest domains and distinct dests, and how many non-open
 crossings from the same source it would also waive; mixed rules or dest
 domains are flagged, because one waiver there can hide distinct real
 problems among the noise. A source with a single open finding keeps the
-exact crossing. A grouped entry also waives any future crossing from that
+exact crossing. When sibling sources under one prefix explode together --
+the register-bank shape, e.g. a `u_reg` bank whose configuration registers
+each fan out unsynchronized -- the template may instead suggest one
+subtree entry, `crossing: "<prefix>.* -> *"`, folding those sources. A
+subtree is suggested only when it is tight: the prefix has at least three
+path components (a whole top-level IP instance is never suggested), at
+least 3 distinct open sources and 20 open findings, and non-open crossings
+from the subtree at most half the open count. The entry is source-side
+only, so crossings into the subtree from outside are not waived; its
+comment states the source count and the non-open collateral, and warns
+that it also waives future sources added under the prefix. A grouped entry also waives any future crossing from that
 source, so narrow it when only some destinations are reviewed. These are
 suggestions only: copy the template out of the output directory before
 editing (svlens never writes it over the `--waiver` file), fill in each

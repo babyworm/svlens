@@ -58,6 +58,18 @@ struct SdcMaxDelay {
     bool datapath_only = false;
 };
 
+/// Parsed static clock-to-clock SDC multicycle path: set_multicycle_path.
+/// A setup and a hold declaration for the same pair are the normal pair,
+/// not a conflict; `hold` distinguishes them. `start` records -start
+/// (launch-clock referenced) versus the default -end.
+struct SdcMulticyclePath {
+    int cycles = 0;
+    std::string from;
+    std::string to;
+    bool hold = false;
+    bool start = false;
+};
+
 /// A parser note tied to a line of the SDC file (malformed or ignored command)
 struct SdcDiagnostic {
     size_t line = 0;
@@ -73,16 +85,19 @@ struct SdcConstraints {
     std::vector<SdcClockGroup> clock_groups;
     std::vector<SdcFalsePath> false_paths;
     std::vector<SdcMaxDelay> max_delays;
+    std::vector<SdcMulticyclePath> multicycle_paths;
     size_t skipped_clock_groups = 0; // unsupported set_clock_groups commands, not partial groups
     bool sgdc = false;
     size_t skipped_max_delays = 0;   // malformed or non-clock-pair set_max_delay commands
+    size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
 };
 
 /// SDC file parser — extracts clock/reset constraints for CDC analysis.
 /// Supports a static subset of SDC (Tcl): create_clock,
 /// create_generated_clock, set_clock_groups (literal or get_clocks groups and a
 /// static -include_generated_clocks selector), set_false_path, and
-/// clock-to-clock set_max_delay. Commands may be split with backslash
+/// clock-to-clock set_max_delay, and clock-to-clock set_multicycle_path.
+/// Commands may be split with backslash
 /// continuation or joined with ';', and '#' starts a comment (including the
 /// Tcl ';#' end-of-line form). Every other command is ignored with one warning
 /// per command name. It does not evaluate Tcl variables, expressions, or
@@ -107,6 +122,7 @@ private:
     static std::optional<SdcClockGroup> parseClockGroups(const std::vector<std::string>& tokens);
     static SdcFalsePath parseSetFalsePath(const std::vector<std::string>& tokens);
     static std::optional<SdcMaxDelay> parseSetMaxDelay(const std::vector<std::string>& tokens);
+    static std::optional<SdcMulticyclePath> parseSetMulticyclePath(const std::vector<std::string>& tokens);
 
     /// Extract signal name from Tcl expression: [get_ports sys_clk] → "sys_clk"
     static std::string extractTarget(const std::string& tcl_expr);

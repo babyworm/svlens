@@ -17,6 +17,7 @@ public:
     /// Preserve SDC timing exceptions as context; neither changes CDC safety.
     void setFalsePaths(const std::vector<SdcFalsePath>& false_paths);
     void setMaxDelays(const std::vector<SdcMaxDelay>& max_delays);
+    void setMulticyclePaths(const std::vector<SdcMulticyclePath>& multicycle_paths);
 
     void analyze();
     std::vector<CrossingReport> getCrossings() const;
@@ -27,6 +28,7 @@ private:
     std::vector<CrossingReport> crossings_;
     std::vector<SdcFalsePath> false_paths_;
     std::vector<SdcMaxDelay> max_delays_;
+    std::vector<SdcMulticyclePath> multicycle_paths_;
     int violation_counter_ = 0;
     int caution_counter_ = 0;
     int convention_counter_ = 0;

@@ -362,8 +362,9 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
 // or a warning. Nothing at all means the file held no command.
 bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
     return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() && sdc.false_paths.empty() &&
-           sdc.max_delays.empty() && sdc.warnings.empty() && sdc.skipped_clock_groups == 0 &&
-           sdc.skipped_max_delays == 0;
+           sdc.max_delays.empty() && sdc.multicycle_paths.empty() && sdc.warnings.empty() &&
+           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0 &&
+           sdc.skipped_multicycle_paths == 0;
 }
 
 } // namespace
@@ -507,6 +508,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     std::vector<sv_cdccheck::SdcDiagnostic> unresolvedTargets;
     std::vector<sv_cdccheck::SdcFalsePath> sdcFalsePaths;
     std::vector<sv_cdccheck::SdcMaxDelay> sdcMaxDelays;
+    std::vector<sv_cdccheck::SdcMulticyclePath> sdcMulticyclePaths;
     if (inputs.sdc) {
         const auto& sdc = *inputs.sdc;
         if (opts.verbose)
@@ -520,8 +522,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         if (sdc.skipped_max_delays)
             std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_max_delays
                       << " unsupported or invalid set_max_delay command(s); timing context may be incomplete\n";
+        if (sdc.skipped_multicycle_paths)
+            std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_multicycle_paths
+                      << " unsupported or invalid set_multicycle_path command(s); timing context may be incomplete\n";
         sdcFalsePaths = sdc.false_paths;
         sdcMaxDelays = sdc.max_delays;
+        sdcMulticyclePaths = sdc.multicycle_paths;
         clockAnalyzer.loadSdc(sdc);
         unresolvedTargets = clockAnalyzer.checkSdcTargets();
         for (const auto& warning : unresolvedTargets)
@@ -593,6 +599,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         detector.setFalsePaths(sdcFalsePaths);
     if (!sdcMaxDelays.empty())
         detector.setMaxDelays(sdcMaxDelays);
+    if (!sdcMulticyclePaths.empty())
+        detector.setMulticyclePaths(sdcMulticyclePaths);
     detector.analyze();
     auto crossings = detector.getCrossings();
 

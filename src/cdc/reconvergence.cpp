@@ -85,11 +85,14 @@ struct SourceGroup {
 };
 
 // Disjoint intervals keep a whole-register copy cheap. A later path
-// meeting an occupied bit has a witness there. Only the fresh bits need
-// to travel further, so feedback terminates without a depth limit.
+// meeting an occupied bit has witnesses there: every distinct arrival
+// is kept, because the first witness may be an exempt join (asynchronous
+// launch domains) while a later pair shares a launch domain. Only the
+// fresh bits need to travel further, so feedback terminates without a
+// depth limit.
 struct Segment {
     int hi;
-    Arrival path;
+    std::vector<Arrival> paths;
 };
 using Arrivals = std::map<int, Segment>;
 
@@ -100,13 +103,30 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
     while (bits.lo < bits.hi) {
         if (it == seen.end() || bits.lo < it->first) {
             const int end = it == seen.end() ? bits.hi : std::min(bits.hi, it->first);
-            seen.emplace_hint(it, bits.lo, Segment{end, arrival});
+            seen.emplace_hint(it, bits.lo, Segment{end, {arrival}});
             fresh(Bits{bits.lo, end});
             bits.lo = end;
         } else {
-            if (it->second.path.index != arrival.index)
-                join(it->second.path, arrival, Bits{bits.lo, std::min(it->second.hi, bits.hi)});
-            bits.lo = it->second.hi;
+            // Split the segment at the overlap so this arrival is only
+            // recorded as a witness on the bits it actually reached.
+            if (it->first < bits.lo) {
+                Segment head{bits.lo, it->second.paths};
+                auto tail = seen.emplace_hint(std::next(it), bits.lo, Segment{it->second.hi, it->second.paths});
+                it->second = std::move(head);
+                it = tail;
+            }
+            const int end = std::min(it->second.hi, bits.hi);
+            if (end < it->second.hi)
+                seen.emplace_hint(std::next(it), end, Segment{it->second.hi, it->second.paths});
+            it->second.hi = end;
+            for (const auto& path : it->second.paths) {
+                if (path.index != arrival.index)
+                    join(path, arrival, Bits{bits.lo, end});
+            }
+            if (std::ranges::none_of(it->second.paths,
+                                     [&](const Arrival& path) { return path.index == arrival.index; }))
+                it->second.paths.push_back(arrival);
+            bits.lo = end;
             ++it;
         }
     }
@@ -325,6 +345,23 @@ void SyncVerifier::detectBitReconvergence() {
         // Multiple launch flops can drive a single synchronizer through logic.
         if (left.dest_signal == right.dest_signal && a.capture.sameLanes(b.capture, bits))
             return;
+        // Reconvergence is the loss of coherence signals had in a common
+        // launch domain: separate synchronizers can present a combination
+        // that never existed there. Arrivals launched from asynchronous
+        // domains never had coherence to lose, so their join is ordinary
+        // receiving-domain logic. Related (divided/same-source) and
+        // exclusive launch clocks keep the finding: a phase relation or a
+        // mux selection is still a coherence the skew can break. The join
+        // is not marked joined, so a later same-launch-domain join of
+        // either arrival still reports.
+        if (left.source_signal != right.source_signal && left.source_domain && right.source_domain &&
+            !left.source_domain->isSameDomain(*right.source_domain) &&
+            !sameCaptureDomain(left.source_domain, right.source_domain)) {
+            const auto relationship =
+                clock_db_ ? clock_db_->relationshipBetween(left.source_domain, right.source_domain) : std::nullopt;
+            if (!relationship || *relationship == DomainRelationship::Type::Asynchronous)
+                return;
+        }
         // Equal latency can preserve a single-bit-change encoding across
         // lanes. Two independent copies of one lane can still disagree.
         if (a.depth == b.depth && left.source_signal == right.source_signal && left.rule != "Ac_cdc03" &&

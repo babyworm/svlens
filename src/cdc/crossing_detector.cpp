@@ -50,6 +50,38 @@ bool sameGateOrigin(const FFEdge& edge, const ClockDatabase& clocks) {
     });
 }
 
+// A generated clock declared with divide_by=1, multiply_by=1 and no
+// inversion is the same clock as its master, typically a gated or
+// buffered copy (clkmgr root/peri/powerup branches). Two such copies of
+// one master, or a copy and the master itself, are one clock: treating
+// each declared branch as a distinct divided domain turned every
+// same-clock transfer between branches into a CAUTION. Only divide-by-1
+// steps count, so two divide-by-2 clocks of unknown phase stay distinct.
+// The declaration is trusted as written; a divide-by-1 declaration on a
+// mux output asserts the master relationship the same way.
+bool declaredSameClockCopy(const FFEdge& edge) {
+    const auto* a = edge.source->domain;
+    const auto* b = edge.dest->domain;
+    if (a->edge != b->edge || !a->source || !b->source || a->source == b->source ||
+        a->source->is_unsafe_comb_clock || b->source->is_unsafe_comb_clock)
+        return false;
+    auto unitStep = [](const ClockSource* clock) {
+        return clock->type == ClockSource::Type::Generated && clock->master && clock->divide_by == 1 &&
+               clock->multiply_by == 1 && !clock->invert;
+    };
+    std::unordered_set<const ClockSource*> ancestors;
+    for (const ClockSource* clock = a->source; clock && ancestors.insert(clock).second;
+         clock = unitStep(clock) ? clock->master : nullptr) {
+    }
+    std::unordered_set<const ClockSource*> seen;
+    for (const ClockSource* clock = b->source; clock && seen.insert(clock).second;
+         clock = unitStep(clock) ? clock->master : nullptr) {
+        if (ancestors.contains(clock))
+            return true;
+    }
+    return false;
+}
+
 bool samePrimitiveInstance(const FFEdge& edge) {
     return edge.source && edge.dest &&
            instancePath(edge.source->hier_path) == instancePath(edge.dest->hier_path);
@@ -116,6 +148,10 @@ void CrossingDetector::setFalsePaths(const std::vector<SdcFalsePath>& false_path
 
 void CrossingDetector::setMaxDelays(const std::vector<SdcMaxDelay>& max_delays) {
     max_delays_ = max_delays;
+}
+
+void CrossingDetector::setMulticyclePaths(const std::vector<SdcMulticyclePath>& multicycle_paths) {
+    multicycle_paths_ = multicycle_paths;
 }
 
 void CrossingDetector::analyze() {
@@ -191,6 +227,43 @@ void CrossingDetector::analyze() {
             report.sdc_max_delay_datapath_only = declaredMaxDelay->datapath_only;
         }
 
+        // A multicycle path relaxes which STA edges are checked; it does
+        // not synchronize anything. Record the declared setup/hold pair
+        // for this clock pair as context (a setup and a hold declaration
+        // together are the normal form, not a conflict), without ever
+        // changing the category below. Two declarations of the same kind,
+        // or a clock name resolving to multiple sources, is ambiguous and
+        // no cycle count is selected -- same policy as set_max_delay.
+        for (const auto& constraint : multicycle_paths_) {
+            if (!report.source_domain->source || !report.dest_domain->source ||
+                constraint.from != report.source_domain->source->name ||
+                constraint.to != report.dest_domain->source->name || constraint.cycles <= 0)
+                continue;
+            const auto* from = names.at(constraint.from);
+            const auto* to = names.at(constraint.to);
+            auto markAmbiguous = [&] {
+                report.sdc_multicycle_ambiguous = true;
+                report.sdc_multicycle_setup_cycles.reset();
+                report.sdc_multicycle_hold_cycles.reset();
+                report.sdc_multicycle_start_referenced = false;
+            };
+            if (!from || !to) {
+                markAmbiguous();
+                break;
+            }
+            if (from != report.source_domain->source || to != report.dest_domain->source)
+                continue;
+            auto& slot = constraint.hold ? report.sdc_multicycle_hold_cycles
+                                         : report.sdc_multicycle_setup_cycles;
+            if (slot) {
+                markAmbiguous();
+                break;
+            }
+            slot = constraint.cycles;
+            report.sdc_multicycle_start_referenced =
+                report.sdc_multicycle_start_referenced || constraint.start;
+        }
+
         if (isIsochronousHandshakePair(edge)) {
             report.severity = Severity::Info;
             report.category = ViolationCategory::Info;
@@ -222,6 +295,9 @@ void CrossingDetector::analyze() {
         // Check if this is a gated-clock crossing
         const bool is_gated = gated.contains(edge.source->domain->source) || gated.contains(edge.dest->domain->source);
         const bool provenGate = is_async && sameGateOrigin(edge, clock_db_);
+        // An explicit asynchronous declaration still wins: only a related
+        // pair can be a declared divide-by-1 copy of one clock.
+        const bool declaredCopy = !is_async && declaredSameClockCopy(edge);
         if (is_async && !provenGate) {
             report.severity = Severity::High;
             report.category = ViolationCategory::Violation;
@@ -253,7 +329,7 @@ void CrossingDetector::analyze() {
             report.rationale =
                 "Exclusive clock groups exclude clock-pair timing, but mode exclusivity and CDC safety are not "
                 "verified structurally; review whether stored data can be captured across mode changes.";
-        } else if (provenGate || (is_gated && !is_async)) {
+        } else if (provenGate || declaredCopy || (is_gated && !is_async)) {
             report.severity = Severity::Low;
             report.category = ViolationCategory::Info;
             report.id = "INFO-" + std::to_string(++info_counter_);
@@ -265,7 +341,10 @@ void CrossingDetector::analyze() {
             report.rationale =
                 provenGate ? "Matching edges trace to one clock through direct connections and low-latched AND gates. "
                              "Verify gate enable timing, clock skew and data stability."
-                           : "A gated clock is involved, so this crossing is downgraded to informational review.";
+                : declaredCopy
+                    ? "Both domains are declared divide-by-1 generated copies of one master clock, so this is a "
+                      "same-clock gated/buffered transfer. Verify gate enable timing, clock skew and data stability."
+                    : "A gated clock is involved, so this crossing is downgraded to informational review.";
         } else {
             report.severity = Severity::Medium;
             report.category = ViolationCategory::Caution;
@@ -358,6 +437,29 @@ void CrossingDetector::analyze() {
                                 "verify applicability and precedence in STA.";
         } else if (report.sdc_max_delay_ambiguous) {
             report.rationale += " Multiple SDC max-delay constraints match this clock pair; "
+                                "the active timing requirement is unresolved.";
+        }
+        if (report.sdc_multicycle_setup_cycles || report.sdc_multicycle_hold_cycles) {
+            report.rationale += " A declared SDC multicycle path (";
+            bool first = true;
+            if (report.sdc_multicycle_setup_cycles) {
+                report.rationale += "setup " + std::to_string(*report.sdc_multicycle_setup_cycles) +
+                                    (*report.sdc_multicycle_setup_cycles == 1 ? " cycle" : " cycles");
+                first = false;
+            }
+            if (report.sdc_multicycle_hold_cycles) {
+                report.rationale += std::string(first ? "" : ", ") + "hold " +
+                                    std::to_string(*report.sdc_multicycle_hold_cycles) +
+                                    (*report.sdc_multicycle_hold_cycles == 1 ? " cycle" : " cycles");
+            }
+            if (report.sdc_multicycle_start_referenced)
+                report.rationale += ", start-referenced";
+            report.rationale += ") relaxes STA capture edges; it does not establish synchronization or CDC "
+                                "safety. Verify the source data stays stable for the declared window and the "
+                                "hold relationship in STA.";
+            report.recommendation += ". Review the SDC multicycle path independently of CDC classification";
+        } else if (report.sdc_multicycle_ambiguous) {
+            report.rationale += " Multiple SDC multicycle-path constraints match this clock pair; "
                                 "the active timing requirement is unresolved.";
         }
 

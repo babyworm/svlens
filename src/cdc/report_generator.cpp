@@ -760,6 +760,23 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << (c.sdc_max_delay_datapath_only ? " (datapath only)" : "") << "; not measured path delay\n";
         if (c.sdc_max_delay_ambiguous)
             out << "- SDC Max Delay: multiple matching constraints; resolve in STA\n";
+        if (c.sdc_multicycle_setup_cycles || c.sdc_multicycle_hold_cycles) {
+            out << "- Declared SDC Multicycle Path:";
+            if (c.sdc_multicycle_setup_cycles)
+                out << " setup " << *c.sdc_multicycle_setup_cycles << " cycles";
+            if (c.sdc_multicycle_hold_cycles)
+                out << (c.sdc_multicycle_setup_cycles ? "," : "") << " hold "
+                    << *c.sdc_multicycle_hold_cycles << " cycles";
+            if (c.sdc_multicycle_start_referenced)
+                out << " (start-referenced)";
+            out << "; timing exception only, CDC classification unchanged\n";
+        }
+        if (c.sdc_multicycle_ambiguous)
+            out << "- SDC Multicycle Path: multiple matching constraints; resolve in STA\n";
+        if (c.fifo_structure)
+            out << "- Async FIFO Structure: " << mdEscape(c.fifo_structure->instance_path) << " ("
+                << c.fifo_structure->role << ", gray evidence "
+                << (c.fifo_structure->gray_proven ? "proven" : "named") << ")\n";
         out << "\n";
     }
 
@@ -1146,6 +1163,24 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"sdc_max_delay_constraint_ns\": null";
         out << ", \"sdc_max_delay_datapath_only\": " << (c.sdc_max_delay_datapath_only ? "true" : "false");
         out << ", \"sdc_max_delay_ambiguous\": " << (c.sdc_max_delay_ambiguous ? "true" : "false");
+        if (c.sdc_multicycle_setup_cycles)
+            out << ", \"sdc_multicycle_setup_cycles\": " << *c.sdc_multicycle_setup_cycles;
+        else
+            out << ", \"sdc_multicycle_setup_cycles\": null";
+        if (c.sdc_multicycle_hold_cycles)
+            out << ", \"sdc_multicycle_hold_cycles\": " << *c.sdc_multicycle_hold_cycles;
+        else
+            out << ", \"sdc_multicycle_hold_cycles\": null";
+        out << ", \"sdc_multicycle_start_referenced\": "
+            << (c.sdc_multicycle_start_referenced ? "true" : "false");
+        out << ", \"sdc_multicycle_ambiguous\": " << (c.sdc_multicycle_ambiguous ? "true" : "false");
+        if (c.fifo_structure) {
+            out << ", \"fifo_structure\": {\"instance\": \"" << jsonEscape(c.fifo_structure->instance_path)
+                << "\", \"role\": \"" << jsonEscape(c.fifo_structure->role) << "\", \"gray_evidence\": \""
+                << (c.fifo_structure->gray_proven ? "proven" : "named") << "\"}";
+        } else {
+            out << ", \"fifo_structure\": null";
+        }
 
         out << "}";
         if (i + 1 < result_.crossings.size()) out << ",";
@@ -1886,6 +1921,8 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
     struct Suggestion {
         std::string source;
         const CrossingReport* single = nullptr; // the only open finding, when open() == 1
+        bool subtree = false;                   // source is "prefix.*" over sourceCount sources
+        size_t sourceCount = 1;
         size_t openViolations = 0;
         size_t openCautions = 0;
         // Crossings from this source that are not open findings; a grouped
@@ -1935,6 +1972,92 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
         g.destSignals.insert(c.dest_signal);
     }
     std::erase_if(suggestions, [](const Suggestion& g) { return g.open() == 0; });
+    // Subtree suggestions: a register bank (spi_host u_reg, usbdev u_reg)
+    // explodes as dozens of sibling sources with the same shape, and one
+    // reviewed decision about the bank should not need one entry per
+    // register. A prefix qualifies only when it is tight enough that the
+    // suggestion is a review unit, not a blanket waiver:
+    //   - at least three path components (top plus two instance levels),
+    //     so a whole top-level IP instance is never suggested;
+    //   - at least 3 distinct open sources and 20 open findings, so the
+    //     fold actually saves entries;
+    //   - non-open crossings from the subtree at most half the open
+    //     count, so the entry does not mostly waive reviewed-clean rows.
+    // Selection is greedy by entries saved; a source already covered by a
+    // selected subtree is not folded again. The entry is source-side
+    // only ("prefix.* -> *"), never pattern:, so crossings into the
+    // subtree from outside are not waived.
+    {
+        struct Candidate {
+            Suggestion agg;
+            std::set<std::string> openSources;
+        };
+        std::map<std::string, Candidate> candidates;
+        for (const auto& c : result_.crossings) {
+            const bool open = c.category == ViolationCategory::Violation ||
+                              (includeCautions && c.category == ViolationCategory::Caution);
+            size_t components = 1;
+            for (size_t pos = c.source_signal.find('.'); pos != std::string::npos;
+                 pos = c.source_signal.find('.', pos + 1)) {
+                ++components;
+                // The prefix before this dot has components-1 segments;
+                // require at least three (top plus two instance levels).
+                if (components < 4 || pos + 1 >= c.source_signal.size())
+                    continue;
+                const std::string prefix = c.source_signal.substr(0, pos);
+                if (prefix.find_first_of("*?") != std::string::npos)
+                    continue;
+                auto& cand = candidates[prefix];
+                if (cand.agg.source.empty())
+                    cand.agg.source = prefix + ".*";
+                if (!open) {
+                    switch (c.category) {
+                        case ViolationCategory::Caution: ++cand.agg.otherCautions; break;
+                        case ViolationCategory::Convention: ++cand.agg.otherConventions; break;
+                        case ViolationCategory::Info: ++cand.agg.otherInfo; break;
+                        case ViolationCategory::Waived: ++cand.agg.otherWaived; break;
+                        case ViolationCategory::Violation: break; // unreachable
+                    }
+                    continue;
+                }
+                cand.openSources.insert(c.source_signal);
+                if (c.category == ViolationCategory::Violation)
+                    ++cand.agg.openViolations;
+                else
+                    ++cand.agg.openCautions;
+                if (!c.rule.empty())
+                    cand.agg.rules.insert(c.rule);
+                cand.agg.destDomains.insert(c.dest_domain ? c.dest_domain->canonical_name : "(no dest domain)");
+                cand.agg.destSignals.insert(c.dest_signal);
+            }
+        }
+        std::vector<Candidate*> qualifying;
+        for (auto& [prefix, cand] : candidates) {
+            if (cand.openSources.size() >= 3 && cand.agg.open() >= 20 && cand.agg.other() * 2 <= cand.agg.open())
+                qualifying.push_back(&cand);
+        }
+        std::sort(qualifying.begin(), qualifying.end(), [](const Candidate* a, const Candidate* b) {
+            return std::make_tuple(b->openSources.size(), b->agg.open(), a->agg.source) <
+                   std::make_tuple(a->openSources.size(), a->agg.open(), b->agg.source);
+        });
+        std::set<std::string> coveredSources;
+        std::vector<Suggestion> subtreeSuggestions;
+        for (auto* cand : qualifying) {
+            if (std::ranges::any_of(cand->openSources,
+                                    [&](const std::string& s) { return coveredSources.contains(s); }))
+                continue;
+            coveredSources.insert(cand->openSources.begin(), cand->openSources.end());
+            cand->agg.subtree = true;
+            cand->agg.sourceCount = cand->openSources.size();
+            subtreeSuggestions.push_back(std::move(cand->agg));
+        }
+        if (!subtreeSuggestions.empty()) {
+            std::erase_if(suggestions,
+                          [&](const Suggestion& g) { return coveredSources.contains(g.source); });
+            suggestions.insert(suggestions.end(), std::make_move_iterator(subtreeSuggestions.begin()),
+                               std::make_move_iterator(subtreeSuggestions.end()));
+        }
+    }
     // Largest source first: the head of the file is where one reviewed
     // decision removes the most rows. Name breaks ties deterministically.
     std::sort(suggestions.begin(), suggestions.end(), [](const Suggestion& a, const Suggestion& b) {
@@ -1977,16 +2100,23 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
     if (!out.is_open())
         return false;
     out << "# svlens cdc waiver suggestions: open findings folded by source signal,\n";
+    const size_t subtreeCount = static_cast<size_t>(
+        std::count_if(suggestions.begin(), suggestions.end(), [](const Suggestion& g) { return g.subtree; }));
     out << "# largest source first. " << openTotal << " open finding(s) in " << suggestions.size() << " entr"
         << (suggestions.size() == 1 ? "y" : "ies") << ": " << grouped << " grouped suggestion(s) covering "
-        << groupedOpen << " finding(s), " << (suggestions.size() - grouped) << " single exact crossing(s).\n";
+        << groupedOpen << " finding(s), " << (suggestions.size() - grouped) << " single exact crossing(s)";
+    if (subtreeCount > 0)
+        out << "; " << subtreeCount << " of the grouped suggestion(s) fold a whole subtree (\"prefix.* -> *\")";
+    out << ".\n";
     out << "# Suggestions only -- nothing is waived by this file. Review each source,\n";
     out << "# fill in 'reason' (required; entries with an empty reason are rejected),\n";
     out << "# delete entries you do not intend to waive, then pass the file with --waiver.\n";
     out << "# A grouped \"src -> *\" entry waives every crossing from that source --\n";
     out << "# including the non-open crossings counted in its comment and any future\n";
     out << "# crossing from the same source -- so narrow it (exact dest, or a dest\n";
-    out << "# glob) when only some destinations are reviewed.\n";
+    out << "# glob) when only some destinations are reviewed. A subtree entry\n";
+    out << "# (\"prefix.* -> *\") folds sibling sources under one prefix; it is\n";
+    out << "# source-side only, so crossings into the subtree are not waived.\n";
     out << "waivers:\n";
     int waiver_num = 0;
     size_t covered = 0;
@@ -1997,8 +2127,13 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
         snprintf(id_buf, sizeof(id_buf), "WAIVE-%03d", waiver_num);
         const bool isGrouped = g.open() >= 2;
         if (isGrouped) {
-            out << "  # SUGGESTED GROUP: " << g.open() << " open finding(s) from this source (" << g.openViolations
-                << " VIOLATION, " << g.openCautions << " CAUTION); rules: "
+            out << "  # SUGGESTED " << (g.subtree ? "SUBTREE" : "GROUP") << ": " << g.open()
+                << " open finding(s) from ";
+            if (g.subtree)
+                out << g.sourceCount << " source(s) under this subtree";
+            else
+                out << "this source";
+            out << " (" << g.openViolations << " VIOLATION, " << g.openCautions << " CAUTION); rules: "
                 << (g.rules.empty() ? "(none)" : joinCapped(g.rules)) << "; dest domain(s): " << g.destDomains.size()
                 << " (" << joinCapped(g.destDomains) << "); distinct dest(s): " << g.destSignals.size() << "\n";
             char percent[16];
@@ -2007,7 +2142,8 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
             out << "  #   Entries up to here cover " << covered << "/" << openTotal << " open finding(s) (" << percent
                 << "%).\n";
             if (g.other() > 0) {
-                out << "  #   Also waives " << g.other() << " non-open crossing(s) from this source:";
+                out << "  #   Also waives " << g.other() << " non-open crossing(s) from this "
+                    << (g.subtree ? "subtree" : "source") << ":";
                 const std::pair<size_t, const char*> parts[] = {{g.otherCautions, "CAUTION"},
                                                                 {g.otherConventions, "CONVENTION"},
                                                                 {g.otherInfo, "INFO"},
@@ -2024,8 +2160,12 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
             if (g.rules.size() > 1 || g.destDomains.size() > 1)
                 out << "  #   WARNING: mixed rules and/or dest domains -- one waiver here can hide distinct\n"
                        "  #   real problems among the noise; review per rule/domain or narrow the crossing.\n";
+            if (g.subtree)
+                out << "  #   WARNING: subtree entry -- waives every crossing from any source under this\n"
+                       "  #   prefix, including future sources added there; review the whole subtree as\n"
+                       "  #   one unit or narrow it to the sources actually reviewed.\n";
         }
-        if (g.source.find_first_of("*?") != std::string::npos)
+        if (!g.subtree && g.source.find_first_of("*?") != std::string::npos)
             out << "  #   WARNING: the source name contains glob characters (* or ?), so this entry\n"
                    "  #   matches more than this one source; check what it captures before use.\n";
         out << "  - id: " << id_buf;

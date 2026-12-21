@@ -33,6 +33,18 @@
 
 ## P3. 준정적/동기분주 신호 처리 — 오탐 2,270건
 
+- 상태 (2026-12-21, 반복 개선 7회차): **generated-clock 선언 경로 검증·수정**.
+  divide_by=1 선언 복사본(root/peri/powerup 게이트 가지)을 master와 같은
+  클럭으로 취급해, 전 가지 선언 시 CAUTION 폭발(27,455) 없이 io 계열
+  VIOLATION 1,413건이 related CAUTION으로 내려감(top_earlgrey V 10,045→8,632,
+  C 951→2,360). 벤치 SDC는 bench/opentitan/constraints/top_earlgrey_generated.sdc.
+  준정적 태깅은 미착수(Ac_cdc12 힌트+waiver 제안 수준 유지).
+- 상태 (2026-12-21, 반복 개선 8회차): **related-clock Ac_cdc02 라벨 오해 수정**.
+  조합 로직이 있는 related/exclusive CAUTION(동기화기 없음)이 "logic before
+  sync FF"인 Ac_cdc02로 덮어써져 클럭 관계와 Ac_cdc08 힌트가 사라지던 것을,
+  Ac_cdc01 규칙·권고를 유지하고 로직은 부차적 glitch 위험으로 명시하도록 변경.
+  generated SDC top_earlgrey에서 1,413건이 Ac_cdc02→Ac_cdc01로 이동하고
+  V 8,632·C 2,360·I 171,642 총량은 불변(카테고리 변화 0).
 - 근거: prim_subreg 등 SW 설정·준정적 신호와 동기 분주 클럭 도메인이 오탐 대량 발생.
 - 개선안: SDC generated clock 선언 반영(E1에서 미시험), 준정적 신호 주석/waiver
   패턴 자동 제안. 선언 신뢰 한계(E5)를 문서에 명시.
@@ -52,8 +64,19 @@
 
 ## P6. 커버리지 빈칸 보강 (E5)
 
+- 상태 (2026-12-21, 반복 개선 6회차): **골든 쌍 완료** (픽스처 81–90,
+  러너 `expected_rules` 고정). 그 과정에서 버스 형태로 건너는 포인터에는
+  Ac_cdc07이 도달 불가능하던 것을 수정(버스 교차는 AsyncFIFO/GrayCode
+  라벨을 받지 못하고, wrap 비교는 fanin이 아닌 load 조건에 있음).
 - Ac_cdc07–10, 12 골든 긍정/부정 쌍 추가 (현재 단위 테스트 수준).
-- MCP: 최소한 set_multicycle_path 기록+판정 반영 여부 결정, 미지원이면 명시 유지.
+- 상태 (2026-12-21, 반복 개선 9회차): **MCP 기록 완료**. clock-to-clock
+  `set_multicycle_path`(setup/hold 쌍, `-start` 기록)를 파싱해 해당 교차에
+  `sdc_multicycle_*` 필드로 기록(JSON 버전 1.1→1.2). 판정은 바꾸지 않음:
+  타이밍 예외는 동기화가 아니며, 같은 종류 중복 선언·모호한 클럭명은
+  ambiguous로 표시하고 사이클 수를 고르지 않음. 핀 타깃/`-through`/엣지
+  셀렉터는 경고와 함께 skip. generated SDC+MCP(IO_DIV4_PERI→IO_PERI
+  setup2/hold1) top_earlgrey에서 676건 주석, V8,632·C2,360 불변.
+- MCP: set_multicycle_path 기록+판정 반영 여부 결정은 기록만·판정 불변으로 확정.
 - 프로토콜/타이밍 검증은 범위 밖 선언 유지 (sign-off 대체 아님과 일관).
 
 ## P7. waiver 자동 제안

@@ -115,6 +115,11 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
                 result.max_delays.push_back(*maxDelay);
             else
                 ++result.skipped_max_delays;
+        } else if (tokens[0] == "set_multicycle_path") {
+            if (auto multicycle = parseSetMulticyclePath(tokens))
+                result.multicycle_paths.push_back(*multicycle);
+            else
+                ++result.skipped_multicycle_paths;
         } else {
             auto it = std::find_if(unsupported.begin(), unsupported.end(),
                                    [&](const auto& entry) { return entry.first == tokens[0]; });
@@ -664,6 +669,71 @@ std::optional<SdcMaxDelay> SdcParser::parseSetMaxDelay(const std::vector<std::st
     if (!haveDelay || !haveFrom || !haveTo)
         return std::nullopt;
     return md;
+}
+
+std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::vector<std::string>& tokens) {
+    // Static clock-to-clock form only, mirroring set_max_delay:
+    //   set_multicycle_path <cycles> [-setup|-hold] [-start|-end]
+    //       -from [get_clocks A] -to [get_clocks B]
+    // Pin/port targets, -through filters, edge selectors (-rise/-fall)
+    // and Tcl expressions cannot annotate a whole domain pair, so the
+    // command is skipped (counted) rather than partially applied.
+    SdcMulticyclePath mp;
+    bool haveCycles = false;
+    bool haveFrom = false;
+    bool haveTo = false;
+    bool haveKind = false;
+    bool haveReference = false;
+    auto clockName = [&](const std::string& selector) -> std::optional<std::string> {
+        if (!isSelector(selector, "[get_clocks"))
+            return std::nullopt;
+        auto name = extractTarget(selector);
+        if (!literalClockName(name))
+            return std::nullopt;
+        return name;
+    };
+    for (size_t i = 1; i < tokens.size(); i++) {
+        if (tokens[i] == "-from") {
+            if (haveFrom || i + 1 >= tokens.size())
+                return std::nullopt;
+            auto name = clockName(tokens[++i]);
+            if (!name)
+                return std::nullopt;
+            mp.from = std::move(*name);
+            haveFrom = true;
+        } else if (tokens[i] == "-to") {
+            if (haveTo || i + 1 >= tokens.size())
+                return std::nullopt;
+            auto name = clockName(tokens[++i]);
+            if (!name)
+                return std::nullopt;
+            mp.to = std::move(*name);
+            haveTo = true;
+        } else if (tokens[i] == "-setup" || tokens[i] == "-hold") {
+            if (haveKind)
+                return std::nullopt;
+            mp.hold = tokens[i] == "-hold";
+            haveKind = true;
+        } else if (tokens[i] == "-start" || tokens[i] == "-end") {
+            if (haveReference)
+                return std::nullopt;
+            mp.start = tokens[i] == "-start";
+            haveReference = true;
+        } else if (!tokens[i].empty() && tokens[i].front() != '-') {
+            if (haveCycles)
+                return std::nullopt;
+            auto cycles = parsePositiveInt(tokens[i]);
+            if (!cycles)
+                return std::nullopt;
+            mp.cycles = *cycles;
+            haveCycles = true;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!haveCycles || !haveFrom || !haveTo)
+        return std::nullopt;
+    return mp;
 }
 
 } // namespace sv_cdccheck

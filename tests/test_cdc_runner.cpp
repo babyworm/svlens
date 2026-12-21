@@ -190,6 +190,57 @@ TEST_CASE("CdcRunner: invalid max-delay constraint warns and leaves CDC classifi
     CHECK(json.find("\"sdc_max_delay_constraint_ns\": null") != std::string::npos);
 }
 
+TEST_CASE("CdcRunner: multicycle path is reported without downgrading CDC",
+          "[cdc][runner][sdc][multicycle]") {
+    connect::CompilationSession session;
+    std::vector<std::string> args = {"test", cdcFixture("95_multicycle_missing_sync.sv")};
+    REQUIRE(session.compile(args));
+
+    const auto out = fs::temp_directory_path() / "svlens_cdc_multicycle_missing_sync";
+    fs::remove_all(out);
+    cdccli::CdcCliOptions opts;
+    opts.topModule = "multicycle_missing_sync";
+    opts.outputDir = out.string();
+    opts.format = "json";
+    opts.sdcFile = cdcFixture("95_multicycle_missing_sync.sdc");
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
+
+    std::ifstream file(out / "cdc_report.json");
+    REQUIRE(file.good());
+    const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(json.find("\"violations\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_setup_cycles\": 2") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_hold_cycles\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_ambiguous\": false") != std::string::npos);
+    CHECK(json.find("declared SDC multicycle path") != std::string::npos);
+}
+
+TEST_CASE("CdcRunner: pin-targeted multicycle path warns and leaves CDC classification intact",
+          "[cdc][runner][sdc][multicycle]") {
+    connect::CompilationSession session;
+    std::vector<std::string> args = {"test", cdcFixture("96_neg_multicycle_pin_selector.sv")};
+    REQUIRE(session.compile(args));
+    const auto out = fs::temp_directory_path() / "svlens_cdc_multicycle_pin_selector";
+    fs::remove_all(out);
+    cdccli::CdcCliOptions opts;
+    opts.topModule = "neg_multicycle_pin_selector";
+    opts.outputDir = out.string();
+    opts.format = "json";
+    opts.sdcFile = cdcFixture("96_neg_multicycle_pin_selector.sdc");
+    std::ostringstream warnings;
+    auto* previous = std::cerr.rdbuf(warnings.rdbuf());
+    const int exitCode = cdccli::runCdcWithCompilation(session.compilation(), opts);
+    std::cerr.rdbuf(previous);
+    CHECK(exitCode == 1);
+    CHECK(warnings.str().find("skipped 1 unsupported or invalid set_multicycle_path") != std::string::npos);
+
+    std::ifstream file(out / "cdc_report.json");
+    REQUIRE(file.good());
+    const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(json.find("\"violations\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_setup_cycles\": null") != std::string::npos);
+}
+
 TEST_CASE("CdcRunner: exclusive timing groups do not auto-waive an unsynchronized crossing",
           "[cdc][runner][sdc][exclusive]") {
     connect::CompilationSession session;

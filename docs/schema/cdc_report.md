@@ -9,7 +9,7 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.1"` (see [Versions](#versions))
+- `version` -- report format version, `"1.3"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `source_groups`
@@ -337,6 +337,37 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   either matched clock name resolves to multiple sources. No numeric bound
   is selected in that case. STA must resolve exception applicability and
   precedence, especially alongside false paths or clock groups.
+- `sdc_multicycle_setup_cycles` -- nullable integer; the declared setup
+  cycles of a directional clock-to-clock `set_multicycle_path` when
+  uniquely matched. A timing exception, not synchronization or proof of
+  data stability. It does not alter CDC category or severity.
+- `sdc_multicycle_hold_cycles` -- nullable integer; the declared hold
+  cycles likewise. A setup and a hold declaration for the same pair are
+  the normal pair, not a conflict.
+- `sdc_multicycle_start_referenced` -- boolean; whether a uniquely matched
+  declaration specified `-start` (launch-clock referenced; default `-end`).
+- `sdc_multicycle_ambiguous` -- boolean; more than one declaration of the
+  same kind (setup or hold) matches, or either matched clock name resolves
+  to multiple sources. No cycle count is selected in that case.
+- `fifo_structure` -- nullable object; present when the crossing
+  belongs to a recognized async-FIFO structure: one storage memory
+  plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
+  inside one instance scope. Keys: `instance` (the FIFO instance
+  path), `role` (`storage` for the memory data path,
+  `write_pointer` / `read_pointer` for the pointer synchronizers),
+  and `gray_evidence` (`proven` when both pointers' gray encoding is
+  proven by structure -- the standard `b ^ (b >> 1)`, or a conversion
+  function (`dec2gray(b)`) or concatenation (`{b[MSB], ^b}`) evaluated
+  on every input of the pointer width, at most 12 bits, and checked
+  to change at most one bit per unit step -- and `named` when it
+  rests on gray-pointer names plus the surrounding structure).
+  Storage crossings are annotated only
+  when the capturing domain is the FIFO read domain or a gated branch
+  of the same clock root. A `storage` crossing that would otherwise
+  be an unsynchronized `Ac_cdc01` VIOLATION is reported as INFO
+  `async_fifo` (the FIFO data path); pointer crossings with only
+  named evidence and CAUTIONs keep their verdicts. The empty/full protocol and reset sequencing
+  are not verified.
 - optional `source_file`, `source_line`, `source_column` -- source FF
   declaration location when known (`source_file` is relative to the
   directory svlens ran in when the file is below it, and absolute
@@ -528,9 +559,16 @@ earlier entry already waived it.
   The ack responds to the synchronized request, or both registered endpoints
   belong to the same `prim_sync_reqack` instance. Protocol timing is unverified.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
-  `ptr`, `addr` or `fifo` (a FIFO pointer)
+  `ptr`, `addr` or `fifo` (a FIFO pointer), or the storage data path
+  of a recognized async-FIFO structure (see `fifo_structure`)
 
 ## Versions
+- `1.3`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.2` by the `fifo_structure` crossing key; every `1.2` key
+  keeps its meaning, so a `1.2` reader can ignore the new key.
+- `1.2`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.1` by the four `sdc_multicycle_*` crossing keys; every `1.1`
+  key keeps its meaning, so a `1.1` reader can ignore the new keys.
 - `1.1`, first written by svlens builds after the 0.5.3 release (their
   `tool_version` can still say `0.5.3`). Differs from `1.0` by the
   `source_groups` key; every `1.0` key keeps its meaning, so a `1.0`

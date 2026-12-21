@@ -65,16 +65,19 @@ TEST_CASE("isPowerOf2 utility", "[fifo]") {
 // =============================================================================
 
 TEST_CASE("FIFO depth: non-power-of-2 FIFO with wrap-around triggers caution", "[fifo][nonpow2]") {
+    // The wrap compare must read a depth-named signal: a DEPTH parameter
+    // folds to a constant at elaboration and leaves no evidence behind.
     auto compilation = compileSV(R"(
-        module fifo_non_pow2 #(parameter DEPTH = 5) (
-            input logic clk_wr, clk_rd, rst_n
+        module fifo_non_pow2 (
+            input logic clk_wr, clk_rd, rst_n,
+            input logic [2:0] fifo_depth
         );
             logic [2:0] wr_ptr, rd_ptr;
             logic [2:0] wr_sync1, wr_sync2;
 
             always_ff @(posedge clk_wr or negedge rst_n)
                 if (!rst_n) wr_ptr <= 0;
-                else if (wr_ptr == DEPTH-1) wr_ptr <= 0;
+                else if (wr_ptr == fifo_depth) wr_ptr <= 0;
                 else wr_ptr <= wr_ptr + 1;
 
             always_ff @(posedge clk_rd or negedge rst_n)
@@ -88,21 +91,17 @@ TEST_CASE("FIFO depth: non-power-of-2 FIFO with wrap-around triggers caution", "
 
     REQUIRE(!pipeline.crossings.empty());
 
-    // All crossings should be detected as synced
-    bool found_synced = false;
+    // The pointer crosses as one bus through a flop chain; the explicit
+    // wrap compare against fifo_depth is the Ac_cdc07 evidence.
+    bool found_cdc07 = false;
     for (auto& c : pipeline.crossings) {
-        if (c.sync_type != SyncType::None)
-            found_synced = true;
+        if (c.rule == "Ac_cdc07") {
+            found_cdc07 = true;
+            CHECK(c.category == ViolationCategory::Caution);
+            CHECK(c.recommendation.find("Non-power-of-2") != std::string::npos);
+        }
     }
-    CHECK(found_synced);
-
-    // The non-power-of-2 detection uses heuristic: wrap-around logic in fanin
-    // suggests non-natural overflow. The DEPTH parameter reference in fanin
-    // should trigger the caution. Whether it fires depends on how connectivity
-    // analysis captures the comparison fanin.
-    // At minimum, verify the infrastructure runs without crashing.
-    bool found_any_crossing = pipeline.crossings.size() > 0;
-    CHECK(found_any_crossing);
+    CHECK(found_cdc07);
 }
 
 TEST_CASE("FIFO depth: power-of-2 FIFO with natural overflow no extra caution", "[fifo][pow2]") {

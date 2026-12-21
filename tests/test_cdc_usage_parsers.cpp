@@ -79,10 +79,13 @@ TEST_CASE("CDC usage: SDC reports unsupported commands once and malformed values
     auto sdc = SdcParser::parse(path);
     fs::remove(path);
     CHECK(sdc.error.empty());
-    CHECK(sdc.warnings.size() == 3);
+    CHECK(sdc.warnings.size() == 2);
     CHECK(hasWarning(sdc, 2, "unsupported SDC command 'set_input_delay' ignored (2 occurrences)"));
     CHECK(hasWarning(sdc, 4, "create_clock -period 'fast' is not a positive number"));
-    CHECK(hasWarning(sdc, 5, "unsupported SDC command 'set_multicycle_path' ignored"));
+    // set_multicycle_path is supported now; a form without -to is a
+    // counted skip, not an unsupported-command warning.
+    CHECK(sdc.multicycle_paths.empty());
+    CHECK(sdc.skipped_multicycle_paths == 1);
 }
 
 TEST_CASE("CDC usage: unreadable SDC is an error, not an empty constraint set", "[cdc][sdc][usage]") {

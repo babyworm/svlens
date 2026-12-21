@@ -27,6 +27,12 @@ public:
                  ClockDatabase& clock_db);
 
     void analyze();
+    struct ResetUse {
+        size_t matches = 0;
+        bool polarity_conflict = false;
+    };
+    // Apply after crossing detection to retain ordinary data and control uses.
+    std::unordered_map<std::string, ResetUse> bindSgdcResets();
     const std::vector<std::unique_ptr<FFNode>>& getFFNodes() const;
     std::vector<std::unique_ptr<FFNode>> releaseFFNodes();
     const std::vector<LatchWarning>& getLatchWarnings() const;

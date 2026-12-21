@@ -136,6 +136,7 @@ struct Driver {
 struct Usage {
     Level test;
     std::optional<bool> asyncHigh;
+    bool clockedCopies = true;
     Paths data, controls;
     // Empty means that the async branch covers the complete register.
     std::vector<std::pair<int, int>> resetBits;
@@ -316,6 +317,12 @@ struct ResetGraph {
             const auto* ff = it->second;
             auto& use = uses[ff];
             use.test = test;
+            // A blocking update can propagate through two stages on one edge.
+            use.clockedCopies &= write.assignment->isNonBlocking() && !write.assignment->timingControl && events &&
+                                 std::ranges::all_of(events->events, [](const auto* item) {
+                                     const auto* edge = item->template as_if<SignalEventControl>();
+                                     return edge && !edge->iffCondition;
+                                 });
             if (ff->clock_path != test.path)
                 use.asyncHigh = asyncHigh;
             const auto& value = write.value ? *write.value : write.assignment->right();
@@ -607,7 +614,7 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
             break;
         const auto& use = it->second;
         const auto test = graph.root(use.test);
-        if (test.path != reset.path)
+        if (test.path != reset.path || !use.clockedCopies)
             break;
         const auto& assertion = use.sides[test.high == reset.high];
         const auto& capture = use.sides[test.high != reset.high];
@@ -637,6 +644,10 @@ struct Fanout {
     Level pin;
     const FFNode* dest = nullptr;
     int count = 0;
+    Paths receivers;
+    std::string localPin;
+    Paths syncStarts;
+    bool parallel = false;
 };
 
 bool logic(const ResetGraph& graph, const Fanout& group, std::vector<CrossingReport>& reports) {
@@ -810,6 +821,18 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
     }
 
+    std::unordered_set<std::string> firstStages;
+    std::unordered_set<const FFNode*> protectedStages;
+    if (!graph.clocks.sgdc_resets.empty()) {
+        for (const auto& c : reports)
+            if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
+                c.relationship == "asynchronous")
+                firstStages.insert(c.dest_signal);
+        for (const auto& [_, chain] : chains)
+            if (chain.depth >= requiredStages)
+                protectedStages.insert(chain.stages.begin(), chain.stages.end());
+    }
+
     for (const auto& node : nodes) {
         if (!graph.pins.contains(node.get()) || !node->domain)
             continue;
@@ -820,7 +843,28 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             group.dest = node.get();
         }
         ++group.count;
+        const auto* reset = graph.clocks.declaredReset(*node);
+        if (reset && reset->path == pin.path && !protectedStages.contains(node.get())) {
+            // Keep an inverted receiving net visible, while grouping by the declared root.
+            const auto& local = pin.high == node->async_guard.high ? pin.path : node->async_guard.path;
+            if (group.receivers.empty())
+                group.localPin = local;
+            else if (local != group.localPin)
+                group.localPin = pin.path;
+            group.receivers.push_back(node->hier_path);
+            if (firstStages.contains(node->hier_path)) {
+                group.syncStarts.push_back(node->hier_path);
+                group.parallel |= node->width > 1 && !node->self_shift;
+            }
+        }
     }
+
+    // A primary reset with receivers in independent domains has no
+    // single implicit release clock. Check each receiving group once.
+    std::unordered_map<std::string, std::vector<const ClockDomain*>> receivingClocks;
+    for (const auto& [_, group] : pins)
+        if (!group.receivers.empty())
+            receivingClocks[group.pin.path].push_back(group.dest->domain);
 
     std::unordered_set<std::string> foreign;
     for (const auto& crossing : reports)
@@ -844,8 +888,30 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         if (!driver) {
             if (logic(graph, group, reports) || stages.contains(&dest))
                 continue;
-            report(reports, "Reset_release", pin.path, dest, nullptr, prefix + "Release synchronization is unknown.",
-                   "Check the incoming reset contract and recovery/removal timing.", false);
+            auto& hit = report(reports, "Reset_release", pin.path, dest, nullptr,
+                               prefix + "Release synchronization is unknown.",
+                               "Check the incoming reset contract and recovery/removal timing.", false);
+            if (!group.receivers.empty() && std::ranges::any_of(receivingClocks.at(pin.path), [&](const auto* clock) {
+                    return !graph.clocks.sameCaptureDomain(*clock, *dest.domain);
+                })) {
+                hit.id = "VIOLATION-";
+                hit.category = ViolationCategory::Violation;
+                hit.severity = Severity::High;
+                hit.source_signal = group.localPin;
+                hit.path = group.receivers;
+                hit.rationale = prefix + "The declared reset reaches multiple clock domains without a proven "
+                                         "synchronized release for these receivers.";
+            }
+            if (group.syncStarts.size() > 1 || group.parallel) {
+                const auto* first = graph.flop(group.syncStarts.front());
+                if (first) {
+                    auto& duplicate =
+                        report(reports, "Reset_duplicate", pin.path, *first, nullptr,
+                               prefix + "Parallel synchronizer inputs may leave reset on different cycles.",
+                               "Check simultaneous release across the receiving lanes.");
+                    duplicate.path = group.syncStarts;
+                }
+            }
             continue;
         }
         if (stages.contains(&dest))

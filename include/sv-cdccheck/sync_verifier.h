@@ -23,6 +23,7 @@ public:
                  const ClockDatabase* clock_db = nullptr);
 
     void analyze();
+    void reviewSgdc(std::vector<CrossingReport>& boundaries) const;
 
     /// After analyze(), attach review hints without granting FIFO recognition.
     void reviewFifoProtocols(slang::ast::Compilation& compilation);
@@ -73,6 +74,8 @@ private:
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
+    std::string partialCopyEvidence(const FFEdge& edge) const;
+    void reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const;
     bool sameCaptureDomain(const ClockDomain* a, const ClockDomain* b) const;
     bool isSyncCopy(const FFEdge& edge, const ClockDomain* launch) const;
 
@@ -95,7 +98,7 @@ private:
     void detectReconvergence();
 
     /// Report the first observed same-bit join of independent sync chains.
-    void detectBitReconvergence();
+    std::vector<CrossingReport> detectBitReconvergence();
     void detectLegacyBusCrossings();
 
     /// Post-processing: flag combinational logic before first sync FF

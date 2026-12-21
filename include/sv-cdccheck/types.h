@@ -293,6 +293,9 @@ struct FFNode {
     int storage_depth = 0;
     // The sampled value depends on a top input without an intervening FF.
     bool samples_input = false;
+    // Direct scalar top input, before adding the assignment guards.
+    std::string input_port;
+    bool nonblocking_copy = false; // single unconditional load on an unqualified edge
     // Single memory write indexed by a named signal or one of its slices.
     std::string storage_index;
     // Nonempty only for an exact conjunction guarding a single running write.
@@ -300,6 +303,12 @@ struct FFNode {
     // A structural reset candidate only for this flop's control edge.
     // Keep data dependencies and Gray/SVA reset assumptions separate.
     SignalLevel async_guard;
+    // An OR/XOR mask can pass the high binary lanes unchanged.
+    // This is never evidence of a complete synchronizer stage.
+    struct UpperCopy {
+        std::string input;
+        int low = 0;
+    } upper_copy;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -496,6 +505,14 @@ struct ClockDatabase {
     std::vector<std::unique_ptr<ClockDomain>> domains;
     std::vector<DomainRelationship> relationships;
     std::vector<std::unique_ptr<ResetSignal>> resets;
+    // Explicit active levels and their unambiguous direct or inverted aliases.
+    // A declaration alone is not evidence of reset use or safe release.
+    std::unordered_map<std::string, bool> sgdc_resets;
+    std::unordered_map<std::string, SignalLevel> sgdc_reset_pins;
+    const SignalLevel* declaredReset(const FFNode& ff) const {
+        const auto it = sgdc_reset_pins.find(ff.async_guard.path);
+        return it != sgdc_reset_pins.end() && it->second.high == ff.async_guard.high ? &it->second : nullptr;
+    }
 
     // Lookup: hierarchical signal path → ClockNet
     std::unordered_map<std::string, ClockNet*> net_by_path;

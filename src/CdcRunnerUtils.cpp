@@ -762,7 +762,29 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze();
     verifier.reviewFifoProtocols(compilation);
+    // Bind only after the data and control checks. A reset declaration
+    // must not make a crossing disappear from the connectivity graph.
+    if (inputs.sdc && !inputs.sdc->resets.empty()) {
+        auto uses = classifier->bindSgdcResets();
+        for (const auto& reset : inputs.sdc->resets) {
+            const auto& use = uses[reset.path];
+            if (opts.verbose)
+                std::cout << "  SGDC reset " << reset.path << " -value " << reset.high << ": " << use.matches
+                          << " matched FFs\n";
+            if (use.matches && !use.polarity_conflict)
+                continue;
+            const auto label = "reset '" + reset.path + "'";
+            if (std::ranges::any_of(unresolvedTargets, [&](const auto& d) { return d.message.starts_with(label); }))
+                continue;
+            auto message = label + (use.polarity_conflict ? ": polarity conflicts with an asynchronous reset edge"
+                                                          : ": no matching asynchronous reset guard");
+            unresolvedTargets.push_back({reset.line, message});
+            std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << reset.line << ": " << message << "\n";
+        }
+    }
     if (opts.extendedChecks) {
+        if (opts.sgdc)
+            verifier.reviewSgdc(boundaries);
         sv_cdccheck::appendClockRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
                                       opts.syncStages, crossings, inputs.safeMuxCells, opts.checkClockMux);
         sv_cdccheck::appendResetRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),

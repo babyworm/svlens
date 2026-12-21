@@ -702,6 +702,14 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
             if (operand)
                 collectReads(*operand, reads);
         return;
+    case EK::Streaming:
+        // Order may be unknown, but a streamed first-stage tap still escapes.
+        for (const auto& stream : expr.as<slang::ast::StreamingConcatenationExpression>().streams()) {
+            collectReads(*stream.operand, reads);
+            if (stream.withExpr)
+                collectReads(*stream.withExpr, reads);
+        }
+        return;
     case EK::Replication:
         collectReads(expr.as<slang::ast::ReplicationExpression>().concat(), reads);
         return;
@@ -2405,6 +2413,24 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
                                return origin.port && !origin.inactive;
                            });
+    if (g_extended->summary && dest->width == 1 && !feed.incomplete && feed.origins.size() == 1) {
+        const auto& origin = feed.origins.front();
+        if (origin.port && !origin.inactive && !origin.control && origin.positional && origin.operation.empty() &&
+            dest->fanin_signals.size() == 1 && dest->fanin_signals.front() == origin.port->name) {
+            const auto& port = g_extended->ports.at(origin.port);
+            if (port.path == dest->module_path + "." + dest->fanin_signals.front() &&
+                origin.source.hi == origin.source.lo + 1) {
+                const auto& type = origin.port->getType();
+                if (port.width == 1)
+                    dest->input_port = port.path;
+                else if (type.hasFixedRange() && type.getFixedRange().width() == port.width) {
+                    const auto range = type.getFixedRange();
+                    const auto bit = range.right + (range.isLittleEndian() ? origin.source.lo : -origin.source.lo);
+                    dest->input_port = port.path + "[" + std::to_string(bit) + "]";
+                }
+            }
+        }
+    }
     bool indexed = false;
     if (target && (!target->exact || target->stride)) {
         std::vector<SignalBits> indices;
@@ -2500,6 +2526,21 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                                   : edge.source->domain->canonical_name == edge.dest->domain->canonical_name;
             if (!same)
                 crossing_sources.insert(edge.source);
+        }
+    }
+    // A declared asynchronous input can be shared across domains even
+    // when its guard has been removed from the data dependency graph.
+    if (g_extended->summary && g_extended->clocks && !g_extended->clocks->sgdc_reset_pins.empty()) {
+        std::unordered_map<std::string, Boundary*> resets;
+        for (auto& [_, port] : g_extended->ports)
+            if (port.input && port.width == 1 && g_extended->clocks->sgdc_resets.contains(port.path))
+                resets.emplace(port.path, &port);
+        for (const auto& [_, ff] : outputs) {
+            const auto* pin = g_extended->clocks->declaredReset(*ff);
+            if (!pin)
+                continue;
+            if (auto it = resets.find(pin->path); it != resets.end())
+                it->second->uses.push_back({{0, 1}, ff});
         }
     }
     for (auto& [symbol, port] : g_extended->ports) {

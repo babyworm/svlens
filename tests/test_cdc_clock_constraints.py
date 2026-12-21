@@ -81,13 +81,107 @@ create_generated_clock -name B -source [get_clocks clk_other] -divide_by 2 [get_
         self.assertEqual(b['period_ns'], 20)
 
     def test_sgdc_reports_unknown_pins_and_commands(self):
-        result = self.run_case(TWO, SGDC.replace('aclk', 'absent') + 'reset -name rst_n', sgdc=True)
+        result = self.run_case(TWO, SGDC.replace('aclk', 'absent') + 'unknown -name rst_n', sgdc=True)
         setup = {c['rule']: c for c in result['crossings'] if c['rule'].startswith('Setup_')}
         for rule in ('Setup_port', 'Setup_constraint'):
             self.assertEqual(setup[rule]['source'], 'SGDC')
         self.assertIn("clock 'absent'", setup['Setup_port']['rationale'])
         self.assertNotIn('create_clock', setup['Setup_port']['rationale'])
         self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
+
+    def test_sgdc_reset_binds_only_the_flops_it_resets(self):
+        rtl = """module top(input logic clk_a, por_n, d, output logic q, r);
+always_ff @(posedge clk_a or negedge por_n)
+  if (!por_n) q<=0; else begin q<=d; r<=d; end
+endmodule"""
+        clocks = "current_design top\nclock -name top.clk_a -domain A -period 10 -edge {0 5}\n"
+        self.assertEqual(self.run_case(rtl, clocks, sgdc=True)['reset_usage'], [])
+        for combined in (False, True):
+            for decl in ('-name top.por_n -value 0', '-value 0 -name "top/por_n"', '-name por_n -value 0'):
+                result = self.run_case(rtl, clocks + 'reset ' + decl, sgdc=True, combined=combined)
+                pin, = result['reset_usage']
+                self.assertEqual((pin['signal'], pin['polarity'], pin['ff_count'], pin['asynchronous']),
+                                 ('top.por_n', 'active_low', 1, True))
+                self.assertFalse(any(c['rule'].startswith('Setup_') for c in result['crossings']))
+        for name, value, warning in [('por_n', 1, 'polarity'), ('d', 0, 'no matching'), ('absent', 1, 'matches no')]:
+            result = self.run_case(rtl, clocks + f'reset -name {name} -value {value}', sgdc=True)
+            self.assertEqual(result['reset_usage'], [])
+            self.assertTrue(any(c['rule'].startswith('Setup_') and warning in c['rationale']
+                                for c in result['crossings']))
+
+    def test_sgdc_reset_requires_an_asserted_constant_write(self):
+        rtl = """module top(input logic phase, clear, d, output logic q);
+always_ff @(posedge clear or posedge phase) if (clear) q<=1; else q<=d;
+endmodule"""
+        clocks = 'clock -name phase -period 10\nreset -name clear -value 1'
+        result = self.run_case(rtl, clocks, sgdc=True)
+        pin, = result['reset_usage']
+        self.assertEqual((pin['polarity'], pin['dest_domains']), ('active_high', ['phase']))
+        for case in (rtl.replace('if (clear)', 'if (clear && d)'), rtl.replace('q<=1', 'q<=d'),
+                     rtl.replace('if (clear)', 'if (!clear)'), rtl.replace('posedge clear or ', '')):
+            self.assertEqual(self.run_case(case, clocks, sgdc=True)['reset_usage'], [])
+
+    def test_sgdc_reset_uses_hierarchical_paths_and_local_polarity(self):
+        rtl = """module leaf(input logic clk_a, clear, d, output logic q);
+always_ff @(posedge clk_a or posedge clear) if (clear) q<=0; else q<=d;
+endmodule
+module top(input logic clk_a, por_n, other, d, output logic q, r);
+leaf a(clk_a, ~por_n, d, q);
+leaf b(clk_a, other, d, r);
+endmodule"""
+        for name, value in (('top.por_n', 0), ('a/clear', 1)):
+            out = self.run_case(rtl, f'clock -name clk_a\nreset -name {name} -value {value}', sgdc=True)
+            pin, = out['reset_usage']
+            self.assertEqual((pin['signal'], pin['polarity']), ('top.a.clear', 'active_high'))
+        for driver in ('wire n=por_n & d;', 'wand n=por_n; assign n=d;', 'wire n=por_n; buf(n,d);'):
+            unsafe = rtl.replace('leaf a(clk_a, ~por_n', driver + ' leaf a(clk_a, ~n')
+            out = self.run_case(unsafe, 'clock -name clk_a\nreset -name top.por_n -value 0', sgdc=True)
+            self.assertEqual(out['reset_usage'], [])
+            self.assertTrue(any(c['rule'] == 'Setup_port' for c in out['crossings']))
+
+    def test_sgdc_reset_declaration_cannot_hide_a_data_or_control_crossing(self):
+        rtl = """module top(input logic clk_a, aclk, d, sel, output logic q);
+logic a;
+always_ff @(posedge clk_a) a<=d;
+wire hold_n=a & sel;
+always_ff @(posedge aclk or negedge hold_n) if (!hold_n) q<=0; else q<=VALUE;
+endmodule"""
+        clocks = 'clock -name clk_a -domain A\nclock -name aclk -domain B\n'
+        for value in ('d', 'a ^ d'):
+            for text in (clocks, clocks + 'reset -name hold_n -value 0'):
+                out = self.run_case(rtl.replace('VALUE', value), text, sgdc=True, extended=False)
+                self.assertIn(('top.a', 'top.q', 'VIOLATION'),
+                              [(c['source'], c['dest'], c['category']) for c in out['crossings']])
+
+    def test_sgdc_failed_reset_check_cannot_change_the_clock(self):
+        rtl = """module top(input logic event_i, phase, d, output logic q);
+logic a;
+always_ff @(posedge phase) a<=d;
+always_ff @(posedge event_i or posedge phase) if (event_i) q<=d; else q<=a;
+endmodule"""
+        clocks = 'clock -name phase -period 10\nreset -name event_i -value 1'
+        result = self.run_case(rtl, clocks, sgdc=True, extended=False)
+        self.assertEqual(result['reset_usage'], [])
+        self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
+
+    def test_sgdc_unmatched_reset_cannot_hide_shared_input_violations(self):
+        rtl = """module top(input logic clk_a, aclk, d, output logic q, r);
+always_ff @(posedge clk_a) q<=d;
+always_ff @(posedge aclk) r<=d;
+endmodule"""
+        clocks = SGDC.replace('aclk -domain D', 'aclk -domain B')
+        for decl in ('', 'reset -name top.d -value 0', 'reset -name d -value 1'):
+            with self.subTest(decl=decl):
+                out = self.run_case(rtl, clocks + decl, sgdc=True)
+                self.assertEqual(out['reset_usage'], [])
+                self.assertCountEqual([(c['source'], c['dest'], c['category']) for c in out['crossings']
+                                       if c['rule'] == 'Port_unsync'],
+                                      [('top.d', 'top.q', 'VIOLATION'), ('top.d', 'top.r', 'VIOLATION')])
+
+    def test_sgdc_rejects_incomplete_and_conflicting_resets(self):
+        for decl in ('-name pin', '-name pin -value 2', '-value 0 -name *', '-name clk_a -value 0',
+                     '-name pin -value 0 -value 1', '-name pin -value 0\nreset -name top.pin -value 1'):
+            self.run_case(TWO, SGDC + 'reset ' + decl, sgdc=True, invalid=True)
 
     def test_indexed_clock_exceptions_apply_to_exact_lanes(self):
         rtl = TWO.replace('clk_a, aclk, d', '[1:0] clk, input logic d').replace(
@@ -465,12 +559,15 @@ endmodule"""
 
     def test_sgdc_boundaries_keep_physical_clocks_but_check_capture_domains(self):
         rtl = TWO.replace('logic s;', 'logic s, t; assign q = s ^ t;').replace('q <= s;', 't <= d;')
-        for other, rules in (('D -period 10', []), ('D -period 20', ['Port_input', 'Port_output']),
-                             ('OTHER -period 10', ['Port_input', 'Port_output'])):
+        split = ['Port_input', 'Port_output', 'Port_unsync', 'Port_unsync']
+        for other, rules in (('D -period 10', []), ('D -period 20', split), ('OTHER -period 10', split)):
             with self.subTest(other=other):
                 text = SGDC.replace('aclk -domain D -period 10', 'aclk -domain ' + other)
                 out = self.run_case(rtl, text, sgdc=True)
                 self.assertEqual(sorted(c['rule'] for c in out['crossings'] if c['rule'].startswith('Port_')), rules)
+                self.assertCountEqual([(c['dest'], c['category']) for c in out['crossings']
+                                       if c['rule'] == 'Port_unsync'],
+                                      [('top.s', 'VIOLATION'), ('top.t', 'VIOLATION')] if rules else [])
                 ports = {p['port']: p['domains'] for p in out['structural']['ports']}
                 self.assertEqual(ports['top.d'], ['aclk', 'clk_a'])
                 self.assertEqual(ports['top.q'], ['aclk', 'clk_a'])
@@ -517,7 +614,11 @@ endmodule"""
         for group in ('-group1 {T1 T2} -group2 T3', '-group1 T1 -group2 T2',
                       '-group1 T1 -group2 T3', '-group1 T2 -group2 T3'):
             out = self.run_case(rtl, clocks + 'sg_clock_group ' + group, sgdc=True)
-            self.assertEqual(sorted(c['rule'] for c in out['crossings']), ['Port_input', 'Port_output'])
+            self.assertEqual(sorted(c['rule'] for c in out['crossings'] if c['rule'] != 'Port_unsync'),
+                             ['Port_input', 'Port_output'])
+            self.assertCountEqual([(c['dest_domain'], c['category']) for c in out['crossings']
+                                   if c['rule'] == 'Port_unsync'],
+                                  [(tag, 'VIOLATION') for tag in ('T1', 'T2', 'T3') if tag in group])
         chain = rtl.replace('t <= d;', 't <= s;').replace('u <= d;', 'u <= t;')
         out = self.run_case(chain, clocks + 'sg_clock_group -group1 T1 -group2 T2', sgdc=True)
         self.assertEqual([(c['source'], c['dest']) for c in out['crossings'] if c['rule'] == 'Ac_cdc01'],

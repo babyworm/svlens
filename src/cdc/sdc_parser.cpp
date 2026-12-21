@@ -211,6 +211,35 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             result.clock_groups.push_back(std::move(group));
             continue;
         }
+        if (words[0] == "reset") {
+            std::string name;
+            std::optional<bool> high;
+            for (size_t i = 1; i + 1 < words.size(); i += 2) {
+                auto value = unquote(words[i + 1]);
+                if (words[i] == "-name" && name.empty()) {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal))
+                        break;
+                    name = std::move(value);
+                } else if (words[i] == "-value" && !high && (value == "0" || value == "1")) {
+                    high = value == "1";
+                } else {
+                    break;
+                }
+            }
+            if (words.size() != 5 || name.empty() || !high) {
+                fail("expected reset -name <literal signal> -value 0|1");
+                break;
+            }
+            if (!targets.insert(name).second) {
+                fail("duplicate clock or reset -name " + name);
+                break;
+            }
+            result.resets.push_back({top + "." + name, *high, line});
+            continue;
+        }
         if (words[0] != "clock") {
             result.warnings.push_back({line, "unsupported SGDC command '" + words[0] + "' ignored"});
             continue;

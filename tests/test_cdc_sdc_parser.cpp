@@ -327,6 +327,23 @@ TEST_CASE("SDC: set_false_path bidirectional", "[cdc][sdc]") {
     CHECK(constraints.false_paths[1].to == "clkA");
 }
 
+TEST_CASE("CDC SdcParser: SGDC reset levels refer to scoped signals", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10 -edge {0 5}\n"
+                             "reset -name top.por_n -value 0\n"
+                             "reset -value 1 -name \"u_b/clear\"\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.resets.size() == 2);
+    CHECK(sdc.resets[0].path == "top.por_n");
+    CHECK_FALSE(sdc.resets[0].high);
+    CHECK(sdc.resets[0].line == 3);
+    CHECK(sdc.resets[1].path == "top.u_b.clear");
+    CHECK(sdc.resets[1].high);
+}
+
 TEST_CASE("CDC SdcParser: comments and empty file are tolerated", "[cdc][sdc]") {
     auto path = writeTempSdc("# comment only\n\n");
     auto sdc = SdcParser::parse(path);

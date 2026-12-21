@@ -34,6 +34,244 @@ module top(input logic clk_a, clk_b, sel, input logic [3:0] d,
                                                      report["summary"]["cautions"]))
             return report
 
+    def sgdc_rows(self, rtl, *, same=False, extended=True, reset=True, all_checks=False):
+        clocks = ("current_design top\nclock -name top.clk_a -domain A -period 10\n"
+                  f"clock -name top.clk_b -domain {'A' if same else 'B'} -period 10\n")
+        if reset:
+            clocks += "reset -name top.sel -value 0\n"
+        return self.report(rtl, options=("--sgdc", "design.sgdc"), files={"design.sgdc": clocks},
+                           extended=extended, all_checks=all_checks)["crossings"]
+
+    def test_sgdc_reset_shared_by_independent_domains(self):
+        rtl = """
+logic a, b, c;
+always_ff @(posedge clk_a or negedge sel) if (!sel) a<=0; else a<=d[0];
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin b<=0; c<=0; end else begin b<=a; c<=b; end
+assign y={a,c};
+"""
+        for combined in (True, False):
+            rows = self.sgdc_rows(rtl, all_checks=combined)
+            [port] = [c for c in rows if c["rule"] == "Port_input"]
+            self.assertEqual((port["source"], port["category"]), ("top.sel", "CAUTION"))
+            self.assertCountEqual(port["path"], ["top.a", "top.b", "top.c"])
+            pins = {r["dest_domain"]: r for r in rows if r["rule"] == "Reset_release"}
+            self.assertEqual(set(pins), {"clk_a", "clk_b"})
+            for row in pins.values():
+                self.assertEqual((row["source"], row["category"]), ("top.sel", "VIOLATION"))
+            self.assertCountEqual(pins["clk_b"]["path"], ["top.b", "top.c"])
+            self.assertFalse([r for r in rows if r["rule"] == "Port_unsync"])
+        for opts in ({"same": True}, {"extended": False}, {"reset": False}):
+            rows = self.sgdc_rows(rtl, **opts)
+            self.assertFalse([c for c in rows if c["rule"] == "Reset_release" and c["category"] != "INFO"])
+
+    def test_sgdc_input_has_separate_unsynchronized_destinations(self):
+        rtl = """
+logic a, b;
+always_ff @(posedge clk_a) a <= d[1];
+always_ff @(posedge clk_b) b <= d[1] ^ d[3];
+assign y = {a ^ b, a};
+"""
+        rows = self.sgdc_rows(rtl, reset=False)
+        self.assertCountEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Port_unsync"
+                               and r["category"] == "VIOLATION"],
+                              [("top.d[1]", "top.a"), ("top.d[1]", "top.b")])
+        [out] = [r for r in rows if r["rule"] == "Port_output"]
+        self.assertEqual((out["dest"], out["category"]), ("top.y[1]", "VIOLATION"))
+        for opts in ({"same": True}, {"extended": False}):
+            self.assertFalse([c for c in self.sgdc_rows(rtl, reset=False, **opts)
+                              if c["rule"] == "Port_unsync"])
+
+    def test_sgdc_shared_data_preserves_synchronized_branch(self):
+        body = """
+logic a, b, c;
+always_ff @(posedge clk_a) a <= d[0];
+always_ff @(posedge clk_b) begin b <= d[0]; c <= b; end
+assign y={a,c};
+"""
+        for out, expected in (("c", ["top.a"]), ("b", ["top.a", "top.b"])):
+            rows = self.sgdc_rows(body.replace("{a,c}", "{a," + out + "}"), reset=False)
+            self.assertCountEqual([c["dest"] for c in rows if c["rule"] == "Port_unsync"], expected)
+
+    def test_sgdc_independent_sync_starts_and_shared_reset(self):
+        body = """
+logic [1:0] origin, first, last;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) origin<=0; else origin<=d[1:0];
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin first<=0; last<=0; end
+    else begin first<=origin; last<=first; end
+assign y=last;
+"""
+        rows = self.sgdc_rows(body)
+        [duplicate] = [r for r in rows if r["rule"] == "Reset_duplicate"]
+        self.assertEqual(duplicate["source"], "top.sel")
+        self.assertEqual(duplicate["path"], ["top.first"])
+        self.assertEqual(duplicate["category"], "CAUTION")
+        self.assertTrue([r for r in rows if r["dest"] == "top.first" and r["rule"] == "Ac_cdc04"])
+        for args in ({"same": True}, {"extended": False}, {"reset": False}):
+            self.assertFalse([c for c in self.sgdc_rows(body, **args) if c["rule"] == "Reset_duplicate"])
+
+    def test_sgdc_gray_bus_keeps_encoding_evidence_and_skew_review(self):
+        body = """
+logic [2:0] count, g, first, last;
+wire [2:0] step = count + 3'd1;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) begin count<=0; g<=0; end
+    else begin count<=step; g<=(step>>1)^step; end
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin first<=0; last<=0; end
+    else begin first<=g; last<=first; end
+assign y=last[1:0];
+"""
+        rows = self.sgdc_rows(body)
+        self.assertCountEqual([(c["rule"], c["category"]) for c in rows
+                               if c["source"] == "top.g" and c["dest"] == "top.first"],
+                              [("Ac_cdc01", "INFO"), ("Bus_coherency", "CAUTION")])
+        self.assertFalse([c for c in self.sgdc_rows(body, extended=False) if c["rule"] == "Bus_coherency"])
+
+        for bad in (body.replace("g<=0;", "g<=1;"), body.replace("3'd1", "3'd2")):
+            self.assertTrue([c for c in self.sgdc_rows(bad) if c["source"] == "top.g" and c["rule"] == "Ac_cdc04"])
+        self.assertFalse([c for c in self.sgdc_rows(body, reset=False) if c["rule"] == "Bus_coherency"])
+
+    def test_sgdc_inverted_reset_retains_the_receiving_pin(self):
+        rows = self.sgdc_rows("""
+logic a, b, c;
+wire inv = ~sel;
+always_ff @(posedge clk_a or negedge sel) if (!sel) a<=0; else a<=d[0];
+always_ff @(posedge clk_b or posedge inv)
+    if (inv) begin b<=0; c<=0; end else begin b<=a; c<=b; end
+assign y={a,c};
+""")
+        self.assertCountEqual([(r["source"], r["dest_domain"]) for r in rows
+                               if r["rule"] == "Reset_release" and r["category"] == "VIOLATION"],
+                              [("top.sel", "clk_a"), ("top.inv", "clk_b")])
+
+    def test_sgdc_local_release_chain_does_not_add_a_raw_domain(self):
+        body = """
+logic a, b, c, s, t;
+always_ff @(posedge clk_a or negedge sel) if (!sel) a<=0; else a<=d[0];
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin s<=0; t<=0; end else begin s<=1; t<=s; end
+always_ff @(posedge clk_b or negedge t)
+    if (!t) begin b<=0; c<=0; end else begin b<=a; c<=b; end
+assign y={a,c};
+"""
+        rows = self.sgdc_rows(body)
+        self.assertFalse([r for r in rows if r["source"] == "top.sel" and r["category"] == "VIOLATION"])
+        self.assertTrue([r for r in rows if r["source"] == "top.t" and r.get("sync_stages") == 2])
+        short = self.sgdc_rows(body.replace("negedge t", "negedge s").replace("if (!t)", "if (!s)"))
+        self.assertTrue([r for r in short if r["source"] == "top.sel" and r["category"] == "VIOLATION"])
+
+    def test_sgdc_scalar_port_chain_tracks_isolation_and_copy(self):
+        body = """
+logic a, b, c, e;
+always_ff @(posedge clk_a) begin a<=sel; e<=a; end
+always_ff @(posedge clk_b) begin b<=sel; c<=b; end
+assign y={e,c};
+"""
+        for rhs, out, protected in (("c<=b;", "c", True), ("if(d[0]) c<=b;", "c", False),
+                                    ("c<=b ^ d[0];", "c", False), ("c<=b;", "b", False)):
+            rtl = body.replace("c<=b;", rhs).replace("{e,c}", "{e," + out + "}")
+            rows = self.sgdc_rows(rtl, reset=False)
+            self.assertCountEqual([(r["dest"], r["rule"]) for r in rows
+                                   if r["rule"] in ("Port_sync", "Port_unsync") and r["source"] == "top.sel"],
+                                  [("top.a", "Port_sync"), ("top.b", "Port_sync" if protected else "Port_unsync")])
+            if protected:
+                self.assertFalse([r for r in rows if r["rule"] == "Port_input" and r["category"] == "CAUTION"])
+        single = self.sgdc_rows(body.replace("b<=sel", "b<=d[0]"), reset=False)
+        self.assertCountEqual([(r["source"], r["dest"]) for r in single if r["rule"] == "Port_sync"],
+                              [("top.sel", "top.a"), ("top.d[0]", "top.b")])
+        for invalid in (body.replace("b<=sel;", "b=sel;"),
+                        body.replace("posedge clk_b", "posedge clk_b iff d[0]"),
+                        body.replace("{e,c}", "{<<{e,b}}")):
+            rows = self.sgdc_rows(invalid, reset=False)
+            self.assertTrue([r for r in rows if r["dest"] == "top.b" and r["rule"] == "Port_unsync"])
+
+    def test_sgdc_guarded_or_computed_port_is_not_a_plain_chain(self):
+        body = """
+logic a, b, c;
+always_ff @(posedge clk_a) a<=sel;
+always_ff @(posedge clk_b) begin b<=sel; c<=b; end
+assign y={a,c};
+"""
+        for expr in ("if(d[0]) b<=sel; else b<=0;", "b<=sel ^ d[0];",
+                     "b<=sel; if(d[0]) b<=0;", "b<=sel; if(d[0]) c<=b; else c<=0;"):
+            replace = "b<=sel; c<=b;" if "c<=" in expr else "b<=sel;"
+            rows = self.sgdc_rows(body.replace(replace, expr), reset=False)
+            self.assertFalse([r for r in rows if r["rule"] == "Port_sync"])
+            self.assertTrue([r for r in rows if r["rule"] == "Port_unsync" and r["dest"] == "top.b"])
+
+    def test_sgdc_partial_bus_copy_keeps_unsafe_lanes_blocking(self):
+        body = """
+logic [3:0] tx, rx, n;
+always_ff @(posedge clk_a or negedge sel) if (!sel) tx<=0; else tx<=d;
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin rx<=0; n<=0; end else begin rx<=tx; n<=EXPR; end
+assign y=n[1:0];
+"""
+        for expr, low in (("rx ^ {3'b0, d[0]}", 1), ("{2'b0, d[1:0]} | rx", 2),
+                          ("rx ^ {3'b1, d[0]}", None), ("rx ^ {3'bx, d[0]}", None),
+                          ("rx ^ d", None), ("rx + {3'b0, d[0]}", None)):
+            rtl = body.replace("EXPR", expr)
+            rows = self.sgdc_rows(rtl)
+            bus = [r for r in rows if r["rule"] == "Bus_coherency" and r["dest"] == "top.rx"]
+            self.assertEqual(bool(bus), low is not None, expr)
+            if low is not None:
+                self.assertIn(f"[3:{low}]", bus[0]["rationale"])
+                self.assertTrue([r for r in rows if r["rule"] == "Reset_duplicate"])
+            self.assertTrue([r for r in rows if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"
+                             and r["dest"] == "top.rx" and r["sync_type"] == "none"], expr)
+        for change in ("if(d[0]) n<=EXPR;", "n<=EXPR; n<=d;"):
+            rows = self.sgdc_rows(body.replace("n<=EXPR;", change).replace("EXPR", "rx ^ {3'b0, d[0]}"))
+            self.assertFalse([r for r in rows if r["rule"] == "Bus_coherency"])
+
+    def test_sgdc_intermediate_primitive_tap_breaks_requested_depth(self):
+        body = """
+logic a, b, x, z, tap, qa, qb;
+always_ff @(posedge clk_a) begin a<=sel; x<=a; qa<=x; end
+always_ff @(posedge clk_b) begin b<=sel; z<=b; qb<=z; end
+buf(tap,z);
+assign y={qa,qb};
+"""
+        clocks = "clock -name clk_a -domain A\nclock -name clk_b -domain B\n"
+        rows = self.report(body, options=("--sgdc", "design.sgdc", "--sync-stages", "3"),
+                           files={"design.sgdc": clocks})["crossings"]
+        self.assertTrue([r for r in rows if r["rule"] == "Port_unsync" and r["dest"] == "top.b"])
+
+    def test_sgdc_vector_reduction_names_the_actual_lanes(self):
+        body = """
+logic [2:0] tx, rx, n;
+always_ff @(posedge clk_a) tx<=d[2:0];
+always_ff @(posedge clk_b) begin rx<=tx; n<=rx; end
+assign y={1'b0, ^n[2:1]};
+"""
+        for expr, expected in (("^n[2:1]", True), ("n[1]", False)):
+            rows = self.sgdc_rows(body.replace("^n[2:1]", expr), reset=False)
+            match = [r for r in rows if r["rule"] == "Ac_cdc03"]
+            self.assertEqual(bool(match), expected)
+            self.assertTrue([r for r in rows if r["rule"] == "Ac_cdc04" and r["dest"] == "top.rx"])
+            if expected:
+                self.assertEqual(match[0]["dest"], "top.y")
+                for name in ("top.rx[1]", "top.rx[2]", "join=top.y[0]"):
+                    self.assertIn(name, match[0]["rationale"])
+
+    def test_sgdc_qualifier_cannot_protect_its_own_source_bits(self):
+        body = """
+logic req, s, t;
+logic [2:0] payload;
+always_ff @(posedge clk_a) begin req<=sel; payload<=d[2:0]; end
+wire grant = req & payload[0];
+always_ff @(posedge clk_b) begin s<=grant; t<=s; if (t) y<=payload[SLICE]; end
+"""
+        for part, category in (("1:0", "VIOLATION"), ("2:1", "INFO")):
+            rows = self.sgdc_rows(body.replace("SLICE", part), reset=False)
+            [data] = [r for r in rows if r["source"] == "top.payload" and r["dest"] == "top.y"]
+            self.assertEqual(data["category"], category)
+            self.assertEqual(data["sync_type"], "none" if part == "1:0" else "mux_sync")
+            self.assertEqual([r["category"] for r in rows if r["rule"] == "Ac_cdc02"],
+                             ["VIOLATION", "VIOLATION"])
+
     def test_output_port_extension(self):
         extra = """
 module child(input logic c, input logic [1:0] d, output logic SIGN [1:0] o);

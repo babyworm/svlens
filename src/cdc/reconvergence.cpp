@@ -137,7 +137,8 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
 
 } // namespace
 
-void SyncVerifier::detectBitReconvergence() {
+std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
+    std::vector<CrossingReport> reductions;
     std::deque<Stage> stages;
     std::unordered_map<std::string, std::vector<size_t>> cellInputs;
     std::vector<bool> joined(crossings_.size()), incomplete(crossings_.size());
@@ -376,11 +377,31 @@ void SyncVerifier::detectBitReconvergence() {
         std::string op(a.op.empty() ? b.op : a.op);
         if (op.empty())
             op = a.control || b.control ? "control" : "data";
+        auto witness = [&](Arrival arrival) {
+            const auto& name = crossings_[arrival.index].dest_signal;
+            if (a.index != b.index)
+                return name;
+            return name + "[" + std::to_string(arrival.capture.offset) + "]";
+        };
         const std::string evidence =
-            " Independent synchronizers " + left.dest_signal + " (" + left.source_domain->canonical_name + ") and " +
-            right.dest_signal + " (" + right.source_domain->canonical_name + ") share join=" + sink + bits.label() +
+            " Independent synchronizers " + witness(a) + " (" + left.source_domain->canonical_name + ") and " +
+            witness(b) + " (" + right.source_domain->canonical_name + ") share join=" + sink + bits.label() +
             " op=" + op + " roles=" + (a.control ? "control" : "data") + "," + (b.control ? "control" : "data") +
             " depths=" + std::to_string(a.depth) + "," + std::to_string(b.depth) + ".";
+        // Preserve the bus finding on the original transfer. Its join
+        // is a second site at the reduction, with no new sampling edge.
+        if (a.index == b.index) {
+            joined[a.index] = true;
+            auto& hit = reductions.emplace_back();
+            hit.source_signal = left.dest_signal;
+            hit.dest_signal = sink;
+            hit.source_domain = left.dest_domain;
+            hit.relationship = "not_applicable";
+            hit.rationale = evidence.substr(1);
+            hit.path = {witness(a), witness(b), sink};
+            flag(hit, "Ac_cdc03", "Verify coherent capture at the reduction of synchronized lanes.");
+            return;
+        }
         for (auto index : {a.index, b.index}) {
             if (joined[index])
                 continue;
@@ -416,6 +437,21 @@ void SyncVerifier::detectBitReconvergence() {
                 crossings_[index].rationale += " Downstream control-use=" + sink + reached.label() + ".";
                 controls[index] = true;
             }
+            // A reduction can join two lanes in a single route. Keep
+            // the exact first-stage offsets before projection loses them.
+            const auto& row = crossings_[index];
+            if (extended_checks_ && capture.positional && !route.positional && !route.control &&
+                reached.hi == reached.lo + 1 &&
+                (op == "^" || op == "|" || op == "&" || op == "~^" || op == "~|" || op == "~&") &&
+                row.rule == "Ac_cdc04" && row.dest_domain && row.dest_domain->source &&
+                row.dest_domain->source->declaration == ClockSource::Declaration::Sgdc) {
+                const auto lo = std::max(bits.lo, route.src_lo);
+                if (std::min(bits.hi, route.src_hi) - lo >= 2) {
+                    const auto lane = lo + capture.offset;
+                    reportJoin({index, depth, op, false, {lane, false}}, {index, depth, op, false, {lane + 1, false}},
+                               sink, reached);
+                }
+            }
             const auto lanes = capture.through(bits, route);
             visitBits(
                 prior, reached, {index, depth, op, route.control, lanes},
@@ -446,6 +482,7 @@ void SyncVerifier::detectBitReconvergence() {
                 follow(arrivals[next], route, next->hier_path, edge->operation, next);
         }
     }
+    return reductions;
 }
 
 } // namespace sv_cdccheck

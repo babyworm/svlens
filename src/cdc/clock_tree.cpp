@@ -441,6 +441,8 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
     };
     for (const auto& clock : sdc_->clocks)
         check(sdc_->sgdc ? "clock" : "create_clock", clock.name, clock.target_kind, clock.target, clock.line);
+    for (const auto& reset : sdc_->resets)
+        check("reset", reset.path, "pins", reset.path, reset.line);
     for (const auto& clock : sdc_->generated_clocks)
         check("create_generated_clock", clock.name, clock.target_kind, clock.target, clock.line);
     return diagnostics;
@@ -1616,6 +1618,38 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     clock_db_.reset_selected_aliases = std::move(resetSelectedAliases);
     clock_db_.reset_indexed_field_aliases = std::move(resetIndexedFieldAliases);
     clock_db_.reset_mux_inputs = std::move(resetMuxInputs);
+
+    // Follow only transparent connections. Ports below the top may use
+    // different names, and an inverter changes the local asserted level.
+    if (sdc_ && !sdc_->resets.empty()) {
+        std::vector<std::string> pending;
+        for (const auto& reset : sdc_->resets) {
+            clock_db_.sgdc_resets.emplace(reset.path, reset.high);
+            if (!clock_db_.ambiguous_reset_routes.contains(reset.path)) {
+                clock_db_.sgdc_reset_pins.emplace(reset.path, SignalLevel{reset.path, reset.high});
+                pending.push_back(reset.path);
+            }
+        }
+        while (!pending.empty()) {
+            auto pin = std::move(pending.back());
+            pending.pop_back();
+            const auto& origin = clock_db_.sgdc_reset_pins.at(pin);
+            auto follow = [&](const auto& aliases, bool invert) {
+                const auto it = aliases.find(pin);
+                if (it == aliases.end())
+                    return;
+                for (const auto& dest : it->second) {
+                    if (clock_db_.ambiguous_reset_routes.contains(dest))
+                        continue;
+                    if (clock_db_.sgdc_reset_pins.try_emplace(dest, SignalLevel{origin.path, origin.high != invert})
+                            .second)
+                        pending.push_back(dest);
+                }
+            };
+            follow(clock_db_.directed_aliases, false);
+            follow(clock_db_.reset_inversions, true);
+        }
+    }
 }
 
 void ClockTreeAnalyzer::propagateFromRoot() {

@@ -297,6 +297,15 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
                 self.assertFalse([h for h in self.findings("Reset_release", body, sgdc=ASYNC)
                                   if h.get("sync_stages") == 2])
 
+    def test_release_rejects_blocking_and_delayed_stages(self):
+        body = chain() + ff("q", "d", "rst_s2")
+        for original, changed in (("rst_s1 <=", "rst_s1 ="), ("rst_s2 <=", "rst_s2 <= #1"),
+                                  ("posedge clk_a or", "posedge clk_a iff sel or")):
+            with self.subTest(changed=changed):
+                rows = self.findings("Reset_release", body.replace(original, changed),
+                                     sgdc=SGDC + "reset -name rst_a_n -value 0\n")
+                self.assertFalse([r for r in rows if r.get("sync_stages") == 2])
+
     def test_sgdc_independent_release_chains(self):
         body = (chain() + ff("q", "d", "rst_s2")
                 + (chain("t") + ff("r", "e", "rst_t2")).replace("clk_a", "clk_b"))

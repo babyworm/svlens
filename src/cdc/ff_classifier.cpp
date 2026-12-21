@@ -1995,6 +1995,53 @@ static std::optional<uint64_t> resetValueOf(const ResetSplitWrites& writes, cons
     return value;
 }
 
+static bool hasConstantReset(const ResetSplitWrites& writes, const std::string& var,
+                             const slang::ast::VariableSymbol& reg) {
+    const auto& asserted = writesOf(writes.resetOf, var);
+    return writes.runningOf.contains(var) && asserted.size() == 1 && asserted.front()->guards.empty() &&
+           !asserted.front()->in_loop && resetValueOf(writes, var, reg).has_value();
+}
+
+// A zero prefix leaves the corresponding binary OR/XOR lanes unchanged.
+// Keep the full operand widths and reject casts, selects and arithmetic.
+static FFNode::UpperCopy upperCopyInput(const ResetSplitWrites& writes, const std::string& var,
+                                        const slang::ast::VariableSymbol& reg,
+                                        const std::vector<std::string>& unstated) {
+    using namespace slang::ast;
+    const auto& loads = writesOf(writes.runningOf, var);
+    if (loads.size() != 1 || updateGuard(writes, var) != "" || !writesWholeRegister(*loads[0], reg))
+        return {};
+    const auto* a = loads[0]->assignment;
+    if (!a || !loads[0]->guards.empty() || loads[0]->in_loop || !a->isNonBlocking() || a->timingControl ||
+        a->isCompound() || &a->left() != loads[0]->target)
+        return {};
+    const auto* op = a->right().as_if<BinaryExpression>();
+    if (!op || (op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryOr) ||
+        !reg.getType().isSimpleBitVector())
+        return {};
+    const auto width = reg.getType().getBitWidth();
+    for (bool swap : {false, true}) {
+        const auto* input = (swap ? op->right() : op->left()).as_if<NamedValueExpression>();
+        const auto* mask = (swap ? op->left() : op->right()).as_if<ConcatenationExpression>();
+        if (!input || !mask || input->symbol.kind != SymbolKind::Variable || &input->symbol == &reg ||
+            !input->type->isSimpleBitVector() || input->type->getBitWidth() != width ||
+            mask->type->getBitWidth() != width)
+            continue;
+        const auto parts = mask->operands();
+        if (parts.size() < 2 || !parts[0])
+            continue;
+        const auto* prefix = parts[0]->as_if<IntegerLiteral>();
+        if (!prefix || prefix->isDeclaredUnsized || prefix->getValue().hasUnknown() ||
+            prefix->getValue().as<uint64_t>() != 0 || prefix->type->getBitWidth() < 2 ||
+            prefix->type->getBitWidth() >= width)
+            continue;
+        auto path = input->symbol.getHierarchicalPath();
+        if (std::ranges::find(unstated, path) == unstated.end())
+            return {path, static_cast<int>(width - prefix->type->getBitWidth())};
+    }
+    return {};
+}
+
 // A reset release chain starts with a constant transition and continues
 // through unconditional copies. A gated clear or a blocking update can
 // let the second stage see an uncontrolled value on the release edge.
@@ -3091,6 +3138,34 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             bool multi_clock = false;
             auto sens = classifyEvents(events, &multi_clock);
 
+            // Two rising edges can put an unnamed reset before the clock.
+            // A declaration with a non-reset branch must not reassign a clock.
+            if (events.size() == 2 && inner_stmt && !clock_db.sgdc_reset_pins.empty() &&
+                (multi_clock || clock_db.sgdc_reset_pins.contains(sens.clock_path))) {
+                for (size_t i = 0; i < 2; ++i) {
+                    const auto& reset = events[i];
+                    const auto& clock = events[1 - i];
+                    const auto pin = clock_db.sgdc_reset_pins.find(reset.signal_path);
+                    if (pin == clock_db.sgdc_reset_pins.end() || clock_db.sgdc_reset_pins.contains(clock.signal_path))
+                        continue;
+                    const auto guard = asyncGuard(*timing, clock.signal_path);
+                    if (!guard || guard->asserted_level != pin->second.high)
+                        continue;
+                    const auto writes = splitAtReset(*inner_stmt, &*guard);
+                    if (writes.reset.empty() || !std::ranges::all_of(writes.reset, [&](const AssignInfo& write) {
+                            const auto var = variables.find(write.lhs_name);
+                            return var != variables.end() && hasConstantReset(writes, write.lhs_name, *var->second);
+                        }))
+                        continue;
+                    sens = {};
+                    sens.clock_name = clock.signal_name;
+                    sens.clock_path = clock.signal_path;
+                    sens.clock_edge = clock.is_posedge ? Edge::Posedge : Edge::Negedge;
+                    multi_clock = false;
+                    break;
+                }
+            }
+
             // With two unnamed edges the first posedge can be the reset.
             // Prefer a proven mux clock only when the other edge controls
             // the outer branch at its asserted level.
@@ -3260,7 +3335,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff_nodes.push_back(std::move(ff));
             } else {
                 std::optional<ResetSplitWrites> blockWrites; // split once per block, on first use
-                const auto guard = !reset_ptr && !multi_clock && inner_stmt && events.size() == 2
+                const bool checkGuard = !reset_ptr || clock_db.sgdc_reset_pins.contains(sens.reset_path);
+                const auto guard = checkGuard && !multi_clock && inner_stmt && events.size() == 2
                                        ? asyncGuard(*timing, sens.clock_path)
                                        : std::nullopt;
                 std::optional<ResetSplitWrites> guardWrites;
@@ -3297,12 +3373,9 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             ff->storage_depth = static_cast<int>(type.getFixedRange().width());
                         }
                     }
-                    if (guardWrites && varSymbol && guardWrites->runningOf.contains(var_name)) {
-                        const auto& asserted = writesOf(guardWrites->resetOf, var_name);
-                        if (asserted.size() == 1 && asserted.front()->guards.empty() && !asserted.front()->in_loop &&
-                            resetValueOf(*guardWrites, var_name, *varSymbol))
-                            ff->async_guard = {guard->path, guard->asserted_level};
-                    }
+                    if (guardWrites && varSymbol && hasConstantReset(*guardWrites, var_name, *varSymbol))
+                        ff->async_guard = {guard->path, guard->asserted_level};
+                    const bool declaredGuard = !asyncReset && guardWrites && clock_db.declaredReset(*ff);
                     const auto& var_infos = infos_by_var[var_name];
                     if (ff->storage_depth == 0) {
                         // A memory written from a generate scope has no
@@ -3382,10 +3455,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // bit only ever set to a constant is a tie-off, not a
                     // stage): a plain copy (plain_capture), or a
                     // shift-register synchronizer with fanin {self, input}.
-                    const auto shape =
-                        inner_stmt ? captureShape(*inner_stmt, var_name, ff->width, asyncReset ? &*asyncReset : nullptr,
-                                                  block, unstated, statementWrites)
-                                   : CaptureShape{};
+                    const auto shape = inner_stmt ? captureShape(*inner_stmt, var_name, ff->width,
+                                                                 asyncReset      ? &*asyncReset
+                                                                 : declaredGuard ? &*guard
+                                                                                 : nullptr,
+                                                                 block, unstated, statementWrites)
+                                                  : CaptureShape{};
                     ff->plain_capture = shape.plain;
                     ff->copy_conditions = shape.copy_conditions;
                     if (varSymbol && ff->width >= 2) {
@@ -3419,22 +3494,40 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     if (inner_stmt && varSymbol && !ff->fanin_signals.empty() && ff->fanin_signals.size() <= 2) {
                         if (!blockWrites)
                             blockWrites = splitAtReset(*inner_stmt, asyncReset ? &*asyncReset : nullptr);
+                        const auto& functional = declaredGuard ? *guardWrites : *blockWrites;
+                        if (shape.plain && ff->fanin_signals.size() == 1 && !multi_clock) {
+                            const auto* event = timing->as_if<slang::ast::SignalEventControl>();
+                            const bool clocked =
+                                event ? !event->iffCondition && (event->edge == slang::ast::EdgeKind::PosEdge ||
+                                                                 event->edge == slang::ast::EdgeKind::NegEdge)
+                                      : guard && !ff->async_guard.path.empty();
+                            const auto& loads = writesOf(functional.runningOf, var_name);
+                            if (clocked && loads.size() == 1 && writesWholeRegister(*loads.front(), *varSymbol)) {
+                                const auto* a = loads.front()->assignment;
+                                ff->nonblocking_copy = a && a->isNonBlocking() && !a->timingControl &&
+                                                       !a->isCompound() && !loads.front()->in_loop &&
+                                                       loads.front()->guards.empty() &&
+                                                       updateGuard(functional, var_name) == "";
+                            }
+                        }
                         if (ff->fanin_signals.size() == 1) {
                             ff->twisted_ring =
-                                ff->fanin_signals[0] == var_name && isTwistedRing(*blockWrites, var_name, *varSymbol);
+                                ff->fanin_signals[0] == var_name && isTwistedRing(functional, var_name, *varSymbol);
                             if (!ff->twisted_ring)
-                                if (const auto gray = grayCounterOf(*blockWrites, var_name, *varSymbol, drivers)) {
+                                if (const auto gray = grayCounterOf(functional, var_name, *varSymbol, drivers)) {
                                     ff->gray_counter = gray->counter;
                                     ff->gray_next = gray->next;
                                     ff->gray_code_at_zero = gray->code_at_zero;
                                 }
                         }
-                        ff->unit_counter = isUnitCounter(*blockWrites, var_name, *varSymbol, drivers);
+                        if (!shape.plain && shape.every_clock && ff->width > 2 && clock_db.declaredReset(*ff))
+                            ff->upper_copy = upperCopyInput(functional, var_name, *varSymbol, unstated);
+                        ff->unit_counter = isUnitCounter(functional, var_name, *varSymbol, drivers);
                         if (ff->unit_counter)
-                            ff->counter_next = counterNextOf(*blockWrites, var_name);
+                            ff->counter_next = counterNextOf(functional, var_name);
                         if (ff->unit_counter || !ff->gray_counter.empty()) {
-                            ff->update_guard = updateGuard(*blockWrites, var_name);
-                            ff->reset_value = resetValueOf(*blockWrites, var_name, *varSymbol);
+                            ff->update_guard = updateGuard(functional, var_name);
+                            ff->reset_value = resetValueOf(functional, var_name, *varSymbol);
                         }
                     }
 
@@ -3573,6 +3666,31 @@ void FFClassifier::analyze() {
         processInstance(*inst, "", std::string(inst->getDefinition().name), {}, clock_db_, ff_nodes_, latch_warnings_,
                         errors_);
     }
+}
+
+std::unordered_map<std::string, FFClassifier::ResetUse> FFClassifier::bindSgdcResets() {
+    std::unordered_map<std::string, ResetUse> uses;
+    for (const auto& ff : ff_nodes_) {
+        const auto& guard = ff->async_guard;
+        const auto pin = clock_db_.sgdc_reset_pins.find(guard.path);
+        if (pin == clock_db_.sgdc_reset_pins.end())
+            continue;
+        auto& use = uses[pin->second.path];
+        if (guard.high != pin->second.high) {
+            use.polarity_conflict = true;
+            continue;
+        }
+        ++use.matches;
+        if (!ff->reset) {
+            auto reset = std::make_unique<ResetSignal>();
+            reset->hier_path = reset->declared_path = guard.path;
+            reset->polarity = guard.high ? ResetSignal::Polarity::ActiveHigh : ResetSignal::Polarity::ActiveLow;
+            reset->is_async = true;
+            ff->reset = reset.get();
+            clock_db_.resets.push_back(std::move(reset));
+        }
+    }
+    return uses;
 }
 
 const std::vector<std::unique_ptr<FFNode>>& FFClassifier::getFFNodes() const {

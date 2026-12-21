@@ -72,7 +72,7 @@ void cdccli::printCdcUsage() {
         "  --format <fmt>          md|json|html|sdc|waiver|all (default: all)\n"
         "  --dump-graph <file>     Export DOT graph to file (unsynchronized crossings in red)\n"
         "  --sdc <file>            SDC file with clock definitions\n"
-        "  --sgdc <file>           SGDC clocks and tag groups (alternative to --sdc)\n"
+        "  --sgdc <file>           SGDC clocks, tag groups and resets (alternative to --sdc)\n"
         "  --clock-yaml <file>     Clock specification YAML file\n"
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"

@@ -1065,6 +1065,27 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     // Plain always blocks can sample a gated RAM clock, but a simulation
     // helper must not cause its parent port to become a clock source.
     std::unordered_set<std::string> plainEvents;
+    // Report a fixed scalar lane by its declared index. This extra evidence
+    // must not connect clock domains or propagate a reset declaration.
+    auto outputLane = [&](const slang::ast::Expression& expr, const std::string& path) -> std::string {
+        using namespace slang::ast;
+        if (!sdc_ || sdc_->resets.empty())
+            return {};
+        const auto* assign = expr.as_if<AssignmentExpression>();
+        const auto& value = assign ? assign->left() : expr;
+        const auto* part = value.as_if<RangeSelectExpression>();
+        const auto* bit = value.as_if<ElementSelectExpression>();
+        if ((!part && !bit) || value.type->getBitWidth() != 1)
+            return {};
+        const auto& base = part ? part->value() : bit->value();
+        if (base.kind != ExpressionKind::NamedValue || !base.type->isSimpleBitVector())
+            return {};
+        const auto range = selectedIndices(value, base);
+        const auto name = directAliasPathFromExpr(base, path);
+        if (!range || range->width() != 1 || name.empty())
+            return {};
+        return name + "[" + std::to_string(range->right) + "]";
+    };
     // A net declaration assignment and a continuous assignment are the
     // same connection. Keep clock bits distinct when a concatenation
     // constructs a packed clock bus or a bundle of one-bit fields.
@@ -1077,16 +1098,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         addAlias(input, lhs);
         const auto& rhs = value.unwrapImplicitConversions();
         if (input.empty() && type.getBitWidth() == 1) {
-            // A scalar part select has the same output name as its element
-            // select. Keep this evidence separate from clock and reset roots.
-            if (const auto* part = value.as_if<RangeSelectExpression>();
-                part && sdc_ && !sdc_->resets.empty() && value.type->getBitWidth() == 1 &&
-                part->value().kind == ExpressionKind::NamedValue && part->value().type->isSimpleBitVector()) {
-                const auto range = selectedIndices(*part, part->value());
-                const auto base = directAliasPathFromExpr(part->value(), path);
-                if (range && range->width() == 1 && !base.empty())
-                    clock_db_.output_slice_aliases.emplace_back(base + "[" + std::to_string(range->right) + "]", lhs);
-            }
+            if (auto lane = outputLane(value, path); !lane.empty())
+                clock_db_.output_slice_aliases.emplace_back(std::move(lane), lhs);
             const auto* op = rhs.as_if<BinaryExpression>();
             if (op && op->op == BinaryOperator::BinaryAnd && op->left().type->getBitWidth() == 1 &&
                 op->right().type->getBitWidth() == 1)
@@ -1187,6 +1200,15 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 const auto selectedBit = outer.empty() && port.getType().getBitWidth() == 1
                                              ? selectedIntegralElementPath(*expr, parent_path)
                                              : std::nullopt;
+                if (outer.empty() && port.getType().getBitWidth() == 1 &&
+                    expr->type->isFourState() == port.getType().isFourState()) {
+                    if (auto lane = outputLane(*expr, parent_path); !lane.empty()) {
+                        if (port.direction == slang::ast::ArgumentDirection::In)
+                            clock_db_.output_slice_aliases.emplace_back(std::move(lane), inner);
+                        else if (port.direction == slang::ast::ArgumentDirection::Out)
+                            clock_db_.output_slice_aliases.emplace_back(inner, std::move(lane));
+                    }
+                }
                 if (selectedBit) {
                     if (port.direction == slang::ast::ArgumentDirection::In) {
                         // Keep the aggregate candidate for a vector FF driving

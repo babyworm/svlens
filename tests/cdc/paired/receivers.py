@@ -159,6 +159,21 @@ class Receivers(PairedCDC):
                 self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
                                      ["captured", *EAST, "local_o"], owners)
 
+        # The selected bit crosses both output and input port bindings.
+        cell = "module link(input wire i, output wire o); assign o=i; endmodule\n"
+        for target, source, expected in (("5", "5", True), ("5:5", "5 -: 1", True),
+                                         ("5 +: 1", "5:5", True), ("5", "4", False),
+                                         ("5", "mark + 4", False)):
+            with self.subTest(target=target, source=source):
+                rtl = (f"wire [4:5] lanes; relay east(ca,kill,captured,lanes[{target}]); "
+                       f"assign lanes[4]=mark; link b(lanes[{source}],far_o);")
+                changed = self.run_case("leaf_duet_probe", [("module top(", cell + "module top("),
+                                                             ("relay east(ca,kill,captured,far_o);", rtl)])
+                names = ["top.east.cell_a.level", "top.east.out", "top.lanes[5]", "top.b.i", "top.b.o"]
+                self.assertEqual(self.ports["top.far_o"].get("driver_aliases"), names if expected else None)
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST,
+                                     ["far_o"] if expected else [])
+
         # In an ascending declaration the rightmost lane is the low bit.
         # All fixed one-bit selects must identify the same receiver.
         for select in ("5", "5:5", "5 +: 1", "5 -: 1", "4:4", "mark + 4 +: 1"):

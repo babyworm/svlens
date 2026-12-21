@@ -802,8 +802,26 @@ void usage(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& 
     }
 }
 
+// A primary input can enter through logic before a pair of registers.
+// Include its reset pins in the review without crediting a data synchronizer.
+bool inputPair(const ResetGraph& graph, const FFNode& second, const std::unordered_set<std::string>& inputs) {
+    const auto* first = second.copied_from;
+    if (!first || first->width != 1 || !first->samples_input || first == &second || !second.nonblocking_copy ||
+        !first->domain || first->domain != second.domain || !graph.pins.contains(first) ||
+        !graph.pins.contains(&second) || graph.pins.at(first) != graph.pins.at(&second))
+        return false;
+    const auto it = graph.uses.find(first);
+    if (it == graph.uses.end() || !it->second.clockedCopies || !it->second.asyncHigh)
+        return false;
+    const auto& use = it->second;
+    const auto& load = use.sides[*use.asyncHigh != use.test.high];
+    return load.writes == 1 && load.rhs && std::ranges::any_of(use.data, [&](const std::string& name) {
+               return inputs.contains(graph.root({name}).path);
+           });
+}
+
 void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes, int requiredStages,
-              std::vector<CrossingReport>& reports) {
+              const StructuralSummary& summary, std::vector<CrossingReport>& reports) {
     std::map<std::tuple<std::string, bool, std::string, Edge>, Fanout> pins;
     std::unordered_map<std::string, Chain> chains;
     std::unordered_set<const FFNode*> stages;
@@ -828,6 +846,13 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
                 c.relationship == "asynchronous")
                 firstStages[c.dest_signal] |= c.parallel_capture || c.rule == "Bus_coherency";
+        std::unordered_set<std::string> inputs;
+        for (const auto& port : summary.ports)
+            if (port.input)
+                inputs.insert(port.port);
+        for (const auto& node : nodes)
+            if (inputPair(graph, *node, inputs))
+                firstStages.try_emplace(node->copied_from->hier_path, false);
         for (const auto& [_, chain] : chains)
             if (chain.depth >= requiredStages)
                 protectedStages.insert(chain.stages.begin(), chain.stages.end());
@@ -1040,7 +1065,7 @@ void appendResetRules(Compilation& compilation, const ClockDatabase& clocks,
                       int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary) {
     const ResetGraph graph(compilation, clocks, nodes);
     crossings(graph, edges, reports, summary);
-    releases(graph, nodes, requiredStages, reports);
+    releases(graph, nodes, requiredStages, summary, reports);
 }
 
 } // namespace sv_cdccheck

@@ -23,16 +23,21 @@ class Crossings(PairedCDC):
         original = self.hit(rows, "Reset_release", "V", "rst_n", "r1")
         self.assertEqual(original["dest_domain"], "clk_b")
         self.assertCountEqual(original["path"], ["top.r1", "top.r2", "top.ack_b", "top.data_b", "top.a1"])
-        # Unresolved reference-only pair: ack_b receives an XOR in the original.
-        # Exercise two real parallel chains, then make ack_b a local consumer.
-        parallel = self.run_case(name, [("ack_b<=ack_in ^ r2", "ack_b<=req_a")])
-        self.sites(parallel, "Reset_duplicate", ("C", "rst_n", "r1"))
-        join = self.hit(parallel, "Reset_duplicate", "C", "rst_n", "r1")
-        self.assertEqual(join["dest_domain"], "clk_b")
-        self.assertCountEqual(join["path"], ["top.r1", "top.ack_b"])
-        local = self.run_case(name, [("ack_b<=ack_in ^ r2", "ack_b<=r2")])
-        self.sites(local, "Reset_duplicate")
-        self.hit(local, "Ac_cdc01", "I", "req_a", "r1")
+        # Independent first stages share reset even when one samples a primary
+        # input through logic. Only an unconditional second copy counts.
+        for source in ("ack_in ^ r2", "ack_in", "req_a"):
+            with self.subTest(source=source):
+                parallel = rows if source == "ack_in ^ r2" else self.run_case(name, [("ack_in ^ r2", source)])
+                self.sites(parallel, "Reset_duplicate", ("C", "rst_n", "r1"))
+                join = self.hit(parallel, "Reset_duplicate", "C", "rst_n", "r1")
+                self.assertEqual(join["dest_domain"], "clk_b")
+                self.assertCountEqual(join["path"], ["top.r1", "top.ack_b"])
+        for edit in (("ack_in ^ r2", "r2"), ("a1<=ack_b", "a1<=ack_b ^ r2"),
+                     ("a1<=ack_b", "if(r2) a1<=ack_b")):
+            with self.subTest(edit=edit):
+                local = self.run_case(name, [edit])
+                self.sites(local, "Reset_duplicate")
+                self.hit(local, "Ac_cdc01", "I", "req_a", "r1")
 
     def test_gray_fifo__gray_clock_swap(self):
         name = "gray_fifo__gray_clock_swap"

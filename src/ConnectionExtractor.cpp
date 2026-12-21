@@ -3676,6 +3676,21 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
         std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
         return yes;
     }
+    // A case in always_comb must cover even selectors unmatched by a
+    // label. Do not infer completeness from an enum or a unique qualifier.
+    if (!nonblocking && stmt.kind == StatementKind::Case) {
+        const auto& branch = stmt.as<CaseStatement>();
+        if (branch.condition != CaseStatementCondition::Normal || !branch.defaultCase)
+            return {};
+        auto common = guaranteedWrites(*branch.defaultCase, nonblocking);
+        for (const auto& item : branch.items) {
+            if (common.empty())
+                break;
+            const auto targets = guaranteedWrites(*item.stmt, nonblocking);
+            std::erase_if(common, [&](const auto* symbol) { return !targets.contains(symbol); });
+        }
+        return common;
+    }
     Writes result;
     auto add = [&](const Statement& leaf) {
         const auto* copy = singleAssignment(leaf, nonblocking);

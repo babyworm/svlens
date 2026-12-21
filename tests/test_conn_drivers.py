@@ -42,6 +42,17 @@ class Drivers(unittest.TestCase):
         issue, = self.check(gap, {}, warn_partial=True)
         self.assertEqual((issue["type"], issue["port"], issue["severity"]), ("UNDRIVEN_INPUT", "top.v.data", "ERROR"))
 
+    def test_wrapped_case_drivers(self):
+        rtl = (Path(__file__).parent / "conn/paired/guarded_cases.sv").read_text()
+        for combined in (False, True):
+            self.check(rtl, {"top.clash": [(2, 3)]}, combined=combined)
+        for default in ("", "default: q = 'z;", "default: q = 'x;", "default: if (sel[0]) q = d;"):
+            with self.subTest(default=default):
+                self.check(rtl.replace("default: q = ~d;", default), {})
+        self.check(rtl.replace("q = 4'd0;", "q = 4'bz;"), {})
+        self.check(rtl.replace("b, clash[4:7]", "4'bz, clash[4:7]"), {})
+        self.check(rtl.replace("b, clash[4:7]", "b, "), {})
+
     def test_ignore_nc_only_excludes_ports(self):
         rtl = """module tx(input wire a, b, output wire unused);
             assign unused = a;

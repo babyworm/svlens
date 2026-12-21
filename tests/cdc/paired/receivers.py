@@ -80,6 +80,19 @@ class Receivers(PairedCDC):
                 self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, [])
                 self.assertEqual(self.ports["top.local_o"]["driver_aliases"][0], "top.west.cell_a.level")
 
+        # A constant driver can overlap the selected lane without contributing
+        # a second FF to the traversal. A writer on a disjoint bit is harmless.
+        for extra in ("assign bundle = 2'b00;", "assign bundle[0] = mark;", "assign bundle[1] = mark;"):
+            with self.subTest(extra=extra):
+                rtl = ("wire tap; relay east(ca,kill,captured,tap); wire [1:0] bundle; "
+                       "assign bundle = {mark,tap}; assign far_o = bundle[0]; " + extra)
+                changed = self.run_case(name, [("relay east(ca,kill,captured,far_o);", rtl)])
+                aliases = ["far_o"] if "bundle[1]" in extra else []
+                self.assertEqual("driver_aliases" in self.ports["top.far_o"], bool(aliases))
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, aliases)
+                self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
+                                     ["captured", *EAST, *WEST], [*aliases, "local_o"])
+
         # A second procedural writer can have the same FF path as the first.
         self.run_case(name, [("logic early;", "logic early; always @(posedge ck) level <= src;"),
                              ("always_ff @(posedge ck", "always @(posedge ck")])

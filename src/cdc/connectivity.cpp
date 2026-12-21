@@ -1577,6 +1577,7 @@ struct Feed {
     std::vector<Origin> origins;
     std::vector<FFNode*> flops;
     bool logic = false;
+    bool ambiguous_driver = false;
 
     // Only completed entries in the bit-tracing memo can lend their
     // storage. They are immutable and live until the walk finishes.
@@ -1627,6 +1628,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
     assert(!into.shared);
     into.incomplete |= from.incomplete;
     into.logic |= from.logic;
+    into.ambiguous_driver |= from.ambiguous_driver;
     const auto& routes = from.routes();
     // A pathological expression can produce a Cartesian product of slices.
     // Bound only supplemental bit evidence, never the regular FF graph.
@@ -2069,6 +2071,7 @@ private:
         if (stack.empty()) {
             into.incomplete = cached.incomplete;
             into.logic = cached.logic;
+            into.ambiguous_driver = cached.ambiguous_driver;
             into.shared = &cached.routes();
             return;
         }
@@ -2197,6 +2200,10 @@ private:
         // assigns and combinational writes.
         if (const auto drivers = facts.drivers.find(&symbol); drivers != facts.drivers.end()) {
             const auto active = driversOf(drivers->second, facts.driver_index.at(&symbol), bits);
+            // Even a constant driver can contend with a scalar alias without
+            // leaving a second FF origin. Check only drivers of the bits read.
+            if (tracing() && active.size() > 1)
+                task.feed.ambiguous_driver = true;
             for (const auto* driver : active) {
                 if (!driver->flop_path.empty()) {
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
@@ -2645,7 +2652,8 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             const auto from = walk.trace(frame, {symbol, {}, {0, port.width}});
             if (from.incomplete)
                 g_extended->incomplete.insert(port.path);
-            if (!parents.empty() && port.width == 1 && !from.incomplete && from.routes().size() == 1) {
+            if (!parents.empty() && port.width == 1 && !from.incomplete && !from.ambiguous_driver &&
+                from.routes().size() == 1) {
                 const auto& route = from.routes().front();
                 if (route.ff && route.ff->width == 1 && route.positional && !route.control && !route.repeated &&
                     !route.inactive && route.operation.empty() && clocks->declaredReset(*route.ff)) {

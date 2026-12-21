@@ -90,6 +90,14 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
         std::unordered_map<std::string, const PortInfo*> ports;
         for (const auto& port : graph.allPorts)
             ports.emplace(port.fullPath(), &port);
+        // A connected input with no peer edge may be bound to a complex
+        // expression. It cannot establish absence of a forbidden path.
+        std::unordered_map<std::string, const Connection*> incoming;
+        for (const auto& edge : graph.connections) {
+            auto [it, added] = incoming.emplace(edge.dest.fullPath(), &edge);
+            if (!added)
+                it->second = nullptr;
+        }
         for (const auto& rule : paths_) {
             auto fail = [&](const std::string& why) {
                 throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
@@ -105,18 +113,19 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             const auto* from = endpoint(rule.from, ArgumentDirection::Out);
             endpoint(rule.to, ArgumentDirection::In);
             const Connection* match = nullptr;
-            bool unknown = false;
-            for (const auto& conn : graph.connections) {
-                if (conn.source.fullPath() != rule.from || conn.dest.fullPath() != rule.to)
-                    continue;
-                if (conn.kind == ConnectionKind::Direct) {
-                    match = &conn;
-                    break;
-                }
-                unknown = true;
+            auto uncertain = [&]() { fail("uncertain path " + rule.from + " -> " + rule.to); };
+            if (const auto it = incoming.find(rule.to); it != incoming.end()) {
+                const auto* edge = it->second;
+                if (!edge || edge->kind != ConnectionKind::Direct || edge->narrowing || edge->extendedFrom ||
+                    !edge->source.width || edge->source.width != edge->dest.width ||
+                    (edge->sourceBits && edge->sourceBits->width() != edge->source.width) ||
+                    (edge->destBits && edge->destBits->width() != edge->dest.width))
+                    uncertain();
+                if (edge->source.fullPath() == rule.from)
+                    match = edge;
+            } else if (graph.connectedPorts.contains(rule.to) && !graph.tieOffPorts.contains(rule.to)) {
+                uncertain();
             }
-            if (!match && unknown)
-                fail("uncertain path " + rule.from + " -> " + rule.to);
             if (rule.required == bool(match))
                 continue;
             Issue issue;

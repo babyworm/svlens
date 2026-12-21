@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <map>
 #include <regex>
 #include <string_view>
 #include <utility>
@@ -160,6 +161,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
     // Only an explicit domain can group distinct physical clocks. Never
     // turn a partially parsed clock declaration into a CDC exemption.
     std::unordered_set<std::string> targets, tags, names;
+    std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
@@ -246,7 +248,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 for (size_t i = 1; i < 5; i += 2) {
                     auto name = unquote(words[i + 1]);
                     if (!name.starts_with(top + ".") || !std::regex_match(name, literal) ||
-                        name.find('[') != std::string::npos)
+                        name.find_first_of("[$") != std::string::npos)
                         break;
                     if (words[i] == "-from" && rule.from.empty())
                         rule.from = name;
@@ -256,6 +258,11 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             }
             if (rule.from.empty() || rule.to.empty()) {
                 fail("expected " + words[0] + " -from <literal instance port> -to <literal instance port>");
+                break;
+            }
+            const auto [it, added] = pathRules.emplace(std::pair{rule.from, rule.to}, rule.required);
+            if (!added) {
+                fail(it->second == rule.required ? "duplicate path constraint" : "conflicting path constraints");
                 break;
             }
             result.paths.push_back(std::move(rule));

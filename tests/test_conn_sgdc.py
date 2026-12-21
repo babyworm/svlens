@@ -52,6 +52,36 @@ class SgdcPaths(unittest.TestCase):
                 source = "u0" if i["type"] == "EXPECT_MISSING" else "u1"
                 self.assertIn(f"top.{source}.o -> top.r1.i", i["detail"])
 
+    def test_reject_ambiguous_paths(self):
+        for command in ("require_path", "illegal_path"):
+            for expr in ("~x", "x & w", "clk ? x : w"):
+                with self.subTest(command=command, expr=expr):
+                    self.check(f"{command} -from top.u0.o -to top.r0.i",
+                               rtl=RTL.replace("r0(x,y)", f"r0({expr},y)"), error="uncertain path")
+
+    def test_invalid_paths(self):
+        rule = "require_path -from top.u0.o -to top.r0.i"
+        for text, error in (
+            ("", "no require_path"), (CLOCKS, "no require_path"),
+            ("current_design other\n" + rule, "current_design"),
+            ("typo_path -from a -to b\n" + rule, "unsupported SGDC command"),
+            ("clock -name top.clk -period invalid\n" + rule, "clock period"),
+            (rule.replace("u0", "no_such"), "no_such"),
+            (rule.replace("r0.i", "r0.o"), "wrong direction"),
+            (rule.replace("u0.o", "u0.i"), "wrong direction"),
+            (rule.replace("u0.o", "y"), "unsupported instance port"),
+            (rule + "\n" + rule, "duplicate"),
+            (rule + "\n" + rule.replace("require_path", "illegal_path"), "conflicting"),
+        ):
+            with self.subTest(text=text):
+                self.check(text, error=error)
+        for invalid in ("-from top.u0.o", "-from top.u0.o -from top.r0.i", "-to top.u0.o -to top.r0.i",
+                        "-from top.u*.o -to top.r0.i", "-from top.u0.o[0] -to top.r0.i",
+                        "-from top.u0.o -to top.r0.i -through top.mid", "-from $src -to top.r0.i"):
+            self.check("current_design top\nrequire_path " + invalid, error="line 2")
+        self.check(SGDC, combined=True, error="no SGDC clock declarations")
+        self.assertEqual(self.check('require_path -to "top.r0.i" ' + chr(92) + '\n  -from top.u0.o ;# ok'), [])
+
     def test_wired_controls(self):
         spec = "require_path -from top.u0.o -to top.r0.i; illegal_path -from top.u1.o -to top.r0.i"
         self.assertEqual(self.check(spec), [])

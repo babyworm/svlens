@@ -145,3 +145,34 @@ if __name__ == "__main__":
     assert {r["port"]: r["undriven_bits"] for r in run(both, flag)} == {
         **expected, "top.b": [{"low": 4, "high": 7}]}
     assert [r["port"] for r in run(split.replace("a[7:4]", "a[3:0]"), flag)] == ["top.second.d"]
+
+    # A child can write a single bit or read a fixed slice through an
+    # expression without supplying any of the other observed bits.
+    side = """module sink(input wire [3:0] p, output wire y); assign y = ^p; endmodule
+        module top(input wire [7:0] d, output wire y, obs);
+        wire [8:0] x;
+        assign x[3:0] = d[3:0];
+        assign obs = ^x[8:4];
+        sink u(x[3:0], y);
+        endmodule"""
+    for operand, writer, low in (("x[3:0]", "sink k(d[3:0], x[4]);", 5),
+                                 ("unsigned'(x[3:0])", "", 4), ("x[3:0] ^ 4'b0", "", 4)):
+        rtl = side.replace("sink u(x[3:0]", f"{writer} sink u({operand}")
+        assert run(rtl) == []
+        for result in (run(rtl, flag), run(rtl, "--conn-check-undriven-nets", combined=True)):
+            assert [(i["type"], i["port"], i["undriven_bits"]) for i in result] == [
+                ("UNDRIVEN_NET", "top.x", [{"low": low, "high": 8}])], result
+        assert run(rtl.replace("assign obs", f"assign x[8:{low}] = d[{8-low}:0]; assign obs"), flag) == []
+
+    for opaque in ("wire tap; alias tap = x[4];", "pullup p(x[4]);", "bus b(x[4]);"):
+        rtl = "module bus(inout wire p); endmodule\n" + side.replace("assign obs", opaque + " assign obs")
+        assert not any(i["type"] == "UNDRIVEN_NET" for i in run(rtl, flag)), opaque
+
+    # Competing writers on one lane must neither hide other holes nor
+    # turn the overlapping lane into a hole.
+    conflict = side.replace("sink u(", "sink k(d[3:0], x[4]); assign x[4] = d[0]; sink u(")
+    items = run(conflict, flag)
+    assert sorted(i["type"] for i in items) == ["MULTIPLE_DRIVERS", "UNDRIVEN_NET"], items
+    assert next(i["undriven_bits"] for i in items if i["type"] == "UNDRIVEN_NET") == [{"low": 5, "high": 8}]
+    assert next(i["driver_overlap"] for i in items if i["type"] == "MULTIPLE_DRIVERS") == [{"low": 4, "high": 4}]
+    assert [i["type"] for i in run(conflict.replace("x[4] = d[0]", "x[8:4] = d[4:0]"), flag)] == ["MULTIPLE_DRIVERS"]

@@ -3797,26 +3797,20 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 ++writers[bit];
         }
     };
-    // A child binding has its own input diagnostic. Aliases, primitives
-    // and unresolved instances may also provide drivers outside this scan.
-    // A fixed input slice consumes only its own lanes. Keep disjoint
-    // local reads eligible, even on a partially bound wire.
-    std::unordered_set<const Expression*> slicedLoads;
-    if (!localReads_.empty()) {
-        for (const auto& load : rangeBindings_) {
-            if (load.isDriver || !load.actual || load.kind != ConnectionKind::Direct ||
-                !localReads_.contains(namedBaseSymbol(*load.actual)) || !directSelectedRange(*load.actual))
-                continue;
-            if (auto* part = load.actual->as_if<RangeSelectExpression>())
-                slicedLoads.insert(&part->value());
-            if (auto* bit = load.actual->as_if<ElementSelectExpression>())
-                slicedLoads.insert(&bit->value());
-        }
-    }
-    auto exclude = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
-        if (!slicedLoads.contains(&ref))
-            localReads_.erase(&ref.symbol);
-    });
+    // Only ordinary child ports can be limited to fixed lanes. An alias,
+    // primitive, ref or inout connection may supply an unmodeled driver.
+    auto excludeWire = [&](auto&, const ValueExpressionBase& ref) { localReads_.erase(&ref.symbol); };
+    auto exclude = makeVisitor(excludeWire);
+    auto childInput = makeVisitor(
+        excludeWire, [&](auto&, const CallExpression& call) { call.visit(exclude); },
+        [&](auto& v, const RangeSelectExpression& part) {
+            if (part.value().kind != ExpressionKind::NamedValue || !directSelectedRange(part))
+                v.visitDefault(part);
+        },
+        [&](auto& v, const ElementSelectExpression& bit) {
+            if (bit.value().kind != ExpressionKind::NamedValue || !directSelectedRange(bit))
+                v.visitDefault(bit);
+        });
     // A register supplies evidence only if both arms unconditionally
     // write it. Multiple updates or a missing branch are inconclusive.
     using Registers = std::unordered_set<const Symbol*>;
@@ -3852,8 +3846,25 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 v.visitDefault(block);
         },
         [&](auto& v, const InstanceSymbol& inst) {
-            if (!localReads_.empty())
-                inst.visitExprs(exclude);
+            if (!localReads_.empty()) {
+                for (const auto* conn : inst.getPortConnections()) {
+                    const auto* expr = conn->getExpression();
+                    if (!expr)
+                        continue;
+                    const auto* port = conn->port.as_if<PortSymbol>();
+                    if (port && port->direction == ArgumentDirection::In) {
+                        expr->visit(childInput);
+                        continue;
+                    }
+                    // The assignment visitor below already counts the exact
+                    // output lvalue as a writer on its own lanes.
+                    const auto* assign = expr->as_if<AssignmentExpression>();
+                    if (port && port->direction == ArgumentDirection::Out && assign &&
+                        directSelectedRange(assign->left()) && !hasNonIdentityConversion(assign->left()))
+                        continue;
+                    expr->visit(exclude);
+                }
+            }
             v.visitDefault(inst);
         },
         [&](auto& v, const NetAliasSymbol& alias) {

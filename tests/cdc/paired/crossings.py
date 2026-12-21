@@ -48,11 +48,18 @@ class Crossings(PairedCDC):
         join = self.hit(rows, "Reset_duplicate", "C", "rst_n", "rs1")
         self.assertEqual(join["dest_domain"], "wr_clk")
         self.assertEqual(join["path"], ["top.rs1"])
-        self.hit(rows, "Ac_cdc01", "V", "ws1", "ws2")
-        # The reference-only wgray site remains unresolved. It launches locally
-        # in the original. Move the receiving bus from rs1 to wgray explicitly.
-        local = [("rs1<=rgray", "rs1<=wbin")]
-        self.sites(self.run_case(name, local), "Reset_duplicate")
+        # A full local copy before the unsafe crossing also exposes parallel
+        # reset pins. Keep the separate incoming bus and the unsafe path visible.
+        for sample in (rows, self.run_case(name, [("wgray<=wgray_n", "wgray<=wbin")])):
+            self.sites(sample, "Reset_duplicate", ("C", "rst_n", "rs1"), ("C", "rst_n", "wgray"))
+            join = self.hit(sample, "Reset_duplicate", "C", "rst_n", "wgray")
+            self.assertEqual((join["dest_domain"], join["path"]), ("wr_clk", ["top.wgray"]))
+            self.hit(sample, "Ac_cdc01", "V", "ws1", "ws2")
+        no_copy = [("ws1<=wgray", "ws1<=wbin")]
+        self.sites(self.run_case(name, no_copy), "Reset_duplicate", ("C", "rst_n", "rs1"))
+        local = [("rs1<=rgray", "rs1<=wbin"), ("rs2<=rs1", "rs2<=wbin")]
+        self.sites(self.run_case(name, local), "Reset_duplicate", ("C", "rst_n", "wgray"))
+        self.sites(self.run_case(name, local + no_copy), "Reset_duplicate")
         moved = self.run_case(name, local + [("wgray<=wgray_n", "wgray<=rgray")])
         self.sites(moved, "Reset_duplicate", ("C", "rst_n", "wgray"))
         join = self.hit(moved, "Reset_duplicate", "C", "rst_n", "wgray")

@@ -647,6 +647,7 @@ struct Fanout {
     Paths receivers;
     std::string localPin;
     Paths syncStarts;
+    std::vector<const FFNode*> localBuses;
     bool parallel = false;
 };
 
@@ -820,8 +821,40 @@ bool inputPair(const ResetGraph& graph, const FFNode& second, const std::unorder
            });
 }
 
-void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes, int requiredStages,
-              const StructuralSummary& summary, std::vector<CrossingReport>& reports) {
+// A clock-local register pair can also release its parallel lanes on
+// different cycles. Require a full copy and exclude feedback or a split
+// first stage. Never infer multiple live lanes from register width alone.
+std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const std::vector<FFEdge>& edges) {
+    std::unordered_set<const FFNode*> starts, driven, otherUses;
+    for (const auto& edge : edges) {
+        const auto* first = edge.source;
+        const auto* second = edge.dest;
+        if (!first || !second || first->width < 2)
+            continue;
+        if (!edge.indexed_write && !edge.bit_mapping_missing &&
+            std::ranges::any_of(edge.bit_routes, [](const BitRoute& lane) {
+                return !lane.control && lane.src_hi - lane.src_lo > 1 && lane.dst_hi - lane.dst_lo > 1;
+            }))
+            driven.insert(second);
+        if (!first->domain || first->domain != second->domain || first == second || !first->nonblocking_copy ||
+            !second->nonblocking_copy || second->copied_from != first || first->drives_event_or_primitive ||
+            !graph.pins.contains(first) || !graph.pins.contains(second) ||
+            graph.pins.at(first) != graph.pins.at(second)) {
+            otherUses.insert(first);
+            continue;
+        }
+        if (!starts.insert(first).second)
+            otherUses.insert(first);
+    }
+    std::erase_if(starts, [&](const FFNode* ff) {
+        return otherUses.contains(ff) || (ff->input_port.empty() && !driven.contains(ff));
+    });
+    return starts;
+}
+
+void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes,
+              const std::vector<FFEdge>& edges, int requiredStages, const StructuralSummary& summary,
+              std::vector<CrossingReport>& reports) {
     std::map<std::tuple<std::string, bool, std::string, Edge>, Fanout> pins;
     std::unordered_map<std::string, Chain> chains;
     std::unordered_set<const FFNode*> stages;
@@ -840,8 +873,9 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
     }
 
     std::unordered_map<std::string, bool> firstStages;
-    std::unordered_set<const FFNode*> protectedStages;
+    std::unordered_set<const FFNode*> protectedStages, localBuses;
     if (!graph.clocks.sgdc_resets.empty()) {
+        localBuses = localBusPairs(graph, edges);
         for (const auto& c : reports)
             if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
                 c.relationship == "asynchronous")
@@ -880,6 +914,9 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             if (auto it = firstStages.find(node->hier_path); it != firstStages.end()) {
                 group.syncStarts.push_back(node->hier_path);
                 group.parallel |= it->second;
+            } else if (localBuses.contains(node.get()) && !localBuses.contains(node->copied_from)) {
+                // A third stage continues an existing chain.
+                group.localBuses.push_back(node.get());
             }
         }
     }
@@ -926,6 +963,14 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                 hit.path = group.receivers;
                 hit.rationale = prefix + "The declared reset reaches multiple clock domains without a proven "
                                          "synchronized release for these receivers.";
+                // Preserve the separate evidence for incoming CDC chains.
+                for (const auto* bus : group.localBuses) {
+                    auto& duplicate = report(reports, "Reset_duplicate", pin.path, *bus, nullptr,
+                                             prefix + "Parallel lanes feed a same-clock register copy and may "
+                                                      "leave reset on different cycles.",
+                                             "Check simultaneous release across the receiving lanes.");
+                    duplicate.path = {bus->hier_path};
+                }
             }
             if (group.syncStarts.size() > 1 || group.parallel) {
                 const auto* first = graph.flop(group.syncStarts.front());
@@ -1065,7 +1110,7 @@ void appendResetRules(Compilation& compilation, const ClockDatabase& clocks,
                       int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary) {
     const ResetGraph graph(compilation, clocks, nodes);
     crossings(graph, edges, reports, summary);
-    releases(graph, nodes, requiredStages, summary, reports);
+    releases(graph, nodes, edges, requiredStages, summary, reports);
 }
 
 } // namespace sv_cdccheck

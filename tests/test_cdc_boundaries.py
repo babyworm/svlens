@@ -303,8 +303,35 @@ assign y=last;
         self.assertEqual(duplicate["path"], ["top.first"])
         self.assertEqual(duplicate["category"], "CAUTION")
         self.assertTrue([r for r in rows if r["dest"] == "top.first" and r["rule"] == "Ac_cdc04"])
+        longer = body.replace("first, last;", "first, middle, last;")
+        longer = longer.replace("last<=0;", "middle<=0; last<=0;")
+        longer = longer.replace("last<=first;", "middle<=first; last<=middle;")
+        self.assertEqual([r["path"] for r in self.sgdc_rows(longer) if r["rule"] == "Reset_duplicate"],
+                         [["top.first"]])
         for args in ({"same": True}, {"extended": False}, {"reset": False}):
             self.assertFalse([c for c in self.sgdc_rows(body, **args) if c["rule"] == "Reset_duplicate"])
+
+    def test_sgdc_parallel_reset_on_independent_input_pairs(self):
+        body = """
+logic [3:0] a, b, left, right;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) begin a<=0; left<=0; end else begin a<=d; left<=a; end
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin b<=0; right<=0; end else begin b<=d; right<=b; end
+assign y={^left,^right};
+"""
+        def pairs(rtl, **opts):
+            return [(r["dest_domain"], r["path"]) for r in self.sgdc_rows(rtl, **opts)
+                    if r["rule"] == "Reset_duplicate"]
+
+        a = ("clk_a", ["top.a"])
+        self.assertCountEqual(pairs(body), [a, ("clk_b", ["top.b"])])
+        for opts in ({"same": True}, {"reset": False}, {"extended": False}):
+            self.assertFalse(pairs(body, **opts))
+        self.assertFalse([c for c in self.report(body)["crossings"] if c["rule"] == "Reset_duplicate"])
+        self.assertEqual(pairs(body.replace("b<=d", "b<={3'b0,d[0]}")), [a])
+        for expr in ("right<=d", "right<={3'b0,b[0]}", "if(d[0]) right<=b"):
+            self.assertEqual(pairs(body.replace("right<=b", expr)), [a])
 
     def test_sgdc_gray_bus_keeps_encoding_evidence_and_skew_review(self):
         body = """

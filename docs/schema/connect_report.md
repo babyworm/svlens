@@ -71,6 +71,13 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   finding. Shrinking a gap alone does not fail `--fail-on-diff`. For older
   reports, svlens reads recognized ranges from `detail` and otherwise
   falls back to matching by issue identity.
+- optional `undriven_origins` gives upstream local wire evidence for
+  `UNDRIVEN_INPUT`. Each entry names a hierarchical `signal` and lists
+  inclusive `bits` ranges with `low` and `high` relative to that wire's
+  right bound. For example, a copy of `a[7:4]` into a four-bit input may
+  show wire ordinals 6–7 and input ordinals 2–3. Only proven origins are
+  included. Evidence can be partial and does not affect issue counts,
+  severity or diff identity.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
 - optional `port_widths` (provisional) lists the implicit port conversions

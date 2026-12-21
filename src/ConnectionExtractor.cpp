@@ -3525,8 +3525,13 @@ void ConnectionExtractor::findDriverConflicts() {
 // Check the declaration itself before calling an input bit undriven.
 void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top) {
     using namespace slang::ast;
+    struct Origin {
+        const Symbol* wire = nullptr;
+        uint32_t ordinal = 0;
+    };
     struct Coverage {
         int64_t right;
+        std::vector<Origin> origins;
         std::vector<uint8_t> writers; // zero, one, or multiple possible writers
         std::vector<const BitFlowLink*> copies;
         bool queued = false;
@@ -3676,9 +3681,22 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             pending.push_back(&coverage);
         }
     };
-    for (auto& [_, coverage] : driven) {
-        if (std::find(coverage.writers.begin(), coverage.writers.end(), 0) != coverage.writers.end())
-            enqueue(coverage);
+    for (auto& [symbol, coverage] : driven) {
+        if (std::find(coverage.writers.begin(), coverage.writers.end(), 0) == coverage.writers.end())
+            continue;
+        enqueue(coverage);
+        // Only original holes identify a local wire. A later gap through an
+        // uncertain selection must never become an origin in its own right.
+        if (symbol->kind != SymbolKind::Net)
+            continue;
+        const auto& net = symbol->as<NetSymbol>();
+        if (net.netType.netKind != NetType::Wire || net.getFirstPortBackref() || !net.getType().isSimpleBitVector())
+            continue;
+        coverage.origins.resize(coverage.writers.size());
+        for (uint32_t bit = 0; bit < coverage.writers.size(); ++bit) {
+            if (!coverage.writers[bit])
+                coverage.origins[bit] = {symbol, bit};
+        }
     }
     while (!pending.empty()) {
         auto& source = *pending.back();
@@ -3712,6 +3730,10 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 if (!source.writers[from + bit] && dest.writers[to + bit] == 1 &&
                     (!link->runtimeRead || !possible.at(&dest)[to + bit])) {
                     dest.writers[to + bit] = 0;
+                    if (!link->approximate && !link->runtimeRead && !source.origins.empty()) {
+                        dest.origins.resize(dest.writers.size());
+                        dest.origins[to + bit] = source.origins[from + bit];
+                    }
                     enqueue(dest);
                 }
             }
@@ -3768,6 +3790,15 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         const auto path = load.port.fullPath();
         auto& ranges = graph_.undrivenBits[path];
         ranges.insert(ranges.end(), missing.begin(), missing.end());
+        const auto& origins = it->second.origins;
+        if (!capture && load.kind == ConnectionKind::Direct && !origins.empty()) {
+            for (uint32_t bit = 0; bit < load.width(); ++bit) {
+                const auto& origin = origins[start + bit];
+                if (origin.wire)
+                    graph_.undrivenOrigins[path][origin.wire->getHierarchicalPath()].push_back(
+                        {origin.ordinal, origin.ordinal});
+            }
+        }
         if (capture)
             graph_.undrivenCaptures.emplace(path, load.port);
     };
@@ -3779,6 +3810,10 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     // Multiple assignments or port operands can contribute adjacent gaps.
     for (auto& [_, ranges] : graph_.undrivenBits)
         mergeBitRanges(ranges);
+    for (auto& [port, wires] : graph_.undrivenOrigins) {
+        for (auto& [wire, ranges] : wires)
+            mergeBitRanges(ranges);
+    }
 }
 
 void ConnectionExtractor::resolveConnections() {

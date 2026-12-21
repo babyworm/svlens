@@ -155,6 +155,18 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
         out << "      ";
         writeBitRanges(out, bits, "undriven_bits");
         out << ",\n";
+        const auto origins = data.graph.undrivenOrigins.find(issue.subject());
+        if (origins != data.graph.undrivenOrigins.end()) {
+            out << "      \"undriven_origins\": [";
+            bool first = true;
+            for (const auto& [wire, ranges] : origins->second) {
+                out << (first ? "" : ", ") << "{\"signal\": \"" << escapeJson(wire) << "\", ";
+                writeBitRanges(out, ranges, "bits");
+                out << "}";
+                first = false;
+            }
+            out << "],\n";
+        }
     }
 
     if (issue.connection.has_value()) {

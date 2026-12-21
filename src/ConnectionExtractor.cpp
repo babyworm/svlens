@@ -1634,6 +1634,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     drivenInputs_.clear();
     netMap_.clear();
     unreadCandidates_.clear();
+    localReads_.clear();
     rangeBindings_.clear();
     selectorTargets_.clear();
     captureInputs_.clear();
@@ -2504,8 +2505,39 @@ bool ConnectionExtractor::definiteDrive(const slang::ast::Expression& value) con
     return definite;
 }
 
+// A direct read or reduction consumes all selected lanes. A conversion,
+// runtime selection or branch might instead discard some or all of them.
+void ConnectionExtractor::recordLocalRead(const slang::ast::Expression& value) {
+    using namespace slang::ast;
+    const auto* read = &value.unwrapImplicitConversions();
+    if (read->kind == ExpressionKind::UnaryOp) {
+        const auto& op = read->as<UnaryExpression>();
+        if (op.op != UnaryOperator::BitwiseXor && op.op != UnaryOperator::BitwiseAnd &&
+            op.op != UnaryOperator::BitwiseOr && op.op != UnaryOperator::BitwiseXnor &&
+            op.op != UnaryOperator::BitwiseNand && op.op != UnaryOperator::BitwiseNor)
+            return;
+        read = &op.operand().unwrapImplicitConversions();
+    }
+    const auto* symbol = namedBaseSymbol(*read);
+    if (!symbol || symbol->kind != SymbolKind::Net || hasNonIdentityConversion(value))
+        return;
+    const auto& net = symbol->as<NetSymbol>();
+    const auto& type = net.getType();
+    if (net.netType.netKind != NetType::Wire || net.getFirstPortBackref() || net.getInitializer() ||
+        net.isConnectedToRefPort() || !type.isSimpleBitVector() || type.getBitWidth() > 4096)
+        return;
+    if (read->kind == ExpressionKind::NamedValue)
+        localReads_[symbol].push_back({0, type.getBitWidth() - 1});
+    else if (const auto selected = directSelectedRange(*read)) {
+        const auto right = type.getFixedRange().right;
+        localReads_[symbol].push_back({std::abs(selected->right - right), std::abs(selected->left - right)});
+    }
+}
+
 void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& target,
                                                   const slang::ast::Expression& value, const std::string& scopePath) {
+    if (recordLocalReads_)
+        recordLocalRead(value);
     // Round 39 US-39B: any continuous assign means this module has
     // combinational logic context -- set flag before early returns.
     has_comb_context_ = true;
@@ -3585,6 +3617,8 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
     }
     for (const auto& load : captureInputs_)
         track(namedBaseSymbol(*load.actual));
+    for (const auto& [wire, reads] : localReads_)
+        track(wire);
     if (driven.empty())
         return;
 
@@ -3651,10 +3685,34 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 ++writers[bit];
         }
     };
+    // A child binding has its own input diagnostic. Aliases, primitives
+    // and unresolved instances may also provide drivers outside this scan.
+    auto exclude = makeVisitor([&](auto&, const ValueExpressionBase& ref) { localReads_.erase(&ref.symbol); });
     auto visitor = makeVisitor(
         [](auto& v, const GenerateBlockSymbol& block) {
             if (!block.isUninstantiated)
                 v.visitDefault(block);
+        },
+        [&](auto& v, const InstanceSymbol& inst) {
+            if (!localReads_.empty())
+                inst.visitExprs(exclude);
+            v.visitDefault(inst);
+        },
+        [&](auto& v, const NetAliasSymbol& alias) {
+            if (!localReads_.empty())
+                alias.visitExprs(exclude);
+            v.visitDefault(alias);
+        },
+        [&](auto& v, const PrimitiveInstanceSymbol& primitive) {
+            if (!localReads_.empty())
+                primitive.visitExprs(exclude);
+            v.visitDefault(primitive);
+        },
+        [&](auto& v, const UninstantiatedDefSymbol& unknown) {
+            if (!localReads_.empty())
+                for (auto* port : unknown.getPortConnections())
+                    port->visit(exclude);
+            v.visitDefault(unknown);
         },
         [&](auto& v, const AssignmentExpression& assignment) {
             write(write, assignment.left());
@@ -3799,6 +3857,10 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         auto& ranges = graph_.undrivenBits[path];
         ranges.insert(ranges.end(), missing.begin(), missing.end());
         const auto& origins = it->second.origins;
+        if (!localReads_.empty() && !origins.empty()) {
+            for (uint32_t bit = 0; bit < load.width(); ++bit)
+                localReads_.erase(origins[start + bit].wire);
+        }
         if (!capture && load.kind == ConnectionKind::Direct && !origins.empty()) {
             for (uint32_t bit = 0; bit < load.width(); ++bit) {
                 const auto& origin = origins[start + bit];
@@ -3814,6 +3876,30 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         check(load, false);
     for (const auto& load : captureInputs_)
         check(load, true);
+
+    // Report only holes present before propagation. A chain of wire
+    // copies must not produce one finding per intermediate declaration.
+    for (auto& [wire, reads] : localReads_) {
+        const auto& coverage = driven.at(wire);
+        if (coverage.origins.empty())
+            continue;
+        mergeBitRanges(reads);
+        std::vector<BitRange> missing;
+        for (const auto& read : reads) {
+            for (auto bit = read.low; bit <= read.high; ++bit) {
+                if (coverage.origins[bit].wire == wire && coverage.origins[bit].ordinal == bit)
+                    missing.push_back({bit, bit});
+            }
+        }
+        if (missing.empty())
+            continue;
+        const auto path = wire->getHierarchicalPath();
+        const auto& net = wire->as<NetSymbol>();
+        PortInfo info{path.substr(0, path.rfind('.')), std::string(net.name),    ArgumentDirection::In,
+                      net.getType().getBitWidth(),     net.getType().isSigned(), net.location};
+        graph_.undrivenNets.emplace(path, info);
+        graph_.undrivenBits.emplace(path, std::move(missing));
+    }
 
     // Multiple assignments or port operands can contribute adjacent gaps.
     for (auto& [_, ranges] : graph_.undrivenBits)

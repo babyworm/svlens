@@ -1,4 +1,4 @@
-"""Only an exact, sole copy can carry a known undriven wire bit to an input."""
+"""Report proven wire holes once, at the receiving input or the local wire."""
 import json
 from pathlib import Path
 import subprocess
@@ -6,20 +6,35 @@ import sys
 import tempfile
 
 
-def run(rtl):
+def run(rtl, *options, combined=False, save=None, added=None):
     with tempfile.TemporaryDirectory() as directory:
         Path(directory, "test.sv").write_text(rtl)
-        cmd = [Path(sys.argv[1]).resolve(), "conn", "test.sv", "--top", "top", "--format", "json", "-o", "out"]
+        mode = "all" if combined else "conn"
+        cmd = [Path(sys.argv[1]).resolve(), mode, "test.sv", "--top", "top", "-o", "out", *options]
+        cmd.extend(["--conn-format" if combined else "--format", "json"])
         result = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=30)
         assert 0 <= result.returncode < 255, result.stderr
-        return json.loads(Path(directory, "out/connect_report.json").read_text())["issues"]
+        path = Path(directory, "out/conn" if combined else "out", "connect_report.json")
+        assert path.exists(), result.stderr
+        doc = json.loads(path.read_text())
+        if save:
+            save.write_text(path.read_text())
+        if added is not None:
+            assert doc["diff"]["counts"]["issues_added"] == added, doc["diff"]
+            assert result.returncode == added, result.stderr
+        elif not combined:
+            assert result.returncode == len(doc["issues"]), result.stderr
+        for risk in doc["analysis"]["risks"]:
+            if risk["type"] == "UNDRIVEN_NET":
+                assert risk["level"] == "MEDIUM", risk
+        return doc["issues"]
 
 
 def origin(name, low, high):
     return [{"signal": "top." + name, "bits": [{"low": low, "high": high}]}]
 
 
-def probe(body):
+def probe(body, *options):
     return run(f"""
         module sink(input wire [3:0] data, output wire [3:0] q);
           assign q = data;
@@ -30,7 +45,7 @@ def probe(body):
           {body}
           sink u(b, q);
         endmodule
-    """)
+    """, *options)
 
 
 if __name__ == "__main__":
@@ -55,3 +70,66 @@ if __name__ == "__main__":
     for body in ("assign b = a[d[1:0] +: 4];", "assign b = a[3:0] ^ 4'h3;"):
         issue, = probe(body)
         assert issue["type"] == "UNDRIVEN_INPUT" and "undriven_origins" not in issue, issue
+
+    local = (Path(__file__).parent / "conn/paired/local_reads.sv").read_text()
+    assert run(local) == []
+    flag = "--check-undriven-nets"
+    for combined in (False, True):
+        hits = run(local, "--conn-check-undriven-nets" if combined else flag, combined=combined)
+        expected = {"top.partial": (4, 7), "top.source": (3, 7), "top.plain": (0, 0), "top.untouched": (0, 7)}
+        assert len(hits) == len(expected) and {i["port"] for i in hits} == expected.keys(), hits
+        for i in hits:
+            assert (i["type"], i["severity"]) == ("UNDRIVEN_NET", "ERROR"), i
+            lo, hi = expected[i["port"]]
+            assert i["undriven_bits"] == [dict(low=lo, high=hi)], i
+
+    fixed = local.replace("endmodule", '''
+        assign partial[7:4] = d[7:4];
+        assign source[7:3] = d[7:3];
+        assign plain = d[0];
+        assign untouched = d;
+    endmodule''')
+    assert run(fixed, flag) == []
+    assert probe(sliced, flag) == probe(sliced)
+    assert probe("assign b = a[3:0]; assign a[3:0] = b;", flag) == []
+    assert run((Path(__file__).parent / "conn/paired/links.sv").read_text(), flag) == issues
+
+    asc = '''module top(input wire [2:0] d, output wire u, v);
+        wire [2:9] w;
+        assign w[6] = d[0];
+        assign u = ^w[4 +: 3];
+        assign v = w[9];
+        endmodule'''
+    item, = run(asc, flag, "--no-check-undriven")
+    assert item["port"] == "top.w" and item["undriven_bits"] == [
+        {"low": 0, "high": 0}, {"low": 4, "high": 5}], item
+    for other in ("wire [2:9] x = '0; alias x = w;", "assign w = 'z;", "pullup p(w[4]);"):
+        assert run(asc.replace("endmodule", other + " endmodule"), flag) == [], other
+    assert run(asc.replace("w[4 +: 3]", "w[d]").replace("w[9]", "w[6]"), flag) == []
+
+    wide = "module top(output wire b); wire [4095:0] w; assign b = ^w; endmodule"
+    item, = run(wide, flag)
+    assert item["undriven_bits"] == [{"low": 0, "high": 4095}], item
+    assert run(wide.replace("4095", "4096"), flag) == []
+
+    # A direct port binding or D input already owns the diagnostic.
+    captured = '''module top(input logic clk, output logic q, output wire t);
+        wire a; wire relay = a; assign t = relay;
+        always_ff @(posedge clk) q <= relay;
+        endmodule'''
+    bound = '''module child(input wire x, output wire u); assign u = x; endmodule
+        module top(output wire t, u); wire a; child c(a,u); assign t = a; endmodule'''
+    for rtl, sink in ((captured, "top.q"), (bound, "top.c.x")):
+        hit, = run(rtl, flag)
+        assert (hit["type"], hit["port"]) == ("UNDRIVEN_INPUT", sink), hit
+        assert run(rtl, flag, "--no-check-undriven") == []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp, "base.json")
+        run(asc, flag, save=base)
+        opts = (flag, "--diff", base, "--fail-on", "none", "--fail-on-diff")
+        run(asc.replace("w[6] =", "w[8] ="), *opts, added=1)
+        run(asc.replace("w[9]", "w[6]"), *opts, added=0)
+        waiver = Path(tmp, "waiver.yaml")
+        waiver.write_text("waivers:\n  - type: UNDRIVEN_NET\n    source: top.w\n    reason: unused probe\n")
+        assert run(asc, flag, "--waiver", waiver) == []

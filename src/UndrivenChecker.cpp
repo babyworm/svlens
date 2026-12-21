@@ -18,13 +18,10 @@ bool isSuppressedOptionalInput(const ConnectionGraph& graph, const PortInfo& por
 
 std::vector<Issue> UndrivenChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
-    std::unordered_set<std::string> drivenDests;
-    for (auto& conn : graph.connections)
-        drivenDests.insert(conn.dest.fullPath());
-
-    auto report = [&](const PortInfo& port, const std::vector<BitRange>* missing, bool capture) {
+    auto report = [&](const PortInfo& port, const std::vector<BitRange>* missing, bool capture,
+                      Issue::Type type = Issue::Type::UNDRIVEN_INPUT) {
         Issue issue;
-        issue.type = Issue::Type::UNDRIVEN_INPUT;
+        issue.type = type;
         issue.severity = Issue::Severity::ERROR;
         issue.port = port;
         if (missing) {
@@ -43,6 +40,16 @@ std::vector<Issue> UndrivenChecker::check(const ConnectionGraph& graph) const {
             issue.detail = fmt::format("{}[{}:0] — no driver (will propagate X)", port.fullPath(), port.width - 1);
         issues.push_back(std::move(issue));
     };
+    if (nets_) {
+        for (const auto& [path, net] : graph.undrivenNets)
+            report(net, &graph.undrivenBits.at(path), false, Issue::Type::UNDRIVEN_NET);
+    }
+    if (!inputs_)
+        return issues;
+
+    std::unordered_set<std::string> drivenDests;
+    for (auto& conn : graph.connections)
+        drivenDests.insert(conn.dest.fullPath());
     for (auto& port : graph.allPorts) {
         if (port.direction != slang::ast::ArgumentDirection::In &&
             port.direction != slang::ast::ArgumentDirection::InOut)

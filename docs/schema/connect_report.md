@@ -39,7 +39,7 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
 
 ## `issues[*]`
 - `type` -- `WIDTH_MISMATCH`, `TYPE_MISMATCH`, `DANGLING_OUTPUT`,
-  `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
+  `MULTIPLE_DRIVERS`, `UNDRIVEN_INPUT`, `UNDRIVEN_NET`, `PROTOCOL_INCOMPLETE`, `CONVENTION`, `EXPECT_MISSING`,
   `EXPECT_FORBIDDEN`, `SYNTH_RISK`, or `UNREAD_OUTPUT`
 - optional `rule_id` -- the rule that reported a `CONVENTION` finding: a
   `--user-rules` checker id, or a built-in convention rule id (see
@@ -47,7 +47,7 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   `CONVENTION` finding has one since v0.4.0.
 - `severity` -- `ERROR`, `WARN`, or `INFO`
 - `port` -- the issue's locator: a hierarchical port path, a register path
-  for an undriven capture input, or
+  for an undriven capture input, a local wire path for `UNDRIVEN_NET`, or
   `<file>:<line>` for source-text findings. Waiver `pattern` / `source`
   entries match this value.
 - `detail` -- for `UNDRIVEN_INPUT` on a connected port or register input, this lists
@@ -62,7 +62,15 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   continuous drivers. The `MULTIPLE_DRIVERS` error names the wire in
   `port`. Offset zero is the declared right bound. Adjacent intervals
   merge into one range within the same finding.
-- optional `undriven_bits` -- for `UNDRIVEN_INPUT` with known ranges, an
+- `UNDRIVEN_NET` is an opt-in error from `conn --check-undriven-nets`
+  or `all --conn-check-undriven-nets`. One finding groups all proven
+  missing bits read from an ordinary local wire of up to 4,096 bits.
+  The checker handles direct reads, constant selects and reductions
+  in continuous assignments, including wire initializers. It skips wires
+  connected to child ports, aliases, primitives or unresolved instances,
+  and origins already identified on a receiving input or register.
+  `--no-check-undriven` controls the input check independently.
+- optional `undriven_bits` -- for `UNDRIVEN_INPUT` or `UNDRIVEN_NET` with known ranges, an
   array of inclusive ordinal intervals such as `[{"low": 4, "high": 7}]`.
   A register input uses the destination register's bit positions. Its
   detail includes `register input`. A partial D input creates no D-to-Q

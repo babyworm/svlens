@@ -154,6 +154,11 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) cons
                 item.reason = "missing protocol signals can cause bus hangs or data corruption";
                 break;
 
+            case Issue::Type::UNDRIVEN_NET:
+                item.level = RiskItem::Level::MEDIUM;
+                item.reason = "an undriven wire can propagate high impedance or unknown data";
+                break;
+
             case Issue::Type::UNDRIVEN_INPUT:
                 item.level = RiskItem::Level::MEDIUM;
                 item.reason = "undriven input will hold an indeterminate value";

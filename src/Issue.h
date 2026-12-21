@@ -36,7 +36,8 @@ struct Issue {
         EXPECT_FORBIDDEN,
         SYNTH_RISK,
         MULTIPLE_DRIVERS,
-        UNREAD_OUTPUT
+        UNREAD_OUTPUT,
+        UNDRIVEN_NET
     };
 
     enum class Severity {
@@ -82,6 +83,8 @@ struct Issue {
             return "TYPE_MISMATCH";
         case Type::DANGLING_OUTPUT:
             return "DANGLING_OUTPUT";
+        case Type::UNDRIVEN_NET:
+            return "UNDRIVEN_NET";
         case Type::UNDRIVEN_INPUT:
             return "UNDRIVEN_INPUT";
         case Type::PROTOCOL_INCOMPLETE:
@@ -106,7 +109,7 @@ struct Issue {
         static const std::vector<std::string> names = {"WIDTH_MISMATCH",   "TYPE_MISMATCH",       "DANGLING_OUTPUT",
                                                        "UNDRIVEN_INPUT",   "PROTOCOL_INCOMPLETE", "CONVENTION",
                                                        "EXPECT_MISSING",   "EXPECT_FORBIDDEN",    "SYNTH_RISK",
-                                                       "MULTIPLE_DRIVERS", "UNREAD_OUTPUT"};
+                                                       "MULTIPLE_DRIVERS", "UNREAD_OUTPUT",       "UNDRIVEN_NET"};
         return names;
     }
 

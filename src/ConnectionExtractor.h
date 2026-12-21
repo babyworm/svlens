@@ -25,6 +25,7 @@ public:
 
     // Fill ConnectionGraph::portDependencies for --trace.
     void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
+    void setRecordLocalReads(bool on) { recordLocalReads_ = on; }
     void setRecordUnreadOutputs(bool on) { recordUnreadOutputs_ = on; }
 
 private:
@@ -66,6 +67,9 @@ private:
     bool definiteDrive(const slang::ast::Expression& value) const;
     std::unordered_set<const slang::ast::Symbol*> drivenInputs_;
     std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
+    bool recordLocalReads_ = false;
+    std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> localReads_;
+    void recordLocalRead(const slang::ast::Expression& value);
     void findUndrivenBits(const slang::ast::InstanceSymbol& top);
 
     static ResolvedExpr resolveExpr(const slang::ast::Expression* expr);

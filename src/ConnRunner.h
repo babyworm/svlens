@@ -40,6 +40,7 @@ struct ConnCliOptions {
     std::string parseError;      // first command-line error; validateConnOptions rejects it
     bool strictWidth = false;
     bool checkUnread = false;
+    bool checkUndrivenNets = false;
 };
 
 void printConnUsage();

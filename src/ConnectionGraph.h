@@ -194,6 +194,7 @@ struct ConnectionGraph {
     std::map<std::string, DriverConflict> driverConflicts;
     // --trace only, keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
+    std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits
     std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges
     // A child port can bind directly to a parent port or local wire with no peer edge.
     struct ActualWidth {

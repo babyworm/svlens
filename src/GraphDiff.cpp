@@ -446,7 +446,7 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
                 issue.ruleId = scalarOr(node, "rule_id", jsonPath, "issues");
                 issue.port = scalarOr(node, "port", jsonPath, "issues");
                 issue.detail = scalarOr(node, "detail", jsonPath, "issues");
-                if (issue.type == "UNDRIVEN_INPUT")
+                if (issue.type == "UNDRIVEN_INPUT" || issue.type == "UNDRIVEN_NET")
                     issue.undrivenBits = readUndrivenBits(node, issue, jsonPath);
                 issue.file = scalarOr(node, "file", jsonPath, "issues");
                 const auto line = scalarOr(node, "line", jsonPath, "issues");

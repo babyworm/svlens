@@ -92,7 +92,7 @@ void writeWaiver(std::ostream& out, const WaiverRef& w) {
 }
 
 std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
-    if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+    if (issue.type != Issue::Type::UNDRIVEN_INPUT && issue.type != Issue::Type::UNDRIVEN_NET)
         return {};
     const auto it = data.graph.undrivenBits.find(issue.subject());
     if (it != data.graph.undrivenBits.end())

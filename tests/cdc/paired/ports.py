@@ -119,6 +119,20 @@ class Ports(PairedCDC):
 
     def test_bus_logic(self):
         self.vector("bus_logic", "[3:0]", "b ^ m")
+        # A whole-bus operation can explain the rejected hop without
+        # implying that every lane has a known value or is synchronized.
+        for name, bounds, op in (("bus_logic", "[3:0]", "^"), ("bus_asc", "[2:5]", "|")):
+            edits = [] if name == "bus_logic" else [("right<=b", "right<=b | m")]
+            with self.subTest(name=name):
+                rows = self.run_case(name, edits)
+                branch = self.hit(rows, "Port_unsync", "V", "p" + bounds, "b")
+                self.assertEqual(branch["path"], ["top.b", "top.right"])
+                self.assertIn(op, branch["rationale"])
+                self.assertEqual(branch["sync_type"], "none")
+                self.assertNotIn("sync_stages", branch)
+        for expr in ("{b[3:2],b[1:0] ^ m[1:0]}", "b + m"):
+            rows = self.run_case("bus_logic", [("b ^ m", expr)])
+            self.assertFalse(self.hit(rows, "Port_unsync", "V", "p[3:0]", "b")["path"])
 
 
 if __name__ == "__main__":

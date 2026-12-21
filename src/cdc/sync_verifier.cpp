@@ -592,6 +592,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 continue;
             // Require a whole-bus operation before the second capture. A
             // missing proof or a partial copy alone does not show mixing.
+            const FFEdge* logic = nullptr;
             if (ff->width > 1 && ff->input_port == source) {
                 const auto fanout = edges_from_.find(ff);
                 if (fanout != edges_from_.end() && std::ranges::any_of(fanout->second, [&](const FFEdge* edge) {
@@ -603,6 +604,18 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                                });
                     }))
                     mixed.push_back(ff);
+                if (fanout != edges_from_.end() && fanout->second.size() == 1) {
+                    const auto* edge = fanout->second.front();
+                    const auto* next = edge->dest;
+                    if (next && next->width == ff->width && sameCaptureDomain(ff->domain, next->domain) &&
+                        !ambiguous_ff_paths_.contains(ff->hier_path) &&
+                        !ambiguous_ff_paths_.contains(next->hier_path) && !edge->reconvergent && !edge->indexed_write &&
+                        !edge->bit_mapping_missing &&
+                        (edge->operation == "^" || edge->operation == "|" || edge->operation == "&") &&
+                        edge->bit_routes.size() == 1 &&
+                        edge->bit_routes.front() == BitRoute{0, ff->width, 0, ff->width, false, true})
+                        logic = edge;
+                }
             }
             auto& hit = boundaries.emplace_back();
             hit.rule = "Port_unsync";
@@ -617,6 +630,11 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                 describeInputSlices(hit, *it->second);
             hit.rationale = "The same input bits reach independent domains. This receiver lacks a proven "
                             "synchronizer with an isolated first stage.";
+            if (logic) {
+                hit.path = {path, logic->dest->hier_path};
+                hit.rationale += " The full-width path to " + logic->dest->hier_path + " includes bitwise " +
+                                 logic->operation + " logic.";
+            }
             hit.recommendation = "[Port_unsync] Check the input timing contract and synchronize this branch.";
         }
         for (const auto* chain : fullChains) {

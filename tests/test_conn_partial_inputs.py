@@ -117,3 +117,18 @@ for value in ("4'd1 / 4'd0", "d[3:0] % 4'd0", "4'd1 / 4'bx", "d[31:28]", "{4{d[1
     gap_case(f"wire [3:0] m, x; assign x={value};", "{m,x}", "ERROR")
 for value in ("d[3:0]", "{4{d[0]}}", "d[3:0] / 4'd2", "d[7:4] & d[3:0]"):
     gap_case(f"wire [3:0] m, x; assign x={value};", "{m,x}", "WARN")
+
+# A replication can be the entire actual. All copies contribute to
+# the input offsets, but one floating source is still one origin.
+repeat = (Path(__file__).parent / "conn/paired/input_repeat.sv").read_text()
+grades = {f"top.{name}.d": "ERROR" if name in "ae" else "WARN" for name in "abef"}
+check(repeat, {k: "ERROR" for k in grades}, enabled=False)
+for combined in (False, True):
+    doc = check(repeat, grades, combined=combined)
+    by_port = {i["port"]: i for i in doc["issues"] if i["type"] == "UNDRIVEN_INPUT"}
+    for name, intervals in {"a": [(0, 7)], "b": [(2, 3), (6, 7)], "e": [(0, 7)], "f": [(0, 1), (4, 5)]}.items():
+        issue = by_port[f"top.{name}.d"]
+        assert issue["undriven_bits"] == [{"low": lo, "high": hi} for lo, hi in intervals], issue
+        assert len(issue["undriven_origins"]) == 1
+        assert len(issue["undriven_origins"][0]["bits"]) == 1
+check(repeat.replace("none, lo;", "none = d, lo;").replace("lo[1:0] = d[1:0]", "lo = d"), {})

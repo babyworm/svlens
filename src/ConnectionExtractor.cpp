@@ -2123,7 +2123,7 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         if (!total)
             return true;
         const auto width = repeat->concat().type->getBitWidth();
-        if (!width || total % width || total > port.width || offset > port.width - total)
+        if (!width || total % width || total > 4096 || total > port.width || offset > port.width - total)
             return false;
         const auto before = bindings.size();
         for (uint32_t bit = 0; bit < total; bit += width) {
@@ -2450,8 +2450,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         }
         if (canBridge) {
             const auto begin = rangeBindings_.size();
-            if ((!packedParts(actual).empty() || !selectors.empty()) && actual.type->getBitWidth() == pinfo.width &&
-                bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
+            const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
+            if ((repeated || !packedParts(actual).empty() || !selectors.empty()) &&
+                actual.type->getBitWidth() == pinfo.width && bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
                     hasKnownPadding(actual))
                     partialInputDrivers_.insert(pinfo.fullPath());

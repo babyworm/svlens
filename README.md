@@ -755,7 +755,8 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - A whole copy such as `assign s = a; assign y = s;` preserves the positions of separately driven slices of `a`, including when `s` is a packed struct. Selecting a field after the copy retains its offset within the original vector.
 - `MULTIPLE_DRIVERS` reports overlapping continuous drivers on an ordinary
   wire. Direct module inputs and known constants can drive all or part of a
-  child output. Opaque aliases cannot establish an active driver. The
+  child output. A single unconditional nonblocking write can also drive
+  a registered output. Opaque aliases cannot establish an active driver. The
   `driver_overlap` ranges distinguish overlapping writes from disjoint
   slices. Explicit tri nets, assignments with X/Z literals, dynamic targets
   and opaque calls stay outside the proof. Use `--no-check-drivers` to

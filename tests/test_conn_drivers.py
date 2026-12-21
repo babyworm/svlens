@@ -11,6 +11,18 @@ RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
 
 
 class Drivers(unittest.TestCase):
+    def test_variable_output_drivers(self):
+        rtl = (Path(__file__).parent / "conn/paired/driven_variables.sv").read_text()
+        # [2:11] declares offset zero on the right. Two independent W415
+        # ranges on that wire are reported together, with a single risk.
+        expected = {"top.comb": [(0, 0)], "top.regout": [(0, 0)], "top.mask": [(0, 0)],
+                    "top.lanes": [(1, 2), (8, 9)]}
+        for combined in (False, True):
+            self.check(rtl, expected, combined=combined)
+        # An unassigned output cannot contribute another known driver.
+        idle = rtl.replace("always_ff @(posedge clk) y <= v;", "").replace("assign y = v;", "")
+        self.check(idle, {k: v for k, v in expected.items() if k in ("top.lanes", "top.mask")})
+
     def test_named_high_impedance(self):
         rtl = """module top(input wire a, b, en, output wire q, z);
             localparam logic OFF=1'bz;

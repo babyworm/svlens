@@ -152,7 +152,8 @@ bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
     return changesRepresentation;
 }
 
-const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt) {
+const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt,
+                                                       bool nonblocking = false) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
     case SK::ExpressionStatement: {
@@ -160,13 +161,13 @@ const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::State
         if (expr.kind != slang::ast::ExpressionKind::Assignment)
             return nullptr;
         const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
-        return assignment.isBlocking() && !assignment.isCompound() && !assignment.isLValueArg() &&
+        return assignment.isNonBlocking() == nonblocking && !assignment.isCompound() && !assignment.isLValueArg() &&
                        !assignment.timingControl
                    ? &assignment
                    : nullptr;
     }
     case SK::Block:
-        return singleAssignment(stmt.as<slang::ast::BlockStatement>().body);
+        return singleAssignment(stmt.as<slang::ast::BlockStatement>().body, nonblocking);
     case SK::List: {
         const slang::ast::Statement* only = nullptr;
         for (const auto* child : stmt.as<slang::ast::StatementList>().list) {
@@ -176,7 +177,7 @@ const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::State
                 return nullptr;
             only = child;
         }
-        return only ? singleAssignment(*only) : nullptr;
+        return only ? singleAssignment(*only, nonblocking) : nullptr;
     }
     default:
         return nullptr;
@@ -2474,7 +2475,8 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& 
     // element-select early-return below).
     collectArrayCombReads(&value);
     if (const auto* net = namedBaseSymbol(target);
-        net && net->kind == slang::ast::SymbolKind::Net && definiteDrive(value)) {
+        net && (net->kind == slang::ast::SymbolKind::Net || net->kind == slang::ast::SymbolKind::Variable) &&
+        definiteDrive(value)) {
         if (auto range = resolveWireRange(target, scopePath, target.type->getBitWidth()))
             recordDrive(net, *range);
     }
@@ -2611,6 +2613,16 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
             // Inspect the D side only. A clocked assignment drives Q even
             // when some bits of the value being sampled have no driver.
             using namespace slang::ast;
+            // A simple registered output is one continuous driver in its parent.
+            // Never count branch writes or reset values as distinct drivers.
+            if (block.getBody().kind == StatementKind::Timed) {
+                const auto& body = block.getBody().as<TimedStatement>().stmt;
+                if (const auto* copy = singleAssignment(body, true); copy && definiteDrive(copy->right())) {
+                    const auto& lhs = copy->left();
+                    if (auto range = resolveWireRange(lhs, scopePath, lhs.type->getBitWidth()))
+                        recordDrive(namedBaseSymbol(lhs), *range);
+                }
+            }
             auto captures =
                 makeVisitor(visitActiveIf, visitActiveCase(block), [&](auto&, const AssignmentExpression& assign) {
                     const auto& target = assign.left();
@@ -3414,11 +3426,16 @@ bool ConnectionExtractor::RangeBinding::implicitExtension() const {
 // Driver ranges are ordinal, counted from the declared right bound.
 void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const WireRange& range) {
     using namespace slang::ast;
-    if (!symbol || symbol->kind != SymbolKind::Net)
+    if (!symbol)
         return;
-    const auto& net = symbol->as<NetSymbol>();
-    const auto& type = net.getType();
-    if (net.netType.netKind != NetType::Wire || !type.isSimpleBitVector() || !type.hasFixedRange())
+    if (symbol->kind == SymbolKind::Variable) {
+        const auto* port = symbol->as<ValueSymbol>().getFirstPortBackref();
+        if (!port || port->port->direction != ArgumentDirection::Out)
+            return;
+    } else if (symbol->kind != SymbolKind::Net || symbol->as<NetSymbol>().netType.netKind != NetType::Wire)
+        return;
+    const auto& type = symbol->as<ValueSymbol>().getType();
+    if (!type.isSimpleBitVector() || !type.hasFixedRange())
         return;
     const auto bounds = type.getFixedRange();
     const auto low = std::abs(range.right - bounds.right);
@@ -3435,7 +3452,7 @@ void ConnectionExtractor::findDriverConflicts() {
         auto it = activeDrives_.find(link.sourceSymbol);
         if (it == activeDrives_.end())
             continue;
-        const auto declared = link.sourceSymbol->as<NetSymbol>().getType().getFixedRange();
+        const auto declared = link.sourceSymbol->as<ValueSymbol>().getType().getFixedRange();
         const auto offset = std::abs(link.source.right - declared.right);
         auto driven = it->second;
         mergeBitRanges(driven);
@@ -3452,7 +3469,7 @@ void ConnectionExtractor::findDriverConflicts() {
         }
     }
     for (auto& [symbol, ranges] : activeDrives_) {
-        if (ranges.size() < 2)
+        if (symbol->kind != SymbolKind::Net || ranges.size() < 2)
             continue;
         std::ranges::sort(ranges, {}, &BitRange::low);
         int64_t end = -1;

@@ -346,6 +346,48 @@ end
                     synced = {(c["source"], c["dest"]) for c in rows if c["sync_type"] == "two_ff"}
                     self.assertEqual(synced, {("top.b", "top.m"), ("top.a", "top.n")})
 
+    def test_packed_mux_preserves_selected_lanes_and_all_controls(self):
+        body = """
+typedef struct packed {logic high, low;} packet_t;
+logic a,b,c,f,choose;
+packet_t p,other,bus;
+logic [1:0] g;
+always_ff @(posedge clk_a) begin
+  a<=d; b<=e; c<=!d; f<=!e; choose<=sel;
+end
+assign p={a,b};
+assign g={c,f};
+assign other={c,f};
+assign bus=EXPR;
+always_ff @(posedge clk_b) q<=bus.FIELD;
+"""
+        for expr, field, expected in (
+            ("choose ? p : g", "low", {"choose", "b", "f"}),
+            ("choose ? p : g", "high", {"choose", "a", "c"}),
+            ("choose ? g : p", "low", {"choose", "b", "f"}),
+            ("{a,choose} ? p : g", "low", {"choose", "a", "b", "f"}),
+            # Preserve conservative reads for other layouts and expressions.
+            ("choose ? p : other", "low", {"choose", "a", "b", "c", "f"}),
+            ("choose ? {b,a} : g", "low", {"choose", "a", "b", "c", "f"}),
+            ("choose ? (p+g) : 2'b0", "high", {"choose", "a", "b", "c", "f"}),
+            ("choose ? $signed(b) : 2'sd0", "high", {"choose", "b"}),
+        ):
+            for extended in (False, True):
+                with self.subTest(expr=expr, field=field, extended=extended):
+                    rtl = body.replace("EXPR", expr).replace("FIELD", field)
+                    rows = self.run_cdc(rtl, extended=extended)
+                    self.assertCountEqual([(r["source"], r["category"]) for r in rows],
+                                          [("top." + s, "VIOLATION") for s in expected])
+
+        # The mux is still logic before a chain, and its select is still asynchronous.
+        chain = body.replace("EXPR", "choose ? p : g").replace("FIELD", "low")
+        chain = chain.replace("q<=bus.low;", "begin first<=bus.low; q<=first; end")
+        for extended in (False, True):
+            rows = self.run_cdc("logic first;" + chain, extended=extended)
+            self.assertCountEqual([(r["source"], r["rule"], r["category"]) for r in rows],
+                                  [("top.choose", "Ac_cdc01", "VIOLATION"),
+                                   ("top.b", "Ac_cdc02", "CAUTION"), ("top.f", "Ac_cdc02", "CAUTION")])
+
     def test_packed_capture_join_requires_distinct_lanes(self):
         for load, joined in (("{1'b0,a^b}", False), ("{a,b}", True)):
             with self.subTest(load=load):

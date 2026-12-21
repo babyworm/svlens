@@ -744,8 +744,8 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
 
 // The signals feeding bits `want` of `expr`'s value. Selects, packed struct
 // members, concatenations, replications and conversions pass bits on
-// unchanged; any other expression reading a signal is logic: it sets
-// `logic` and reads every bit it names. A constant feeds nothing.
+// unchanged. A packed field mux preserves lane positions but still adds logic.
+// Other operations may mix all their inputs. A constant feeds nothing.
 void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<SignalBits>& reads, bool& logic) {
     using EK = slang::ast::ExpressionKind;
     want = intersect(want, {0, widthOf(expr)});
@@ -781,6 +781,26 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
             offset -= widthOf(*operand);
             feedingBits(*operand, shifted(want, -offset), reads, logic);
         }
+        return;
+    }
+    case EK::ConditionalOp: {
+        const auto& mux = expr.as<slang::ast::ConditionalExpression>();
+        const auto width = widthOf(expr);
+        const auto& left = mux.left();
+        const auto& right = mux.right();
+        // Only refine direct field-to-vector mappings without casts or resizing.
+        if (width == kAllBits || (want.lo == 0 && want.hi == width) || left.kind != EK::NamedValue ||
+            right.kind != EK::NamedValue || widthOf(left) != width || widthOf(right) != width)
+            break;
+        if (!(left.type->isStruct() && right.type->isSimpleBitVector()) &&
+            !(right.type->isStruct() && left.type->isSimpleBitVector()))
+            break;
+        // Every selector bit can affect every output lane.
+        for (const auto& condition : mux.conditions)
+            collectReads(*condition.expr, reads);
+        feedingBits(left, want, reads, logic);
+        feedingBits(right, want, reads, logic);
+        logic = true;
         return;
     }
     case EK::Replication:

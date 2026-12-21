@@ -65,6 +65,11 @@ private:
                                     std::vector<std::string> guardKeys = {});
 
     void resolveConnections();
+    using Writes = std::unordered_set<const slang::ast::Symbol*>;
+    Writes guaranteedWrites(const slang::ast::Statement& stmt) const;
+    void recordGuardedOutputs(const slang::ast::Statement& body);
+    Writes guardedOutputs_;
+    void projectOutputDrives();
     void findDriverConflicts();
     bool definiteDrive(const slang::ast::Expression& value) const;
     std::unordered_set<const slang::ast::Symbol*> drivenInputs_;

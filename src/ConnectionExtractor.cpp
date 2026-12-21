@@ -1652,6 +1652,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_ = ConnectionGraph{};
     graph_.topModule = topModule_;
     activeDrives_.clear();
+    guardedOutputs_.clear();
     drivenInputs_.clear();
     partialInputDrivers_.clear();
     netMap_.clear();
@@ -2832,6 +2833,8 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
                     const auto& lhs = copy->left();
                     if (auto range = resolveWireRange(lhs, scopePath, lhs.type->getBitWidth()))
                         recordDrive(namedBaseSymbol(lhs), *range);
+                } else {
+                    recordGuardedOutputs(body);
                 }
             }
             auto captures =
@@ -3655,7 +3658,49 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
         activeDrives_[symbol].push_back({low, high});
 }
 
-void ConnectionExtractor::findDriverConflicts() {
+// A write must reach the same declaration on both sides of every
+// conditional. Multiple updates or a missing branch are inconclusive.
+ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt) const {
+    using namespace slang::ast;
+    if (stmt.kind == StatementKind::Block)
+        return guaranteedWrites(stmt.as<BlockStatement>().body);
+    if (stmt.kind == StatementKind::Conditional) {
+        const auto& branch = stmt.as<ConditionalStatement>();
+        if (!branch.ifFalse)
+            return {};
+        auto yes = guaranteedWrites(branch.ifTrue);
+        const auto no = guaranteedWrites(*branch.ifFalse);
+        std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
+        return yes;
+    }
+    Writes result;
+    auto add = [&](const Statement& leaf) {
+        const auto* copy = singleAssignment(leaf, true);
+        return copy && copy->left().kind == ExpressionKind::NamedValue && definiteDrive(copy->right()) &&
+               result.insert(namedBaseSymbol(copy->left())).second;
+    };
+    if (stmt.kind == StatementKind::List) {
+        for (const auto* child : stmt.as<StatementList>().list)
+            if (!child || !add(*child))
+                return {};
+    } else if (!add(stmt))
+        return {};
+    return result;
+}
+
+void ConnectionExtractor::recordGuardedOutputs(const slang::ast::Statement& body) {
+    using namespace slang::ast;
+    for (const auto* symbol : guaranteedWrites(body)) {
+        if (symbol->kind != SymbolKind::Variable)
+            continue;
+        const auto& variable = symbol->as<ValueSymbol>();
+        const auto* port = variable.getFirstPortBackref();
+        if (port && port->port->direction == ArgumentDirection::Out && variable.getType().isSimpleBitVector())
+            guardedOutputs_.insert(symbol);
+    }
+}
+
+void ConnectionExtractor::projectOutputDrives() {
     using namespace slang::ast;
     // Visit a child's drivers before projecting them onto its parent.
     // The same port still counts as one driver if its internal writes overlap.
@@ -3679,6 +3724,17 @@ void ConnectionExtractor::findDriverConflicts() {
             recordDrive(link.destSymbol, projected);
         }
     }
+}
+
+void ConnectionExtractor::findDriverConflicts() {
+    using namespace slang::ast;
+    // The opt-in partial-input grade must not inherit new conflict evidence.
+    auto previous = checkPartialInputs_ && !guardedOutputs_.empty() ? std::optional{activeDrives_} : std::nullopt;
+    for (const auto* output : guardedOutputs_) {
+        const auto width = output->as<ValueSymbol>().getType().getBitWidth();
+        activeDrives_[output].push_back({0, width - 1});
+    }
+    projectOutputDrives();
     for (auto& [symbol, ranges] : activeDrives_) {
         if (symbol->kind != SymbolKind::Net || ranges.size() < 2)
             continue;
@@ -3698,6 +3754,10 @@ void ConnectionExtractor::findDriverConflicts() {
         PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name),    ArgumentDirection::Out,
                       net.getType().getBitWidth(),     net.getType().isSigned(), net.location};
         graph_.driverConflicts.emplace(path, ConnectionGraph::DriverConflict{port, std::move(overlap)});
+    }
+    if (previous) {
+        activeDrives_ = std::move(*previous);
+        projectOutputDrives();
     }
 }
 
@@ -3840,35 +3900,6 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             if (bit.value().kind != ExpressionKind::NamedValue || !directSelectedRange(bit))
                 v.visitDefault(bit);
         });
-    // A register supplies evidence only if both arms unconditionally
-    // write it. Multiple updates or a missing branch are inconclusive.
-    using Registers = std::unordered_set<const Symbol*>;
-    auto guaranteedWrites = [&](auto&& self, const Statement& stmt) -> Registers {
-        if (stmt.kind == StatementKind::Block)
-            return self(self, stmt.as<BlockStatement>().body);
-        if (stmt.kind == StatementKind::Conditional) {
-            const auto& branch = stmt.as<ConditionalStatement>();
-            if (!branch.ifFalse)
-                return {};
-            auto yes = self(self, branch.ifTrue);
-            const auto no = self(self, *branch.ifFalse);
-            std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
-            return yes;
-        }
-        Registers result;
-        auto add = [&](const Statement& leaf) {
-            const auto* copy = singleAssignment(leaf, true);
-            return copy && copy->left().kind == ExpressionKind::NamedValue && definiteDrive(copy->right()) &&
-                   result.insert(namedBaseSymbol(copy->left())).second;
-        };
-        if (stmt.kind == StatementKind::List) {
-            for (const auto* child : stmt.as<StatementList>().list)
-                if (!child || !add(*child))
-                    return {};
-        } else if (!add(stmt))
-            return {};
-        return result;
-    };
     auto visitor = makeVisitor(
         [](auto& v, const GenerateBlockSymbol& block) {
             if (!block.isUninstantiated)
@@ -3914,7 +3945,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         },
         [&](auto& v, const ProceduralBlockSymbol& block) {
             if (checkPartialInputs_ && block.getBody().kind == StatementKind::Timed) {
-                for (const auto* reg : guaranteedWrites(guaranteedWrites, block.getBody().as<TimedStatement>().stmt)) {
+                for (const auto* reg : guaranteedWrites(block.getBody().as<TimedStatement>().stmt)) {
                     auto it = driven.find(reg);
                     if (it != driven.end())
                         it->second.proven.assign(it->second.writers.size(), true);

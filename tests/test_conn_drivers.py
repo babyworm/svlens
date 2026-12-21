@@ -11,6 +11,17 @@ RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
 
 
 class Drivers(unittest.TestCase):
+    def test_reset_driven_registers(self):
+        rtl = (Path(__file__).parent / "conn/paired/guarded_registers.sv").read_text()
+        for combined in (False, True):
+            self.check(rtl, {"top.shared": [(0, 3)]}, combined=combined)
+            self.check(rtl, {}, combined=combined, disabled=True)
+        self.check(rtl.replace("b, shared", "b, "), {})
+        for update in ("", "else q <= 'z;", "else q <= 'x;", "else begin q <= d; q <= 'z; end"):
+            with self.subTest(update=update):
+                self.check(rtl.replace("else q <= d;", update), {})
+        self.check(rtl.replace("b, shared", "4'bz, shared"), {})
+
     def test_ignore_nc_only_excludes_ports(self):
         rtl = """module tx(input wire a, b, output wire unused);
             assign unused = a;

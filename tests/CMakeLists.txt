@@ -84,7 +84,11 @@ include(Catch)
 # drops the executable bit must not turn into CTest "Permission denied"
 # failures (PR #17 lost 100755 on three scripts that way).
 find_program(BASH_EXECUTABLE bash REQUIRED)
-catch_discover_tests(svlens-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# Release and sanitizer jobs can run the same report test concurrently.
+# Keep their temporary report names in separate build directories.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+catch_discover_tests(svlens-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 add_test(NAME integration_shell
     COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_integration.sh $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

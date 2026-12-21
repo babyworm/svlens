@@ -141,3 +141,103 @@ TEST_CASE("CDC DeclarationManager: a waiver file is named as such", "[cdc][decla
     CHECK(waivers.error().find("this looks like a declaration file -- pass it with --declare, not --waiver") !=
           std::string::npos);
 }
+
+namespace {
+
+const std::string phaseEntry =
+    "  - {id: CLK, kind: divided-clock, source_domain: top.clk, dest_domain: 'top.div[0]', "
+    "source_edge: posedge, dest_edge: negedge, offset_ps: +125, reason: divider, owner: alice, date: 2026-12-21}\n";
+const std::string signalEntry = "  - {id: DATA, kind: async-input, signal: top.d, reason: held}\n";
+
+std::string replaced(std::string entry, const std::string& from, const std::string& to) {
+    return entry.replace(entry.find(from), from.size(), to);
+}
+
+} // namespace
+
+TEST_CASE("CDC DeclarationManager: divided-clock offsets stay out of signal matches", "[cdc][declaration]") {
+    DeclarationManager mgr;
+    const std::string reverse =
+        "  - {id: BACK, kind: divided-clock, source_domain: 'top.div[0]', dest_domain: top.clk, "
+        "source_edge: posedge, dest_edge: negedge, offset_ps: -9223372036854775808, reason: divider}\n";
+    const std::string falling =
+        "  - {id: OTHER, kind: divided-clock, source_domain: top.clk, dest_domain: 'top.div[0]', "
+        "source_edge: negedge, dest_edge: negedge, offset_ps: 0, reason: divider}\n";
+    REQUIRE(mgr.loadString("declarations:\n" + phaseEntry + signalEntry + reverse + falling));
+    const auto& phases = mgr.getClockPhases();
+    REQUIRE(phases.size() == 3);
+    CHECK(phases[0].id == "CLK");
+    CHECK(phases[0].source_domain == "top.clk");
+    CHECK(phases[0].dest_domain == "top.div[0]");
+    CHECK(phases[0].source_edge == "posedge");
+    CHECK(phases[0].dest_edge == "negedge");
+    CHECK(phases[0].offset_ps == 125);
+    CHECK(phases[0].reason == "divider");
+    CHECK(phases[0].owner == "alice");
+    CHECK(phases[0].date == "2026-12-21");
+    CHECK(phases[1].offset_ps == INT64_MIN);
+    CHECK(phases[2].offset_ps == 0);
+    REQUIRE(mgr.getDeclarations().size() == 1);
+    CHECK(mgr.getDeclarations()[0].id == "DATA");
+    CHECK(mgr.findDeclarationIndices("top.d", "top.q") == std::vector<size_t>{0});
+    CHECK(mgr.findDeclarationIndices("top.clk", "top.div[0]").empty());
+    REQUIRE(mgr.loadString("declarations:\n" + replaced(phaseEntry, "+125", "9223372036854775807")));
+    REQUIRE(mgr.getClockPhases().size() == 1);
+    CHECK(mgr.getClockPhases()[0].offset_ps == INT64_MAX);
+    CHECK(mgr.getDeclarations().empty());
+}
+
+TEST_CASE("CDC DeclarationManager: divided-clock fields are strict and disjoint", "[cdc][declaration]") {
+    DeclarationManager mgr;
+    const auto reject = [&](const std::string& entry, const std::string& field) {
+        CAPTURE(entry, field);
+        REQUIRE_FALSE(mgr.loadString("declarations:\n" + entry));
+        CHECK(mgr.error().find(field) != std::string::npos);
+    };
+    for (const auto* offset : {"''", "null", "1.0", "1ps", "1e2", "0x10", "1_000", "' 1'", "'1 '", "+", "-", "+-2",
+                               "--2", "++2", "9223372036854775808", "-9223372036854775809"})
+        reject(replaced(phaseEntry, "+125", offset), "offset_ps");
+    for (const auto* name : {"''", "'a b'", "' a'", "'b '", "'a*'", "'clk?'", "'clk[a-z]'"}) {
+        reject(replaced(phaseEntry, "top.clk", name), "source_domain");
+        reject(replaced(phaseEntry, "'top.div[0]'", name), "dest_domain");
+    }
+    reject(replaced(phaseEntry, "posedge", "rising"), "source_edge");
+    reject(replaced(phaseEntry, "negedge", "POSEDGE"), "dest_edge");
+    for (const std::string key : {"source_edge", "dest_edge", "source_domain", "dest_domain", "offset_ps"}) {
+        const auto start = phaseEntry.find(key + ":");
+        auto missing = phaseEntry;
+        missing.erase(start, missing.find(',', start) - start + 1);
+        reject(missing, key);
+        reject(replaced(signalEntry, "}", ", " + key + ": null}"), key);
+    }
+    for (const std::string key : {"signal", "pattern", "crossing"})
+        reject(replaced(phaseEntry, "}", ", " + key + ": ''}"), key);
+    reject(replaced(phaseEntry, "divider", "''"), "reason");
+    reject(replaced(phaseEntry, "id: CLK, ", ""), "id");
+}
+
+TEST_CASE("CDC DeclarationManager: duplicate keys, ids and clock tuples invalidate the whole load",
+          "[cdc][declaration]") {
+    DeclarationManager mgr;
+    const std::string valid = "declarations:\n" + signalEntry + phaseEntry;
+    const auto duplicate = replaced(replaced(phaseEntry, "CLK", "OTHER"), "+125", "-25");
+    for (const auto& text : {valid + duplicate, valid + "declarations: []\n", replaced(valid, "CLK", "DATA"),
+                             replaced(valid, "id: DATA", "id: Z, id: DATA"),
+                             replaced(valid, "offset_ps: +125", "offset_ps: 0, offset_ps: +125")}) {
+        CAPTURE(text);
+        REQUIRE(mgr.loadString(valid));
+        REQUIRE_FALSE(mgr.loadString(text));
+        CHECK(mgr.error().find("duplicate") != std::string::npos);
+        CHECK(mgr.getDeclarations().empty());
+        CHECK(mgr.getClockPhases().empty());
+    }
+    REQUIRE(mgr.loadString(valid));
+    CHECK_FALSE(mgr.loadString("declarations: []\n---\n" + valid));
+    CHECK(mgr.error().find("single YAML document") != std::string::npos);
+    CHECK(mgr.getDeclarations().empty());
+    CHECK(mgr.getClockPhases().empty());
+    REQUIRE(mgr.loadString(valid));
+    CHECK_FALSE(mgr.loadFile("/nonexistent/declarations.yaml"));
+    CHECK(mgr.getDeclarations().empty());
+    CHECK(mgr.getClockPhases().empty());
+}

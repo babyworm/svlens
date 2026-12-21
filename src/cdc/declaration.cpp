@@ -3,8 +3,12 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <array>
+#include <charconv>
 #include <fstream>
+#include <set>
 #include <sstream>
+#include <string_view>
 #include <unordered_set>
 
 namespace sv_cdccheck {
@@ -27,13 +31,41 @@ std::string entryLabel(size_t index, const std::string& id) {
 }
 
 bool knownKind(const std::string& kind) {
-    return kind == "quasi-static" || kind == "async-input" || kind == "protocol-assumed";
+    return kind == "quasi-static" || kind == "async-input" || kind == "protocol-assumed" || kind == "divided-clock";
+}
+
+bool literalDomain(std::string_view name) {
+    if (name.empty() || name.find_first_of("*?{} \t\r\n\f\v") != std::string_view::npos)
+        return false;
+    // Numeric selects are literal parts of elaborated names, e.g. top.gen[1].clk.
+    for (size_t pos = 0; (pos = name.find_first_of("[]", pos)) != std::string_view::npos; ++pos) {
+        if (pos == 0 || name[pos] != '[')
+            return false;
+        const auto end = name.find_first_not_of("0123456789", pos + 1);
+        if (end == std::string_view::npos || end == pos + 1 || name[end] != ']')
+            return false;
+        pos = end;
+    }
+    return true;
+}
+
+bool parseOffset(std::string_view text, int64_t& offset) {
+    // from_chars accepts a minus but not a plus. Do not allow two signs.
+    if (text.starts_with('+')) {
+        text.remove_prefix(1);
+        if (text.starts_with('-'))
+            return false;
+    }
+    const auto* end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, offset, 10);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
 } // namespace
 
 bool DeclarationManager::loadFile(const std::string& path) {
     declarations_.clear();
+    clock_phases_.clear();
     error_.clear();
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -51,6 +83,7 @@ bool DeclarationManager::loadFile(const std::string& path) {
 
 bool DeclarationManager::loadString(const std::string& yaml_content) {
     declarations_.clear();
+    clock_phases_.clear();
     error_.clear();
     return parseYaml(yaml_content);
 }
@@ -58,7 +91,13 @@ bool DeclarationManager::loadString(const std::string& yaml_content) {
 bool DeclarationManager::parseYaml(const std::string& content) {
     YAML::Node root;
     try {
-        root = YAML::Load(content);
+        const auto documents = YAML::LoadAll(content);
+        if (documents.size() > 1) {
+            error_ = "expected a single YAML document with a 'declarations:' list";
+            return false;
+        }
+        if (!documents.empty())
+            root = documents.front();
     } catch (const YAML::Exception& ex) {
         error_ = "invalid YAML at line " + std::to_string(ex.mark.line + 1) + ": " + ex.msg;
         return false;
@@ -83,6 +122,10 @@ bool DeclarationManager::parseYaml(const std::string& content) {
             return false;
         }
     }
+    if (root.size() > 1) {
+        error_ = "duplicate top-level key 'declarations'";
+        return false;
+    }
     const YAML::Node list = root["declarations"];
     if (!list || list.IsNull())
         return true; // "declarations:" with no entries declares nothing
@@ -92,6 +135,8 @@ bool DeclarationManager::parseYaml(const std::string& content) {
     }
 
     std::vector<DeclarationEntry> parsed;
+    std::vector<ClockPhase> phases;
+    std::set<std::array<std::string, 4>> phaseKeys;
     std::unordered_set<std::string> ids;
     for (size_t index = 0; index < list.size(); ++index) {
         const YAML::Node node = list[index];
@@ -100,11 +145,19 @@ bool DeclarationManager::parseYaml(const std::string& content) {
             return false;
         }
         DeclarationEntry entry;
+        ClockPhase phase;
+        std::string offset;
+        std::unordered_set<std::string> fields;
         if (const auto id = node["id"]; id && id.IsScalar())
             entry.id = trimmed(id.Scalar());
         for (const auto& field : node) {
             const auto key = field.first.as<std::string>("");
+            if (!fields.insert(key).second) {
+                error_ = entryLabel(index, entry.id) + ": duplicate key '" + key + "'";
+                return false;
+            }
             std::string* target = nullptr;
+            bool literal = false;
             if (key == "id")
                 target = &entry.id;
             else if (key == "kind")
@@ -122,14 +175,26 @@ bool DeclarationManager::parseYaml(const std::string& content) {
             else if (key == "date")
                 target = &entry.date;
             else {
-                error_ = entryLabel(index, entry.id) + ": unknown key '" + key +
-                         "' (expected id, kind, signal, crossing, pattern, reason, owner, date)";
-                return false;
+                literal = true;
+                if (key == "source_domain")
+                    target = &phase.source_domain;
+                else if (key == "dest_domain")
+                    target = &phase.dest_domain;
+                else if (key == "source_edge")
+                    target = &phase.source_edge;
+                else if (key == "dest_edge")
+                    target = &phase.dest_edge;
+                else if (key == "offset_ps")
+                    target = &offset;
+                else {
+                    error_ = entryLabel(index, entry.id) + ": unknown key '" + key + "'";
+                    return false;
+                }
             }
             if (field.second.IsNull()) {
                 target->clear();
             } else if (field.second.IsScalar()) {
-                *target = trimmed(field.second.Scalar());
+                *target = literal ? field.second.Scalar() : trimmed(field.second.Scalar());
             } else {
                 error_ = entryLabel(index, entry.id) + ": '" + key + "' must be a single value";
                 return false;
@@ -145,18 +210,57 @@ bool DeclarationManager::parseYaml(const std::string& content) {
         }
         if (entry.kind.empty()) {
             error_ = entryLabel(index, entry.id) +
-                     " has no 'kind' (expected quasi-static, async-input, or protocol-assumed)";
+                     " has no 'kind' (expected quasi-static, async-input, protocol-assumed, or divided-clock)";
             return false;
         }
         if (!knownKind(entry.kind)) {
             error_ = entryLabel(index, entry.id) + ": unknown kind '" + entry.kind +
-                     "' (expected quasi-static, async-input, or protocol-assumed)";
+                     "' (expected quasi-static, async-input, protocol-assumed, or divided-clock)";
             return false;
         }
         if (entry.reason.empty()) {
             error_ = entryLabel(index, entry.id) +
                      " has an empty 'reason'; state the design intent this declaration rests on";
             return false;
+        }
+        if (entry.kind == "divided-clock") {
+            const auto label = entryLabel(index, entry.id);
+            for (const auto* selector : {"signal", "pattern", "crossing"}) {
+                if (fields.contains(selector)) {
+                    error_ = label + ": divided-clock does not allow '" + selector + "'";
+                    return false;
+                }
+            }
+            if (!literalDomain(phase.source_domain) || !literalDomain(phase.dest_domain)) {
+                error_ = label + ": 'source_domain' and 'dest_domain' require exact names without whitespace or globs";
+                return false;
+            }
+            auto validEdge = [](const auto& edge) { return edge == "posedge" || edge == "negedge"; };
+            if (!validEdge(phase.source_edge) || !validEdge(phase.dest_edge)) {
+                error_ = label + ": 'source_edge' and 'dest_edge' must be posedge or negedge";
+                return false;
+            }
+            if (!parseOffset(offset, phase.offset_ps)) {
+                error_ = label + ": 'offset_ps' must be a signed 64-bit decimal integer";
+                return false;
+            }
+            if (!phaseKeys.insert({phase.source_domain, phase.dest_domain, phase.source_edge, phase.dest_edge})
+                     .second) {
+                error_ = label + ": duplicate divided-clock domain and edge pair";
+                return false;
+            }
+            phase.id = std::move(entry.id);
+            phase.reason = std::move(entry.reason);
+            phase.owner = std::move(entry.owner);
+            phase.date = std::move(entry.date);
+            phases.push_back(std::move(phase));
+            continue;
+        }
+        for (const auto* field : {"source_domain", "dest_domain", "source_edge", "dest_edge", "offset_ps"}) {
+            if (fields.contains(field)) {
+                error_ = entryLabel(index, entry.id) + ": '" + field + "' requires kind divided-clock";
+                return false;
+            }
         }
         if (entry.signal.empty() && entry.crossing.empty() && entry.pattern.empty()) {
             error_ = entryLabel(index, entry.id) + " needs a 'signal', a 'crossing', or a 'pattern'";
@@ -170,6 +274,7 @@ bool DeclarationManager::parseYaml(const std::string& content) {
         parsed.push_back(std::move(entry));
     }
     declarations_ = std::move(parsed);
+    clock_phases_ = std::move(phases);
     return true;
 }
 

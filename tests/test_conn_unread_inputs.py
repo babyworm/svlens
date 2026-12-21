@@ -96,3 +96,17 @@ endmodule"""
 check(INDEXED, [])
 check(INDEXED.replace("q[lane]", "q[0]"), ["top.lane"])
 check(INDEXED.replace("alias tap = data[3:2];", "assign tap = 2'b00;"), ["top.data"])
+
+# Default disable expressions are stored on the scope rather than the assertion.
+DISABLE = """module top(input wire clk, rst_n, valid, spare);
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rst_n);
+    assert property (valid);
+endmodule"""
+check(DISABLE, ["top.spare"])
+check(DISABLE.replace("!rst_n", "1'b0"), ["top.rst_n", "top.spare"])
+check(DISABLE.replace("default disable iff (!rst_n);", "").replace("(valid)", "(disable iff (!rst_n) valid)"),
+      ["top.spare"])
+SCOPED = DISABLE.replace("default disable", "if (1) begin : guard default disable").replace("endmodule", "end endmodule")
+check(SCOPED, ["top.spare"])
+check(SCOPED.replace("if (1)", "if (0)"), ["top.rst_n", "top.valid", "top.spare"])

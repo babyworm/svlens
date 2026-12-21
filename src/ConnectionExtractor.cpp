@@ -1711,21 +1711,34 @@ ConnectionGraph ConnectionExtractor::extract() {
         // Only the output's own binding is exempt. Any other reference,
         // including one bit, an alias or a hierarchical tap, disqualifies it.
         using namespace slang::ast;
+        auto input = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+            const auto it = unreadCandidates_.find(&ref.symbol);
+            if (it != unreadCandidates_.end() && !it->second.target)
+                unreadCandidates_.erase(it);
+        });
+        auto visitDisable = [&](const Scope& scope) {
+            // Slang stores default disable iff outside the assertion tree.
+            if (recordUnreadInputs_) {
+                if (const auto* guard = compilation_.getDefaultDisable(scope))
+                    guard->visit(input);
+            }
+        };
         auto visitor = makeVisitor(
-            [](auto& v, const GenerateBlockSymbol& block) {
-                if (!block.isUninstantiated)
+            [&](auto& v, const InstanceBodySymbol& body) {
+                visitDisable(body);
+                v.visitDefault(body);
+            },
+            [&](auto& v, const GenerateBlockSymbol& block) {
+                if (!block.isUninstantiated) {
+                    visitDisable(block);
                     v.visitDefault(block);
+                }
             },
             [&](auto&, const UninstantiatedDefSymbol& unknown) {
                 // Unresolved port expressions are outside the default visitor.
                 // Their direction is unknown, so keep input references conservative.
                 if (!recordUnreadInputs_)
                     return;
-                auto input = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
-                    const auto it = unreadCandidates_.find(&ref.symbol);
-                    if (it != unreadCandidates_.end() && !it->second.target)
-                        unreadCandidates_.erase(it);
-                });
                 for (const auto* port : unknown.getPortConnections())
                     port->visit(input);
 

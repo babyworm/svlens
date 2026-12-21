@@ -2087,14 +2087,12 @@ void ClockTreeAnalyzer::inferRelationships() {
                 ambiguous = true;
             root = candidate;
         };
-        if (const auto it = clock_db_.root_by_path.find(source->origin_signal);
-            it != clock_db_.root_by_path.end())
+        if (const auto it = clock_db_.root_by_path.find(source->origin_signal); it != clock_db_.root_by_path.end())
             consider(it->second);
         for (const auto& net : clock_db_.nets) {
             if (net->source != source.get())
                 continue;
-            if (const auto it = clock_db_.root_by_path.find(net->hier_path);
-                it != clock_db_.root_by_path.end())
+            if (const auto it = clock_db_.root_by_path.find(net->hier_path); it != clock_db_.root_by_path.end())
                 consider(it->second);
         }
         if (!root && knownRoots.contains(source.get()))
@@ -2145,13 +2143,10 @@ void ClockTreeAnalyzer::inferRelationships() {
             auto* rootB = structuralRoot[b];
 
             if (masterRootA && masterRootA == masterRootB && (a->master || b->master)) {
-                clock_db_.relationships.push_back(
-                    {a, b, DomainRelationship::Type::Divided});
-            } else if (rootA && rootA == rootB && !a->is_unsafe_comb_clock &&
-                       !b->is_unsafe_comb_clock) {
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Divided});
+            } else if (rootA && rootA == rootB && !a->is_unsafe_comb_clock && !b->is_unsafe_comb_clock) {
                 // Same structural root → divided/related
-                clock_db_.relationships.push_back(
-                    {a, b, DomainRelationship::Type::Divided, false, true});
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Divided, false, true});
             } else {
                 // Different root sources → assume async
                 clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Asynchronous, false, true});

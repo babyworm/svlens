@@ -9,7 +9,7 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.3"` (see [Versions](#versions))
+- `version` -- report format version, `"1.4"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `source_groups`
@@ -19,6 +19,8 @@ modules in the sources are not reported.
 - `crossings`
 - `unused_waivers` -- waiver-file entries that matched no crossing (always
   present; `[]` when none)
+- `unused_declarations` -- declaration-file entries that matched no eligible
+  asynchronous VIOLATION/CAUTION (always present; `[]` when none)
 
 ## `summary`
 - `violations` -- crossings with category `VIOLATION`
@@ -190,7 +192,10 @@ unresolved; a selected bit does not establish timing or mode safety.
   `CAUTION-REQACK-<n>`). Each series is numbered from 1 in report order,
   without gaps (`--ignore-gated` removes its records after numbering).
   Waived crossings are then renumbered `WAIVED-<n>`; their former id is in
-  `waiver.original_id`.
+  `waiver.original_id`. A declaration-downgraded crossing continues the
+  `INFO-<n>` series after the highest structural INFO id; its former id is
+  in `declaration.original_id`, and the VIOLATION/CAUTION series keeps the
+  gap, as with waiving.
 - `source` -- for `Ac_cdc09` clock-as-data cautions, the resolved hierarchical
   clock-net path when available, rather than an unscoped leaf name. For
   `Ac_cdc05` clock-mux records, the hierarchical clock net driven by the mux;
@@ -382,6 +387,8 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - optional `dest_file`, `dest_line`, `dest_column` -- destination FF
   declaration location when known
 - optional `waiver` -- present only on `WAIVED` crossings; see below
+- optional `declaration` -- present only on INFO crossings downgraded by a
+  `--declare` entry; see below
 - optional `sva_assertion_id` -- emitted only when `--emit-sva` successfully
   writes an assertion for this crossing. It is the first assertion label in
   the generated SVA file (flop-chain (`_<N>ff`) stage transfer takes
@@ -494,6 +501,50 @@ earlier entry already waived it.
 - `pattern` -- empty when the entry used `crossing`
 - `reason`
 - `owner`
+
+
+## `crossings[*].declaration`
+
+Present only on crossings a `--declare` entry downgraded from an
+asynchronous VIOLATION/CAUTION to INFO. The downgrade rests on the
+designer's declared intent, not on structural evidence; the crossing's
+`rationale` reads `declared: <kind> (<id>)` and says so, and its
+`sync_type` is unchanged (a declared crossing with no synchronizer
+still reports `none`). A waiver on the same crossing wins: the crossing
+is then WAIVED and carries no `declaration` object. Divided/related,
+gated, exclusive, reset, port-boundary and single-clock records are
+never downgraded, and an already-INFO crossing is untouched.
+
+- `id` -- the declaration entry's `id`
+- `kind` -- `quasi-static`, `async-input`, or `protocol-assumed`
+- optional `signal` -- the entry's source-signal glob, when given
+- optional `crossing` -- the entry's `crossing` glob, when given
+- optional `pattern` -- the entry's `pattern` glob, when given
+- `reason` -- the entry's `reason`
+- `owner` -- empty when not given
+- `date` -- empty when not given
+- `original_id` -- the crossing's id before downgrading (e.g.
+  `VIOLATION-1`)
+- `original_category` -- the category before downgrading (`VIOLATION`
+  or `CAUTION`)
+
+## `unused_declarations[*]`
+
+Declaration-file entries that matched no eligible asynchronous
+VIOLATION/CAUTION in this run (also warned about on stderr) --
+including an entry whose signal is already synchronized (INFO) or only
+crosses divided clocks. Every entry that matches an eligible crossing
+counts as used, even when an earlier declaration already downgraded it
+or a waiver handled it.
+
+- `declaration_id`
+- `kind`
+- `signal` -- empty when the entry used another selector
+- `crossing` -- empty when the entry used another selector
+- `pattern` -- empty when the entry used another selector
+- `reason`
+- `owner`
+- `date`
 
 ### Recognized `sync_type` values
 - `none` -- no synchronizer recognized
@@ -609,6 +660,11 @@ earlier entry already waived it.
   handshake protocol are not checked
 
 ## Versions
+- `1.4`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.3` by the optional `declaration` crossing key and the
+  `unused_declarations` top-level key; every `1.3` key keeps its
+  meaning, so a `1.3` reader can ignore the new keys. Open asynchronous
+  recommendations also gain conditional `--declare` guidance text.
 - `1.3`, first written by svlens builds after the 0.5.3 release. Differs
   from `1.2` by the `fifo_structure` crossing key; every `1.2` key
   keeps its meaning, so a `1.2` reader can ignore the new key.

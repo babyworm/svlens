@@ -163,8 +163,8 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     addCrossing("CAUTION-004", ViolationCategory::Caution, "top.u_c.q");
 
     auto readReport = [&](bool json) {
-        auto path = fs::temp_directory_path() /
-                    (json ? "svlens_cdc_source_groups.json" : "svlens_cdc_source_groups.md");
+        auto path =
+            fs::temp_directory_path() / (json ? "svlens_cdc_source_groups.json" : "svlens_cdc_source_groups.md");
         ReportGenerator generator(result);
         REQUIRE((json ? generator.generateJSON(path) : generator.generateMarkdown(path)));
         std::ifstream ifs(path);
@@ -175,7 +175,7 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     };
 
     const auto json = readReport(true);
-    CHECK(json.find("\"version\": \"1.3\"") != std::string::npos);
+    CHECK(json.find("\"version\": \"1.4\"") != std::string::npos);
     // Summary and every crossing row are untouched by the folding.
     CHECK(json.find("\"violations\": 2") != std::string::npos);
     CHECK(json.find("\"cautions\": 4") != std::string::npos);
@@ -202,8 +202,7 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     CHECK(md.find("### VIOLATION-002") != std::string::npos);
 }
 
-TEST_CASE("CDC ReportGenerator: findings-by-source table lists the top 20 sources",
-          "[cdc][report][source_groups]") {
+TEST_CASE("CDC ReportGenerator: findings-by-source table lists the top 20 sources", "[cdc][report][source_groups]") {
     auto result = makeCdcResult();
     result.crossings.clear();
     for (int i = 0; i < 25; ++i) {
@@ -341,23 +340,19 @@ TEST_CASE("CDC ReportGenerator: waiver template folds a tight register-bank subt
     // Register bank: 3 sibling sources under top.u_ip.u_reg, 8 open each.
     for (const char* reg : {"cfg0_q", "cfg1_q", "cfg2_q"})
         for (int i = 0; i < 8; ++i)
-            add(ViolationCategory::Violation, std::string("top.u_ip.u_reg.") + reg,
-                "top.u_b.q" + std::to_string(i));
+            add(ViolationCategory::Violation, std::string("top.u_ip.u_reg.") + reg, "top.u_b.q" + std::to_string(i));
     // A few non-open rows from the bank (within the purity bound).
     add(ViolationCategory::Info, "top.u_ip.u_reg.cfg0_q", "top.u_b.sync_q");
     // Same shape directly under a top-level IP: never a subtree suggestion.
     for (const char* reg : {"a_q", "b_q", "c_q"})
         for (int i = 0; i < 8; ++i)
-            add(ViolationCategory::Violation, std::string("top.u_other.") + reg,
-                "top.u_b.r" + std::to_string(i));
+            add(ViolationCategory::Violation, std::string("top.u_other.") + reg, "top.u_b.r" + std::to_string(i));
     // A subtree mostly waiving non-open rows is not suggested either.
     for (const char* reg : {"x_q", "y_q", "z_q"}) {
         for (int i = 0; i < 8; ++i)
-            add(ViolationCategory::Violation, std::string("top.u_mixed.u_reg.") + reg,
-                "top.u_b.s" + std::to_string(i));
+            add(ViolationCategory::Violation, std::string("top.u_mixed.u_reg.") + reg, "top.u_b.s" + std::to_string(i));
         for (int i = 0; i < 8; ++i)
-            add(ViolationCategory::Info, std::string("top.u_mixed.u_reg.") + reg,
-                "top.u_b.t" + std::to_string(i));
+            add(ViolationCategory::Info, std::string("top.u_mixed.u_reg.") + reg, "top.u_b.t" + std::to_string(i));
     }
 
     auto path = fs::temp_directory_path() / ("svlens_waiver_subtree_" + std::to_string(::getpid()) + ".yaml");
@@ -370,8 +365,7 @@ TEST_CASE("CDC ReportGenerator: waiver template folds a tight register-bank subt
     // sources stay per-source groups.
     CHECK(yaml.find("72 open finding(s) in 7 entries") != std::string::npos);
     CHECK(yaml.find("1 of the grouped suggestion(s) fold a whole subtree") != std::string::npos);
-    CHECK(yaml.find("SUGGESTED SUBTREE: 24 open finding(s) from 3 source(s) under this subtree") !=
-          std::string::npos);
+    CHECK(yaml.find("SUGGESTED SUBTREE: 24 open finding(s) from 3 source(s) under this subtree") != std::string::npos);
     CHECK(yaml.find("crossing: \"top.u_ip.u_reg.* -> *\"") != std::string::npos);
     CHECK(yaml.find("Also waives 1 non-open crossing(s) from this subtree: 1 INFO") != std::string::npos);
     CHECK(yaml.find("WARNING: subtree entry") != std::string::npos);

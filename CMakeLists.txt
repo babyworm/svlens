@@ -230,6 +230,7 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/clock_tree.cpp
     src/cdc/clock_yaml_parser.cpp
     src/cdc/connectivity.cpp
+    src/cdc/declaration.cpp
     src/cdc/crossing_detector.cpp
     src/cdc/ff_classifier.cpp
     src/cdc/reconvergence.cpp

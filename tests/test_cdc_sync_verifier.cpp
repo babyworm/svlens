@@ -1171,9 +1171,8 @@ TEST_CASE("CDC SyncVerifier: comb logic on a related-clock CAUTION keeps Ac_cdc0
     report.dest_domain = destDomain;
     report.rule = "Ac_cdc01";
     report.relationship = "divided";
-    report.recommendation =
-        "[Ac_cdc01] Verify timing constraints for related-clock crossing. "
-        "[Ac_cdc08] Fast-to-slow related-clock transfer";
+    report.recommendation = "[Ac_cdc01] Verify timing constraints for related-clock crossing. "
+                            "[Ac_cdc08] Fast-to-slow related-clock transfer";
     std::vector<CrossingReport> crossings{report};
 
     SyncVerifier verifier(crossings, nodes, edges, &db);
@@ -1193,8 +1192,7 @@ TEST_CASE("CDC SyncVerifier: comb logic on a related-clock CAUTION keeps Ac_cdc0
     CHECK(crossing.recommendation.find("before sync FF") == std::string::npos);
 }
 
-TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync",
-          "[cdc][sync][pulse]") {
+TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync", "[cdc][sync][pulse]") {
     // Lock the same-instance baseline: toggle in src domain → 2-FF
     // sync in dst domain → XOR(synced, synced_d1) → registered
     // output FF. The XOR + delayed copy is the textbook pulse sync
@@ -2057,43 +2055,41 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
     std::string function =
         "function automatic logic [2:0] dec2gray(input logic [2:0] v); return (v >> 1) ^ v; endfunction ";
     if (pointerKind == "reflected")
-        function =
-            "function automatic logic [2:0] dec2gray(input logic [2:0] decval);"
-            " logic [2:0] decval_sub; logic [2:0] decval_in; logic unused_msb;"
-            " decval_sub = 3'd4 - {1'b0, decval[1:0]} - 1'b1;"
-            " decval_in = decval[2] ? decval_sub : decval;"
-            " unused_msb = decval_in[2]; decval_in[2] = 1'b0;"
-            " dec2gray = decval_in; dec2gray ^= (decval_in >> 1);"
-            " dec2gray[2] = decval[2]; endfunction ";
+        function = "function automatic logic [2:0] dec2gray(input logic [2:0] decval);"
+                   " logic [2:0] decval_sub; logic [2:0] decval_in; logic unused_msb;"
+                   " decval_sub = 3'd4 - {1'b0, decval[1:0]} - 1'b1;"
+                   " decval_in = decval[2] ? decval_sub : decval;"
+                   " unused_msb = decval_in[2]; decval_in[2] = 1'b0;"
+                   " dec2gray = decval_in; dec2gray ^= (decval_in >> 1);"
+                   " dec2gray[2] = decval[2]; endfunction ";
     else if (pointerKind == "fake")
         function = "function automatic logic [2:0] dec2gray(input logic [2:0] v); return v; endfunction ";
     else if (pointerKind == "global")
-        function =
-            "logic [2:0] gray_mask_q;"
-            "function automatic logic [2:0] dec2gray(input logic [2:0] v);"
-            " return ((v >> 1) ^ v) ^ gray_mask_q; endfunction ";
-    std::string code =
-        "module fifo_mini(input logic clk_wr_i, clk_rd_i, rst_ni, wvalid_i, rready_i,"
-        " input logic [7:0] wdata_i, output logic [7:0] rdata_o, output logic rvalid_o);" +
-        function +
-        "logic [2:0] fifo_wptr_q, fifo_rptr_q;"
-        "logic [7:0] storage [4]; ";
+        function = "logic [2:0] gray_mask_q;"
+                   "function automatic logic [2:0] dec2gray(input logic [2:0] v);"
+                   " return ((v >> 1) ^ v) ^ gray_mask_q; endfunction ";
+    std::string code = "module fifo_mini(input logic clk_wr_i, clk_rd_i, rst_ni, wvalid_i, rready_i,"
+                       " input logic [7:0] wdata_i, output logic [7:0] rdata_o, output logic rvalid_o);" +
+                       function +
+                       "logic [2:0] fifo_wptr_q, fifo_rptr_q;"
+                       "logic [7:0] storage [4]; ";
     if (!binary)
         code += "logic [2:0] fifo_wptr_gray_q, fifo_rptr_gray_q; ";
     if (proven)
         code += "logic [2:0] wbin_next, rbin_next;"
                 "assign wbin_next = fifo_wptr_q + {2'b00, wvalid_i};"
                 "assign rbin_next = fifo_rptr_q + {2'b00, rready_i}; ";
-    auto pointerBlock = [&](const char* clk, const char* ptr, const char* gray, const char* en,
-                            const char* next) {
-        std::string block = std::string("always_ff @(posedge ") + clk + " or negedge rst_ni) begin"
-                            "  if (!rst_ni) begin " + ptr + " <= 3'h0; ";
+    auto pointerBlock = [&](const char* clk, const char* ptr, const char* gray, const char* en, const char* next) {
+        std::string block = std::string("always_ff @(posedge ") + clk +
+                            " or negedge rst_ni) begin"
+                            "  if (!rst_ni) begin " +
+                            ptr + " <= 3'h0; ";
         if (proven)
             block += std::string(gray) + " <= 3'h0; ";
         block += "  end else ";
         if (proven) {
-            block += std::string("begin ") + ptr + " <= " + next + "; " + gray + " <= ((" + next +
-                     " >> 1) ^ " + next + "); end ";
+            block += std::string("begin ") + ptr + " <= " + next + "; " + gray + " <= ((" + next + " >> 1) ^ " + next +
+                     "); end ";
         } else {
             block += std::string("if (") + en + ") " + ptr + " <= " + ptr + " + 3'h1; ";
         }
@@ -2101,9 +2097,8 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
         if (!binary && !proven) {
             // prim_fifo_async keeps the gray pointer in its own always
             // block under the same enable as the binary counter.
-            block += std::string("always_ff @(posedge ") + clk + " or negedge rst_ni) begin" +
-                     "  if (!rst_ni) " + gray + " <= 3'h0;" + "  else if (" + en + ") " + gray +
-                     " <= dec2gray(" + ptr + " + 3'h1); end ";
+            block += std::string("always_ff @(posedge ") + clk + " or negedge rst_ni) begin" + "  if (!rst_ni) " +
+                     gray + " <= 3'h0;" + "  else if (" + en + ") " + gray + " <= dec2gray(" + ptr + " + 3'h1); end ";
         }
         return block;
     };
@@ -2112,20 +2107,26 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
     code += "logic [2:0] fifo_wptr_sync1, fifo_wptr_sync2;"
             "always_ff @(posedge clk_rd_i or negedge rst_ni) begin"
             "  if (!rst_ni) begin fifo_wptr_sync1 <= 3'h0; fifo_wptr_sync2 <= 3'h0; end"
-            "  else begin fifo_wptr_sync1 <= " + wsrc + "; fifo_wptr_sync2 <= fifo_wptr_sync1; end "
+            "  else begin fifo_wptr_sync1 <= " +
+            wsrc +
+            "; fifo_wptr_sync2 <= fifo_wptr_sync1; end "
             "end ";
     if (!oneway)
         code += "logic [2:0] fifo_rptr_sync1, fifo_rptr_sync2;"
                 "always_ff @(posedge clk_wr_i or negedge rst_ni) begin"
                 "  if (!rst_ni) begin fifo_rptr_sync1 <= 3'h0; fifo_rptr_sync2 <= 3'h0; end"
-                "  else begin fifo_rptr_sync1 <= " + rsrc + "; fifo_rptr_sync2 <= fifo_rptr_sync1; end "
+                "  else begin fifo_rptr_sync1 <= " +
+                rsrc +
+                "; fifo_rptr_sync2 <= fifo_rptr_sync1; end "
                 "end ";
     if (pointerKind == "global")
         code += "always_ff @(posedge clk_wr_i or negedge rst_ni)"
                 " if (!rst_ni) gray_mask_q <= 3'h0; else gray_mask_q <= gray_mask_q + 3'h1; ";
     code += "always_ff @(posedge clk_wr_i) if (wvalid_i) storage[fifo_wptr_q[1:0]] <= wdata_i;"
             "assign rdata_o = storage[fifo_rptr_q[1:0]];"
-            "assign rvalid_o = (fifo_wptr_sync2 != " + rsrc + ");"
+            "assign rvalid_o = (fifo_wptr_sync2 != " +
+            rsrc +
+            ");"
             "endmodule "
             "module fifo_top(input logic clk_wr_i, clk_rd_i, clk_c_i, rst_ni, wvalid_i, rready_i,"
             " input logic [7:0] wdata_i, output logic [7:0] q_o, output logic [7:0] q_c_o);"
@@ -2143,8 +2144,7 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
 
 } // namespace
 
-TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep verdicts",
-          "[cdc][fifo][structure]") {
+TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep verdicts", "[cdc][fifo][structure]") {
     auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign("function"), "fifo_top");
     REQUIRE(compiled);
     FullPipeline pipeline;
@@ -2184,8 +2184,7 @@ TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep
         }
 }
 
-TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO",
-          "[cdc][fifo][structure]") {
+TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO", "[cdc][fifo][structure]") {
     for (const std::string kind : {"binary", "oneway"}) {
         INFO(kind);
         auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
@@ -2200,8 +2199,7 @@ TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async F
     }
 }
 
-TEST_CASE("CDC SyncVerifier: structurally proven gray pointers record proven evidence",
-          "[cdc][fifo][structure]") {
+TEST_CASE("CDC SyncVerifier: structurally proven gray pointers record proven evidence", "[cdc][fifo][structure]") {
     // The standard expression, a plain dec2gray function and
     // prim_fifo_async's reflected dec2gray body all prove.
     for (const std::string kind : {"proven", "function", "reflected"}) {
@@ -2222,8 +2220,7 @@ TEST_CASE("CDC SyncVerifier: structurally proven gray pointers record proven evi
     }
 }
 
-TEST_CASE("CDC SyncVerifier: an unproven dec2gray keeps named evidence",
-          "[cdc][fifo][structure]") {
+TEST_CASE("CDC SyncVerifier: an unproven dec2gray keeps named evidence", "[cdc][fifo][structure]") {
     // A function named dec2gray that returns its input is a binary
     // pointer in gray clothing, and one that reads a module signal is
     // not a pure conversion: neither proves. The FIFO structure plus

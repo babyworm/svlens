@@ -1,0 +1,2 @@
+-I tests/cdc/basic
+--declare tests/cdc/basic/125_declared_async_sw_reg_quasi_static.yaml

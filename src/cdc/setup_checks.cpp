@@ -138,8 +138,7 @@ struct Setup {
                              " paths for one directed clock pair.",
                          true);
                 else if (!pairs.contains({mp.from, mp.to}))
-                    note("Setup_constraint", mp.from, mp.to,
-                         "No directed FF crossing matches this multicycle path.");
+                    note("Setup_constraint", mp.from, mp.to, "No directed FF crossing matches this multicycle path.");
             }
             if (sdc.skipped_multicycle_paths)
                 note("Setup_constraint", "SDC", "multicycle path",

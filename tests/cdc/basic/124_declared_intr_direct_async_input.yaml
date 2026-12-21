@@ -1,0 +1,7 @@
+declarations:
+  - id: DECL-INTR-CORE
+    kind: async-input
+    signal: "neg_intr_direct_core_capture.u_intr_hw.gen_flop_intr_output.intr_o"
+    reason: "timer level interrupt is held until serviced and trap entry skew is tolerated"
+    owner: "cdc-team"
+    date: "2026-12-21"

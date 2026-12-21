@@ -190,8 +190,7 @@ TEST_CASE("CdcRunner: invalid max-delay constraint warns and leaves CDC classifi
     CHECK(json.find("\"sdc_max_delay_constraint_ns\": null") != std::string::npos);
 }
 
-TEST_CASE("CdcRunner: multicycle path is reported without downgrading CDC",
-          "[cdc][runner][sdc][multicycle]") {
+TEST_CASE("CdcRunner: multicycle path is reported without downgrading CDC", "[cdc][runner][sdc][multicycle]") {
     connect::CompilationSession session;
     std::vector<std::string> args = {"test", cdcFixture("95_multicycle_missing_sync.sv")};
     REQUIRE(session.compile(args));

@@ -15,6 +15,7 @@
 #include "sv-cdccheck/report_generator.h"
 #include "sv-cdccheck/waiver.h"
 #include "sv-cdccheck/clock_yaml_parser.h"
+#include "sv-cdccheck/declaration.h"
 
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
@@ -25,6 +26,7 @@
 #include <slang/ast/Expression.h>
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -363,8 +365,59 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
 bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
     return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() && sdc.false_paths.empty() &&
            sdc.max_delays.empty() && sdc.multicycle_paths.empty() && sdc.warnings.empty() &&
-           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0 &&
-           sdc.skipped_multicycle_paths == 0;
+           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0 && sdc.skipped_multicycle_paths == 0;
+}
+
+// A declaration (--declare) states intent structure cannot prove, so it
+// applies only where that intent is the missing evidence: an asynchronous
+// VIOLATION/CAUTION. Divided/related crossings stay CAUTION because a
+// quasi-static or protocol declaration does not prove phase, setup or
+// hold; gated, exclusive, reset, port-boundary and single-clock records
+// are likewise outside its scope. INFO crossings are never touched.
+bool declarationEligible(const sv_cdccheck::CrossingReport& c, const sv_cdccheck::ClockDatabase& clockDb) {
+    if (c.category != sv_cdccheck::ViolationCategory::Violation &&
+        c.category != sv_cdccheck::ViolationCategory::Caution)
+        return false;
+    if (!c.relationship.empty())
+        return c.relationship == "asynchronous";
+    if (!c.source_domain || !c.dest_domain)
+        return false;
+    const auto relationship = clockDb.relationshipBetween(c.source_domain, c.dest_domain);
+    return !relationship || *relationship == sv_cdccheck::DomainRelationship::Type::Asynchronous;
+}
+
+// Which declaration kind to name in the guidance on an open asynchronous
+// finding. A name heuristic only: it suggests where to look, it is not
+// evidence that the kind fits, and the guidance is conditional.
+std::string suggestedDeclarationKind(const sv_cdccheck::CrossingReport& c) {
+    std::string text = c.source_signal + " " + c.dest_signal;
+    for (auto& ch : text)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    auto has = [&](const char* token) { return text.find(token) != std::string::npos; };
+    if (has("intr") || has("irq") || has("interrupt"))
+        return "async-input";
+    if (has("u_reg") || has("_reg.") || has("_reg_") || has("reg_q") || has("regbank") || has("otp") ||
+        has("prim_lc") || has("u_lc") || has("_lc_") || has("lc_ctrl") || has("cfg") || has("config"))
+        return "quasi-static";
+    return "protocol-assumed";
+}
+
+void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
+    if (c.recommendation.find("--declare") != std::string::npos)
+        return;
+    const std::string kind = suggestedDeclarationKind(c);
+    const char* intent = kind == "quasi-static"  ? "quasi-static configuration that is stable while it is captured"
+                         : kind == "async-input" ? "asynchronous-input level or protocol that the receiver tolerates"
+                                                 : "protocol assumption that structure cannot prove";
+    std::string guidance = "No structural evidence clears this crossing. If, and only if, this is intentional " +
+                           std::string(intent) + ", declare it as " + kind +
+                           " in a --declare file (with the reason) to downgrade it on that designer "
+                           "declaration; otherwise add or repair the synchronizer (or use a coherent "
+                           "transfer scheme).";
+    if (c.recommendation.empty())
+        c.recommendation = guidance;
+    else
+        c.recommendation += (c.recommendation.ends_with('.') ? " " : ". ") + guidance;
 }
 
 } // namespace
@@ -397,7 +450,8 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
 
     if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) ||
         !rejectDirectoryInput(opts.sgdc ? "--sgdc" : "--sdc", opts.sdcFile) ||
-        !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
+        !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) ||
+        !rejectDirectoryInput("--waiver", opts.waiverFile) || !rejectDirectoryInput("--declare", opts.declareFile))
         return false;
 
     // Emptiness is judged from what the loader read, never by opening the
@@ -453,6 +507,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     // document: a gating input must not silently become "no waivers".
     if (!opts.waiverFile.empty() && !inputs.waivers.loadFile(opts.waiverFile)) {
         std::cerr << "svlens cdc: error: --waiver '" << opts.waiverFile << "': " << inputs.waivers.error() << "\n";
+        return false;
+    }
+    if (!opts.declareFile.empty() && !inputs.declarations.loadFile(opts.declareFile)) {
+        std::cerr << "svlens cdc: error: --declare '" << opts.declareFile << "': " << inputs.declarations.error()
+                  << "\n";
         return false;
     }
     return true;
@@ -689,19 +748,45 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         c.id = series + std::to_string(++idSequence[series]);
     }
 
-    // Apply waivers. A waived crossing keeps its original id and category in
-    // its waiver record and is renumbered WAIVED-n so no report lists it as an
-    // open VIOLATION-n.
+    // Apply waivers and declarations. A waived crossing keeps its original
+    // id and category in its waiver record and is renumbered WAIVED-n so no
+    // report lists it as an open VIOLATION-n. A declaration-downgraded
+    // crossing likewise keeps its original id/category in its declaration
+    // record and continues the INFO-n series, leaving a gap in the
+    // VIOLATION/CAUTION series (as waiving does). A waiver wins over a
+    // declaration on the same crossing; the declaration still counts as
+    // used, so it is not reported stale. Open asynchronous findings that
+    // neither applies to gain conditional --declare guidance.
     const auto& waivers = inputs.waivers.getWaivers();
     if (opts.verbose && !opts.waiverFile.empty())
         std::cout << "  Waivers loaded: " << waivers.size() << "\n";
+    const auto& declarations = inputs.declarations.getDeclarations();
+    if (opts.verbose && !opts.declareFile.empty())
+        std::cout << "  Declarations loaded: " << declarations.size() << "\n";
     std::vector<bool> waiverUsed(waivers.size(), false);
+    std::vector<bool> declarationUsed(declarations.size(), false);
     svlens::InlineWaiver inlineWaiver;
     std::unordered_map<std::string, slang::SourceLocation> ffLocations;
     for (const auto& ff : classifier->getFFNodes())
         ffLocations.emplace(ff->hier_path, ff->location);
     int waivedSequence = 0;
+    int infoSequence = 0;
+    for (const auto& c : crossings) {
+        if (!c.id.starts_with("INFO-"))
+            continue;
+        const auto suffix = c.id.substr(5);
+        if (!suffix.empty() &&
+            std::all_of(suffix.begin(), suffix.end(), [](unsigned char ch) { return std::isdigit(ch); }))
+            infoSequence = std::max(infoSequence, std::stoi(suffix));
+    }
     for (auto& c : crossings) {
+        const bool eligible = declarationEligible(c, clockDb);
+        std::vector<size_t> declarationMatches;
+        if (eligible) {
+            declarationMatches = inputs.declarations.findDeclarationIndices(c.source_signal, c.dest_signal);
+            for (const auto index : declarationMatches)
+                declarationUsed[index] = true;
+        }
         std::optional<sv_cdccheck::WaiverRecord> record;
         // The first matching entry is the one recorded; every other entry
         // that matches is still in use (shadowed, not stale).
@@ -716,13 +801,34 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             record = sv_cdccheck::WaiverRecord{};
             record->inline_comment = true;
         }
-        if (!record)
+        if (record) {
+            record->original_id = c.id;
+            record->original_category = c.category;
+            c.category = sv_cdccheck::ViolationCategory::Waived;
+            c.id = "WAIVED-" + std::to_string(++waivedSequence);
+            c.waiver = std::move(record);
             continue;
-        record->original_id = c.id;
-        record->original_category = c.category;
-        c.category = sv_cdccheck::ViolationCategory::Waived;
-        c.id = "WAIVED-" + std::to_string(++waivedSequence);
-        c.waiver = std::move(record);
+        }
+        if (!declarationMatches.empty()) {
+            const auto& d = declarations[declarationMatches.front()];
+            sv_cdccheck::DeclarationRecord declaration{d.id,     d.kind,  d.signal, d.crossing, d.pattern,
+                                                       d.reason, d.owner, d.date,   c.id,       c.category};
+            c.category = sv_cdccheck::ViolationCategory::Info;
+            c.severity = sv_cdccheck::Severity::Info;
+            c.id = "INFO-" + std::to_string(++infoSequence);
+            c.rationale += (c.rationale.empty() ? "" : " ") + std::string("declared: ") + d.kind + " (" + d.id +
+                           "); downgraded to INFO on the designer's declaration, not on structural evidence. "
+                           "Declaration reason: " +
+                           d.reason;
+            c.recommendation = "Declared " + d.kind + " by " + d.id + ": " + d.reason +
+                               ". This INFO rests on the designer's declaration, not structural evidence; if the "
+                               "assumption does not hold, remove the declaration and add or repair the "
+                               "synchronizer (or use a coherent transfer scheme).";
+            c.declaration = std::move(declaration);
+            continue;
+        }
+        if (eligible)
+            appendDeclarationGuidance(c);
     }
 
     for (size_t i = 0; i < waivers.size(); ++i) {
@@ -734,12 +840,22 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         std::cerr << "svlens cdc: warning: --waiver '" << opts.waiverFile << "': waiver " << w.id
                   << " matched no crossing; remove it or update its crossing/pattern\n";
     }
+    for (size_t i = 0; i < declarations.size(); ++i) {
+        if (declarationUsed[i])
+            continue;
+        const auto& d = declarations[i];
+        result.unused_declarations.push_back(
+            sv_cdccheck::DeclarationRecord{d.id, d.kind, d.signal, d.crossing, d.pattern, d.reason, d.owner, d.date});
+        std::cerr << "svlens cdc: warning: --declare '" << opts.declareFile << "': declaration " << d.id
+                  << " matched no eligible asynchronous VIOLATION/CAUTION crossing; remove it or update its "
+                     "signal/crossing/pattern\n";
+    }
 
     if (opts.ignoreGated) {
         crossings.erase(std::remove_if(crossings.begin(), crossings.end(),
-                        [](const sv_cdccheck::CrossingReport& c) {
-                            return c.severity == sv_cdccheck::Severity::Low;
-                        }),
+                                       [](const sv_cdccheck::CrossingReport& c) {
+                                           return c.severity == sv_cdccheck::Severity::Low;
+                                       }),
                         crossings.end());
     }
 
@@ -806,8 +922,7 @@ void printCdcSummary(const CdcCliOptions& opts,
     // A passing gate with open CAUTIONs must say so: without --strict those
     // findings (comb-before-sync, wide bus, reconvergence, ...) do not fail
     // the run, and a bare "0 violation(s)" reads as a clean design.
-    const bool cautionsNotGating =
-        !opts.strict && result.violation_count() == 0 && result.caution_count() > 0;
+    const bool cautionsNotGating = !opts.strict && result.violation_count() == 0 && result.caution_count() > 0;
 
     if (opts.quiet) {
         for (const auto* c : gating)

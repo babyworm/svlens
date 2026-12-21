@@ -2556,8 +2556,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                         domains, [&](const auto* b) { return g_extended->clocks->sameCaptureDomain(*a, *b); });
                 }))
                 continue;
-            if (!g_extended->summary &&
-                std::ranges::none_of(endpoints, [&](const auto& endpoint) {
+            if (!g_extended->summary && std::ranges::none_of(endpoints, [&](const auto& endpoint) {
                     return crossing_sources.contains(endpoint.second);
                 }))
                 continue;
@@ -2808,10 +2807,7 @@ static void processScopeForEdges(
             auto& child = body_member.as<slang::ast::InstanceSymbol>();
             std::string child_path = path_prefix + "." + instanceName(child);
             auto child_chain = parent_port_chain;
-            child_chain.emplace_back(enclosing_port_map,
-                                     enclosing_inst.body.name.empty()
-                                         ? path_prefix
-                                         : path_prefix);
+            child_chain.emplace_back(enclosing_port_map, enclosing_inst.body.name.empty() ? path_prefix : path_prefix);
             // Push the enclosing scope's cont_assigns so the child can
             // chase ancestor always_comb / assign renames during port
             // resolution. No depth cap: the chain holds one pointer per

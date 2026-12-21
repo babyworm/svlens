@@ -19,7 +19,7 @@ This guide covers:
 
 - **connectivity baselines and CI gates** for `svlens conn`
   (`--fail-on`, `--diff`, `--fail-on-diff`)
-- **CDC waivers** for `svlens cdc`
+- **CDC waivers and declarations** for `svlens cdc`
 - **metrics baselines** for `svlens metrics --fail-on-regression`
 - large-design triage on designs with many expected warnings
 - how to keep CI actionable after the first adoption wave
@@ -107,7 +107,9 @@ Use this order:
 ### 4. Freeze reviewed intent
 
 - connectivity: record reviewed patterns in a conn waiver file
-- CDC: use a CDC waiver file only after confirming the crossing is intentional
+- CDC: record quasi-static / async-input / protocol intent in a declaration
+  file (`--declare`); use a CDC waiver file only for reviewed exceptions
+  that are not a statement about the signal's intent
 - connectivity CI drift: compare new reports against a reviewed baseline
 
 ---
@@ -367,6 +369,98 @@ editing (svlens never writes it over the `--waiver` file), fill in each
 delete the entries you do not intend to waive, then pass the file with
 `--waiver`.
 
+
+## CDC declaration format (`--declare`)
+
+Some crossings are safe only under design intent that structure cannot
+prove: a configuration register that is stable while it is captured, a
+level interrupt held until serviced, a bundled-data transfer whose hold
+interval a protocol guarantees. svlens does not infer that intent from
+names or encodings. What structure proves is recognized automatically;
+everything else is downgraded only by an explicit SGDC-style declaration
+in a `--declare` file (`--cdc-declare` in `svlens all`), and the report
+records that the downgrade rests on the designer's declaration, not on
+structural evidence. An open asynchronous VIOLATION/CAUTION says so in
+its recommendation: it names the declaration kind that would apply
+*if* the intent holds, and otherwise asks for a synchronizer.
+
+```yaml
+declarations:
+  - id: DECL-001
+    kind: quasi-static
+    signal: "top.u_otp_ctrl.*.dout_gate_q"
+    reason: "HW_CFG buffer written once at init; gate flips only on unlock/error"
+    owner: "soc-infra"
+    date: "2026-12-21"
+
+  - id: DECL-002
+    kind: async-input
+    signal: "top.*.u_intr_hw.intr_o"
+    reason: "level interrupt held until serviced; receiver tolerates skew"
+
+  - id: DECL-003
+    kind: protocol-assumed
+    crossing: "top.u_usbdev.u_reg.* -> top.u_usbdev.*"
+    reason: "config bundle held stable while the rdy synchronizer covers it"
+```
+
+- `id`, `kind` and a non-empty `reason` are required; `owner` and `date`
+  are optional. `kind` is one of `quasi-static` (stable while captured),
+  `async-input` (an asynchronous input whose level/protocol the receiver
+  tolerates) and `protocol-assumed` (a protocol guarantee structure
+  cannot prove). Unknown keys and unknown kinds are errors (exit 255); a
+  waiver file passed to `--declare` is named as such, and vice versa.
+- At least one selector is required: `signal` (a glob matched against
+  the **source** signal only -- the declared intent is about the source),
+  `pattern` (a glob matched against either endpoint, as in a waiver) or
+  `crossing` (`"<source> -> <dest>"`, both sides globs). When several
+  are given, any one matching is enough. Globs work as in waivers (`*`,
+  `?`; no glob character means exact).
+- An empty file, or one that holds only comments or an empty YAML
+  document, is an error; write `declarations: []` to declare nothing.
+- A declaration downgrades only a matching **asynchronous**
+  VIOLATION/CAUTION to INFO. It never touches an already-INFO crossing,
+  and it does not apply to divided/related crossings (a quasi-static or
+  protocol declaration does not prove phase, setup or hold, so those
+  stay CAUTION for timing review), gated, exclusive, reset,
+  port-boundary or single-clock records.
+- The downgraded crossing continues the `INFO-n` series and carries a
+  `declaration` object (`id`, `kind`, the selector used, `reason`,
+  `owner`, `date`, `original_id`, `original_category`) in
+  `cdc_report.json`; its rationale reads `declared: <kind> (<id>)` and
+  states that the INFO rests on the designer's declaration, not
+  structural evidence. Markdown shows "Declared by". The `sync_type` is
+  unchanged -- a declared crossing with no synchronizer still reports
+  `sync_type: none`.
+- A waiver wins over a declaration on the same crossing (the crossing
+  is WAIVED and carries no `declaration` object); the declaration still
+  counts as used. Use a waiver for a reviewed exception that is not a
+  statement about the signal's intent, and a declaration when the
+  intent itself -- quasi-static, async input, protocol -- is the
+  reason the crossing is safe. A declaration is not a timing exception:
+  it emits no SDC constraint.
+- A declaration that matches no eligible asynchronous
+  VIOLATION/CAUTION is warned about on stderr and listed in
+  `cdc_report.json` under `unused_declarations` -- including one whose
+  signal is already synchronized (INFO) or only crosses divided clocks,
+  so stale declarations surface instead of silently covering future
+  crossings. Every declaration that matches an eligible crossing counts
+  as used, even when an earlier declaration or a waiver already
+  handled it.
+
+### Declaration advice
+
+- Prefer `signal:` naming the declared source as narrowly as the intent
+  allows; a broad `pattern:` also covers future crossings from
+  unrelated sources under the same prefix.
+- State the mechanism in `reason` (when the value changes, what holds
+  it stable, what the receiver tolerates), not just "known safe" --
+  the reason is copied into every downgraded crossing's report.
+- Keep `owner` and `date` populated, and remove entries listed in
+  `unused_declarations` after a design or tool change: if structure
+  later proves the crossing (a synchronizer appears), the declaration
+  should go away with it.
+
 ---
 
 ## Suggested CI policy for large SoCs
@@ -388,7 +482,8 @@ Recommended progression:
 1. fail on active `VIOLATION` (the default exit code counts VIOLATIONs;
    first-stage fanout `Ac_cdc05` and an unsynchronized foreign async reset
    `Ac_cdc06` already gate here)
-2. keep reviewed intentional paths in a CDC waiver file
+2. keep reviewed intent in a CDC declaration file (`--declare`) and
+   reviewed exceptions in a CDC waiver file
 3. keep clock intent (`--sdc` or `--clock-yaml`) under version control
 4. track `CAUTION` trends even if they do not block merges -- a passing run
    with open CAUTIONs prints `N caution(s) not gating` -- then fix or waive

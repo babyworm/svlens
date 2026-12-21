@@ -1,0 +1,2 @@
+-I tests/cdc/basic
+--declare tests/cdc/basic/122_declared_otp_hwcfg_quasi_static.yaml

@@ -1,1 +1,1 @@
-{"expected_violations": 2, "expected_cautions": 0, "expected_infos": 0, "expected_crossings": 2, "expected_sync_types": ["none", "none"]}
+{"expected_violations": 2, "expected_cautions": 0, "expected_infos": 0, "expected_crossings": 2, "expected_sync_types": ["none", "none"], "expected_recommendation_contains": ["declare it as quasi-static in a --declare file", "No structural evidence clears this crossing"]}

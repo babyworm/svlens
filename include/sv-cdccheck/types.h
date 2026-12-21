@@ -293,10 +293,10 @@ enum class SyncType {
     MuxSync,
     PulseSync,
     JohnsonCounter,
-    SyncCell, // capture inside a registered (--sync-cell) synchronizer instance
+    SyncCell,  // capture inside a registered (--sync-cell) synchronizer instance
     Multirail, // prim_lc_sender multirail encoding into prim_lc_sync's flop chain
     DiffPair,  // prim_alert_sender/receiver differential pair into prim_diff_decode
-    NFF       // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
+    NFF        // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
 };
 
 /// A plain flop-chain synchronizer (two_ff, three_ff or n_ff), as opposed to
@@ -410,8 +410,25 @@ struct WaiverRecord {
     ViolationCategory original_category = ViolationCategory::Violation;
 };
 
+/// Designer declaration (--declare) that downgraded a crossing to INFO
+/// (or, in AnalysisResult::unused_declarations, a declaration that matched
+/// no eligible crossing in this run). The downgrade rests on the declared
+/// intent, not on structural evidence.
+struct DeclarationRecord {
+    std::string id;       // declaration id from the YAML file
+    std::string kind;     // quasi-static | async-input | protocol-assumed
+    std::string signal;   // source-signal glob, when the declaration names one
+    std::string crossing; // "src -> dst" glob pair, when it names a crossing
+    std::string pattern;  // glob matched against either endpoint
+    std::string reason;
+    std::string owner;
+    std::string date;
+    std::string original_id; // crossing id before it was downgraded
+    ViolationCategory original_category = ViolationCategory::Violation;
+};
+
 struct CrossingReport {
-    std::string id;             // e.g., "VIOLATION-001"
+    std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
     Severity severity = Severity::None;
     std::string source_signal;
@@ -441,6 +458,7 @@ struct CrossingReport {
     bool sdc_multicycle_start_referenced = false;
     bool sdc_multicycle_ambiguous = false;
     std::optional<WaiverRecord> waiver;                         // set only when category == Waived
+    std::optional<DeclarationRecord> declaration;               // set only on a declaration-downgraded INFO
     std::vector<std::string> capture_conditions;                // destination FF control signals, if collected
     std::optional<ReqAckDataContract> reqack_data_contract;     // checked primitive port/parameter signature
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
@@ -522,6 +540,9 @@ struct AnalysisResult {
     std::vector<FFEdge> edges;
     std::vector<CrossingReport> crossings;
     std::vector<WaiverRecord> unused_waivers; // file waivers that matched no crossing
+    // File declarations that matched no eligible asynchronous
+    // VIOLATION/CAUTION (a match on a waived crossing still counts as used).
+    std::vector<DeclarationRecord> unused_declarations;
     const slang::SourceManager* sourceManager = nullptr;
     // Populated only by extended CDC runs, including designs with no ports.
     std::optional<StructuralSummary> structural;

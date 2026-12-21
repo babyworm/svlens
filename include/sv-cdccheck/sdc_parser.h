@@ -88,7 +88,7 @@ struct SdcConstraints {
     std::vector<SdcMulticyclePath> multicycle_paths;
     size_t skipped_clock_groups = 0; // unsupported set_clock_groups commands, not partial groups
     bool sgdc = false;
-    size_t skipped_max_delays = 0;   // malformed or non-clock-pair set_max_delay commands
+    size_t skipped_max_delays = 0;       // malformed or non-clock-pair set_max_delay commands
     size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
 };
 

@@ -420,8 +420,7 @@ TEST_CASE("CrossingDetector: gated-clock crossing produces Severity::Low", "[cro
     // A gated copy of the same clock: SameSource, not Divided.  A
     // divided pair stays a related-clock CAUTION even when gated
     // (next test), because gating proves no capture phase.
-    db.relationships.push_back({src_a_ptr, src_b_ptr,
-                                DomainRelationship::Type::SameSource});
+    db.relationships.push_back({src_a_ptr, src_b_ptr, DomainRelationship::Type::SameSource});
 
     // Add a gated clock net for src_b
     auto gated_net = std::make_unique<ClockNet>();
@@ -477,8 +476,7 @@ TEST_CASE("CrossingDetector: divided gated branches stay CAUTION", "[crossing][g
     src_b->name = "clk_io_peri";
     auto* src_b_ptr = db.addSource(std::move(src_b));
 
-    db.relationships.push_back({src_a_ptr, src_b_ptr,
-                                DomainRelationship::Type::Divided, false, true});
+    db.relationships.push_back({src_a_ptr, src_b_ptr, DomainRelationship::Type::Divided, false, true});
 
     for (auto* src : {src_a_ptr, src_b_ptr}) {
         auto gated_net = std::make_unique<ClockNet>();

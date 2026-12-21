@@ -80,65 +80,69 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/basic DESTINATION ${CMAKE_CURRENT_BINARY_D
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/golden DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 include(CTest)
 include(Catch)
+# Shell tests run through bash explicitly: a checkout or squash that
+# drops the executable bit must not turn into CTest "Permission denied"
+# failures (PR #17 lost 100755 on three scripts that way).
+find_program(BASH_EXECUTABLE bash REQUIRED)
 catch_discover_tests(svlens-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME integration_shell
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_integration.sh $<TARGET_FILE:svlens>
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_integration.sh $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME integration_svlens
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_svlens_integration.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_svlens_integration.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME integration_cdc_golden
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_golden.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_golden.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME install_smoke
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_install_smoke.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_install_smoke.sh
             $<TARGET_FILE:svlens>
             ${CMAKE_BINARY_DIR}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(install_smoke PROPERTIES RUN_SERIAL TRUE)
 
 add_test(NAME help_contract
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_help_contract.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_help_contract.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME schema_contract
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_schema_contract.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_schema_contract.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_determinism
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_determinism.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_determinism.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_features
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_features.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_features.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_errors
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_errors.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_errors.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_normalization
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_normalization.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_normalization.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_source_loc
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_source_loc.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_source_loc.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME metrics_lhs_concat_for_loop
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_lhs_concat_for_loop.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_lhs_concat_for_loop.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -154,18 +158,18 @@ add_test(NAME python_api
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME cross_references
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cross_references.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cross_references.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_test(NAME user_rules
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_user_rules.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # --- lane: frontend ---
 add_test(NAME frontend_inputs
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_frontend_inputs.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_frontend_inputs.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -183,7 +187,7 @@ add_test(NAME cdc_structural
 add_test(NAME cdc_gates
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_gates.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_cli_contract
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_cli.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_cli.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -191,7 +195,7 @@ add_test(NAME conn_cli_contract
 # Usage-review regressions: Catch2 unit cases plus CLI exit-code/IO checks.
 target_sources(svlens-tests PRIVATE test_cdc_usage_parsers.cpp test_cdc_usage_analysis.cpp test_cdc_usage_reports.cpp)
 add_test(NAME cdc_cli_usage
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_cli_usage.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_cli_usage.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -208,7 +212,7 @@ target_link_libraries(svlens-metrics-unit-tests PRIVATE ${FMT_TARGET} Catch2::Ca
 catch_discover_tests(svlens-metrics-unit-tests)
 
 add_test(NAME metrics_baseline
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_baseline.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_baseline.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -233,7 +237,7 @@ endif()
 # Installs the build tree and runs scripts/package-release.sh; RUN_SERIAL
 # because install_smoke reconfigures the same build dir via `make install`.
 add_test(NAME packaging
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.sh
             $<TARGET_FILE:svlens>
             ${CMAKE_BINARY_DIR}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -244,7 +248,7 @@ set_tests_properties(packaging PROPERTIES RUN_SERIAL TRUE)
 # parser, whose header-only help needs the version string.
 target_compile_definitions(svlens-tests PRIVATE SVLENS_VERSION="${PROJECT_VERSION}")
 add_test(NAME all_mode
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_all_mode.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_all_mode.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -252,7 +256,7 @@ add_test(NAME all_mode
 # Exact-number cone extraction checks (hierarchical roots, inline always_ff,
 # port links, loops, muxes, depth, normalization, unsupported reporting).
 add_test(NAME metrics_extraction
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_extraction.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_extraction.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -269,7 +273,7 @@ add_test(NAME cdc_sva_labels
 # value, unknown option, unusable input file, -o naming a file, missing --top)
 # in conn, cdc, metrics and all: exit 255, one error line, nothing written.
 add_test(NAME cli_wording
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_wording.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_wording.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
@@ -278,7 +282,7 @@ add_test(NAME cli_wording
 # stay under 1 GiB peak RSS (about 600 MB, 15 s), and 64 CRC calls stay
 # exact.
 add_test(NAME metrics_inline_budget
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_inline_budget.sh
+    COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_metrics_inline_budget.sh
             $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 if(_svlens_all_cxx_flags MATCHES "fsanitize=address")

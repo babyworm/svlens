@@ -74,6 +74,8 @@ bool WaiverManager::parseYaml(const std::string& content) {
         const auto key = item.first.as<std::string>("");
         if (key != "waivers") {
             error_ = "unknown top-level key '" + key + "' (expected 'waivers')";
+            if (key == "declarations")
+                error_ += "; this looks like a declaration file -- pass it with --declare, not --waiver";
             return false;
         }
     }

@@ -15,9 +15,10 @@ struct CdcCliOptions {
     bool sgdc = false;
     std::string clockYamlFile;
     std::string waiverFile;
+    std::string declareFile;
     std::string dumpGraphFile;
-    std::string cdcConfigFile;  // YAML config for safe-cell registry (--cdc-config)
-    std::string svaOutputFile;  // --emit-sva: optional SVA output path
+    std::string cdcConfigFile; // YAML config for safe-cell registry (--cdc-config)
+    std::string svaOutputFile; // --emit-sva: optional SVA output path
     int syncStages = 2;
     bool strict = false;
     bool quiet = false;

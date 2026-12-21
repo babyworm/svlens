@@ -162,7 +162,7 @@ worded the same way in every mode:
   conn')`.
 - Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
   `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`, `--sgdc`,
-  `--waiver`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
+  `--waiver`, `--declare`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
   All of them are checked before any source is compiled.
 - The unknown-option message also covers options that reach slang's own
   parser: pass-through options on the command line and options inside a
@@ -694,11 +694,12 @@ the CAUTIONs and switch the gate to `--strict -q`
 
 ### Input files
 
-`--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
-(not directories) and parse; otherwise the run stops with exit 255 before
-compiling. An empty or comment-only file, or a YAML file that holds only an
-empty document (`---`, `...`, `~`, `null`), is an error for `--sgdc`,
-`--clock-yaml` and `--waiver` (write `waivers: []` to waive nothing); for `--sdc` and
+`--sdc`, `--sgdc`, `--clock-yaml`, `--waiver`, `--declare` and `--cdc-config` must
+exist, be files (not directories) and parse; otherwise the run stops with
+exit 255 before compiling. An empty or comment-only file, or a YAML file
+that holds only an empty document (`---`, `...`, `~`, `null`), is an error
+for `--sgdc`, `--clock-yaml`, `--waiver` and `--declare` (write
+`waivers: []` / `declarations: []` to apply nothing); for `--sdc` and
 `--cdc-config` it is a warning and the run continues without them. Every
 input may come from a pipe or process substitution (`--waiver <(...)`,
 `--sdc /dev/stdin`); each is read once.
@@ -850,6 +851,27 @@ most half the open count, never a whole top-level IP) may fold into one
 source-side `"<prefix>.* -> *"` suggestion. Empty `reason`s keep the unedited
 template from waiving anything. See
 [`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format).
+
+#### Declarations
+
+For `--declare`, see
+[`waiver-baselines.md`](waiver-baselines.md#cdc-declaration-format---declare).
+In short: each entry needs an `id`, a `kind` (`quasi-static`,
+`async-input` or `protocol-assumed`), at least one selector (`signal`
+matched against the source only, `pattern` against either endpoint, or
+`crossing`), and a non-empty `reason`; unknown keys and kinds are
+errors. A declaration downgrades only a matching asynchronous
+VIOLATION/CAUTION to INFO, on the designer's declared intent rather
+than structural evidence, and the crossing carries a `declaration`
+object saying so. Divided/related crossings are not downgraded (the
+declaration does not prove phase, setup or hold), already-INFO
+crossings are untouched, and a waiver on the same crossing wins.
+Declarations that match no eligible crossing are warned about and
+listed in `unused_declarations`. An open asynchronous finding's
+recommendation names the kind that would apply if the intent holds --
+conditional guidance, not a suggestion to declare -- and otherwise
+asks for a synchronizer. In `svlens all`, pass declarations with
+`--cdc-declare`.
 
 ### Scope
 

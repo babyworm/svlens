@@ -12,8 +12,7 @@ namespace sv_cdccheck {
 /// through combinational logic) as input to FF_B.
 class ConnectivityBuilder {
 public:
-    ConnectivityBuilder(slang::ast::Compilation& compilation,
-                        const std::vector<std::unique_ptr<FFNode>>& ff_nodes);
+    ConnectivityBuilder(slang::ast::Compilation& compilation, const std::vector<std::unique_ptr<FFNode>>& ff_nodes);
 
     void analyze();
     /// Collect routes needed to verify synchronizers. Boundary reports

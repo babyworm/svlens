@@ -1,0 +1,2 @@
+-I tests/cdc/basic
+--declare tests/cdc/basic/121_declared_lc_quasi_static.yaml

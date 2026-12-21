@@ -582,6 +582,18 @@ static std::string waiverSummary(const WaiverRecord& waiver) {
     return text;
 }
 
+static std::string declarationSummary(const DeclarationRecord& declaration) {
+    std::string text = declaration.id + " (" + declaration.kind + ")";
+    if (!declaration.reason.empty())
+        text += ": " + declaration.reason;
+    std::string extra = declaration.owner;
+    if (!declaration.date.empty())
+        extra += (extra.empty() ? "" : ", ") + declaration.date;
+    if (!extra.empty())
+        text += " (" + extra + ")";
+    return text;
+}
+
 // Crossings folded by source signal, for triage: one downstream explosion
 // (e.g. an async FIFO storage flop re-crossing into thousands of sinks)
 // reads as one group instead of thousands of rows. This is a count index
@@ -608,11 +620,21 @@ static std::vector<SourceGroup> collectSourceGroups(const AnalysisResult& result
             groups.push_back(SourceGroup{c.source_signal});
         auto& group = groups[it->second];
         switch (c.category) {
-            case ViolationCategory::Violation: ++group.violations; break;
-            case ViolationCategory::Caution: ++group.cautions; break;
-            case ViolationCategory::Convention: ++group.conventions; break;
-            case ViolationCategory::Info: ++group.info; break;
-            case ViolationCategory::Waived: ++group.waived; break;
+        case ViolationCategory::Violation:
+            ++group.violations;
+            break;
+        case ViolationCategory::Caution:
+            ++group.cautions;
+            break;
+        case ViolationCategory::Convention:
+            ++group.conventions;
+            break;
+        case ViolationCategory::Info:
+            ++group.info;
+            break;
+        case ViolationCategory::Waived:
+            ++group.waived;
+            break;
         }
     }
     // Worst first, so the head of the list is the triage order; the source
@@ -657,9 +679,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     // table is a triage index, not a filter -- every crossing is still
     // listed under Crossings below. Omitted when nothing needs review.
     const auto sourceGroups = collectSourceGroups(result_);
-    const size_t findingGroups =
-        static_cast<size_t>(std::count_if(sourceGroups.begin(), sourceGroups.end(),
-                                          [](const SourceGroup& g) { return g.hasFindings(); }));
+    const size_t findingGroups = static_cast<size_t>(
+        std::count_if(sourceGroups.begin(), sourceGroups.end(), [](const SourceGroup& g) { return g.hasFindings(); }));
     if (findingGroups > 0) {
         constexpr size_t kMaxListedGroups = 20;
         const size_t listed = std::min(findingGroups, kMaxListedGroups);
@@ -675,8 +696,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         out << "|--------|-----------|---------|------------|\n";
         for (size_t i = 0; i < listed; ++i) {
             const auto& g = sourceGroups[i];
-            out << "| " << mdEscape(g.source) << " | " << g.violations << " | " << g.cautions << " | "
-                << g.conventions << " |\n";
+            out << "| " << mdEscape(g.source) << " | " << g.violations << " | " << g.cautions << " | " << g.conventions
+                << " |\n";
         }
         out << "\n";
     }
@@ -732,6 +753,12 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                                                   : c.waiver->original_id)
                 << "\n";
         }
+        if (c.declaration) {
+            out << "- Declared by: " << mdEscape(declarationSummary(*c.declaration)) << "; was "
+                << (c.declaration->original_id.empty() ? categoryToString(c.declaration->original_category)
+                                                       : c.declaration->original_id)
+                << "; downgraded on the designer's declaration, not structural evidence\n";
+        }
         out << "- Source: " << mdEscape(c.source_signal) << "\n";
         out << "- Dest: " << mdEscape(c.dest_signal) << "\n";
         if (!c.path.empty()) {
@@ -769,8 +796,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             if (c.sdc_multicycle_setup_cycles)
                 out << " setup " << *c.sdc_multicycle_setup_cycles << " cycles";
             if (c.sdc_multicycle_hold_cycles)
-                out << (c.sdc_multicycle_setup_cycles ? "," : "") << " hold "
-                    << *c.sdc_multicycle_hold_cycles << " cycles";
+                out << (c.sdc_multicycle_setup_cycles ? "," : "") << " hold " << *c.sdc_multicycle_hold_cycles
+                    << " cycles";
             if (c.sdc_multicycle_start_referenced)
                 out << " (start-referenced)";
             out << "; timing exception only, CDC classification unchanged\n";
@@ -779,8 +806,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             out << "- SDC Multicycle Path: multiple matching constraints; resolve in STA\n";
         if (c.fifo_structure)
             out << "- Async FIFO Structure: " << mdEscape(c.fifo_structure->instance_path) << " ("
-                << c.fifo_structure->role << ", gray evidence "
-                << (c.fifo_structure->gray_proven ? "proven" : "named") << ")\n";
+                << c.fifo_structure->role << ", gray evidence " << (c.fifo_structure->gray_proven ? "proven" : "named")
+                << ")\n";
         out << "\n";
     }
 
@@ -793,6 +820,22 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << " crossing `" << mdEscape(waiver.crossing) << "`";
             if (!waiver.pattern.empty())
                 out << " pattern `" << mdEscape(waiver.pattern) << "`";
+            out << "\n";
+        }
+        out << "\n";
+    }
+    if (!result_.unused_declarations.empty()) {
+        out << "## Unused Declarations\n\n";
+        out << "These declaration entries matched no eligible asynchronous VIOLATION/CAUTION crossing in this "
+               "run; delete them or update their signal/crossing/pattern.\n\n";
+        for (const auto& declaration : result_.unused_declarations) {
+            out << "- " << mdEscape(declaration.id) << " (" << mdEscape(declaration.kind) << ")";
+            if (!declaration.signal.empty())
+                out << " signal `" << mdEscape(declaration.signal) << "`";
+            if (!declaration.crossing.empty())
+                out << " crossing `" << mdEscape(declaration.crossing) << "`";
+            if (!declaration.pattern.empty())
+                out << " pattern `" << mdEscape(declaration.pattern) << "`";
             out << "\n";
         }
         out << "\n";
@@ -1156,6 +1199,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << "\", \"date\": \"" << jsonEscape(w.date) << "\", \"original_id\": \"" << jsonEscape(w.original_id)
                 << "\", \"original_category\": \"" << categoryToString(w.original_category) << "\"}";
         }
+        if (c.declaration) {
+            const auto& d = *c.declaration;
+            out << ", \"declaration\": {\"id\": \"" << jsonEscape(d.id) << "\", \"kind\": \"" << jsonEscape(d.kind)
+                << "\"";
+            if (!d.signal.empty())
+                out << ", \"signal\": \"" << jsonEscape(d.signal) << "\"";
+            if (!d.crossing.empty())
+                out << ", \"crossing\": \"" << jsonEscape(d.crossing) << "\"";
+            if (!d.pattern.empty())
+                out << ", \"pattern\": \"" << jsonEscape(d.pattern) << "\"";
+            out << ", \"reason\": \"" << jsonEscape(d.reason) << "\", \"owner\": \"" << jsonEscape(d.owner)
+                << "\", \"date\": \"" << jsonEscape(d.date) << "\", \"original_id\": \"" << jsonEscape(d.original_id)
+                << "\", \"original_category\": \"" << categoryToString(d.original_category) << "\"}";
+        }
         if (c.timing_basis_ns.has_value())
             out << ", \"timing_basis_ns\": " << c.timing_basis_ns.value();
         else
@@ -1175,8 +1232,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"sdc_multicycle_hold_cycles\": " << *c.sdc_multicycle_hold_cycles;
         else
             out << ", \"sdc_multicycle_hold_cycles\": null";
-        out << ", \"sdc_multicycle_start_referenced\": "
-            << (c.sdc_multicycle_start_referenced ? "true" : "false");
+        out << ", \"sdc_multicycle_start_referenced\": " << (c.sdc_multicycle_start_referenced ? "true" : "false");
         out << ", \"sdc_multicycle_ambiguous\": " << (c.sdc_multicycle_ambiguous ? "true" : "false");
         if (c.fifo_structure) {
             out << ", \"fifo_structure\": {\"instance\": \"" << jsonEscape(c.fifo_structure->instance_path)
@@ -1187,7 +1243,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         }
 
         out << "}";
-        if (i + 1 < result_.crossings.size()) out << ",";
+        if (i + 1 < result_.crossings.size())
+            out << ",";
         out << "\n";
     }
     out << "  ],\n";
@@ -1198,6 +1255,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << (i ? ", " : "") << "{\"waiver_id\": \"" << jsonEscape(w.id) << "\", \"crossing\": \""
             << jsonEscape(w.crossing) << "\", \"pattern\": \"" << jsonEscape(w.pattern) << "\", \"reason\": \""
             << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner) << "\"}";
+    }
+    out << "],\n";
+    // Declaration-file entries that matched no eligible crossing in this run.
+    out << "  \"unused_declarations\": [";
+    for (size_t i = 0; i < result_.unused_declarations.size(); ++i) {
+        const auto& d = result_.unused_declarations[i];
+        out << (i ? ", " : "") << "{\"declaration_id\": \"" << jsonEscape(d.id) << "\", \"kind\": \""
+            << jsonEscape(d.kind) << "\", \"signal\": \"" << jsonEscape(d.signal) << "\", \"crossing\": \""
+            << jsonEscape(d.crossing) << "\", \"pattern\": \"" << jsonEscape(d.pattern) << "\", \"reason\": \""
+            << jsonEscape(d.reason) << "\", \"owner\": \"" << jsonEscape(d.owner) << "\", \"date\": \""
+            << jsonEscape(d.date) << "\"}";
     }
     out << "]\n";
     out << "}\n";
@@ -1264,6 +1332,10 @@ bool ReportGenerator::generateSDC(const std::filesystem::path& output_path) cons
         if (c.category == ViolationCategory::Waived) {
             out << "# WAIVED: " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; a CDC waiver is not a timing exception.\n";
+        } else if (c.declaration) {
+            out << "# DECLARED: " << c.id << " " << c.source_signal << " -> " << c.dest_signal << "; declared "
+                << c.declaration->kind << " by " << c.declaration->id
+                << "; a CDC declaration is not a timing exception.\n";
         } else if (c.category == ViolationCategory::Violation) {
             out << "# WARNING: unsynchronized crossing " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; add synchronization before considering timing exceptions.\n";
@@ -1666,6 +1738,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Sync type : " << sync_type << "\n";
         if (c.waiver)
             out << "// Waiver    : " << waiverSummary(*c.waiver) << "\n";
+        if (c.declaration)
+            out << "// Declaration: " << declarationSummary(*c.declaration) << "\n";
         if (!c.rationale.empty())
             out << "// Rationale : " << c.rationale << "\n";
         out << "// ----------------------------------------------------------------\n";
@@ -1892,7 +1966,8 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
                 break;
             case ViolationCategory::Info:
                 out << " [color=darkgreen, label=\""
-                    << dotEscape(crossing->sync_type == SyncType::None
+                    << dotEscape(crossing->declaration ? "declared: " + crossing->declaration->kind
+                                 : crossing->sync_type == SyncType::None
                                      ? std::string("synchronized")
                                      : std::string("sync: ") + syncTypeToString(crossing->sync_type))
                     << "\"]";
@@ -1939,9 +2014,7 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
         std::set<std::string> destDomains;
         std::set<std::string> destSignals;
         [[nodiscard]] size_t open() const { return openViolations + openCautions; }
-        [[nodiscard]] size_t other() const {
-            return otherCautions + otherConventions + otherInfo + otherWaived;
-        }
+        [[nodiscard]] size_t other() const { return otherCautions + otherConventions + otherInfo + otherWaived; }
     };
     std::vector<Suggestion> suggestions;
     std::unordered_map<std::string_view, size_t> bySource;
@@ -1952,15 +2025,24 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
         if (inserted)
             suggestions.push_back(Suggestion{c.source_signal});
         auto& g = suggestions[it->second];
-        const bool open = c.category == ViolationCategory::Violation ||
-                          (includeCautions && c.category == ViolationCategory::Caution);
+        const bool open =
+            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
         if (!open) {
             switch (c.category) {
-                case ViolationCategory::Caution: ++g.otherCautions; break;
-                case ViolationCategory::Convention: ++g.otherConventions; break;
-                case ViolationCategory::Info: ++g.otherInfo; break;
-                case ViolationCategory::Waived: ++g.otherWaived; break;
-                case ViolationCategory::Violation: break; // unreachable: violations are open
+            case ViolationCategory::Caution:
+                ++g.otherCautions;
+                break;
+            case ViolationCategory::Convention:
+                ++g.otherConventions;
+                break;
+            case ViolationCategory::Info:
+                ++g.otherInfo;
+                break;
+            case ViolationCategory::Waived:
+                ++g.otherWaived;
+                break;
+            case ViolationCategory::Violation:
+                break; // unreachable: violations are open
             }
             continue;
         }
@@ -2016,11 +2098,20 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
                     cand.agg.source = prefix + ".*";
                 if (!open) {
                     switch (c.category) {
-                        case ViolationCategory::Caution: ++cand.agg.otherCautions; break;
-                        case ViolationCategory::Convention: ++cand.agg.otherConventions; break;
-                        case ViolationCategory::Info: ++cand.agg.otherInfo; break;
-                        case ViolationCategory::Waived: ++cand.agg.otherWaived; break;
-                        case ViolationCategory::Violation: break; // unreachable
+                    case ViolationCategory::Caution:
+                        ++cand.agg.otherCautions;
+                        break;
+                    case ViolationCategory::Convention:
+                        ++cand.agg.otherConventions;
+                        break;
+                    case ViolationCategory::Info:
+                        ++cand.agg.otherInfo;
+                        break;
+                    case ViolationCategory::Waived:
+                        ++cand.agg.otherWaived;
+                        break;
+                    case ViolationCategory::Violation:
+                        break; // unreachable
                     }
                     continue;
                 }
@@ -2056,8 +2147,7 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
             subtreeSuggestions.push_back(std::move(cand->agg));
         }
         if (!subtreeSuggestions.empty()) {
-            std::erase_if(suggestions,
-                          [&](const Suggestion& g) { return coveredSources.contains(g.source); });
+            std::erase_if(suggestions, [&](const Suggestion& g) { return coveredSources.contains(g.source); });
             suggestions.insert(suggestions.end(), std::make_move_iterator(subtreeSuggestions.begin()),
                                std::make_move_iterator(subtreeSuggestions.end()));
         }
@@ -2137,9 +2227,10 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
                 out << g.sourceCount << " source(s) under this subtree";
             else
                 out << "this source";
-            out << " (" << g.openViolations << " VIOLATION, " << g.openCautions << " CAUTION); rules: "
-                << (g.rules.empty() ? "(none)" : joinCapped(g.rules)) << "; dest domain(s): " << g.destDomains.size()
-                << " (" << joinCapped(g.destDomains) << "); distinct dest(s): " << g.destSignals.size() << "\n";
+            out << " (" << g.openViolations << " VIOLATION, " << g.openCautions
+                << " CAUTION); rules: " << (g.rules.empty() ? "(none)" : joinCapped(g.rules))
+                << "; dest domain(s): " << g.destDomains.size() << " (" << joinCapped(g.destDomains)
+                << "); distinct dest(s): " << g.destSignals.size() << "\n";
             char percent[16];
             snprintf(percent, sizeof(percent), "%.1f",
                      openTotal == 0 ? 0.0 : 100.0 * static_cast<double>(covered) / static_cast<double>(openTotal));

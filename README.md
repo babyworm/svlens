@@ -300,6 +300,9 @@ svlens cdc -f rtl/filelist.f --top soc_top --clock-yaml clock_domains.yaml
 # Apply waivers and require 3-stage synchronizers
 svlens cdc -f rtl/filelist.f --top soc_top --waiver waivers/cdc_waivers.yaml --sync-stages 3
 
+# Declare quasi-static / async-input / protocol intent structure cannot prove
+svlens cdc -f rtl/filelist.f --top soc_top --declare waivers/cdc_declarations.yaml
+
 # Strict CI mode (JSON only, quiet: prints the failing crossings and a summary line)
 svlens cdc -f rtl/filelist.f --top soc_top --format json --strict -q
 
@@ -365,14 +368,21 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
   `Ac_cdc05` also marks a VIOLATION crossing whose capture flop feeds flops
   other than its second stage (or drives an output); `--no-check-clock-mux`
   turns off only the clock-mux check, not that VIOLATION.
-- `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
-  and parse, else the run stops with exit 255. An empty `--sgdc`, `--waiver` or
-  `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
+- `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver`, `--declare` and `--cdc-config`
+  must exist, be files and parse, else the run stops with exit 255. An empty
+  `--sgdc`, `--waiver`, `--declare` or `--clock-yaml` is an error (write
+  `waivers: []` / `declarations: []` to apply nothing); an empty
   `--sdc` or `--cdc-config` is a warning. Pipes and process substitution work.
 - Single-value options may not repeat.
 - CDC waiver `crossing` and `pattern` entries are globs: write
   `top.u_dbg.*`, not `top.u_dbg.`. See
   [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-waiver-format).
+- `--declare <yaml>` records SGDC-style intent (quasi-static, async
+  input, protocol assumption) that structure cannot prove: a matching
+  asynchronous VIOLATION/CAUTION becomes INFO on the designer's
+  declaration, and the report says so. Open asynchronous findings name
+  the kind that would apply if the intent holds. See
+  [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-declaration-format---declare).
 
 ### CDC outputs
 

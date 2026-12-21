@@ -87,9 +87,10 @@ struct SourceGroup {
 // Disjoint intervals keep a whole-register copy cheap. A later path
 // meeting an occupied bit has witnesses there: every distinct arrival
 // is kept, because the first witness may be an exempt join (asynchronous
-// launch domains) while a later pair shares a launch domain. Only the
-// fresh bits need to travel further, so feedback terminates without a
-// depth limit.
+// launch domains) while a later pair shares a launch domain. A distinct
+// arrival travels further even over occupied bits, or that later pair
+// would never meet; each identity crosses each bit once, so feedback
+// terminates without a depth limit.
 struct Segment {
     int hi;
     std::vector<Arrival> paths;
@@ -124,8 +125,10 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
                     join(path, arrival, Bits{bits.lo, end});
             }
             if (std::ranges::none_of(it->second.paths,
-                                     [&](const Arrival& path) { return path.index == arrival.index; }))
+                                     [&](const Arrival& path) { return path.index == arrival.index; })) {
                 it->second.paths.push_back(arrival);
+                fresh(Bits{bits.lo, end});
+            }
             bits.lo = end;
             ++it;
         }

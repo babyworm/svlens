@@ -2050,13 +2050,55 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
     if (!a || !loads[0]->guards.empty() || loads[0]->in_loop || !a->isNonBlocking() || a->timingControl ||
         a->isCompound() || &a->left() != loads[0]->target)
         return {};
-    const auto* op = a->right().as_if<BinaryExpression>();
-    if (!op ||
-        (op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryOr &&
-         op->op != BinaryOperator::BinaryAnd) ||
-        !reg.getType().isSimpleBitVector())
+    if (!reg.getType().isSimpleBitVector())
         return {};
     const auto width = reg.getType().getBitWidth();
+    auto bitwise = [](const BinaryExpression& op) {
+        return op.op == BinaryOperator::BinaryXor || op.op == BinaryOperator::BinaryOr ||
+               op.op == BinaryOperator::BinaryAnd;
+    };
+    // The same mask can be written with the operation inside a slice.
+    // Every slice, including the operated one, must occupy its original lanes.
+    if (const auto* concat = a->right().as_if<ConcatenationExpression>()) {
+        if (concat->operands().size() < 2 || concat->type->getBitWidth() != width)
+            return {};
+        const Symbol* source = nullptr;
+        FFNode::MaskedCopy result;
+        int offset = 0;
+        for (const auto* part : std::views::reverse(concat->operands())) {
+            const auto* slice = part;
+            if (const auto* op = part->as_if<BinaryExpression>()) {
+                if (!bitwise(*op) || result.hi)
+                    return {};
+                const auto* control = op->left().as_if<NamedValueExpression>();
+                slice = &op->right();
+                if (!control) {
+                    control = op->right().as_if<NamedValueExpression>();
+                    slice = &op->left();
+                }
+                if (!control || control->type->getBitWidth() != part->type->getBitWidth())
+                    return {};
+                result.lo = offset;
+                result.hi = offset + part->type->getBitWidth();
+            }
+            const auto span = constantBitSpan(*slice);
+            const auto* input = slice->getSymbolReference();
+            if (!span || span->total != width || span->lsb != offset || span->width != part->type->getBitWidth() ||
+                !input || input->kind != SymbolKind::Variable || input == &reg || (source && source != input))
+                return {};
+            source = input;
+            offset += span->width;
+        }
+        if (!result.hi || !source || offset != static_cast<int>(width))
+            return {};
+        result.input = source->getHierarchicalPath();
+        if (std::ranges::find(unstated, result.input) == unstated.end())
+            return result;
+        return {};
+    }
+    const auto* op = a->right().as_if<BinaryExpression>();
+    if (!op || !bitwise(*op))
+        return {};
     for (bool swap : {false, true}) {
         const auto* input = (swap ? op->right() : op->left()).as_if<NamedValueExpression>();
         const auto* mask = (swap ? op->left() : op->right()).as_if<ConcatenationExpression>();

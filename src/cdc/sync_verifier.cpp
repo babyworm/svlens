@@ -395,8 +395,10 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
     if (row.category == ViolationCategory::Violation && row.sync_type == SyncType::None && required_stages_ <= 2 &&
         !ambiguous_ff_paths_.contains(edge.source->hier_path) && !edge.source->storage_depth &&
         first->copied_from == edge.source && edge.bit_routes.size() == 1 && edge.bit_routes.front() == whole &&
-        second->fanin_signals.size() == 2 && !next->indexed_write && !next->reconvergent &&
-        next->bit_routes.size() == 1 && next->bit_routes.front() == whole) {
+        second->fanin_signals.size() == 2 && !next->indexed_write && !next->reconvergent && !next->bit_routes.empty() &&
+        std::ranges::all_of(next->bit_routes, [](const BitRoute& r) {
+            return r.positional && !r.control && r.src_lo == r.dst_lo && r.src_hi == r.dst_hi;
+        })) {
         if (mask.lo > 0)
             row.lane_evidence.push_back({0, 0, mask.lo, "chain", second->hier_path});
         row.lane_evidence.push_back({mask.lo, mask.lo, mask.hi - mask.lo, "unsafe", {}});

@@ -168,6 +168,8 @@ class Crossings(PairedCDC):
     def test_partition_masked_second_stage(self):
         name = "gray_fifo__gray_one_ff"
         for expr, unsafe in (("ws1 ^ {2'b0,rd_en,1'b0}", 1), ("ws1 | {rd_en,3'b0}", 3),
+                             ("{ws1[3:2],ws1[1] ^ rd_en,ws1[0]}", 1),
+                             ("{ws1[3],rd_en & ws1[2],ws1[1:0]}", 2),
                              ("{1'b1,rd_en,2'b11} & ws1", 2)):
             with self.subTest(expr=expr):
                 rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
@@ -182,9 +184,13 @@ class Crossings(PairedCDC):
                         lane.update(kind="chain", witness="top.ws2")
                     expected.append(lane)
                 self.assertEqual(row.get("lane_evidence"), expected)
-        for expr in ("ws1 ^ {2'bx,rd_en,1'bx}", "ws1 & {3'b000,rd_en}", "ws1 ^ {4{rd_en}}"):
+        for expr in ("ws1 ^ {2'bx,rd_en,1'bx}", "ws1 & {3'b000,rd_en}", "ws1 ^ {4{rd_en}}",
+                     "{ws1[3:2],ws1[2] ^ rd_en,ws1[0]}", "{ws1[3:2],rd_en,ws1[0]}",
+                     "{ws1[3:2],ws1[1] | ws1[2],ws1[0]}"):
             rows = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", expr)])
-            self.assertNotIn("lane_evidence", self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1"))
+            candidates = [r for r in rows if r["source"] == "top.wgray" and r["category"] == "VIOLATION"]
+            self.assertEqual(len(candidates), 1, expr)
+            self.assertNotIn("lane_evidence", candidates[0])
 
     def test_pulse__no_toggle(self):
         name = "pulse__no_toggle"

@@ -1,5 +1,9 @@
 # OpenTitan Benchmark for svlens
 
+For the pinned top_earlgrey review, see the [CDC sample and timing
+queues](cdc_audit/README.md), [open output audit](conn_audit/README.md)
+and [external FIFO comparisons](../oss_fifo/README.md).
+
 Runs svlens against real OpenTitan RTL and records observed findings and wall
 time. `domain_pair_probes` are topology questions, not verified signal-level
 crossings; their presence count is not CDC recall or precision. Four manually
@@ -154,8 +158,10 @@ rows). The counts describe structural findings, not confirmed defects.
 Two more source-backed references check both sides of the rule. The Ibex
 load/store unit's busy signal returns from a gated branch to its parent
 clock (`INFO`). SPI Host 0's command crosses from IO/4 to IO
-(`VIOLATION` until the transfer protocol is verified). All eight reference
-paths and roots match, as do all three pinned categories.
+(`CAUTION` under the current divided-clock policy). The SPI reference also
+requires the related-clock timing recommendation. Both clocks come from
+`clk_io_i`, but setup, hold and command stability still need verification.
+All eight reference paths and roots match, as do all three pinned categories.
 
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional

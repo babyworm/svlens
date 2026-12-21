@@ -92,7 +92,7 @@ reference_crossings:
     dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
     source_root_domain: clk_io_i
     dest_root_domain: clk_io_i
-    category: VIOLATION
+    category: CAUTION
     evidence: top_earlgrey.sv:1292-1293; spi_host_command_cdc.sv:57,75-82; spi_host.sv:285,438-442; spi_host_fsm.sv:113,144
     description: "IO/4 to IO crosses a divider despite matching root labels. Bundled-data stability is unverified."
 
@@ -158,6 +158,10 @@ clock_period_references:
     period_ns: 4750
 
 guidance_references:
+  - source: top_earlgrey.u_spi_host0.u_cmd_cdc.command_q
+    dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
+    category: CAUTION
+    contains: ["Verify timing constraints for related-clock crossing"]
   - source: top_earlgrey.u_spi_device.u_passthrough.csb_deassert
     dest: top_earlgrey.u_spi_device.u_passthrough.csb_deassert_outclk
     category: VIOLATION

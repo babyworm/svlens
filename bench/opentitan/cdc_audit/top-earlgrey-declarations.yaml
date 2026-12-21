@@ -1,0 +1,65 @@
+# Example SGDC-style declarations for top_earlgrey (2026-12-21).
+# Each entry records a designer assumption structure cannot prove;
+# matching asynchronous VIOLATION/CAUTION crossings downgrade to INFO
+# on that declaration, not on structural evidence.
+declarations:
+  - id: DECL-LC-HW-DEBUG-EN
+    kind: quasi-static
+    signal: "top_earlgrey.u_lc_ctrl.u_lc_ctrl_fsm.u_lc_ctrl_signal_decode.u_prim_lc_sender_hw_debug_en.u_prim_flop.q_o"
+    reason: "LC hw_debug_en sender output is quasi-static lifecycle state, stable while destination domains capture it"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-OTP-HW-CFG
+    kind: quasi-static
+    signal: "top_earlgrey.u_otp_ctrl.gen_partitions[2].*"
+    reason: "OTP HW_CFG partition contents are loaded once and held quasi-static while consumers capture them"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-INTR-ASYNC-INPUT
+    kind: async-input
+    signal: "top_earlgrey.*.intr_o"
+    reason: "Interrupt outputs are asynchronous level inputs; PLIC/core capture tolerates the asynchronous assertion"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-SPI-DEVICE-REG
+    kind: protocol-assumed
+    signal: "top_earlgrey.u_spi_device.u_reg.*"
+    reason: "SPI device register bundle is captured under the command/response protocol assumption"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-USBDEV-REG
+    kind: protocol-assumed
+    signal: "top_earlgrey.u_usbdev.u_reg.*"
+    reason: "USB device register bundle is captured under the endpoint protocol assumption"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-PINMUX-REG
+    kind: quasi-static
+    signal: "top_earlgrey.u_pinmux_aon.u_reg.*"
+    reason: "Pinmux configuration registers are quasi-static while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-SPI-HOST0-REG
+    kind: quasi-static
+    signal: "top_earlgrey.u_spi_host0.u_reg.*"
+    reason: "SPI host configuration registers are quasi-static while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-PWRMGR-REG
+    kind: quasi-static
+    signal: "top_earlgrey.u_pwrmgr_aon.u_reg.*"
+    reason: "Power manager configuration registers are quasi-static while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-AES-REG
+    kind: quasi-static
+    signal: "top_earlgrey.u_aes.u_reg.*"
+    reason: "AES configuration registers are quasi-static while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-RV-PLIC-REG
+    kind: quasi-static
+    signal: "top_earlgrey.u_rv_plic.u_reg.*"
+    reason: "PLIC configuration registers are quasi-static while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"

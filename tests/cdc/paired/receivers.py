@@ -93,6 +93,20 @@ class Receivers(PairedCDC):
                 self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
                                      ["captured", *EAST, *WEST], [*aliases, "local_o"])
 
+        # Clock buffer recognition alone cannot prove the bit value at a data port.
+        for body in ("clk_i", "~clk_i", "1'b1 ? ~clk_i : 1'b0", "en ? clk_i : 1'b0"):
+            with self.subTest(body=body):
+                cell = ("module prim_clock_buf(input wire clk_i, en, output wire clk_o); "
+                        f"assign clk_o={body}; endmodule\n")
+                rtl = "wire tap; relay east(ca,kill,captured,tap); prim_clock_buf b(tap,mark,far_o);"
+                changed = self.run_case(name, [("module top(", cell + "module top("),
+                                               ("relay east(ca,kill,captured,far_o);", rtl)])
+                outputs = ["far_o"] if body == "clk_i" else []
+                self.assertEqual("driver_aliases" in self.ports["top.far_o"], bool(outputs))
+                self.check_receivers(self.hit(changed, "Reset_release", "V", "kill", EAST[0]), EAST, outputs)
+                self.check_receivers(self.hit(changed, "Port_input", "C", "kill", "captured"),
+                                     ["captured", *EAST, *WEST], [*outputs, "local_o"])
+
         # A second procedural writer can have the same FF path as the first.
         self.run_case(name, [("logic early;", "logic early; always @(posedge ck) level <= src;"),
                              ("always_ff @(posedge ck", "always @(posedge ck")])

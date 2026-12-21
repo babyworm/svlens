@@ -1049,9 +1049,14 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     std::unordered_map<std::string, ResetMuxInputs> resetMuxInputs;
     auto addAlias = [&](std::string from, std::string to, bool physical = true) {
         if (!from.empty() && !to.empty()) {
-            if (physical)
+            if (physical) {
                 branches.driver(to, from);
-            aliases[from].push_back(to);
+                aliases[from].push_back(to);
+            } else {
+                // A buffer model propagates clocks. Only its actual RTL can
+                // establish a transparent data or reset connection.
+                selectedClockEdges[from].push_back(to);
+            }
             root_edges[std::move(from)].push_back(std::move(to));
         }
     };

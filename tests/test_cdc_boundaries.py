@@ -571,7 +571,7 @@ always_ff @(posedge clk_b or negedge sel)
 assign y=n[1:0];
 """
         for expr, low in (("rx ^ {3'b0, d[0]}", 1), ("{2'b0, d[1:0]} | rx", 2),
-                          ("rx ^ {3'b1, d[0]}", None), ("rx ^ {3'bx, d[0]}", None),
+                          ("rx ^ {3'bx, d[0]}", None),
                           ("rx ^ d", None), ("rx + {3'b0, d[0]}", None)):
             rtl = body.replace("EXPR", expr)
             rows = self.sgdc_rows(rtl)
@@ -588,6 +588,19 @@ assign y=n[1:0];
                 self.assertTrue([r for r in rows if r["rule"] == "Reset_duplicate"])
             self.assertTrue([r for r in rows if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"
                              and r["dest"] == "top.rx" and r["sync_type"] == "none"], expr)
+        # A constant XOR inverts a lane without introducing a second input.
+        for literal, kinds in (("1", ["unsafe", "inverted", "chain", "chain"]),
+                               ("101", ["unsafe", "inverted", "chain", "inverted"]),
+                               ("111", ["unsafe", "inverted", "inverted", "inverted"])):
+            rtl = body.replace("EXPR", "rx ^ {3'b" + literal + ", d[0]}")
+            rows = self.sgdc_rows(rtl)
+            crossing, = [r for r in rows if r["rule"] == "Ac_cdc01" and r["dest"] == "top.rx"]
+            self.assertEqual((crossing["category"], crossing["sync_type"]), ("VIOLATION", "none"))
+            self.assertEqual([b["kind"] for b in crossing["lane_evidence"] for _ in range(b["width"])], kinds)
+            self.assertTrue(all(b["witness"] == "top.n" for b in crossing["lane_evidence"] if b["kind"] != "unsafe"))
+            bus, = [r for r in rows if r["rule"] == "Bus_coherency" and r["dest"] == "top.rx"]
+            self.assertIn("inverted", bus["rationale"])
+            self.assertTrue(any(r["rule"] == "Reset_duplicate" for r in rows))
         for change in ("if(d[0]) n<=EXPR;", "n<=EXPR; n<=d;"):
             rows = self.sgdc_rows(body.replace("n<=EXPR;", change).replace("EXPR", "rx ^ {3'b0, d[0]}"))
             self.assertFalse([r for r in rows if r["rule"] == "Bus_coherency"])

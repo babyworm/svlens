@@ -2058,18 +2058,19 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
                op.op == BinaryOperator::BinaryAnd;
     };
     FFNode::MaskedCopy result;
-    auto mark = [&](int lo, int hi) {
+    unsigned unsafeWidth = 0;
+    auto mark = [&](int lo, int hi, bool inverted = false) {
         if (hi <= lo)
             return;
-        if (!result.affected.empty() && result.affected.back().second == lo)
-            result.affected.back().second = hi;
+        if (!inverted)
+            unsafeWidth += hi - lo;
+        auto& ranges = result.affected;
+        if (!ranges.empty() && ranges.back().hi == lo && ranges.back().inverted == inverted)
+            ranges.back().hi = hi;
         else
-            result.affected.emplace_back(lo, hi);
+            ranges.push_back({lo, hi, inverted});
     };
-    auto mixed = [&] {
-        return !result.affected.empty() &&
-               (result.affected.size() > 1 || result.affected.front() != std::pair{0, static_cast<int>(width)});
-    };
+    auto mixed = [&] { return unsafeWidth > 0 && unsafeWidth < width; };
     // The same mask can be written with the operation inside a slice.
     // Every slice, including the operated one, must occupy its original lanes.
     if (const auto* concat = a->right().as_if<ConcatenationExpression>()) {
@@ -2119,6 +2120,7 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
             continue;
         int offset = 0;
         const bool identity = op->op == BinaryOperator::BinaryAnd;
+        const bool invert = op->op == BinaryOperator::BinaryXor;
         for (const auto* part : std::views::reverse(mask->operands())) {
             const int size = static_cast<int>(part->type->getBitWidth());
             const auto* literal = part->as_if<IntegerLiteral>();
@@ -2129,11 +2131,11 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
                 const auto ones = value.countOnes();
                 if (ones == 0 || ones == value.getBitWidth()) {
                     if ((ones != 0) != identity)
-                        mark(offset, offset + size);
+                        mark(offset, offset + size, invert);
                 } else {
                     for (int bit = 0; bit < size; ++bit) {
                         if (value[bit].value != identity)
-                            mark(offset + bit, offset + bit + 1);
+                            mark(offset + bit, offset + bit + 1, invert);
                     }
                 }
             }

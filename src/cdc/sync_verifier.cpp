@@ -400,25 +400,33 @@ std::string SyncVerifier::partialCopyEvidence(const FFEdge& edge, CrossingReport
         std::ranges::all_of(next->bit_routes, [](const BitRoute& r) {
             return r.positional && !r.control && r.src_lo == r.dst_lo && r.src_hi == r.dst_hi;
         });
-    std::string ranges;
-    auto copy = [&](int lo, int hi) {
+    std::string copies, inversions;
+    auto describe = [&](int lo, int hi, bool inverted = false) {
         if (lo == hi)
             return;
         if (describeLanes)
-            row.lane_evidence.push_back({lo, lo, hi - lo, "chain", second->hier_path});
+            row.lane_evidence.push_back({lo, lo, hi - lo, inverted ? "inverted" : "chain", second->hier_path});
+        auto& ranges = inverted ? inversions : copies;
         if (!ranges.empty())
             ranges += ", ";
         ranges += "[" + std::to_string(hi - 1) + ":" + std::to_string(lo) + "]";
     };
     int cursor = 0;
-    for (const auto& [lo, hi] : mask.affected) {
-        copy(cursor, lo);
-        if (describeLanes)
+    for (const auto& [lo, hi, inverted] : mask.affected) {
+        describe(cursor, lo);
+        if (inverted)
+            describe(lo, hi, true);
+        else if (describeLanes)
             row.lane_evidence.push_back({lo, lo, hi - lo, "unsafe", {}});
         cursor = hi;
     }
-    copy(cursor, width);
-    return " Only packed offsets " + ranges + " have a second binary copy at " + second->hier_path + ".";
+    describe(cursor, width);
+    std::string note;
+    if (!copies.empty())
+        note = " Packed offsets " + copies + " have a second binary copy at " + second->hier_path + ".";
+    if (!inversions.empty())
+        note += " Packed offsets " + inversions + " are inverted by a constant XOR at " + second->hier_path + ".";
+    return note;
 }
 
 // Count uses of first-stage slices, not result bits. A register split into

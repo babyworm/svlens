@@ -309,7 +309,11 @@ struct FFNode {
     // does more than copy. A mixed result cannot prove a full chain.
     struct MaskedCopy {
         std::string input;
-        std::vector<std::pair<int, int>> affected;
+        struct Range {
+            int lo, hi;
+            bool inverted;
+        };
+        std::vector<Range> affected;
     } masked_copy;
     // SGDC input chains only. Static slices need not preserve order or coverage.
     std::string slice_input;

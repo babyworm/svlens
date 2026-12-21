@@ -920,9 +920,21 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         for (const auto& port : summary.ports)
             if (port.input)
                 inputs.insert(port.port);
-        for (const auto& node : nodes)
-            if (inputPair(graph, *node, inputs))
-                firstStages.try_emplace(node->copied_from->hier_path, false);
+        // A scalar input pair also needs an isolated first stage. Keep
+        // existing CDC evidence separate from this extra input-port check.
+        std::unordered_map<const FFNode*, const FFNode*> inputUses;
+        for (const auto& edge : edges) {
+            const auto* first = edge.source;
+            if (!first || first->width != 1 || !first->samples_input || first->drives_event_or_primitive)
+                continue;
+            if (auto [it, single] = inputUses.emplace(first, edge.dest); !single)
+                it->second = nullptr;
+        }
+        for (const auto& tap : outputs)
+            inputUses.erase(tap.source);
+        for (const auto& [first, second] : inputUses)
+            if (second && second->copied_from == first && inputPair(graph, *second, inputs))
+                firstStages.try_emplace(first->hier_path, false);
         for (const auto& [_, chain] : chains)
             if (chain.depth >= requiredStages)
                 protectedStages.insert(chain.stages.begin(), chain.stages.end());

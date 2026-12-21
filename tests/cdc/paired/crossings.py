@@ -48,6 +48,22 @@ class Crossings(PairedCDC):
                 self.sites(local, "Port_logic_chain")
                 self.hit(local, "Ac_cdc01", "I", "req_a", "r1")
 
+        # A direct output tap or a second listener on ack_b breaks its
+        # isolation. The same loads on the second stage are allowed.
+        for tap in ("ack_b", "a1"):
+            for load in (f"assign q=a2 ^ {tap}",
+                         f"logic side; always_ff @(posedge clk_b) side<={tap}; assign q=a2 ^ side"):
+                with self.subTest(tap=tap, load=load):
+                    changed = self.run_case(name, [("assign q=a2", load)])
+                    self.hit(changed, "Ac_cdc01", "V", "a1", "a2")
+                    self.hit(changed, "Reset_release", "V", "rst_n", "r1")
+                    if tap == "ack_b":
+                        self.sites(changed, "Reset_duplicate")
+                        self.sites(changed, "Port_logic_chain")
+                    else:
+                        self.sites(changed, "Reset_duplicate", ("C", "rst_n", "r1"))
+                        self.sites(changed, "Port_logic_chain", ("I", "ack_in", "ack_b"))
+
     def test_gray_fifo__gray_clock_swap(self):
         name = "gray_fifo__gray_clock_swap"
         rows = self.run_case(name)

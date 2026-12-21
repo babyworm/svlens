@@ -21,9 +21,12 @@ check_fixture() {
     local out="$OUTDIR/${name}"
 
     local expected_violations
+    local expected_cautions
     local expected_infos
     local expected_crossings
     expected_violations="$(grep -o '"expected_violations":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
+    # Optional: goldens that pin the caution count (e.g. Ac_cdc04 pairs).
+    expected_cautions="$(grep -o '"expected_cautions":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+' || true)"
     expected_infos="$(grep -o '"expected_infos":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
     expected_crossings="$(grep -o '"expected_crossings":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
 
@@ -73,14 +76,20 @@ check_fixture() {
     fi
 
     local actual_violations
+    local actual_cautions
     local actual_infos
     local actual_crossings
     actual_violations="$(grep -o '"violations":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
+    actual_cautions="$(grep -o '"cautions":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
     actual_infos="$(grep -o '"info":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
     actual_crossings="$(grep -c '"id":' "$out/cdc_report.json" || true)"
 
     if [ "$actual_violations" -ne "$expected_violations" ]; then
         echo "FAIL: ${name} expected violations ${expected_violations}, got ${actual_violations}"
+        exit 1
+    fi
+    if [ -n "$expected_cautions" ] && [ "$actual_cautions" -ne "$expected_cautions" ]; then
+        echo "FAIL: ${name} expected cautions ${expected_cautions}, got ${actual_cautions}"
         exit 1
     fi
     if [ "$actual_infos" -ne "$expected_infos" ]; then
@@ -235,5 +244,6 @@ check_fixture "72_neg_generate_loop_same_names" "generate_loop_same_names"
 check_fixture "73_generate_loop_same_names_xdom" "generate_loop_same_names_xdom"
 check_fixture "74_generate_written_var_xdom" "generate_written_var_xdom"
 check_fixture "75_generate_self_written_var_xdom" "generate_self_written_var_xdom"
+check_fixture "76_unproven_gray_bus_caution" "unproven_gray_bus_caution"
 
 echo "=== All CDC golden tests passed ==="

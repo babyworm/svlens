@@ -114,7 +114,7 @@ file_has "$W/gp3/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 run bus24_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
 has bus24_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
 file_has "$W/g24/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
-file_has "$W/g24/cdc_report.json" "Wide-bus crossing without gray code or handshake."
+file_has "$W/g24/cdc_report.json" "Verify coherent bus transfer."
 file_lacks "$W/g24/cdc_report.json" "gray-coded"
 # So is a binary counter synchronized bit by bit: 8 Ac_cdc04 CAUTIONs fail
 # --strict, as the same counter synchronized as a vector does.
@@ -206,7 +206,7 @@ run en_mid_s2 0 --top en_mid_stage "$SR" -o "$W/mid2" --format json -q
 file_has "$W/mid2/cdc_report.json" '"sync_type": "mux_sync"'
 run en_mid_s3 2 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
 # v_s2 also drives dout, so the chain stops before v_s3.
-has en_mid_s3 out "VIOLATION-1 [Ac_cdc03] en_mid_stage.v_a"
+has en_mid_s3 out "VIOLATION-1 [Ac_cdc01] en_mid_stage.v_a"
 has en_mid_s3 out "VIOLATION-2 [Ac_cdc01] en_mid_stage.data_a"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
@@ -215,7 +215,7 @@ run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h
 # A crossing already flagged Ac_cdc02 (comb before sync), Ac_cdc03
 # (reconvergence) or Ac_cdc04 (wide bus) keeps that rule when a stage
 # shortfall makes it a VIOLATION; the shortfall leads its recommendation.
-for spec in "05_comb_before_sync 1 Ac_cdc02" "12_multi_crossing_mixed 3 Ac_cdc03" "15_bus_cdc_no_gray 1 Ac_cdc04" \
+for spec in "05_comb_before_sync 1 Ac_cdc02" "15_bus_cdc_no_gray 1 Ac_cdc04" \
             "16_comb_between_domains 2 Ac_cdc02" "39_macro_gated_sync 1 Ac_cdc04"; do
     read -r fixture code rule <<<"$spec"
     extra=()

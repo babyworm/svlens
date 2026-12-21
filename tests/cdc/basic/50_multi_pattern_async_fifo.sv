@@ -24,20 +24,32 @@
 // the concat-LHS sync chain, and one hierarchical-ref readback
 // observation that's same-domain in cb (no crossing).
 //
+// The read pointer is a real gray counter (binary counter plus
+// registered (rbin_next >> 1) ^ rbin_next conversion), so the gray
+// encoding is proven by structure. The unproven form is fixture 76.
+//
 // Expected: 0 violations, 0 cautions, 1 info, 1 crossing.
 
 module multi_pattern_async_fifo (
     input  logic       wclk,
     input  logic       rclk,
     input  logic       rst_n,
-    input  logic [3:0] r_increment
+    input  logic       r_en
 );
 
-    // Read-side gray pointer (in rclk domain).
-    logic [3:0] rgray_q;
+    // Read-side gray pointer (in rclk domain): binary counter with
+    // the gray conversion registered alongside it.
+    logic [3:0] rbin_q, rgray_q;
+    logic [3:0] rbin_next;
+    assign rbin_next = rbin_q + {3'b000, r_en};
     always_ff @(posedge rclk or negedge rst_n) begin
-        if (!rst_n) rgray_q <= 4'h0;
-        else        rgray_q <= rgray_q ^ r_increment;
+        if (!rst_n) begin
+            rbin_q  <= 4'h0;
+            rgray_q <= 4'h0;
+        end else begin
+            rbin_q  <= rbin_next;
+            rgray_q <= (rbin_next >> 1) ^ rbin_next;
+        end
     end
 
     // Concat-LHS 2-FF sync chain in wclk domain (pattern a).

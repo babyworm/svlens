@@ -234,7 +234,7 @@ assign q=b2|c2|x2;
         case = self.pair("always_ff @(posedge clk_b) q <= a2;")
         self.assertEqual([c["category"] for c in self.run_cdc(case)], ["INFO", "INFO"])
         self.assertEqual([c["rule"] for c in self.run_cdc(case, extended=False)],
-                         ["Ac_cdc03", "Ac_cdc03"])
+                         ["Ac_cdc01", "Ac_cdc01"])
 
     def test_actual_join(self):
         for clock in ("clk_a", "clk_c"):
@@ -345,7 +345,7 @@ always_ff @(posedge clk_b) first <= {name};
 always_ff @(posedge clk_b) last <= first;
 assign {{q,r}} = last;
 """
-            self.assertEqual([c["category"] for c in self.run_cdc(case, extended=False)], ["INFO"])
+            self.assertEqual([c["category"] for c in self.run_cdc(case, extended=False)], ["CAUTION"])
             rows = self.run_cdc(case)
             self.assertEqual([c["rule"] for c in rows], ["Ac_cdc04"])
             self.assertEqual(rows[0]["category"], "CAUTION")

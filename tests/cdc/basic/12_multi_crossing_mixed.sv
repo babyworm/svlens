@@ -2,14 +2,13 @@
 // domain pair, plus one missing-sync violation. This fixture exercises
 // two orthogonal detections in one design:
 //
-//   * Ac_cdc03 "reconvergence risk" -- when multiple independently-synced
-//     bits cross from the same source domain to the same destination
-//     domain, the relative arrival order is not bounded. Each properly
-//     synced 2-FF crossing is downgraded INFO -> CAUTION.
+//   * Independent synced bits that never join downstream are not
+//     reconvergence (bit-level Ac_cdc03): each properly synced 2-FF
+//     crossing stays INFO.
 //   * Ac_cdc01 "missing sync" -- the third bit is sampled directly.
 //
-// Expected: 1 violation (bit 3), 2 cautions (bits 1 and 2 via Ac_cdc03),
-//           0 infos, 3 crossings total. Enumeration completeness test:
+// Expected: 1 violation (bit 3), 0 cautions, 2 infos (bits 1 and 2),
+//           3 crossings total. Enumeration completeness test:
 //           all three crossings must be listed.
 
 module multi_crossing_mixed (

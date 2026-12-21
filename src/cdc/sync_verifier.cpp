@@ -589,13 +589,14 @@ void SyncVerifier::analyze() {
     // Gray encoding and async reset checks use the same reset aliases.
     reset_predecessors_ = clock_db_ ? buildAliasPredecessors(*clock_db_, true) : AliasPredecessors{};
 
-    // Phase 3: Detect reconvergence
-    if (extended_checks_)
-        detectBitReconvergence();
-    else {
-        detectReconvergence();
+    // Phase 3: Detect reconvergence. Bit-level analysis only flags
+    // crossings whose bits actually meet downstream; the legacy
+    // domain-pair grouping flagged every synced crossing sharing a
+    // (source, dest) domain pair, so clean independent channels
+    // produced one CAUTION each.
+    detectBitReconvergence();
+    if (!extended_checks_)
         detectLegacyBusCrossings();
-    }
 
     // Phase 4: Detect reset synchronizer issues
     detectResetSyncIssues();

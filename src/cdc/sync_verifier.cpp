@@ -473,6 +473,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         const auto destinations = boundaries[i].path;
         bool allProtected = !destinations.empty();
         std::string busReceivers;
+        std::vector<const FFNode*> fullChains, mixed;
         for (const auto& path : destinations) {
             const auto it = ff_by_path_.find(path);
             if (it == ff_by_path_.end()) {
@@ -493,6 +494,8 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                         if (!busReceivers.empty())
                             busReceivers += ", ";
                         busReceivers += path;
+                        if (ff->input_port == source)
+                            fullChains.push_back(ff);
                     }
                     continue;
                 }
@@ -504,6 +507,20 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                     return peer != ff_by_path_.end() && !sameCaptureDomain(ff->domain, peer->second->domain);
                 }))
                 continue;
+            // Require a whole-bus operation before the second capture. A
+            // missing proof or a partial copy alone does not show mixing.
+            if (ff->width > 1 && ff->input_port == source) {
+                const auto fanout = edges_from_.find(ff);
+                if (fanout != edges_from_.end() && std::ranges::any_of(fanout->second, [&](const FFEdge* edge) {
+                        return edge->dest && sameCaptureDomain(ff->domain, edge->dest->domain) &&
+                               !edge->operation.empty() && !edge->bit_mapping_missing && !edge->indexed_write &&
+                               std::ranges::any_of(edge->bit_routes, [&](const BitRoute& route) {
+                                   return !route.control && route.src_lo == 0 && route.src_hi == ff->width &&
+                                          route.dst_hi - route.dst_lo == ff->width;
+                               });
+                    }))
+                    mixed.push_back(ff);
+            }
             auto& hit = boundaries.emplace_back();
             hit.rule = "Port_unsync";
             hit.id = "VIOLATION-PORT-0";
@@ -516,6 +533,25 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             hit.rationale = "The same input bits reach independent domains. This receiver lacks a proven "
                             "synchronizer with an isolated first stage.";
             hit.recommendation = "[Port_unsync] Check the input timing contract and synchronize this branch.";
+        }
+        for (const auto* chain : fullChains) {
+            const auto peer = std::ranges::find_if(
+                mixed, [&](const FFNode* ff) { return !sameCaptureDomain(chain->domain, ff->domain); });
+            if (peer == mixed.end())
+                continue;
+            auto& bus = boundaries.emplace_back();
+            bus.id = "CAUTION-PORT-0";
+            bus.rule = "Bus_coherency";
+            bus.category = ViolationCategory::Caution;
+            bus.severity = Severity::Medium;
+            bus.source_signal = source;
+            bus.dest_signal = chain->hier_path;
+            bus.dest_domain = chain->domain;
+            bus.relationship = "port_boundary";
+            bus.rationale = "Per-bit chains do not prove coherent arrival. Another domain uses the same bus "
+                            "through logic after " +
+                            (*peer)->hier_path + ".";
+            bus.recommendation = "[Bus_coherency] Check inter-bit skew and source transition constraints.";
         }
         auto& row = boundaries[i];
         if (!busReceivers.empty()) {

@@ -154,6 +154,24 @@ assign y={^e,^c};
                               reset=False)
         self.assertEqual([r["dest"] for r in rows if r["rule"] == "Port_unsync"], ["top.tap"])
 
+    def test_sgdc_mixed_input_bus_reviews_each_isolated_chain(self):
+        rtl = """
+logic [3:0] mixed, masked, x1, x2, z1, z2;
+always_ff @(posedge clk_a) begin mixed<=d; masked<=mixed & {4{sel}}; end
+always_ff @(posedge clk_b) begin x1<=d; x2<=x1; z1<=d; z2<=z1; end
+assign y={^masked, ^x2 ^ ^z2};
+"""
+        def sites(body, **options):
+            return [(r["source"], r["dest"], r["category"]) for r in self.sgdc_rows(body, reset=False, **options)
+                    if r["rule"] == "Bus_coherency"]
+
+        self.assertCountEqual(sites(rtl), [("top.d[3:0]", "top.x1", "CAUTION"),
+                                           ("top.d[3:0]", "top.z1", "CAUTION")])
+        self.assertFalse(sites(rtl, same=True))
+        self.assertFalse(sites(rtl, extended=False))
+        self.assertFalse(sites(rtl.replace("mixed & {4{sel}}", "mixed")))
+        self.assertFalse(sites(rtl.replace("mixed<=d", "mixed<={3'b0,d[0]}")))
+
     def test_sgdc_synchronizer_uses_copied_lanes_for_parallel_reset_and_skew(self):
         body = """
 logic [3:0] tx,s;

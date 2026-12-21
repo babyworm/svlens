@@ -50,6 +50,13 @@ class Ports(PairedCDC):
         else:
             good, suspect = self.run_case(name, [(changed, copied)]), original
 
+        self.sites(good, "Bus_coherency")
+        if second in ("b", "b ^ m"):
+            self.sites(suspect, "Bus_coherency", ("C", source, "a"))
+            bus = self.hit(suspect, "Bus_coherency", "C", source, "a")
+            self.assertEqual((bus["dest_domain"], bus["relationship"]), ("ca", "port_boundary"))
+        else:
+            self.sites(suspect, "Bus_coherency")
         self.sites(good, "Port_unsync")
         self.sites(good, "Port_sync", ("I", source, "a"), ("I", source, "b"))
         self.sites(suspect, "Port_unsync", ("V", source, "b"))
@@ -58,13 +65,12 @@ class Ports(PairedCDC):
             self.sites(rows, "Port_input", ("C", source, "a"))
             shared = self.hit(rows, "Port_input", "C", source, "a")
             self.assertCountEqual(shared["path"], ["top.a", "top.b"])
-            # The reference groups bus_logic at register a. The local evidence
-            # for that receiver is in the shared-input report.
             self.assertIn("Per-bit chains at top.a", shared["rationale"])
             self.assertEqual(self.hit(rows, "Port_sync", "I", source, "a")["sync_stages"], 2)
 
         # Only change the clock contract, keeping the two fanout paths intact.
         same = self.run_case(name, sgdc_edits=[("12 -domain DST -edge {0 6}", "8 -domain SRC -edge {0 4}")])
+        self.sites(same, "Bus_coherency")
         self.sites(same, "Port_input")
         self.sites(same, "Port_unsync")
         branches = ("a", "b") if second == "b" else ("a",)

@@ -73,7 +73,12 @@ violations before using this combination in a gate.
   join two lanes of one synchronized bus. `Ac_cdc03` gives the first-stage
   offsets and the output bit where they meet.
 * `Bus_coherency` asks for skew and transition checks even when the Gray
-  encoding is structurally proven. An OR or XOR with a literal zero
+  encoding is structurally proven. For a shared primary input, a full
+  per-bit chain gets a separate CAUTION when an independent domain uses
+  the same whole bus through logic before its next capture. This names
+  each isolated receiver alongside the shared `Port_input` review and
+  the other branch's `Port_unsync` violation.
+  An OR or XOR with a literal zero
   prefix can leave upper lanes unchanged. The rationale can identify
   these packed offsets while the unprotected transfer remains a violation.
   This partial evidence does not promote a complete bus to synchronized.

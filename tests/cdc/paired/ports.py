@@ -1,0 +1,91 @@
+"""Mixed input branches. Check the protected sibling as well as the suspect receiver."""
+import unittest
+
+from paired import PairedCDC
+
+
+class Ports(PairedCDC):
+    def scalar(self, name, fix, first="s", glitch=False):
+        rows = self.run_case(name)
+        self.sites(rows, "Port_unsync", ("V", "p", first))
+        self.sites(rows, "Port_sync", ("I", "p", "x"))
+        self.sites(rows, "Port_input", ("C", "p", first))
+        shared = self.hit(rows, "Port_input", "C", "p", first)
+        self.assertCountEqual(shared["path"], ["top." + first, "top.x"])
+        if glitch:
+            self.sites(rows, "Ac_cdc02", ("V", "p", first))
+            hazard = self.hit(rows, "Ac_cdc02", "V", "p", first)
+            self.assertCountEqual(hazard["path"], ["top.p", "top.en"])
+        else:
+            self.sites(rows, "Ac_cdc02")
+
+        fixed = self.run_case(name, [fix])
+        self.sites(fixed, "Port_unsync")
+        self.sites(fixed, "Ac_cdc02")
+        self.sites(fixed, "Port_input", ("I", "p", first))
+        self.sites(fixed, "Port_sync", ("I", "p", "x"), ("I", "p", first))
+        for branch in (first, "x"):
+            self.assertEqual(self.hit(fixed, "Port_sync", "I", "p", branch)["sync_stages"], 2)
+
+    def test_logic_alias(self):
+        self.scalar("logic_alias", ("pad=p ^ en", "pad=p"), glitch=True)
+
+    def test_conditional(self):
+        self.scalar("conditional", ("if(en) s<=p", "s<=p"))
+
+    def test_early_tap(self):
+        self.scalar("early_tap", ("right=s ^ r", "right=r"))
+
+    def test_leaf_tap(self):
+        self.scalar("leaf_tap", ("q=early", "q=late"), first="u.early")
+
+    def vector(self, name, bounds, second="b"):
+        source = "p" + bounds
+        # Even when both chains are complete, skew remains a separate review.
+        copied = "right<=b;"
+        changed = "right<=" + (second if second != "b" else "b ^ m") + ";"
+        original = self.run_case(name)
+        if second == "b":
+            good, suspect = original, self.run_case(name, [(copied, changed)])
+        else:
+            good, suspect = self.run_case(name, [(changed, copied)]), original
+
+        self.sites(good, "Port_unsync")
+        self.sites(good, "Port_sync", ("I", source, "a"), ("I", source, "b"))
+        self.sites(suspect, "Port_unsync", ("V", source, "b"))
+        self.sites(suspect, "Port_sync", ("I", source, "a"))
+        for rows in (good, suspect):
+            self.sites(rows, "Port_input", ("C", source, "a"))
+            shared = self.hit(rows, "Port_input", "C", source, "a")
+            self.assertCountEqual(shared["path"], ["top.a", "top.b"])
+            # The reference groups bus_logic at register a. The local evidence
+            # for that receiver is in the shared-input report.
+            self.assertIn("Per-bit chains at top.a", shared["rationale"])
+            self.assertEqual(self.hit(rows, "Port_sync", "I", source, "a")["sync_stages"], 2)
+
+        # Only change the clock contract, keeping the two fanout paths intact.
+        same = self.run_case(name, sgdc_edits=[("12 -domain DST -edge {0 6}", "8 -domain SRC -edge {0 4}")])
+        self.sites(same, "Port_input")
+        self.sites(same, "Port_unsync")
+        branches = ("a", "b") if second == "b" else ("a",)
+        self.sites(same, "Port_sync", *(("I", source, branch) for branch in branches))
+
+    def test_bus4(self):
+        self.vector("bus4", "[3:0]")
+
+    def test_bus_asc(self):
+        self.vector("bus_asc", "[2:5]")
+
+    def test_bus_shift(self):
+        # A one-to-one permutation is still outside the current identity proof.
+        self.vector("bus_shift", "[4:1]", "{b[3:1],b[4]}")
+
+    def test_bus_drop(self):
+        self.vector("bus_drop", "[3:0]", "{b[3:2],b[1],b[1]}")
+
+    def test_bus_logic(self):
+        self.vector("bus_logic", "[3:0]", "b ^ m")
+
+
+if __name__ == "__main__":
+    unittest.main()

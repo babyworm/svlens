@@ -1,0 +1,101 @@
+"""Paired SGDC checks for nested receivers and a shared input."""
+import unittest
+
+from paired import PairedCDC
+
+
+EAST = ("east.cell_a.early", "east.cell_a.level")
+WEST = ("west.cell_a.early", "west.cell_a.level")
+CA = "X -period 6 -edge {0 3}"
+CB = "Y -period 10 -edge {0 5}"
+CC = "Z -period 14 -edge {0 7}"
+
+
+class Receivers(PairedCDC):
+    def leaf_pair(self, name, other):
+        rows = self.run_case(name)
+        # SpyGlass names far_o and (for the west relay) local_o. Each aliases
+        # its instance's level FF. The local group representative is early.
+        groups = (("ca", EAST), ("cb", ("captured",)), ("cc", other))
+        self.sites(rows, "Reset_release", *(("V", "kill", pins[0]) for _, pins in groups))
+        for clock, pins in groups:
+            reset = self.hit(rows, "Reset_release", "V", "kill", pins[0])
+            self.assertEqual(reset["dest_domain"], clock)
+            self.assertCountEqual(reset["path"], ["top." + pin for pin in pins])
+        self.sites(rows, "Port_input", ("C", "kill", "captured"))
+        shared = self.hit(rows, "Port_input", "C", "kill", "captured")
+        self.assertCountEqual(shared["path"], ["top." + pin for _, pins in groups for pin in pins])
+
+        # With one declared receiving domain, keep the reset inventory only.
+        same = self.run_case(name, sgdc_edits=((CB, CA), (CC, CA)))
+        self.sites(same, "Reset_release", *(("I", "kill", pins[0]) for _, pins in groups))
+        self.sites(same, "Port_input")
+        self.sites(same, "Ac_cdc01")
+
+        # Keep the east crossing while removing the second independent branch.
+        one = self.run_case(name, sgdc_edits=((CC, CB),))
+        self.sites(one, "Ac_cdc01", ("I", "captured", EAST[0]))
+        east = self.hit(one, "Ac_cdc01", "I", "captured", EAST[0])
+        self.assertNotIn("Ac_cdc11", east["recommendation"])
+        return rows
+
+    def check_branch(self, rows, first, clock):
+        # Ac_cdc11 is a recommendation on the existing synchronized path.
+        branch = self.hit(rows, "Ac_cdc01", "C", "captured", first)
+        self.assertEqual((branch["source_domain"], branch["dest_domain"]), ("cb", clock))
+        self.assertEqual(branch["sync_stages"], 2)
+        self.assertIn("[Ac_cdc11]", branch["recommendation"])
+
+    def test_leaf_duet_control(self):
+        name = "leaf_duet_control"
+        rows = self.leaf_pair(name, WEST)
+        self.sites(rows, "Ac_cdc01", ("C", "captured", EAST[0]), ("C", "captured", WEST[0]))
+        self.check_branch(rows, EAST[0], "ca")
+        self.check_branch(rows, WEST[0], "cc")
+        west = self.run_case(name, sgdc_edits=((CA, CB),))
+        self.sites(west, "Ac_cdc01", ("I", "captured", WEST[0]))
+        self.assertNotIn("Ac_cdc11", self.hit(west, "Ac_cdc01", "I", "captured", WEST[0])["recommendation"])
+
+        # Both relay instances still have local pins called kill.
+        split = self.run_case(name, edits=(("input logic mark,", "input logic mark, east_stop,"),
+                                           ("relay east(ca,kill,", "relay east(ca,east_stop,")),
+                              sgdc_edits=(("reset -name top.kill -value 1",
+                                           "reset -name top.kill -value 1\nreset -name top.east_stop -value 1"),))
+        self.sites(split, "Reset_release", ("I", "east_stop", EAST[0]),
+                   ("V", "kill", "captured"), ("V", "kill", WEST[0]))
+        self.sites(split, "Port_input", ("C", "kill", "captured"))
+        shared = self.hit(split, "Port_input", "C", "kill", "captured")
+        self.assertCountEqual(shared["path"], ["top.captured", *("top." + pin for pin in WEST)])
+
+    def test_leaf_duet_probe(self):
+        rows = self.leaf_pair("leaf_duet_probe", ("local_o",))
+        self.sites(rows, "Ac_cdc01", ("C", "captured", EAST[0]), ("V", "captured", "local_o"))
+        self.check_branch(rows, EAST[0], "ca")
+        direct = self.hit(rows, "Ac_cdc01", "V", "captured", "local_o")
+        self.assertEqual((direct["dest_domain"], direct["sync_type"]), ("cc", "none"))
+
+    def test_shared_pad_probe(self):
+        name = "shared_pad_probe"
+        rows = self.run_case(name)
+        self.sites(rows, "Port_input", ("C", "flush", "a0"), ("C", "pad", "a0"))
+        shared = self.hit(rows, "Port_input", "C", "pad", "a0")
+        self.assertCountEqual(shared["path"], ["top.a0", "top.ready_b"])
+        self.sites(rows, "Port_unsync", ("V", "pad", "ready_b"))
+        self.sites(rows, "Port_sync", ("I", "pad", "a0"))
+        self.assertEqual(self.hit(rows, "Port_unsync", "V", "pad", "ready_b")["dest_domain"], "cb")
+
+        fixed = self.run_case(name, edits=(("ready_b <= '0;", "b0 <= '0; ready_b <= '0;"),
+                                          ("ready_b <= pad;", "b0 <= pad; ready_b <= b0;")))
+        self.sites(fixed, "Port_unsync")
+        self.sites(fixed, "Port_input", ("C", "flush", "a0"), ("I", "pad", "a0"))
+        self.sites(fixed, "Port_sync", ("I", "pad", "a0"), ("I", "pad", "b0"))
+        for first, depth in (("a0", 3), ("b0", 2)):
+            self.assertEqual(self.hit(fixed, "Port_sync", "I", "pad", first)["sync_stages"], depth)
+
+        same = self.run_case(name, sgdc_edits=((CB, CA),))
+        self.sites(same, "Port_unsync")
+        self.sites(same, "Port_input")
+
+
+if __name__ == "__main__":
+    unittest.main()

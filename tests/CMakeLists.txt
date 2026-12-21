@@ -186,6 +186,33 @@ foreach(check clock_rules clock_constraints reset_rules reconvergence)
 endforeach()
 add_test(NAME cdc_boundaries
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_boundaries.py $<TARGET_FILE:svlens>)
+
+# Each case runs both the reported structure and its controls.
+function(add_cdc_pairs suite)
+    string(TOLOWER "${suite}" script)
+    foreach(case IN LISTS ARGN)
+        add_test(NAME cdc_pair_${case}
+            COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/cdc/paired/${script}.py
+                    $<TARGET_FILE:svlens> ${suite}.test_${case})
+    endforeach()
+endfunction()
+add_cdc_pairs(Crossings
+    two_ff__async_reset_from_src handshake__ack_clock_swap gray_fifo__gray_clock_swap
+    handshake__req_comb_before gray_fifo__gray_one_ff
+    pulse__no_toggle reset_sync__one_ff_async_reset reset_sync__fanout_direct_async
+    hier_chain__skip_domain_b hier_chain__wrong_clock_submodule parallel release)
+add_cdc_pairs(Receivers leaf_duet_control leaf_duet_probe shared_pad_probe)
+add_cdc_pairs(Ports logic_alias conditional early_tap leaf_tap bus4 bus_asc bus_shift bus_drop bus_logic)
+add_test(NAME conn_width_pairs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_width_pairs.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_port_pairs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_port_pairs.py $<TARGET_FILE:svlens>)
+
+add_test(NAME cdc_pair_opentitan_spi
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/opentitan/cdc_audit/test_spi_paths.py $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(cdc_pair_opentitan_spi PROPERTIES SKIP_RETURN_CODE 77 LABELS "opentitan" TIMEOUT 960)
+
 add_test(NAME cdc_structural
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_structural.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_gates

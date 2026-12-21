@@ -1,0 +1,160 @@
+"""Detection and false-positive controls for crossing and reset differences."""
+import unittest
+
+from paired import PairedCDC
+
+
+class Crossings(PairedCDC):
+    def test_two_ff__async_reset_from_src(self):
+        name = "two_ff__async_reset_from_src"
+        rows = self.run_case(name)
+        self.sites(rows, "Reset_data", ("C", "qa", "s1"))
+        self.sites(rows, "Ac_cdc06", ("V", "qa", "cons_b"))
+        control = self.run_case(name, [("negedge qa) if(!qa)", "negedge rst_n) if(!rst_n)")])
+        self.sites(control, "Reset_data")
+        self.sites(control, "Ac_cdc06")
+        self.sites(control, "Ac_cdc01", ("I", "qa", "s1"))
+
+    def test_handshake__ack_clock_swap(self):
+        name = "handshake__ack_clock_swap"
+        rows = self.run_case(name)
+        self.hit(rows, "Ac_cdc01", "V", "a1", "a2")
+        self.hit(rows, "Ac_cdc01", "I", "req_a", "r1")
+        original = self.hit(rows, "Reset_release", "V", "rst_n", "r1")
+        self.assertEqual(original["dest_domain"], "clk_b")
+        self.assertCountEqual(original["path"], ["top.r1", "top.r2", "top.ack_b", "top.data_b", "top.a1"])
+        # Unresolved reference-only pair: ack_b receives an XOR in the original.
+        # Exercise two real parallel chains, then make ack_b a local consumer.
+        parallel = self.run_case(name, [("ack_b<=ack_in ^ r2", "ack_b<=req_a")])
+        self.sites(parallel, "Reset_duplicate", ("C", "rst_n", "r1"))
+        join = self.hit(parallel, "Reset_duplicate", "C", "rst_n", "r1")
+        self.assertEqual(join["dest_domain"], "clk_b")
+        self.assertCountEqual(join["path"], ["top.r1", "top.ack_b"])
+        local = self.run_case(name, [("ack_b<=ack_in ^ r2", "ack_b<=r2")])
+        self.sites(local, "Reset_duplicate")
+        self.hit(local, "Ac_cdc01", "I", "req_a", "r1")
+
+    def test_gray_fifo__gray_clock_swap(self):
+        name = "gray_fifo__gray_clock_swap"
+        rows = self.run_case(name)
+        original = self.hit(rows, "Reset_release", "V", "rst_n", "wbin")
+        self.assertEqual(original["dest_domain"], "wr_clk")
+        self.assertCountEqual(original["path"], ["top.wbin", "top.wgray", "top.ws1", "top.rs1", "top.rs2"])
+        join = self.hit(rows, "Reset_duplicate", "C", "rst_n", "rs1")
+        self.assertEqual(join["dest_domain"], "wr_clk")
+        self.assertEqual(join["path"], ["top.rs1"])
+        self.hit(rows, "Ac_cdc01", "V", "ws1", "ws2")
+        # The reference-only wgray site remains unresolved. It launches locally
+        # in the original. Move the receiving bus from rs1 to wgray explicitly.
+        local = [("rs1<=rgray", "rs1<=wbin")]
+        self.sites(self.run_case(name, local), "Reset_duplicate")
+        moved = self.run_case(name, local + [("wgray<=wgray_n", "wgray<=rgray")])
+        self.sites(moved, "Reset_duplicate", ("C", "rst_n", "wgray"))
+        join = self.hit(moved, "Reset_duplicate", "C", "rst_n", "wgray")
+        self.assertEqual((join["dest_domain"], join["path"]), ("wr_clk", ["top.wgray"]))
+        self.hit(moved, "Ac_cdc01", "I", "rgray", "wgray")
+
+    def test_handshake__req_comb_before(self):
+        # Bit zero also feeds the request. A bus-wide pass would hide that dependency.
+        name = "handshake__req_comb_before"
+        rows = self.run_case(name)
+        self.sites(rows, "Ac_cdc02", ("V", "req_a", "r1"), ("V", "data_a", "r1"))
+        self.hit(rows, "Ac_cdc01", "V", "data_a", "data_b")
+        direct = self.run_case(name, [("r1<=gw", "r1<=req_a")])
+        self.sites(direct, "Ac_cdc02")
+        self.assertEqual(self.hit(direct, "Ac_cdc01", "I", "data_a", "data_b")["sync_type"], "mux_sync")
+        for sample in (rows, direct):
+            self.hit(sample, "Ac_cdc01", "I", "ack_b", "a1")
+
+    def test_gray_fifo__gray_one_ff(self):
+        name = "gray_fifo__gray_one_ff"
+        rows = self.run_case(name)
+        self.hit(rows, "Ac_cdc01", "V", "wgray", "ws1")
+        copied = self.run_case(name, [("ws1 ^ {3'b0,rd_en}", "ws1")])
+        self.assertEqual(self.hit(copied, "Ac_cdc01", "I", "wgray", "ws1")["sync_stages"], 2)
+        for sample in (rows, copied):
+            self.hit(sample, "Ac_cdc01", "I", "rgray", "rs1")
+            self.sites(sample, "Bus_coherency", ("C", "wgray", "ws1"), ("C", "rgray", "rs1"))
+
+    def test_pulse__no_toggle(self):
+        name = "pulse__no_toggle"
+        rows = self.run_case(name)
+        self.sites(rows, "Ac_cdc14", ("C", "p_a", "s1"))
+        toggle = self.run_case(name, [("s1<=p_a", "s1<=tog_a")])
+        self.sites(toggle, "Ac_cdc14")
+        self.sites(toggle, "Ac_cdc01", ("I", "tog_a", "s1"))
+
+    def test_reset_sync__one_ff_async_reset(self):
+        name = "reset_sync__one_ff_async_reset"
+        rows = self.run_case(name)
+        self.hit(rows, "Ac_cdc01", "V", "rst_gen_a", "s1")
+        self.hit(rows, "Reset_release", "C", "s1", "cons_b")
+        synced = self.run_case(name, [
+            ("logic s1,cons_b;", "logic s1,last,cons_b;"),
+            ("if(!por_n) s1<=0; else s1<=rst_gen_a;",
+             "if(!por_n) begin s1<=0;last<=0;end else begin s1<=1'b1;last<=s1;end"),
+            ("negedge s1) if(!s1)", "negedge last) if(!last)"),
+        ])
+        self.sites(synced, "Reset_release", ("I", "por_n", "rst_gen_a"), ("I", "last", "cons_b"))
+        self.assertEqual(self.hit(synced, "Reset_release", "I", "last", "cons_b")["sync_stages"], 2)
+
+    def test_reset_sync__fanout_direct_async(self):
+        name = "reset_sync__fanout_direct_async"
+        rows = self.run_case(name)
+        self.sites(rows, "Reset_data", ("C", "rst_gen_a", "s1"))
+        self.sites(rows, "Ac_cdc06", ("V", "rst_gen_a", "cons2_b"))
+        control = self.run_case(name, [("negedge rst_gen_a) if(!rst_gen_a)", "negedge por_n) if(!por_n)")])
+        self.sites(control, "Reset_data")
+        self.sites(control, "Ac_cdc06")
+        self.sites(control, "Ac_cdc01", ("I", "rst_gen_a", "s1"))
+
+    def check_fanout(self, rows, control, source, chain, direct):
+        # Ac_cdc11 is an annotation on the particular branches of Ac_cdc01.
+        marked = [r for r in rows if "[Ac_cdc11]" in r["recommendation"]]
+        self.sites(marked, "Ac_cdc01", ("C", source, chain), ("V", source, direct))
+        for sample, grade in ((rows, "C"), (control, "I")):
+            self.assertEqual(self.hit(sample, "Ac_cdc01", grade, source, chain)["sync_stages"], 2)
+        self.assertFalse(any("[Ac_cdc11]" in r["recommendation"] for r in control))
+
+    def test_hier_chain__skip_domain_b(self):
+        name = "hier_chain__skip_domain_b"
+        rows = self.run_case(name)
+        control = self.run_case(name, [("qa ^ synced_b", "synced_b")])
+        self.check_fanout(rows, control, "qa", "u_ab.s1", "q")
+        for sample in (rows, control):
+            self.hit(sample, "Ac_cdc01", "V", "u_ab.s2", "q")
+
+    def test_hier_chain__wrong_clock_submodule(self):
+        name = "hier_chain__wrong_clock_submodule"
+        rows = self.run_case(name)
+        control = self.run_case(name, [("cons_b<=synced_b", "cons_b<=qa")])
+        self.check_fanout(rows, control, "u_ab.s2", "u_bc.s1", "cons_b")
+        self.hit(control, "Ac_cdc01", "V", "qa", "cons_b")
+
+    def test_parallel(self):
+        rows = self.run_case("parallel")
+        self.sites(rows, "Ac_cdc04", ("C", "tx", "rx"))
+        self.sites(rows, "Ac_cdc03", ("C", "rx", "q"))
+        scalar = self.run_case("parallel", [("logic [1:0] tx,rx,n;", "logic tx,rx,n;"),
+                                            ("tx <= {e,d}", "tx <= d")])
+        self.sites(scalar, "Ac_cdc04")
+        self.sites(scalar, "Ac_cdc03")
+        self.sites(scalar, "Bus_coherency")
+        self.sites(scalar, "Ac_cdc01", ("I", "tx", "rx"))
+
+    def test_release(self):
+        rows = self.run_case("release")
+        self.sites(rows, "Port_input", ("C", "clear_n", "first"))
+        port = self.hit(rows, "Port_input", "C", "clear_n", "first")
+        self.assertCountEqual(port["path"], ["top.first", "top.last", "top.tx"])
+        split = self.run_case("release", [
+            ("posedge ca or negedge clear_n) if (!clear_n)", "posedge ca or negedge aux_n) if (!aux_n)"),
+        ])
+        self.sites(split, "Port_input")
+        for sample in (rows, split):
+            release = self.hit(sample, "Reset_release", "I", "last", "rx")
+            self.assertEqual(release["sync_stages"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

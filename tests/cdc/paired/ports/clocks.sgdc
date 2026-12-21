@@ -1,0 +1,3 @@
+current_design top
+clock -name top.ca -period 8 -domain SRC -edge {0 4}
+clock -name top.cb -period 12 -domain DST -edge {0 6}

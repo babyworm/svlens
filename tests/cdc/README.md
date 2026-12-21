@@ -27,6 +27,54 @@ more whose assertion checks fewer stages than the chain has
 assertion id with the expected suffix (`_3ff`, `_4ff`, ...) and that every
 flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
 
+## Paired detection and false-positive checks
+
+Run the CDC pairs and both connectivity suites from a configured build.
+
+```bash
+ctest --test-dir build -R '^(cdc_pair_|conn_(port|width)_pairs$)' --output-on-failure
+```
+
+Each [paired](paired/) test starts with an authored RTL example and the SGDC
+used in the comparison. It edits one dependency or clock contract at a time
+in a temporary directory and checks the affected rule, grade and receivers.
+The tests use the public CLI and require no commercial tools.
+
+| Suite | Examples | What changes |
+|---|---:|---|
+| [Crossings](paired/crossings.py) | 12 | Reset membership, pulse encoding, hierarchy, parallel chains and two mixed-protection buses |
+| [Receivers](paired/receivers.py) | 3 | Reset fanout, independent domains and shared inputs across instances |
+| [Ports](paired/ports.py) | 9 | First-stage exposure, enable, XOR, bus copying and missing lanes |
+
+Of these, 22 examples cover 43 extended-mode differences from the SpyGlass
+comparison with valid setup. The tests check 35 svlens-only sites directly.
+For the eight reference-only sites, five checks follow output aliases to
+internal receivers and one checks the grouped evidence for `bus_logic`.
+The two `Reset_sync04` differences in the clock-swap examples remain open.
+Their controls create and remove parallel receivers explicitly. A passing
+test does not establish agreement on the original reset groups.
+
+The two additional examples, `handshake__req_comb_before` and
+`gray_fifo__gray_one_ff`, guard the bus warning when bit zero has a distinct
+dependency. The upper lanes have no separate protection verdict yet.
+`bus_shift` preserves the conservative warning for permutations. A plain
+two-stage copy must clear the unsafe-branch finding while keeping the
+independent skew review.
+
+The [port suite](../test_conn_port_pairs.py) repairs one of 26 findings at
+a time across 28 ports and keeps eight clean bindings in scope. The
+[width suite](../test_conn_width_pairs.py) checks 23 loss/control pairs,
+seven padding or extension cases and an arithmetic expression. It also
+checks that `all` with an 8 ns SGDC produces the same connectivity report
+as `conn` under both width policies.
+
+The [OpenTitan SPI test](../../bench/opentitan/cdc_audit/test_spi_paths.py)
+uses a [prepared checkout](../../bench/opentitan/README.md) and skips with
+code 77 if the pinned inputs are unavailable. It checks 596 absent paths
+and 198 retained cautions, including 144 unresolved paths monitored for
+changes. Replay an undeclared top_earlgrey JSON report with
+`python3 bench/opentitan/cdc_audit/test_spi_paths.py --report PATH`.
+
 ## Golden file keys
 
 Every `golden/<name>.json` holds:

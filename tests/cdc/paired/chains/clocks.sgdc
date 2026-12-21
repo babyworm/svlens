@@ -1,0 +1,4 @@
+current_design top
+clock -name top.ca -domain P -period 8 -edge {0 4}
+clock -name top.cb -domain R -period 8 -edge {0 4}
+reset -name top.clear_n -value 0

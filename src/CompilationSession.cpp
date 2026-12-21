@@ -405,8 +405,15 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
     return "compilation failed with " + summary;
 }
 
-bool CompilationSession::compile(const std::vector<std::string>& args,
-                                 std::string* errorMessage) {
+bool CompilationSession::failWithHints(std::string_view message, std::string* errorMessage) {
+    std::string hints;
+    for (const auto& hint : hints_)
+        hints += "hint: " + hint + "\n";
+    emit(std::move(hints));
+    return fail(message, errorMessage);
+}
+
+bool CompilationSession::loadSources(const std::vector<std::string>& args, std::string* errorMessage) {
     driver_ = std::make_unique<slang::driver::Driver>();
     compilation_.reset();
     expandedArgs_.clear();
@@ -422,20 +429,10 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     if (cwdError)
         return fail("current directory is not accessible: " + cwdError.message(), errorMessage);
 
-    // Hints only matter when the run fails; print them after the detailed
-    // errors and before the caller's one-line summary.
-    auto failWithHints = [&](std::string message) {
-        std::string hints;
-        for (const auto& hint : hints_)
-            hints += "hint: " + hint + "\n";
-        emit(std::move(hints));
-        return fail(message, errorMessage);
-    };
-
     auto expansion = expandFilelists(args);
     hints_ = std::move(expansion.hints);
     if (!expansion.error.empty())
-        return failWithHints(expansion.error);
+        return failWithHints(expansion.error, errorMessage);
     expandedArgs_ = std::move(expansion.args);
 
     mode_ = svlensModeName(expandedArgs_.empty() ? std::string_view("svlens") : expandedArgs_.front());
@@ -487,14 +484,16 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
                              "put --cmd-ignore <option>,<number of values> before -f (for example "
                              "--cmd-ignore -sverilog,0)");
         }
-        return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"));
+        return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"),
+                             errorMessage);
     }
     relay(std::move(parsed), {});
 
     auto processed = captureSlang([&] { return driver_->processOptions(); });
     if (!processed.ok)
         return failWithHints(relay(std::move(processed), "could not load the input files or apply the "
-                                                         "compiler options (see the errors above)"));
+                                                         "compiler options (see the errors above)"),
+                             errorMessage);
     relay(std::move(processed), {});
 
     for (const auto& path : driver_->sourceLoader.getFilePaths())
@@ -503,12 +502,30 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     auto loaded = captureSlang([&] { return driver_->parseAllSources(); });
     if (!loaded.ok)
         return failWithHints(
-            relay(std::move(loaded), "could not load or parse the source files (see the errors above)"));
+            relay(std::move(loaded), "could not load or parse the source files (see the errors above)"), errorMessage);
     relay(std::move(loaded), {});
+
+    return true;
+}
+
+int CompilationSession::check(const std::vector<std::string>& args, std::string& errorMessage) {
+    errorMessage.clear();
+    if (!loadSources(args, &errorMessage))
+        return commoncli::kToolErrorExit;
+    auto result = captureSlang([&] { return driver_->runFullCompilation(/*quiet=*/true); });
+    emit(withModePrefixes(result.err, mode_));
+    if (!result.out.empty())
+        std::fputs(result.out.c_str(), stdout);
+    return result.ok ? 0 : 1;
+}
+
+bool CompilationSession::compile(const std::vector<std::string>& args, std::string* errorMessage) {
+    if (!loadSources(args, errorMessage))
+        return false;
 
     compilation_ = driver_->createCompilation();
     if (!compilation_)
-        return failWithHints("slang could not create a compilation from the inputs");
+        return failWithHints("slang could not create a compilation from the inputs", errorMessage);
 
     compilation_->getRoot();
     size_t errors = 0;
@@ -519,7 +536,7 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     if (errors) {
         auto message = reportCompilationErrors(errors);
         compilation_.reset();
-        return failWithHints(std::move(message));
+        return failWithHints(message, errorMessage);
     }
 
     if (errorMessage)

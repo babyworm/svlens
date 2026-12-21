@@ -299,4 +299,20 @@ if grep -qE '^(error|warning):|^svlens: ' "$WORK/err"; then
 fi
 echo "PASS: slang errors carry the svlens mode prefix"
 
+# Check mode leaves root selection to slang and runs post-elaboration analysis.
+cat > roots.sv <<'SV'
+module root1; int x; endmodule
+module root2; initial $display(root1.x); endmodule
+SV
+echo roots.sv > roots.f
+[ "$("$SVLENS" check --version)" = "svlens check 0.5.3" ] || fail "check version"
+"$SVLENS" check -F roots.f 2>"$WORK/err" || fail "check should infer both roots"
+"$SVLENS" check --top root2 roots.sv 2>"$WORK/err"
+[ "$?" -eq 1 ] || fail "check should honor explicit root selection"
+echo 'module a; int x; assign x=1; assign x=2; endmodule' > drivers.sv
+"$SVLENS" check drivers.sv 2>"$WORK/err"
+[ "$?" -eq 1 ] || fail "check should reject multiple drivers"
+grep -q 'error:' "$WORK/err" || fail "check should explain driver errors"
+"$SVLENS" check nothere.sv 2>"$WORK/err"
+[ "$?" -eq 255 ] || fail "check should separate missing inputs from compiler rejections"
 echo "All frontend input tests passed"

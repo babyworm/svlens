@@ -125,10 +125,23 @@ void printDocsPointer(std::FILE* out) {
     fmt::print(out, "Docs:\n  {}\n\n", commoncli::docsHint());
 }
 
+void printCheckUsage() {
+    fmt::print("svlens check v" SVLENS_VERSION " -- Check SystemVerilog compilation and drivers\n\n"
+               "Usage:\n  {}\n\n"
+               "  -h, --help       Show this help\n"
+               "  --top <module>   Select a root. By default slang infers all top modules.\n"
+               "  -f, -F           Read a filelist as in the analysis modes.\n\n"
+               "Runs slang's post-elaboration analysis without generating structural reports.\n"
+               "Exit codes: 0 success, 1 compiler rejection, 255 invalid input or tool error.\n",
+               commoncli::usageLine("check"));
+}
+
 void printUsage(std::FILE* out) {
     const std::string usage = std::string("svlens v") + SVLENS_VERSION +
                               " -- Unified SystemVerilog structural analysis\n\n"
-                              "Usage:\n"
+                              "Usage:\n" +
+                              "  " + commoncli::usageLine("check") +
+                              "\n"
                               "  " +
                               commoncli::usageLine("conn") +
                               "\n"
@@ -141,9 +154,10 @@ void printUsage(std::FILE* out) {
                               "  " +
                               commoncli::usageLine("all") +
                               "\n"
-                              "  svlens help [conn|cdc|metrics|all]\n"
+                              "  svlens help [check|conn|cdc|metrics|all]\n"
                               "  svlens --version\n\n"
                               "Modes:\n"
+                              "  check     Compile and check all selected roots without generating reports\n"
                               "  conn      Port / connectivity analysis\n"
                               "  cdc       Clock-domain crossing analysis\n"
                               "  metrics   RTL transformation complexity analysis\n"
@@ -159,6 +173,7 @@ void printUsage(std::FILE* out) {
                               "  An option that takes a value accepts '--name value' and '--name=value'.\n\n"
                               "Exit Codes:\n"
                               "  0       Success: no counted findings\n"
+                              "  1       check: compiler rejection\n"
                               "  1-254   conn: counted issues; cdc: VIOLATIONs (plus CAUTIONs with --strict);\n"
                               "          each capped at 254. metrics: 2 = regression (--fail-on-regression).\n"
                               "          all: the largest of the three.\n"
@@ -685,6 +700,8 @@ int dispatch(const std::vector<std::string>& args) {
         const std::string topic = rest.empty() ? std::string() : rest.front();
         if (topic.empty())
             printUsage(stdout);
+        else if (topic == "check")
+            printCheckUsage();
         else if (topic == "conn")
             connect::printConnUsage();
         else if (topic == "cdc")
@@ -694,11 +711,33 @@ int dispatch(const std::vector<std::string>& args) {
         else if (topic == "all" || topic == "both")
             printAllUsage(stdout);
         else {
-            printError("svlens", "unknown help topic '" + topic + "' (expected conn, cdc, metrics, or all)");
+            printError("svlens", "unknown help topic '" + topic + "' (expected check, conn, cdc, metrics, or all)");
             printUsage(stderr);
             return kToolErrorExit;
         }
         return 0;
+    }
+    if (mode == "check") {
+        if (rest.empty()) {
+            printError("svlens check", "no input given (see 'svlens help check')");
+            return kToolErrorExit;
+        }
+        if (std::ranges::find(rest, "--help") != rest.end() || std::ranges::find(rest, "-h") != rest.end()) {
+            printCheckUsage();
+            return 0;
+        }
+        if (std::ranges::find(rest, "--version") != rest.end()) {
+            fmt::print("svlens check " SVLENS_VERSION "\n");
+            return 0;
+        }
+        auto inputs = args;
+        inputs.front() = "svlens check";
+        svlens::CompilationSession session;
+        std::string error;
+        const int status = session.check(inputs, error);
+        if (!error.empty())
+            printError("svlens check", error);
+        return status;
     }
     if (mode == "conn")
         return runSingleMode(kConn, runConnMain, rest);
@@ -709,7 +748,7 @@ int dispatch(const std::vector<std::string>& args) {
     if (mode == "all" || mode == "both")
         return runAllMode(rest);
 
-    printError("svlens", "unknown mode '" + mode + "' (expected conn, cdc, metrics, or all)");
+    printError("svlens", "unknown mode '" + mode + "' (expected check, conn, cdc, metrics, or all)");
     printUsage(stderr);
     return kToolErrorExit;
 }
@@ -718,7 +757,7 @@ std::string programName(const std::vector<std::string>& args) {
     if (args.empty())
         return "svlens";
     const auto& mode = args.front();
-    if (mode == "conn" || mode == "cdc" || mode == "metrics" || mode == "all")
+    if (mode == "check" || mode == "conn" || mode == "cdc" || mode == "metrics" || mode == "all")
         return "svlens " + mode;
     return mode == "both" ? "svlens all" : "svlens";
 }

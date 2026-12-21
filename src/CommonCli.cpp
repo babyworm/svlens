@@ -174,6 +174,8 @@ std::string passThroughFilelist(int argc, const char* const* argv, int& i, std::
 
 std::string usageLine(std::string_view mode) {
     const std::string sources = "--top <module> {-f <filelist> | <SV_FILES...>}";
+    if (mode == "check")
+        return "svlens check [OPTIONS] [--top <module>] {-f <filelist> | <SV_FILES...>}";
     if (mode == "all")
         return "svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] " + sources;
     return "svlens " + std::string(mode) + " [OPTIONS] " + sources;

@@ -19,7 +19,7 @@ require_token() {
 }
 
 ROOT_HELP="$($SVLENS_BINARY --help)"
-require_token "$ROOT_HELP" "svlens help [conn|cdc|metrics|all]" "root help"
+require_token "$ROOT_HELP" "svlens help [check|conn|cdc|metrics|all]" "root help"
 require_token "$ROOT_HELP" "Quick start:" "root help"
 require_token "$ROOT_HELP" "Docs:" "root help"
 # root-18: the docs pointer must work for an installed binary, not only in a checkout.
@@ -64,7 +64,7 @@ require_token "$BOTH_ALIAS" "Exit Codes:" "both alias"
 
 # root-15: one usage form per mode, identical in root help and the mode's help;
 # all mode shows the --metrics-* prefix.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     line="$(grep -E "^  svlens $mode \[OPTIONS\]" <<<"$ROOT_HELP")"
     [ -n "$line" ] || { echo "FAIL: root help has no usage line for $mode" >&2; exit 1; }
     require_token "$line" "{-f <filelist> | <SV_FILES...>}" "root usage for $mode"
@@ -88,7 +88,7 @@ if [ "$BOTH_ALIAS" != "$("$SVLENS_BINARY" help all)" ]; then
 fi
 
 # gap-11: uniform subcommand help pages.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     page="$("$SVLENS_BINARY" help "$mode")"
     require_token "$(head -1 <<<"$page")" "svlens $mode v0.5.3 -- " "svlens help $mode header"
     require_token "$page" "-h, --help" "svlens help $mode"
@@ -117,11 +117,11 @@ for case in "bogus|unknown mode" "help bogus|unknown help topic"; do
     args="${case%%|*}"
     # shellcheck disable=SC2086
     first="$("$SVLENS_BINARY" $args 2>&1 >/dev/null | head -1 || true)"
-    [ "$first" = "svlens: error: ${case#*|} 'bogus' (expected conn, cdc, metrics, or all)" ] ||
+    [ "$first" = "svlens: error: ${case#*|} 'bogus' (expected check, conn, cdc, metrics, or all)" ] ||
         { echo "FAIL: 'svlens $args' wording: $first" >&2; exit 1; }
 done
 # Each mode answers a bare invocation the same way: one error line naming its help.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     set +e
     "$SVLENS_BINARY" "$mode" >"$TMP_HELP/out" 2>"$TMP_HELP/err"
     rc=$?

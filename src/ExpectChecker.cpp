@@ -2,6 +2,7 @@
 #include "GlobUtil.h"
 #include <fmt/core.h>
 #include <stdexcept>
+#include <unordered_map>
 #include <yaml-cpp/yaml.h>
 
 namespace connect {
@@ -78,8 +79,59 @@ ExpectChecker::ExpectChecker(const std::string& yamlPath) : ExpectChecker(loadEx
 ExpectChecker::ExpectChecker(ExpectSpec spec)
     : expected_(std::move(spec.expected)), forbidden_(std::move(spec.forbidden)) {}
 
+ExpectChecker::ExpectChecker(const std::vector<sv_cdccheck::SgdcPath>& paths, std::string file)
+    : sgdcFile_(std::move(file)), paths_(paths) {}
+
 std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
+
+    if (!paths_.empty()) {
+        using slang::ast::ArgumentDirection;
+        std::unordered_map<std::string, const PortInfo*> ports;
+        for (const auto& port : graph.allPorts)
+            ports.emplace(port.fullPath(), &port);
+        for (const auto& rule : paths_) {
+            auto fail = [&](const std::string& why) {
+                throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
+            };
+            auto endpoint = [&](const std::string& name, ArgumentDirection direction) {
+                const auto it = ports.find(name);
+                if (it == ports.end() || it->second->instancePath == graph.topModule)
+                    fail("unknown or unsupported instance port '" + name + "'");
+                if (it->second->direction != direction)
+                    fail("wrong direction for instance port '" + name + "'");
+                return it->second;
+            };
+            const auto* from = endpoint(rule.from, ArgumentDirection::Out);
+            endpoint(rule.to, ArgumentDirection::In);
+            const Connection* match = nullptr;
+            bool unknown = false;
+            for (const auto& conn : graph.connections) {
+                if (conn.source.fullPath() != rule.from || conn.dest.fullPath() != rule.to)
+                    continue;
+                if (conn.kind == ConnectionKind::Direct) {
+                    match = &conn;
+                    break;
+                }
+                unknown = true;
+            }
+            if (!match && unknown)
+                fail("uncertain path " + rule.from + " -> " + rule.to);
+            if (rule.required == bool(match))
+                continue;
+            Issue issue;
+            issue.type = rule.required ? Issue::Type::EXPECT_MISSING : Issue::Type::EXPECT_FORBIDDEN;
+            issue.severity = Issue::Severity::ERROR;
+            issue.port = *from;
+            if (match)
+                issue.connection = *match;
+            issue.detail = fmt::format("{}: {} -> {} (SGDC line {})",
+                                       rule.required ? "Required path not found" : "Forbidden path found", rule.from,
+                                       rule.to, rule.line);
+            issues.push_back(std::move(issue));
+        }
+        return issues;
+    }
 
     // Check expected connections: each rule must match at least one connection
     for (const auto& rule : expected_) {

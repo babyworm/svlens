@@ -632,7 +632,11 @@ int runAllMode(const std::vector<std::string>& args) {
     cdccli::CdcInputs cdcInputs;
     metrics::BaselineReport baseline;
     if (!runModeCheck(modes[kConn], [&] { return connect::loadConnInputs(connOpts, connInputs); }) ||
-        !runModeCheck(modes[kCdc], [&] { return cdccli::loadCdcInputs(cdcOpts, cdcInputs); }) ||
+        !runModeCheck(modes[kCdc],
+                      [&] {
+                          const bool shared = cdcOpts.sgdc && connInputs.sgdc && cdcOpts.sdcFile == connOpts.sgdcFile;
+                          return cdccli::loadCdcInputs(cdcOpts, cdcInputs, shared ? &*connInputs.sgdc : nullptr);
+                      }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::loadBaselineForRun(metricsOpts, baseline); }))
         return kToolErrorExit;
 

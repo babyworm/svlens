@@ -488,7 +488,7 @@ bool checkCdcOptionValues(const CdcCliOptions& opts) {
     return true;
 }
 
-bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
+bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdccheck::SdcConstraints* sharedSgdc) {
     inputs.safeMuxCells.clear();
     inputs.safeSyncCells.clear();
     for (const auto& name : opts.userGlitchFreeMuxCells)
@@ -527,8 +527,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     inputs.safeSyncCells.insert(syncCells.begin(), syncCells.end());
 
     if (!opts.sdcFile.empty()) {
-        auto sdc = opts.sgdc ? sv_cdccheck::SdcParser::parseSgdc(opts.sdcFile, opts.topModule)
-                             : sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        auto sdc = sharedSgdc  ? *sharedSgdc
+                   : opts.sgdc ? sv_cdccheck::SdcParser::parseSgdc(opts.sdcFile, opts.topModule)
+                               : sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        if (sharedSgdc && sdc.clocks.empty())
+            sdc.error = "no SGDC clock declarations";
         if (!sdc.error.empty()) {
             std::cerr << "svlens cdc: error: " << (opts.sgdc ? "--sgdc" : "--sdc") << " '" << opts.sdcFile
                       << "': " << sdc.error << "\n";

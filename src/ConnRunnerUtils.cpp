@@ -67,6 +67,12 @@ bool loadConnInputs(const ConnCliOptions& opts, ConnInputs& inputs) {
         // Waiver types may name --user-rules checker ids, so load those first.
         if (!opts.waiverFile.empty())
             inputs.waivers = WaiverFilter(opts.waiverFile, userRuleIds);
+        if (!opts.sgdcFile.empty()) {
+            using sv_cdccheck::SdcParser;
+            inputs.sgdc = SdcParser::parseSgdc(opts.sgdcFile, opts.topModule, SdcParser::SgdcMode::Connectivity);
+            if (!inputs.sgdc->error.empty())
+                throw std::runtime_error(fmt::format("--sgdc '{}': {}", opts.sgdcFile, inputs.sgdc->error));
+        }
         if (!opts.expectFile.empty())
             inputs.expect = loadExpectSpec(opts.expectFile);
         if (opts.checkConvention)
@@ -119,6 +125,8 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         runner.addChecker(std::make_unique<ConventionChecker>(*inputs.convention));
     if (inputs.userRules)
         runner.addChecker(std::make_unique<UserChecker>(*inputs.userRules));
+    if (inputs.sgdc)
+        runner.addChecker(std::make_unique<ExpectChecker>(inputs.sgdc->paths, opts.sgdcFile));
     if (inputs.expect) {
         runner.addChecker(std::make_unique<ExpectChecker>(*inputs.expect));
         // A forbidden rule passes when nothing matches, so a typo in it

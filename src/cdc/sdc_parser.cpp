@@ -142,7 +142,7 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     return result;
 }
 
-SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std::string& top) {
+SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std::string& top, SgdcMode mode) {
     SdcConstraints result;
     result.sgdc = true;
     std::ifstream file(path, std::ios::binary);
@@ -240,7 +240,32 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             result.resets.push_back({top + "." + name, *high, line});
             continue;
         }
+        if (mode == SgdcMode::Connectivity && (words[0] == "require_path" || words[0] == "illegal_path")) {
+            SgdcPath rule{{}, {}, line, words[0] == "require_path"};
+            if (words.size() == 5) {
+                for (size_t i = 1; i < 5; i += 2) {
+                    auto name = unquote(words[i + 1]);
+                    if (!name.starts_with(top + ".") || !std::regex_match(name, literal) ||
+                        name.find('[') != std::string::npos)
+                        break;
+                    if (words[i] == "-from" && rule.from.empty())
+                        rule.from = name;
+                    else if (words[i] == "-to" && rule.to.empty())
+                        rule.to = name;
+                }
+            }
+            if (rule.from.empty() || rule.to.empty()) {
+                fail("expected " + words[0] + " -from <literal instance port> -to <literal instance port>");
+                break;
+            }
+            result.paths.push_back(std::move(rule));
+            continue;
+        }
         if (words[0] != "clock") {
+            if (mode == SgdcMode::Connectivity) {
+                fail("unsupported SGDC command '" + words[0] + "'");
+                break;
+            }
             result.warnings.push_back({line, "unsupported SGDC command '" + words[0] + "' ignored"});
             continue;
         }
@@ -320,7 +345,9 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             }
         }
     }
-    if (result.error.empty() && result.clocks.empty())
+    if (result.error.empty() && mode == SgdcMode::Connectivity && result.paths.empty())
+        result.error = "no require_path or illegal_path constraints";
+    if (result.error.empty() && mode == SgdcMode::Cdc && result.clocks.empty())
         result.error = "no SGDC clock declarations";
     return result;
 }

@@ -28,6 +28,7 @@ struct ConnCliOptions {
     std::string conventionFile;
     std::string userRulesFile;
     std::string expectFile;
+    std::string sgdcFile;
     std::string diffFile;
     std::string traceSignal;
     bool ignoreTieOff = false;

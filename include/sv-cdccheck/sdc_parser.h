@@ -83,6 +83,13 @@ struct SgdcResetDef {
     size_t line;
 };
 
+struct SgdcPath {
+    std::string from;
+    std::string to;
+    size_t line;
+    bool required;
+};
+
 /// Complete SDC constraints relevant to CDC analysis
 struct SdcConstraints {
     std::string error;                   // non-empty when the file could not be read
@@ -98,6 +105,7 @@ struct SdcConstraints {
     size_t skipped_max_delays = 0;       // malformed or non-clock-pair set_max_delay commands
     size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
     std::vector<SgdcResetDef> resets;
+    std::vector<SgdcPath> paths;
 };
 
 /// SDC file parser — extracts clock/reset constraints for CDC analysis.
@@ -114,7 +122,9 @@ class SdcParser {
 public:
     /// Parse an SDC file and return extracted constraints
     static SdcConstraints parse(const std::filesystem::path& sdc_path);
-    static SdcConstraints parseSgdc(const std::filesystem::path& path, const std::string& top);
+    enum class SgdcMode { Cdc, Connectivity };
+    static SdcConstraints parseSgdc(const std::filesystem::path& path, const std::string& top,
+                                    SgdcMode mode = SgdcMode::Cdc);
 
 private:
     /// Join backslash-continued lines, strip comments and a UTF-8 BOM, and

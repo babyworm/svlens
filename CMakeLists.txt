@@ -184,6 +184,7 @@ add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
     src/CompilationSession.cpp
     src/cdc/filelist_parser.cpp
+    src/cdc/sdc_parser.cpp
 )
 target_include_directories(svlens-common-lib PUBLIC src include)
 target_link_libraries(svlens-common-lib PUBLIC slang::slang)
@@ -239,7 +240,6 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/reset_rules.cpp
     src/cdc/report_generator.cpp
     src/cdc/setup_checks.cpp
-    src/cdc/sdc_parser.cpp
     src/cdc/sync_verifier.cpp
     src/cdc/waiver.cpp
     src/CdcRunner.cpp

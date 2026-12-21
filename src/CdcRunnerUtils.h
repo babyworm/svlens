@@ -32,7 +32,8 @@ struct CdcInputs {
 
 /// Load --sdc, --clock-yaml, --waiver, --declare and --cdc-config. A file that cannot be
 /// read or parsed is an error (one line naming the option and file).
-[[nodiscard]] bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs);
+[[nodiscard]] bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs,
+                                 const sv_cdccheck::SdcConstraints* sharedSgdc = nullptr);
 
 /// Create the output directory and the parent directories of --dump-graph and
 /// --emit-sva. Prints an error and returns false when that is impossible.

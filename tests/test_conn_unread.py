@@ -79,6 +79,23 @@ check(RTL, {"top.u_drop.q": "top.dropped", "top.u_var.q": "top.discarded",
 
 # Reading one bit at the parent is enough to clear each whole-signal finding.
 check(RTL.replace("d[0];", "dropped[0] ^ discarded[0] ^ no_tap.local_bus[0];"), {})
+
+# Some response FIFOs use ready only in an assertion removed by synthesis.
+ASSERT_ONLY = """
+module producer(input wire a, output wire ready);
+    assign ready = a;
+endmodule
+module top(input logic clk, a);
+    wire ready;
+    producer dut(a, ready);
+    `ifndef SYNTHESIS
+    assert property (@(posedge clk) a |-> ready);
+    `endif
+endmodule
+"""
+check(ASSERT_ONLY, {})
+check("`define SYNTHESIS\n" + ASSERT_ONLY, {"top.dut.ready": "top.ready"})
+
 shallow = run(RTL, "--check-unread", "--depth", "0", "--no-check-dangling")
 assert {i["port"] for i in shallow["issues"]} == {"top.u_drop.q", "top.u_var.q"}
 waived = run(RTL, "--check-unread", waiver="""waivers:

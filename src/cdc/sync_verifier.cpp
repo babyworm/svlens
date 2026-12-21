@@ -416,7 +416,7 @@ static void describeInputSlices(CrossingReport& row, const FFEdge& edge) {
         --changes[route.src_hi];
         total += route.src_hi - route.src_lo;
     }
-    if (total != width)
+    if (total != edge.dest->width)
         return;
     int lo = 0, copies = 0;
     for (auto [hi, delta] : changes) {
@@ -457,14 +457,20 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             // Require independent expression and bit evidence for every hop.
             if (!unconditional(next) || edge->bit_mapping_missing || edge->indexed_write || edge->control_only)
                 break;
-            const bool ordered =
-                next->copied_from == ff && edge->bit_routes.size() == 1 && edge->bit_routes.front() == identity;
+            const auto* route = edge->bit_routes.size() == 1 ? &edge->bit_routes.front() : nullptr;
+            const bool ordered = next->copied_from == ff && route && *route == identity;
             const bool slices = !next->slice_input.empty() && next->slice_input == ff->hier_path &&
                                 next->width == ff->width && !edge->reconvergent && !edge->bit_routes.empty() &&
                                 std::ranges::all_of(edge->bit_routes, [](const BitRoute& route) {
                                     return route.positional && !route.control;
                                 });
-            if (slices && next->partial_slices) {
+            // A scalar direct select can prove a single copied lane. It
+            // cannot complete the synchronizer for the entire input bus.
+            const bool single = ff->width > 1 && next->width == 1 && next->nonblocking_copy && !edge->has_comb_logic &&
+                                !edge->reconvergent && edge->operation.empty() && route && route->src_lo >= 0 &&
+                                route->src_lo < ff->width &&
+                                *route == BitRoute{route->src_lo, route->src_lo + 1, 0, 1, false, true};
+            if (single || (slices && next->partial_slices)) {
                 if (seen.size() == 1 && required_stages_ <= 2 && sameCaptureDomain(ff->domain, next->domain))
                     partial.emplace(ff, edge);
                 break;

@@ -117,6 +117,26 @@ class Ports(PairedCDC):
         ])
         self.assertEqual([r["dest"] for r in rows if "lane_evidence" in r], ["top.b"])
 
+        # A scalar receiving FF can witness one fixed lane, including
+        # when the source counts upward or starts at a nonzero index.
+        for name, bounds, copy, select in (("bus_drop", "[3:0]", "{b[3:2],b[1],b[1]}", "b[2]"),
+                                            ("bus_asc", "[2:5]", "b", "b[3]"),
+                                            ("bus_shift", "[4:1]", "{b[3:1],b[4]}", "b[3]")):
+            edits = [("left,right", "left,output logic right"), ("right<=" + copy, "right<=" + select)]
+            with self.subTest(name=name):
+                variant = self.run_case(name, edits)
+                self.sites(variant, "Port_sync", ("I", "p" + bounds, "a"))
+                bad = self.hit(variant, "Port_unsync", "V", "p" + bounds, "b")
+                self.assertEqual(bad.get("lane_evidence"), [
+                    dict(source_lo=0, dest_lo=0, width=2, kind="unsafe", copies=0),
+                    dict(source_lo=2, dest_lo=2, width=1, kind="chain", copies=1, witness="top.right"),
+                    dict(source_lo=3, dest_lo=3, width=1, kind="unsafe", copies=0),
+                ])
+        for rhs in ("b[m[2:1]]", "~b[2]", "b[2] ^ m[0]"):
+            edited = [("left,right", "left,output logic right"), ("{b[3:2],b[1],b[1]}", rhs)]
+            unsafe = self.hit(self.run_case("bus_drop", edited), "Port_unsync", "V", "p[3:0]", "b")
+            self.assertNotIn("lane_evidence", unsafe)
+
     def test_bus_logic(self):
         self.vector("bus_logic", "[3:0]", "b ^ m")
         # A whole-bus operation can explain the rejected hop without

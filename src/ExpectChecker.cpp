@@ -144,7 +144,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                     // without a peer edge cannot prove absence.
                     if (binding == graph.pathBindings.end())
                         uncertain();
-                    const auto port = ports.find(binding->second);
+                    const auto port = ports.find(net);
                     if (port == ports.end() || port->second->instancePath != graph.topModule ||
                         port->second->direction != ArgumentDirection::In)
                         uncertain();
@@ -161,7 +161,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                         const auto src = graph.pathBindings.find(candidate->source.fullPath());
                         if (src == graph.pathBindings.end() || binding == graph.pathBindings.end())
                             uncertain();
-                        if (src->second != binding->second) {
+                        if (src->second != net) {
                             projected.insert(candidate->source.fullPath());
                             continue;
                         }

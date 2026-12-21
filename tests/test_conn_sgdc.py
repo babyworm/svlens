@@ -107,6 +107,21 @@ class SgdcPaths(unittest.TestCase):
                     with self.subTest(other=other, command=command, binding=binding):
                         self.check(command + pair, rtl=conflict, error="uncertain path", extra=("--no-check-drivers",))
 
+    def test_alias_after_passthrough(self):
+        route = " -from top.u0.o -to top.r0.i"
+        prefix = "wire x,w,m; tx pass(x,m);"
+        for extra in ("wire n=m;", "wire n; assign n=m;", "wire a1=m; wire n=a1;"):
+            rtl = RTL.replace("wire x,w;", prefix + extra).replace("r0(x,y)", "r0(n,y)")
+            with self.subTest(extra=extra):
+                self.assertEqual(self.check("require_path" + route, rtl=rtl), [])
+                self.assertEqual(self.check("require_path" + route.replace("u0", "pass"), rtl=rtl), [])
+                issue, = self.check("illegal_path" + route, rtl=rtl)
+                self.assertEqual(issue["type"], "EXPECT_FORBIDDEN")
+                self.assertNotIn("source", issue)
+                self.assertEqual(self.check("illegal_path" + route.replace("u0", "u1"), rtl=rtl), [])
+                self.check("require_path" + route, rtl=rtl.replace("rx r0", "assign n=w; rx r0"),
+                           error="uncertain path")
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

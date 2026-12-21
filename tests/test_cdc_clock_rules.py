@@ -617,8 +617,11 @@ endmodule
         for mask, count in (("1'b1", 0), ("en", 1)):
             with self.subTest(mask=mask):
                 rows = [r for r in self.rows(rtl.replace("MASK", mask)) if r["dest"] == "top.first"]
-                self.assertEqual([r["source"] for r in rows if r["category"] == "CAUTION"], ["top.src"])
-                self.assertEqual(sum(r["category"] == "VIOLATION" for r in rows), count)
+                # The early-fanout finding on src -> first is a VIOLATION in
+                # both cases; count only the clock-mux finding beside it.
+                self.assertEqual([r["source"] for r in rows if r["category"] == "VIOLATION"
+                                  and r["relationship"] != "not_applicable"], ["top.src"])
+                self.assertEqual(sum(r["relationship"] == "not_applicable" for r in rows), count)
                 self.assertFalse(any("gate" in r["rationale"] for r in rows if r["source"] == "top.src"))
 
 

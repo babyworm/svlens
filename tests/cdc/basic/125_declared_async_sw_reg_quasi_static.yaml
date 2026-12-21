@@ -1,0 +1,7 @@
+declarations:
+  - id: DECL-SWREG
+    kind: quasi-static
+    signal: "neg_async_sw_reg_direct_capture.reg_q"
+    reason: "SW configuration register is quasi-static while the receiver captures it"
+    owner: "cdc-team"
+    date: "2026-12-21"

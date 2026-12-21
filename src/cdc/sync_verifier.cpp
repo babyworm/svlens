@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
@@ -352,6 +353,21 @@ void SyncVerifier::detectCombBeforeSync() {
             continue;
         }
 
+        // The same holds for a CAUTION with no synchronizer -- a
+        // related-clock (divided/same-source) or exclusive-clock transfer.
+        // There is no sync FF for the logic to sit in front of, so
+        // relabeling it Ac_cdc02 ("logic before sync FF") hides the clock
+        // relationship that is the actual finding (and drops hints the
+        // detector attached, e.g. Ac_cdc08 fast-to-slow). Keep the
+        // detector's rule and recommendation; name the logic as the
+        // secondary hazard it is. Category is unchanged either way.
+        if (crossing.sync_type == SyncType::None && crossing.category == ViolationCategory::Caution) {
+            crossing.recommendation += "; [Ac_cdc02, Ac_glitch01] combinational logic also feeds this crossing, "
+                                       "so the launch value can glitch near the destination edge: keep the path "
+                                       "timing-closed or register the value in the source domain";
+            continue;
+        }
+
         // Otherwise the logic is the finding: a synchronizer (or a crossing
         // the detector did not call a VIOLATION) fed through logic.
         crossing.category = ViolationCategory::Caution;
@@ -393,6 +409,76 @@ void SyncVerifier::detectResetSyncIssues() {
         crossing_index[crossings_[i].source_signal + "|" + crossings_[i].dest_signal] = i;
     }
 
+    // The textbook async-assert / sync-deassert reset synchronizer is itself
+    // asynchronously reset by the foreign signal: stage 1 loads a constant
+    // and each later stage plainly copies the previous one, all under the
+    // same foreign async reset. Those stages are the protection, not the
+    // defect, so a chain of at least two of them is exempt below. A lone
+    // constant-load flop is only one stage and stays reported, as does any
+    // functional flop (its data is not a constant or a copy of a stage).
+    // The driver plus the driver level that asserts this pin: stages of
+    // one chain must agree on it, or the edge that asserts one stage
+    // releases the next and deassertion is not synchronized.
+    struct ResetDriver {
+        const FFNode* ff;
+        bool asserted_level;
+        bool operator==(const ResetDriver&) const = default;
+    };
+    std::unordered_map<const FFNode*, ResetDriver> reset_driver_of;
+    for (const auto& ff : ff_nodes_) {
+        if (!ff->reset || !ff->reset->is_async || !ff->reset_stage_value)
+            continue;
+        if (const auto resolution = findResetDriver(ff->reset->hier_path)) {
+            const bool pin_asserted = ff->reset->polarity == ResetSignal::Polarity::ActiveHigh;
+            reset_driver_of[ff.get()] = {resolution->ff, pin_asserted != resolution->inverted};
+        }
+    }
+    std::unordered_map<const FFNode*, const FFNode*> stage_predecessor;
+    for (const auto& edge : edges_) {
+        if (!edge.source || !edge.dest || edge.has_comb_logic || edge.control_only)
+            continue;
+        const FFNode* dest = edge.dest;
+        if (!dest->plain_capture || !sameCaptureDomain(edge.source->domain, dest->domain))
+            continue;
+        const auto driver = reset_driver_of.find(dest);
+        const auto pred_driver = reset_driver_of.find(edge.source);
+        if (driver == reset_driver_of.end() || pred_driver == reset_driver_of.end() ||
+            driver->second != pred_driver->second || dest->reset_stage_value != edge.source->reset_stage_value)
+            continue;
+        // A plain copy has one data source; a second candidate means the
+        // copy source is not established.
+        if (const auto [it, inserted] = stage_predecessor.emplace(dest, edge.source);
+            !inserted && it->second != edge.source)
+            it->second = nullptr;
+    }
+    std::unordered_map<const FFNode*, int> stage_depth;
+    std::function<int(const FFNode*, std::unordered_set<const FFNode*>&)> depthOf =
+        [&](const FFNode* ff, std::unordered_set<const FFNode*>& visiting) -> int {
+        if (const auto it = stage_depth.find(ff); it != stage_depth.end())
+            return it->second;
+        if (!visiting.insert(ff).second)
+            return 0; // a ring of copies has no constant-load first stage
+        int depth = 0;
+        if (reset_driver_of.contains(ff) && ff->fanin_populated && ff->fanin_signals.empty()) {
+            depth = 1; // loads a constant outside its async reset branch
+        } else if (const auto it = stage_predecessor.find(ff); it != stage_predecessor.end() && it->second != nullptr) {
+            if (const int pred = depthOf(it->second, visiting); pred > 0)
+                depth = pred + 1;
+        }
+        visiting.erase(ff);
+        stage_depth[ff] = depth;
+        return depth;
+    };
+    std::unordered_set<const FFNode*> protected_stages;
+    for (const auto& ff : ff_nodes_) {
+        std::unordered_set<const FFNode*> visiting;
+        if (depthOf(ff.get(), visiting) >= 2) {
+            protected_stages.insert(ff.get());
+            if (const auto it = stage_predecessor.find(ff.get()); it != stage_predecessor.end() && it->second)
+                protected_stages.insert(it->second);
+        }
+    }
+
     for (auto& ff : ff_nodes_) {
         if (!ff->reset)
             continue;
@@ -409,21 +495,28 @@ void SyncVerifier::detectResetSyncIssues() {
         if (!ff->reset->is_async || !ff->domain || !reset_source_ff || !reset_source_ff->domain ||
             sameCaptureDomain(reset_source_ff->domain, ff->domain))
             continue;
+        // A stage of a recognized async-assert / sync-deassert chain (see
+        // above) is protected by construction.
+        if (protected_stages.contains(ff.get()))
+            continue;
 
         const std::string pair_key = reset_source_ff->hier_path + "|" + ff->hier_path;
         const std::string recommendation =
-            "[Ac_cdc06] FF-generated async reset crosses clock domains; verify whether a destination-domain "
-            "reset synchronizer protects deassertion and review timing. Use async-assert, sync-deassert where required.";
+            "[Ac_cdc06] FF-generated async reset crosses clock domains without a destination-domain "
+            "reset synchronizer; deassertion is not aligned with the destination clock. "
+            "Use async-assert, sync-deassert (or waive a reviewed quasi-static reset).";
         const std::string rationale =
             "A unique FF driver reaches this asynchronous reset through a structurally resolved route "
-            "(possibly an indexed bit, fixed mux choice, or one-bit inversion); a separate data synchronizer "
+            "(possibly an indexed bit, fixed mux choice, or one-bit inversion), and this flop is not a "
+            "stage of a constant-load reset synchronizer chain; a separate data synchronizer "
             "does not validate reset deassertion.";
         auto cx_it = crossing_index.find(pair_key);
         if (cx_it != crossing_index.end()) {
             auto& c = crossings_[cx_it->second];
-            c.category = ViolationCategory::Caution;
+            c.category = ViolationCategory::Violation;
             c.severity = Severity::High;
-            c.id = "CAUTION-" + std::to_string(++caution_counter_);
+            if (!c.id.starts_with("VIOLATION-"))
+                c.id = "VIOLATION-" + std::to_string(++violation_counter_);
             c.sync_type = SyncType::None;
             c.sync_stages.reset();
             c.rule = "Ac_cdc06";
@@ -436,9 +529,9 @@ void SyncVerifier::detectResetSyncIssues() {
             report.source_signal = reset_source_ff->hier_path;
             report.dest_signal = ff->hier_path;
             report.sync_type = SyncType::None;
-            report.category = ViolationCategory::Caution;
+            report.category = ViolationCategory::Violation;
             report.severity = Severity::High;
-            report.id = "CAUTION-" + std::to_string(++caution_counter_);
+            report.id = "VIOLATION-" + std::to_string(++violation_counter_);
             report.rule = "Ac_cdc06";
             report.recommendation = recommendation;
             report.rationale = rationale;
@@ -589,19 +682,23 @@ void SyncVerifier::analyze() {
     // Gray encoding and async reset checks use the same reset aliases.
     reset_predecessors_ = clock_db_ ? buildAliasPredecessors(*clock_db_, true) : AliasPredecessors{};
 
-    // Phase 3: Detect reconvergence
-    if (extended_checks_)
-        detectBitReconvergence();
-    else {
-        detectReconvergence();
+    // Phase 3: Detect reconvergence. Bit-level analysis only flags
+    // crossings whose bits actually meet downstream; the legacy
+    // domain-pair grouping flagged every synced crossing sharing a
+    // (source, dest) domain pair, so clean independent channels
+    // produced one CAUTION each.
+    detectBitReconvergence();
+    if (!extended_checks_)
         detectLegacyBusCrossings();
-    }
 
     // Phase 4: Detect reset synchronizer issues
     detectResetSyncIssues();
 
     // Phase 5: Detect advanced synchronizer patterns (upgrade TwoFF/ThreeFF)
     detectGrayCodePattern();
+    // Phase 5b: Recognize async-FIFO structures (annotation only). Needs
+    // reset_predecessors_ for gray proof, so it runs before the clear.
+    detectAsyncFifoStructures();
     reset_predecessors_.clear();
     detectHandshakePattern();
     detectPulseSyncPattern();
@@ -627,6 +724,25 @@ void SyncVerifier::analyze() {
 
     // Phase 12: Detect quasi-static signals [Ac_cdc12]
     detectQuasiStaticSignals();
+
+    // Phase 12b: Recognized async-FIFO storage data path (phase 5b
+    // annotation) is INFO async_fifo, not an independent VIOLATION.
+    propagateAsyncFifoStorage();
+
+    // Phase 12c: Held-data/control traces into a recognized req/ack
+    // primitive's destination FSM are INFO handshake, not independent
+    // VIOLATIONs (see propagateReqAckControl).
+    propagateReqAckControl();
+
+    // Phase 12d: Recognized prim_lc_sender -> prim_lc_sync multirail
+    // transfer is INFO multirail, not a wide-bus Ac_cdc04 CAUTION (see
+    // recognizeLcMultirailSync).
+    recognizeLcMultirailSync();
+
+    // Phase 12e: Recognized alert differential pair into
+    // prim_diff_decode is INFO diff_pair, not a wide-bus Ac_cdc04
+    // CAUTION (see recognizeAlertDiffPairSync).
+    recognizeAlertDiffPairSync();
 
     // Phase 13: --sync-stages is a requirement, so a short chain stays a
     // VIOLATION whatever review hint a later phase attached to it.
@@ -736,12 +852,20 @@ bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
     const FFNode* counter = it == ff_by_declared_path_.end() ? nullptr : it->second;
     // Matching reset constants alone cannot prevent the encoder from
     // skipping counts when one flop remains in reset longer than the other.
+    // The reset correspondence is the standard gray code of the counter's
+    // reset -- or, for a proven non-standard encoding (gray_code_at_zero
+    // set), exactly its code of 0 with the counter resetting to 0. A
+    // custom encoding must not also pass through the standard reset:
+    // ~(b ^ (b >> 1)) reset to 0 jumps two bits on the first update.
+    const bool resetMatches =
+        ff.reset_value && counter && counter->reset_value &&
+        (ff.gray_code_at_zero ? (*counter->reset_value == 0 && *ff.reset_value == *ff.gray_code_at_zero)
+                              : *ff.reset_value == (*counter->reset_value ^ (*counter->reset_value >> 1)));
     return counter && counter->unit_counter && counter->domain && sameCaptureDomain(counter->domain, ff.domain) &&
            ff.reset && counter->reset && !ff.reset->declared_path.empty() &&
            resetRoot(*ff.reset, reset_predecessors_) == resetRoot(*counter->reset, reset_predecessors_) &&
            ff.update_guard && ff.update_guard == counter->update_guard &&
-           (ff.gray_next.empty() || ff.gray_next == counter->counter_next) && ff.reset_value && counter->reset_value &&
-           *ff.reset_value == (*counter->reset_value ^ (*counter->reset_value >> 1));
+           (ff.gray_next.empty() || ff.gray_next == counter->counter_next) && resetMatches;
 }
 
 const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {
@@ -848,6 +972,524 @@ void SyncVerifier::detectGrayCodePattern() {
                 c.recommendation = rec;
             }
         }
+    }
+}
+
+namespace {
+
+// Hierarchical path helpers for FIFO structure recognition. Paths are
+// dot-separated; generate-array entries keep their brackets in one
+// component (gen_bit[0]).
+std::string parentPath(const std::string& path) {
+    const auto pos = path.rfind('.');
+    return pos == std::string::npos ? std::string{} : path.substr(0, pos);
+}
+
+std::string leafName(const std::string& path) {
+    const auto pos = path.rfind('.');
+    return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+bool isUnderScope(const std::string& path, const std::string& scope) {
+    return path.size() > scope.size() && path.starts_with(scope) && path[scope.size()] == '.';
+}
+
+std::string lowerCopy(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+// A pointer name that claims gray coding: gray/gry plus a pointer
+// token, on the leaf only (fifo_wptr_gray_q, rgray_ptr). A binary
+// pointer (fifo_wptr_q) and a gray-coded non-pointer (gray_counter_q)
+// both fail, deliberately: the name is only half the evidence, the
+// surrounding FIFO structure is the other half.
+bool looksLikeGrayPointer(const std::string& path) {
+    const std::string leaf = lowerCopy(leafName(path));
+    const bool gray = leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
+    const bool pointer = leaf.find("ptr") != std::string::npos || leaf.find("addr") != std::string::npos ||
+                         leaf.find("pointer") != std::string::npos;
+    return gray && pointer;
+}
+
+} // namespace
+
+void SyncVerifier::detectAsyncFifoStructures() {
+    // An async FIFO's data path is unsynchronized by design: the memory
+    // is written in the write domain and read combinationally in the
+    // read domain, and safety comes from the gray pointers (empty/full)
+    // synchronized in both directions. Without recognition every flop
+    // that combinationally captures read data -- through a whole bus
+    // fabric, in a SoC -- is an independent VIOLATION (top_earlgrey:
+    // one storage source, 5,220 rows). Recognition therefore requires
+    // the whole structure, not a name:
+    //
+    //   * one storage memory (unpacked array flop: storage_bits wider
+    //     than one sampled word) in the write domain;
+    //   * a gray pointer in the write domain crossing to the read
+    //     domain on a counted flop chain of >= 2 stages, and a gray
+    //     pointer in the read domain crossing back the same way;
+    //   * both pointers the same width, direct children of one
+    //     instance scope, the storage in that scope or one generate
+    //     scope below it (prim_fifo_async's g_storage_mux.storage);
+    //   * exactly one such storage and one pointer per direction in
+    //     the scope -- ambiguity means no recognition.
+    //
+    // Gray evidence per pointer is either structural proof
+    // (isGrayCounter, which follows a dec2gray function call or a
+    // concatenation conversion and evaluates it on every input) or a
+    // gray-pointer name. The name-only form is recorded as
+    // gray_proven=false so consumers can tell the two apart. A binary
+    // pointer, a missing direction, combinational logic before the
+    // first sync stage, or a control-only route each veto recognition.
+    //
+    // This pass only annotates (fifo_structure). Storage crossings are
+    // annotated only when the capturing domain is the read domain or a
+    // proven same-edge gated branch: data captured in a third,
+    // unrelated domain is not covered by the FIFO protocol.
+    struct PointerCandidate {
+        size_t crossing;
+        const FFNode* source;
+        bool proven;
+    };
+    std::vector<PointerCandidate> pointers;
+    for (size_t i = 0; i < crossings_.size(); ++i) {
+        const auto& c = crossings_[i];
+        if (!isFlopChainSync(c.sync_type) || !c.sync_stages || *c.sync_stages < 2)
+            continue;
+        if (!c.source_domain || !c.dest_domain || sameCaptureDomain(c.source_domain, c.dest_domain))
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal))
+            continue;
+        // A binary increment contradicts a Gray name, except for a one-bit toggle.
+        if (src->second->width < 1 || (src->second->width > 1 && src->second->unit_counter))
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || edge->has_comb_logic || edge->indexed_write)
+            continue;
+        const bool proven = isGrayCounter(*src->second);
+        if (!proven && !looksLikeGrayPointer(c.source_signal))
+            continue;
+        pointers.push_back({i, src->second, proven});
+    }
+    if (pointers.empty())
+        return;
+
+    // Storage candidates: unpacked-memory flops. storage_bits is the
+    // flattened span; a plain wide register has storage_bits == 0 or
+    // equal to its width. The span is missing when the memory is
+    // written from a generate scope (prim_fifo_async's g_storage_mux),
+    // so a runtime-indexed write into the flop is accepted as the same
+    // evidence: a plain register is never written through a computed
+    // address. A depth-1 memory (storage[0], toggle pointers) has
+    // neither span nor indexed write; its unpacked-array depth is the
+    // evidence a plain register of the same width does not have.
+    std::unordered_set<const FFNode*> indexedWriteDests;
+    for (const auto& edge : edges_)
+        if (edge.indexed_write && edge.dest)
+            indexedWriteDests.insert(edge.dest);
+    std::vector<const FFNode*> storages;
+    for (const auto& ff : ff_nodes_) {
+        if (ff->domain && ff->width >= 1 && !ambiguous_ff_paths_.contains(ff->hier_path) &&
+            (ff->storage_bits > ff->width || ff->storage_depth == 1 || indexedWriteDests.contains(ff.get())))
+            storages.push_back(ff.get());
+    }
+    if (storages.empty())
+        return;
+
+    for (const auto* storage : storages) {
+        // Candidate scopes, tightest first: the storage's parent, then
+        // its grandparent (one generate scope of slack). The first
+        // scope that yields a unique pointer pair wins; a scope with
+        // another storage in it is ambiguous and stops the search.
+        const std::string scopes[] = {parentPath(storage->hier_path), parentPath(parentPath(storage->hier_path))};
+        for (const std::string& scope : scopes) {
+            if (scope.empty())
+                continue;
+            bool ambiguousStorage = false;
+            for (const auto* other : storages) {
+                if (other != storage && isUnderScope(other->hier_path, scope) &&
+                        parentPath(other->hier_path) == scope ||
+                    (other != storage && isUnderScope(other->hier_path, scope) &&
+                     parentPath(parentPath(other->hier_path)) == scope))
+                    ambiguousStorage = true;
+            }
+            if (ambiguousStorage)
+                break;
+            const PointerCandidate* writePtr = nullptr;
+            const PointerCandidate* readPtr = nullptr;
+            bool ambiguous = false;
+            for (const auto& candidate : pointers) {
+                // Pointers are direct children of the FIFO instance.
+                if (parentPath(candidate.source->hier_path) != scope)
+                    continue;
+                const auto& c = crossings_[candidate.crossing];
+                if (sameCaptureDomain(c.source_domain, storage->domain)) {
+                    if (writePtr && writePtr->source != candidate.source)
+                        ambiguous = true;
+                    writePtr = &candidate;
+                } else if (sameCaptureDomain(c.dest_domain, storage->domain)) {
+                    if (readPtr && readPtr->source != candidate.source)
+                        ambiguous = true;
+                    readPtr = &candidate;
+                }
+            }
+            if (ambiguous)
+                break;
+            if (!writePtr || !readPtr)
+                continue;
+            const auto& writeCrossing = crossings_[writePtr->crossing];
+            const auto& readCrossing = crossings_[readPtr->crossing];
+            // The two directions must connect the same pair of domains
+            // at the same pointer width.
+            if (!sameCaptureDomain(writeCrossing.dest_domain, readCrossing.source_domain) ||
+                writePtr->source->width != readPtr->source->width)
+                break;
+            const bool proven = writePtr->proven && readPtr->proven;
+            const ClockDomain* readDomain = readCrossing.source_domain;
+            crossings_[writePtr->crossing].fifo_structure = FifoStructure{scope, "write_pointer", proven};
+            crossings_[readPtr->crossing].fifo_structure = FifoStructure{scope, "read_pointer", proven};
+            for (auto& c : crossings_) {
+                if (c.source_signal != storage->hier_path || c.fifo_structure)
+                    continue;
+                if (!c.dest_domain || sameCaptureDomain(c.dest_domain, storage->domain))
+                    continue;
+                // A shared physical root can include dividers and opposite edges.
+                const auto dest = ff_by_path_.find(c.dest_signal);
+                if (sameCaptureDomain(c.dest_domain, readDomain) ||
+                    (clock_db_ && dest != ff_by_path_.end() && !ambiguous_ff_paths_.contains(c.dest_signal) &&
+                     clock_db_->sameGateOrigin(*readPtr->source, *dest->second)))
+                    c.fifo_structure = FifoStructure{scope, "storage", proven};
+            }
+            break;
+        }
+    }
+}
+
+void SyncVerifier::propagateAsyncFifoStorage() {
+    // The annotation from detectAsyncFifoStructures already encodes
+    // the narrow conditions: recognized structure (storage + both
+    // gray-pointer directions, unambiguous scope) and capture in the
+    // read domain or a proven same-edge gated branch. What remains
+    // is to not overreach on verdicts: only the plain unsynchronized
+    // VIOLATION the FIFO protocol answers for is downgraded. A
+    // CAUTION (comb logic into a sync cell, related-clock capture)
+    // asks a question the structure does not answer, and a pointer
+    // crossing with only named gray evidence keeps its CAUTION
+    // because the name does not prove the encoding (a proven gray
+    // pointer is already INFO from the wide-bus phase). Data
+    // captured without regard to empty/full
+    // is a protocol misuse this structural check cannot see; the
+    // rationale says so instead of claiming safety.
+    for (auto& c : crossings_) {
+        if (!c.fifo_structure || c.fifo_structure->role != "storage")
+            continue;
+        if (c.category != ViolationCategory::Violation || c.rule != "Ac_cdc01" || c.sync_type != SyncType::None ||
+            c.relationship != "asynchronous")
+            continue;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::AsyncFIFO;
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "Async FIFO data path recognized at " + c.fifo_structure->instance_path +
+                           ": storage read data captured in the read domain. Verify the empty/full "
+                           "protocol and reset sequencing; they are not checked structurally.";
+        c.rationale = "Source is the storage memory of a recognized async FIFO (gray pointers synchronized in "
+                      "both directions, gray evidence " +
+                      std::string(c.fifo_structure->gray_proven ? "proven by structure" : "named") +
+                      ") and the capture domain is its read domain or a proven same-edge gated branch, "
+                      "so this is the FIFO data path rather than an independent unsynchronized crossing. "
+                      "Capture gated by the synchronized empty/full flags is assumed, not verified.";
+    }
+}
+
+void SyncVerifier::propagateReqAckControl() {
+    // The destination side of prim_sync_reqack (dst_fsm_cs, dst_ack_q)
+    // is clocked by the destination domain and, by the primitive's
+    // contract, only ever sees the internally synchronized request
+    // (dst_req via req_sync) and dst_ack_i, which the caller asserts
+    // only while that synchronized request is active. When the
+    // caller's ack combinationally reads data held stable for the
+    // handshake (spi_host_command_cdc: core_ready reads the held
+    // command word, ack = (ready | sw_rst) & synchronized req), the
+    // fan-in cone of dst_fsm_cs/dst_ack_q reaches every launch-domain
+    // register behind the held word. Counting each as an independent
+    // unsynchronized crossing double-counts the handshake: the req/ack
+    // pair itself is already the reported crossing. This is the same
+    // protocol assumption detectSyncedEnableCapture makes for data
+    // captured under a synchronized enable, narrowed to the primitive
+    // whose structure proves the synchronized request exists.
+    //
+    // Narrow conditions, all required: the instance's own req crossing
+    // (src_req_q into req_sync) and ack crossing (dst_ack_q into
+    // ack_sync) are both recognized handshakes, so a module merely
+    // named prim_sync_reqack without synchronizers inside proves
+    // nothing; the traced source is outside the primitive and in the
+    // request's launch domain, the only domain whose data the protocol
+    // holds (a third domain's control stays a VIOLATION); and only the
+    // plain asynchronous Ac_cdc01 VIOLATION is downgraded, as in
+    // propagateAsyncFifoStorage. Whether the caller really holds the
+    // data and asserts ack only under the synchronized request is a
+    // protocol contract this structural check cannot verify; the
+    // rationale says so instead of claiming safety.
+    struct ReqAckInstance {
+        const CrossingReport* req = nullptr;
+        const CrossingReport* ack = nullptr;
+    };
+    std::unordered_map<std::string, ReqAckInstance> instances;
+    auto leafOf = [](const std::string& path) {
+        const auto dot = path.rfind('.');
+        return dot == std::string::npos ? path : path.substr(dot + 1);
+    };
+    auto prefixOf = [](const std::string& path) {
+        const auto dot = path.rfind('.');
+        return dot == std::string::npos ? std::string{} : path.substr(0, dot);
+    };
+    for (const auto& c : crossings_) {
+        if (c.sync_type != SyncType::Handshake || !c.source_domain || !c.dest_domain)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) ||
+            src->second->primitive_name != "prim_sync_reqack" || src->second->width != 1)
+            continue;
+        const std::string prefix = prefixOf(c.source_signal);
+        if (prefix.empty())
+            continue;
+        if (leafOf(c.source_signal) == "src_req_q" && c.dest_signal.starts_with(prefix + ".req_sync."))
+            instances[prefix].req = &c;
+        else if (leafOf(c.source_signal) == "dst_ack_q" && c.dest_signal.starts_with(prefix + ".ack_sync."))
+            instances[prefix].ack = &c;
+    }
+
+    for (auto& c : crossings_) {
+        if (c.category != ViolationCategory::Violation || c.rule != "Ac_cdc01" || c.sync_type != SyncType::None ||
+            c.relationship != "asynchronous" || !c.source_domain || !c.dest_domain)
+            continue;
+        const auto dest = ff_by_path_.find(c.dest_signal);
+        if (dest == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.dest_signal) ||
+            dest->second->primitive_name != "prim_sync_reqack" || dest->second->width != 1)
+            continue;
+        const std::string leaf = leafOf(c.dest_signal);
+        if (leaf != "dst_fsm_cs" && leaf != "dst_ack_q")
+            continue;
+        const std::string prefix = prefixOf(c.dest_signal);
+        const auto instance = instances.find(prefix);
+        if (instance == instances.end() || !instance->second.req || !instance->second.ack)
+            continue;
+        const CrossingReport& req = *instance->second.req;
+        const CrossingReport& ack = *instance->second.ack;
+        // The ack must mirror the req (dst -> src); detectHandshakePattern
+        // already pairs them that way, but do not rely on it here.
+        if (!sameCaptureDomain(ack.source_domain, req.dest_domain) ||
+            !sameCaptureDomain(ack.dest_domain, req.source_domain))
+            continue;
+        // Only the request launch domain's held data/control is answered
+        // by the protocol, and only from outside the primitive: an
+        // internal source reaching dst_fsm_cs directly would bypass
+        // req_sync, which is exactly the bug this must not hide.
+        if (c.source_signal.starts_with(prefix + ".") || !sameCaptureDomain(c.source_domain, req.source_domain) ||
+            !sameCaptureDomain(c.dest_domain, req.dest_domain))
+            continue;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::Handshake;
+        c.sync_stages.reset();
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "Req/ack handshake control path recognized at " + prefix +
+                           ": destination FSM/ack capture under the synchronized request. Verify the caller "
+                           "holds launch-domain data stable and asserts ack only while the synchronized "
+                           "request is active; that contract is not checked structurally.";
+        c.rationale = "Destination is " + leaf +
+                      " inside a prim_sync_reqack instance whose req and ack crossings are both "
+                      "recognized handshakes, so its capture condition is the internally synchronized "
+                      "request and the caller's ack, not the traced launch-domain source directly. "
+                      "The source is held-data/control of the handshake protocol rather than an "
+                      "independent unsynchronized crossing; the hold/ack contract is assumed, not "
+                      "verified.";
+    }
+}
+
+void SyncVerifier::recognizeLcMultirailSync() {
+    // OpenTitan life-cycle control signals are multirail encoded
+    // (lc_tx_t: On = 4'b1010, Off = 4'b0101). prim_lc_sender registers
+    // the encoding in a hand-picked prim_flop so synthesis cannot
+    // collapse the rails, and each receiver captures it in prim_lc_sync,
+    // a prim_flop_2sync whose output the receiver decodes by equality
+    // against On. Phase 3b flags that capture Ac_cdc04 because a plain
+    // wide bus through per-bit synchronizers can resolve incoherently;
+    // here incoherence is the design: skew between rails can only
+    // produce transient values that are neither On nor Off, and the
+    // equality decode reads those as disabled, never as a spurious On.
+    //
+    // Narrow conditions, all required: the plain asynchronous Ac_cdc04
+    // CAUTION on a counted flop chain (the only verdict this structure
+    // answers; a VIOLATION means no synchronizer captured the signal at
+    // all, which the encoding does not excuse), the source flop is the
+    // prim_flop inside a prim_lc_sender, the capture flop is the
+    // prim_flop inside prim_flop_2sync inside a prim_lc_sync, and both
+    // are the same multirail width -- so a module merely named
+    // prim_lc_sender/prim_lc_sync without that internal structure, or a
+    // resized capture, proves nothing. The encoding values themselves,
+    // the sender being quasi-static, and the receiver actually decoding
+    // fail-safe are protocol contracts this structural check cannot
+    // verify; the rationale says so instead of claiming safety.
+    // sync_stages is kept so enforceRequiredStages still gates a chain
+    // shorter than --sync-stages.
+    auto inside = [](const FFNode& ff, std::initializer_list<const char*> chain) {
+        if (ff.primitive_name != "prim_flop" || ff.ancestor_primitives.size() < chain.size())
+            return false;
+        size_t i = 0;
+        for (const char* name : chain) {
+            if (ff.ancestor_primitives[i++] != name)
+                return false;
+        }
+        return true;
+    };
+    for (auto& c : crossings_) {
+        if (c.category != ViolationCategory::Caution || c.rule != "Ac_cdc04" || !isFlopChainSync(c.sync_type) ||
+            c.relationship != "asynchronous" || !c.sync_stages || *c.sync_stages < 2)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        const auto dst = ff_by_path_.find(c.dest_signal);
+        if (src == ff_by_path_.end() || dst == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) ||
+            ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        if (src->second->width < 2 || dst->second->width != src->second->width ||
+            !inside(*src->second, {"prim_lc_sender"}) || !inside(*dst->second, {"prim_flop_2sync", "prim_lc_sync"}))
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || edge->indexed_write)
+            continue;
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::Multirail;
+        c.rule = "Ac_cdc01";
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "Life-cycle multirail synchronizer recognized: prim_lc_sender encoding captured by "
+                           "prim_lc_sync. Verify the On/Off encoding, that the sender is quasi-static, and that "
+                           "the receiver decode treats every non-On value as disabled; those contracts are not "
+                           "checked structurally.";
+        c.rationale = "Source is the prim_flop inside a prim_lc_sender and the capture flop is the "
+                      "prim_flop inside prim_flop_2sync inside a prim_lc_sync at the same multirail width, "
+                      "so this is the recognized life-cycle multirail transfer rather than a plain wide bus: "
+                      "per-bit skew at the synchronizer output can only produce transient values that are "
+                      "neither the On nor the Off encoding. The encoding values, quasi-static sender and "
+                      "fail-safe receiver decode are assumed, not verified.";
+    }
+}
+
+void SyncVerifier::recognizeAlertDiffPairSync() {
+    // OpenTitan alert signals are differentially encoded pairs
+    // (alert_p/n, ping_p/n, ack_p/n): the sender registers the pair in
+    // a hand-picked 2-bit prim_generic_flop (idle 2'b10, active 2'b01)
+    // so synthesis cannot collapse it, and the receiver captures each
+    // leg in its own prim_flop_2sync inside prim_diff_decode. Phase 3
+    // flags each leg Ac_cdc04 because a plain 2-bit bus through split
+    // synchronizers can resolve incoherently; here incoherence is the
+    // design: both legs flip together, prim_diff_decode's skew FSM
+    // tolerates them being sampled one cycle apart, and only a
+    // persistent inconsistent pair raises sigint. This is the same
+    // shape as the life-cycle multirail transfer (Phase 12d), with a
+    // skew-tolerant decoder instead of an equality decode.
+    //
+    // Narrow conditions, all required: the plain asynchronous Ac_cdc04
+    // CAUTION on a counted flop chain (the only verdict this structure
+    // answers; a VIOLATION means no synchronizer captured the leg at
+    // all, which the encoding does not excuse), the source flop is the
+    // 2-bit prim_generic_flop inside a prim_alert_sender or
+    // prim_alert_receiver, the capture flop is the 1-bit prim_flop
+    // inside prim_flop_2sync inside prim_diff_decode inside the
+    // opposite primitive, the edge carries exactly one source bit with
+    // no combinational logic in front of the leg, and the sibling leg
+    // (the other source bit) is captured by the same prim_diff_decode
+    // instance -- so a module merely named prim_alert_sender without
+    // the internal prim_generic_flop, a plain split capture, or a
+    // single leg reaching the decoder proves nothing. The encoding
+    // values, the leg skew staying below the shortest clock period
+    // (the prim_alert_sender integration requirement), and the
+    // four-phase handshake protocol are contracts this structural
+    // check cannot verify; the rationale says so instead of claiming
+    // safety. sync_stages is kept so enforceRequiredStages still
+    // gates a chain shorter than --sync-stages.
+    struct Candidate {
+        size_t index;
+        int leg;             // source bit captured by this leg
+        std::string decoder; // prim_diff_decode instance scope
+    };
+    std::vector<Candidate> candidates;
+    for (size_t i = 0; i < crossings_.size(); ++i) {
+        const auto& c = crossings_[i];
+        if (c.category != ViolationCategory::Caution || c.rule != "Ac_cdc04" || !isFlopChainSync(c.sync_type) ||
+            c.relationship != "asynchronous" || !c.sync_stages || *c.sync_stages < 2)
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        const auto dst = ff_by_path_.find(c.dest_signal);
+        if (src == ff_by_path_.end() || dst == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) ||
+            ambiguous_ff_paths_.contains(c.dest_signal))
+            continue;
+        const FFNode& source = *src->second;
+        const FFNode& dest = *dst->second;
+        if (source.primitive_name != "prim_generic_flop" || source.width != 2 || source.ancestor_primitives.empty() ||
+            (source.ancestor_primitives[0] != "prim_alert_sender" &&
+             source.ancestor_primitives[0] != "prim_alert_receiver"))
+            continue;
+        const std::string opposite =
+            source.ancestor_primitives[0] == "prim_alert_sender" ? "prim_alert_receiver" : "prim_alert_sender";
+        if (dest.primitive_name != "prim_flop" || dest.width != 1 || dest.ancestor_primitives.size() < 3 ||
+            dest.ancestor_primitives[0] != "prim_flop_2sync" || dest.ancestor_primitives[1] != "prim_diff_decode" ||
+            dest.ancestor_primitives[2] != opposite)
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || edge->indexed_write || edge->has_comb_logic || edge->bit_routes.size() != 1)
+            continue;
+        const auto& route = edge->bit_routes.front();
+        if (route.control || route.src_hi - route.src_lo != 1 || route.dst_lo != 0 || route.dst_hi != 1)
+            continue;
+        // The decoder instance scope: dest is
+        // <decoder>.gen_async.i_sync_p.u_sync_1.q_o, so strip the leaf,
+        // the stage instance and the leg synchronizer instance. The
+        // sibling leg must land in the same scope.
+        std::string decoder = c.dest_signal;
+        for (int strip = 0; strip < 3; ++strip) {
+            const auto pos = decoder.rfind('.');
+            if (pos == std::string::npos) {
+                decoder.clear();
+                break;
+            }
+            decoder.erase(pos);
+        }
+        if (decoder.empty())
+            continue;
+        candidates.push_back({i, route.src_lo, decoder});
+    }
+    for (const auto& candidate : candidates) {
+        const bool paired = std::ranges::any_of(candidates, [&](const Candidate& other) {
+            return other.index != candidate.index && other.leg != candidate.leg && other.decoder == candidate.decoder &&
+                   crossings_[other.index].source_signal == crossings_[candidate.index].source_signal &&
+                   crossings_[other.index].dest_signal != crossings_[candidate.index].dest_signal;
+        });
+        if (!paired)
+            continue;
+        auto& c = crossings_[candidate.index];
+        c.category = ViolationCategory::Info;
+        c.severity = Severity::Info;
+        c.sync_type = SyncType::DiffPair;
+        c.rule = "Ac_cdc01";
+        c.id = "INFO-" + std::to_string(++info_counter_);
+        c.recommendation = "Alert differential-pair synchronizer recognized: prim_alert_sender/receiver pair "
+                           "captured by prim_diff_decode. Verify the differential encoding, that the leg skew "
+                           "stays below the shortest clock period, and the handshake protocol; those contracts "
+                           "are not checked structurally.";
+        c.rationale = "Source is one leg of the 2-bit prim_generic_flop inside a prim_alert_sender or "
+                      "prim_alert_receiver and the capture flop is the prim_flop inside prim_flop_2sync "
+                      "inside prim_diff_decode inside the opposite primitive, with the sibling leg captured "
+                      "by the same decoder instance, so this is the recognized alert differential transfer "
+                      "rather than a plain wide bus: both legs flip together and the decoder's skew FSM "
+                      "tolerates them resolving one cycle apart, raising sigint only on a persistent "
+                      "inconsistent pair. The encoding values, leg skew bound and handshake protocol are "
+                      "assumed, not verified.";
     }
 }
 
@@ -1217,10 +1859,13 @@ void SyncVerifier::detectFanoutBeforeSync() {
         if (tap || fanout) {
             if (tap)
                 crossing.rationale += " First stage drives output " + tap->port + " before synchronization completes.";
-            crossing.category = ViolationCategory::Caution;
-            crossing.severity = Severity::Medium;
-            if (crossing.id.find("CAUTION") == std::string::npos)
-                crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
+            // Using the first (metastable) stage anywhere else is the same
+            // defect as consuming a one-stage synchronizer, which gates as a
+            // VIOLATION; only the second stage may fan out.
+            crossing.category = ViolationCategory::Violation;
+            crossing.severity = Severity::High;
+            if (!crossing.id.starts_with("VIOLATION-"))
+                crossing.id = "VIOLATION-" + std::to_string(++violation_counter_);
             crossing.rule = "Ac_cdc05";
             crossing.recommendation =
                 tap ? "[Ac_cdc05] First stage drives an output before synchronization completes."
@@ -1237,43 +1882,85 @@ void SyncVerifier::detectNonPow2FIFO() {
     //   2. Heuristic: if the source signal name contains a comparison-based
     //      wrap pattern (ptr == CONST → ptr <= 0), flag non-pow2.
     //
+    // A pointer that crosses as one bus is a single flop-chain crossing,
+    // never AsyncFIFO/GrayCode (those labels need per-bit crossings), and
+    // an explicit wrap compare is exactly what breaks the gray-counter
+    // proof -- so restricting this check to those labels made Ac_cdc07
+    // unreachable for the bus shape. A synchronized multi-bit crossing
+    // whose source leaf reads as a FIFO pointer is therefore also a
+    // candidate; the wrap evidence below still decides. A finding a more
+    // specific rule already owns (comb-before-sync, reconvergence, early
+    // fanout, reset) stands, as does a Johnson counter, whose encoding
+    // answers the wrap question.
+    //
     // Limitation: This does not inspect RTL parameters from parent modules.
-    // It relies on the pointer bit width and crossing count.
+    // It relies on the pointer bit width and crossing count, and the wrap
+    // evidence must be in the source flop's own fanin: a compare hidden
+    // behind a next-value net is not followed.
 
-    // Group AsyncFIFO/GrayCode crossings by source prefix
+    auto pointerLike = [](const std::string& path) {
+        std::string leaf = path.substr(path.rfind('.') + 1);
+        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        for (auto& pat : {"ptr", "addr", "fifo", "gray", "gry"})
+            if (leaf.find(pat) != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // Group candidate crossings by source prefix
     std::unordered_map<std::string, std::vector<size_t>> prefix_groups;
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
-        if (c.sync_type != SyncType::AsyncFIFO &&
-            c.sync_type != SyncType::GrayCode)
+        if (c.sync_type == SyncType::AsyncFIFO || c.sync_type == SyncType::GrayCode) {
+            prefix_groups[extractPrefix(c.source_signal)].push_back(i);
             continue;
-
-        std::string prefix = extractPrefix(c.source_signal);
-        prefix_groups[prefix].push_back(i);
+        }
+        if (!isFlopChainSync(c.sync_type))
+            continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc04")
+            continue;
+        const auto src = ff_by_path_.find(c.source_signal);
+        if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || src->second->width < 2 ||
+            src->second->twisted_ring || !pointerLike(c.source_signal))
+            continue;
+        prefix_groups[extractPrefix(c.source_signal)].push_back(i);
     }
 
     for (auto& [prefix, indices] : prefix_groups) {
-        if (indices.empty()) continue;
+        if (indices.empty())
+            continue;
 
-        // bit_width = number of signals sharing this prefix
+        // Pointer width: per-bit crossings count once each; a bus crossing
+        // carries the source flop's width.
         uint64_t bit_width = indices.size();
+        for (auto idx : indices) {
+            const auto ff_it = ff_by_path_.find(crossings_[idx].source_signal);
+            if (ff_it != ff_by_path_.end())
+                bit_width = std::max(bit_width, static_cast<uint64_t>(ff_it->second->width));
+        }
 
         // Check if the source FF has fanin suggesting a wrap-around comparison
         // (i.e., non-natural overflow → non-power-of-2 depth).
         // Heuristic: look for any source FF whose fanin contains a constant
-        // or a signal matching "depth", "size", "entries" patterns.
+        // or a signal matching "depth", "size", "entries" patterns. A wrap
+        // compare usually guards the load (`if (ptr == depth) ptr <= 0`)
+        // rather than feeding its data input, so the condition reads count
+        // as the same evidence.
         bool has_wrap_comparison = false;
         for (auto idx : indices) {
             auto ff_it = ff_by_path_.find(crossings_[idx].source_signal);
-            if (ff_it == ff_by_path_.end()) continue;
+            if (ff_it == ff_by_path_.end())
+                continue;
             const FFNode* src_ff = ff_it->second;
-            for (auto& fanin : src_ff->fanin_signals) {
+            std::vector<std::string> evidence = src_ff->fanin_signals;
+            evidence.insert(evidence.end(), src_ff->capture_conditions.begin(), src_ff->capture_conditions.end());
+            evidence.insert(evidence.end(), src_ff->load_condition_reads.begin(), src_ff->load_condition_reads.end());
+            for (auto& fanin : evidence) {
                 std::string lower_fanin = fanin;
-                std::transform(lower_fanin.begin(), lower_fanin.end(),
-                               lower_fanin.begin(),
-                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (lower_fanin.find("depth") != std::string::npos ||
-                    lower_fanin.find("size") != std::string::npos ||
+                std::transform(lower_fanin.begin(), lower_fanin.end(), lower_fanin.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (lower_fanin.find("depth") != std::string::npos || lower_fanin.find("size") != std::string::npos ||
                     lower_fanin.find("entries") != std::string::npos) {
                     has_wrap_comparison = true;
                     break;

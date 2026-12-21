@@ -1,0 +1,1 @@
+{"expected_violations": 0, "expected_cautions": 1, "expected_infos": 0, "expected_crossings": 1, "expected_sync_types": ["none"], "expected_rules": ["Ac_cdc01"], "expected_recommendation_absent": ["[Ac_cdc08]"]}

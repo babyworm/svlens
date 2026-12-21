@@ -50,6 +50,7 @@ struct ClockSource {
     std::string yaml_signal;
     std::string sgdc_domain;                             // explicit logical group, separate from the physical source
     std::optional<std::pair<double, double>> sgdc_edges; // rising, falling (ns)
+    bool duty_cycle_specified = false;
 };
 
 // ─── Clock Net: a hierarchical net carrying a clock ───
@@ -136,6 +137,14 @@ struct FFNode {
     ResetSignal* reset = nullptr;
     std::vector<std::string> fanin_signals;
     std::string primitive_name;
+    // Definition names of the modules enclosing this flop's module,
+    // innermost first (for a flop in prim_flop inside prim_lc_sender:
+    // {"prim_lc_sender", ...}). Empty for a flop in the top module and
+    // for nodes built outside ff_classifier. Lets a recognizer require
+    // a primitive's internal structure (prim_flop inside prim_lc_sender,
+    // prim_flop inside prim_flop_2sync inside prim_lc_sync) instead of
+    // trusting an instance or module name alone.
+    std::vector<std::string> ancestor_primitives;
     // Bit width of the underlying variable. Populated by ff_classifier
     // when the slang VariableSymbol is available; left at 1 as a safe
     // default. Used by sync_verifier to flag wide-bus crossings without
@@ -226,13 +235,21 @@ struct FFNode {
     bool self_shift = false;
     // The declared path of the counter whose gray code this flop holds:
     // outside its asynchronous reset branch (which loads a constant), every
-    // write loads `b ^ (b >> 1)`, directly or through a net or variable one
-    // continuous assignment drives with it, where b is that counter or a net
-    // or variable driven with `counter + step`. Empty otherwise. The flop is
-    // gray-coded only when that counter is a unit_counter flop of its own
-    // domain (SyncVerifier checks). A function call (`bin2gray(b)`) or an
-    // always_comb driver is not followed.
+    // write loads a proven one-bit code of b, where b is that counter or a
+    // net or variable driven with `counter + step`. The code is the
+    // standard `b ^ (b >> 1)`, directly or through a net or variable one
+    // continuous assignment drives with it, or a conversion through a
+    // function call (`dec2gray(b)`) or a concatenation (`{b[MSB], ^b}`)
+    // proven by evaluating it on every input of the flop's width (at most
+    // 12 bits). Empty otherwise. The flop is gray-coded only when that
+    // counter is a unit_counter flop of its own domain (SyncVerifier
+    // checks). An always_comb driver is not followed.
     std::string gray_counter;
+    // For a conversion proven by evaluation: the code of 0. The flop
+    // matches its counter only when the counter resets to 0 and this flop
+    // resets to that code (the standard form instead resets to the gray
+    // code of whatever the counter resets to).
+    std::optional<uint64_t> gray_code_at_zero;
     // For a unit_counter: the next-value net or variable it loads
     // (`q <= q_next`), by declared path; empty when it loads `q + step`
     // itself. For a gray_counter flop: b when b is such a next-value net
@@ -243,8 +260,9 @@ struct FFNode {
     std::string gray_next;
     // For a unit_counter or a gray_counter flop: the if/case branches every
     // write outside its asynchronous reset sits in, as a key that is equal
-    // only for the same branches of the same statements ("" when the writes
-    // are unconditional); nullopt when the writes sit in different branches.
+    // only for the same branch conditions ("" when the writes are
+    // unconditional), so separate always blocks under the same enable key
+    // alike; nullopt when the writes sit in different branches.
     // A gray register matches its counter only with the same key, so it
     // updates in step with the counter instead of sampling it now and then.
     std::optional<std::string> update_guard;
@@ -252,9 +270,16 @@ struct FFNode {
     // asynchronous reset loads (at most 64 bits). A gray register matches its
     // counter only when it resets to the gray code of the counter's reset.
     std::optional<uint64_t> reset_value;
+    // Reset level for a scalar with one unconditional constant load or copy.
+    std::optional<bool> reset_stage_value;
     // Unpacked memory reads use flattened offsets. Keep the storage span
     // separate from the width of a single sampled value.
     int storage_bits = 0;
+    // Element count when this flop is an unpacked array (a memory),
+    // 0 for a plain register. A depth-1 memory has storage_bits equal
+    // to its element width, so the depth is what tells it apart from
+    // a register of the same width.
+    int storage_depth = 0;
     // The sampled value depends on a top input without an intervening FF.
     bool samples_input = false;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
@@ -271,8 +296,10 @@ enum class SyncType {
     MuxSync,
     PulseSync,
     JohnsonCounter,
-    SyncCell, // capture inside a registered (--sync-cell) synchronizer instance
-    NFF       // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
+    SyncCell,  // capture inside a registered (--sync-cell) synchronizer instance
+    Multirail, // prim_lc_sender multirail encoding into prim_lc_sync's flop chain
+    DiffPair,  // prim_alert_sender/receiver differential pair into prim_diff_decode
+    NFF        // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
 };
 
 /// A plain flop-chain synchronizer (two_ff, three_ff or n_ff), as opposed to
@@ -357,6 +384,21 @@ struct FifoTransferContract {
     bool write_pointer = true;
 };
 
+/// A crossing that belongs to a recognized async-FIFO structure: one
+/// storage memory plus gray-coded write/read pointers synchronized in
+/// both directions inside one instance scope (SyncVerifier phase 5b).
+/// `role` is "storage" for the data path out of the memory,
+/// "write_pointer" / "read_pointer" for the pointer synchronizers.
+/// `gray_proven` is true only when both pointers' gray encoding is
+/// proven by structure (isGrayCounter); otherwise the encoding rests
+/// on the pointer names (gray/gry + ptr/addr) plus the surrounding
+/// structure, which is weaker evidence and is reported as such.
+struct FifoStructure {
+    std::string instance_path;
+    std::string role;
+    bool gray_proven = false;
+};
+
 /// Waiver that suppressed a crossing (or, in AnalysisResult::unused_waivers,
 /// a file waiver that matched nothing in this run).
 struct WaiverRecord {
@@ -371,8 +413,25 @@ struct WaiverRecord {
     ViolationCategory original_category = ViolationCategory::Violation;
 };
 
+/// Designer declaration (--declare) that downgraded a crossing to INFO
+/// (or, in AnalysisResult::unused_declarations, a declaration that matched
+/// no eligible crossing in this run). The downgrade rests on the declared
+/// intent, not on structural evidence.
+struct DeclarationRecord {
+    std::string id;       // declaration id from the YAML file
+    std::string kind;     // quasi-static | async-input | protocol-assumed
+    std::string signal;   // source-signal glob, when the declaration names one
+    std::string crossing; // "src -> dst" glob pair, when it names a crossing
+    std::string pattern;  // glob matched against either endpoint
+    std::string reason;
+    std::string owner;
+    std::string date;
+    std::string original_id; // crossing id before it was downgraded
+    ViolationCategory original_category = ViolationCategory::Violation;
+};
+
 struct CrossingReport {
-    std::string id;             // e.g., "VIOLATION-001"
+    std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
     Severity severity = Severity::None;
     std::string source_signal;
@@ -394,10 +453,19 @@ struct CrossingReport {
     std::optional<double> sdc_max_delay_constraint_ns; // declared bound, never measured path delay
     bool sdc_max_delay_datapath_only = false;
     bool sdc_max_delay_ambiguous = false;
+    // Declared SDC multicycle path for this clock pair, recorded as timing
+    // context only: relaxing STA capture edges is not synchronization and
+    // never changes the CDC category.
+    std::optional<int> sdc_multicycle_setup_cycles;
+    std::optional<int> sdc_multicycle_hold_cycles;
+    bool sdc_multicycle_start_referenced = false;
+    bool sdc_multicycle_ambiguous = false;
     std::optional<WaiverRecord> waiver;                         // set only when category == Waived
+    std::optional<DeclarationRecord> declaration;               // set only on a declaration-downgraded INFO
     std::vector<std::string> capture_conditions;                // destination FF control signals, if collected
     std::optional<ReqAckDataContract> reqack_data_contract;     // checked primitive port/parameter signature
     std::optional<FifoTransferContract> fifo_transfer_contract; // checked ready/valid port signature
+    std::optional<FifoStructure> fifo_structure;                // recognized async-FIFO structure membership
 };
 
 // ─── Clock Database: owns all clock-related objects ───
@@ -410,8 +478,10 @@ struct ClockDatabase {
 
     // Lookup: hierarchical signal path → ClockNet
     std::unordered_map<std::string, ClockNet*> net_by_path;
-    // Structural root provenance, including known gates/dividers. This is
-    // metadata only: matching roots do not imply a safe CDC relationship.
+    // Structural root provenance, including known gates/dividers. A
+    // unique matching root proves only a divided/related relationship
+    // (a timing-review CAUTION), never a safe capture; ambiguous roots
+    // are absent and prove nothing.
     std::unordered_map<std::string, ClockSource*> root_by_path;
     // A physical event path reached through direct aliases and zero or
     // more low-latched AND gates. The origin stops at a clock divider.
@@ -447,6 +517,7 @@ struct ClockDatabase {
     // A null entry is ambiguous even after preferring SDC/SGDC declarations.
     std::unordered_map<std::string, ClockSource*> constraintSources() const;
     bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
+    bool sameGateOrigin(const FFNode& launch, const FFNode& capture) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,
                                                                 const ClockDomain* b) const;
@@ -473,6 +544,9 @@ struct AnalysisResult {
     std::vector<FFEdge> edges;
     std::vector<CrossingReport> crossings;
     std::vector<WaiverRecord> unused_waivers; // file waivers that matched no crossing
+    // File declarations that matched no eligible asynchronous
+    // VIOLATION/CAUTION (a match on a waived crossing still counts as used).
+    std::vector<DeclarationRecord> unused_declarations;
     const slang::SourceManager* sourceManager = nullptr;
     // Populated only by extended CDC runs, including designs with no ports.
     std::optional<StructuralSummary> structural;

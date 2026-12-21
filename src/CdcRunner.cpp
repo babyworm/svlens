@@ -13,10 +13,21 @@ namespace {
 // may appear only once: a second --sdc or --waiver used to replace the first
 // silently, which made the gate depend on argument order.
 const std::unordered_set<std::string>& cdcValueOptions() {
-    static const std::unordered_set<std::string> kOptions = {
-        "-o",           "--output",  "--top",        "--format",      "--sdc",       "--sgdc",
-        "--clock-yaml", "--waiver",  "--dump-graph", "--sync-stages", "--sync-cell", "--glitch-free-mux-cell",
-        "--cdc-config", "--emit-sva"};
+    static const std::unordered_set<std::string> kOptions = {"-o",
+                                                             "--output",
+                                                             "--top",
+                                                             "--format",
+                                                             "--sdc",
+                                                             "--sgdc",
+                                                             "--clock-yaml",
+                                                             "--waiver",
+                                                             "--declare",
+                                                             "--dump-graph",
+                                                             "--sync-stages",
+                                                             "--sync-cell",
+                                                             "--glitch-free-mux-cell",
+                                                             "--cdc-config",
+                                                             "--emit-sva"};
     return kOptions;
 }
 
@@ -65,6 +76,12 @@ void cdccli::printCdcUsage() {
         "  --clock-yaml <file>     Clock specification YAML file\n"
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
+        "  --declare <file>        Declaration YAML file (SGDC-style intent): entries need\n"
+        "                          an id, a kind (quasi-static, async-input, or\n"
+        "                          protocol-assumed), a signal/crossing/pattern, and a\n"
+        "                          non-empty reason. A matching asynchronous VIOLATION\n"
+        "                          or CAUTION is downgraded to INFO on the designer's\n"
+        "                          declaration, not on structural evidence\n"
         "  --sync-stages <n>       Required synchronizer stages, at least 2 (default: 2).\n"
         "                          A recognized flop chain (two_ff/three_ff/n_ff, gray code,\n"
         "                          FIFO pointer, handshake, pulse) with fewer counted stages\n"
@@ -72,7 +89,7 @@ void cdccli::printCdcUsage() {
         "                          (e.g. Ac_cdc02) if it has one. Sync cells and mux-sync data\n"
         "                          paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
-        "  --extended-checks       Check reset domains, gate controls, bit-level joins and port boundaries.\n"
+        "  --extended-checks       Check reset domains, gate controls, bit-level joins and input ports.\n"
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
@@ -92,10 +109,11 @@ void cdccli::printCdcUsage() {
         "  --verbose               Detailed progress output\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
-        "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, or --cdc-config must exist\n"
-        "  and parse; otherwise the run stops with exit code 255. An empty or comment-only\n"
-        "  file (e.g. /dev/null) is an error for --sgdc, --clock-yaml and --waiver (write\n"
-        "  'waivers: []' to waive nothing); for --sdc and --cdc-config it is a warning and\n"
+        "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, --declare, or --cdc-config\n"
+        "  must exist and parse; otherwise the run stops with exit code 255. An empty or\n"
+        "  comment-only file (e.g. /dev/null) is an error for --sgdc, --clock-yaml,\n"
+        "  --waiver and --declare (write 'waivers: []' / 'declarations: []' to apply\n"
+        "  nothing); for --sdc and --cdc-config it is a warning and\n"
         "  the run continues without them. -v <file> is forwarded to slang as a library file.\n\n"
         "Examples:\n"
         "  svlens cdc --top soc_top rtl/top.sv --format json\n"
@@ -195,6 +213,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 opts.clockYamlFile = value;
             } else if (name == "--waiver") {
                 opts.waiverFile = value;
+            } else if (name == "--declare") {
+                opts.declareFile = value;
             } else if (name == "--dump-graph") {
                 opts.dumpGraphFile = value;
             } else if (name == "--sync-stages") {
@@ -264,7 +284,8 @@ bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
     const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
                                                                      {opts.sgdc ? "--sgdc" : "--sdc", &opts.sdcFile},
                                                                      {"--clock-yaml", &opts.clockYamlFile},
-                                                                     {"--waiver", &opts.waiverFile}};
+                                                                     {"--waiver", &opts.waiverFile},
+                                                                     {"--declare", &opts.declareFile}};
     for (const auto& [option, path] : inputFiles) {
         if (path->empty())
             continue;

@@ -84,7 +84,9 @@ TEST_CASE("CdcRunner: clock-as-data JSON preserves the connected signal path", "
     REQUIRE(file.good());
     const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     CHECK(json.find("\"rule\": \"Ac_cdc09\"") != std::string::npos);
-    CHECK(json.find("\"source\": \"clock_as_data_alias.u_child.data_i\"") != std::string::npos);
+    const auto crossings = json.find("\"crossings\": [");
+    REQUIRE(crossings != std::string::npos);
+    CHECK(json.find("\"source\": \"clock_as_data_alias.u_child.data_i\"", crossings) != std::string::npos);
     CHECK(json.find("\"dest\": \"clock_as_data_alias.u_child.q_o\"") != std::string::npos);
 }
 
@@ -186,6 +188,56 @@ TEST_CASE("CdcRunner: invalid max-delay constraint warns and leaves CDC classifi
     const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     CHECK(json.find("\"violations\": 1") != std::string::npos);
     CHECK(json.find("\"sdc_max_delay_constraint_ns\": null") != std::string::npos);
+}
+
+TEST_CASE("CdcRunner: multicycle path is reported without downgrading CDC", "[cdc][runner][sdc][multicycle]") {
+    connect::CompilationSession session;
+    std::vector<std::string> args = {"test", cdcFixture("95_multicycle_missing_sync.sv")};
+    REQUIRE(session.compile(args));
+
+    const auto out = fs::temp_directory_path() / "svlens_cdc_multicycle_missing_sync";
+    fs::remove_all(out);
+    cdccli::CdcCliOptions opts;
+    opts.topModule = "multicycle_missing_sync";
+    opts.outputDir = out.string();
+    opts.format = "json";
+    opts.sdcFile = cdcFixture("95_multicycle_missing_sync.sdc");
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
+
+    std::ifstream file(out / "cdc_report.json");
+    REQUIRE(file.good());
+    const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(json.find("\"violations\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_setup_cycles\": 2") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_hold_cycles\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_ambiguous\": false") != std::string::npos);
+    CHECK(json.find("declared SDC multicycle path") != std::string::npos);
+}
+
+TEST_CASE("CdcRunner: pin-targeted multicycle path warns and leaves CDC classification intact",
+          "[cdc][runner][sdc][multicycle]") {
+    connect::CompilationSession session;
+    std::vector<std::string> args = {"test", cdcFixture("96_neg_multicycle_pin_selector.sv")};
+    REQUIRE(session.compile(args));
+    const auto out = fs::temp_directory_path() / "svlens_cdc_multicycle_pin_selector";
+    fs::remove_all(out);
+    cdccli::CdcCliOptions opts;
+    opts.topModule = "neg_multicycle_pin_selector";
+    opts.outputDir = out.string();
+    opts.format = "json";
+    opts.sdcFile = cdcFixture("96_neg_multicycle_pin_selector.sdc");
+    std::ostringstream warnings;
+    auto* previous = std::cerr.rdbuf(warnings.rdbuf());
+    const int exitCode = cdccli::runCdcWithCompilation(session.compilation(), opts);
+    std::cerr.rdbuf(previous);
+    CHECK(exitCode == 1);
+    CHECK(warnings.str().find("skipped 1 unsupported or invalid set_multicycle_path") != std::string::npos);
+
+    std::ifstream file(out / "cdc_report.json");
+    REQUIRE(file.good());
+    const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(json.find("\"violations\": 1") != std::string::npos);
+    CHECK(json.find("\"sdc_multicycle_setup_cycles\": null") != std::string::npos);
 }
 
 TEST_CASE("CdcRunner: exclusive timing groups do not auto-waive an unsynchronized crossing",
@@ -295,7 +347,7 @@ TEST_CASE("CdcRunner: reset usage links a unique cross-instance FF driver", "[cd
     opts.topModule = "registered_reset_alias";
     opts.outputDir = out.string();
     opts.format = "json";
-    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 0);
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
 
     std::ifstream file(out / "cdc_report.json");
     REQUIRE(file.good());
@@ -322,7 +374,7 @@ TEST_CASE("CdcRunner: one-bit inverted reset retains registered-driver provenanc
     opts.topModule = "inverted_reset_alias";
     opts.outputDir = out.string();
     opts.format = "json";
-    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 0);
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 1);
 
     std::ifstream file(out / "cdc_report.json");
     REQUIRE(file.good());
@@ -687,8 +739,10 @@ TEST_CASE("CdcRunner: dual-port SVA qualifies memory addresses in the RTL scope"
         CHECK(sva.find("// cover property skipped.") != std::string::npos);
     } else {
         const std::string scope = "dual_port_sva.u_ram.";
+        const auto crossings = json.find("\"crossings\": [");
+        REQUIRE(crossings != std::string::npos);
         for (const std::string addr : {"addr_a", "addr_b"}) {
-            CHECK(json.find("\"source\": \"" + scope + "mem[" + addr + "]\"") != std::string::npos);
+            CHECK(json.find("\"source\": \"" + scope + "mem[" + addr + "]\"", crossings) != std::string::npos);
             CHECK(sva.find("!$stable(" + scope + "mem[" + scope + addr + "])") != std::string::npos);
         }
     }
@@ -1054,8 +1108,10 @@ TEST_CASE("CdcRunner: qualified reqack-data contracts link SVA and JSON", "[cdc]
     CHECK(sva.find("u_buffered.data_i") == std::string::npos);
     CHECK(sva.find("u_partial.data_i") == std::string::npos);
 
+    const auto crossings = json.find("\"crossings\": [");
+    REQUIRE(crossings != std::string::npos);
     auto crossingRecord = [&](const std::string& source) {
-        const auto pos = json.find("\"source\": \"" + source + "\"");
+        const auto pos = json.find("\"source\": \"" + source + "\"", crossings);
         if (pos == std::string::npos)
             return std::string{};
         const auto end = json.find('\n', pos);

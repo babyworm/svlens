@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "sv-cdccheck/report_generator.h"
+#include "sv-cdccheck/waiver.h"
 #include "sv-cdccheck/types.h"
 #include <slang/syntax/SyntaxTree.h>
 
@@ -137,6 +138,251 @@ TEST_CASE("CDC ReportGenerator: json output contains summary and crossing ids", 
     CHECK(content.find("\"sdc_max_delay_constraint_ns\": 8") != std::string::npos);
     CHECK(content.find("\"sdc_max_delay_datapath_only\": true") != std::string::npos);
     CHECK(content.find("\"capture_conditions\": [\"en_i\"]") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without dropping any",
+          "[cdc][report][source_groups]") {
+    auto result = makeCdcResult(); // VIOLATION from top.u_a.q_data, INFO from top.u_a.q_sync
+    auto addCrossing = [&](const char* id, ViolationCategory category, const char* source) {
+        CrossingReport c;
+        c.id = id;
+        c.category = category;
+        c.source_signal = source;
+        c.dest_signal = "top.u_b.q_data";
+        c.source_domain = result.clock_db.domains[0].get();
+        c.dest_domain = result.clock_db.domains[1].get();
+        result.crossings.push_back(c);
+    };
+    // One source exploding downstream: 2 more findings plus an INFO row.
+    addCrossing("VIOLATION-002", ViolationCategory::Violation, "top.u_a.q_data");
+    addCrossing("CAUTION-001", ViolationCategory::Caution, "top.u_a.q_data");
+    addCrossing("INFO-002", ViolationCategory::Info, "top.u_a.q_data");
+    // More rows, but no violation: ranks below the violating source.
+    addCrossing("CAUTION-002", ViolationCategory::Caution, "top.u_c.q");
+    addCrossing("CAUTION-003", ViolationCategory::Caution, "top.u_c.q");
+    addCrossing("CAUTION-004", ViolationCategory::Caution, "top.u_c.q");
+
+    auto readReport = [&](bool json) {
+        auto path =
+            fs::temp_directory_path() / (json ? "svlens_cdc_source_groups.json" : "svlens_cdc_source_groups.md");
+        ReportGenerator generator(result);
+        REQUIRE((json ? generator.generateJSON(path) : generator.generateMarkdown(path)));
+        std::ifstream ifs(path);
+        REQUIRE(ifs.good());
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(path);
+        return content;
+    };
+
+    const auto json = readReport(true);
+    CHECK(json.find("\"version\": \"1.4\"") != std::string::npos);
+    // Summary and every crossing row are untouched by the folding.
+    CHECK(json.find("\"violations\": 2") != std::string::npos);
+    CHECK(json.find("\"cautions\": 4") != std::string::npos);
+    for (const auto& c : result.crossings)
+        CHECK(json.find("\"id\": \"" + c.id + "\"") != std::string::npos);
+    const auto worst = json.find("{\"source\": \"top.u_a.q_data\", \"violations\": 2, \"cautions\": 1, "
+                                 "\"conventions\": 0, \"info\": 1, \"waived\": 0, \"total\": 4}");
+    const auto cautionOnly = json.find("{\"source\": \"top.u_c.q\", \"violations\": 0, \"cautions\": 3, "
+                                       "\"conventions\": 0, \"info\": 0, \"waived\": 0, \"total\": 3}");
+    const auto infoOnly = json.find("{\"source\": \"top.u_a.q_sync\", \"violations\": 0, \"cautions\": 0, "
+                                    "\"conventions\": 0, \"info\": 1, \"waived\": 0, \"total\": 1}");
+    REQUIRE(worst != std::string::npos);
+    REQUIRE(cautionOnly != std::string::npos);
+    REQUIRE(infoOnly != std::string::npos);
+    CHECK(worst < cautionOnly);
+    CHECK(cautionOnly < infoOnly);
+
+    const auto md = readReport(false);
+    CHECK(md.find("## Findings by Source") != std::string::npos);
+    CHECK(md.find("| top.u_a.q_data | 2 | 1 | 0 |") != std::string::npos);
+    CHECK(md.find("| top.u_c.q | 0 | 3 | 0 |") != std::string::npos);
+    // The INFO-only source is not a finding; its crossing is still listed.
+    CHECK(md.find("| top.u_a.q_sync |") == std::string::npos);
+    CHECK(md.find("### VIOLATION-002") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: findings-by-source table lists the top 20 sources", "[cdc][report][source_groups]") {
+    auto result = makeCdcResult();
+    result.crossings.clear();
+    for (int i = 0; i < 25; ++i) {
+        CrossingReport c;
+        c.id = "VIOLATION-" + std::to_string(i + 1);
+        c.category = ViolationCategory::Violation;
+        c.source_signal = "top.u" + std::string(i < 10 ? "0" : "") + std::to_string(i) + ".q";
+        c.dest_signal = "top.u_b.q_data";
+        result.crossings.push_back(c);
+    }
+    auto path = fs::temp_directory_path() / "svlens_cdc_source_groups_top20.md";
+    REQUIRE(ReportGenerator(result).generateMarkdown(path));
+    std::ifstream ifs(path);
+    REQUIRE(ifs.good());
+    const std::string md((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    fs::remove(path);
+
+    const auto begin = md.find("## Findings by Source");
+    const auto end = md.find("## Clock Domains");
+    REQUIRE(begin != std::string::npos);
+    REQUIRE(end != std::string::npos);
+    const auto table = md.substr(begin, end - begin);
+    CHECK(table.find("Showing the top 20 of 25 source(s) with findings") != std::string::npos);
+    CHECK(table.find("| top.u19.q | 1 | 0 | 0 |") != std::string::npos);
+    CHECK(table.find("top.u20.q") == std::string::npos);
+    // Truncation is display-only: crossing 21 is still in the report.
+    CHECK(md.find("- Source: top.u20.q") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: no crossings means empty source_groups and no findings table",
+          "[cdc][report][source_groups]") {
+    AnalysisResult result;
+    auto jsonPath = fs::temp_directory_path() / "svlens_cdc_source_groups_empty.json";
+    auto mdPath = fs::temp_directory_path() / "svlens_cdc_source_groups_empty.md";
+    REQUIRE(ReportGenerator(result).generateJSON(jsonPath));
+    REQUIRE(ReportGenerator(result).generateMarkdown(mdPath));
+    std::ifstream jsonIfs(jsonPath), mdIfs(mdPath);
+    const std::string json((std::istreambuf_iterator<char>(jsonIfs)), std::istreambuf_iterator<char>());
+    const std::string md((std::istreambuf_iterator<char>(mdIfs)), std::istreambuf_iterator<char>());
+    fs::remove(jsonPath);
+    fs::remove(mdPath);
+    CHECK(json.find("\"source_groups\": []") != std::string::npos);
+    CHECK(md.find("## Findings by Source") == std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: waiver template suggests one grouped entry per exploding source",
+          "[cdc][report][waiver][suggest]") {
+    auto result = makeCdcResult();
+    result.crossings.clear();
+    auto* sysDom = result.clock_db.domains[0].get();
+    auto* extDom = result.clock_db.domains[1].get();
+    auto add = [&](const char* id, ViolationCategory category, const char* source, const char* dest,
+                   ClockDomain* destDomain, const char* rule) {
+        CrossingReport c;
+        c.id = id;
+        c.category = category;
+        c.source_signal = source;
+        c.dest_signal = dest;
+        c.source_domain = sysDom;
+        c.dest_domain = destDomain;
+        c.rule = rule;
+        result.crossings.push_back(c);
+    };
+    // One source exploding into three dests across two domains and rules,
+    // plus non-open rows from the same source that "src -> *" also waives.
+    add("VIOLATION-1", ViolationCategory::Violation, "top.u_fifo.storage", "top.u_b.q1", extDom, "Ac_cdc01");
+    add("VIOLATION-2", ViolationCategory::Violation, "top.u_fifo.storage", "top.u_b.q2", extDom, "Ac_cdc01");
+    add("VIOLATION-3", ViolationCategory::Violation, "top.u_fifo.storage", "top.u_c.q3", sysDom, "Ac_cdc02");
+    add("CAUTION-1", ViolationCategory::Caution, "top.u_fifo.storage", "top.u_b.q4", extDom, "Ac_cdc04");
+    add("INFO-1", ViolationCategory::Info, "top.u_fifo.storage", "top.u_b.q5", extDom, "");
+    // A lone finding stays an exact crossing; grouping would only widen it.
+    add("VIOLATION-4", ViolationCategory::Violation, "top.u_lone.q", "top.u_b.q6", extDom, "Ac_cdc01");
+
+    auto path = fs::temp_directory_path() / ("svlens_waiver_suggest_" + std::to_string(::getpid()) + ".yaml");
+    REQUIRE(ReportGenerator(result).generateWaiverTemplate(path, /*includeCautions=*/false));
+    std::ifstream ifs(path);
+    const std::string yaml((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    ifs.close();
+
+    // 4 open findings fold into 2 entries, grouped source first.
+    CHECK(yaml.find("4 open finding(s) in 2 entries: 1 grouped suggestion(s) covering 3 finding(s), "
+                    "1 single exact crossing(s)") != std::string::npos);
+    CHECK(yaml.find("SUGGESTED GROUP: 3 open finding(s) from this source (3 VIOLATION, 0 CAUTION); "
+                    "rules: Ac_cdc01, Ac_cdc02") != std::string::npos);
+    CHECK(yaml.find("distinct dest(s): 3") != std::string::npos);
+    CHECK(yaml.find("Entries up to here cover 3/4 open finding(s) (75.0%)") != std::string::npos);
+    // Collateral is stated, not hidden: the CAUTION and INFO rows go too.
+    CHECK(yaml.find("Also waives 2 non-open crossing(s) from this source: 1 CAUTION, 1 INFO") != std::string::npos);
+    CHECK(yaml.find("WARNING: mixed rules and/or dest domains") != std::string::npos);
+    const auto grouped = yaml.find("crossing: \"top.u_fifo.storage -> *\"");
+    const auto single = yaml.find("crossing: \"top.u_lone.q -> top.u_b.q6\"");
+    REQUIRE(grouped != std::string::npos);
+    REQUIRE(single != std::string::npos);
+    CHECK(grouped < single);
+    CHECK(yaml.find("WAIVE-003") == std::string::npos);
+
+    // A suggestion waives nothing until reviewed: empty reasons are rejected.
+    WaiverManager unreviewed;
+    CHECK_FALSE(unreviewed.loadFile(path.string()));
+    CHECK(unreviewed.error().find("empty 'reason'") != std::string::npos);
+
+    // Once reasons are filled in, the grouped entry matches every dest from
+    // the source (and no other source), the single entry only its crossing.
+    std::string reviewed = yaml;
+    for (size_t pos = 0; (pos = reviewed.find("reason: \"\"", pos)) != std::string::npos; pos += 16)
+        reviewed.replace(pos, 10, "reason: \"reviewed\"");
+    WaiverManager waivers;
+    REQUIRE(waivers.loadString(reviewed));
+    CHECK(waivers.getWaivers().size() == 2);
+    CHECK(waivers.isWaived("top.u_fifo.storage", "top.u_b.q1"));
+    CHECK(waivers.isWaived("top.u_fifo.storage", "top.anything_else.q"));
+    CHECK_FALSE(waivers.isWaived("top.u_other.q", "top.u_b.q1"));
+    CHECK(waivers.isWaived("top.u_lone.q", "top.u_b.q6"));
+    CHECK_FALSE(waivers.isWaived("top.u_lone.q", "top.u_b.q7"));
+    fs::remove(path);
+}
+
+TEST_CASE("CDC ReportGenerator: waiver template folds a tight register-bank subtree",
+          "[cdc][report][waiver][suggest][subtree]") {
+    auto result = makeCdcResult();
+    result.crossings.clear();
+    auto* sysDom = result.clock_db.domains[0].get();
+    auto* extDom = result.clock_db.domains[1].get();
+    auto add = [&](ViolationCategory category, const std::string& source, const std::string& dest) {
+        CrossingReport c;
+        c.id = "X";
+        c.category = category;
+        c.source_signal = source;
+        c.dest_signal = dest;
+        c.source_domain = sysDom;
+        c.dest_domain = extDom;
+        c.rule = "Ac_cdc01";
+        result.crossings.push_back(c);
+    };
+    // Register bank: 3 sibling sources under top.u_ip.u_reg, 8 open each.
+    for (const char* reg : {"cfg0_q", "cfg1_q", "cfg2_q"})
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_ip.u_reg.") + reg, "top.u_b.q" + std::to_string(i));
+    // A few non-open rows from the bank (within the purity bound).
+    add(ViolationCategory::Info, "top.u_ip.u_reg.cfg0_q", "top.u_b.sync_q");
+    // Same shape directly under a top-level IP: never a subtree suggestion.
+    for (const char* reg : {"a_q", "b_q", "c_q"})
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_other.") + reg, "top.u_b.r" + std::to_string(i));
+    // A subtree mostly waiving non-open rows is not suggested either.
+    for (const char* reg : {"x_q", "y_q", "z_q"}) {
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Violation, std::string("top.u_mixed.u_reg.") + reg, "top.u_b.s" + std::to_string(i));
+        for (int i = 0; i < 8; ++i)
+            add(ViolationCategory::Info, std::string("top.u_mixed.u_reg.") + reg, "top.u_b.t" + std::to_string(i));
+    }
+
+    auto path = fs::temp_directory_path() / ("svlens_waiver_subtree_" + std::to_string(::getpid()) + ".yaml");
+    REQUIRE(ReportGenerator(result).generateWaiverTemplate(path, /*includeCautions=*/false));
+    std::ifstream ifs(path);
+    const std::string yaml((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    ifs.close();
+
+    // 72 open findings: bank folds to 1 subtree entry, the other six
+    // sources stay per-source groups.
+    CHECK(yaml.find("72 open finding(s) in 7 entries") != std::string::npos);
+    CHECK(yaml.find("1 of the grouped suggestion(s) fold a whole subtree") != std::string::npos);
+    CHECK(yaml.find("SUGGESTED SUBTREE: 24 open finding(s) from 3 source(s) under this subtree") != std::string::npos);
+    CHECK(yaml.find("crossing: \"top.u_ip.u_reg.* -> *\"") != std::string::npos);
+    CHECK(yaml.find("Also waives 1 non-open crossing(s) from this subtree: 1 INFO") != std::string::npos);
+    CHECK(yaml.find("WARNING: subtree entry") != std::string::npos);
+    CHECK(yaml.find("top.u_other.*") == std::string::npos);
+    CHECK(yaml.find("top.u_mixed.u_reg.*") == std::string::npos);
+    CHECK(yaml.find("crossing: \"top.u_other.a_q -> *\"") != std::string::npos);
+
+    // Reviewed, the subtree entry waives bank sources only, source-side:
+    // a crossing into the bank from outside is not waived.
+    std::string reviewed = yaml;
+    for (size_t pos = 0; (pos = reviewed.find("reason: \"\"", pos)) != std::string::npos; pos += 16)
+        reviewed.replace(pos, 10, "reason: \"reviewed\"");
+    WaiverManager waivers;
+    REQUIRE(waivers.loadString(reviewed));
+    CHECK(waivers.isWaived("top.u_ip.u_reg.cfg9_q", "top.anything.q"));
+    CHECK_FALSE(waivers.isWaived("top.u_outside.q", "top.u_ip.u_reg.cfg0_q"));
+    fs::remove(path);
 }
 
 TEST_CASE("CDC ReportGenerator: root provenance is separate from crossing classification", "[cdc][report][lineage]") {

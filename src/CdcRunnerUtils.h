@@ -2,6 +2,7 @@
 
 #include "CdcRunner.h"
 #include "sv-cdccheck/clock_yaml_parser.h"
+#include "sv-cdccheck/declaration.h"
 #include "sv-cdccheck/sdc_parser.h"
 #include "sv-cdccheck/types.h"
 #include "sv-cdccheck/waiver.h"
@@ -18,6 +19,7 @@ struct CdcInputs {
     std::optional<sv_cdccheck::SdcConstraints> sdc;
     std::optional<sv_cdccheck::ClockYamlParser> clockYaml;
     sv_cdccheck::WaiverManager waivers;
+    sv_cdccheck::DeclarationManager declarations;
     std::set<std::string> declaredCells;
     std::unordered_set<std::string> safeMuxCells;  // built-ins + flags + --cdc-config
     std::unordered_set<std::string> safeSyncCells; // built-ins + flags + --cdc-config
@@ -28,7 +30,7 @@ struct CdcInputs {
 /// --top is checked separately because library callers may omit it.
 [[nodiscard]] bool checkCdcOptionValues(const CdcCliOptions& opts);
 
-/// Load --sdc, --clock-yaml, --waiver and --cdc-config. A file that cannot be
+/// Load --sdc, --clock-yaml, --waiver, --declare and --cdc-config. A file that cannot be
 /// read or parsed is an error (one line naming the option and file).
 [[nodiscard]] bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs);
 

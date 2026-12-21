@@ -93,6 +93,21 @@ endmodule
                 rows = self.report(gate + top, 1, "--ignore-gated")
                 self.assertEqual([(r["dest"], r["category"]) for r in rows], [("top.q", "VIOLATION")])
 
+    def test_divider_clocked_by_another_input(self):
+        rtl = """
+module prim_clock_div(input logic clk_i, clk_alt_i, output logic clk_o);
+  always_ff @(posedge clk_alt_i) clk_o <= clk_o ^ 1'b1;
+endmodule
+module top(input logic clk_i, clk_alt_i, d, output logic q);
+  logic src, clk_div;
+  prim_clock_div u_div(clk_i, clk_alt_i, clk_div);
+  always_ff @(posedge clk_div) src <= d;
+  always_ff @(posedge clk_i) q <= src;
+endmodule
+"""
+        rows = self.report(rtl, 2)
+        self.assertEqual([(r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"], [("top.q", "VIOLATION")])
+
     def test_clock_divider_starts_a_new_branch(self):
         rtl = GATE + """
 module prim_clock_div(input logic clk_i, output logic clk_o);

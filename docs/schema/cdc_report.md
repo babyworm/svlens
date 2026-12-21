@@ -9,15 +9,18 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.0"` (see [Versions](#versions))
+- `version` -- report format version, `"1.4"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
+- `source_groups`
 - `structural` (only with `--extended-checks`)
 - `domains`
 - `reset_usage`
 - `crossings`
 - `unused_waivers` -- waiver-file entries that matched no crossing (always
   present; `[]` when none)
+- `unused_declarations` -- declaration-file entries that matched no eligible
+  asynchronous VIOLATION/CAUTION (always present; `[]` when none)
 
 ## `summary`
 - `violations` -- crossings with category `VIOLATION`
@@ -28,6 +31,28 @@ modules in the sources are not reported.
 
 The exit code is `violations` (plus `cautions` with `--strict`), capped at
 254; see [`cli-help.md`](../cli-help.md#exit-codes).
+
+## `source_groups[*]`
+
+Every crossing in `crossings`, folded by its exact `source` signal: one
+entry per distinct source, worst first (by `violations`, then `cautions`,
+`conventions`, `info`, `waived`, ties by source name). Always present;
+`[]` when there are no crossings. The Markdown report shows the same
+folding as a "Findings by Source" table (top 20 sources with findings).
+
+- `source` -- the crossings' `source` value
+- `violations`, `cautions`, `conventions`, `info`, `waived` -- crossings
+  from this source in each category; each field sums over all groups to
+  the matching `summary` count
+- `total` -- the five counts summed
+
+This is a triage index only. Grouping changes no classification, severity
+or exit code, and no crossing is removed or merged: a source with 5,220
+`VIOLATION` rows (an async FIFO storage flop whose value re-crosses into
+thousands of sinks) still has all 5,220 rows in `crossings`, plus one
+`source_groups` entry with `violations: 5220`. Read a large group as
+"review this source once, then waive or fix it", not as proof that its
+crossings share a cause.
 
 ## `structural`
 
@@ -54,7 +79,8 @@ elaborated design before waiver application and gated-crossing filtering.
 - `name`
 - `source` -- clock source name for this domain
 - `root_source` -- top-level clock provenance when structurally established;
-  otherwise empty. This is not a CDC safety classification.
+  otherwise empty. A unique equal root on both domains is divided/related
+  evidence (below), not a CDC safety classification.
 - `period_ns` -- finite positive period attached to this domain's clock source,
   or `null` when unknown. A declared/derived period is timing context, not a
   measured delay or a CDC safety classification.
@@ -143,15 +169,19 @@ elaborated design before waiver application and gated-crossing filtering.
 This is a sink-side reset inventory with limited registered-driver and mux
 topology evidence. It does not trace the full reset tree or classify all
 reset-domain crossings.
-Separately, `Ac_cdc06` reports a
-unique FF-generated asynchronous reset reaching a different clock domain
+Separately, `Ac_cdc06` reports (as a VIOLATION) a
+unique FF-generated asynchronous reset reaching a functional flop in a
+different clock domain
 through direct assignments, directed module ports (including scalar reset
 fields of packed structs), exact hierarchical
 references, or simple one-bit inversions.
 Inversions are reset-only provenance; conditional/multiply assigned procedural
-resets and conflicting polarity paths remain unresolved. The rule does not
-prove a reset synchronizer is absent, nor establish external reset lineage or
-safe deassertion timing.
+resets and conflicting polarity paths remain unresolved. The stages of a
+constant-load async-assert / sync-deassert chain (stage 1 loads a constant,
+later stages plainly copy the previous stage, all under the same foreign
+async reset) are exempt; a lone constant-load stage is not. The rule does
+not establish external reset lineage or safe deassertion timing for resets
+it cannot resolve.
 The fixed-selected vector-to-scalar route is not a complete reset-array tree.
 Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
@@ -162,7 +192,10 @@ unresolved; a selected bit does not establish timing or mode safety.
   `CAUTION-REQACK-<n>`). Each series is numbered from 1 in report order,
   without gaps (`--ignore-gated` removes its records after numbering).
   Waived crossings are then renumbered `WAIVED-<n>`; their former id is in
-  `waiver.original_id`.
+  `waiver.original_id`. A declaration-downgraded crossing continues the
+  `INFO-<n>` series after the highest structural INFO id; its former id is
+  in `declaration.original_id`, and the VIOLATION/CAUTION series keeps the
+  gap, as with waiving.
 - `source` -- for `Ac_cdc09` clock-as-data cautions, the resolved hierarchical
   clock-net path when available, rather than an unscoped leaf name. For
   `Ac_cdc05` clock-mux records, the hierarchical clock net driven by the mux;
@@ -220,7 +253,7 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   forms the recognized pair with the capture flop and need not be a plain
   copy: it may be enabled, written in `case` items, or read only part of the
   capture flop, and the capture flop may also feed other flops (that makes
-  the crossing an `Ac_cdc05` CAUTION). Each further stage (3 and up) is a
+  the crossing an `Ac_cdc05` VIOLATION). Each further stage (3 and up) is a
   flop on the destination clock, fed directly by the previous stage at the
   same width, with the previous stage driving no other flop, that is a plain
   copy of it: on every pass through its always block, outside the branch its
@@ -282,7 +315,13 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
   clocks with different root sources that nothing relates; the clocks' names
   do not change it (before v0.4.0 a clock not named like one read
-  `inferred_asynchronous`). An exclusive label
+  `inferred_asynchronous`). `divided` is declared (SDC
+  `create_generated_clock` master chain, clock YAML) or inferred when both
+  clocks resolve uniquely to the same structural root through recognized
+  divider/gate structure; an explicit asynchronous declaration wins over
+  that inference, and an ambiguous root proves nothing. A divided label
+  leaves an unsynchronized crossing at `CAUTION` for phase/setup/hold
+  review; related clocks do not prove a safe capture. An exclusive label
   by itself leaves an unsynchronized crossing at `CAUTION`; it is not a CDC
   waiver or proof that data cannot be captured across a mode change.
 - `rationale` -- human-readable string explaining why the relationship
@@ -310,6 +349,38 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   either matched clock name resolves to multiple sources. No numeric bound
   is selected in that case. STA must resolve exception applicability and
   precedence, especially alongside false paths or clock groups.
+- `sdc_multicycle_setup_cycles` -- nullable integer; the declared setup
+  cycles of a directional clock-to-clock `set_multicycle_path` when
+  uniquely matched. A timing exception, not synchronization or proof of
+  data stability. It does not alter CDC category or severity.
+- `sdc_multicycle_hold_cycles` -- nullable integer; the declared hold
+  cycles likewise. A setup and a hold declaration for the same pair are
+  the normal pair, not a conflict.
+- `sdc_multicycle_start_referenced` -- boolean; whether a uniquely matched
+  declaration specified `-start` (launch-clock referenced; default `-end`).
+- `sdc_multicycle_ambiguous` -- boolean; more than one declaration of the
+  same kind (setup or hold) matches, or either matched clock name resolves
+  to multiple sources. No cycle count is selected in that case.
+- `fifo_structure` -- nullable object; present when the crossing
+  belongs to a recognized async-FIFO structure: one storage memory
+  plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
+  inside one instance scope. Keys: `instance` (the FIFO instance
+  path), `role` (`storage` for the memory data path,
+  `write_pointer` / `read_pointer` for the pointer synchronizers),
+  and `gray_evidence` (`proven` when both pointers' gray encoding is
+  proven by structure -- the standard `b ^ (b >> 1)`, or a conversion
+  function (`dec2gray(b)`) or concatenation (`{b[MSB], ^b}`) evaluated
+  on every input of the pointer width, at most 12 bits, and checked
+  to change at most one bit per unit step -- and `named` when it
+  rests on gray-pointer names plus the surrounding structure).
+  Storage crossings are annotated only
+  when the capturing domain is the FIFO read domain or a proven gated
+  branch with the same sampling edge. A divided clock or opposite edge
+  does not qualify. A `storage` crossing that would otherwise
+  be an unsynchronized `Ac_cdc01` VIOLATION is reported as INFO
+  `async_fifo` (the FIFO data path); pointer crossings with only
+  named evidence and CAUTIONs keep their verdicts. The empty/full protocol and reset sequencing
+  are not verified.
 - optional `source_file`, `source_line`, `source_column` -- source FF
   declaration location when known (`source_file` is relative to the
   directory svlens ran in when the file is below it, and absolute
@@ -317,6 +388,8 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - optional `dest_file`, `dest_line`, `dest_column` -- destination FF
   declaration location when known
 - optional `waiver` -- present only on `WAIVED` crossings; see below
+- optional `declaration` -- present only on INFO crossings downgraded by a
+  `--declare` entry; see below
 - optional `sva_assertion_id` -- emitted only when `--emit-sva` successfully
   writes an assertion for this crossing. It is the first assertion label in
   the generated SVA file (flop-chain (`_<N>ff`) stage transfer takes
@@ -430,6 +503,50 @@ earlier entry already waived it.
 - `reason`
 - `owner`
 
+
+## `crossings[*].declaration`
+
+Present only on crossings a `--declare` entry downgraded from an
+asynchronous VIOLATION/CAUTION to INFO. The downgrade rests on the
+designer's declared intent, not on structural evidence; the crossing's
+`rationale` reads `declared: <kind> (<id>)` and says so, and its
+`sync_type` is unchanged (a declared crossing with no synchronizer
+still reports `none`). A waiver on the same crossing wins: the crossing
+is then WAIVED and carries no `declaration` object. Divided/related,
+gated, exclusive, reset, port-boundary and single-clock records are
+never downgraded, and an already-INFO crossing is untouched.
+
+- `id` -- the declaration entry's `id`
+- `kind` -- `quasi-static`, `async-input`, or `protocol-assumed`
+- optional `signal` -- the entry's source-signal glob, when given
+- optional `crossing` -- the entry's `crossing` glob, when given
+- optional `pattern` -- the entry's `pattern` glob, when given
+- `reason` -- the entry's `reason`
+- `owner` -- empty when not given
+- `date` -- empty when not given
+- `original_id` -- the crossing's id before downgrading (e.g.
+  `VIOLATION-1`)
+- `original_category` -- the category before downgrading (`VIOLATION`
+  or `CAUTION`)
+
+## `unused_declarations[*]`
+
+Declaration-file entries that matched no eligible asynchronous
+VIOLATION/CAUTION in this run (also warned about on stderr) --
+including an entry whose signal is already synchronized (INFO) or only
+crosses divided clocks. Every entry that matches an eligible crossing
+counts as used, even when an earlier declaration already downgraded it
+or a waiver handled it.
+
+- `declaration_id`
+- `kind`
+- `signal` -- empty when the entry used another selector
+- `crossing` -- empty when the entry used another selector
+- `pattern` -- empty when the entry used another selector
+- `reason`
+- `owner`
+- `date`
+
 ### Recognized `sync_type` values
 - `none` -- no synchronizer recognized
 - `two_ff` -- flop-chain synchronizer of exactly 2 counted stages (see
@@ -500,10 +617,65 @@ earlier entry already waived it.
 - `handshake` -- single-bit req/ack chains crossing in opposite directions.
   The ack responds to the synchronized request, or both registered endpoints
   belong to the same `prim_sync_reqack` instance. Protocol timing is unverified.
+  A plain asynchronous `Ac_cdc01` VIOLATION traced from the request's launch
+  domain into that instance's destination FSM/ack flop (`dst_fsm_cs` /
+  `dst_ack_q`), when both the req and ack crossings are recognized
+  handshakes, is also `handshake` INFO: the destination side sees only the
+  synchronized request and the caller's ack, so the trace is the protocol's
+  held-data/control path rather than an independent crossing. A source from
+  a third domain, a source inside the primitive, a same-named module without
+  the recognized handshake pair, and related-clock CAUTIONs keep their
+  verdicts; whether the caller holds the data stable and asserts ack only
+  while the synchronized request is active is not checked.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
-  `ptr`, `addr` or `fifo` (a FIFO pointer)
+  `ptr`, `addr` or `fifo` (a FIFO pointer), or the storage data path
+  of a recognized async-FIFO structure (see `fifo_structure`)
+- `multirail` -- a wide-bus `Ac_cdc04` CAUTION whose source is the
+  `prim_flop` inside a `prim_lc_sender` and whose capture flop is the
+  `prim_flop` inside `prim_flop_2sync` inside a `prim_lc_sync`, at the
+  same width of at least 2, on a counted flop chain: the OpenTitan
+  life-cycle multirail transfer, where per-bit skew at the
+  synchronizer output can only produce transient values that are
+  neither the On nor the Off encoding. It is INFO and keeps
+  `sync_stages`, so `--sync-stages` still gates the chain. A same-named
+  sender or receiver without that internal structure, a width
+  mismatch, and every unsynchronized capture of the sender output
+  (direct, through a combinational decode, or through a `prim_lc_sync`
+  with its flops parameterized out) keep their verdicts; the encoding
+  values, the quasi-static sender, and the fail-safe receiver decode
+  are not checked
+- `diff_pair` -- a wide-bus `Ac_cdc04` CAUTION on one leg of an alert
+  differential pair whose source is the 2-bit `prim_generic_flop`
+  inside a `prim_alert_sender` or `prim_alert_receiver` and whose
+  capture flop is the `prim_flop` inside `prim_flop_2sync` inside
+  `prim_diff_decode` inside the opposite primitive, with the sibling
+  leg captured by the same decoder instance, on a counted flop chain:
+  the OpenTitan alert differential transfer, where both legs flip
+  together and the decoder's skew FSM tolerates them resolving one
+  cycle apart. It is INFO and keeps `sync_stages`, so `--sync-stages`
+  still gates the chain. A same-named sender without the internal
+  `prim_generic_flop`, a plain split capture with no
+  `prim_diff_decode`, a single leg reaching the decoder, logic in
+  front of a leg, and every unsynchronized capture keep their
+  verdicts; the encoding values, the leg skew bound, and the
+  handshake protocol are not checked
 
 ## Versions
+- `1.4`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.3` by the optional `declaration` crossing key and the
+  `unused_declarations` top-level key; every `1.3` key keeps its
+  meaning, so a `1.3` reader can ignore the new keys. Open asynchronous
+  recommendations also gain conditional `--declare` guidance text.
+- `1.3`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.2` by the `fifo_structure` crossing key; every `1.2` key
+  keeps its meaning, so a `1.2` reader can ignore the new key.
+- `1.2`, first written by svlens builds after the 0.5.3 release. Differs
+  from `1.1` by the four `sdc_multicycle_*` crossing keys; every `1.1`
+  key keeps its meaning, so a `1.1` reader can ignore the new keys.
+- `1.1`, first written by svlens builds after the 0.5.3 release (their
+  `tool_version` can still say `0.5.3`). Differs from `1.0` by the
+  `source_groups` key; every `1.0` key keeps its meaning, so a `1.0`
+  reader can ignore the new key.
 - `1.0`, first written by svlens 0.4.0. Reports from earlier svlens
   versions have no `version` or `tool_version`.
 

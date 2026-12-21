@@ -341,6 +341,10 @@ static const char* syncTypeToString(SyncType st) {
         return "johnson_counter";
     case SyncType::SyncCell:
         return "sync_cell";
+    case SyncType::Multirail:
+        return "multirail";
+    case SyncType::DiffPair:
+        return "diff_pair";
     case SyncType::NFF:
         return "n_ff";
     }
@@ -578,6 +582,70 @@ static std::string waiverSummary(const WaiverRecord& waiver) {
     return text;
 }
 
+static std::string declarationSummary(const DeclarationRecord& declaration) {
+    std::string text = declaration.id + " (" + declaration.kind + ")";
+    if (!declaration.reason.empty())
+        text += ": " + declaration.reason;
+    std::string extra = declaration.owner;
+    if (!declaration.date.empty())
+        extra += (extra.empty() ? "" : ", ") + declaration.date;
+    if (!extra.empty())
+        text += " (" + extra + ")";
+    return text;
+}
+
+// Crossings folded by source signal, for triage: one downstream explosion
+// (e.g. an async FIFO storage flop re-crossing into thousands of sinks)
+// reads as one group instead of thousands of rows. This is a count index
+// over crossings[] only -- classification, exit code and the crossing rows
+// themselves are unchanged, and every category count sums to `summary`.
+struct SourceGroup {
+    std::string source;
+    size_t violations = 0;
+    size_t cautions = 0;
+    size_t conventions = 0;
+    size_t info = 0;
+    size_t waived = 0;
+    [[nodiscard]] size_t total() const { return violations + cautions + conventions + info + waived; }
+    [[nodiscard]] bool hasFindings() const { return violations + cautions + conventions > 0; }
+};
+
+static std::vector<SourceGroup> collectSourceGroups(const AnalysisResult& result) {
+    std::vector<SourceGroup> groups;
+    std::unordered_map<std::string_view, size_t> bySource;
+    bySource.reserve(result.crossings.size());
+    for (const auto& c : result.crossings) {
+        auto [it, inserted] = bySource.try_emplace(c.source_signal, groups.size());
+        if (inserted)
+            groups.push_back(SourceGroup{c.source_signal});
+        auto& group = groups[it->second];
+        switch (c.category) {
+        case ViolationCategory::Violation:
+            ++group.violations;
+            break;
+        case ViolationCategory::Caution:
+            ++group.cautions;
+            break;
+        case ViolationCategory::Convention:
+            ++group.conventions;
+            break;
+        case ViolationCategory::Info:
+            ++group.info;
+            break;
+        case ViolationCategory::Waived:
+            ++group.waived;
+            break;
+        }
+    }
+    // Worst first, so the head of the list is the triage order; the source
+    // name breaks ties to keep the report deterministic.
+    std::sort(groups.begin(), groups.end(), [](const SourceGroup& a, const SourceGroup& b) {
+        return std::tie(b.violations, b.cautions, b.conventions, b.info, b.waived, a.source) <
+               std::tie(a.violations, a.cautions, a.conventions, a.info, a.waived, b.source);
+    });
+    return groups;
+}
+
 static bool finishWrite(std::ofstream& out) {
     out.flush();
     return out.good();
@@ -606,6 +674,33 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     out << "| CONVENTION | " << result_.convention_count() << " |\n";
     out << "| INFO | " << result_.info_count() << " |\n";
     out << "| WAIVED | " << result_.waived_count() << " |\n\n";
+
+    // Findings folded by source signal (see collectSourceGroups): the
+    // table is a triage index, not a filter -- every crossing is still
+    // listed under Crossings below. Omitted when nothing needs review.
+    const auto sourceGroups = collectSourceGroups(result_);
+    const size_t findingGroups = static_cast<size_t>(
+        std::count_if(sourceGroups.begin(), sourceGroups.end(), [](const SourceGroup& g) { return g.hasFindings(); }));
+    if (findingGroups > 0) {
+        constexpr size_t kMaxListedGroups = 20;
+        const size_t listed = std::min(findingGroups, kMaxListedGroups);
+        out << "## Findings by Source\n\n";
+        out << "Crossings grouped by source signal, worst first. Counts only: "
+               "grouping does not change any classification, and every crossing "
+               "is still listed below";
+        if (listed < findingGroups)
+            out << ". Showing the top " << listed << " of " << findingGroups
+                << " source(s) with findings; `cdc_report.json` `source_groups` lists them all";
+        out << ".\n\n";
+        out << "| Source | VIOLATION | CAUTION | CONVENTION |\n";
+        out << "|--------|-----------|---------|------------|\n";
+        for (size_t i = 0; i < listed; ++i) {
+            const auto& g = sourceGroups[i];
+            out << "| " << mdEscape(g.source) << " | " << g.violations << " | " << g.cautions << " | " << g.conventions
+                << " |\n";
+        }
+        out << "\n";
+    }
 
     // Count FFs per domain
     std::unordered_map<std::string, int> ff_per_domain;
@@ -658,6 +753,12 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                                                   : c.waiver->original_id)
                 << "\n";
         }
+        if (c.declaration) {
+            out << "- Declared by: " << mdEscape(declarationSummary(*c.declaration)) << "; was "
+                << (c.declaration->original_id.empty() ? categoryToString(c.declaration->original_category)
+                                                       : c.declaration->original_id)
+                << "; downgraded on the designer's declaration, not structural evidence\n";
+        }
         out << "- Source: " << mdEscape(c.source_signal) << "\n";
         out << "- Dest: " << mdEscape(c.dest_signal) << "\n";
         if (!c.path.empty()) {
@@ -690,6 +791,23 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << (c.sdc_max_delay_datapath_only ? " (datapath only)" : "") << "; not measured path delay\n";
         if (c.sdc_max_delay_ambiguous)
             out << "- SDC Max Delay: multiple matching constraints; resolve in STA\n";
+        if (c.sdc_multicycle_setup_cycles || c.sdc_multicycle_hold_cycles) {
+            out << "- Declared SDC Multicycle Path:";
+            if (c.sdc_multicycle_setup_cycles)
+                out << " setup " << *c.sdc_multicycle_setup_cycles << " cycles";
+            if (c.sdc_multicycle_hold_cycles)
+                out << (c.sdc_multicycle_setup_cycles ? "," : "") << " hold " << *c.sdc_multicycle_hold_cycles
+                    << " cycles";
+            if (c.sdc_multicycle_start_referenced)
+                out << " (start-referenced)";
+            out << "; timing exception only, CDC classification unchanged\n";
+        }
+        if (c.sdc_multicycle_ambiguous)
+            out << "- SDC Multicycle Path: multiple matching constraints; resolve in STA\n";
+        if (c.fifo_structure)
+            out << "- Async FIFO Structure: " << mdEscape(c.fifo_structure->instance_path) << " ("
+                << c.fifo_structure->role << ", gray evidence " << (c.fifo_structure->gray_proven ? "proven" : "named")
+                << ")\n";
         out << "\n";
     }
 
@@ -702,6 +820,22 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << " crossing `" << mdEscape(waiver.crossing) << "`";
             if (!waiver.pattern.empty())
                 out << " pattern `" << mdEscape(waiver.pattern) << "`";
+            out << "\n";
+        }
+        out << "\n";
+    }
+    if (!result_.unused_declarations.empty()) {
+        out << "## Unused Declarations\n\n";
+        out << "These declaration entries matched no eligible asynchronous VIOLATION/CAUTION crossing in this "
+               "run; delete them or update their signal/crossing/pattern.\n\n";
+        for (const auto& declaration : result_.unused_declarations) {
+            out << "- " << mdEscape(declaration.id) << " (" << mdEscape(declaration.kind) << ")";
+            if (!declaration.signal.empty())
+                out << " signal `" << mdEscape(declaration.signal) << "`";
+            if (!declaration.crossing.empty())
+                out << " crossing `" << mdEscape(declaration.crossing) << "`";
+            if (!declaration.pattern.empty())
+                out << " pattern `" << mdEscape(declaration.pattern) << "`";
             out << "\n";
         }
         out << "\n";
@@ -844,6 +978,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "    \"info\": " << result_.info_count() << ",\n";
     out << "    \"waived\": " << result_.waived_count() << "\n";
     out << "  },\n";
+
+    const auto sourceGroups = collectSourceGroups(result_);
+    out << "  \"source_groups\": [";
+    for (size_t i = 0; i < sourceGroups.size(); ++i) {
+        const auto& g = sourceGroups[i];
+        out << (i ? "," : "") << "\n    {\"source\": \"" << jsonEscape(g.source)
+            << "\", \"violations\": " << g.violations << ", \"cautions\": " << g.cautions
+            << ", \"conventions\": " << g.conventions << ", \"info\": " << g.info << ", \"waived\": " << g.waived
+            << ", \"total\": " << g.total() << "}";
+    }
+    out << (sourceGroups.empty() ? "],\n" : "\n  ],\n");
 
     if (result_.structural)
         writeStructuralSummary(out, result_);
@@ -1054,6 +1199,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << "\", \"date\": \"" << jsonEscape(w.date) << "\", \"original_id\": \"" << jsonEscape(w.original_id)
                 << "\", \"original_category\": \"" << categoryToString(w.original_category) << "\"}";
         }
+        if (c.declaration) {
+            const auto& d = *c.declaration;
+            out << ", \"declaration\": {\"id\": \"" << jsonEscape(d.id) << "\", \"kind\": \"" << jsonEscape(d.kind)
+                << "\"";
+            if (!d.signal.empty())
+                out << ", \"signal\": \"" << jsonEscape(d.signal) << "\"";
+            if (!d.crossing.empty())
+                out << ", \"crossing\": \"" << jsonEscape(d.crossing) << "\"";
+            if (!d.pattern.empty())
+                out << ", \"pattern\": \"" << jsonEscape(d.pattern) << "\"";
+            out << ", \"reason\": \"" << jsonEscape(d.reason) << "\", \"owner\": \"" << jsonEscape(d.owner)
+                << "\", \"date\": \"" << jsonEscape(d.date) << "\", \"original_id\": \"" << jsonEscape(d.original_id)
+                << "\", \"original_category\": \"" << categoryToString(d.original_category) << "\"}";
+        }
         if (c.timing_basis_ns.has_value())
             out << ", \"timing_basis_ns\": " << c.timing_basis_ns.value();
         else
@@ -1065,9 +1224,27 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"sdc_max_delay_constraint_ns\": null";
         out << ", \"sdc_max_delay_datapath_only\": " << (c.sdc_max_delay_datapath_only ? "true" : "false");
         out << ", \"sdc_max_delay_ambiguous\": " << (c.sdc_max_delay_ambiguous ? "true" : "false");
+        if (c.sdc_multicycle_setup_cycles)
+            out << ", \"sdc_multicycle_setup_cycles\": " << *c.sdc_multicycle_setup_cycles;
+        else
+            out << ", \"sdc_multicycle_setup_cycles\": null";
+        if (c.sdc_multicycle_hold_cycles)
+            out << ", \"sdc_multicycle_hold_cycles\": " << *c.sdc_multicycle_hold_cycles;
+        else
+            out << ", \"sdc_multicycle_hold_cycles\": null";
+        out << ", \"sdc_multicycle_start_referenced\": " << (c.sdc_multicycle_start_referenced ? "true" : "false");
+        out << ", \"sdc_multicycle_ambiguous\": " << (c.sdc_multicycle_ambiguous ? "true" : "false");
+        if (c.fifo_structure) {
+            out << ", \"fifo_structure\": {\"instance\": \"" << jsonEscape(c.fifo_structure->instance_path)
+                << "\", \"role\": \"" << jsonEscape(c.fifo_structure->role) << "\", \"gray_evidence\": \""
+                << (c.fifo_structure->gray_proven ? "proven" : "named") << "\"}";
+        } else {
+            out << ", \"fifo_structure\": null";
+        }
 
         out << "}";
-        if (i + 1 < result_.crossings.size()) out << ",";
+        if (i + 1 < result_.crossings.size())
+            out << ",";
         out << "\n";
     }
     out << "  ],\n";
@@ -1078,6 +1255,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << (i ? ", " : "") << "{\"waiver_id\": \"" << jsonEscape(w.id) << "\", \"crossing\": \""
             << jsonEscape(w.crossing) << "\", \"pattern\": \"" << jsonEscape(w.pattern) << "\", \"reason\": \""
             << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner) << "\"}";
+    }
+    out << "],\n";
+    // Declaration-file entries that matched no eligible crossing in this run.
+    out << "  \"unused_declarations\": [";
+    for (size_t i = 0; i < result_.unused_declarations.size(); ++i) {
+        const auto& d = result_.unused_declarations[i];
+        out << (i ? ", " : "") << "{\"declaration_id\": \"" << jsonEscape(d.id) << "\", \"kind\": \""
+            << jsonEscape(d.kind) << "\", \"signal\": \"" << jsonEscape(d.signal) << "\", \"crossing\": \""
+            << jsonEscape(d.crossing) << "\", \"pattern\": \"" << jsonEscape(d.pattern) << "\", \"reason\": \""
+            << jsonEscape(d.reason) << "\", \"owner\": \"" << jsonEscape(d.owner) << "\", \"date\": \""
+            << jsonEscape(d.date) << "\"}";
     }
     out << "]\n";
     out << "}\n";
@@ -1144,6 +1332,10 @@ bool ReportGenerator::generateSDC(const std::filesystem::path& output_path) cons
         if (c.category == ViolationCategory::Waived) {
             out << "# WAIVED: " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; a CDC waiver is not a timing exception.\n";
+        } else if (c.declaration) {
+            out << "# DECLARED: " << c.id << " " << c.source_signal << " -> " << c.dest_signal << "; declared "
+                << c.declaration->kind << " by " << c.declaration->id
+                << "; a CDC declaration is not a timing exception.\n";
         } else if (c.category == ViolationCategory::Violation) {
             out << "# WARNING: unsynchronized crossing " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; add synchronization before considering timing exceptions.\n";
@@ -1546,6 +1738,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Sync type : " << sync_type << "\n";
         if (c.waiver)
             out << "// Waiver    : " << waiverSummary(*c.waiver) << "\n";
+        if (c.declaration)
+            out << "// Declaration: " << declarationSummary(*c.declaration) << "\n";
         if (!c.rationale.empty())
             out << "// Rationale : " << c.rationale << "\n";
         out << "// ----------------------------------------------------------------\n";
@@ -1772,7 +1966,8 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
                 break;
             case ViolationCategory::Info:
                 out << " [color=darkgreen, label=\""
-                    << dotEscape(crossing->sync_type == SyncType::None
+                    << dotEscape(crossing->declaration ? "declared: " + crossing->declaration->kind
+                                 : crossing->sync_type == SyncType::None
                                      ? std::string("synchronized")
                                      : std::string("sync: ") + syncTypeToString(crossing->sync_type))
                     << "\"]";
@@ -1793,24 +1988,287 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
 }
 
 bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions) const {
+    // Suggested waivers, folded by source signal (the source_groups triage
+    // order): a source with two or more open findings gets one grouped
+    // suggestion, "src -> *", instead of one entry per downstream row, so
+    // the reviewer decides once per source. A source with a single open
+    // finding keeps the exact crossing -- grouping buys nothing there and
+    // would only widen the waiver. Nothing here is applied: every entry
+    // still needs a reviewed 'reason' (an empty one is rejected by
+    // --waiver), and the comments state what each suggestion would also
+    // waive beyond the open findings it was suggested for.
+    struct Suggestion {
+        std::string source;
+        const CrossingReport* single = nullptr; // the only open finding, when open() == 1
+        bool subtree = false;                   // source is "prefix.*" over sourceCount sources
+        size_t sourceCount = 1;
+        size_t openViolations = 0;
+        size_t openCautions = 0;
+        // Crossings from this source that are not open findings; a grouped
+        // "src -> *" entry waives these too, so they are counted up front.
+        size_t otherCautions = 0;
+        size_t otherConventions = 0;
+        size_t otherInfo = 0;
+        size_t otherWaived = 0;
+        std::set<std::string> rules;
+        std::set<std::string> destDomains;
+        std::set<std::string> destSignals;
+        [[nodiscard]] size_t open() const { return openViolations + openCautions; }
+        [[nodiscard]] size_t other() const { return otherCautions + otherConventions + otherInfo + otherWaived; }
+    };
+    std::vector<Suggestion> suggestions;
+    std::unordered_map<std::string_view, size_t> bySource;
+    bySource.reserve(result_.crossings.size());
+    size_t openTotal = 0;
+    for (const auto& c : result_.crossings) {
+        auto [it, inserted] = bySource.try_emplace(c.source_signal, suggestions.size());
+        if (inserted)
+            suggestions.push_back(Suggestion{c.source_signal});
+        auto& g = suggestions[it->second];
+        const bool open =
+            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
+        if (!open) {
+            switch (c.category) {
+            case ViolationCategory::Caution:
+                ++g.otherCautions;
+                break;
+            case ViolationCategory::Convention:
+                ++g.otherConventions;
+                break;
+            case ViolationCategory::Info:
+                ++g.otherInfo;
+                break;
+            case ViolationCategory::Waived:
+                ++g.otherWaived;
+                break;
+            case ViolationCategory::Violation:
+                break; // unreachable: violations are open
+            }
+            continue;
+        }
+        ++openTotal;
+        if (c.category == ViolationCategory::Violation)
+            ++g.openViolations;
+        else
+            ++g.openCautions;
+        g.single = &c;
+        if (!c.rule.empty())
+            g.rules.insert(c.rule);
+        g.destDomains.insert(c.dest_domain ? c.dest_domain->canonical_name : "(no dest domain)");
+        g.destSignals.insert(c.dest_signal);
+    }
+    std::erase_if(suggestions, [](const Suggestion& g) { return g.open() == 0; });
+    // Subtree suggestions: a register bank (spi_host u_reg, usbdev u_reg)
+    // explodes as dozens of sibling sources with the same shape, and one
+    // reviewed decision about the bank should not need one entry per
+    // register. A prefix qualifies only when it is tight enough that the
+    // suggestion is a review unit, not a blanket waiver:
+    //   - at least three path components (top plus two instance levels),
+    //     so a whole top-level IP instance is never suggested;
+    //   - at least 3 distinct open sources and 20 open findings, so the
+    //     fold actually saves entries;
+    //   - non-open crossings from the subtree at most half the open
+    //     count, so the entry does not mostly waive reviewed-clean rows.
+    // Selection is greedy by entries saved; a source already covered by a
+    // selected subtree is not folded again. The entry is source-side
+    // only ("prefix.* -> *"), never pattern:, so crossings into the
+    // subtree from outside are not waived.
+    {
+        struct Candidate {
+            Suggestion agg;
+            std::set<std::string> openSources;
+        };
+        std::map<std::string, Candidate> candidates;
+        for (const auto& c : result_.crossings) {
+            const bool open = c.category == ViolationCategory::Violation ||
+                              (includeCautions && c.category == ViolationCategory::Caution);
+            size_t components = 1;
+            for (size_t pos = c.source_signal.find('.'); pos != std::string::npos;
+                 pos = c.source_signal.find('.', pos + 1)) {
+                ++components;
+                // The prefix before this dot has components-1 segments;
+                // require at least three (top plus two instance levels).
+                if (components < 4 || pos + 1 >= c.source_signal.size())
+                    continue;
+                const std::string prefix = c.source_signal.substr(0, pos);
+                if (prefix.find_first_of("*?") != std::string::npos)
+                    continue;
+                auto& cand = candidates[prefix];
+                if (cand.agg.source.empty())
+                    cand.agg.source = prefix + ".*";
+                if (!open) {
+                    switch (c.category) {
+                    case ViolationCategory::Caution:
+                        ++cand.agg.otherCautions;
+                        break;
+                    case ViolationCategory::Convention:
+                        ++cand.agg.otherConventions;
+                        break;
+                    case ViolationCategory::Info:
+                        ++cand.agg.otherInfo;
+                        break;
+                    case ViolationCategory::Waived:
+                        ++cand.agg.otherWaived;
+                        break;
+                    case ViolationCategory::Violation:
+                        break; // unreachable
+                    }
+                    continue;
+                }
+                cand.openSources.insert(c.source_signal);
+                if (c.category == ViolationCategory::Violation)
+                    ++cand.agg.openViolations;
+                else
+                    ++cand.agg.openCautions;
+                if (!c.rule.empty())
+                    cand.agg.rules.insert(c.rule);
+                cand.agg.destDomains.insert(c.dest_domain ? c.dest_domain->canonical_name : "(no dest domain)");
+                cand.agg.destSignals.insert(c.dest_signal);
+            }
+        }
+        std::vector<Candidate*> qualifying;
+        for (auto& [prefix, cand] : candidates) {
+            if (cand.openSources.size() >= 3 && cand.agg.open() >= 20 && cand.agg.other() * 2 <= cand.agg.open())
+                qualifying.push_back(&cand);
+        }
+        std::sort(qualifying.begin(), qualifying.end(), [](const Candidate* a, const Candidate* b) {
+            return std::make_tuple(b->openSources.size(), b->agg.open(), a->agg.source) <
+                   std::make_tuple(a->openSources.size(), a->agg.open(), b->agg.source);
+        });
+        std::set<std::string> coveredSources;
+        std::vector<Suggestion> subtreeSuggestions;
+        for (auto* cand : qualifying) {
+            if (std::ranges::any_of(cand->openSources,
+                                    [&](const std::string& s) { return coveredSources.contains(s); }))
+                continue;
+            coveredSources.insert(cand->openSources.begin(), cand->openSources.end());
+            cand->agg.subtree = true;
+            cand->agg.sourceCount = cand->openSources.size();
+            subtreeSuggestions.push_back(std::move(cand->agg));
+        }
+        if (!subtreeSuggestions.empty()) {
+            std::erase_if(suggestions, [&](const Suggestion& g) { return coveredSources.contains(g.source); });
+            suggestions.insert(suggestions.end(), std::make_move_iterator(subtreeSuggestions.begin()),
+                               std::make_move_iterator(subtreeSuggestions.end()));
+        }
+    }
+    // Largest source first: the head of the file is where one reviewed
+    // decision removes the most rows. Name breaks ties deterministically.
+    std::sort(suggestions.begin(), suggestions.end(), [](const Suggestion& a, const Suggestion& b) {
+        return std::make_tuple(b.open(), b.openViolations, a.source) <
+               std::make_tuple(a.open(), a.openViolations, b.source);
+    });
+    const size_t grouped = static_cast<size_t>(
+        std::count_if(suggestions.begin(), suggestions.end(), [](const Suggestion& g) { return g.open() >= 2; }));
+    const size_t groupedOpen = [&] {
+        size_t n = 0;
+        for (const auto& g : suggestions)
+            if (g.open() >= 2)
+                n += g.open();
+        return n;
+    }();
+
+    auto yamlQuoted = [](const std::string& text) {
+        std::string quoted = "\"";
+        for (const char ch : text) {
+            if (ch == '"' || ch == '\\')
+                quoted += '\\';
+            quoted += ch;
+        }
+        return quoted + "\"";
+    };
+    auto joinCapped = [](const std::set<std::string>& values) {
+        std::string joined;
+        size_t shown = 0;
+        for (const auto& value : values) {
+            if (shown == 6) {
+                joined += ", +" + std::to_string(values.size() - shown) + " more";
+                break;
+            }
+            joined += (shown++ == 0 ? "" : ", ") + value;
+        }
+        return joined;
+    };
+
     std::ofstream out(output_path);
     if (!out.is_open())
         return false;
-    out << "# svlens cdc waiver template: one entry per open finding.\n";
-    out << "# Fill in 'reason' (required; entries with an empty reason are rejected),\n";
+    out << "# svlens cdc waiver suggestions: open findings folded by source signal,\n";
+    const size_t subtreeCount = static_cast<size_t>(
+        std::count_if(suggestions.begin(), suggestions.end(), [](const Suggestion& g) { return g.subtree; }));
+    out << "# largest source first. " << openTotal << " open finding(s) in " << suggestions.size() << " entr"
+        << (suggestions.size() == 1 ? "y" : "ies") << ": " << grouped << " grouped suggestion(s) covering "
+        << groupedOpen << " finding(s), " << (suggestions.size() - grouped) << " single exact crossing(s)";
+    if (subtreeCount > 0)
+        out << "; " << subtreeCount << " of the grouped suggestion(s) fold a whole subtree (\"prefix.* -> *\")";
+    out << ".\n";
+    out << "# Suggestions only -- nothing is waived by this file. Review each source,\n";
+    out << "# fill in 'reason' (required; entries with an empty reason are rejected),\n";
     out << "# delete entries you do not intend to waive, then pass the file with --waiver.\n";
+    out << "# A grouped \"src -> *\" entry waives every crossing from that source --\n";
+    out << "# including the non-open crossings counted in its comment and any future\n";
+    out << "# crossing from the same source -- so narrow it (exact dest, or a dest\n";
+    out << "# glob) when only some destinations are reviewed. A subtree entry\n";
+    out << "# (\"prefix.* -> *\") folds sibling sources under one prefix; it is\n";
+    out << "# source-side only, so crossings into the subtree are not waived.\n";
     out << "waivers:\n";
     int waiver_num = 0;
-    for (auto& c : result_.crossings) {
-        const bool open =
-            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
-        if (!open)
-            continue;
+    size_t covered = 0;
+    for (const auto& g : suggestions) {
         waiver_num++;
+        covered += g.open();
         char id_buf[24];
         snprintf(id_buf, sizeof(id_buf), "WAIVE-%03d", waiver_num);
-        out << "  - id: " << id_buf << "  # " << c.id << (c.rule.empty() ? "" : " " + c.rule) << "\n";
-        out << "    crossing: \"" << c.source_signal << " -> " << c.dest_signal << "\"\n";
+        const bool isGrouped = g.open() >= 2;
+        if (isGrouped) {
+            out << "  # SUGGESTED " << (g.subtree ? "SUBTREE" : "GROUP") << ": " << g.open()
+                << " open finding(s) from ";
+            if (g.subtree)
+                out << g.sourceCount << " source(s) under this subtree";
+            else
+                out << "this source";
+            out << " (" << g.openViolations << " VIOLATION, " << g.openCautions
+                << " CAUTION); rules: " << (g.rules.empty() ? "(none)" : joinCapped(g.rules))
+                << "; dest domain(s): " << g.destDomains.size() << " (" << joinCapped(g.destDomains)
+                << "); distinct dest(s): " << g.destSignals.size() << "\n";
+            char percent[16];
+            snprintf(percent, sizeof(percent), "%.1f",
+                     openTotal == 0 ? 0.0 : 100.0 * static_cast<double>(covered) / static_cast<double>(openTotal));
+            out << "  #   Entries up to here cover " << covered << "/" << openTotal << " open finding(s) (" << percent
+                << "%).\n";
+            if (g.other() > 0) {
+                out << "  #   Also waives " << g.other() << " non-open crossing(s) from this "
+                    << (g.subtree ? "subtree" : "source") << ":";
+                const std::pair<size_t, const char*> parts[] = {{g.otherCautions, "CAUTION"},
+                                                                {g.otherConventions, "CONVENTION"},
+                                                                {g.otherInfo, "INFO"},
+                                                                {g.otherWaived, "already WAIVED"}};
+                bool first = true;
+                for (const auto& [count, label] : parts) {
+                    if (count == 0)
+                        continue;
+                    out << (first ? " " : ", ") << count << " " << label;
+                    first = false;
+                }
+                out << ".\n";
+            }
+            if (g.rules.size() > 1 || g.destDomains.size() > 1)
+                out << "  #   WARNING: mixed rules and/or dest domains -- one waiver here can hide distinct\n"
+                       "  #   real problems among the noise; review per rule/domain or narrow the crossing.\n";
+            if (g.subtree)
+                out << "  #   WARNING: subtree entry -- waives every crossing from any source under this\n"
+                       "  #   prefix, including future sources added there; review the whole subtree as\n"
+                       "  #   one unit or narrow it to the sources actually reviewed.\n";
+        }
+        if (!g.subtree && g.source.find_first_of("*?") != std::string::npos)
+            out << "  #   WARNING: the source name contains glob characters (* or ?), so this entry\n"
+                   "  #   matches more than this one source; check what it captures before use.\n";
+        out << "  - id: " << id_buf;
+        if (!isGrouped && g.single)
+            out << "  # " << g.single->id << (g.single->rule.empty() ? "" : " " + g.single->rule);
+        out << "\n";
+        out << "    crossing: "
+            << yamlQuoted(isGrouped ? g.source + " -> *" : g.source + " -> " + g.single->dest_signal) << "\n";
         out << "    reason: \"\"\n";
         out << "    owner: \"\"\n";
         out << "    date: \"\"\n";

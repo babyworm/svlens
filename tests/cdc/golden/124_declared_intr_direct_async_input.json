@@ -1,0 +1,1 @@
+{"expected_violations": 0, "expected_cautions": 0, "expected_infos": 3, "expected_crossings": 3, "expected_sync_types": ["none", "none", "none"], "expected_recommendation_contains": ["declared: async-input", "\"declaration\": {\"id\": \"DECL-INTR-CORE\", \"kind\": \"async-input\"", "\"unused_declarations\": []"]}

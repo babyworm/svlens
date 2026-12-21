@@ -1,0 +1,7 @@
+declarations:
+  - id: DECL-LC
+    kind: quasi-static
+    signal: "neg_lc_direct_capture.u_prim_lc_sender_hw_debug_en.u_prim_flop.q_o"
+    reason: "LC hw_debug_en is quasi-static and equality-decoded fail-safe at the receiver"
+    owner: "cdc-team"
+    date: "2026-12-21"

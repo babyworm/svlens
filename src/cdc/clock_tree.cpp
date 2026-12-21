@@ -102,9 +102,10 @@ const slang::ast::Symbol* outputConnectionSymbol(const slang::ast::PortConnectio
 // instance output. Registered glitch-free mux cells are trusted, as are
 // recognized clock gates and PLLs, which have their own clock modelling.
 bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, const slang::ast::PortSymbol& port,
-                                    const std::unordered_set<std::string>& safe_mux_cells, int depth) {
-    if (depth > 32)
-        return false;
+                                    const std::unordered_set<std::string>& safe_mux_cells) {
+    // No depth cap: the walk follows the elaborated instance tree,
+    // whose depth slang already bounds, and returning false past an
+    // arbitrary depth silently missed a clock mux nested deeper.
     const std::string def_name(child.getDefinition().name);
     if (safe_mux_cells.count(def_name) || isICGName(def_name) || isPLLName(def_name))
         return false;
@@ -134,7 +135,7 @@ bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, con
                 if (inner.direction != slang::ast::ArgumentDirection::Out)
                     continue;
                 if (outputConnectionSymbol(*conn) == internal &&
-                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells, depth + 1))
+                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells))
                     return true;
             }
         }
@@ -262,7 +263,7 @@ void scanInstanceForUnsafeClockDrivers(
             const std::string wire(driven->name);
             if (!clock_signals.count(wire) || safe_driven_wires.count(wire))
                 continue;
-            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells, 0))
+            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells))
                 markUnsafe(wire);
         }
     }
@@ -508,6 +509,7 @@ void ClockTreeAnalyzer::importSdcClocks() {
         src->divide_by = gen.divide_by;
         src->multiply_by = gen.multiply_by;
         src->invert = gen.invert;
+        src->duty_cycle_specified = gen.duty_cycle_specified;
 
         generated_.push_back(addClock(std::move(src)));
     }
@@ -1118,9 +1120,17 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                        definition == "prim_clock_gating_sync" || definition == "prim_clock_div") {
                 // Gate/divider output shares an origin, not a clock domain.
                 // This edge is never added to the transparent alias graph.
-                root_edges[path + ".clk_i"].push_back(path + ".clk_o");
-                if (definition == "prim_clock_div")
+                if (definition == "prim_clock_div") {
                     branches.origins.insert(path + ".clk_o");
+                    // A divider name cannot establish which input clocks the output.
+                    const bool otherClock = std::ranges::any_of(inst->body.getPortList(), [&](const auto* port) {
+                        return port && port->name != "clk_i" && isPortUsedAsClock(*inst, std::string(port->name));
+                    });
+                    if (!otherClock && isPortUsedAsClock(*inst, "clk_i"))
+                        root_edges[path + ".clk_i"].push_back(path + ".clk_o");
+                } else {
+                    root_edges[path + ".clk_i"].push_back(path + ".clk_o");
+                }
             }
             for (auto* conn : inst->getPortConnections()) {
                 if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
@@ -2065,7 +2075,51 @@ void ClockTreeAnalyzer::importSdcRelationships() {
 }
 
 void ClockTreeAnalyzer::inferRelationships() {
-    // For sources sharing a master: mark as Divided
+    // Structural root of a source, mirroring the report's root-domain
+    // fields: the unique root reached through root_by_path from the
+    // source's origin or any of its nets, the source itself when it is
+    // a known root, or its declared master chain.  Ambiguous roots
+    // (nets resolving to different roots, e.g. a module named
+    // prim_clock_div whose output toggles on another clock) resolve
+    // to nullptr and prove nothing.
+    std::unordered_set<ClockSource*> knownRoots;
+    for (const auto& [path, root] : clock_db_.root_by_path)
+        knownRoots.insert(root);
+    std::unordered_map<ClockSource*, ClockSource*> structuralRoot;
+    for (const auto& source : clock_db_.sources) {
+        ClockSource* root = nullptr;
+        bool ambiguous = false;
+        auto consider = [&](ClockSource* candidate) {
+            if (!candidate)
+                return;
+            if (root && root != candidate)
+                ambiguous = true;
+            root = candidate;
+        };
+        if (const auto it = clock_db_.root_by_path.find(source->origin_signal); it != clock_db_.root_by_path.end())
+            consider(it->second);
+        for (const auto& net : clock_db_.nets) {
+            if (net->source != source.get())
+                continue;
+            if (const auto it = clock_db_.root_by_path.find(net->hier_path); it != clock_db_.root_by_path.end())
+                consider(it->second);
+        }
+        if (!root && knownRoots.contains(source.get()))
+            root = source.get();
+        if (!root)
+            root = rootSource(source.get());
+        structuralRoot[source.get()] = ambiguous ? nullptr : root;
+    }
+
+    // For sources sharing a master or a unique structural root (a
+    // divider/gate tree under one top clock, e.g. clkmgr's
+    // clk_io_div4_peri and clk_io_peri under clk_io_i): mark as
+    // Divided.  That asserts only that the clocks are harmonically
+    // related, not that a capture between them is safe: coincident
+    // launch/capture edges still need phase and setup/hold review,
+    // which is what the divided CAUTION asks for.  Explicit SDC/YAML
+    // relationships (including asynchronous groups) are already
+    // registered and win over this inference.
     // For unrelated auto-detected sources: conservatively mark as Asynchronous
     for (size_t i = 0; i < clock_db_.sources.size(); i++) {
         for (size_t j = i + 1; j < clock_db_.sources.size(); j++) {
@@ -2086,14 +2140,22 @@ void ClockTreeAnalyzer::inferRelationships() {
                 clock_db_.relationships.push_back({a, b, DomainRelationship::Type::SameSource});
                 continue;
             }
-            // Check if they share a common root source
-            auto* rootA = rootSource(a);
-            auto* rootB = rootSource(b);
+            // Check if they share a common root source.  A declared
+            // master chain keeps its existing (non-inferred) record;
+            // a purely structural root is inferred, so an explicit
+            // relationship would still take precedence in
+            // relationshipBetween.  An unsafe combinational clock
+            // proves no harmonic relationship.
+            auto* masterRootA = rootSource(a);
+            auto* masterRootB = rootSource(b);
+            auto* rootA = structuralRoot[a];
+            auto* rootB = structuralRoot[b];
 
-            if (rootA && rootA == rootB) {
-                // Same root → divided/related
-                clock_db_.relationships.push_back(
-                    {a, b, DomainRelationship::Type::Divided});
+            if (masterRootA && masterRootA == masterRootB && (a->master || b->master)) {
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Divided});
+            } else if (rootA && rootA == rootB && !a->is_unsafe_comb_clock && !b->is_unsafe_comb_clock) {
+                // Same structural root → divided/related
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Divided, false, true});
             } else {
                 // Different root sources → assume async
                 clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Asynchronous, false, true});

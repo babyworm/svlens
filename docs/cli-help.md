@@ -162,7 +162,7 @@ worded the same way in every mode:
   conn')`.
 - Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
   `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`, `--sgdc`,
-  `--waiver`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
+  `--waiver`, `--declare`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
   All of them are checked before any source is compiled.
 - The unknown-option message also covers options that reach slang's own
   parser: pass-through options on the command line and options inside a
@@ -569,6 +569,9 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
   VIOLATION (and per CAUTION with `--strict`), then the `=== CDC Summary ===`
   counts.
 - `-q` / `--quiet`: the same finding lines plus a one-line summary.
+- A run that passes (no VIOLATION) with CAUTIONs open appends
+  `N caution(s) not gating (exit 0; use --strict to gate CAUTIONs)` to the
+  summary, in both modes, so exit 0 is never mistaken for a clean design.
 - `--verbose` adds detailed progress. `-v` is not a verbose alias: it is
   slang's `-v <file>` (library file).
 
@@ -605,9 +608,11 @@ How stages are counted:
   uses the first stage to enable its own copy (`if (m) q <= m;`) cannot
   establish a second stage.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
-  but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
-  synchronizer chain completes). `--no-check-clock-mux` does not turn this
-  CAUTION off; it disables only the clock-mux use of `Ac_cdc05` below.
+  but the crossing becomes a VIOLATION with `Ac_cdc05` (data used before the
+  synchronizer chain completes; only the second stage may fan out, and a
+  first stage driving an output port is the same finding).
+  `--no-check-clock-mux` does not turn this VIOLATION off; it disables only
+  the clock-mux use of `Ac_cdc05` below.
 - From stage 3 on, a flop counts only when it is fed directly by the
   previous stage, with no logic in between, at the same width, the previous
   stage drives no other flop, and the flop is a plain copy of it. A plain
@@ -648,6 +653,25 @@ more. With `--sync-stages 3`, every 2-stage synchronizer -- including 2-FF
 gray-code and FIFO-pointer syncs, handshake syncs, and a pair whose second
 flop is enabled -- becomes a VIOLATION.
 
+### Severity and the CI gate
+
+VIOLATION means the structure alone establishes the defect, so it gates
+without `--strict`: no synchronizer (`Ac_cdc01`), a chain shorter than
+`--sync-stages`, first-stage fanout or output tap (`Ac_cdc05`), a
+combinational clock mux (`Ac_cdc05`), and a foreign FF-generated async
+reset reaching a functional flop with no destination-domain reset
+synchronizer (`Ac_cdc06`; the stages of a constant-load async-assert /
+sync-deassert chain are exempt). CAUTION means safety depends on protocol
+or intent the structure cannot prove, so it gates only with `--strict`:
+combinational logic before a synchronizer (`Ac_cdc02`), reconvergence
+(`Ac_cdc03`), a wide bus without gray code or handshake (`Ac_cdc04`), and
+raw-source fanout at an output port (`Port_output`).
+
+Recommended CI progression: gate on VIOLATIONs first and track the CAUTION
+count (the summary warns when CAUTIONs pass ungated); then fix or waive
+the CAUTIONs and switch the gate to `--strict -q`
+(`--cdc-strict` in `svlens all`).
+
 ### Synchronizer and clock-mux cells
 
 - `--sync-cell <module>` (repeatable) and the cdc-config `sync_cells` list
@@ -670,11 +694,12 @@ flop is enabled -- becomes a VIOLATION.
 
 ### Input files
 
-`--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
-(not directories) and parse; otherwise the run stops with exit 255 before
-compiling. An empty or comment-only file, or a YAML file that holds only an
-empty document (`---`, `...`, `~`, `null`), is an error for `--sgdc`,
-`--clock-yaml` and `--waiver` (write `waivers: []` to waive nothing); for `--sdc` and
+`--sdc`, `--sgdc`, `--clock-yaml`, `--waiver`, `--declare` and `--cdc-config` must
+exist, be files (not directories) and parse; otherwise the run stops with
+exit 255 before compiling. An empty or comment-only file, or a YAML file
+that holds only an empty document (`---`, `...`, `~`, `null`), is an error
+for `--sgdc`, `--clock-yaml`, `--waiver` and `--declare` (write
+`waivers: []` / `declarations: []` to apply nothing); for `--sdc` and
 `--cdc-config` it is a warning and the run continues without them. Every
 input may come from a pipe or process substitution (`--waiver <(...)`,
 `--sdc /dev/stdin`); each is read once.
@@ -716,7 +741,8 @@ take precedence over related or exclusive pairs.
 `glitch_free_mux_cells` lists of module names. Any other key is an error.
 
 **SDC** (`--sdc`): `create_clock`, `create_generated_clock`,
-`set_clock_groups`, `set_false_path` and `set_max_delay` are read; other
+`set_clock_groups`, `set_false_path`, `set_max_delay` and
+`set_multicycle_path` are read; other
 commands are warned about once, with `file:line`. An unnamed `create_clock`
 takes its port or pin name. `;` separators, `;#` comments, a byte-order mark
 and backslash continuation are handled. `create_clock` and
@@ -724,13 +750,33 @@ and backslash continuation are handled. `create_clock` and
 Hierarchy may use `/` or `.`, and indexed generate entries or instance-array
 elements (`g_cg[0]/u_cg/clk_o`) resolve; symbolic indices and wildcards are
 not checked. SDC timing is context only: it never waives or downgrades a
-crossing.
+crossing. A clock-to-clock `set_multicycle_path <cycles> [-setup|-hold]
+[-start|-end] -from [get_clocks A] -to [get_clocks B]` is recorded on
+matching crossings (`sdc_multicycle_setup_cycles` /
+`sdc_multicycle_hold_cycles`); a setup and a hold declaration together are
+the normal pair. Pin/port targets, `-through` filters and edge selectors
+are skipped with a warning, and two declarations of the same kind for one
+pair are marked ambiguous with no cycle count selected. A multicycle path
+relaxes STA capture edges -- it is not synchronization and does not change
+the CDC category; data stability over the declared window and the hold
+relationship remain for STA and design review.
 
 For generated clocks, `get_clocks` selects an SDC declaration while
 `get_ports` and `get_pins` follow physical paths through transparent wiring.
 An invalid ratio, repeated source or ratio option, or unsupported
 `-edges`, `-edge_shift` or `-master_clock` leaves the master and period
 unresolved and produces a warning.
+
+A generated clock declared with `-divide_by 1` (the default), no
+`-multiply_by` and no `-invert` is the same clock as its master -- a gated
+or buffered copy -- so transfers between two such copies, or between a copy
+and the master, report as gated-clock INFO instead of a related-clock
+CAUTION per branch pair. Declare every branch that carries flops: a branch
+left undeclared keeps its inferred source and can look asynchronous to its
+declared siblings. Declarations are trusted as written; svlens does not
+verify the divider, gate or mux structure behind a declared master
+relationship, so a wrong declaration can hide a real crossing the same way
+a wrong `set_clock_groups` can.
 
 Clock groups and clock-to-clock timing exceptions use the declared clock
 name before considering an inferred source of that name. Duplicate
@@ -794,7 +840,38 @@ Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
 For `--waiver`, see [`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format). In short:
 `id` and a non-empty `reason` are required, `crossing` (`src -> dst`) and
 `pattern` are globs, unknown keys are errors, and waivers that match no
-crossing are warned about and listed in `unused_waivers`.
+crossing are warned about and listed in `unused_waivers`. `--format waiver`
+writes suggested waivers folded by source signal to
+`cdc_waiver_template.yaml`: a source with two or more open findings gets one
+`"<source> -> *"` suggestion with its finding count, rules, dest domains and
+non-open collateral in comments (mixed rules/domains flagged), a lone
+finding keeps its exact crossing, and a tight register-bank subtree
+(at least 3 sibling sources, 20 open findings, non-open collateral at
+most half the open count, never a whole top-level IP) may fold into one
+source-side `"<prefix>.* -> *"` suggestion. Empty `reason`s keep the unedited
+template from waiving anything. See
+[`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format).
+
+#### Declarations
+
+For `--declare`, see
+[`waiver-baselines.md`](waiver-baselines.md#cdc-declaration-format---declare).
+In short: each entry needs an `id`, a `kind` (`quasi-static`,
+`async-input` or `protocol-assumed`), at least one selector (`signal`
+matched against the source only, `pattern` against either endpoint, or
+`crossing`), and a non-empty `reason`; unknown keys and kinds are
+errors. A declaration downgrades only a matching asynchronous
+VIOLATION/CAUTION to INFO, on the designer's declared intent rather
+than structural evidence, and the crossing carries a `declaration`
+object saying so. Divided/related crossings are not downgraded (the
+declaration does not prove phase, setup or hold), already-INFO
+crossings are untouched, and a waiver on the same crossing wins.
+Declarations that match no eligible crossing are warned about and
+listed in `unused_declarations`. An open asynchronous finding's
+recommendation names the kind that would apply if the intent holds --
+conditional guidance, not a suggestion to declare -- and otherwise
+asks for a synchronizer. In `svlens all`, pass declarations with
+`--cdc-declare`.
 
 ### Scope
 

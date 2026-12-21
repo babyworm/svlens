@@ -105,6 +105,39 @@ always_ff @(posedge clk_c) begin x<=t; y<=x; end
             self.assertIn("duplicate=top.s[0]", row["rationale"])
             self.assertNotIn("Ac_cdc11", row["recommendation"])
 
+    def test_async_launch_domain_join_is_not_reconvergence(self):
+        # Arrivals launched from asynchronous domains (clk_a, clk_b) join
+        # in clk_c: no common-launch coherence exists to lose.
+        body = """
+logic s,t,a1,a2,b1,b2;
+always_ff @(posedge clk_a) s<=d;
+always_ff @(posedge clk_b) t<=e;
+always_ff @(posedge clk_c) begin
+  a1<=s; a2<=a1; b1<=t; b2<=b1; q<=a2&b2;
+end
+"""
+        for extended in (False, True):
+            rows = self.run_cdc(body, extended=extended)
+            self.assertEqual([(c["category"], c["rule"]) for c in rows],
+                             [("INFO", "Ac_cdc01"), ("INFO", "Ac_cdc01")])
+        # A third arrival sharing clk_a with the first still reconverges
+        # with it, even though both joins against the clk_b arrival are
+        # exempt: the exempt witness must not mask the same-launch pair.
+        mixed = """
+logic s,t,u,a1,a2,b1,b2,c1,c2;
+always_ff @(posedge clk_b) u<=sel;
+always_ff @(posedge clk_a) begin s<=d; t<=e; end
+always_ff @(posedge clk_c) begin
+  a1<=s; a2<=a1; b1<=t; b2<=b1; c1<=u; c2<=c1; q<=a2&b2&c2;
+end
+"""
+        rows = self.run_cdc(mixed, extended=False)
+        by_source = {c["source"]: c for c in rows}
+        self.assertEqual(by_source["top.s"]["rule"], "Ac_cdc03")
+        self.assertEqual(by_source["top.t"]["rule"], "Ac_cdc03")
+        self.assertEqual((by_source["top.u"]["category"], by_source["top.u"]["rule"]),
+                         ("INFO", "Ac_cdc01"))
+
     def test_mux_enable_requires_a_settled_qualifier(self):
         for depth, qualifier, settled in ((2, "w1", False), (2, "mixed", False),
                                           (2, "w2", True), (2, "tick", True),
@@ -234,7 +267,7 @@ assign q=b2|c2|x2;
         case = self.pair("always_ff @(posedge clk_b) q <= a2;")
         self.assertEqual([c["category"] for c in self.run_cdc(case)], ["INFO", "INFO"])
         self.assertEqual([c["rule"] for c in self.run_cdc(case, extended=False)],
-                         ["Ac_cdc03", "Ac_cdc03"])
+                         ["Ac_cdc01", "Ac_cdc01"])
 
     def test_actual_join(self):
         for clock in ("clk_a", "clk_c"):
@@ -244,6 +277,12 @@ assign q=b2|c2|x2;
                     if piped:
                         sink = "always_ff @(posedge clk_b) delay <= a2; " + sink.replace("a2", "delay")
                     rows = self.run_cdc(self.pair(sink, clock=clock))
+                    if clock != "clk_a":
+                        # Asynchronous launch domains (clk_a, clk_c) join
+                        # in clk_b: no common-launch coherence to lose.
+                        self.assertEqual([(c["category"], c["rule"]) for c in rows],
+                                         [("INFO", "Ac_cdc01"), ("INFO", "Ac_cdc01")])
+                        continue
                     self.assertEqual([c["rule"] for c in rows], ["Ac_cdc03", "Ac_cdc03"])
                     for row in rows:
                         self.assertEqual(row["category"], "CAUTION")
@@ -345,7 +384,7 @@ always_ff @(posedge clk_b) first <= {name};
 always_ff @(posedge clk_b) last <= first;
 assign {{q,r}} = last;
 """
-            self.assertEqual([c["category"] for c in self.run_cdc(case, extended=False)], ["INFO"])
+            self.assertEqual([c["category"] for c in self.run_cdc(case, extended=False)], ["CAUTION"])
             rows = self.run_cdc(case)
             self.assertEqual([c["rule"] for c in rows], ["Ac_cdc04"])
             self.assertEqual(rows[0]["category"], "CAUTION")
@@ -642,8 +681,8 @@ always_ff @(posedge clk_b) begin first <= payload; q <= first[1]; end
                 ('[2:0]', '{m[1:0],s}', (0, 1, 2)),
                 ('[2:0]', '{s,m[2:1]}', (2, 1, 0)),
                 ('[0:2]', '{m[1:2],s}', (2, 1, 0))):
-            for tap, category in ((f'm[{bits[0]}]', 'CAUTION'), (f'm[{bits[1]}]', 'INFO'),
-                                  (f'm[{bits[2]}]', 'INFO'), ('^m', 'CAUTION')):
+            for tap, category in ((f'm[{bits[0]}]', 'VIOLATION'), (f'm[{bits[1]}]', 'INFO'),
+                                  (f'm[{bits[2]}]', 'INFO'), ('^m', 'VIOLATION')):
                 for extended in (False, True):
                     with self.subTest(decl=decl, expr=expr, tap=tap, extended=extended):
                         row, = self.run_cdc(f"""
@@ -654,7 +693,7 @@ always_ff @(posedge clk_b) m <= {expr};
 assign q = {tap};
 """, extended=extended)
                         self.assertEqual(row['category'], category)
-                        if category == 'CAUTION':
+                        if category == 'VIOLATION':
                             self.assertEqual(row['rule'], 'Ac_cdc05')
                             self.assertIn('top.q', row['rationale'])
                         elif tap == f'm[{bits[2]}]':
@@ -662,7 +701,7 @@ assign q = {tap};
 
     def test_packed_struct_shift_must_link_each_stage(self):
         for shift, tap, expected in (
-                ('{m.mid, m.head, s}', 'head', ('CAUTION', 'Ac_cdc05', 'two_ff')),
+                ('{m.mid, m.head, s}', 'head', ('VIOLATION', 'Ac_cdc05', 'two_ff')),
                 ('{m.mid, m.head, s}', 'tail', ('INFO', 'Ac_cdc01', 'three_ff')),
                 ('{s, m.tail, m.mid}', 'head', ('INFO', 'Ac_cdc01', 'three_ff')),
                 ('{m.head, m.mid, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none')),
@@ -762,7 +801,7 @@ assign r = meta[1];
                         self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
                         self.assertIn("bit", row["rationale"])
                     else:
-                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+                        self.assertEqual((row["category"], row["rule"]), ("VIOLATION", "Ac_cdc05"))
 
     def test_first_stage_output_tap_is_bit_specific(self):
         for extended in (False, True):
@@ -779,7 +818,7 @@ end
 assign r = {tap};
 """, extended=extended)
                     if "meta[1]" in tap:
-                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+                        self.assertEqual((row["category"], row["rule"]), ("VIOLATION", "Ac_cdc05"))
                         self.assertIn("top.r", row["rationale"])
                     else:
                         self.assertEqual(row["category"], "INFO")

@@ -175,6 +175,50 @@ TEST_CASE("SDC: max-delay parser rejects non-clock or ambiguous declarations", "
     CHECK(constraints.skipped_max_delays == 4);
 }
 
+TEST_CASE("SDC: multicycle parser keeps setup/hold clock-pair declarations", "[cdc][sdc][multicycle]") {
+    auto tmp = fs::temp_directory_path() / "test_multicycle_pair.sdc";
+    {
+        std::ofstream ofs(tmp);
+        ofs << "set_multicycle_path 2 -setup -from [get_clocks {clkA}] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 1 -hold -from [get_clocks clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 3 -start -from [get_clocks clkB] -to [get_clocks clkA]\n";
+    }
+    auto constraints = SdcParser::parse(tmp);
+    fs::remove(tmp);
+    REQUIRE(constraints.multicycle_paths.size() == 3);
+    CHECK(constraints.multicycle_paths[0].cycles == 2);
+    CHECK_FALSE(constraints.multicycle_paths[0].hold);
+    CHECK_FALSE(constraints.multicycle_paths[0].start);
+    CHECK(constraints.multicycle_paths[0].from == "clkA");
+    CHECK(constraints.multicycle_paths[0].to == "clkB");
+    CHECK(constraints.multicycle_paths[1].cycles == 1);
+    CHECK(constraints.multicycle_paths[1].hold);
+    // No -setup/-hold means setup; -start is recorded, not dropped.
+    CHECK(constraints.multicycle_paths[2].cycles == 3);
+    CHECK_FALSE(constraints.multicycle_paths[2].hold);
+    CHECK(constraints.multicycle_paths[2].start);
+    CHECK(constraints.skipped_multicycle_paths == 0);
+    CHECK(constraints.warnings.empty());
+}
+
+TEST_CASE("SDC: multicycle parser rejects non-clock or malformed declarations", "[cdc][sdc][multicycle]") {
+    auto tmp = fs::temp_directory_path() / "test_multicycle_unsupported.sdc";
+    {
+        std::ofstream ofs(tmp);
+        ofs << "set_multicycle_path 2 -setup -from [get_pins clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 2 -setup -from [get_clocks clkA] -through [get_pins u_mid/D] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 0 -setup -from [get_clocks clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 2.5 -setup -from [get_clocks clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path -setup -from [get_clocks clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 2 -setup -hold -from [get_clocks clkA] -to [get_clocks clkB]\n"
+            << "set_multicycle_path 2 -rise -from [get_clocks clkA] -to [get_clocks clkB]\n";
+    }
+    auto constraints = SdcParser::parse(tmp);
+    fs::remove(tmp);
+    CHECK(constraints.multicycle_paths.empty());
+    CHECK(constraints.skipped_multicycle_paths == 7);
+}
+
 TEST_CASE("SDC: multiple false_paths in one file", "[cdc][sdc]") {
     auto tmp = fs::temp_directory_path() / "test_multiple_false_paths.sdc";
     {

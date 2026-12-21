@@ -1,0 +1,7 @@
+declarations:
+  - id: DECL-INTR-PLIC
+    kind: async-input
+    signal: "neg_intr_plic_gateway_capture.u_intr_hw.gen_flop_intr_output.intr_o"
+    reason: "level interrupt is held until serviced and the gateway tolerates receiver skew"
+    owner: "cdc-team"
+    date: "2026-12-21"

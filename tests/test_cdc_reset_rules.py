@@ -246,7 +246,7 @@ module child(input logic clk_a, rst_a_n, d, output logic q);
 
     def test_foreign_driver_reported_once(self):
         body = chain() + ff("q", "d", "rst_s2", "clk_b")
-        hits = [h["rule"] for h in self.run_case(body) if h["category"] == "CAUTION" and h["dest"] == "top.q"]
+        hits = [h["rule"] for h in self.run_case(body) if h["category"] == "VIOLATION" and h["dest"] == "top.q"]
         self.assertEqual(hits, ["Ac_cdc06"])
 
     def test_logic_grouped_and_mux_domain(self):
@@ -312,7 +312,11 @@ always_ff @(posedge clk_a or negedge rst_a_n)
         text = "logic local_n;" + ff("local_n", "d", None, "clk_b")
         for expr in ("1'b0 ? rst_a_n : local_n", "local_n"):
             body = text + f"wire rst_y = {expr};" + ff("q", "e", "rst_y")
-            hits = [h for h in self.run_case(body) if h["category"] == "CAUTION" and h["dest"] == "top.q"]
+            # The fixed-select route stays a Reset_release CAUTION; the
+            # direct route is an Ac_cdc06 VIOLATION. Either way the source
+            # domain is the selected driver's.
+            hits = [h for h in self.run_case(body)
+                    if h["category"] in ("CAUTION", "VIOLATION") and h["dest"] == "top.q"]
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["source_domain"], "clk_b")
 

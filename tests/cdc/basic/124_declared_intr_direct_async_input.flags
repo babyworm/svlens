@@ -1,0 +1,2 @@
+-I tests/cdc/basic
+--declare tests/cdc/basic/124_declared_intr_direct_async_input.yaml

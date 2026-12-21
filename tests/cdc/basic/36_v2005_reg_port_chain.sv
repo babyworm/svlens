@@ -10,7 +10,7 @@
 // declarations.
 //
 // The 2-FF chain is recognized, but its first stage wq1_rgray is
-// exposed on a top-level port. Expect one Ac_cdc05 CAUTION.
+// exposed on a top-level port. Expect one Ac_cdc05 VIOLATION.
 //
 // Pre-fix svlens behaviour: 0 crossings -- the connectivity tracker
 // chases `assign port = ff` and `always_comb wire = port` but does

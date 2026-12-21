@@ -1,10 +1,10 @@
 // Each bit of a clk_a bus is synchronized on its own into clk_b: u_s0 takes
 // bus[0] (from u_a0), u_s1 takes bus[1] (from u_a1). Each synchronizer is
 // fed by the flop driving the bit it reads: 2 crossings, two_ff/2, the
-// Ac_cdc03 CAUTION of two bits crossing between the same two domains.
+// No Ac_cdc03 CAUTION: the two bits never join downstream.
 // The walk through the instance hierarchy used to merge the drivers of both
 // bits: 4 crossings, each synchronizer from both flops (0 before the walk).
-// Expected: 2 crossings, CAUTION two_ff, sync_stages 2.
+// Expected: 2 crossings, INFO two_ff, sync_stages 2.
 
 module slice_sync_reg (
     input  logic i_clk,

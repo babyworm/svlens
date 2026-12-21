@@ -42,7 +42,7 @@ struct FullPipeline {
 // Reconvergence Detection Tests
 // =============================================================================
 
-TEST_CASE("Phase3: reconvergence detected for independent syncs from same source", "[phase3][reconvergence]") {
+TEST_CASE("Phase3: independent syncs from same source are not reconvergence", "[phase3][reconvergence]") {
     auto compilation = compileSV(R"(
         module reconvergence (
             input logic clk_a, clk_b, rst_n
@@ -75,7 +75,8 @@ TEST_CASE("Phase3: reconvergence detected for independent syncs from same source
     // Should have crossings detected
     REQUIRE(pipeline.crossings.size() >= 2);
 
-    // At least one crossing should be flagged as CAUTION with reconvergence recommendation
+    // Independent channels that never join downstream are not
+    // reconvergence: bit-level analysis must not flag them.
     bool found_reconvergence = false;
     for (auto& c : pipeline.crossings) {
         if (c.recommendation.find("Reconvergence") != std::string::npos ||
@@ -84,7 +85,7 @@ TEST_CASE("Phase3: reconvergence detected for independent syncs from same source
             CHECK(c.category == ViolationCategory::Caution);
         }
     }
-    CHECK(found_reconvergence);
+    CHECK(!found_reconvergence);
 }
 
 TEST_CASE("Phase3: single crossing from a domain does not trigger reconvergence", "[phase3][reconvergence]") {
@@ -216,7 +217,7 @@ TEST_CASE("Phase3: async reset from different domain flagged without reset sync"
         if (c.recommendation.find("reset") != std::string::npos ||
             c.recommendation.find("Reset") != std::string::npos) {
             found_reset_warning = true;
-            CHECK(c.category == ViolationCategory::Caution);
+            CHECK(c.category == ViolationCategory::Violation);
         }
     }
     CHECK(found_reset_warning);

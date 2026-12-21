@@ -114,7 +114,7 @@ file_has "$W/gp3/cdc_report.json" "Synchronizer has 2 stages but 3 are required"
 run bus24_s3 4 --top genfor_module_sync "$F/24_genfor_module_sync.sv" -o "$W/g24" --format json --sync-stages 3 -q
 has bus24_s3 out "VIOLATION-4 [Ac_cdc04] genfor_module_sync."
 file_has "$W/g24/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
-file_has "$W/g24/cdc_report.json" "Wide-bus crossing without gray code or handshake."
+file_has "$W/g24/cdc_report.json" "Verify coherent bus transfer."
 file_lacks "$W/g24/cdc_report.json" "gray-coded"
 # So is a binary counter synchronized bit by bit: 8 Ac_cdc04 CAUTIONs fail
 # --strict, as the same counter synchronized as a vector does.
@@ -189,10 +189,17 @@ run en_shadowed 2 --top en_shadowed "$SR" -o "$W/shadow" --format json -q
 has en_shadowed out "VIOLATION-1 [Ac_cdc01] en_shadowed.data_a"
 has en_shadowed out "VIOLATION-2 [Ac_cdc01] en_shadowed.v_a"
 file_lacks "$W/shadow/cdc_report.json" "mux_sync"
-for top in en_or_port en_or_tick en_active_low en_select_both \
-           en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
+for top in en_or_port en_or_tick en_active_low en_select_both; do
     run "$top" 1 --top "$top" "$SR" -o "$W/$top" --format json -q
     has "$top" out "VIOLATION-1 [Ac_cdc01] $top.data_a"
+    file_lacks "$W/$top/cdc_report.json" "mux_sync"
+done
+# Using a first stage as (part of) the capture enable is also an Ac_cdc05
+# first-stage fanout VIOLATION, on top of the unsynchronized data crossing.
+for top in en_and_first_stage en_and_own_first_stage en_and_third_first_stage; do
+    run "$top" 2 --top "$top" "$SR" -o "$W/$top" --format json -q
+    has "$top" out "[Ac_cdc01] $top.data_a"
+    has "$top" out "[Ac_cdc05]"
     file_lacks "$W/$top/cdc_report.json" "mux_sync"
 done
 # An edge-detected enable, and a generate block reading the module's
@@ -206,7 +213,7 @@ run en_mid_s2 0 --top en_mid_stage "$SR" -o "$W/mid2" --format json -q
 file_has "$W/mid2/cdc_report.json" '"sync_type": "mux_sync"'
 run en_mid_s3 2 --top en_mid_stage "$SR" -o "$W/mid3" --format json --sync-stages 3 -q
 # v_s2 also drives dout, so the chain stops before v_s3.
-has en_mid_s3 out "VIOLATION-1 [Ac_cdc03] en_mid_stage.v_a"
+has en_mid_s3 out "VIOLATION-1 [Ac_cdc01] en_mid_stage.v_a"
 has en_mid_s3 out "VIOLATION-2 [Ac_cdc01] en_mid_stage.data_a"
 run handshake_s3 2 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h07" --format json --sync-stages 3
 file_has "$W/h07/cdc_report.json" '"sync_type": "handshake", "sync_stages": 2'
@@ -215,7 +222,7 @@ run handshake_s2 0 --top handshake_req_ack "$F/07_handshake_req_ack.sv" -o "$W/h
 # A crossing already flagged Ac_cdc02 (comb before sync), Ac_cdc03
 # (reconvergence) or Ac_cdc04 (wide bus) keeps that rule when a stage
 # shortfall makes it a VIOLATION; the shortfall leads its recommendation.
-for spec in "05_comb_before_sync 1 Ac_cdc02" "12_multi_crossing_mixed 3 Ac_cdc03" "15_bus_cdc_no_gray 1 Ac_cdc04" \
+for spec in "05_comb_before_sync 1 Ac_cdc02" "15_bus_cdc_no_gray 1 Ac_cdc04" \
             "16_comb_between_domains 2 Ac_cdc02" "39_macro_gated_sync 1 Ac_cdc04"; do
     read -r fixture code rule <<<"$spec"
     extra=()
@@ -409,6 +416,13 @@ grep -Eq '^VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missing
 has quiet out "svlens cdc: 1 violation(s), 0 caution(s)"
 run quiet_strict 1 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/qs" --format json -q --strict
 grep -Eq '^CAUTION-[0-9]+ \[Ac_cdc' "$W/quiet_strict.out" || { cat "$W/quiet_strict.out" >&2; fail "quiet --strict lists CAUTION"; }
+# A CAUTION-only design passes without --strict, and the summary must say
+# the cautions are not gating instead of reading as a clean design.
+run caution_pass 0 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/cp" --format json -q
+has caution_pass out "warning: 1 caution(s) not gating (exit 0; use --strict to gate CAUTIONs)"
+run caution_pass_normal 0 --top bus_cdc_no_gray "$F/15_bus_cdc_no_gray.sv" -o "$W/cpn" --format json
+has caution_pass_normal out "WARNING:    1 caution(s) not gating (exit 0; use --strict to gate CAUTIONs)"
+lacks quiet_strict out "not gating"
 run normal 1 "${MS[@]}" -o "$W/n" --format json
 has normal out "=== CDC Summary ==="
 has normal out "=== CDC Findings ==="
@@ -499,6 +513,81 @@ printf 'waivers:\n  - crossing: "a -> b"\n    reason: "no id"\n' >"$W/noid.yaml"
 run waiver_noid 255 "${MS[@]}" -o "$W/wn" --waiver "$W/noid.yaml"
 has waiver_noid err "waiver entry #1 has no 'id'"
 
+
+# --- declarations (--declare): SGDC-style intent downgrades async findings
+# Without a declaration the open VIOLATION carries conditional guidance.
+run declare_guidance 1 "${MS[@]}" -o "$W/dg" --format json
+file_has "$W/dg/cdc_report.json" 'No structural evidence clears this crossing'
+file_has "$W/dg/cdc_report.json" 'declare it as protocol-assumed in a --declare file'
+file_has "$W/dg/cdc_report.json" '"unused_declarations": []'
+cat >"$W/declare.yaml" <<'EOF'
+declarations:
+  - id: DECL-1
+    kind: quasi-static
+    signal: "missing_sync.q_a"
+    reason: "configuration held stable while captured"
+    owner: "cdc-team"
+    date: "2026-12-21"
+  - id: DECL-UNUSED
+    kind: async-input
+    signal: "no.such.signal"
+    reason: "stale entry"
+EOF
+run declared 0 "${MS[@]}" -o "$W/decl" --declare "$W/declare.yaml"
+has declared err "declaration DECL-UNUSED matched no eligible asynchronous VIOLATION/CAUTION crossing"
+lacks declared err "DECL-1 matched"
+file_has "$W/decl/cdc_report.json" '"category": "INFO"'
+file_has "$W/decl/cdc_report.json" '"declaration": {"id": "DECL-1", "kind": "quasi-static", "signal": "missing_sync.q_a"'
+file_has "$W/decl/cdc_report.json" '"original_id": "VIOLATION-1", "original_category": "VIOLATION"'
+file_has "$W/decl/cdc_report.json" "declared: quasi-static (DECL-1); downgraded to INFO on the designer's declaration, not on structural evidence"
+file_has "$W/decl/cdc_report.json" '"unused_declarations": [{"declaration_id": "DECL-UNUSED"'
+file_has "$W/decl/cdc_report.md" 'Declared by: DECL-1 (quasi-static): configuration held stable while captured (cdc-team, 2026-12-21); was VIOLATION-1'
+file_has "$W/decl/cdc_report.md" '## Unused Declarations'
+file_lacks "$W/decl/cdc_report.json" 'No structural evidence clears this crossing'
+# An already-INFO crossing is untouched; the declaration is stale.
+printf 'declarations:\n  - id: DECL-INFO\n    kind: quasi-static\n    signal: "two_ff_sync.q_a"\n    reason: "already synchronized"\n' >"$W/declare_info.yaml"
+run declare_info 0 "${TWO[@]}" -o "$W/di" --format json --declare "$W/declare_info.yaml"
+has declare_info err "declaration DECL-INFO matched no eligible"
+file_lacks "$W/di/cdc_report.json" '"declaration":'
+file_has "$W/di/cdc_report.json" '"unused_declarations": [{"declaration_id": "DECL-INFO"'
+# A waiver wins over a declaration on the same crossing; the declaration
+# still counts as used.
+printf 'waivers:\n  - id: W-WINS\n    pattern: "missing_sync.*"\n    reason: "reviewed"\n' >"$W/waiver_wins.yaml"
+printf 'declarations:\n  - id: DECL-1\n    kind: quasi-static\n    signal: "missing_sync.q_a"\n    reason: "configuration held stable while captured"\n' >"$W/declare_one.yaml"
+run declare_waived 0 "${MS[@]}" -o "$W/dw" --format json --waiver "$W/waiver_wins.yaml" --declare "$W/declare_one.yaml"
+lacks declare_waived err "matched no"
+file_has "$W/dw/cdc_report.json" '"category": "WAIVED"'
+file_lacks "$W/dw/cdc_report.json" '"declaration":'
+file_has "$W/dw/cdc_report.json" '"unused_declarations": []'
+# Divided crossings are timing review, not declaration scope.
+printf 'declarations:\n  - id: DECL-DIV\n    kind: quasi-static\n    signal: "divided_clock_structural.reg_q"\n    reason: "quasi-static configuration"\n' >"$W/declare_div.yaml"
+run declare_divided 0 --top divided_clock_structural "$F/114_divided_clock_structural.sv" \
+    -o "$W/dd" --format json --declare "$W/declare_div.yaml"
+has declare_divided err "declaration DECL-DIV matched no eligible"
+file_has "$W/dd/cdc_report.json" '"cautions": 2'
+file_lacks "$W/dd/cdc_report.json" '"declaration":'
+file_lacks "$W/dd/cdc_report.json" '--declare file'
+# Invalid declaration files are input errors (exit 255), like waivers.
+printf 'declarations:\n  - id: D1\n    kind: quasi-static\n    signal: "missing_sync.q_a"\n    reason: ""\n' >"$W/declare_bad.yaml"
+run declare_bad_reason 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_bad.yaml"
+one_error_line declare_bad_reason
+has declare_bad_reason err "empty 'reason'"
+printf 'declarations:\n  - id: D1\n    kind: false-path\n    signal: "missing_sync.q_a"\n    reason: "timing"\n' >"$W/declare_kind.yaml"
+run declare_bad_kind 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_kind.yaml"
+has declare_bad_kind err "unknown kind 'false-path'"
+run declare_waiver_file 255 "${MS[@]}" -o "$W/db" --declare "$W/waiver_wins.yaml"
+has declare_waiver_file err "this looks like a waiver file -- pass it with --waiver, not --declare"
+run declare_missing 255 "${MS[@]}" -o "$W/db" --declare "$W/nope.yaml"
+has declare_missing err "--declare '$W/nope.yaml': cannot open file"
+printf '# nothing\n' >"$W/declare_empty.yaml"
+run declare_empty 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_empty.yaml"
+has declare_empty err "expected a top-level 'declarations:' list"
+printf 'declarations: []\n' >"$W/declare_none.yaml"
+run declare_none 1 "${MS[@]}" -o "$W/dn" --format json --declare "$W/declare_none.yaml"
+lacks declare_none err "--declare"
+run declare_dup 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_one.yaml" --declare "$W/declare_none.yaml"
+has declare_dup err "svlens cdc: error: --declare given more than once"
+
 # --- cdc-11 / gap-06 / cdc-18: SDC Tcl forms and diagnostics
 {
     printf '\xEF\xBB\xBF'
@@ -537,7 +626,7 @@ has sdc_gen_bad err "$W/gen_bad.sdc:2: create_clock 'cd': get_pins 'g_cg[0]/u_xx
 run clkmux 1 --top clock_mux "$F/21_clock_mux.sv" -o "$W/r21" --format json
 file_lacks "$W/r21/cdc_report.json" '"relationship": ""'
 file_has "$W/r21/cdc_report.json" '"relationship": "not_applicable"'
-run reset_sync 0 --top missing_reset_sync "$F/19_missing_reset_sync.sv" -o "$W/r19" --format json
+run reset_sync 1 --top missing_reset_sync "$F/19_missing_reset_sync.sv" -o "$W/r19" --format json
 file_lacks "$W/r19/cdc_report.json" '"relationship": ""'
 run gated 0 --top gated_clock_low_sev "$F/51_gated_clock_low_sev.sv" --sdc "$F/51_gated_clock_low_sev.sdc" \
     -o "$W/r51" --format json

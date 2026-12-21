@@ -1,0 +1,7 @@
+declarations:
+  - id: DECL-OTP
+    kind: quasi-static
+    signal: "neg_otp_hwcfg_direct_capture.u_part_buf.*"
+    reason: "OTP HW_CFG buffer is written once at init and gated by dout_gate_q"
+    owner: "cdc-team"
+    date: "2026-12-21"

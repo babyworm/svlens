@@ -75,7 +75,7 @@ conn_analysis = {'overall_score', 'total_ports', 'total_connections', 'total_iss
 conn_issue = {'type', 'severity', 'port', 'detail'}
 conn_connection = {'source', 'dest', 'status'}
 
-cdc_top = {'summary', 'domains', 'crossings'}
+cdc_top = {'summary', 'source_groups', 'domains', 'crossings'}
 cdc_summary = {'violations', 'cautions', 'conventions', 'info', 'waived'}
 cdc_domain = {'name', 'source'}
 cdc_crossing = {'id', 'source', 'dest', 'source_domain', 'dest_domain', 'path', 'category', 'severity', 'sync_type', 'rule', 'recommendation'}
@@ -97,7 +97,7 @@ assert conn['top'] == 'dangling_top', conn['top']
 version_line = next(line for line in pathlib.Path('CMakeLists.txt').read_text().splitlines()
                     if line.startswith('project(svlens VERSION '))
 tool_version = version_line.split()[2]
-for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.0'),
+for name, report, version in (('connect_report', conn, '1.1'), ('cdc_report', cdc, '1.4'),
                               ('svlens_summary', both, '1.0')):
     assert report.get('version') == version, (name, report.get('version'))
     assert report.get('tool_version') == tool_version, (name, report.get('tool_version'))
@@ -122,6 +122,11 @@ assert cdc_domain.issubset(cdc['domains'][0].keys()), cdc['domains'][0].keys()
 assert cdc['crossings'], 'cdc_report.json should contain at least one crossing'
 assert cdc_crossing.issubset(cdc['crossings'][0].keys()), cdc['crossings'][0].keys()
 assert cdc['summary']['violations'] == 1, cdc['summary']
+# source_groups folds crossings by source; counts sum back to summary.
+assert cdc['source_groups'] == [{'source': 'missing_sync.q_a', 'violations': 1, 'cautions': 0,
+                                 'conventions': 0, 'info': 0, 'waived': 0, 'total': 1}], cdc['source_groups']
+for field in ('violations', 'cautions', 'conventions', 'info', 'waived'):
+    assert sum(g[field] for g in cdc['source_groups']) == cdc['summary'][field], field
 
 assert both_top.issubset(both.keys()), both.keys()
 assert both_outputs.issubset(both['outputs'].keys()), both['outputs'].keys()

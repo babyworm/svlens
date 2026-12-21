@@ -101,6 +101,82 @@ private:
     /// (isGrayCounter) are INFO gray_code, or async_fifo for a pointer name
     void detectGrayCodePattern();
 
+    /// Post-processing: recognize an async-FIFO structure -- one storage
+    /// memory plus equal-width gray pointers synchronized in both
+    /// directions inside one instance scope -- and annotate its pointer
+    /// and storage crossings with CrossingReport::fifo_structure. The
+    /// annotation alone changes no category. Runs while
+    /// reset_predecessors_ is alive because gray proof (isGrayCounter)
+    /// needs it.
+    void detectAsyncFifoStructures();
+
+    /// Post-processing: a storage crossing of a recognized async FIFO
+    /// (fifo_structure role "storage", annotated only when the capture
+    /// domain is the FIFO read domain or a proven same-edge gated
+    /// branch) is the FIFO data path, not an independent
+    /// unsynchronized crossing: VIOLATION Ac_cdc01 with no synchronizer
+    /// becomes INFO async_fifo. Everything else keeps its verdict --
+    /// pointer crossings (a gray name does not prove the encoding),
+    /// CAUTIONs, related-clock crossings -- and the empty/full
+    /// protocol and reset sequencing stay unverified. Runs late so
+    /// every other phase still sees the original verdict.
+    void propagateAsyncFifoStorage();
+
+    /// Post-processing: a plain unsynchronized VIOLATION traced into the
+    /// destination FSM/ack flop (dst_fsm_cs/dst_ack_q) of a prim_sync_reqack
+    /// instance whose own req and ack crossings are both recognized
+    /// handshakes, from the request's launch domain, is the handshake
+    /// protocol's held-data/control path, not an independent crossing:
+    /// the destination side only sees the synchronized request and an
+    /// ack the caller asserts while that request is active, with the
+    /// launch-domain data held stable until the ack. It becomes INFO
+    /// handshake. Everything else keeps its verdict -- a same-named
+    /// module without the recognized handshake pair, a source from a
+    /// third domain, a source inside the primitive, CAUTIONs and
+    /// related-clock crossings -- and the caller's hold/ack contract
+    /// stays unverified. Runs late so every other phase still sees the
+    /// original verdict.
+    void propagateReqAckControl();
+
+    /// Post-processing: a wide-bus Ac_cdc04 CAUTION whose source is the
+    /// prim_flop inside a prim_lc_sender and whose capture flop is the
+    /// prim_flop inside prim_flop_2sync inside a prim_lc_sync, at equal
+    /// width, is the life-cycle multirail transfer those primitives are
+    /// built for: per-bit skew at the synchronizer output can only
+    /// produce transient values that are neither the On nor the Off
+    /// encoding, which the receiver decode treats as disabled. It
+    /// becomes INFO multirail (sync_stages kept, so --sync-stages still
+    /// gates the chain). Everything else keeps its verdict -- a
+    /// same-named sender or receiver without the internal prim_flop /
+    /// prim_flop_2sync structure, a width mismatch, and every
+    /// unsynchronized capture of the sender output (direct, through a
+    /// combinational decode, or through a prim_lc_sync with its flops
+    /// parameterized out) -- and the encoding values, the quasi-static
+    /// sender, and the fail-safe receiver decode stay unverified. Runs
+    /// late so every other phase still sees the original verdict.
+    void recognizeLcMultirailSync();
+
+    /// Post-processing: a wide-bus Ac_cdc04 CAUTION on one leg of an
+    /// alert differential pair -- the 2-bit prim_generic_flop inside a
+    /// prim_alert_sender (alert pair) or prim_alert_receiver (ping/ack
+    /// pair), captured one bit at a time by the prim_flop inside
+    /// prim_flop_2sync inside prim_diff_decode inside the opposite
+    /// primitive, with the sibling leg captured by the same decoder
+    /// instance -- is the differential transfer those primitives are
+    /// built for: both legs flip together and prim_diff_decode's skew
+    /// FSM tolerates them resolving one cycle apart, raising sigint
+    /// only on a persistent inconsistent pair. It becomes INFO
+    /// diff_pair (sync_stages kept, so --sync-stages still gates the
+    /// chain). Everything else keeps its verdict -- a same-named
+    /// sender without the internal prim_generic_flop, a plain split
+    /// capture with no prim_diff_decode, a single leg reaching the
+    /// decoder, logic in front of a leg, and every unsynchronized
+    /// capture -- and the encoding values, the leg skew staying below
+    /// the shortest clock period, and the handshake protocol stay
+    /// unverified. Runs late so every other phase still sees the
+    /// original verdict.
+    void recognizeAlertDiffPairSync();
+
     /// Post-processing: detect handshake (req/ack) synchronizer pattern
     void detectHandshakePattern();
 

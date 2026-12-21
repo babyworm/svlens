@@ -178,6 +178,8 @@ run in_sdc_all 255 all "${F13[@]}" -o "$W/in" --cdc-sdc /nonexistent/c.sdc
 all_error in_sdc_all "--cdc-sdc '/nonexistent/c.sdc': cannot open file"
 run in_dwaiver 255 all "${F13[@]}" -o "$W/in" --cdc-waiver /nonexistent/w.yaml
 all_error in_dwaiver "--cdc-waiver '/nonexistent/w.yaml'"
+run in_declare 255 all "${F13[@]}" -o "$W/in" --cdc-declare /nonexistent/d.yaml
+all_error in_declare "--cdc-declare '/nonexistent/d.yaml': cannot open file"
 run in_clock 255 all "${F13[@]}" -o "$W/in" --cdc-clock-yaml /nonexistent/c.yaml
 all_error in_clock "--cdc-clock-yaml '/nonexistent/c.yaml'"
 # A conn waiver file given to cdc says where it belongs; nothing is written.
@@ -205,9 +207,17 @@ run un_format 255 all "${MS[@]}" -o "$W/un" --format md
 all_error un_format "--conn-format, --cdc-format or --metrics-format"
 run un_waiver 255 all "${MS[@]}" -o "$W/un" --waiver tests/test_waivers.yaml
 all_error un_waiver "--conn-waiver or --cdc-waiver"
+run un_declare 255 all "${MS[@]}" -o "$W/un" --declare tests/test_waivers.yaml
+all_error un_declare "'--declare' is a cdc option; in 'svlens all' write it as --cdc-declare"
 run un_expect 255 all "${MS[@]}" -o "$W/un" --expect tests/expected_conn.yaml
 all_error un_expect "write it as --conn-expect"
 absent "$W/un"
+
+printf 'declarations:\n  - id: DECL-ALL\n    kind: quasi-static\n    signal: "missing_sync.q_a"\n    reason: "held stable while captured"\n' >"$W/declare_all.yaml"
+run declare_all 0 all "${MS[@]}" -o "$W/decl_all" --cdc-format json --cdc-declare "$W/declare_all.yaml"
+grep -Fq '"declaration": {"id": "DECL-ALL", "kind": "quasi-static"' "$W/decl_all/cdc/cdc_report.json" ||
+    fail "declare_all: declaration missing from cdc report"
+summary "$W/decl_all/svlens_summary.json" 'd["cdc_exit_code"] == 0'
 
 # --- all-09 / rs-14: reports{} lists only JSON this run wrote
 run md_fmt 1 all "${MS[@]}" -o "$W/stale" --conn-format md --cdc-format md

@@ -83,6 +83,28 @@ struct FullPipeline {
     }
 };
 
+TEST_CASE("CDC Ac_cdc06: reset chains need matching reset values and unconditional stages", "[cdc][cdc06][reset]") {
+    auto check = [](const std::string& reset, const std::string& running) {
+        INFO(reset);
+        INFO(running);
+        auto compiled = testutils::cdc::compileInlineSV("module chain(input logic clk_a, clk_b, d, en, output logic q);"
+                                                        "logic rst_n, s; always_ff @(posedge clk_a) rst_n <= d;"
+                                                        "always_ff @(posedge clk_b or negedge rst_n)"
+                                                        " if (!rst_n) begin s <= 1'b0; q <= " +
+                                                            reset + "; end else begin " + running + " end endmodule",
+                                                        "chain");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        CHECK(std::ranges::count_if(pipeline.crossings, [](const auto& c) {
+                  return c.rule == "Ac_cdc06" && c.category == ViolationCategory::Violation;
+              }) == 2);
+    };
+    check("1'b1", "s <= 1'b1; q <= s;");
+    check("1'b0", "if (en) s <= 1'b1; else s <= 1'b0; q <= s;");
+    check("1'b0", "s <= 1'b1; if (en) q <= s; else q <= 1'b1;");
+}
+
 TEST_CASE("CDC Ac_cdc06: exact registered reset source in another domain is reported", "[cdc][cdc06][reset]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module exact_reset_source(input logic clk_a, clk_b, rst_n, d_i, output logic q_o);
@@ -649,8 +671,8 @@ TEST_CASE("CDC Ac_cdc06: single-statement always_comb reset inversion is traced"
         if (crossing.rule == "Ac_cdc06" && crossing.source_signal == "procedural_inverted_reset.reset_q" &&
             crossing.dest_signal == "procedural_inverted_reset.q_o") {
             found = true;
-            CHECK(crossing.recommendation.find("verify") != std::string::npos);
-            CHECK(crossing.recommendation.find("without reset synchronizer") == std::string::npos);
+            CHECK(crossing.category == ViolationCategory::Violation);
+            CHECK(crossing.recommendation.find("without a destination-domain") != std::string::npos);
         }
     }
     CHECK(found);
@@ -1127,8 +1149,72 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
     CHECK(crossing.recommendation.find("[Ac_cdc02, Ac_glitch01]") != std::string::npos);
 }
 
-TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync",
-          "[cdc][sync][pulse]") {
+TEST_CASE("CDC SyncVerifier: comb logic on a related-clock CAUTION keeps Ac_cdc01",
+          "[cdc][sync][comb_guard][related]") {
+    // A divided-clock transfer with combinational logic and no
+    // synchronizer is a related-clock finding (Ac_cdc01 CAUTION), not
+    // "logic before sync FF" (Ac_cdc02): there is no sync FF, and the
+    // relabel hid the clock relationship plus detector hints such as
+    // Ac_cdc08. The logic is named in the recommendation instead, and
+    // the category does not move.
+    ClockDatabase db;
+    auto makeDomain = [&db](const std::string& name) {
+        auto source = std::make_unique<ClockSource>();
+        source->name = name;
+        source->origin_signal = name;
+        return db.findOrCreateDomain(db.addSource(std::move(source)), Edge::Posedge);
+    };
+    auto* sourceDomain = makeDomain("clk_div4");
+    auto* destDomain = makeDomain("clk_div2");
+
+    std::vector<std::unique_ptr<FFNode>> nodes;
+    auto launch = std::make_unique<FFNode>();
+    launch->hier_path = "top.q_a";
+    launch->domain = sourceDomain;
+    nodes.push_back(std::move(launch));
+    auto capture = std::make_unique<FFNode>();
+    capture->hier_path = "top.q_o";
+    capture->domain = destDomain;
+    nodes.push_back(std::move(capture));
+
+    std::vector<FFEdge> edges(1);
+    edges[0].source = nodes[0].get();
+    edges[0].dest = nodes[1].get();
+    edges[0].has_comb_logic = true;
+    edges[0].operation = "&";
+
+    CrossingReport report;
+    report.id = "CAUTION-1";
+    report.category = ViolationCategory::Caution;
+    report.severity = Severity::Medium;
+    report.source_signal = "top.q_a";
+    report.dest_signal = "top.q_o";
+    report.source_domain = sourceDomain;
+    report.dest_domain = destDomain;
+    report.rule = "Ac_cdc01";
+    report.relationship = "divided";
+    report.recommendation = "[Ac_cdc01] Verify timing constraints for related-clock crossing. "
+                            "[Ac_cdc08] Fast-to-slow related-clock transfer";
+    std::vector<CrossingReport> crossings{report};
+
+    SyncVerifier verifier(crossings, nodes, edges, &db);
+    verifier.analyze();
+
+    const auto it = std::find_if(crossings.begin(), crossings.end(), [](const CrossingReport& c) {
+        return c.source_signal == "top.q_a" && c.dest_signal == "top.q_o";
+    });
+    REQUIRE(it != crossings.end());
+    const auto& crossing = *it;
+    CHECK(crossing.category == ViolationCategory::Caution);
+    CHECK(crossing.sync_type == SyncType::None);
+    CHECK(crossing.rule == "Ac_cdc01");
+    CHECK(crossing.recommendation.starts_with("[Ac_cdc01]"));
+    CHECK(crossing.recommendation.find("[Ac_cdc08]") != std::string::npos);
+    CHECK(crossing.recommendation.find("combinational logic also feeds") != std::string::npos);
+    CHECK(crossing.recommendation.find("before sync FF") == std::string::npos);
+}
+
+TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync", "[cdc][sync][pulse]") {
     // Lock the same-instance baseline: toggle in src domain → 2-FF
     // sync in dst domain → XOR(synced, synced_d1) → registered
     // output FF. The XOR + delayed copy is the textbook pulse sync
@@ -1944,7 +2030,8 @@ TEST_CASE("CDC SyncVerifier: handshake names cannot hide fanout or unrelated cha
         } else {
             CHECK(crossing.sync_type == SyncType::TwoFF);
             if (crossing.source_signal == "pairs.frequency") {
-                CHECK(crossing.category == ViolationCategory::Caution);
+                // First-stage fanout gates like a one-stage synchronizer.
+                CHECK(crossing.category == ViolationCategory::Violation);
                 CHECK(crossing.rule == "Ac_cdc05");
             }
         }
@@ -1966,5 +2053,367 @@ TEST_CASE("CDC SyncVerifier: a bus name does not establish a handshake", "[cdc][
         REQUIRE(pipeline.crossings.size() == 1);
         CHECK(pipeline.crossings[0].category == ViolationCategory::Caution);
         CHECK(pipeline.crossings[0].rule == "Ac_cdc04");
+    }
+}
+
+namespace {
+
+// A mini async FIFO in a submodule: storage memory plus gray pointers
+// synchronized both ways. `pointerKind` selects the crossing pointers:
+// "function" (gray conversion through a function, prim_fifo_async
+// style), "reflected" (prim_fifo_async's dec2gray body: locals, a
+// ternary, bit-select and compound assignments), "fake" (a function
+// named dec2gray that returns its input), "global" (a conversion
+// function that also reads a module signal), "binary" (binary
+// pointers cross), "oneway" (read pointer never synchronized back),
+// "proven" (registered (next>>1)^next conversion loaded in step with
+// the counter, fixture-50 style).
+std::string asyncFifoDesign(const std::string& pointerKind) {
+    const bool binary = pointerKind == "binary";
+    const bool oneway = pointerKind == "oneway";
+    const bool proven = pointerKind == "proven";
+    const std::string wsrc = binary ? "fifo_wptr_q" : "fifo_wptr_gray_q ";
+    const std::string rsrc = binary ? "fifo_rptr_q" : "fifo_rptr_gray_q ";
+    std::string function =
+        "function automatic logic [2:0] dec2gray(input logic [2:0] v); return (v >> 1) ^ v; endfunction ";
+    if (pointerKind == "reflected")
+        function = "function automatic logic [2:0] dec2gray(input logic [2:0] decval);"
+                   " logic [2:0] decval_sub; logic [2:0] decval_in; logic unused_msb;"
+                   " decval_sub = 3'd4 - {1'b0, decval[1:0]} - 1'b1;"
+                   " decval_in = decval[2] ? decval_sub : decval;"
+                   " unused_msb = decval_in[2]; decval_in[2] = 1'b0;"
+                   " dec2gray = decval_in; dec2gray ^= (decval_in >> 1);"
+                   " dec2gray[2] = decval[2]; endfunction ";
+    else if (pointerKind == "packed")
+        // v[0] is the full binary word. The transition from 1 to 2 changes two bits.
+        function = "function automatic logic [2:0] dec2gray(input logic [0:0][2:0] v); return v[0]; endfunction ";
+    else if (pointerKind == "fake")
+        function = "function automatic logic [2:0] dec2gray(input logic [2:0] v); return v; endfunction ";
+    else if (pointerKind == "global")
+        function = "logic [2:0] gray_mask_q;"
+                   "function automatic logic [2:0] dec2gray(input logic [2:0] v);"
+                   " return ((v >> 1) ^ v) ^ gray_mask_q; endfunction ";
+    std::string code = "module fifo_mini(input logic clk_wr_i, clk_rd_i, rst_ni, wvalid_i, rready_i,"
+                       " input logic [7:0] wdata_i, output logic [7:0] rdata_o, output logic rvalid_o);" +
+                       function +
+                       "logic [2:0] fifo_wptr_q, fifo_rptr_q;"
+                       "logic [7:0] storage [4]; ";
+    if (!binary)
+        code += "logic [2:0] fifo_wptr_gray_q, fifo_rptr_gray_q; ";
+    if (proven)
+        code += "logic [2:0] wbin_next, rbin_next;"
+                "assign wbin_next = fifo_wptr_q + {2'b00, wvalid_i};"
+                "assign rbin_next = fifo_rptr_q + {2'b00, rready_i}; ";
+    auto pointerBlock = [&](const char* clk, const char* ptr, const char* gray, const char* en, const char* next) {
+        std::string block = std::string("always_ff @(posedge ") + clk +
+                            " or negedge rst_ni) begin"
+                            "  if (!rst_ni) begin " +
+                            ptr + " <= 3'h0; ";
+        if (proven)
+            block += std::string(gray) + " <= 3'h0; ";
+        block += "  end else ";
+        if (proven) {
+            block += std::string("begin ") + ptr + " <= " + next + "; " + gray + " <= ((" + next + " >> 1) ^ " + next +
+                     "); end ";
+        } else {
+            block += std::string("if (") + en + ") " + ptr + " <= " + ptr + " + 3'h1; ";
+        }
+        block += " end ";
+        if (!binary && !proven) {
+            // prim_fifo_async keeps the gray pointer in its own always
+            // block under the same enable as the binary counter.
+            block += std::string("always_ff @(posedge ") + clk + " or negedge rst_ni) begin" + "  if (!rst_ni) " +
+                     gray + " <= 3'h0;" + "  else if (" + en + ") " + gray + " <= dec2gray(" + ptr + " + 3'h1); end ";
+        }
+        return block;
+    };
+    code += pointerBlock("clk_wr_i", "fifo_wptr_q", "fifo_wptr_gray_q", "wvalid_i", "wbin_next ");
+    code += pointerBlock("clk_rd_i", "fifo_rptr_q", "fifo_rptr_gray_q", "rready_i", "rbin_next ");
+    code += "logic [2:0] fifo_wptr_sync1, fifo_wptr_sync2;"
+            "always_ff @(posedge clk_rd_i or negedge rst_ni) begin"
+            "  if (!rst_ni) begin fifo_wptr_sync1 <= 3'h0; fifo_wptr_sync2 <= 3'h0; end"
+            "  else begin fifo_wptr_sync1 <= " +
+            wsrc +
+            "; fifo_wptr_sync2 <= fifo_wptr_sync1; end "
+            "end ";
+    if (!oneway)
+        code += "logic [2:0] fifo_rptr_sync1, fifo_rptr_sync2;"
+                "always_ff @(posedge clk_wr_i or negedge rst_ni) begin"
+                "  if (!rst_ni) begin fifo_rptr_sync1 <= 3'h0; fifo_rptr_sync2 <= 3'h0; end"
+                "  else begin fifo_rptr_sync1 <= " +
+                rsrc +
+                "; fifo_rptr_sync2 <= fifo_rptr_sync1; end "
+                "end ";
+    if (pointerKind == "global")
+        code += "always_ff @(posedge clk_wr_i or negedge rst_ni)"
+                " if (!rst_ni) gray_mask_q <= 3'h0; else gray_mask_q <= gray_mask_q + 3'h1; ";
+    code += "always_ff @(posedge clk_wr_i) if (wvalid_i) storage[fifo_wptr_q[1:0]] <= wdata_i;"
+            "assign rdata_o = storage[fifo_rptr_q[1:0]];"
+            "assign rvalid_o = (fifo_wptr_sync2 != " +
+            rsrc +
+            ");"
+            "endmodule "
+            "module fifo_top(input logic clk_wr_i, clk_rd_i, clk_c_i, rst_ni, wvalid_i, rready_i,"
+            " input logic [7:0] wdata_i, output logic [7:0] q_o, output logic [7:0] q_c_o);"
+            "logic [7:0] rdata; logic rvalid;"
+            "fifo_mini u_fifo(.clk_wr_i(clk_wr_i), .clk_rd_i(clk_rd_i), .rst_ni(rst_ni),"
+            " .wvalid_i(wvalid_i), .rready_i(rready_i), .wdata_i(wdata_i),"
+            " .rdata_o(rdata), .rvalid_o(rvalid));"
+            "always_ff @(posedge clk_rd_i or negedge rst_ni)"
+            "  if (!rst_ni) q_o <= 8'h0; else if (rvalid) q_o <= rdata;"
+            "always_ff @(posedge clk_c_i or negedge rst_ni)"
+            "  if (!rst_ni) q_c_o <= 8'h0; else q_c_o <= rdata;"
+            "endmodule ";
+    return code;
+}
+
+} // namespace
+
+TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep verdicts", "[cdc][fifo][structure]") {
+    auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign("function"), "fifo_top");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    int storage = 0, writePtr = 0, readPtr = 0;
+    for (const auto& c : pipeline.crossings) {
+        if (!c.fifo_structure)
+            continue;
+        CHECK(c.fifo_structure->instance_path == "fifo_top.u_fifo");
+        // The dec2gray function is followed and proven, not named.
+        CHECK(c.fifo_structure->gray_proven);
+        if (c.fifo_structure->role == "storage") {
+            ++storage;
+            CHECK(c.dest_signal == "fifo_top.q_o");
+            // The FIFO data path is INFO async_fifo, not a VIOLATION.
+            CHECK(c.category == ViolationCategory::Info);
+            CHECK(c.sync_type == SyncType::AsyncFIFO);
+            CHECK(c.rule == "Ac_cdc01");
+        } else if (c.fifo_structure->role == "write_pointer") {
+            ++writePtr;
+            // A proven gray pointer is a recognized synchronizer, not
+            // an Ac_cdc04 wide-bus CAUTION.
+            CHECK(c.category == ViolationCategory::Info);
+        } else if (c.fifo_structure->role == "read_pointer") {
+            ++readPtr;
+        }
+    }
+    CHECK(storage == 1);
+    CHECK(writePtr == 1);
+    CHECK(readPtr == 1);
+    // Capture in a third domain is not covered by the FIFO protocol:
+    // no annotation, and the VIOLATION stands.
+    for (const auto& c : pipeline.crossings)
+        if (c.dest_signal == "fifo_top.q_c_o") {
+            CHECK_FALSE(c.fifo_structure.has_value());
+            CHECK(c.category == ViolationCategory::Violation);
+        }
+}
+
+TEST_CASE("CDC SyncVerifier: FIFO data needs an equivalent read clock", "[cdc][fifo][structure]") {
+    auto check = [](const std::string& capture, bool covered) {
+        INFO(capture);
+        auto design = asyncFifoDesign("function");
+        const std::string original = "always_ff @(posedge clk_c_i";
+        design.replace(design.find(original), original.size(), capture);
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        const auto it = std::ranges::find_if(pipeline.crossings, [](const auto& c) {
+            return c.source_signal == "fifo_top.u_fifo.storage" && c.dest_signal == "fifo_top.q_c_o";
+        });
+        REQUIRE(it != pipeline.crossings.end());
+        CHECK(it->fifo_structure.has_value() == covered);
+        CHECK(it->category == (covered ? ViolationCategory::Info : ViolationCategory::Violation));
+    };
+    check("always_ff @(negedge clk_rd_i", false);
+    check("logic clk_div; always_ff @(posedge clk_rd_i) clk_div <= ~clk_div; always_ff @(posedge clk_div", false);
+    check("logic held, clk_g; always_latch if (!clk_rd_i) held = rready_i;"
+          "assign clk_g = clk_rd_i & held; always_ff @(posedge clk_g",
+          true);
+}
+
+TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO", "[cdc][fifo][structure]") {
+    for (const std::string kind : {"binary", "named_binary", "oneway"}) {
+        INFO(kind);
+        auto design = asyncFifoDesign(kind == "named_binary" ? "binary" : kind);
+        if (kind == "named_binary") {
+            // A misleading name must not override a known binary increment.
+            for (size_t pos = 0; (pos = design.find("ptr_q", pos)) != std::string::npos;)
+                design.replace(pos, 5, "ptr_gray_q");
+        }
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        for (const auto& c : pipeline.crossings) {
+            CHECK_FALSE(c.fifo_structure.has_value());
+            if (c.source_signal == "fifo_top.u_fifo.storage")
+                CHECK(c.category == ViolationCategory::Violation);
+        }
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: structurally proven gray pointers record proven evidence", "[cdc][fifo][structure]") {
+    // The standard expression, a plain dec2gray function and
+    // prim_fifo_async's reflected dec2gray body all prove.
+    for (const std::string kind : {"proven", "function", "reflected"}) {
+        INFO(kind);
+        auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        int annotated = 0;
+        for (const auto& c : pipeline.crossings) {
+            if (!c.fifo_structure)
+                continue;
+            ++annotated;
+            CHECK(c.fifo_structure->gray_proven);
+            CHECK(c.category == ViolationCategory::Info);
+        }
+        CHECK(annotated == 3);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: an unproven dec2gray keeps named evidence", "[cdc][fifo][structure]") {
+    // A function named dec2gray that returns its input is a binary
+    // pointer in gray clothing, and one that reads a module signal is
+    // not a pure conversion: neither proves. The FIFO structure plus
+    // the gray-pointer names still recognize the storage path with
+    // named evidence (fixture 99 pins the pointer Ac_cdc04 CAUTIONs
+    // where the pointer bits reconverge downstream).
+    for (const std::string kind : {"fake", "global", "packed"}) {
+        INFO(kind);
+        auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        int annotated = 0;
+        for (const auto& c : pipeline.crossings) {
+            if (!c.fifo_structure)
+                continue;
+            ++annotated;
+            CHECK_FALSE(c.fifo_structure->gray_proven);
+            CHECK(c.category != ViolationCategory::Violation);
+        }
+        CHECK(annotated == 3);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: depth-2 concatenation conversion proves gray", "[cdc][fifo][structure]") {
+    // prim_fifo_async's Depth == 2 form: {ptr[MSB], ^ptr} through a
+    // next-value net. A 2-bit pointer crossing on a 2-FF chain is a
+    // recognized gray synchronizer, not an Ac_cdc04 wide bus.
+    auto compiled = testutils::cdc::compileInlineSV(
+        "module concat_gray(input logic clk_a, clk_b, rst_ni, en, output logic [1:0] q);"
+        "logic [1:0] ptr_q, ptr_d, gray_q, gray_d, sync1, sync2;"
+        "assign ptr_d = ptr_q + {1'b0, en};"
+        "assign gray_d = {ptr_d[1], ^ptr_d};"
+        "always_ff @(posedge clk_a or negedge rst_ni)"
+        " if (!rst_ni) begin ptr_q <= 2'h0; gray_q <= 2'h0; end"
+        " else begin ptr_q <= ptr_d; gray_q <= gray_d; end "
+        "always_ff @(posedge clk_b or negedge rst_ni)"
+        " if (!rst_ni) begin sync1 <= 2'h0; sync2 <= 2'h0; end"
+        " else begin sync1 <= gray_q; sync2 <= sync1; end "
+        "assign q = sync2; endmodule",
+        "concat_gray");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 1);
+    CHECK(pipeline.crossings[0].category == ViolationCategory::Info);
+    CHECK(pipeline.crossings[0].rule != "Ac_cdc04");
+}
+
+TEST_CASE("CDC SyncVerifier: depth-1 async FIFO toggle pointers are recognized", "[cdc][fifo][structure]") {
+    // prim_fifo_async at Depth == 1: a one-entry storage memory
+    // written through a constant index and 1-bit toggle pointers
+    // (gray_d = ptr_d) synchronized in both directions. A plain
+    // register of the same width, or a missing sync direction, is
+    // not recognized and the storage crossing stays a VIOLATION.
+    auto design = [](bool arrayStorage, bool syncBack) {
+        std::string code =
+            "module fifo1_mini(input logic clk_wr_i, clk_rd_i, rst_ni, wvalid_i, rready_i,"
+            " input logic [7:0] wdata_i, output logic [7:0] rdata_o, output logic rvalid_o);"
+            "logic fifo_wptr_q, fifo_rptr_q, fifo_wptr_gray_q, fifo_rptr_gray_q;"
+            "logic fifo_wptr_d, fifo_rptr_d, fifo_wptr_gray_d, fifo_rptr_gray_d;"
+            "assign fifo_wptr_d = fifo_wptr_q + 1'b1;"
+            "assign fifo_rptr_d = fifo_rptr_q + 1'b1;"
+            "assign fifo_wptr_gray_d = fifo_wptr_d;"
+            "assign fifo_rptr_gray_d = fifo_rptr_d;"
+            "always_ff @(posedge clk_wr_i or negedge rst_ni)"
+            " if (!rst_ni) fifo_wptr_q <= 1'b0; else if (wvalid_i) fifo_wptr_q <= fifo_wptr_d;"
+            "always_ff @(posedge clk_wr_i or negedge rst_ni)"
+            " if (!rst_ni) fifo_wptr_gray_q <= 1'b0; else if (wvalid_i) fifo_wptr_gray_q <= fifo_wptr_gray_d;"
+            "always_ff @(posedge clk_rd_i or negedge rst_ni)"
+            " if (!rst_ni) fifo_rptr_q <= 1'b0; else if (rready_i) fifo_rptr_q <= fifo_rptr_d;"
+            "always_ff @(posedge clk_rd_i or negedge rst_ni)"
+            " if (!rst_ni) fifo_rptr_gray_q <= 1'b0; else if (rready_i) fifo_rptr_gray_q <= fifo_rptr_gray_d;"
+            "logic fifo_wptr_sync1, fifo_wptr_sync2;"
+            "always_ff @(posedge clk_rd_i or negedge rst_ni)"
+            " if (!rst_ni) begin fifo_wptr_sync1 <= 1'b0; fifo_wptr_sync2 <= 1'b0; end"
+            " else begin fifo_wptr_sync1 <= fifo_wptr_gray_q; fifo_wptr_sync2 <= fifo_wptr_sync1; end ";
+        if (syncBack)
+            code += "logic fifo_rptr_sync1, fifo_rptr_sync2;"
+                    "always_ff @(posedge clk_wr_i or negedge rst_ni)"
+                    " if (!rst_ni) begin fifo_rptr_sync1 <= 1'b0; fifo_rptr_sync2 <= 1'b0; end"
+                    " else begin fifo_rptr_sync1 <= fifo_rptr_gray_q; fifo_rptr_sync2 <= fifo_rptr_sync1; end ";
+        if (arrayStorage)
+            code += "logic [7:0] storage [1];"
+                    "always_ff @(posedge clk_wr_i) if (wvalid_i) storage[0] <= wdata_i;"
+                    "assign rdata_o = storage[0];";
+        else
+            code += "logic [7:0] storage;"
+                    "always_ff @(posedge clk_wr_i) if (wvalid_i) storage <= wdata_i;"
+                    "assign rdata_o = storage;";
+        code += "assign rvalid_o = (fifo_wptr_sync2 != fifo_rptr_gray_q);"
+                "endmodule "
+                "module fifo1_top(input logic clk_wr_i, clk_rd_i, clk_c_i, rst_ni, wvalid_i, rready_i,"
+                " input logic [7:0] wdata_i, output logic [7:0] q_o, output logic [7:0] q_c_o);"
+                "logic [7:0] rdata; logic rvalid;"
+                "fifo1_mini u_fifo(.clk_wr_i(clk_wr_i), .clk_rd_i(clk_rd_i), .rst_ni(rst_ni),"
+                " .wvalid_i(wvalid_i), .rready_i(rready_i), .wdata_i(wdata_i),"
+                " .rdata_o(rdata), .rvalid_o(rvalid));"
+                "always_ff @(posedge clk_rd_i or negedge rst_ni)"
+                " if (!rst_ni) q_o <= 8'h0; else if (rvalid) q_o <= rdata;"
+                "always_ff @(posedge clk_c_i or negedge rst_ni)"
+                " if (!rst_ni) q_c_o <= 8'h0; else q_c_o <= rdata;"
+                "endmodule ";
+        return code;
+    };
+    {
+        auto compiled = testutils::cdc::compileInlineSV(design(true, true), "fifo1_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        int annotated = 0;
+        for (const auto& c : pipeline.crossings) {
+            if (!c.fifo_structure)
+                continue;
+            ++annotated;
+            CHECK(c.fifo_structure->gray_proven);
+            if (c.fifo_structure->role == "storage") {
+                CHECK(c.dest_signal == "fifo1_top.q_o");
+                CHECK(c.category == ViolationCategory::Info);
+                CHECK(c.sync_type == SyncType::AsyncFIFO);
+            }
+        }
+        CHECK(annotated == 3);
+        for (const auto& c : pipeline.crossings)
+            if (c.dest_signal == "fifo1_top.q_c_o") {
+                CHECK_FALSE(c.fifo_structure.has_value());
+                CHECK(c.category == ViolationCategory::Violation);
+            }
+    }
+    for (const auto& [arrayStorage, syncBack] : {std::pair{false, true}, std::pair{true, false}}) {
+        auto compiled = testutils::cdc::compileInlineSV(design(arrayStorage, syncBack), "fifo1_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        for (const auto& c : pipeline.crossings) {
+            CHECK_FALSE(c.fifo_structure.has_value());
+            if (c.dest_signal == "fifo1_top.q_o")
+                CHECK(c.category == ViolationCategory::Violation);
+        }
     }
 }

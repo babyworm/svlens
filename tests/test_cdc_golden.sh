@@ -21,9 +21,12 @@ check_fixture() {
     local out="$OUTDIR/${name}"
 
     local expected_violations
+    local expected_cautions
     local expected_infos
     local expected_crossings
     expected_violations="$(grep -o '"expected_violations":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
+    # Optional: goldens that pin the caution count (e.g. Ac_cdc04 pairs).
+    expected_cautions="$(grep -o '"expected_cautions":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+' || true)"
     expected_infos="$(grep -o '"expected_infos":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
     expected_crossings="$(grep -o '"expected_crossings":[[:space:]]*[0-9]\+' "$golden" | grep -o '[0-9]\+')"
 
@@ -73,14 +76,20 @@ check_fixture() {
     fi
 
     local actual_violations
+    local actual_cautions
     local actual_infos
     local actual_crossings
     actual_violations="$(grep -o '"violations":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
+    actual_cautions="$(grep -o '"cautions":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
     actual_infos="$(grep -o '"info":[[:space:]]*[0-9]\+' "$out/cdc_report.json" | head -1 | grep -o '[0-9]\+')"
     actual_crossings="$(grep -c '"id":' "$out/cdc_report.json" || true)"
 
     if [ "$actual_violations" -ne "$expected_violations" ]; then
         echo "FAIL: ${name} expected violations ${expected_violations}, got ${actual_violations}"
+        exit 1
+    fi
+    if [ -n "$expected_cautions" ] && [ "$actual_cautions" -ne "$expected_cautions" ]; then
+        echo "FAIL: ${name} expected cautions ${expected_cautions}, got ${actual_cautions}"
         exit 1
     fi
     if [ "$actual_infos" -ne "$expected_infos" ]; then
@@ -146,8 +155,44 @@ check_fixture() {
                 exit 1
             fi
         done < <(grep -o '"expected_sva_text":[[:space:]]*\[[^]]*\]' "$golden" |
-            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' || true)
+            grep -o '"\([^"\\]\|\\.\)*"' | tail -n +2 | sed 's/^"//; s/"$//; s/\\"/"/g; s/\\\\/\\/g' || true)
     fi
+
+    # Optional "expected_rules": [...] lists every crossing's rule in
+    # report order ([] pins "no crossing"), so a rule relabel is a
+    # deliberate golden update. Hints that ride in the recommendation
+    # instead of the rule field (Ac_cdc08) use
+    # "expected_recommendation_contains" / "_absent": fixed strings that
+    # must / must not appear in the report.
+    if grep -q '"expected_rules"' "$golden"; then
+        local expected_rules
+        local actual_rules
+        expected_rules="$(grep -o '"expected_rules":[[:space:]]*\[[^]]*\]' "$golden" |
+            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' | tr '\n' ' ' || true)"
+        actual_rules="$(grep -o '"rule": "[^"]*"' "$out/cdc_report.json" |
+            sed 's/.*: "//; s/"$//' | tr '\n' ' ' || true)"
+        if [ "$actual_rules" != "$expected_rules" ]; then
+            echo "FAIL: ${name} expected rule(s) '${expected_rules}', got '${actual_rules}'"
+            exit 1
+        fi
+    fi
+    local text
+    while IFS= read -r text; do
+        [ -z "$text" ] && continue
+        if ! grep -qF -- "$text" "$out/cdc_report.json"; then
+            echo "FAIL: ${name} report lacks '${text}'"
+            exit 1
+        fi
+    done < <(grep -o '"expected_recommendation_contains":[[:space:]]*\[[^]]*\]' "$golden" |
+        grep -o '"\([^"\\]\|\\.\)*"' | tail -n +2 | sed 's/^"//; s/"$//; s/\\"/"/g; s/\\\\/\\/g' || true)
+    while IFS= read -r text; do
+        [ -z "$text" ] && continue
+        if grep -qF -- "$text" "$out/cdc_report.json"; then
+            echo "FAIL: ${name} report must not contain '${text}'"
+            exit 1
+        fi
+    done < <(grep -o '"expected_recommendation_absent":[[:space:]]*\[[^]]*\]' "$golden" |
+        grep -o '"\([^"\\]\|\\.\)*"' | tail -n +2 | sed 's/^"//; s/"$//; s/\\"/"/g; s/\\\\/\\/g' || true)
 
     echo "PASS: ${name}"
 }
@@ -235,5 +280,62 @@ check_fixture "72_neg_generate_loop_same_names" "generate_loop_same_names"
 check_fixture "73_generate_loop_same_names_xdom" "generate_loop_same_names_xdom"
 check_fixture "74_generate_written_var_xdom" "generate_written_var_xdom"
 check_fixture "75_generate_self_written_var_xdom" "generate_self_written_var_xdom"
+check_fixture "76_unproven_gray_bus_caution" "unproven_gray_bus_caution"
+check_fixture "77_deep_hierarchy_missing_sync" "deep_hierarchy_missing_sync"
+check_fixture "78_deep_hierarchy_two_ff_sync" "deep_hierarchy_two_ff_sync"
+check_fixture "79_comb_output_fanout" "comb_output_fanout"
+check_fixture "80_neg_async_assert_reset_sync" "neg_async_assert_reset_sync"
+check_fixture "81_ac_cdc07_nonpow2_fifo" "ac_cdc07_nonpow2_fifo"
+check_fixture "82_neg_ac_cdc07_pow2_fifo" "neg_ac_cdc07_pow2_fifo"
+check_fixture "83_ac_cdc08_fast_to_slow" "ac_cdc08_fast_to_slow"
+check_fixture "84_neg_ac_cdc08_slow_to_fast" "neg_ac_cdc08_slow_to_fast"
+check_fixture "85_ac_cdc09_clock_as_data" "ac_cdc09_clock_as_data"
+check_fixture "86_neg_ac_cdc09_data_sampled" "neg_ac_cdc09_data_sampled"
+check_fixture "87_ac_cdc10_data_as_clock" "ac_cdc10_data_as_clock"
+check_fixture "88_neg_ac_cdc10_declared_generated" "neg_ac_cdc10_declared_generated"
+check_fixture "89_ac_cdc12_quasi_static_cfg" "ac_cdc12_quasi_static_cfg"
+check_fixture "90_neg_ac_cdc12_dynamic_data" "neg_ac_cdc12_dynamic_data"
+check_fixture "91_declared_gated_clock_copy" "declared_gated_clock_copy"
+check_fixture "92_neg_declared_divided_clock" "neg_declared_divided_clock"
+check_fixture "93_related_clock_comb_logic" "related_clock_comb_logic"
+check_fixture "94_comb_before_sync_rule" "comb_before_sync_rule"
+check_fixture "95_multicycle_missing_sync" "multicycle_missing_sync"
+check_fixture "96_neg_multicycle_pin_selector" "neg_multicycle_pin_selector"
+check_fixture "97_async_fifo_storage_downstream" "async_fifo_storage_downstream"
+check_fixture "98_neg_async_fifo_binary_ptr" "neg_async_fifo_binary_ptr"
+check_fixture "99_neg_async_fifo_fake_gray_function" "async_fifo_fake_gray_function"
+check_fixture "100_async_fifo_depth1" "async_fifo_depth1"
+check_fixture "101_neg_ac_cdc03_async_launch_domains" "neg_ac_cdc03_async_launch_domains"
+check_fixture "102_ac_cdc03_same_launch_domain" "ac_cdc03_same_launch_domain"
+check_fixture "103_register_bank_crossings" "regbank_top"
+check_fixture "104_reqack_downstream_control" "reqack_downstream_control"
+check_fixture "105_neg_reqack_no_sync" "neg_reqack_no_sync"
+check_fixture "106_neg_reqack_third_domain" "neg_reqack_third_domain"
+check_fixture "107_lc_multirail_sync" "lc_multirail_sync"
+check_fixture "108_neg_lc_direct_capture" "neg_lc_direct_capture"
+check_fixture "109_neg_lc_fake_sender" "neg_lc_fake_sender"
+check_fixture "110_neg_lc_fake_sync" "neg_lc_fake_sync"
+check_fixture "111_neg_otp_hwcfg_direct_capture" "neg_otp_hwcfg_direct_capture"
+check_fixture "112_neg_intr_plic_gateway_capture" "neg_intr_plic_gateway_capture"
+check_fixture "113_neg_intr_direct_core_capture" "neg_intr_direct_core_capture"
+check_fixture "114_divided_clock_structural" "divided_clock_structural"
+check_fixture "115_neg_async_sw_reg_direct_capture" "neg_async_sw_reg_direct_capture"
+check_fixture "116_neg_fake_clock_div" "neg_fake_clock_div"
+check_fixture "117_alert_diff_pair_sync" "alert_diff_pair_sync"
+check_fixture "118_neg_alert_fake_sender" "neg_alert_fake_sender"
+check_fixture "119_neg_alert_plain_split_capture" "neg_alert_plain_split_capture"
+check_fixture "120_neg_alert_one_leg_decode" "neg_alert_one_leg_decode"
+check_fixture "121_declared_lc_quasi_static" "neg_lc_direct_capture"
+check_fixture "122_declared_otp_hwcfg_quasi_static" "neg_otp_hwcfg_direct_capture"
+check_fixture "123_declared_intr_plic_async_input" "neg_intr_plic_gateway_capture"
+check_fixture "124_declared_intr_direct_async_input" "neg_intr_direct_core_capture"
+check_fixture "125_declared_async_sw_reg_quasi_static" "neg_async_sw_reg_direct_capture"
+check_fixture "126_neg_reset_sync_opposite_polarity" "neg_reset_sync_opposite_polarity"
+check_fixture "127_neg_reconvergence_beyond_exempt_join" "neg_reconvergence_beyond_exempt_join"
+check_fixture "128_neg_gray_shift_count_width" "neg_gray_shift_count_width"
+check_fixture "129_neg_gray_default_guard_labels" "neg_gray_default_guard_labels"
+check_fixture "130_neg_gray_custom_encoding_reset" "neg_gray_custom_encoding_reset"
+check_fixture "131_neg_gray_conversion_signedness_guard" "neg_gray_conversion_signedness_guard"
+check_fixture "132_generated_duty_cycle" "generated_duty_cycle"
 
 echo "=== All CDC golden tests passed ==="

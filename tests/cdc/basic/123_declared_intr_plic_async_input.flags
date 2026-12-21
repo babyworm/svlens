@@ -1,0 +1,2 @@
+-I tests/cdc/basic
+--declare tests/cdc/basic/123_declared_intr_plic_async_input.yaml

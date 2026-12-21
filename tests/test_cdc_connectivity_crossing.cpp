@@ -222,6 +222,63 @@ TEST_CASE("CDC CrossingDetector: declared max delay is context, not measured CDC
     CHECK(duplicateCrossings[0].sdc_max_delay_ambiguous);
 }
 
+TEST_CASE("CDC CrossingDetector: declared multicycle path is context, not CDC safety",
+          "[cdc][crossing][sdc][multicycle]") {
+    ClockDatabase db;
+    auto sourceA = std::make_unique<ClockSource>();
+    sourceA->name = "clk_a";
+    auto* clkA = db.addSource(std::move(sourceA));
+    auto sourceB = std::make_unique<ClockSource>();
+    sourceB->name = "clk_b";
+    auto* clkB = db.addSource(std::move(sourceB));
+    FFNode ffA;
+    ffA.hier_path = "top.q_a";
+    ffA.domain = db.findOrCreateDomain(clkA, Edge::Posedge);
+    FFNode ffB;
+    ffB.hier_path = "top.q_b";
+    ffB.domain = db.findOrCreateDomain(clkB, Edge::Posedge);
+    std::vector<FFEdge> edges{{&ffA, &ffB}, {&ffB, &ffA}};
+
+    // The normal setup+hold pair annotates the directed crossing and
+    // never downgrades it; the reverse direction is untouched.
+    CrossingDetector detector(edges, db);
+    detector.setMulticyclePaths({{2, "clk_a", "clk_b", false, false}, {1, "clk_a", "clk_b", true, false}});
+    detector.analyze();
+    const auto crossings = detector.getCrossings();
+    REQUIRE(crossings.size() == 2);
+    CHECK(crossings[0].category == ViolationCategory::Violation);
+    CHECK(crossings[0].sdc_multicycle_setup_cycles == 2);
+    CHECK(crossings[0].sdc_multicycle_hold_cycles == 1);
+    CHECK_FALSE(crossings[0].sdc_multicycle_ambiguous);
+    CHECK(crossings[0].rationale.find("multicycle") != std::string::npos);
+    CHECK(crossings[0].rationale.find("does not establish synchronization") != std::string::npos);
+    CHECK(crossings[1].category == ViolationCategory::Violation);
+    CHECK_FALSE(crossings[1].sdc_multicycle_setup_cycles);
+    CHECK_FALSE(crossings[1].sdc_multicycle_hold_cycles);
+
+    // Two setup declarations for one pair conflict: no count is selected.
+    CrossingDetector ambiguous(edges, db);
+    ambiguous.setMulticyclePaths({{2, "clk_a", "clk_b", false, false}, {3, "clk_a", "clk_b", false, false}});
+    ambiguous.analyze();
+    const auto ambiguousCrossings = ambiguous.getCrossings();
+    REQUIRE(ambiguousCrossings.size() == 2);
+    CHECK(ambiguousCrossings[0].category == ViolationCategory::Violation);
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_setup_cycles);
+    CHECK(ambiguousCrossings[0].sdc_multicycle_ambiguous);
+
+    // A clock name resolving to multiple sources is likewise ambiguous.
+    auto duplicateA = std::make_unique<ClockSource>();
+    duplicateA->name = "clk_a";
+    db.addSource(std::move(duplicateA));
+    CrossingDetector duplicateName(edges, db);
+    duplicateName.setMulticyclePaths({{2, "clk_a", "clk_b", false, false}});
+    duplicateName.analyze();
+    const auto duplicateCrossings = duplicateName.getCrossings();
+    REQUIRE(duplicateCrossings.size() == 2);
+    CHECK_FALSE(duplicateCrossings[0].sdc_multicycle_setup_cycles);
+    CHECK(duplicateCrossings[0].sdc_multicycle_ambiguous);
+}
+
 TEST_CASE("CDC CrossingDetector: exclusive clock groups require CDC mode review", "[cdc][crossing][sdc][exclusive]") {
     for (const auto kind :
          {DomainRelationship::Type::PhysicallyExclusive, DomainRelationship::Type::LogicallyExclusive}) {

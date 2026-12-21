@@ -1653,6 +1653,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     graph_.topModule = topModule_;
     activeDrives_.clear();
     guardedOutputs_.clear();
+    singleWireUses_.reset();
     drivenInputs_.clear();
     partialInputDrivers_.clear();
     netMap_.clear();
@@ -3665,11 +3666,47 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
         activeDrives_[symbol].push_back({low, high});
 }
 
+// An initialized wire can also have drivers on individual bits, through
+// ports, primitives or aliases. Require the read to be its sole use.
+bool ConnectionExtractor::isSingleUseDrivenWire(const slang::ast::Expression& rhs) {
+    using namespace slang::ast;
+    const auto* ref = rhs.as_if<NamedValueExpression>();
+    const auto* net = ref ? ref->symbol.as_if<NetSymbol>() : nullptr;
+    if (!net || net->netType.netKind != NetType::Wire || net->getFirstPortBackref() || net->isConnectedToRefPort() ||
+        !net->getType().isSimpleBitVector() || net->getDelay() || !net->getInitializer())
+        return false;
+    const auto& init = *net->getInitializer();
+    const auto [drive0, drive1] = net->getDriveStrength();
+    if (drive0 || drive1 || hasNonIdentityConversion(init) || !definiteDrive(init))
+        return false;
+
+    if (!singleWireUses_) {
+        auto& uses = singleWireUses_.emplace();
+        bool unresolved = false;
+        auto visitor = makeVisitor(
+            [&](auto&, const ValueExpressionBase& use) {
+                const auto* wire = use.symbol.as_if<NetSymbol>();
+                if (!wire || !wire->getInitializer())
+                    return;
+                auto [it, inserted] = uses.emplace(wire, &use);
+                if (!inserted)
+                    it->second = nullptr;
+            },
+            [&](auto&, const UninstantiatedDefSymbol&) { unresolved = true; });
+        compilation_.getRoot().visit(visitor);
+        // Wildcard connections on unresolved instances may hide a writer.
+        if (unresolved)
+            uses.clear();
+    }
+    const auto it = singleWireUses_->find(net);
+    return it != singleWireUses_->end() && it->second == ref;
+}
+
 // Intersect writes across branches. For driver checks a default assignment
 // survives optional overrides only when every possible write is known.
 // Input grading keeps the stricter one-write-per-path requirement.
 ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking,
-                                                                  bool* allKnown) const {
+                                                                  bool* allKnown) {
     using namespace slang::ast;
     if (stmt.kind == StatementKind::Block) {
         const auto& block = stmt.as<BlockStatement>();
@@ -3708,7 +3745,10 @@ ConnectionExtractor::Writes ConnectionExtractor::guaranteedWrites(const slang::a
     Writes result;
     auto add = [&](const Statement& leaf) {
         const auto* copy = singleAssignment(leaf, nonblocking);
-        if (!copy || !definiteDrive(copy->right()))
+        if (!copy)
+            return false;
+        const auto& rhs = copy->right();
+        if (!definiteDrive(rhs) && (!allKnown || !isSingleUseDrivenWire(rhs)))
             return false;
         const auto& lhs = copy->left();
         if (lhs.kind == ExpressionKind::NamedValue)

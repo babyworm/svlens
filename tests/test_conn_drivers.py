@@ -47,7 +47,40 @@ endmodule
 """
 
 
+GUARDED_WIRE = """module tx(input wire sel, input wire [3:0] d, output logic [3:0] q);
+    wire [3:0] inverted = ~d;
+    always_comb if (sel) q = d; else q = inverted;
+endmodule
+module top(input wire clk, sel, input wire [3:0] a, b, output wire [0:5] shared);
+    tx left(sel, a, shared[0:3]), right(sel, b, shared[2:5]);
+endmodule
+"""
+
+
 class Drivers(unittest.TestCase):
+    def test_guarded_wire(self):
+        rtl = GUARDED_WIRE
+        for combined in (False, True):
+            self.check(rtl, {"top.shared": [(2, 3)]}, combined=combined)
+        for replacement in (
+            "wire [3:0] inverted = sel ? ~d : 'z;",
+            "wire [3:0] inverted = 'x;",
+            "wire [3:0] #1 inverted = ~d;",
+            "wire [3:0] inverted; assign inverted[2:0] = ~d[2:0];",
+            "wire [3:0] inverted = ~d; assign inverted[0] = 1'bz;",
+            "wire [3:0] inverted = ~d; wire [3:0] other; alias inverted = other;",
+            "wire [3:0] other = ~d; wire [3:0] inverted = other;",
+            "wire [3:0] inverted = {4{d[sel]}};",
+            "wire [3:0] inverted = ~d; wire tap = inverted[1];",
+            "wire [3:0] inverted = ~d; bufif1 (inverted[0], d[0], sel);",
+        ):
+            with self.subTest(replacement=replacement):
+                self.check(rtl.replace("wire [3:0] inverted = ~d;", replacement), {})
+        self.check(rtl.replace("b, shared[2:5]", "4'bz, shared[2:5]"), {})
+        self.check(rtl.replace("    tx left", "    assign left.inverted[0] = 1'bz;\n    tx left"), {})
+        extra = "module extra(output wire q); assign q = 1'bz; endmodule\n"
+        self.check(extra + rtl.replace("    always_comb", "    extra u(inverted[0]);\n    always_comb"), {})
+
     def test_guarded_select(self):
         rtl = GUARDED_SELECT
         for combined in (False, True):
@@ -58,7 +91,6 @@ class Drivers(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 self.check(rtl.replace("q[3:0] = d;", replacement), {})
         self.check(rtl.replace("b, shared[2:5]", "b, "), {})
-
 
     def test_complete_guarded_outputs(self):
         expected = {"top." + signal: [(0, 3)] for signal in ("alt", "decoder", "status", "choice")}

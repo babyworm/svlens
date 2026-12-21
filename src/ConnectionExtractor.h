@@ -69,7 +69,9 @@ private:
 
     void resolveConnections();
     using Writes = std::unordered_set<const slang::ast::Symbol*>;
-    Writes guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking, bool* allKnown = nullptr) const;
+    Writes guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking, bool* allKnown = nullptr);
+    bool isSingleUseDrivenWire(const slang::ast::Expression& rhs);
+    std::optional<std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*>> singleWireUses_;
     void recordGuardedOutputs(const slang::ast::Statement& body, bool nonblocking);
     Writes guardedOutputs_;
     void projectOutputDrives();

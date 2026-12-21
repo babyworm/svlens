@@ -648,7 +648,8 @@ struct Fanout {
     std::string localPin;
     Paths syncStarts;
     std::vector<const FFNode*> localBuses;
-    bool parallel = false;
+    std::vector<const FFNode*> parallelStarts;
+    const FFNode* jointStart = nullptr;
 };
 
 bool logic(const ResetGraph& graph, const Fanout& group, std::vector<CrossingReport>& reports) {
@@ -936,7 +937,10 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             group.receivers.push_back(node->hier_path);
             if (auto it = firstStages.find(node->hier_path); it != firstStages.end()) {
                 group.syncStarts.push_back(node->hier_path);
-                group.parallel |= it->second;
+                if (it->second)
+                    group.parallelStarts.push_back(node.get());
+                else if (!group.jointStart)
+                    group.jointStart = node.get();
             } else if (localBuses.contains(node.get()) && !localBuses.contains(node->copied_from)) {
                 // A third stage continues an existing chain.
                 group.localBuses.push_back(node.get());
@@ -995,16 +999,19 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                     duplicate.path = {bus->hier_path};
                 }
             }
-            if (group.syncStarts.size() > 1 || group.parallel) {
-                const auto* first = graph.flop(group.syncStarts.front());
-                if (first) {
-                    auto& duplicate =
-                        report(reports, "Reset_duplicate", pin.path, *first, nullptr,
-                               prefix + "Parallel synchronizer inputs may leave reset on different cycles.",
-                               "Check simultaneous release across the receiving lanes.");
-                    duplicate.path = group.syncStarts;
-                }
-            }
+            // A parallel receiver has its own release risk. A waiver on
+            // another endpoint must never hide it. Single-lane starts need
+            // the joint path, including a bus when it is their only peer.
+            auto duplicate = [&](const FFNode& first, Paths path) {
+                auto& row = report(reports, "Reset_duplicate", pin.path, first, nullptr,
+                                   prefix + "Parallel synchronizer inputs may leave reset on different cycles.",
+                                   "Check simultaneous release across the receiving lanes.");
+                row.path = std::move(path);
+            };
+            for (const auto* bus : group.parallelStarts)
+                duplicate(*bus, {bus->hier_path});
+            if (group.jointStart && group.syncStarts.size() > 1)
+                duplicate(*group.jointStart, group.syncStarts);
             continue;
         }
         if (stages.contains(&dest))

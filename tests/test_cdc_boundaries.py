@@ -343,6 +343,41 @@ assign y=last;
         for args in ({"same": True}, {"extended": False}, {"reset": False}):
             self.assertFalse([c for c in self.sgdc_rows(body, **args) if c["rule"] == "Reset_duplicate"])
 
+    def test_sgdc_independent_parallel_reset_waivers(self):
+        rtl = """
+logic [1:0] p, a, x;
+logic [1:0] q, b, z;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) begin p<=0; q<=0; end else begin p<=d[1:0]; q<=d[3:2]; end
+always_ff @(posedge clk_b or negedge sel)
+    if (!sel) begin a<=0; b<=0; x<=0; z<=0; end else begin a<=p; b<=q; x<=a; z<=b; end
+assign y=x^z;
+"""
+        def sites(rows):
+            return [(r["dest"], r["category"], r["path"]) for r in rows if r["rule"] == "Reset_duplicate"]
+
+        for scalar, vector, group in (("a", "b", "p, a, x"), ("b", "a", "q, b, z")):
+            mixed = rtl.replace("logic [1:0] " + group, "logic " + group)
+            mixed = mixed.replace("d[1:0]", "d[0]") if scalar == "a" else mixed.replace("d[3:2]", "d[2]")
+            mixed = mixed.replace("x^z", "{2{x}}^z" if scalar == "a" else "x^{2{z}}")
+            with self.subTest(scalar=scalar):
+                self.assertCountEqual(sites(self.sgdc_rows(mixed)),
+                                      [("top." + vector, "CAUTION", ["top." + vector]),
+                                       ("top." + scalar, "CAUTION", ["top.a", "top.b"])])
+        for waived in ("a", "b"):
+            waiver = f"""waivers:
+  - id: W1
+    crossing: "top.sel -> top.{waived}"
+    reason: reviewed one input bus
+"""
+            files = {"design.sgdc": self.clocks + "reset -name top.sel -value 0\n", "waive.yaml": waiver}
+            rows = self.report(rtl, files=files, options=("--sgdc", "design.sgdc", "--waiver", "waive.yaml"))["crossings"]
+            self.assertCountEqual(sites(rows), [("top." + ff, "WAIVED" if ff == waived else "CAUTION", ["top." + ff])
+                                                for ff in ("a", "b")])
+        self.assertEqual(sites(self.sgdc_rows(rtl.replace("z<=b", "z<=d[3:2]"))),
+                         [("top.a", "CAUTION", ["top.a"])])
+        self.assertFalse(sites(self.sgdc_rows(rtl, reset=False)))
+
     def test_sgdc_parallel_reset_on_independent_input_pairs(self):
         body = """
 logic [3:0] a, b, left, right;

@@ -75,6 +75,12 @@ class Crossings(PairedCDC):
             with self.subTest(value=value):
                 masked = self.run_case(name, [("ws1<=wgray", "ws1<=" + value)])
                 self.sites(masked, "Reset_duplicate", ("C", "rst_n", "rs1"))
+        incoming = self.run_case(name, [("wgray<=wgray_n", "wgray<=rbin")])
+        self.sites(incoming, "Reset_duplicate", ("C", "rst_n", "wgray"), ("C", "rst_n", "rs1"))
+        for first in ("wgray", "rs1"):
+            row = self.hit(incoming, "Reset_duplicate", "C", "rst_n", first)
+            self.assertEqual((row["dest_domain"], row["path"]), ("wr_clk", ["top." + first]))
+        self.hit(incoming, "Ac_cdc01", "V", "ws1", "ws2")
         no_copy = [("ws1<=wgray", "ws1<=wbin")]
         self.sites(self.run_case(name, no_copy), "Reset_duplicate", ("C", "rst_n", "rs1"))
         local = [("rs1<=rgray", "rs1<=wbin"), ("rs2<=rs1", "rs2<=wbin")]

@@ -41,3 +41,38 @@ The upstream `FORMAL` option `F_OPT_DATA_STB` assumes full never asserts
 (lines 368–379). This simulation runs without `FORMAL`. It checks one
 stimulus and clock schedule. It cannot establish metastability behavior,
 reset timing margins, or correctness for arbitrary traffic.
+
+## AXI Stream
+
+Run the separate test from the repository root with the same dependencies.
+
+```sh
+ulimit -c 0
+python3 -m bench.oss_fifo.protocol.axis
+```
+
+Use `--source-dir DIR` for offline runs with the pinned axis_async_fifo.v.
+The runner uses the same seven single edits as the static benchmark. It
+requires both control runs to pass and each mutant to fail a specific check.
+A compile error, a timeout or an unrelated simulator failure fails the run.
+
+The 10 ns input and 6 ns output clocks exercise a stalled output, full
+storage, ordered drain, interrupted burst and recovery. With default depth
+and two pipeline slots, the original accepts and drains 4,098 beats before
+the reset experiment. The final accepted byte after reset is 0xa5.
+
+| Edit | First failing observation |
+| --- | --- |
+| Binary write pointer | After two writes the encoding differs from Gray(2). |
+| Double read step | Prefetch into two stalled slots advances by more than two. |
+| Ignore empty or force valid | Valid appears before the first input beat. |
+| Ignore full | Ready stays asserted at capacity. |
+| Read row zero | The second output differs from the second input. |
+| Ignore synchronized source reset | The first read stage admits a word during reset with LAST_ENABLE=0. |
+
+The last case uses a matched control with LAST_ENABLE=0. With the default
+frame handling, a later stage-clear assignment can mask the removed guard.
+Write encoding, prefetch and reset admission are internal observations.
+This directed two-state simulation does not establish metastability safety,
+all frame modes, or behavior for arbitrary reset ordering. Verilator warnings
+for unused pins, widths and unused sideband selects are suppressed here.

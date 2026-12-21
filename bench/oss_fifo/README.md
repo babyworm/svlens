@@ -86,3 +86,7 @@ clears and temporary next values differ from the supported counter proof.
 The unpacked output pipeline also makes the single-storage check ambiguous.
 Frame FIFO mode uses a separate commit handshake and can roll back the
 write pointer. These nine runs keep that mode disabled.
+
+A [separate Verilator run](protocol/README.md#axi-stream) distinguishes
+all seven edits using protocol and internal checks. The reset case uses
+LAST_ENABLE=0 with a matching control. Static results above are unchanged.

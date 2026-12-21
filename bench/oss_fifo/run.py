@@ -54,6 +54,10 @@ def cases(afifo, axis):
                                             "negedge i_rclk)\n\t\tif (lcl_read)")
     yield "write_when_full", "afifo", write_when_full(afifo)
     yield "three_stages", "afifo", change(afifo, "NFF    = 2", "NFF    = 3")
+    yield from axis_cases(axis)
+
+
+def axis_cases(axis):
     yield "axis", "axis_async_fifo", axis
     for name, old, new in (
         ("binary", "bin2gray = b ^ (b >> 1);", "bin2gray = b;"),

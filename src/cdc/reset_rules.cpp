@@ -848,8 +848,11 @@ bool fixedXorPair(const ResetGraph& graph, const FFNode& first, const FFNode& se
 // A clock-local register pair can also release its parallel lanes on
 // different cycles. Require a full copy and exclude feedback or a split
 // first stage. Never infer multiple live lanes from register width alone.
-std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const std::vector<FFEdge>& edges) {
+std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const std::vector<FFEdge>& edges,
+                                                const std::vector<OutputRoute>& outputs) {
     std::unordered_set<const FFNode*> starts, driven, otherUses;
+    for (const auto& tap : outputs)
+        otherUses.insert(tap.source);
     for (const auto& edge : edges) {
         const auto* first = edge.source;
         const auto* second = edge.dest;
@@ -878,7 +881,7 @@ std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const s
 
 void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes,
               const std::vector<FFEdge>& edges, int requiredStages, const StructuralSummary& summary,
-              std::vector<CrossingReport>& reports) {
+              std::vector<CrossingReport>& reports, const std::vector<OutputRoute>& outputs) {
     std::map<std::tuple<std::string, bool, std::string, Edge>, Fanout> pins;
     std::unordered_map<std::string, Chain> chains;
     std::unordered_set<const FFNode*> stages;
@@ -899,7 +902,7 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
     std::unordered_map<std::string, bool> firstStages;
     std::unordered_set<const FFNode*> protectedStages, localBuses;
     if (!graph.clocks.sgdc_resets.empty()) {
-        localBuses = localBusPairs(graph, edges);
+        localBuses = localBusPairs(graph, edges, outputs);
         for (const auto& c : reports)
             if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
                 c.relationship == "asynchronous")
@@ -980,9 +983,11 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
             auto& hit = report(reports, "Reset_release", pin.path, dest, nullptr,
                                prefix + "Release synchronization is unknown.",
                                "Check the incoming reset contract and recovery/removal timing.", false);
-            if (!group.receivers.empty() && std::ranges::any_of(receivingClocks.at(pin.path), [&](const auto* clock) {
+            const bool shared =
+                !group.receivers.empty() && std::ranges::any_of(receivingClocks.at(pin.path), [&](const auto* clock) {
                     return !graph.clocks.sameCaptureDomain(*clock, *dest.domain);
-                })) {
+                });
+            if (shared) {
                 hit.id = "VIOLATION-";
                 hit.category = ViolationCategory::Violation;
                 hit.severity = Severity::High;
@@ -990,14 +995,17 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                 hit.path = group.receivers;
                 hit.rationale = prefix + "The declared reset reaches multiple clock domains without a proven "
                                          "synchronized release for these receivers.";
-                // Preserve the separate evidence for incoming CDC chains.
-                for (const auto* bus : group.localBuses) {
-                    auto& duplicate = report(reports, "Reset_duplicate", pin.path, *bus, nullptr,
-                                             prefix + "Parallel lanes reach a same-clock register and may "
-                                                      "leave reset on different cycles.",
-                                             "Check simultaneous release across the receiving lanes.");
-                    duplicate.path = {bus->hier_path};
-                }
+            }
+            // A top input can expose independent reset lanes even in
+            // a single clock domain. Internal pairs still need shared reset.
+            for (const auto* bus : group.localBuses) {
+                if (!shared && bus->input_port.empty())
+                    continue;
+                auto& duplicate = report(reports, "Reset_duplicate", pin.path, *bus, nullptr,
+                                         prefix + "Parallel lanes reach a same-clock register and may "
+                                                  "leave reset on different cycles.",
+                                         "Check simultaneous release across the receiving lanes.");
+                duplicate.path = {bus->hier_path};
             }
             // A parallel receiver has its own release risk. A waiver on
             // another endpoint must never hide it. Single-lane starts need
@@ -1137,10 +1145,11 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
 
 void appendResetRules(Compilation& compilation, const ClockDatabase& clocks,
                       const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,
-                      int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary) {
+                      int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary,
+                      const std::vector<OutputRoute>& outputs) {
     const ResetGraph graph(compilation, clocks, nodes);
     crossings(graph, edges, reports, summary);
-    releases(graph, nodes, edges, requiredStages, summary, reports);
+    releases(graph, nodes, edges, requiredStages, summary, reports, outputs);
 }
 
 } // namespace sv_cdccheck

@@ -795,7 +795,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         sv_cdccheck::appendClockRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
                                       opts.syncStages, crossings, inputs.safeMuxCells, opts.checkClockMux);
         sv_cdccheck::appendResetRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
-                                      opts.syncStages, crossings, *result.structural);
+                                      opts.syncStages, crossings, *result.structural, outputRoutes);
         checkSetup(compilation, inputs, clockDb, connectivity.getEdges(), classifier->getFFNodes(), unresolvedTargets,
                    clockAnalyzer.skippedSdcRelationshipGroups(), crossings);
     }

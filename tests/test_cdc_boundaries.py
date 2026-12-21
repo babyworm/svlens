@@ -392,13 +392,38 @@ assign y={^left,^right};
                     if r["rule"] == "Reset_duplicate"]
 
         a = ("clk_a", ["top.a"])
-        self.assertCountEqual(pairs(body), [a, ("clk_b", ["top.b"])])
-        for opts in ({"same": True}, {"reset": False}, {"extended": False}):
+        for same in (True, False):
+            self.assertCountEqual(pairs(body, same=same), [a, ("clk_b", ["top.b"])])
+        for opts in ({"reset": False}, {"extended": False}):
             self.assertFalse(pairs(body, **opts))
         self.assertFalse([c for c in self.report(body)["crossings"] if c["rule"] == "Reset_duplicate"])
         self.assertEqual(pairs(body.replace("b<=d", "b<={3'b0,d[0]}")), [a])
         for expr in ("right<=d", "right<={3'b0,b[0]}", "if(d[0]) right<=b"):
             self.assertEqual(pairs(body.replace("right<=b", expr)), [a])
+
+    def test_sgdc_isolated_input_parallel_reset(self):
+        rtl = """
+logic [3:0] a,x;
+always_ff @(posedge clk_a or negedge sel)
+    if (!sel) begin a<=0; x<=0; end else begin a<=d; x<=a; end
+assign y=x[3:2];
+"""
+        def duplicates(body):
+            sgdc = "current_design top\nclock -name top.clk_a -domain A -period 10\nreset -name top.sel -value 0\n"
+            rows = self.report(body, files={"one.sgdc": sgdc}, options=("--sgdc", "one.sgdc"))["crossings"]
+            self.assertEqual([r["category"] for r in rows if r["rule"] == "Reset_release"], ["INFO"])
+            return [(r["category"], r["source"], r["dest"], r["path"]) for r in rows if r["rule"] == "Reset_duplicate"]
+
+        expected = [("CAUTION", "top.sel", "top.a", ["top.a"])]
+        self.assertEqual(duplicates(rtl), expected)
+        # Reset skew concerns the lanes captured by x, even if the
+        # module output only exposes one of those lanes or none.
+        for out in ("{1'b0,x[0]}", "d[1:0]"):
+            self.assertEqual(duplicates(rtl.replace("x[3:2]", out)), expected)
+        for old, new in (("x[3:2]", "x[3:2]^a[3:2]"), ("x<=a", "x<={3'b0,a[0]}"),
+                         ("a<=d", "a<={3'b0,d[0]}"), ("x<=a", "if(d[0]) x<=a")):
+            with self.subTest(new=new):
+                self.assertFalse(duplicates(rtl.replace(old, new)))
 
     def test_sgdc_gray_bus_keeps_encoding_evidence_and_skew_review(self):
         body = """

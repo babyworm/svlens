@@ -105,21 +105,28 @@ std::vector<CouplingEdge> AnalysisEngine::computeCoupling(const ReportData& data
     return result;
 }
 
-std::vector<RiskItem> AnalysisEngine::classifyRisks(const std::vector<Issue>& issues) const {
-    std::vector<RiskItem> result;
-    result.reserve(issues.size());
+// A stricter gate can promote extensions to errors. Check the actual bit flow.
+static bool truncatesBits(const Issue& issue, const ConnectionGraph& graph) {
+    if (const auto& conn = issue.connection)
+        return conn->narrowing || (!conn->extendedFrom && conn->source.width > conn->dest.width);
+    const auto actual = graph.implicitWidthChanges.find(issue.port.fullPath());
+    if (actual == graph.implicitWidthChanges.end())
+        return false;
+    return issue.port.direction == slang::ast::ArgumentDirection::In ? actual->second.width > issue.port.width
+                                                                     : issue.port.width > actual->second.width;
+}
 
-    for (const auto& issue : issues) {
+std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) const {
+    std::vector<RiskItem> result;
+    result.reserve(data.active.size());
+
+    for (const auto& issue : data.active) {
         RiskItem item;
         item.issue = issue;
 
         switch (issue.type) {
             case Issue::Type::WIDTH_MISMATCH:
-                // Truncation (source wider than dest, or than a narrower net
-                // between them) is HIGH risk; extension is LOW.
-                if (issue.connection.has_value() &&
-                    (issue.connection->narrowing || (!issue.connection->extendedFrom &&
-                                                     issue.connection->source.width > issue.connection->dest.width))) {
+                if (truncatesBits(issue, data.graph)) {
                     item.level = RiskItem::Level::HIGH;
                     item.reason = "width truncation may silently lose data bits";
                 } else {
@@ -190,7 +197,7 @@ AnalysisResult AnalysisEngine::analyze(const ReportData& data) const {
 
     result.moduleHealth = computeModuleHealth(data);
     result.coupling = computeCoupling(data);
-    result.risks = classifyRisks(data.active);
+    result.risks = classifyRisks(data);
 
     // Overall score: average of module scores, or 1.0 if no modules.
     if (result.moduleHealth.empty()) {

@@ -10,6 +10,7 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     // Reported narrowings: "detail|source" per driver, "detail|source|dest" per row.
     std::unordered_set<std::string> narrowings;
     std::unordered_set<std::string> extensions;
+    auto unpaired = graph.implicitWidthChanges;
     auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail) {
         Issue issue;
         issue.type = Issue::Type::WIDTH_MISMATCH;
@@ -22,6 +23,10 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     for (auto& conn : graph.connections) {
         if (conn.kind == ConnectionKind::Approximate)
             continue;
+        if (!unpaired.empty()) {
+            unpaired.erase(conn.source.fullPath());
+            unpaired.erase(conn.dest.fullPath());
+        }
         // Ports joined through a narrower net: the source bits above it never
         // reach the destination, whatever the two port widths are.
         // One finding per narrow net, loss and driver: another sink of the
@@ -49,8 +54,20 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
                                  : conn.sourceBits ? conn.sourceBits->width()
                                                    : conn.source.width;
         const auto destWidth = !conn.extendedFrom && conn.destBits ? conn.destBits->width() : conn.dest.width;
-        if (sourceWidth == destWidth)
+        if (sourceWidth == destWidth) {
+            // Equal endpoints can hide a wider intermediate net. Only padding is dropped.
+            if (!graph.implicitWidthChanges.empty() && !conn.sourceBits && !conn.destBits) {
+                const auto& changes = graph.implicitWidthChanges;
+                const auto src = changes.find(conn.source.fullPath());
+                const auto dst = changes.find(conn.dest.fullPath());
+                if (src != changes.end() && dst != changes.end() && src->second.width > sourceWidth &&
+                    !src->second.net.empty() && src->second.net == dst->second.net)
+                    report(conn, Issue::Severity::WARN,
+                           fmt::format("Implicit extension: {} → {} on net '{}', then back to {}", bits(sourceWidth),
+                                       bits(src->second.width), src->second.net, bits(destWidth)));
+            }
             continue;
+        }
         if (sourceWidth > destWidth)
             report(conn, Issue::Severity::ERROR,
                    fmt::format("Truncation: {} → {}, bits [{}:{}] lost", bits(sourceWidth), bits(destWidth),
@@ -61,6 +78,28 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
         else
             report(conn, Issue::Severity::WARN,
                    fmt::format("Zero-extension: {} → {}", bits(sourceWidth), bits(destWidth)));
+    }
+    // Respect graph filters and avoid fabricating a peer for a local binding.
+    if (!unpaired.empty()) {
+        for (const auto& port : graph.allPorts) {
+            const auto it = unpaired.find(port.fullPath());
+            if (it == unpaired.end())
+                continue;
+            const bool input = port.direction == slang::ast::ArgumentDirection::In;
+            const auto from = input ? it->second.width : port.width;
+            const auto to = input ? port.width : it->second.width;
+            const bool sign = input ? it->second.isSigned : port.isSigned;
+            Issue issue;
+            issue.type = Issue::Type::WIDTH_MISMATCH;
+            issue.port = port;
+            issue.severity = from > to ? Issue::Severity::ERROR : sign ? Issue::Severity::INFO : Issue::Severity::WARN;
+            issue.detail = fmt::format("{}: {} → {} at '{}'",
+                                       from > to ? "Truncation"
+                                       : sign    ? "Sign-extension"
+                                                 : "Zero-extension",
+                                       bits(from), bits(to), port.fullPath());
+            issues.push_back(std::move(issue));
+        }
     }
     return issues;
 }

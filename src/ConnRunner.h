@@ -37,6 +37,7 @@ struct ConnCliOptions {
     std::string failOn = "info"; // error|warn|info|none: lowest severity counted in the exit code
     bool failOnDiff = false;     // with --diff: diff changes also count toward the exit code
     std::string parseError;      // first command-line error; validateConnOptions rejects it
+    bool strictWidth = false;
 };
 
 void printConnUsage();

@@ -2670,6 +2670,63 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
     }
 }
 
+TEST_CASE("Extractor: implicit port widths survive a missing peer or a wider link", "[extractor][width][binding]") {
+    auto result = compileFile("sv/width_narrow_net.sv");
+    REQUIRE(result);
+    SECTION("boundary and local connections, with an explicit cast control") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_boundary_top").extract();
+        ReportData data;
+        data.graph = graph;
+        data.active = WidthChecker().check(graph);
+        REQUIRE(data.active.size() == 5);
+        std::set<std::string> names;
+        for (const auto& issue : data.active) {
+            names.insert(issue.subject());
+            if (issue.port.instancePath == "width_boundary_top.u_signed") {
+                CHECK(issue.severity == Issue::Severity::INFO);
+                CHECK(issue.detail.starts_with("Sign-extension: 4 bits → 8 bits"));
+            } else if (issue.port.portName == "i_data") {
+                CHECK(issue.severity == Issue::Severity::WARN);
+                CHECK(issue.detail.starts_with("Zero-extension: 4 bits → 8 bits"));
+            } else {
+                CHECK(issue.severity == Issue::Severity::ERROR);
+                CHECK(issue.detail.starts_with("Truncation: 8 bits → 4 bits"));
+            }
+            CHECK_FALSE(issue.connection);
+        }
+        CHECK(names == std::set<std::string>{"width_boundary_top.u_in.i_data", "width_boundary_top.u_local_in.i_data",
+                                             "width_boundary_top.u_signed.i_data", "width_boundary_top.u_out.o_data",
+                                             "width_boundary_top.u_local_out.o_data"});
+        const auto risks = AnalysisEngine().analyze(data).risks;
+        CHECK(std::ranges::count_if(risks, [](const auto& r) { return r.level == RiskItem::Level::HIGH; }) == 2);
+    }
+    SECTION("a padded link preserves all driver bits") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_padded_top").extract();
+        const auto issues = WidthChecker().check(graph);
+        REQUIRE(issues.size() == 1);
+        CHECK(issues[0].severity == Issue::Severity::WARN);
+        REQUIRE(issues[0].connection);
+        CHECK(issues[0].detail.find("12 bits") != std::string::npos);
+        CHECK(issues[0].detail.find("lost") == std::string::npos);
+    }
+    SECTION("measure a concatenation or cast after explicit sizing and before port conversion") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_expression_top").extract();
+        const auto issues = WidthChecker().check(graph);
+        REQUIRE(issues.size() == 3);
+        for (const auto& issue : issues) {
+            if (issue.port.instancePath == "width_expression_top.u_big") {
+                CHECK(issue.severity == Issue::Severity::ERROR);
+                CHECK(issue.detail.starts_with("Truncation: 10 bits → 8 bits"));
+            } else {
+                CHECK((issue.port.instancePath == "width_expression_top.u_concat" ||
+                       issue.port.instancePath == "width_expression_top.u_small"));
+                CHECK(issue.severity == Issue::Severity::WARN);
+                CHECK(issue.detail.starts_with("Zero-extension: 4 bits → 8 bits"));
+            }
+        }
+    }
+}
+
 TEST_CASE("Extractor: width-changing port bindings retain exact ordinal lanes", "[extractor][bit-port]") {
     auto result = compileFile("sv/bit_port_coverage.sv");
     REQUIRE(result);

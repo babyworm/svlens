@@ -42,6 +42,7 @@ void connect::printConnUsage() {
         "  --no-check-dangling     Disable dangling output checking\n"
         "  --no-check-undriven     Disable undriven input checking\n\n"
         "Optional checks (off by default):\n"
+        "  --strict-width          Report every width mismatch as ERROR, including sign and zero extension\n"
         "  --check-protocol        Protocol completeness of flat AXI4 / AXI4-Lite / AXI-Stream / AHB / APB ports\n"
         "  --check-synth           Latch-inference checking: a register-file latch (clocked partial write,\n"
         "                          combinational read) is an ERROR; an incomplete always_comb assignment is a WARN\n"
@@ -251,6 +252,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.quiet, true);
         } else if (arg == "--no-check-width") {
             flag(opts.checkWidth, false);
+        } else if (arg == "--strict-width") {
+            flag(opts.strictWidth, true);
         } else if (arg == "--no-check-type") {
             flag(opts.checkType, false);
         } else if (arg == "--no-check-dangling") {
@@ -305,6 +308,11 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
     const std::vector<std::string> failOnLevels = {"error", "warn", "info", "none"};
     if (std::find(failOnLevels.begin(), failOnLevels.end(), opts.failOn) == failOnLevels.end()) {
         printConnError(commoncli::invalidChoiceError("--fail-on", opts.failOn, failOnLevels));
+        return false;
+    }
+
+    if (opts.strictWidth && !opts.checkWidth) {
+        printConnError("--strict-width conflicts with --no-check-width");
         return false;
     }
 

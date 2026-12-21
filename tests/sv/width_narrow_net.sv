@@ -113,3 +113,33 @@ module narrow_net_source_width_top;
     narrow_net_src4 u_s(.o_data(n));
     narrow_net_snk8 u_k(.i_data(n));
 endmodule
+
+// No second instance is needed for an implicit port conversion.
+module width_boundary_top(input logic [7:0] d, output wire [3:0] q);
+    wire [3:0] local_in = d[3:0];
+    wire signed [3:0] signed_in = d[3:0];
+    wire [3:0] local_out;
+    narrow_net_snk8 u_in(.i_data(d[3:0]));
+    narrow_net_snk8 u_local_in(.i_data(local_in));
+    narrow_net_snk8 u_signed(.i_data(signed_in));
+    narrow_net_src8 u_out(.o_data(q));
+    narrow_net_src8 u_local_out(.o_data(local_out));
+    narrow_net_snk8 u_sized(.i_data(8'(local_in)));
+    narrow_net_snk8 u_equal(.i_data(d));
+    narrow_net_snk8 u_tie(.i_data('0));
+endmodule
+
+module width_padded_top;
+    wire [11:0] n;
+    narrow_net_src8 u_s(.o_data(n));
+    narrow_net_snk8 u_k(.i_data(n));
+endmodule
+
+module width_expression_top(input logic [11:0] a, input logic [3:0] b);
+    narrow_net_snk8 u_concat(.i_data({a[9:8], b[3:2]}));
+    narrow_net_snk8 u_small(.i_data(4'(a)));
+    narrow_net_snk8 u_big(.i_data(10'(a)));
+    narrow_net_snk8 u_target(.i_data(8'(a)));
+    narrow_net_snk8 u_packed(.i_data({a[11:8], b}));
+    narrow_net_snk8 u_constant(.i_data({2'b00, 2'b11}));
+endmodule

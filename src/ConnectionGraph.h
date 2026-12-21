@@ -188,6 +188,13 @@ struct ConnectionGraph {
     // --trace only, keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges
+    // A child port can bind directly to a parent port or local wire with no peer edge.
+    struct ActualWidth {
+        uint32_t width;
+        bool isSigned;
+        std::string net;
+    };
+    std::unordered_map<std::string, ActualWidth> implicitWidthChanges;
 };
 
 } // namespace connect

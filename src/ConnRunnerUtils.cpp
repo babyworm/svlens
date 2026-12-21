@@ -125,7 +125,13 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         }
     }
 
-    return runner.runAll(graph);
+    auto issues = runner.runAll(graph);
+    if (opts.strictWidth) {
+        for (auto& issue : issues)
+            if (issue.type == Issue::Type::WIDTH_MISMATCH)
+                issue.severity = Issue::Severity::ERROR;
+    }
+    return issues;
 }
 
 std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionGraph& graph) {

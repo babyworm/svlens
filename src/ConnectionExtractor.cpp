@@ -2324,6 +2324,20 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             resolved.netNames.size() == 1 && pinfo.width > 0)
             widths = connectionWidths(*expr, pinfo.width);
 
+        // Even when the source lanes are approximate, a packed concatenation or cast
+        // has a known width. Measure its result before the implicit port conversion.
+        using EK = slang::ast::ExpressionKind;
+        const bool direct = widths && (actual.kind == EK::NamedValue || actual.kind == EK::HierarchicalValue ||
+                                       actual.kind == EK::RangeSelect || actual.kind == EK::ElementSelect);
+        const bool sizedInput = pinfo.direction == slang::ast::ArgumentDirection::In &&
+                                (actual.kind == EK::Concatenation || actual.kind == EK::Conversion);
+        if ((direct || sizedInput) && !resolved.tieOff && selectors.empty() && pinfo.width &&
+            (pinfo.direction == slang::ast::ArgumentDirection::In ||
+             pinfo.direction == slang::ast::ArgumentDirection::Out) &&
+            actual.type->isIntegral() && actual.type->getBitWidth() != pinfo.width)
+            graph_.implicitWidthChanges[pinfo.fullPath()] = {actual.type->getBitWidth(), actual.type->isSigned(),
+                                                             direct ? widths->name : ""};
+
         for (const auto& netName : resolved.netNames) {
             std::string netKey = netKeyForExpression(*expr, netName, resolved.is_absolute, scopePath);
 

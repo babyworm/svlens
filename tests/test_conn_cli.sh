@@ -240,6 +240,34 @@ run "$NARROW" --top narrow_net_equal_top --format json -o "$T/narrow_equal"
 [ "$RC" -eq 0 ] || fail "net as wide as both ports: exit $RC, want 0"
 json "$T/narrow_equal/connect_report.json" '[("narrowing" in c, c["kind"]) for c in r["connections"]] == [(False, "direct")]'
 
+# Strict width changes the gate severity, not the physical risk of losing bits.
+width_args=("$NARROW" --top width_boundary_top --format json --fail-on error)
+run "${width_args[@]}" -o "$T/normal_width"
+[ "$RC" -eq 2 ] || fail "width default: exit $RC, want only two truncations"
+run "${width_args[@]}" --strict-width -o "$T/strict_width"
+[ "$RC" -eq 5 ] || fail "strict width: exit $RC, want 5 including signed extension"
+python3 - "$T" <<'PY'
+import json, pathlib, sys
+normal, strict = (json.loads((pathlib.Path(sys.argv[1])/folder/"connect_report.json").read_text())
+                  for folder in ("normal_width", "strict_width"))
+assert sorted(i["severity"] for i in normal["issues"]) == ["ERROR", "ERROR", "INFO", "WARN", "WARN"]
+assert strict["issues"] == [dict(i, severity="ERROR") for i in normal["issues"]]
+assert normal["analysis"]["risks"] == strict["analysis"]["risks"]
+assert sorted(i["level"] for i in strict["analysis"]["risks"]) == ["HIGH"]*2 + ["LOW"]*3
+PY
+run "$NARROW" --top width_padded_top --strict-width --fail-on error --format json -o "$T/strict_pad"
+[ "$RC" -eq 1 ] || fail "strict width padded link: exit $RC"
+json "$T/strict_pad/connect_report.json" '[k["level"] for k in r["analysis"]["risks"]] == ["LOW"]'
+run "$SV" --top "$TOP" --strict-width --format json -o "$T/strict_mixed"
+cmp "$T/baseline.json" "$T/strict_mixed/connect_report.json" || fail "strict width changed unrelated issues"
+expect_error "strict width flag" "--strict-width does not take a value" "$NARROW" --top width_boundary_top --strict-width=1
+expect_error "contradictory width options" "--strict-width conflicts with --no-check-width" \
+    "${width_args[@]}" --strict-width --no-check-width
+"$SVLENS" all "$NARROW" --top width_boundary_top --conn-strict-width --conn-fail-on error \
+    --conn-format json -o "$T/all_width" >"$T/out" 2>"$T/err" && fail "strict all passed"
+json "$T/all_width/svlens_summary.json" 'r["conn_exit_code"] == 5'
+cmp "$T/strict_width/connect_report.json" "$T/all_width/conn/connect_report.json" || fail "all width differs"
+
 # Removing only a local tie-off leaves the port edges identical.
 LANES=tests/sv/bit_port_coverage.sv
 run "$LANES" --top high_tied --format json -o "$T/tied"

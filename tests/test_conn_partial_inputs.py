@@ -84,3 +84,15 @@ check(pads, pad_grades, combined=True)
 gap_case("wire [3:0] m;", "{m,{2'b0,2'b11}}", "WARN")
 gap_case("wire [4096:0] jumbo; wire [7:0] a; assign a[3:0] = jumbo[3:0];", "a", "ERROR")
 gap_case("wire [3:0] m; wire [3:0] a; assign a = d[7] ? d[3:0] : 4'bz;", "{m,a}", "ERROR")
+
+# Syntactic assignments alone do not guarantee a driven register.
+def register_case(body, grade):
+    gap_case("wire [3:0] m; logic [3:0] x; always_ff @(posedge d[7]) begin " + body + " end",
+             "{m,x}", grade)
+
+
+for branch in ("if (1'b0) x<=d[3:0]; else x<='z;", "x<=d[3:0]; x<='z;",
+               "if (1'b0) x<=d[3:0];", "if (d[6]) x<=d[3:0]; else x<='x;"):
+    register_case(branch, "ERROR")
+register_case("if (!d[5]) x<='0; else x<=d[3:0];", "WARN")
+register_case("x<=d[3:0];", "WARN")

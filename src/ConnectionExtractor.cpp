@@ -3796,6 +3796,35 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         if (!slicedLoads.contains(&ref))
             localReads_.erase(&ref.symbol);
     });
+    // A register supplies evidence only if both arms unconditionally
+    // write it. Multiple updates or a missing branch are inconclusive.
+    using Registers = std::unordered_set<const Symbol*>;
+    auto guaranteedWrites = [&](auto&& self, const Statement& stmt) -> Registers {
+        if (stmt.kind == StatementKind::Block)
+            return self(self, stmt.as<BlockStatement>().body);
+        if (stmt.kind == StatementKind::Conditional) {
+            const auto& branch = stmt.as<ConditionalStatement>();
+            if (!branch.ifFalse)
+                return {};
+            auto yes = self(self, branch.ifTrue);
+            const auto no = self(self, *branch.ifFalse);
+            std::erase_if(yes, [&](const auto* symbol) { return !no.contains(symbol); });
+            return yes;
+        }
+        Registers result;
+        auto add = [&](const Statement& leaf) {
+            const auto* copy = singleAssignment(leaf, true);
+            return copy && copy->left().kind == ExpressionKind::NamedValue && definiteDrive(copy->right()) &&
+                   result.insert(namedBaseSymbol(copy->left())).second;
+        };
+        if (stmt.kind == StatementKind::List) {
+            for (const auto* child : stmt.as<StatementList>().list)
+                if (!child || !add(*child))
+                    return {};
+        } else if (!add(stmt))
+            return {};
+        return result;
+    };
     auto visitor = makeVisitor(
         [](auto& v, const GenerateBlockSymbol& block) {
             if (!block.isUninstantiated)
@@ -3822,14 +3851,18 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                     port->visit(exclude);
             v.visitDefault(unknown);
         },
+        [&](auto& v, const ProceduralBlockSymbol& block) {
+            if (checkPartialInputs_ && block.getBody().kind == StatementKind::Timed) {
+                for (const auto* reg : guaranteedWrites(guaranteedWrites, block.getBody().as<TimedStatement>().stmt)) {
+                    auto it = driven.find(reg);
+                    if (it != driven.end())
+                        it->second.proven.assign(it->second.writers.size(), true);
+                }
+            }
+            v.visitDefault(block);
+        },
         [&](auto& v, const AssignmentExpression& assignment) {
             write(write, assignment.left());
-            if (checkPartialInputs_ && assignment.isNonBlocking() &&
-                assignment.left().kind == ExpressionKind::NamedValue) {
-                auto it = driven.find(namedBaseSymbol(assignment.left()));
-                if (it != driven.end() && definiteDrive(assignment.right()))
-                    it->second.proven.assign(it->second.writers.size(), true);
-            }
             v.visitDefault(assignment);
         },
         [&](auto& v, const CallExpression& call) {

@@ -112,8 +112,8 @@ private:
 
     /// Post-processing: a storage crossing of a recognized async FIFO
     /// (fifo_structure role "storage", annotated only when the capture
-    /// domain is the FIFO read domain or a gated branch of the same
-    /// clock root) is the FIFO data path, not an independent
+    /// domain is the FIFO read domain or a proven same-edge gated
+    /// branch) is the FIFO data path, not an independent
     /// unsynchronized crossing: VIOLATION Ac_cdc01 with no synchronizer
     /// becomes INFO async_fifo. Everything else keeps its verdict --
     /// pointer crossings (a gray name does not prove the encoding),

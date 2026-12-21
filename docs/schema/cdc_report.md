@@ -374,8 +374,9 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   to change at most one bit per unit step -- and `named` when it
   rests on gray-pointer names plus the surrounding structure).
   Storage crossings are annotated only
-  when the capturing domain is the FIFO read domain or a gated branch
-  of the same clock root. A `storage` crossing that would otherwise
+  when the capturing domain is the FIFO read domain or a proven gated
+  branch with the same sampling edge. A divided clock or opposite edge
+  does not qualify. A `storage` crossing that would otherwise
   be an unsynchronized `Ac_cdc01` VIOLATION is reported as INFO
   `async_fifo` (the FIFO data path); pointer crossings with only
   named evidence and CAUTIONs keep their verdicts. The empty/full protocol and reset sequencing

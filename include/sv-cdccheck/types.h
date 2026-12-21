@@ -517,6 +517,7 @@ struct ClockDatabase {
     // A null entry is ambiguous even after preferring SDC/SGDC declarations.
     std::unordered_map<std::string, ClockSource*> constraintSources() const;
     bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
+    bool sameGateOrigin(const FFNode& launch, const FFNode& capture) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,
                                                                 const ClockDomain* b) const;

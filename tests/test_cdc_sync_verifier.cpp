@@ -2209,6 +2209,30 @@ TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep
         }
 }
 
+TEST_CASE("CDC SyncVerifier: FIFO data needs an equivalent read clock", "[cdc][fifo][structure]") {
+    auto check = [](const std::string& capture, bool covered) {
+        INFO(capture);
+        auto design = asyncFifoDesign("function");
+        const std::string original = "always_ff @(posedge clk_c_i";
+        design.replace(design.find(original), original.size(), capture);
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        const auto it = std::ranges::find_if(pipeline.crossings, [](const auto& c) {
+            return c.source_signal == "fifo_top.u_fifo.storage" && c.dest_signal == "fifo_top.q_c_o";
+        });
+        REQUIRE(it != pipeline.crossings.end());
+        CHECK(it->fifo_structure.has_value() == covered);
+        CHECK(it->category == (covered ? ViolationCategory::Info : ViolationCategory::Violation));
+    };
+    check("always_ff @(negedge clk_rd_i", false);
+    check("logic clk_div; always_ff @(posedge clk_rd_i) clk_div <= ~clk_div; always_ff @(posedge clk_div", false);
+    check("logic held, clk_g; always_latch if (!clk_rd_i) held = rready_i;"
+          "assign clk_g = clk_rd_i & held; always_ff @(posedge clk_g",
+          true);
+}
+
 TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO", "[cdc][fifo][structure]") {
     for (const std::string kind : {"binary", "named_binary", "oneway"}) {
         INFO(kind);

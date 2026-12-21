@@ -32,24 +32,6 @@ std::string instancePath(const std::string& hier_path) {
     return hier_path.substr(0, pos);
 }
 
-bool sameGateOrigin(const FFEdge& edge, const ClockDatabase& clocks) {
-    const auto* a = edge.source->domain;
-    const auto* b = edge.dest->domain;
-    if (a->edge != b->edge || !a->source || !b->source || a->source->is_unsafe_comb_clock ||
-        b->source->is_unsafe_comb_clock)
-        return false;
-    const auto from = clocks.gate_branches.find(edge.source->clock_path);
-    const auto to = clocks.gate_branches.find(edge.dest->clock_path);
-    if (from == clocks.gate_branches.end() || to == clocks.gate_branches.end() ||
-        from->second.origin != to->second.origin || !(from->second.gated || to->second.gated))
-        return false;
-    // Never override an explicit SDC or clock YAML relationship.
-    return std::ranges::none_of(clocks.relationships, [&](const auto& rel) {
-        return !rel.inferred &&
-               ((rel.a == a->source && rel.b == b->source) || (rel.b == a->source && rel.a == b->source));
-    });
-}
-
 // A generated clock declared with divide_by=1, multiply_by=1 and no
 // inversion is the same clock as its master, typically a gated or
 // buffered copy (clkmgr root/peri/powerup branches). Two such copies of
@@ -136,6 +118,24 @@ std::optional<double> timingBasis(const CrossingReport& report) {
 }
 
 } // namespace
+
+bool ClockDatabase::sameGateOrigin(const FFNode& launch, const FFNode& capture) const {
+    const auto* a = launch.domain;
+    const auto* b = capture.domain;
+    if (!a || !b || a->edge != b->edge || !a->source || !b->source || a->source->is_unsafe_comb_clock ||
+        b->source->is_unsafe_comb_clock)
+        return false;
+    const auto from = gate_branches.find(launch.clock_path);
+    const auto to = gate_branches.find(capture.clock_path);
+    if (from == gate_branches.end() || to == gate_branches.end() || from->second.origin != to->second.origin ||
+        !(from->second.gated || to->second.gated))
+        return false;
+    // Never override an explicit SDC or clock YAML relationship.
+    return std::ranges::none_of(relationships, [&](const auto& rel) {
+        return !rel.inferred &&
+               ((rel.a == a->source && rel.b == b->source) || (rel.b == a->source && rel.a == b->source));
+    });
+}
 
 CrossingDetector::CrossingDetector(const std::vector<FFEdge>& edges,
                                    const ClockDatabase& clock_db)
@@ -295,7 +295,7 @@ void CrossingDetector::analyze() {
         // sameGateOrigin itself rejects any explicit relationship, so
         // a declared divided/async pair is never folded into gated.
         const bool is_gated = gated.contains(edge.source->domain->source) || gated.contains(edge.dest->domain->source);
-        const bool provenGate = sameGateOrigin(edge, clock_db_);
+        const bool provenGate = clock_db_.sameGateOrigin(*edge.source, *edge.dest);
         // An explicit asynchronous declaration still wins: only a related
         // pair can be a declared divide-by-1 copy of one clock.
         const bool declaredCopy = !is_async && declaredSameClockCopy(edge);

@@ -1046,7 +1046,7 @@ void SyncVerifier::detectAsyncFifoStructures() {
     //
     // This pass only annotates (fifo_structure). Storage crossings are
     // annotated only when the capturing domain is the read domain or a
-    // gated branch of the same clock root: data captured in a third,
+    // proven same-edge gated branch: data captured in a third,
     // unrelated domain is not covered by the FIFO protocol.
     struct PointerCandidate {
         size_t crossing;
@@ -1099,33 +1099,6 @@ void SyncVerifier::detectAsyncFifoStructures() {
     if (storages.empty())
         return;
 
-    // Clock root of a domain, mirroring the report's root-domain
-    // fields: nullptr when unknown or ambiguous. Gated branches of one
-    // physical clock (clkmgr root/peri/powerup) share a root while
-    // staying distinct domains.
-    auto clockRoot = [this](const ClockDomain* domain) -> const ClockSource* {
-        if (!clock_db_ || !domain || !domain->source)
-            return nullptr;
-        const ClockSource* root = nullptr;
-        if (const auto it = clock_db_->root_by_path.find(domain->source->origin_signal);
-            it != clock_db_->root_by_path.end())
-            root = it->second;
-        for (const auto* net : domain->nets) {
-            const auto it = clock_db_->root_by_path.find(net->hier_path);
-            if (it == clock_db_->root_by_path.end())
-                continue;
-            if (root && root != it->second)
-                return nullptr;
-            root = it->second;
-        }
-        if (root)
-            return root;
-        for (const auto& [path, known] : clock_db_->root_by_path)
-            if (known == domain->source)
-                return domain->source;
-        return nullptr;
-    };
-
     for (const auto* storage : storages) {
         // Candidate scopes, tightest first: the storage's parent, then
         // its grandparent (one generate scope of slack). The first
@@ -1176,7 +1149,6 @@ void SyncVerifier::detectAsyncFifoStructures() {
                 break;
             const bool proven = writePtr->proven && readPtr->proven;
             const ClockDomain* readDomain = readCrossing.source_domain;
-            const ClockSource* readRoot = clockRoot(readDomain);
             crossings_[writePtr->crossing].fifo_structure = FifoStructure{scope, "write_pointer", proven};
             crossings_[readPtr->crossing].fifo_structure = FifoStructure{scope, "read_pointer", proven};
             for (auto& c : crossings_) {
@@ -1184,9 +1156,11 @@ void SyncVerifier::detectAsyncFifoStructures() {
                     continue;
                 if (!c.dest_domain || sameCaptureDomain(c.dest_domain, storage->domain))
                     continue;
-                const bool inReadDomain =
-                    sameCaptureDomain(c.dest_domain, readDomain) || (readRoot && clockRoot(c.dest_domain) == readRoot);
-                if (inReadDomain)
+                // A shared physical root can include dividers and opposite edges.
+                const auto dest = ff_by_path_.find(c.dest_signal);
+                if (sameCaptureDomain(c.dest_domain, readDomain) ||
+                    (clock_db_ && dest != ff_by_path_.end() && !ambiguous_ff_paths_.contains(c.dest_signal) &&
+                     clock_db_->sameGateOrigin(*readPtr->source, *dest->second)))
                     c.fifo_structure = FifoStructure{scope, "storage", proven};
             }
             break;
@@ -1198,7 +1172,7 @@ void SyncVerifier::propagateAsyncFifoStorage() {
     // The annotation from detectAsyncFifoStructures already encodes
     // the narrow conditions: recognized structure (storage + both
     // gray-pointer directions, unambiguous scope) and capture in the
-    // read domain or a gated branch of its clock root. What remains
+    // read domain or a proven same-edge gated branch. What remains
     // is to not overreach on verdicts: only the plain unsynchronized
     // VIOLATION the FIFO protocol answers for is downgraded. A
     // CAUTION (comb logic into a sync cell, related-clock capture)
@@ -1225,7 +1199,7 @@ void SyncVerifier::propagateAsyncFifoStorage() {
         c.rationale = "Source is the storage memory of a recognized async FIFO (gray pointers synchronized in "
                       "both directions, gray evidence " +
                       std::string(c.fifo_structure->gray_proven ? "proven by structure" : "named") +
-                      ") and the capture domain is its read domain or a gated branch of the same clock root, "
+                      ") and the capture domain is its read domain or a proven same-edge gated branch, "
                       "so this is the FIFO data path rather than an independent unsynchronized crossing. "
                       "Capture gated by the synchronized empty/full flags is assumed, not verified.";
     }

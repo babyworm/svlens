@@ -85,6 +85,11 @@ elaborated design before waiver application and gated-crossing filtering.
 - `ports` lists top input and output ports and the domains of their first
   captures or last drivers. An empty domain list means no data or control
   endpoint was resolved. Clock and asynchronous reset pins are separate.
+  For a scalar output reached by a unique chain of transparent aliases
+  from an FF with a declared SGDC reset, `driver_aliases` lists the
+  internal FF first and the intermediate alias names in order toward
+  the output. A mux, inversion or ambiguous driver breaks this evidence.
+  The original port and reset receiver paths stay unchanged.
 
 ## `domains[*]`
 - `name`

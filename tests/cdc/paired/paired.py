@@ -42,6 +42,7 @@ class PairedCDC(unittest.TestCase):
                                  float(words[words.index("-period") + 1])))
         self.assertCountEqual([(c["signal"], c["domain"], c["period_ns"])
                                for c in report["structural"]["clocks"] if c["origin"] == "sgdc"], expected, name)
+        self.ports = {p["port"]: p for p in report["structural"]["ports"]}
         rows = report["crossings"]
         gated = sum(r["category"] in ("VIOLATION", "CAUTION") for r in rows)
         self.assertEqual(proc.returncode, min(254, gated), name)

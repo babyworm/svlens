@@ -2625,11 +2625,42 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                 it->second->uses.push_back({{0, 1}, ff});
         }
     }
+    // A top-level port and a nested reset receiver can name the same FF.
+    // Require both an exact data route and an unbroken chain of direct
+    // aliases. Inversion and mux inputs can preserve positions without identity.
+    const auto* clocks = g_extended->clocks;
+    std::unordered_map<std::string, std::string_view> parents;
+    if (g_extended->summary && clocks && !clocks->sgdc_resets.empty()) {
+        for (const auto& [src, dests] : clocks->directed_aliases)
+            for (const auto& dest : dests)
+                if (auto [it, inserted] = parents.emplace(dest, src); !inserted)
+                    it->second = {};
+    }
     for (auto& [symbol, port] : g_extended->ports) {
+        std::vector<std::string> aliases;
         if (!port.input) {
             const auto from = walk.trace(frame, {symbol, {}, {0, port.width}});
             if (from.incomplete)
                 g_extended->incomplete.insert(port.path);
+            if (!parents.empty() && port.width == 1 && !from.incomplete && from.routes().size() == 1) {
+                const auto& route = from.routes().front();
+                if (route.ff && route.ff->width == 1 && route.positional && !route.control && !route.repeated &&
+                    !route.inactive && route.operation.empty() && clocks->declaredReset(*route.ff)) {
+                    std::string pin = port.path;
+                    std::unordered_set<std::string> seen;
+                    while (pin != route.ff->hier_path && seen.insert(pin).second) {
+                        const auto link = parents.find(pin);
+                        if (link == parents.end() || link->second.empty() ||
+                            clocks->ambiguous_reset_routes.contains(pin))
+                            break;
+                        pin = link->second;
+                        aliases.push_back(pin);
+                    }
+                    if (pin != route.ff->hier_path)
+                        aliases.clear();
+                    std::ranges::reverse(aliases);
+                }
+            }
             for (const auto& origin : from.routes())
                 if (origin.ff && !origin.inactive) {
                     port.uses.push_back({origin.output, origin.ff});
@@ -2650,7 +2681,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             for (const auto& use : port.uses)
                 if (use.ff->domain)
                     names.insert(use.ff->domain->canonical_name);
-            g_extended->summary->push_back({port.path, port.input, {names.begin(), names.end()}});
+            g_extended->summary->push_back({port.path, port.input, {names.begin(), names.end()}, std::move(aliases)});
         }
         // An output combining last drivers from several domains has no
         // FF-to-FF crossing to catch it. When a participating driver is

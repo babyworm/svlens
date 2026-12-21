@@ -589,6 +589,7 @@ struct PortSummary {
     std::string port;
     bool input;
     std::vector<std::string> domains;
+    std::vector<std::string> driver_aliases; // FF first, then direct aliases up to the output
 };
 
 struct StructuralSummary {

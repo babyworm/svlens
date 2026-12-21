@@ -14,6 +14,13 @@ CC = "Z -period 14 -edge {0 7}"
 class Receivers(PairedCDC):
     def leaf_pair(self, name, other):
         rows = self.run_case(name)
+        self.assertEqual(self.ports["top.far_o"].get("driver_aliases"),
+                         ["top.east.cell_a.level", "top.east.out"])
+        if other == WEST:
+            self.assertEqual(self.ports["top.local_o"].get("driver_aliases"),
+                             ["top.west.cell_a.level", "top.west.out"])
+        else:
+            self.assertNotIn("driver_aliases", self.ports["top.local_o"])
         # SpyGlass names far_o and (for the west relay) local_o. Each aliases
         # its instance's level FF. The local group representative is early.
         groups = (("ca", EAST), ("cb", ("captured",)), ("cc", other))
@@ -55,6 +62,13 @@ class Receivers(PairedCDC):
         west = self.run_case(name, sgdc_edits=((CA, CB),))
         self.sites(west, "Ac_cdc01", ("I", "captured", WEST[0]))
         self.assertNotIn("Ac_cdc11", self.hit(west, "Ac_cdc01", "I", "captured", WEST[0])["recommendation"])
+
+        for rhs in ("~tap", "tap ^ mark", "mark ? tap : 1'b0"):
+            with self.subTest(rhs=rhs):
+                self.run_case(name, [("relay east(ca,kill,captured,far_o);",
+                                      f"wire tap; relay east(ca,kill,captured,tap); assign far_o={rhs};")])
+                self.assertNotIn("driver_aliases", self.ports["top.far_o"])
+                self.assertEqual(self.ports["top.local_o"]["driver_aliases"][0], "top.west.cell_a.level")
 
         # Both relay instances still have local pins called kill.
         split = self.run_case(name, edits=(("input logic mark,", "input logic mark, east_stop,"),

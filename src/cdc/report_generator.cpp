@@ -1055,6 +1055,11 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
             << ", \"direction\": " << quote(port.input ? "input" : "output") << ", \"domains\": [";
         for (size_t i = 0; i < port.domains.size(); ++i)
             out << (i ? ", " : "") << quote(port.domains[i]);
+        if (!port.driver_aliases.empty()) {
+            out << "], \"driver_aliases\": [";
+            for (size_t i = 0; i < port.driver_aliases.size(); ++i)
+                out << (i ? ", " : "") << quote(port.driver_aliases[i]);
+        }
         out << "]}";
         comma = true;
     }

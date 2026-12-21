@@ -7,6 +7,13 @@ import audit
 
 
 class Population(unittest.TestCase):
+    def test_depth_two_feedback_is_a_real_control_dependency(self):
+        hit, = [r for r in audit.read_table("sample.tsv")
+                if r["source"].endswith("gen_combo_act[0].i_combo_act.i_cfg_ec_rst_pulse.sync_rptr.u_sync_2.q_o")
+                and r["dest"].endswith("gen_combo_act[0].i_combo_act.cfg_ec_rst_timer")]
+        self.assertEqual(hit["verdict"], "TP")
+        self.assertIn("rvalid_o", hit["evidence"])
+
     def test_pinned_profiles_cannot_be_mixed(self):
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "current")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")

@@ -33,18 +33,21 @@ before, 540 and 2,049 after) is also supported. The two profiles share all
 
 ## What the sample measures
 
-Of 3,108 unsuppressed VIOLATION rows from 881 sources, **11 of 100 sampled
+Of 3,108 unsuppressed VIOLATION rows from 881 sources, **10 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
-for the fraction labelled FP is 6.3–18.6%. The denominator is reported
+for the fraction labelled FP is 5.5–17.4%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
 known negative cases. The effect of human judgement is outside this interval.
 
-* FP (11) means an infeasible dependency, wrong bit, register boundary or
+* FP (10) means an infeasible dependency, wrong bit, register boundary or
   related functional clock pair. Half-cycle timing and scan modes remain open.
+* TP (1) is a confirmed structural dependency with a reproduced transfer
+  failure. The original review overlooked the depth-two generate branch.
+  The other 99 labels are carried forward from the original review.
 * REVIEW (64) means a plausible data or control crossing that merits a check.
   This includes documented stability assumptions. A review is not a defect.
 * UNKNOWN (25) means an unresolved route, bit mapping or operating mode.
-  Assigning all unknowns to FP would give 36 of these 100. This is a sensitivity
+  Assigning all unknowns to FP would give 35 of these 100. This is a sensitivity
   check on the sample only.
 
 The unit is a row, so high fanout sources have proportionately more weight.
@@ -55,6 +58,37 @@ judgment. IDs locate the original report only. This is an AI-assisted RTL
 review without independent owner adjudication. The earlier 91.9% estimate
 used stratification on 10,045 rows and different criteria. Do not infer an
 improvement in precision from the difference.
+
+## Depth-two FIFO counterexample
+
+The sampled `cfg_ec_rst_timer` depends on the FIFO read enable. In the
+pinned [FIFO decoder](https://github.com/lowRISC/opentitan/blob/ed044fc9760bdf9fc075d0015ba1db07fa075355/hw/ip/prim/rtl/prim_fifo_async.sv#L262-L268),
+the low bit of the decoded write pointer uses the read pointer synchronized
+to the **write** clock. That signal reaches `empty_rclk`, then `rvalid_o`,
+then the AON timer enable. Looking only at the registered data path missed it.
+
+After one accepted write the synchronized write pointer is 01 and the
+return pointer is 00. The decoder produces 00, so the FIFO still looks
+empty. With ready held high, Verilator 5.032 observed zero reads in
+12 read cycles. Changing the XOR operand to the synchronized write pointer
+in a temporary copy delivered the word once. The unmodified depth-four
+control also delivered it once. This is a digital functional counterexample
+for this revision. Metastability and behavior in silicon remain unmeasured.
+
+The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
+violations disappear, three per affected FIFO across 11 instances. The
+expected changes are two read pointers and one timer per instance.
+The original and modified runs give 3,108 and 3,075 violations, or 540
+and 507 with declarations. These deltas measure an RTL change. The
+benchmark checkout and normal analyzer results are unchanged.
+
+```sh
+python3 -B bench/opentitan/cdc_audit/test_fifo_pointer.py build/svlens --simulate
+python3 -B bench/opentitan/cdc_audit/test_fifo_pointer.py build/svlens --declared
+```
+
+Verilator is needed only for `--simulate`. Both commands use the prepared
+filelist and temporary output directories.
 
 ## Declarations and residuals
 

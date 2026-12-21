@@ -22,7 +22,7 @@ void appendClockRules(slang::ast::Compilation& compilation, const ClockDatabase&
 // Shared with the clock tree walk to preserve generate indices, selected clock
 // bits, constant mux arms and casts when tracing a gate back to its enable.
 namespace clock_detail {
-std::unordered_map<std::string, std::string> clockAliases(slang::ast::Compilation& compilation, const ClockDatabase& db,
+std::unordered_map<std::string, std::string> clockAliases(slang::ast::Compilation& compilation, ClockDatabase& db,
                                                           const std::unordered_set<std::string>& safeMuxCells,
                                                           const std::unordered_set<std::string>& events,
                                                           const std::unordered_set<std::string>& plainEvents);

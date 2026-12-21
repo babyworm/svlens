@@ -71,9 +71,22 @@ const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) 
     return *current;
 }
 
-bool isCombDriverExpr(const slang::ast::Expression& expr) {
+bool isCombDriverExpr(const slang::ast::Expression& expr, const slang::ast::InstanceSymbol& inst) {
     using EK = slang::ast::ExpressionKind;
     const auto& driver = runtimeDriver(expr);
+    // A direct inversion of a one-bit top input changes the sampling
+    // edge. An internal operand may still hide a mux or an unsafe gate.
+    if (driver.kind == EK::UnaryOp && inst.isTopLevel()) {
+        const auto input = clock_detail::oneBitInversionSource(driver, inst.getHierarchicalPath());
+        if (!input.empty()) {
+            for (const auto& member : inst.body.members()) {
+                const auto* port = member.as_if<slang::ast::PortSymbol>();
+                if (port && port->direction == slang::ast::ArgumentDirection::In && port->internalSymbol &&
+                    port->internalSymbol->getHierarchicalPath() == input)
+                    return false;
+            }
+        }
+    }
     return driver.kind == EK::ConditionalOp || driver.kind == EK::BinaryOp || driver.kind == EK::UnaryOp;
 }
 
@@ -224,7 +237,7 @@ void scanInstanceForUnsafeClockDrivers(
             const auto& net = member.as<slang::ast::NetSymbol>();
             const std::string lhs(net.name);
             if (clock_signals.count(lhs) && !safe_driven_wires.count(lhs)) {
-                if (const auto* value = net.getInitializer(); value && isCombDriverExpr(*value))
+                if (const auto* value = net.getInitializer(); value && isCombDriverExpr(*value, inst))
                     markUnsafe(lhs);
             }
             continue;
@@ -239,7 +252,8 @@ void scanInstanceForUnsafeClockDrivers(
             assign.left().as<slang::ast::NamedValueExpression>().symbol.name);
         if (!clock_signals.count(lhs)) continue;
         if (safe_driven_wires.count(lhs)) continue;
-        if (!isCombDriverExpr(assign.right())) continue;
+        if (!isCombDriverExpr(assign.right(), inst))
+            continue;
         markUnsafe(lhs);
     }
 

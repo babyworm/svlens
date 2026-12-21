@@ -480,19 +480,24 @@ void SyncVerifier::detectResetSyncIssues() {
     }
 
     for (auto& ff : ff_nodes_) {
-        if (!ff->reset)
+        auto* reset = ff->reset;
+        // Preserve the existing finding for a possible release stage.
+        // An unnamed guard cannot establish a full synchronizer chain.
+        if (!reset && (ff->async_guard_path.empty() || ff->plain_capture || ff->fanin_signals.empty()))
             continue;
-        ff->reset->driver_ff_path.clear();
-        ff->reset->source_domain.clear();
-        ff->reset->driver_inverted.reset();
-        const auto resolution = findResetDriver(ff->reset->hier_path);
+        const auto resolution = findResetDriver(reset ? reset->hier_path : ff->async_guard_path);
         const FFNode* reset_source_ff = resolution ? resolution->ff : nullptr;
-        if (reset_source_ff && reset_source_ff->domain) {
-            ff->reset->driver_ff_path = reset_source_ff->hier_path;
-            ff->reset->source_domain = reset_source_ff->domain->canonical_name;
-            ff->reset->driver_inverted = resolution->inverted;
+        if (reset) {
+            reset->driver_ff_path.clear();
+            reset->source_domain.clear();
+            reset->driver_inverted.reset();
+            if (reset_source_ff && reset_source_ff->domain) {
+                reset->driver_ff_path = reset_source_ff->hier_path;
+                reset->source_domain = reset_source_ff->domain->canonical_name;
+                reset->driver_inverted = resolution->inverted;
+            }
         }
-        if (!ff->reset->is_async || !ff->domain || !reset_source_ff || !reset_source_ff->domain ||
+        if ((reset && !reset->is_async) || !ff->domain || !reset_source_ff || !reset_source_ff->domain ||
             sameCaptureDomain(reset_source_ff->domain, ff->domain))
             continue;
         // A stage of a recognized async-assert / sync-deassert chain (see
@@ -501,6 +506,17 @@ void SyncVerifier::detectResetSyncIssues() {
             continue;
 
         const std::string pair_key = reset_source_ff->hier_path + "|" + ff->hier_path;
+        auto cx_it = crossing_index.find(pair_key);
+        if (!reset) {
+            // Only refine an existing control violation. A separate use
+            // of the same signal as data must keep its own diagnosis.
+            const auto* edge = findEdge(reset_source_ff->hier_path, ff->hier_path);
+            if (cx_it == crossing_index.end() || !edge || !edge->control_only)
+                continue;
+            const auto& report = crossings_[cx_it->second];
+            if (report.rule != "Ac_cdc01" || report.category != ViolationCategory::Violation)
+                continue;
+        }
         const std::string recommendation =
             "[Ac_cdc06] FF-generated async reset crosses clock domains without a destination-domain "
             "reset synchronizer; deassertion is not aligned with the destination clock. "
@@ -510,7 +526,6 @@ void SyncVerifier::detectResetSyncIssues() {
             "(possibly an indexed bit, fixed mux choice, or one-bit inversion), and this flop is not a "
             "stage of a constant-load reset synchronizer chain; a separate data synchronizer "
             "does not validate reset deassertion.";
-        auto cx_it = crossing_index.find(pair_key);
         if (cx_it != crossing_index.end()) {
             auto& c = crossings_[cx_it->second];
             c.category = ViolationCategory::Violation;

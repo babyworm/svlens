@@ -34,7 +34,7 @@ class ClockConstraints(unittest.TestCase):
             if invalid:
                 self.assertEqual(proc.returncode, 255, proc.stderr)
                 self.assertIn('sgdc', proc.stderr.lower())
-                return
+                return {}
             self.assertIn(proc.returncode, range(255), proc.stderr)
             return json.loads(Path(tmp, 'out', 'cdc' if combined else '', 'cdc_report.json').read_text())
 
@@ -339,6 +339,52 @@ endmodule"""
                 self.assertEqual(self.data(out), [] if other == 'w' else [('asynchronous', 'VIOLATION')])
                 self.assertEqual({c['dest'] for c in out['crossings'] if c['rule'] == 'Ac_cdc05'},
                                  {'top.s', 'top.q'} if other == 'w' else {'top.s'})
+
+    def test_clock_mux_discovered_on_event_control(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q);
+  logic Y;
+  assign Y = sel ? clk_a : clk_b;
+  always_ff @(posedge Y) q <= d;
+endmodule"""
+        for wire in ('clk_mux', 'mux_y'):
+            for extended in (False, True):
+                with self.subTest(wire=wire, extended=extended):
+                    case = rtl.replace('Y', wire)
+                    for design, flags, expected in (
+                        (case, (), [(f'top.{wire}', 'top.q', 'VIOLATION')]),
+                        (case, ('--no-check-clock-mux',), []),
+                        (case.replace('sel ?', "1'b0 ?"), (), []),
+                        (case.replace('sel ? clk_a : clk_b', '~clk_a'), (), []),
+                    ):
+                        out = self.run_case(design, '', extended=extended, extra=flags)
+                        self.assertEqual([(r['source'], r['dest'], r['category'])
+                                          for r in out['crossings'] if r['rule'] == 'Ac_cdc05'], expected)
+
+    def test_generated_scope_mux_through_alias(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
+  if (1) begin : g
+    wire z = sel ? clk_a : clk_b;
+    wire y = z;
+    always_ff @(posedge y) q <= d;
+  end
+  wire y = clk_a;
+  always_ff @(posedge y) r <= d;
+endmodule"""
+        out = self.run_case(rtl, '', extended=False)
+        self.assertEqual([(c['source'], c['dest']) for c in out['crossings'] if c['rule'] == 'Ac_cdc05'],
+                         [('top.g.y', 'top.g.q')])
+
+    def test_mux_clock_and_unnamed_async_guard(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, halt, d, output logic q);
+  wire y = sel ? clk_a : clk_b;
+  always_ff @(EVENTS) if (halt) q <= 0; else q <= d;
+endmodule"""
+        for events in ('negedge y or posedge halt', 'posedge halt or posedge y'):
+            for extended in (False, True):
+                with self.subTest(events=events, extended=extended):
+                    out = self.run_case(rtl.replace('EVENTS', events), '', extended=extended)
+                    self.assertEqual([(c['source'], c['dest']) for c in out['crossings']
+                                      if c['rule'] == 'Ac_cdc05'], [('top.y', 'top.q')])
 
     def test_clock_mux_and_gate_tied_to_pass(self):
         for expr in ("clk_a & 1'b1", 'mode ? clk_a : aclk', '1 ? clk_a : aclk', 'clk_a | ~mode'):

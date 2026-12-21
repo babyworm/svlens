@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from typing import Optional
 import unittest
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -12,7 +13,7 @@ SGDC = ("clock -name clk_a -period 10 -domain D -tag A\n"
 ASYNC = SGDC + "sg_clock_group -asynchronous -group1 A -group2 B\n"
 
 
-def ff(name, value, reset="rst_a_n", clock="clk_a", high=False, init="0"):
+def ff(name, value, reset: Optional[str] = "rst_a_n", clock="clk_a", high=False, init="0"):
     if not reset:
         return f"always_ff @(posedge {clock}) {name} <= {value};\n"
     edge, test = ("posedge", "") if high else ("negedge", "!")
@@ -48,6 +49,35 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
 
     def findings(self, rule, *args, **kwargs):
         return [c for c in self.run_case(*args, **kwargs) if c["rule"] == rule]
+
+    def test_unnamed_foreign_reset_only_on_the_flop_it_resets(self):
+        source = "logic event_n;" + ff("event_n", "d", None)
+        for edge, guard in (("negedge", "!event_n"), ("posedge", "event_n")):
+            with self.subTest(edge=edge):
+                rows = self.run_case(source + f"""
+always_ff @(posedge clk_b or {edge} event_n)
+  if ({guard}) q <= 0; else begin q <= ~q; r <= e; end
+""")
+                self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows
+                                  if c["rule"] == "Ac_cdc06"], [("top.event_n", "top.q", "VIOLATION")])
+                self.assertFalse(any(c["rule"] == "Reset_release" and c["dest"] == "top.q" for c in rows))
+
+    def test_unnamed_control_needs_an_unambiguous_async_constant_load(self):
+        source = "logic event_n;" + ff("event_n", "d", None)
+        target = ff("q", "e", "event_n", "clk_b")
+        for before, after in ((" or negedge event_n", ""), ("!event_n", "!event_n && sel"),
+                              ("negedge", "posedge"), ("q <= 0", "q <= d"),
+                              ("q <= 0", "if (sel) q <= 0"), ("q <= e", "q <= event_n"),
+                              ("negedge event_n", "negedge event_n or posedge sel")):
+            with self.subTest(after=after):
+                rows = self.run_case(source + target.replace(before, after))
+                self.assertFalse(any(c["rule"] == "Ac_cdc06" for c in rows))
+
+    def test_unnamed_guard_does_not_reclassify_possible_release_stages(self):
+        body = ("logic event_n;" + ff("event_n", "d", None)
+                + ff("q", "1'b1", "event_n", "clk_b") + ff("r", "q", "event_n", "clk_b"))
+        rows = self.run_case(body)
+        self.assertFalse(any(c["rule"] == "Ac_cdc06" for c in rows))
 
     def test_async_guard_is_not_data(self):
         for name in ("clear_n", "rst_sync_n"):

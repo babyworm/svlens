@@ -823,7 +823,7 @@ struct ClockRules {
 } // namespace
 
 std::unordered_map<std::string, std::string> clock_detail::clockAliases(
-    Compilation& compilation, const ClockDatabase& db, const std::unordered_set<std::string>& safeMuxCells,
+    Compilation& compilation, ClockDatabase& db, const std::unordered_set<std::string>& safeMuxCells,
     const std::unordered_set<std::string>& events, const std::unordered_set<std::string>& plainEvents) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
@@ -835,7 +835,13 @@ std::unordered_map<std::string, std::string> clock_detail::clockAliases(
             aliases.emplace(name, driver->alias);
     }
     std::unordered_set<std::string> seen;
-    auto trace = [&](std::string name) {
+    db.mux_events.clear();
+    auto trace = [&](const std::string& event) {
+        // The FF classifier can discover a clock after this driver graph
+        // has been discarded. Preserve only live selects on event paths.
+        if (const auto* d = checks.driver(checks.resolve(event)); d && d->select && !d->latch)
+            db.mux_events.insert(event);
+        auto name = event;
         while (!name.empty() && seen.insert(name).second) {
             auto source = checks.aliasOf(name);
             if (source.empty())

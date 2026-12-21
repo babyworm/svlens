@@ -84,7 +84,6 @@ endmodule
             (GATE.replace("held & clk_i", "en_i & clk_i"), TOP),
             (GATE.replace("!clk_i", "clk_i"), TOP),
             (GATE.replace("!clk_i", "!en_i"), TOP),
-            (GATE.replace("held & clk_i", "held ? clk_i : en_i"), TOP),
             (GATE.replace("held & clk_i", "~clk_i"), TOP),
             (GATE, TOP.replace("posedge gated", "negedge gated")),
             (GATE, TOP.replace("u_gate(clk_i", "u_gate(clk_b")),
@@ -92,6 +91,13 @@ endmodule
             with self.subTest(gate=gate, top=top):
                 rows = self.report(gate + top, 1, "--ignore-gated")
                 self.assertEqual([(r["dest"], r["category"]) for r in rows], [("top.q", "VIOLATION")])
+
+    def test_dynamic_mux_in_gate_has_separate_data_and_clock_findings(self):
+        gate = GATE.replace("held & clk_i", "held ? clk_i : en_i")
+        rows = self.report(gate + TOP, 2, "--ignore-gated")
+        self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows],
+                              [("top.src", "top.q", "Ac_cdc01", "VIOLATION"),
+                               ("top.gated", "top.q", "Ac_cdc05", "VIOLATION")])
 
     def test_divider_clocked_by_another_input(self):
         rtl = """

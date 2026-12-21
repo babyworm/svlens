@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <memory>
 #include <map>
@@ -291,6 +292,9 @@ struct FFNode {
     std::string storage_index;
     // Nonempty only for an exact conjunction guarding a single running write.
     std::vector<SignalLevel> write_enable;
+    // Diagnostic evidence only. Never suppress a data edge or assume
+    // reset behavior in a synchronization proof based on this guard.
+    std::string async_guard_path;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -502,6 +506,8 @@ struct ClockDatabase {
         bool gated;
     };
     std::unordered_map<std::string, GateBranch> gate_branches;
+    // Event paths reaching a live mux through transparent aliases.
+    std::unordered_set<std::string> mux_events;
     // A generated pin to its declared master, only for unit copies
     // independently traced through RTL aliases and low-latched gates.
     std::unordered_map<std::string, GateBranch> verified_gate_masters;

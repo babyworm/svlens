@@ -1995,6 +1995,29 @@ static std::optional<uint64_t> resetValueOf(const ResetSplitWrites& writes, cons
     return value;
 }
 
+// An unnamed second edge is not enough to infer a reset. Check its
+// asserted branch separately, leaving the classifier's data model intact.
+static std::optional<AsyncReset> asyncGuard(const slang::ast::TimingControl& timing, const std::string& clockPath) {
+    using namespace slang::ast;
+    const auto* list = timing.as_if<EventListControl>();
+    if (!list || list->events.size() != 2 || clockPath.empty())
+        return std::nullopt;
+    std::optional<AsyncReset> guard;
+    for (const auto* event : list->events) {
+        const auto* edge = event->as_if<SignalEventControl>();
+        if (!edge || edge->iffCondition || (edge->edge != EdgeKind::PosEdge && edge->edge != EdgeKind::NegEdge) ||
+            !edge->expr.type->isScalar())
+            return std::nullopt;
+        auto path = eventSignalPath(edge->expr);
+        if (path == clockPath)
+            continue;
+        if (path.empty() || guard)
+            return std::nullopt;
+        guard = AsyncReset{std::move(path), edge->edge == EdgeKind::PosEdge};
+    }
+    return guard;
+}
+
 // FFNode::counter_next for `var`: the net or variable every running write
 // loads, when they all load the same one.
 static std::string counterNextOf(const ResetSplitWrites& writes, const std::string& var) {
@@ -3036,6 +3059,27 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             bool multi_clock = false;
             auto sens = classifyEvents(events, &multi_clock);
 
+            // With two unnamed edges the first posedge can be the reset.
+            // Prefer a proven mux clock only when the other edge controls
+            // the outer branch at its asserted level.
+            if (events.size() == 2 && !multi_clock && sens.reset_name.empty() &&
+                !ClockTreeAnalyzer::isClockName(sens.clock_name) && !clock_db.mux_events.contains(sens.clock_path)) {
+                const auto& candidate = events[events[0].signal_path == sens.clock_path ? 1 : 0];
+                if (clock_db.mux_events.contains(candidate.signal_path)) {
+                    const auto guard = asyncGuard(*timing, candidate.signal_path);
+                    auto* body = inner_stmt;
+                    while (const auto* block = body->as_if<slang::ast::BlockStatement>())
+                        body = &block->body;
+                    const auto* branch = body->as_if<slang::ast::ConditionalStatement>();
+                    if (guard && branch && branch->conditions.size() == 1 && !branch->conditions[0].pattern &&
+                        valueWhileReset(*branch->conditions[0].expr, *guard) == true) {
+                        sens.clock_name = candidate.signal_name;
+                        sens.clock_path = candidate.signal_path;
+                        sens.clock_edge = candidate.is_posedge ? Edge::Posedge : Edge::Negedge;
+                    }
+                }
+            }
+
             if (multi_clock) {
                 std::string clock_names;
                 for (auto& ev : events) {
@@ -3184,6 +3228,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff_nodes.push_back(std::move(ff));
             } else {
                 std::optional<ResetSplitWrites> blockWrites; // split once per block, on first use
+                const auto guard = !reset_ptr && !multi_clock && inner_stmt && events.size() == 2
+                                       ? asyncGuard(*timing, sens.clock_path)
+                                       : std::nullopt;
+                std::optional<ResetSplitWrites> guardWrites;
+                if (guard)
+                    guardWrites = splitAtReset(*inner_stmt, &*guard);
                 for (auto& var_name : assigned_vars) {
                     auto ff = std::make_unique<FFNode>();
                     ff->hier_path = inst_path + "." + var_name;
@@ -3214,6 +3264,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->storage_bits = static_cast<int>(bits);
                             ff->storage_depth = static_cast<int>(type.getFixedRange().width());
                         }
+                    }
+                    if (guardWrites && varSymbol && guardWrites->runningOf.contains(var_name)) {
+                        const auto& asserted = writesOf(guardWrites->resetOf, var_name);
+                        if (asserted.size() == 1 && asserted.front()->guards.empty() && !asserted.front()->in_loop &&
+                            resetValueOf(*guardWrites, var_name, *varSymbol))
+                            ff->async_guard_path = guard->path;
                     }
                     const auto& var_infos = infos_by_var[var_name];
                     if (ff->storage_depth == 0) {

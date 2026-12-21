@@ -650,14 +650,21 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (opts.checkClockMux)
         clockAnalyzer.detectUnsafeCombClocks();
 
+    auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
+    classifier->analyze();
+    if (opts.checkClockMux) {
+        for (auto& src : clockDb.sources)
+            if (src->type == sv_cdccheck::ClockSource::Type::AutoDetected &&
+                clockDb.mux_events.contains(src->origin_signal))
+                src->is_unsafe_comb_clock = true;
+    }
+
     if (opts.verbose) {
         std::cout << "  Clock sources: " << clockDb.sources.size() << "\n";
         for (const auto& src : clockDb.sources)
             std::cout << "    " << src->name << " (" << src->origin_signal << ")\n";
     }
 
-    auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
-    classifier->analyze();
     if (inputs.clockYaml) {
         // Resolve once, including clocks discovered only on event controls.
         // Keep explicit YAML groups ahead of inferred relationships.

@@ -70,3 +70,16 @@ with tempfile.TemporaryDirectory() as tmp:
     waiver.write_text("waivers:\n  - type: UNREAD_INPUT\n    source: top.u_rx.pad\n    reason: reserved\n")
     waived = check(RTL, [*TOP, "top.u_rx.spare"], extra=("--waiver", waiver))
     assert [i["port"] for i in waived["waived_issues"]] == ["top.u_rx.pad"]
+
+# A missing module has no port list to expand .* against. Only inputs
+# visible at that site and not explicitly overridden may be consumed.
+UNKNOWN = """module top(input wire a,b,c);
+    if (1) begin : live
+        wire c = 1'b0;
+        missing m(.b(), .*);
+    end
+endmodule"""
+check(UNKNOWN, ["top.b", "top.c"], extra=("--ignore-unknown-modules",))
+check(UNKNOWN.replace("if (1)", "if (0)"), ["top.a", "top.b", "top.c"], extra=("--ignore-unknown-modules",))
+check(UNKNOWN.replace("missing m", "sink m") + "\nmodule sink(input wire b,c); wire x=b^c; endmodule",
+      ["top.a", "top.b", "top.c"])

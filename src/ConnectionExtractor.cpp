@@ -1728,6 +1728,33 @@ ConnectionGraph ConnectionExtractor::extract() {
                 });
                 for (const auto* port : unknown.getPortConnections())
                     port->visit(input);
+
+                // Slang cannot expand .* without a definition. Only a visible
+                // local input without an explicit connection can match it.
+                using namespace slang::syntax;
+                const auto* syntax = unknown.getSyntax();
+                const auto* scope = unknown.getParentScope();
+                const auto* body = scope ? scope->getContainingInstance() : nullptr;
+                if (!body || !syntax || syntax->kind != SyntaxKind::HierarchicalInstance)
+                    return;
+                for (auto* conn : syntax->as<HierarchicalInstanceSyntax>().connections) {
+                    if (conn->kind != SyntaxKind::WildcardPortConnection)
+                        continue;
+                    const auto names = unknown.getPortNames();
+                    for (const auto* port : body->getPortList()) {
+                        if (!port || port->kind != SymbolKind::Port)
+                            continue;
+                        const auto* symbol = port->as<PortSymbol>().internalSymbol;
+                        if (!symbol || std::ranges::find(names, symbol->name) != names.end())
+                            continue;
+                        auto* visible = scope;
+                        while (visible && visible != body && !visible->find(symbol->name))
+                            visible = visible->asSymbol().getParentScope();
+                        if (visible == body)
+                            unreadCandidates_.erase(symbol);
+                    }
+                    break;
+                }
             },
             [&](auto&, const ValueExpressionBase& expr) {
                 const auto it = unreadCandidates_.find(&expr.symbol);

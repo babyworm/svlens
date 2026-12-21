@@ -66,6 +66,9 @@ ConnectionGraph applyGraphFilters(const ConnectionGraph& graph,
     if (ignoredPorts.empty())
         return filtered;
 
+    for (const auto& port : ignoredPorts)
+        filtered.driverConflicts.erase(port);
+
     auto keepPort = [&](const PortInfo& port) {
         return !ignoredPorts.contains(port.fullPath());
     };

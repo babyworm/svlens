@@ -11,6 +11,22 @@ RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
 
 
 class Drivers(unittest.TestCase):
+    def test_ignore_nc_only_excludes_ports(self):
+        rtl = """module tx(input wire a, b, output wire unused);
+            assign unused = a;
+            assign unused = b;
+        endmodule
+        module top(input wire clk, a, b, output wire q);
+            wire unused, sink;
+            assign unused = a;
+            assign unused = b;
+            assign q = unused;
+            tx child(a, b, sink);
+        endmodule"""
+        for combined in (False, True):
+            self.check(rtl, {"top.child.unused": [(0, 0)], "top.unused": [(0, 0)]}, combined=combined)
+            self.check(rtl, {"top.unused": [(0, 0)]}, combined=combined, ignore_nc=True)
+
     def test_forwarded_high_impedance(self):
         rtl = """module tx(input wire i, output wire o);
             assign o = i;
@@ -65,7 +81,7 @@ class Drivers(unittest.TestCase):
             endmodule""".replace("LOWER", slices)
             self.check(rtl, {"top.q": expected})
 
-    def check(self, rtl, expected, *, combined=False, disabled=False):
+    def check(self, rtl, expected, *, combined=False, disabled=False, ignore_nc=False):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "design.sv").write_text(rtl)
             Path(tmp, "clocks.sgdc").write_text(
@@ -75,6 +91,8 @@ class Drivers(unittest.TestCase):
                 cmd.extend(["--cdc-sgdc", "clocks.sgdc", "--cdc-format", "json", "--conn-format", "json"])
             else:
                 cmd.extend(["--format", "json", "--fail-on", "error"])
+            if ignore_nc:
+                cmd.append("--conn-ignore-nc" if combined else "--ignore-nc")
             if disabled:
                 cmd.append("--conn-no-check-drivers" if combined else "--no-check-drivers")
             proc = subprocess.run(cmd, cwd=tmp, timeout=30, capture_output=True, text=True)

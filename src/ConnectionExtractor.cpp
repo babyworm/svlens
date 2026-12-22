@@ -2534,6 +2534,15 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 outputCopies_.push_back(
                     {*internal, parent, 0, 0, width, false, false, port.internalSymbol, namedBaseSymbol(actual)});
         };
+        auto bridgeExtended = [&](WireRange wire, const slang::ast::Expression& signal, bool signExtend) {
+            const uint32_t width = signal.type->getBitWidth();
+            bridge(wire, signal, 0, width, true);
+            if (signExtend) {
+                wire.right = wire.left;
+                for (uint32_t bit = width; bit < pinfo.width; ++bit)
+                    bridge(wire, signal, bit, 1, true);
+            }
+        };
         const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
                                  ? expr->as<slang::ast::AssignmentExpression>().left()
                                  : expr->unwrapImplicitConversions();
@@ -2670,6 +2679,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     }
                     if ((canBridge && !smallerActual) || truncatedInput)
                         bridge(*wireRange, *expr, 0, pinfo.width);
+                    else if (smallerActual && direct && pinfo.direction == slang::ast::ArgumentDirection::In &&
+                             pinfo.width <= 4096 && actual.type->getBitWidth() == wireWidth)
+                        bridgeExtended(*wireRange, actual, actual.type->isSigned());
                 }
             }
 

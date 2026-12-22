@@ -158,6 +158,49 @@ endmodule""")
     assert not report["issues"] and not report["summary"]["bit_flow_gap_count"], expr
 
 
+def input_lanes(expr, lanes, signed="", implicit_width=0):
+    # Compare the actual binding and the connection through the relay.
+    width = len(lanes)
+    report = run(f"""
+module stage(input wire [{width-1}:0] i, output wire [{width-1}:0] o); assign o=i; endmodule
+module probe;
+    wire {signed} [0:3] x;
+    wire [{width-1}:0] y;
+    src u0(x[3]),u1(x[2]),u2(x[1]),u3(x[0]);
+    stage p({expr},y);
+    sink k(y);
+endmodule""")
+    rows = []
+    for c in report["connections"]:
+        if not c["source"].startswith("probe.u"):
+            continue
+        assert c["source_bits"] == {"low": 0, "high": 0}, c
+        assert c["dest_bits"]["low"] == c["dest_bits"]["high"], c
+        rows.append((c["source"], c["dest"], c["dest_bits"]["low"], c["kind"]))
+    expected = []
+    for j, source in enumerate(lanes):
+        if source != "-":
+            driver = f"probe.u{source}.d"
+            expected.append((driver, f"probe.p.i[{width-1}:0]", j, "direct" if implicit_width else "approximate"))
+            expected.append((driver, "probe.k.d[7:0]", j, "approximate"))
+    assert sorted(rows) == sorted(expected), (expr, rows, expected)
+    if implicit_width:
+        issue, = report["issues"]
+        assert issue["type"] == "WIDTH_MISMATCH", issue
+        assert issue["severity"] == ("INFO" if signed else "WARN"), issue
+        assert issue["port_widths"] == [
+            {"port": "probe.p.i", "direction": "input", "formal_width": width, "actual_width": implicit_width}
+        ], issue
+    else:
+        assert not report["issues"], report["issues"]
+
+
+def extension_inputs():
+    input_lanes("x", "0123----", implicit_width=4)
+    input_lanes("x", "01233333", signed="signed", implicit_width=4)
+    input_lanes("x[1:2]", "12------", implicit_width=2)
+
+
 def widened_cases():
     # Only the sign bit fans out. Complementing zero padding does not
     # turn it into a data dependency.
@@ -353,6 +396,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    extension_inputs()
     widened_cases()
     inverted_cases()
     replication_cases()

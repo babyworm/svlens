@@ -2793,8 +2793,61 @@ void SyncVerifier::detectMultiDomainCrossing() {
         if (!multiple)
             continue;
 
-        // Same source crosses to 2+ different dest domains
+        // Only shared launch bits fan out. Keep scalar and unknown sources
+        // conservative, and treat an unresolved branch as reading the whole bus.
+        const auto source = ff_by_path_.find(signal);
+        const int width = source == ff_by_path_.end() ? 0 : source->second->bitSpan();
+        std::unordered_set<size_t> shared;
+        const bool sliced = width > 1 && !ambiguous_ff_paths_.contains(signal);
+        if (sliced) {
+            struct Use {
+                int lo, hi;
+                size_t index;
+            };
+            std::vector<Use> uses;
+            for (auto idx : indices) {
+                const auto& dest = crossings_[idx].dest_signal;
+                const auto* edge = findEdge(signal, dest);
+                if (!edge || edge->bit_mapping_missing || edge->bit_routes.empty() ||
+                    ambiguous_ff_paths_.contains(dest) || std::ranges::any_of(edge->bit_routes, [&](const BitRoute& r) {
+                        return r.src_lo < 0 || r.src_hi <= r.src_lo || r.src_hi > width;
+                    })) {
+                    uses.push_back({0, width, idx});
+                    continue;
+                }
+                for (const auto& route : edge->bit_routes)
+                    uses.push_back({route.src_lo, route.src_hi, idx});
+            }
+
+            // Sweep intervals by start instead of pairing all receivers.
+            // Earlier overlaps have an end past our start. Later overlaps
+            // have a start before our end, even for nested intervals.
+            std::ranges::sort(uses, {}, &Use::lo);
+            std::unordered_map<const ClockDomain*, int> ends;
+            for (const auto& use : uses) {
+                const auto* domain = crossings_[use.index].dest_domain;
+                for (const auto& [other, end] : ends)
+                    if (end > use.lo && !sameCaptureDomain(domain, other)) {
+                        shared.insert(use.index);
+                        break;
+                    }
+                ends[domain] = std::max(ends[domain], use.hi);
+            }
+            std::unordered_map<const ClockDomain*, int> starts;
+            for (auto it = uses.rbegin(); it != uses.rend(); ++it) {
+                const auto* domain = crossings_[it->index].dest_domain;
+                for (const auto& [other, start] : starts)
+                    if (start < it->hi && !sameCaptureDomain(domain, other)) {
+                        shared.insert(it->index);
+                        break;
+                    }
+                starts[domain] = it->lo;
+            }
+        }
+
         for (auto idx : indices) {
+            if (sliced && !shared.contains(idx))
+                continue;
             auto& c = crossings_[idx];
             if (c.category == ViolationCategory::Waived) continue;
             // For INFO crossings, upgrade to CAUTION

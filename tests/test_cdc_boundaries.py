@@ -735,6 +735,38 @@ assign y=bundle[5:4];
             with self.subTest(after=after):
                 self.assertFalse(evidence(body.replace(before, after)))
 
+    def test_multidomain_fanout_requires_shared_source_bits(self):
+        clocks = self.clocks + "clock -name top.sel -domain C -period 14\n"
+        cases = [
+            ("qa[0]", "qa[1]", "", set()),
+            ("qa[0]", "qa[0]", "", {"s", "x"}),
+            ("qa[0]", "qa[d[3:2]]", "", {"s", "x"}),
+            ("qa[0]", "qa[0]", "t<=qa[1]; v<=t;", {"s", "x"}),
+            ("qa[3:2]", "qa[2:1]", "", {"s", "x"}),
+            ("{qa[3],qa[0]}", "qa[2:1]", "", set()),
+        ]
+        for left, right, extra, marked in cases:
+            with self.subTest(left=left, right=right, extra=extra):
+                width = "[1:0]" if ":" in left or "," in left else ""
+                body = f"""
+logic [3:0] qa;
+logic {width} s, q, x, r;
+logic t, v;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) begin s<={left}; q<=s; {extra} end
+always_ff @(posedge sel) begin x<={right}; r<=x; end
+assign y={{^q,^r}};
+"""
+                rows = self.report(body, options=("--sgdc", "design.sgdc"), files={"design.sgdc": clocks})["crossings"]
+                branches = {r["dest"]: r for r in rows if r["source"] == "top.qa"}
+                self.assertEqual(set(branches), {"top.s", "top.x", "top.t"} if extra else {"top.s", "top.x"})
+                self.assertEqual({dest for dest, r in branches.items() if "[Ac_cdc11]" in r["recommendation"]},
+                                 {"top." + name for name in marked})
+                if extra:
+                    self.assertEqual(branches["top.t"]["rule"], "Ac_cdc04")
+                elif not width:
+                    self.assertEqual(branches["top.s"]["category"], "CAUTION" if marked else "INFO")
+
     def test_generated_parent_slices_keep_their_writer_domains(self):
         # Both writers live in the same generate scope. Declaration order
         # must not choose the clock of a packed bit declared in the parent.

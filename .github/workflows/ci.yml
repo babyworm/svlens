@@ -116,6 +116,8 @@ jobs:
       - name: Test OpenTitan benchmark harness
         run: |
           python3 -m unittest discover -s bench/opentitan -p 'test_*.py'
+          # unittest discovery skips nested directories without __init__.py.
+          python3 -B -m unittest discover -s bench/opentitan/cdc_audit -p 'test_*.py'
 
       - name: Cache slang install
         uses: actions/cache@v5

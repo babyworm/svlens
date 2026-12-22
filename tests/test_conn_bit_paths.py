@@ -207,7 +207,7 @@ def trace_cases():
 
     # Missing expressions, hidden writes and cycles must never yield a
     # partial whitelist. Each real path must survive in both directions.
-    trace_paths("assign o={i[3],i[2:1]+{1'b0,i[0]},i[0]};", ("0","01","012","3"), conservative=True)
+    trace_paths("assign o={i[3],i[2:1]+{1'b0,i[0]},i[0]};", ("0", "01", "012", "3"))
     trace_paths("assign o={i[3:1],i[i[1:0]]};", ("0123","1","2","3"), conservative=True)
     trace_paths("always_comb begin o=~i; if(i[3]) o[1]=i[2]; end",
                 ("0","123","2","3"), conservative=True)
@@ -372,7 +372,7 @@ endmodule""")
             if row["source"].startswith("probe.u") and row["dest"].startswith("probe.r"):
                 assert row["kind"] == "approximate", row
                 pairs.append((row["source"], row["dest"]))
-        expected = [(f"probe.u{s}.d", f"probe.r{d}.d") for d, s in enumerate(lanes) if s != "-"]
+        expected = [(f"probe.u{s}.d", f"probe.r{d}.d") for d, group in enumerate(lanes) for s in group if s != "-"]
         assert sorted(pairs) == sorted(expected), (expr, order, pairs, expected)
         assert not report["issues"], report["issues"]
 
@@ -384,7 +384,8 @@ def mask_cases():
             binary_lanes(f"i {op} 4'b{mask:04b}", expected)
             binary_lanes(f"4'b{mask:04b} {op} i", expected)
     binary_lanes("i & MASK", "-12-")
-    for expr in ("i & 4'bx101", "i | 4'b01z1", "i & ~i", "i + 4'b0101"):
+    binary_lanes("i + 4'b0101", ("0", "01", "012", "0123"))
+    for expr in ("i & 4'bx101", "i | 4'b01z1", "i & ~i"):
         binary_lanes(expr, "----")
 
 

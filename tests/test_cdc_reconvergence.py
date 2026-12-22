@@ -319,6 +319,14 @@ bridge p({actual},a4,m);
         self.assert_bridge_sources("wire [1:0] hi=i[3:2],lo=i[1:0]; assign o=en?hi:lo;", ["024", "134"])
         self.assert_bridge_sources("assign o=en?i[1:0]:i[2+:2];", ["024", "134"])
 
+    def test_tristate_drivers_keep_all_enables_and_only_live_data(self):
+        for off in ("'z", "4'hz"):
+            self.assert_bridge_sources(f"assign o=en?i:{off}; assign o=en?{off}:{{i[0],i[3:1]}};",
+                                       ["014", "124", "234", "034"])
+        # Overlapping enables can contend. Neither driver may hide the other.
+        self.assert_bridge_sources("assign o=en?i[1:0]:'z; assign o=i[3]?{i[0],i[2]}:'z;",
+                                   ["0234", "0134"])
+
     def test_unknown_shift_and_reduction_keep_all_possible_drivers(self):
         for value in ("i >> sel", "i << 1'bx", "^i", "i + 1"):
             with self.subTest(value=value):

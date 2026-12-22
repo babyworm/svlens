@@ -500,6 +500,16 @@ bool shiftInputs(const slang::ast::BinaryExpression& op, BitRange want, const au
     return true;
 }
 
+// An explicit high-impedance arm contributes no data. Keep its enable and
+// project the other arm without assuming that the drivers are exclusive.
+bool highImpedance(const slang::ast::Expression& arm) {
+    if (const auto* fill = arm.as_if<slang::ast::UnbasedUnsizedIntegerLiteral>())
+        return fill->getLiteralValue().value == slang::logic_t::z.value;
+    if (const auto* literal = arm.as_if<slang::ast::IntegerLiteral>())
+        return literal->getValue().countZs() == widthOf(arm);
+    return false;
+}
+
 // The signals feeding bits `want` of `expr`'s value. Selects, packed struct
 // members, concatenations, replications and conversions pass bits on
 // unchanged. A packed mux preserves lane positions but still adds logic.
@@ -587,7 +597,7 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         const bool packet = left.kind == EK::NamedValue && right.kind == EK::NamedValue &&
                             ((left.type->isStruct() && right.type->isSimpleBitVector()) ||
                              (right.type->isStruct() && left.type->isSimpleBitVector()));
-        if (!packet && !(direct(left) && direct(right)))
+        if (!packet && !(direct(left) && direct(right)) && !highImpedance(left) && !highImpedance(right))
             break;
         // Every selector bit can affect every output lane.
         for (const auto& condition : mux.conditions)

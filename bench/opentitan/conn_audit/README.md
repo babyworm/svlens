@@ -42,13 +42,14 @@ sample.** It cannot estimate the precision of those additions.
 | Repeated operands | 167,888 | 73,972 | 93,916 | 25,173 |
 | Bitwise complement | 171,813 | 73,972 | 97,841 | 25,064 |
 | Including transformed port inputs | 171,862 | 73,972 | 97,890 | 25,064 |
+| Conditional port arguments | 171,876 | 73,972 | 97,904 | 25,064 |
 
 The current population has 71,433 ranged and 2,539 unranged direct rows,
-and 94,799 ranged and 3,091 unranged approximate rows. The 8,464 warning
+and 94,811 ranged and 3,093 unranged approximate rows. The 8,464 warning
 paths stayed the same. A bit-flow gap counts an assignment whose positions
 could not be fully mapped. Several connections can depend on one assignment.
 
-Compared with the 158,323-row report, the replay added 13,540 unique
+Compared with the 158,323-row report, the replay added 13,554 unique
 approximate rows and removed one coarse row for the same KeyMgr port pair
 now covered by 800 bit positions. The additions break down as follows.
 
@@ -63,6 +64,14 @@ now covered by 800 bit positions. The additions break down as follows.
   inverted write data in `prim_subreg_shadow.sv:96` (28), inverted clocks
   through `prim_generic_clock_inv.sv:18` (18) and the transmit data in
   `usbdev_iomux.sv:133` (3). Operational reachability is unverified.
+
+- Conditional inputs added 14 approximate paths across two banks. Each
+  bank has two data inputs and four key inputs at
+  `flash_phy_scramble.sv:97-98`. The operation selector at
+  `flash_phy_core.sv:330,372` adds a control path to each bank. The two
+  enumeration values in `flash_phy_pkg.sv:100-101` differ. The golden
+  checks exercise both data arms, one key input and one operation
+  selector, and reject two cross-bank data paths.
 
 ### Additional lane checks
 

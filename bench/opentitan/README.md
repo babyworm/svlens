@@ -137,14 +137,17 @@ sampled rows. Three checks cover the low 12 bits from the address mux,
 the checker and the bus. The SoC now has 42 required and seven forbidden
 path checks. The 25,247 bit-flow gaps and 8,464 open outputs are unchanged.
 
-Mapping repeated operands, complements and transformed port inputs brings the current
-report to **171,862 rows** (73,972 direct and 97,890 approximate), with
+Mapping repeated operands, complements and transformed port inputs brought the
+report to 171,862 rows (73,972 direct and 97,890 approximate), with
 25,064 bit-flow gaps. The 8,464 warning paths and all 20 manually labeled
 connection rows are unchanged. None of the 13,540 added approximate rows
 entered that sample. One coarse row was replaced by bit-specific rows.
 The [connection audit](conn_audit/README.md#additional-lane-checks) checks
-808 added lanes separately. The 42 required and seven forbidden path
-checks still pass.
+808 added lanes separately. Conditional input ports then added 14 approximate paths
+across two flash banks, bringing the report to **171,876 rows**. All 46
+required and nine forbidden path checks pass. Both endpoints of each
+forbidden path occur elsewhere in the report. All 20 sample rows and
+their manual labels remain unchanged.
 
 The SoC CDC report grows from 57,415 to 58,380 crossings (55,905 violations,
 2,207 cautions and 268 informational rows). These are structural candidates

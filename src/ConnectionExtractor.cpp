@@ -1637,10 +1637,23 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 const uint32_t copiedWidth = std::min(fromWidth, toWidth);
                 if (unsignedConcat || narrowSum) {
                     std::vector<Part> operands;
+                    const size_t before = controls.size();
                     if (!self(self, operand, 0, operands, true)) {
                         widthChangingConversion = true;
                         return false;
                     }
+                    // Rebase the surviving selects together with their data.
+                    // A discarded arm cannot control a neighboring field.
+                    size_t keep = before;
+                    for (size_t i = before; i < controls.size(); ++i) {
+                        auto control = controls[i];
+                        if (control.offset >= copiedWidth)
+                            continue;
+                        control.width = std::min(control.width, copiedWidth - control.offset);
+                        control.offset += offset;
+                        controls[keep++] = control;
+                    }
+                    controls.resize(keep);
                     for (auto& part : operands) {
                         if (part.offset >= copiedWidth)
                             continue;

@@ -60,6 +60,12 @@ wire [3:0] y;
         self.check("assign o={i[2:1],i[sel],i[0]};", "0 012345 1 2", extra=",input wire [1:0] sel",
                    actual="x[3:0],x[5:4]", count=6, uncertain=(1,))
 
+    def test_nested_truncation_keeps_control_offsets(self):
+        self.check("assign o={i[3],2'({1'b0,sel ? i[1:0]:i[3:2]}),i[0]};", "0 024 134 3",
+                   extra=",input wire sel", actual="x[3:0],x[4]", count=5)
+        self.check("assign o={i[3],2'({sel ? i[1]:i[3],i[2:1]}),i[0]};", "0 1 2 3",
+                   extra=",input wire sel", actual="x[3:0],x[4]", count=5)
+
     def test_resolved_bus(self):
         self.check("assign o=sel?i:'z; assign o=sel?'z:{i[0],i[3:1]};",
                    "014 124 234 034", extra=",input wire sel", actual="x[3:0],x[4]", count=5, uncertain=range(4))

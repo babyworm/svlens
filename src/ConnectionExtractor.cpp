@@ -2336,8 +2336,43 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         const auto right = wire.right + (wire.left >= wire.right ? -shift : shift);
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});
     };
-    if (&bindings == &rangeBindings_ && port.direction == ArgumentDirection::In &&
-        value.kind == ExpressionKind::UnaryOp) {
+    const bool inputBinding = &bindings == &rangeBindings_ && port.direction == ArgumentDirection::In;
+    if (const auto* mux = value.as_if<ConditionalExpression>(); inputBinding && mux) {
+        const auto width = value.type->getBitWidth();
+        const auto* known = mux->knownSide();
+        if (!width || mux->conditions.size() != 1)
+            return false;
+        const auto& select = *mux->conditions.front().expr;
+        if (!known && (select.type->getBitWidth() != 1 || !resolveWireRange(select, scopePath, 1)))
+            return false;
+
+        // A branch is a possible source, never a mandatory driver or copy.
+        const auto before = bindings.size();
+        for (const auto* arm : {&mux->left(), &mux->right()}) {
+            if ((known && arm != known) || isConstantOnly(arm))
+                continue;
+            auto wire = resolveWireRange(*arm, scopePath, width);
+            if (!wire || arm->type->getBitWidth() != width) {
+                bindings.resize(before);
+                return false;
+            }
+            if (bindings.size() != before) {
+                // Selecting the same lanes twice adds no control dependency.
+                const auto& first = bindings.back().wire;
+                if (wire->baseKey == first.baseKey && wire->left == first.left && wire->right == first.right)
+                    return true;
+            }
+            add(*wire, offset, ConnectionKind::Approximate);
+        }
+        if (!known) {
+            // Defer emitting the selector until every packed operand succeeds.
+            const auto key = fmt::format("{}::{}#mux{}", port.instancePath, port.portName, before);
+            add({key, int64_t(width) - 1, 0}, offset, ConnectionKind::Approximate);
+            bindings.back().selector = true;
+        }
+        return true;
+    }
+    if (inputBinding && value.kind == ExpressionKind::UnaryOp) {
         if (const auto operand = transformedOperand(value);
             operand && operand->signal.type->getBitWidth() == value.type->getBitWidth()) {
             const auto& signal = operand->signal;
@@ -2683,13 +2718,26 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (canBridge) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
-            if ((repeated || !packedParts(actual).empty() || !selectors.empty()) &&
+            const bool conditional = actual.kind == slang::ast::ExpressionKind::ConditionalOp;
+            if ((repeated || conditional || !packedParts(actual).empty() || !selectors.empty()) &&
                 actual.type->getBitWidth() == pinfo.width && bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
                     hasKnownPadding(actual))
                     partialInputDrivers_.insert(pinfo.fullPath());
                 for (size_t i = begin; i < rangeBindings_.size(); ++i) {
                     auto& part = rangeBindings_[i];
+                    if (part.selector) {
+                        const auto& mux = part.actual->as<slang::ast::ConditionalExpression>();
+                        const auto& select = *mux.conditions.front().expr;
+                        std::vector<std::string> refs;
+                        collectDependencyKeys(select, scopePath, refs);
+                        // A separate driver on bus[j] binds at the selected key.
+                        const auto ref = resolveExpr(&select);
+                        for (const auto& name : ref.netNames)
+                            refs.push_back(netKeyForExpression(select, name, ref.is_absolute, scopePath));
+                        for (const auto& key : refs)
+                            selectorTargets_.emplace_back(key, part.wire);
+                    }
                     bridge(part.wire, *part.actual, std::abs(*part.portRight - part.wire.right), part.width(),
                            part.kind == ConnectionKind::Approximate);
                 }

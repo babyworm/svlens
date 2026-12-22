@@ -517,7 +517,7 @@ def dynamic_masks():
         assert ".after_ff." not in c["dest"], c
 
 
-def packed_input(expr, lanes, direct=()):
+def packed_input(expr, lanes, direct=(), controls=()):
     # Give each input lane a separate port, then check both the binding
     # and the forwarded lanes across the child.
     width = len(lanes)
@@ -532,8 +532,13 @@ module probe;
 endmodule""")
     assert not report["issues"], report["issues"]
     seen = []
+    selectors = []
     for row in report["connections"]:
         if not row["source"].startswith("probe.u"):
+            continue
+        if "source_bits" not in row:
+            assert "dest_bits" not in row and row["kind"] == "approximate", row
+            selectors.append((row["source"], row["dest"]))
             continue
         assert row["source_bits"] == {"low": 0, "high": 0}, row
         assert row["dest_bits"]["low"] == row["dest_bits"]["high"], row
@@ -545,6 +550,18 @@ endmodule""")
             expected.append((f"probe.u{src}.d", f"probe.p.i[{width-1}:0]", bit, kind))
             expected.append((f"probe.u{src}.d", f"probe.r{bit}.d", 0, kind))
     assert sorted(seen) == sorted(expected), (expr, seen, expected)
+    select = {(f"probe.u{src}.d", f"probe.r{bit}.d") for src, bit in controls}
+    select.update((f"probe.u{src}.d", f"probe.p.i[{width-1}:0]") for src, _ in controls)
+    assert sorted(selectors) == sorted(select), (expr, selectors, select)
+
+
+def conditional_input_cases():
+    packed_input("x[4]?x[3:2]:x[1:0]", ("02", "13"), controls=((4, 0), (4, 1)))
+    packed_input("{x[4]?x[3]:x[2],x[4]?x[1]:x[0]}", ("01", "23"), controls=((4, 0), (4, 1)))
+    packed_input("{x[4]?x[3]:x[2],x[0]}", ("0", "23"), direct=(0,), controls=((4, 1),))
+    packed_input("1'b0 ? x[3:2] : x[1:0]", ("0", "1"))
+    packed_input("x[4]?x[3:2]:x[3:2]", ("2", "3"))
+    packed_input("{x[4]?x[3]:x[2],x[3]?x[1]:x[0]}", ("01", "23"), controls=((4, 1), (3, 0)))
 
 
 def packed_inversion_cases():
@@ -571,3 +588,4 @@ if __name__ == "__main__":
     for mode in ("wire", "fields", "swap", "port_bits", "wire_init", "child_output", "ff_input", "ff_output"):
         masks(mode)
     packed_inversion_cases()
+    conditional_input_cases()

@@ -1545,7 +1545,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         bool selector = false;
     };
     std::vector<ControlDependency> controls;
-    size_t carryBudget = 4096;
+    size_t carryBudget = 8192;
     auto flatten = [&](auto&& self, const slang::ast::Expression& expr, uint32_t offset, std::vector<Part>& parts,
                        bool sourceSide) -> bool {
         using EK = slang::ast::ExpressionKind;
@@ -1678,8 +1678,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             return false;
         if (sourceSide && current->kind == EK::BinaryOp) {
             const auto& op = current->as<slang::ast::BinaryExpression>();
-            const auto width = current->type->getBitWidth();
-            if (svlens::hasCarryPrefix(op) && width <= 64 && 2 * width * width <= carryBudget) {
+            const auto width = svlens::hasCarryPrefix(op) ? svlens::liveSumWidth(op) : 0;
+            if (width && width <= 64 && 2 * width * width <= carryBudget) {
                 // Keep prefixes bounded even for nested expressions. Publish
                 // neither operand unless all of its positions are known.
                 carryBudget -= 2 * width * width;

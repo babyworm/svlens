@@ -14,7 +14,7 @@ class Lanes(unittest.TestCase):
     def check(self, body, inputs, *, extra="", actual="x", count=4, uncertain=()):
         # One scalar source and one scalar sink per bit avoid assumptions
         # about how adjacent report ranges are merged.
-        expected = {(int(i), j) for j, word in enumerate(inputs.split()) for i in word}
+        expected = {(int(i), j) for j, word in enumerate(inputs.split()) for i in word if i != "-"}
         rtl = f"""
 module driver(input wire clk,d,output logic q); always_ff @(posedge clk) q<=d; endmodule
 module load(input wire d); endmodule
@@ -66,6 +66,10 @@ wire [3:0] y;
 
     def test_overlapping_writers(self):
         self.check("assign o=i; assign o={i[0],i[3:1]};", "01 12 23 03")
+
+    def test_unsigned_carry_bound(self):
+        self.check("assign o=i[1:0]+i[3:2];", "02 0123 0123 -", uncertain=range(4))
+        self.check("assign o=i[1:0]-i[3:2];", "02 0123 0123 0123", uncertain=range(4))
 
     def test_carry_and_borrow(self):
         for op in ("+", "-"):

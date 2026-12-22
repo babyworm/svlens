@@ -584,6 +584,16 @@ def conditional_input_cases():
     packed_input("{x[4]?x[3]:x[2],x[3]?x[1]:x[0]}", ("01", "23"), controls=((4, 1), (3, 0)))
 
 
+def four_state_choice_cases():
+    # X and Z are distinct literal states. Neither certifies a driver.
+    packed_input("x[4]?x[3:2]:2'bzz", ("2", "3"), controls=((4, 0), (4, 1)))
+    packed_input("x[4]?2'bxx:x[1:0]", ("0", "1"), controls=((4, 0), (4, 1)))
+    packed_input("x[4]?2'bxz:2'bxx", ("", ""), controls=((4, 0),))
+    packed_input("x[4]?2'bxz:2'bxz", ("", ""))
+    packed_input("1'b0 ? 2'bzz : x[3:2]", ("2", "3"))
+    trace_paths("assign o=i;", "3.", inputs="[1:0]", actual="a[3]?2'bzx:2'bz0")
+
+
 def constant_choice_cases():
     # Only unequal constant bits depend on the select input.
     packed_input("x[4]?2'b11:2'b00", ("", ""), controls=((4, 0), (4, 1)))
@@ -660,6 +670,7 @@ if __name__ == "__main__":
     packed_inversion_cases()
     conditional_input_cases()
     constant_choice_cases()
+    four_state_choice_cases()
     mixed_choice_cases()
     sized_choice_cases()
     uncertain_choice_cases()

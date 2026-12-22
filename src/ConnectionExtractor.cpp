@@ -2351,6 +2351,7 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         // A branch is a possible source, never a mandatory driver or copy.
         const auto before = bindings.size();
         std::vector<bool> changed(width);
+        std::optional<slang::SVInt> firstConstant;
         uint32_t dataWidth = 0;
         uint32_t shared = 0;
         // Defer coarse dependencies until every packed operand succeeds.
@@ -2376,13 +2377,23 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
                 else if (ref->symbol.kind == SymbolKind::Parameter)
                     constant = &ref->symbol.as<ParameterSymbol>().getValue();
             }
-            if (constant && *constant) {
-                if (!constant->isInteger() || constant->integer().hasUnknown() ||
-                    constant->integer().getBitWidth() != resultWidth)
+            std::optional<slang::SVInt> literal;
+            if (constant && *constant && constant->isInteger())
+                literal = constant->integer();
+            else if (auto* integer = raw.as_if<IntegerLiteral>())
+                literal = integer->getValue();
+            else if (auto* unsized = raw.as_if<UnbasedUnsizedIntegerLiteral>())
+                literal = unsized->getValue();
+            if (literal) {
+                if (literal->getBitWidth() != resultWidth)
                     return reject();
-                for (uint32_t bit = 0; bit < width; ++bit)
-                    if (bool(constant->integer()[int32_t(bit)]))
-                        changed[bit].flip();
+                // Compare states exactly. X and Z can carry control
+                // dependence, but neither establishes a data driver.
+                for (uint32_t bit = 0; bit < width; ++bit) {
+                    const auto other = firstConstant ? (*firstConstant)[int32_t(bit)] : slang::logic_t{};
+                    changed[bit] = !exactlyEqual((*literal)[int32_t(bit)], other);
+                }
+                firstConstant = std::move(literal);
                 continue;
             }
             const auto cast = raw.kind == ExpressionKind::Call ? transformedOperand(raw) : std::nullopt;

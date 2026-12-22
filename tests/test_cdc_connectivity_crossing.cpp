@@ -935,7 +935,8 @@ TEST_CASE("CDC Connectivity: combinational writes, net declaration assignments a
             INFO(source << " -> " << dest);
             const auto* edge = findEdge(pipeline, source, dest);
             REQUIRE(edge);
-            CHECK(edge->has_comb_logic);
+            // A scalar net initializer that only aliases a flop has no gate.
+            CHECK(edge->has_comb_logic == (dest != "cb_flat.q_alias"));
         }
     }
     for (const auto& crossing : pipeline.crossings)

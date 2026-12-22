@@ -55,6 +55,78 @@ clock -name clk_c -domain D -period 10 -tag C
 """
     separate = shared + "sg_clock_group -asynchronous -group1 B -group2 C\n"
 
+    def test_receiver_reads_its_actual_driver(self):
+        for signal, actual, alias in (("w", "qa", "wire w; assign w=x;"),
+                                      ("x", "~qa", ""), ("x", "1'b0", "")):
+            leaf = f"""
+module receive(input c, x, output logic y);
+  {alias}
+  always_ff @(posedge c) y<={signal};
+endmodule
+"""
+            for launch, decoy in (("clk_a", "clk_b"), ("clk_b", "clk_a")):
+                for shadow in (signal, "unrelated"):
+                    body = f"""
+logic qa, {shadow};
+always_ff @(posedge {launch}) qa<=d;
+always_ff @(posedge {decoy}) {shadow}<=e;
+assign r={shadow};
+receive u(clk_b,{actual},q);
+"""
+                    for extended in (False, True):
+                        with self.subTest(actual=actual, launch=launch, shadow=shadow, extended=extended):
+                            rows = self.run_cdc(body, extra=leaf, extended=extended)
+                            pairs = [(c["source"], c["dest"]) for c in rows if c["rule"] == "Ac_cdc01"]
+                            expected = launch == "clk_a" and "qa" in actual
+                            self.assertEqual(pairs, [("top.qa", "top.u.y")] if expected else [])
+
+    def test_second_stage_across_a_wire(self):
+        leaf = "module receive(input c,x,output logic y); always_ff @(posedge c) y<=x; endmodule\n"
+        for width, expr, use, copied in (("", "first", "w", True), ("", "~first", "w", False),
+                                         ("[1:0]", "{first,1'b0}", "w[0]", False),
+                                         ("[1:0]", "{first,1'b0}", "w[1]", True)):
+            for nested in (False, True):
+                capture = (f"receive u(clk_b,{use},q);" if nested else
+                           f"always_ff @(posedge clk_b) q<={use};")
+                body = f"""
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+wire {width} w;
+assign w={expr};
+{capture}
+always_ff @(posedge clk_b) first<=qa;
+"""
+                for extended in (False, True):
+                    with self.subTest(expr=expr, use=use, nested=nested, extended=extended):
+                        rows = self.run_cdc(body, extra=leaf, extended=extended)
+                        hit, = (c for c in rows if c["source"] == "top.qa" and c["dest"] == "top.first")
+                        self.assertEqual((hit["category"], hit["sync_type"]),
+                                         ("INFO", "two_ff") if copied else ("VIOLATION", "none"))
+
+    def test_bus_alias_stage_count(self):
+        # A register that only copies the bus is another stage, even after
+        # a continuous assignment. Computing parity consumes the bus.
+        for middle, stages in (("", 2), ("second<=first;", 3)):
+            for consumer, copies in (("w", True), ("^w", False)):
+                source = "second" if middle else "first"
+                width = "[3:0]" if copies else ""
+                body = f"""
+logic [3:0] launch, first, second;
+wire [3:0] w;
+logic {width} last;
+always_ff @(posedge clk_a) launch<={{d,e,d,e}};
+always_ff @(posedge clk_b) begin first<=launch; {middle} end
+assign w={source};
+always_ff @(posedge clk_b) last<={consumer};
+assign q=^last;
+"""
+                with self.subTest(middle=middle, consumer=consumer):
+                    rows = self.run_cdc(body, "--sync-stages", str(stages))
+                    row, = (c for c in rows if c["dest"] == "top.first")
+                    self.assertEqual(row["category"], "CAUTION" if copies else "VIOLATION")
+                    if copies:
+                        self.assertEqual(row["sync_stages"], stages)
+
     def test_sgdc_chain_and_enable(self):
         chain = """
 logic s,m;

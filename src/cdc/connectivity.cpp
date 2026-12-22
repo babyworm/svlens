@@ -55,389 +55,6 @@ std::unordered_map<std::string, FFNode*> ConnectivityBuilder::buildFFOutputMap()
     return map;
 }
 
-// Extract signal name from a NamedValueExpression. Also unwraps a single
-// bit-select / range-select / conversion so a port connection written as
-// `.d_src_i(wptr_q[i])` or `.d_src_i(wptr_q[3:0])` still maps the port to
-// the underlying register name `wptr_q`.
-static std::string extractExprSignalName(const slang::ast::Expression& expr) {
-    using EK = slang::ast::ExpressionKind;
-    const slang::ast::Expression* current = &expr;
-    while (true) {
-        if (current->kind == EK::NamedValue) {
-            return std::string(
-                current->as<slang::ast::NamedValueExpression>().symbol.name);
-        }
-        if (current->kind == EK::HierarchicalValue) {
-            // For hierarchical port connections like
-            // `.d_i(u_a.q)`, return the FULL hierarchical path so
-            // findFFByName can resolve the FFNode directly via
-            // output_map. Returning just the leaf name "q" would
-            // be ambiguous when multiple submodules share the
-            // same internal signal name.
-            return current->as<slang::ast::ValueExpressionBase>()
-                .symbol.getHierarchicalPath();
-        }
-        if (current->kind == EK::ElementSelect) {
-            const auto& select = current->as<slang::ast::ElementSelectExpression>();
-            if (!select.selector().getConstant())
-                return {}; // A runtime mux has more than one input.
-            current = &select.value();
-            continue;
-        }
-        if (current->kind == EK::RangeSelect) {
-            const auto& select = current->as<slang::ast::RangeSelectExpression>();
-            if (!select.left().getConstant())
-                return {};
-            current = &select.value();
-            continue;
-        }
-        if (current->kind == EK::Conversion) {
-            current = &current->as<slang::ast::ConversionExpression>().operand();
-            continue;
-        }
-        return "";
-    }
-}
-
-// Build port-to-actual-signal map for an instance: port_name -> actual_signal_name
-static std::unordered_map<std::string, std::string> buildPortMap(
-    const slang::ast::InstanceSymbol& inst)
-{
-    std::unordered_map<std::string, std::string> port_map;
-    for (auto* conn : inst.getPortConnections()) {
-        if (!conn) continue;
-        auto* expr = conn->getExpression();
-        if (!expr) continue;
-        std::string actual = extractExprSignalName(*expr);
-        if (!actual.empty()) {
-            port_map[std::string(conn->port.name)] = actual;
-        }
-    }
-    return port_map;
-}
-
-// Extract signal name from an expression, handling Assignment expressions
-// (slang models output port connections as assignments: wire = port_internal)
-static std::string extractWireNameFromExpr(const slang::ast::Expression& expr) {
-    // Simple named value
-    if (expr.kind == slang::ast::ExpressionKind::NamedValue) {
-        return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
-    }
-    // Output port: Assignment expression where LHS is the wire
-    if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-        auto& assign = expr.as<slang::ast::AssignmentExpression>();
-        if (assign.left().kind == slang::ast::ExpressionKind::NamedValue) {
-            return std::string(
-                assign.left().as<slang::ast::NamedValueExpression>().symbol.name);
-        }
-    }
-    return "";
-}
-
-// Build a map: wire/signal name -> FFNode* for output ports of child instances
-// E.g., if child u_a has output q connected to wire_ab, map wire_ab -> u_a.q FF
-static void buildWireToFFMap(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    std::unordered_map<std::string, FFNode*>& wire_map)
-{
-    for (auto& member : inst.body.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& child = member.as<slang::ast::InstanceSymbol>();
-        std::string child_path = inst_path + "." + instanceName(child);
-
-        for (auto* conn : child.getPortConnections()) {
-            if (!conn) continue;
-            // Only care about output ports
-            if (conn->port.kind != slang::ast::SymbolKind::Port) continue;
-            auto& port_sym = conn->port.as<slang::ast::PortSymbol>();
-            if (port_sym.direction != slang::ast::ArgumentDirection::Out) continue;
-            auto* expr = conn->getExpression();
-            if (!expr) continue;
-            std::string wire_name = extractWireNameFromExpr(*expr);
-            if (wire_name.empty()) continue;
-            // A wider connection needs the port's sign and the requested
-            // bits. The name-only shortcut cannot represent that extension.
-            if (const auto* assign = expr->as_if<slang::ast::AssignmentExpression>();
-                assign && assign->left().type->getBitWidth() > port_sym.getType().getBitWidth())
-                continue;
-
-            // Check if the port corresponds to an FF output directly
-            std::string ff_path = child_path + "." + std::string(conn->port.name);
-            auto it = output_map.find(ff_path);
-            if (it != output_map.end()) {
-                wire_map[wire_name] = it->second;
-                continue;
-            }
-
-            // Otherwise, the output port may be driven by a continuous
-            // assign inside the child: `assign port_name = local_ff;`.
-            // Chase one level of cont-assign indirection so that the
-            // wire still resolves back to the underlying FF.
-            std::string port_name(conn->port.name);
-            for (auto& child_member : child.body.members()) {
-                if (child_member.kind != slang::ast::SymbolKind::ContinuousAssign)
-                    continue;
-                auto& ca = child_member.as<slang::ast::ContinuousAssignSymbol>();
-                auto& ca_expr = ca.getAssignment();
-                if (ca_expr.kind != slang::ast::ExpressionKind::Assignment) continue;
-                auto& assign_expr = ca_expr.as<slang::ast::AssignmentExpression>();
-                if (assign_expr.left().kind != slang::ast::ExpressionKind::NamedValue)
-                    continue;
-                std::string lhs_name(
-                    assign_expr.left().as<slang::ast::NamedValueExpression>().symbol.name);
-                if (lhs_name != port_name) continue;
-                // RHS should be a NamedValue or simple expression naming the source FF
-                std::string rhs_name = extractExprSignalName(assign_expr.right());
-                if (rhs_name.empty()) continue;
-                auto src_it = output_map.find(child_path + "." + rhs_name);
-                if (src_it != output_map.end()) {
-                    wire_map[wire_name] = src_it->second;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-// A net or variable driven as a whole by continuous assigns, net declaration
-// assignments or the writes of combinational always blocks: the signals they
-// read and the values they assign. One value reading one signal is an alias
-// that the ancestor resolution in findFFByName follows.
-struct ContAssign {
-    std::vector<std::string> signals;
-    std::vector<const slang::ast::Expression*> values;
-};
-using ContAssigns = std::unordered_map<std::string, ContAssign>;
-
-// Stack of ancestor cont_assigns maps, parallel to parent_port_chain.
-// Maintained by processInstanceEdges via push/pop around the recursive
-// descent so findFFByName can chase `assign d_o = d_i;` /
-// `always_comb d_o = d_i;` renames at any ancestor level. File-scope
-// rather than threaded through every function signature because the
-// chain is conceptually 1:1 with parent_port_chain and refactoring
-// every helper signature would hurt readability for a localized
-// detail. Each entry points at the map of an instance whose children are
-// being walked, so it outlives its place on the stack.
-namespace {
-thread_local std::vector<const ContAssigns*> g_parent_cont_chain;
-}
-
-// Find an FFNode by signal name within a given instance scope.
-// Uses port_map to resolve port names to actual parent signals,
-// and wire_map to resolve parent wires to FF outputs.
-// `parent_port_chain` is a stack of (port_map, parent_path) for ancestors
-// that lets the resolver walk port chains across multiple submodule
-// boundaries when a port maps to another port (Finding 2 fix).
-static FFNode* findFFByName(
-    const std::string& sig_name,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
-    // Try full scoped path first (same instance)
-    std::string full_name = inst_path + "." + sig_name;
-    auto it = output_map.find(full_name);
-    if (it != output_map.end())
-        return it->second;
-
-    // Try just the signal name as a full path
-    it = output_map.find(sig_name);
-    if (it != output_map.end())
-        return it->second;
-
-    // Resolve through port connection: sig_name is a port, trace to actual signal.
-    // Walk up the parent_port_chain so that a port wired to another port at
-    // the next level is also resolved (multi-level submodule traversal).
-    std::string current = sig_name;
-    auto pit = port_map.find(current);
-    if (pit == port_map.end()) {
-        // Only a non-port signal may use a local/ancestor wire map by its
-        // unqualified name. An input port with the same spelling can be
-        // connected to a different parent net.
-        auto wit = wire_map.find(sig_name);
-        if (wit != wire_map.end())
-            return wit->second;
-    }
-    if (pit != port_map.end()) {
-        current = pit->second;
-        // If port_map produced a fully hierarchical path (e.g., a
-        // hierarchical port connection like `.d_i(u_a.q)` whose
-        // extractExprSignalName resolved to `top.u_a.q`), try a
-        // direct output_map lookup before any further qualification.
-        if (current.find('.') != std::string::npos) {
-            it = output_map.find(current);
-            if (it != output_map.end())
-                return it->second;
-        }
-        // Try wire_map / output_map at each ancestor level.
-        auto wit_local = wire_map.find(current);
-        if (wit_local != wire_map.end())
-            return wit_local->second;
-
-        std::string parent_path;
-        auto last_dot = inst_path.rfind('.');
-        if (last_dot != std::string::npos) {
-            parent_path = inst_path.substr(0, last_dot);
-            std::string parent_full = parent_path + "." + current;
-            it = output_map.find(parent_full);
-            if (it != output_map.end())
-                return it->second;
-        }
-
-        // Walk up through the ancestor port_maps -- each iteration takes
-        // the current resolved name and tries to translate it through the
-        // next parent's port_map. Bounded by chain length so this is O(D).
-        // Before attempting port_map at each level, try the ancestor's
-        // cont_assigns (continuous assigns and `always_comb wire = signal`
-        // collected at that level) to chase internal-wire renames such
-        // as the OpenTitan prim_flop_2sync `always_comb d_o = d_i;`
-        // pattern.
-        // Invariant guard: g_parent_cont_chain and parent_port_chain
-        // are two parallel stacks pushed/popped at separate call
-        // sites in processInstanceEdges and processScopeForEdges.
-        // The cidx walk below assumes one entry of cont-assigns per
-        // entry of port-chain. If the parallel push/pop ever
-        // diverges, the index arithmetic silently reads a wrong
-        // ancestor's cont-assigns. Assert the invariant here so any
-        // future refactor that breaks it surfaces in tests instead
-        // of producing silent misclassification. The "or empty"
-        // branch lets the no-ancestor case (root-level call) pass.
-        // (Code-reviewer Round 12 #4.)
-        assert((g_parent_cont_chain.size() == parent_port_chain.size()) ||
-               g_parent_cont_chain.empty());
-        size_t cidx = g_parent_cont_chain.size();
-        for (auto rit = parent_port_chain.rbegin();
-             rit != parent_port_chain.rend(); ++rit) {
-            const auto& [ancestor_port_map, ancestor_path] = *rit;
-            // Try ancestor's cont_assigns first: if `current` is the LHS
-            // of an `assign x = y;` style binding, follow to the RHS and
-            // continue the resolution from there. Each alias target may
-            // itself be a sibling instance's output net (wire_map) or an
-            // FF in the ancestor scope, so check both before requiring a
-            // port mapping; otherwise `assign w2 = w1;` between two child
-            // instances hides the crossing.
-            if (cidx > 0) {
-                --cidx;
-                const auto& ancestor_cont = *g_parent_cont_chain[cidx];
-                constexpr int kMaxAliasHops = 8;
-                for (int hop = 0; hop < kMaxAliasHops; ++hop) {
-                    auto cit = ancestor_cont.find(current);
-                    if (cit == ancestor_cont.end() || cit->second.signals.size() != 1 || cit->second.values.size() != 1)
-                        break;
-                    current = cit->second.signals.front();
-                    auto wit_alias = wire_map.find(current);
-                    if (wit_alias != wire_map.end())
-                        return wit_alias->second;
-                    it = output_map.find(ancestor_path + "." + current);
-                    if (it != output_map.end())
-                        return it->second;
-                }
-            }
-            auto ait = ancestor_port_map.find(current);
-            if (ait == ancestor_port_map.end()) break;
-            current = ait->second;
-            auto wit_anc = wire_map.find(current);
-            if (wit_anc != wire_map.end())
-                return wit_anc->second;
-            std::string anc_parent;
-            auto adot = ancestor_path.rfind('.');
-            if (adot != std::string::npos) {
-                anc_parent = ancestor_path.substr(0, adot);
-                std::string anc_full = anc_parent + "." + current;
-                it = output_map.find(anc_full);
-                if (it != output_map.end())
-                    return it->second;
-            }
-        }
-    }
-
-    // Last-resort fallback: walk every ancestor scope (current path with
-    // the last segment chopped off, repeatedly) and try `<ancestor>.<sig>`
-    // against the output_map. This catches cases where a port maps to a
-    // bare signal name that lives several levels up the hierarchy --
-    // notably the genfor + sub-module instance combination from
-    // cdc_fifo_gray, where `i_sync` is in `gen_sync[i]` but the source
-    // flop `wptr_q` lives at the enclosing module body's level.
-    std::string ancestor = inst_path;
-    while (true) {
-        auto pos = ancestor.rfind('.');
-        if (pos == std::string::npos) break;
-        ancestor = ancestor.substr(0, pos);
-        auto cand_it = output_map.find(ancestor + "." + current);
-        if (cand_it != output_map.end())
-            return cand_it->second;
-    }
-
-    return nullptr;
-}
-
-static void collectConnectionNames(const slang::ast::Expression& value, std::vector<std::string>& names);
-
-// Collect what drives nets and variables of the instance body as a whole:
-// continuous assigns, net declaration assignments (`wire w = a ^ b;`) and
-// the writes of always_comb / always_latch blocks. Every write of such a
-// block counts, so `mix = '0; if (sel) mix = a ^ b;` reads a and b. A
-// variable a block writes only in part (`bus[0] = a;`) is left to the
-// bit-aware hierarchy walk below, which keeps its slices apart.
-static void collectContinuousAssigns(const slang::ast::InstanceSymbol& inst, ContAssigns& cont_assigns) {
-    auto add = [](ContAssign& entry, const slang::ast::Expression& value) {
-        collectConnectionNames(value, entry.signals);
-        entry.values.push_back(&value);
-    };
-    ContAssigns comb;
-    std::unordered_set<std::string> partial;
-    for (auto& member : inst.body.members()) {
-        if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
-            const auto& assignRaw = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
-            if (assignRaw.kind != slang::ast::ExpressionKind::Assignment)
-                continue;
-            const auto& assign_expr = assignRaw.as<slang::ast::AssignmentExpression>();
-            if (assign_expr.left().kind != slang::ast::ExpressionKind::NamedValue)
-                continue;
-            add(cont_assigns[std::string(assign_expr.left().as<slang::ast::NamedValueExpression>().symbol.name)],
-                assign_expr.right());
-            continue;
-        }
-        if (member.kind == slang::ast::SymbolKind::Net) {
-            const auto& net = member.as<slang::ast::NetSymbol>();
-            if (const auto* init = net.getInitializer())
-                add(cont_assigns[std::string(net.name)], *init);
-            continue;
-        }
-        // always_comb / always_latch blocks behave like continuous assigns
-        // for connectivity purposes, so propagation through the OpenTitan
-        // prim_flop_2sync `always_comb d_o = d_i;` pattern works.
-        if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
-            const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
-            if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysComb &&
-                block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysLatch)
-                continue;
-            std::vector<AssignInfo> infos;
-            collectAssignments(block.getBody(), infos);
-            for (const auto& info : infos) {
-                if (info.lhs_name.empty() || !info.value)
-                    continue;
-                if (!info.guards.empty() ||
-                    (info.target && (info.target->kind == slang::ast::ExpressionKind::MemberAccess ||
-                                     info.target->kind == slang::ast::ExpressionKind::ElementSelect ||
-                                     info.target->kind == slang::ast::ExpressionKind::RangeSelect)))
-                    partial.insert(info.lhs_name);
-                else
-                    add(comb[info.lhs_name], *info.value);
-            }
-        }
-    }
-    // A continuous assign of the same name wins.
-    for (auto& [name, entry] : comb)
-        if (!partial.contains(name) && !cont_assigns.contains(name))
-            cont_assigns.emplace(name, std::move(entry));
-}
-
 // ─── Bits of a signal ───
 //
 // Resolution follows bits where an expression names them: a reader of
@@ -857,52 +474,9 @@ std::vector<BitRange> readRanges(const std::vector<SignalBits>& reads, const std
     return merged(std::move(ranges));
 }
 
-// The bits of `name` (named as in readRanges) feeding bits `wanted` of the
-// value of `values`, the writes of one net, merged: none when it feeds none
-// of them, and every bit when `values` read nothing under that name.
-std::vector<BitRange> feedRanges(const std::vector<const slang::ast::Expression*>& values, const std::string& name,
-                                 const std::vector<BitRange>& wanted) {
-    std::vector<SignalBits> reads;
-    bool logic = false;
-    for (const auto* value : values)
-        if (value)
-            for (const auto& want : wanted)
-                feedingBits(*value, want, reads, logic);
-    std::vector<BitRange> ranges;
-    for (const auto& read : reads)
-        if (read.name == name)
-            ranges.push_back(read.bits);
-    if (!ranges.empty())
-        return merged(std::move(ranges));
-    reads.clear();
-    for (const auto* value : values)
-        if (value)
-            collectReads(*value, reads);
-    const bool named =
-        std::any_of(reads.begin(), reads.end(), [&](const SignalBits& read) { return read.name == name; });
-    return named ? std::vector<BitRange>{} : std::vector<BitRange>{BitRange{}};
-}
-
-} // namespace
-
-static void collectConnectionNames(const slang::ast::Expression& value, std::vector<std::string>& names) {
-    std::vector<SignalBits> reads;
-    collectReads(value, reads);
-    appendReadNames(reads, names);
-}
-
-// ─── Resolution through the elaborated instance hierarchy ───
-//
-// The name maps above follow a signal through plain port connections,
-// single-source aliases and child outputs that are flops (or one alias of a
-// flop). A crossing can also pass through logic at a module boundary: an
-// expression on an input port (`.i_data(data ^ key)`), an assign with several
-// sources in an ancestor, or logic driving a child's output port. When the
-// maps find no flop for a signal, resolveThroughHierarchy walks the
-// elaborated instances themselves, by declaration (a net of one generate
-// block is not a same-named net of another) and by bits.
-
-namespace {
+// Resolve through the elaborated instance hierarchy. A binding is
+// identified by its declaration, instance and bit range. An unrelated
+// ancestor net with the same spelling must never short-circuit the walk.
 
 // One driver of some bits of a net or variable of an instance: an assign, a
 // write in a combinational always block, a net declaration assignment, a
@@ -2428,56 +2002,6 @@ static void resolveThroughHierarchy(const std::string& sig_name, const std::stri
     }
 }
 
-// Resolve a signal name through continuous assigns to find underlying FF sources.
-// Returns all FF sources reachable through combinational logic.
-// Sets has_comb to true if resolution went through a continuous assign.
-// `ranges` are the bits of `sig_name` read (one range of every bit when the
-// reader names the whole signal): an assign's operand feeding none of them
-// (`w[0]` of `assign w = {a, b};`) is no source.
-static void resolveToFFs(
-    const std::string& sig_name, const std::vector<BitRange>& ranges, const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map, const ContAssigns& cont_assigns,
-    std::vector<FFNode*>& result, bool& has_comb, int depth = 0,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain = {}) {
-    // Let the cycle-aware iterative walk finish long chains of aliases.
-    if (depth > 10) {
-        resolveThroughHierarchy(sig_name, inst_path, ranges, output_map, result, has_comb);
-        return;
-    }
-
-    // Try direct FF lookup first
-    FFNode* ff = findFFByName(sig_name, inst_path, output_map, port_map, wire_map,
-                              parent_port_chain);
-    if (ff) {
-        if (std::find(result.begin(), result.end(), ff) == result.end())
-            result.push_back(ff);
-        return;
-    }
-
-    // Try resolving through continuous assigns
-    auto it = cont_assigns.find(sig_name);
-    if (it != cont_assigns.end()) {
-        has_comb = true;
-        // The assigns are the instance body's: a generate scope's flop of the
-        // same name holds only the bits that scope writes.
-        const auto& body = g_instance_frame ? g_instance_frame->path : inst_path;
-        for (auto& rhs : it->second.signals) {
-            const auto rhs_ranges = feedRanges(it->second.values, rhs, ranges);
-            if (rhs_ranges.empty())
-                continue;
-            resolveToFFs(rhs, rhs_ranges, body, output_map, port_map, wire_map, cont_assigns, result, has_comb,
-                         depth + 1, parent_port_chain);
-        }
-        return;
-    }
-
-    // Neither a flop the name maps find nor a local assign: follow the
-    // signal through port connections, ancestor assigns and child outputs.
-    resolveThroughHierarchy(sig_name, inst_path, ranges, output_map, result, has_comb);
-}
-
 namespace {
 
 std::string portSlice(const Boundary& port, const slang::ast::Type& type, BitRange bits) {
@@ -2876,9 +2400,6 @@ static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst
 static void processBlockEdges(
     const slang::ast::Statement& body, const slang::ast::Scope& scope, DynamicWriters& dynamic, const std::string& path,
     const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map, const ContAssigns& cont_assigns,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
     std::vector<FFEdge>& edges) {
     if (const auto* timed = body.as_if<slang::ast::TimedStatement>()) {
         auto events = slang::ast::makeVisitor([&](auto&, const slang::ast::SignalEventControl& event) {
@@ -2908,9 +2429,10 @@ static void processBlockEdges(
         const auto dataCount = value.data.size();
         assign.rhs_signals = std::move(value.data);
         appendReadNames(value.reads, assign.rhs_signals);
-        auto* dest = findFFByName(assign.lhs_name, path, output_map, port_map, wire_map, parent_port_chain);
-        if (!dest)
+        const auto writer = output_map.find(path + "." + assign.lhs_name);
+        if (writer == output_map.end())
             continue;
+        auto* dest = writer->second;
         std::unordered_set<FFNode*> excluded;
         if (g_extended && g_instance_frame && localValues.empty() && !assign.required.empty() && assign.value) {
             const auto target = signalBits(*assign.target);
@@ -2934,18 +2456,8 @@ static void processBlockEdges(
                 hidden.empty() || std::any_of(value.reads.begin(), value.reads.end(), [&](const auto& read) {
                     return read.name == name && std::find(hidden.begin(), hidden.end(), read.symbol) == hidden.end();
                 });
-            // A generate-local wire can shadow a flop in the enclosing module.
-            // A flop of a variable declared further out, written in this or an
-            // enclosing generate scope, holds only the bits written there.
-            bool walk = g_instance_frame && path != g_instance_frame->path && scope.find(name);
-            for (auto at = path; !walk && g_instance_frame && at.size() > g_instance_frame->path.size();
-                 at.resize(at.rfind('.')))
-                walk = output_map.contains(at + "." + name);
-            if (named && walk)
+            if (named)
                 resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
-            else if (named)
-                resolveToFFs(name, ranges, path, output_map, port_map, wire_map, cont_assigns, resolved, logic, 0,
-                             parent_port_chain);
             for (auto* source : resolved) {
                 if (!source || source == dest || excluded.contains(source))
                     continue;
@@ -2970,117 +2482,48 @@ static void processBlockEdges(
     }
 }
 
-// Recursive: process an instance and its children for FF-to-FF edges
-// Forward declaration: walk a Scope (InstanceBody, GenerateBlockSymbol, ...)
-// looking for procedural blocks and recursing into nested generate blocks.
-// Reuses the surrounding instance's port_map / wire_map / cont_assigns since
-// generate blocks share scope with their enclosing module body.
-static void processScopeForEdges(
-    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& path_prefix,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns);
+static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 std::vector<FFEdge>& edges);
 
-static void processGenerateBlocks(
-    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns) {
-    for (auto& member : scope.members()) {
-        if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
-            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
-            if (gen.isUninstantiated) continue;
-            std::string gen_name = gen.getExternalName();
-            std::string gen_path = inst_path;
-            if (!gen_name.empty())
-                gen_path = inst_path + "." + gen_name;
-            processScopeForEdges(gen, enclosing_inst, gen_path, output_map,
-                                 combined_wire_map, edges, parent_port_chain,
-                                 enclosing_port_map, cont_assigns);
-        }
-        if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
-            auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
-            for (auto* entry : arr.entries) {
-                if (!entry || entry->isUninstantiated) continue;
-                std::string entry_path = inst_path + "." + generateBlockName(*entry);
-                processScopeForEdges(*entry, enclosing_inst, entry_path,
-                                     output_map, combined_wire_map, edges,
-                                     parent_port_chain, enclosing_port_map,
-                                     cont_assigns);
-            }
-        }
-    }
-}
-
-static void processInstanceEdges(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& parent_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain);
-
-static void processScopeForEdges(
-    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& path_prefix,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns) {
+static void processScopeForEdges(const slang::ast::Scope& scope, const std::string& path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 std::vector<FFEdge>& edges) {
+    using namespace slang::ast;
     DynamicWriters dynamic(scope);
-    for (auto& body_member : instanceMembers(scope)) {
-        // Module instances inside a generate block must still be walked
-        // so their cross-clock crossings are reported. The `i_sync` inside
-        // `for (genvar i = 0; i < N; i++) begin : g sync u_sync (...); end`
-        // is the canonical example.
-        if (body_member.kind == slang::ast::SymbolKind::Instance) {
-            auto& child = body_member.as<slang::ast::InstanceSymbol>();
-            std::string child_path = path_prefix + "." + instanceName(child);
-            auto child_chain = parent_port_chain;
-            child_chain.emplace_back(enclosing_port_map, enclosing_inst.body.name.empty() ? path_prefix : path_prefix);
-            // Push the enclosing scope's cont_assigns so the child can
-            // chase ancestor always_comb / assign renames during port
-            // resolution. No depth cap: the chain holds one pointer per
-            // hierarchy level, and the depth itself is already bounded
-            // by slang elaboration (which rejects hierarchies past its
-            // max depth). The former cap of 32 did not just skip
-            // ancestor renames -- it skipped the whole subtree, so every
-            // crossing below depth 32 vanished from the report with
-            // exit 0 (fixtures 77/78).
-            g_parent_cont_chain.push_back(&cont_assigns);
-            processInstanceEdges(child, child_path, output_map, combined_wire_map, edges, child_chain);
-            g_parent_cont_chain.pop_back();
-            continue;
-        }
-
-        if (body_member.kind == slang::ast::SymbolKind::PrimitiveInstance)
-            markPrimitiveSources(body_member.as<slang::ast::PrimitiveInstanceSymbol>(), output_map);
-        if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
-            auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
-            if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
-                block.procedureKind != slang::ast::ProceduralBlockKind::Always)
-                continue;
-            processBlockEdges(block.getBody(), scope, dynamic, path_prefix, output_map, enclosing_port_map,
-                              combined_wire_map, cont_assigns, parent_port_chain, edges);
+    for (auto& member : instanceMembers(scope)) {
+        if (member.kind == SymbolKind::Instance) {
+            auto& child = member.as<InstanceSymbol>();
+            processInstanceEdges(child, path + "." + instanceName(child), output_map, edges);
+        } else if (member.kind == SymbolKind::PrimitiveInstance) {
+            markPrimitiveSources(member.as<PrimitiveInstanceSymbol>(), output_map);
+        } else if (member.kind == SymbolKind::ProceduralBlock) {
+            auto& block = member.as<ProceduralBlockSymbol>();
+            if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
+                block.procedureKind == ProceduralBlockKind::Always)
+                processBlockEdges(block.getBody(), scope, dynamic, path, output_map, edges);
         }
     }
-    // Recurse into nested generate blocks.
-    processGenerateBlocks(scope, enclosing_inst, path_prefix, output_map,
-                          combined_wire_map, edges, parent_port_chain,
-                          enclosing_port_map, cont_assigns);
+    // Generate scopes share the instance frame. Preserve the order in
+    // which regular members and generated members contribute edges.
+    for (auto& member : scope.members()) {
+        if (member.kind == SymbolKind::GenerateBlock) {
+            auto& gen = member.as<GenerateBlockSymbol>();
+            if (gen.isUninstantiated)
+                continue;
+            const std::string name = gen.getExternalName();
+            processScopeForEdges(gen, name.empty() ? path : path + "." + name, output_map, edges);
+        } else if (member.kind == SymbolKind::GenerateBlockArray) {
+            for (auto* entry : member.as<GenerateBlockArraySymbol>().entries)
+                if (entry && !entry->isUninstantiated)
+                    processScopeForEdges(*entry, path + "." + generateBlockName(*entry), output_map, edges);
+        }
+    }
 }
 
-static void processInstanceEdges(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path,
-    const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& parent_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
+static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,
+                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                 std::vector<FFEdge>& edges) {
     const InstanceFrameScope frame(inst, inst_path);
     if (g_extended && g_extended->summary && g_instance_facts && g_walk_memo) {
         for (const auto* pin : factsOf(*g_instance_facts, inst).opaque) {
@@ -3090,75 +2533,11 @@ static void processInstanceEdges(
                 ff->drives_event_or_primitive = true;
         }
     }
-    DynamicWriters dynamic(inst.body);
-
-    // Build port map for this instance (port_name -> actual_signal in parent)
-    auto port_map = buildPortMap(inst);
-
-    // Build wire-to-FF map for wires in this instance's scope
-    std::unordered_map<std::string, FFNode*> wire_map;
-    buildWireToFFMap(inst, inst_path, output_map, wire_map);
-
-    // Merge parent wire map for port resolution
-    // (parent_wire_map is used when resolving port signals to wires in grandparent)
-    std::unordered_map<std::string, FFNode*> combined_wire_map = parent_wire_map;
-    for (auto& [k, v] : wire_map)
-        combined_wire_map[k] = v;
-
-    // Collect continuous assigns for combinational path resolution
-    ContAssigns cont_assigns;
-    collectContinuousAssigns(inst, cont_assigns);
-
-    for (auto& body_member : instanceMembers(inst.body)) {
-        if (body_member.kind == slang::ast::SymbolKind::PrimitiveInstance)
-            markPrimitiveSources(body_member.as<slang::ast::PrimitiveInstanceSymbol>(), output_map);
-        if (body_member.kind == slang::ast::SymbolKind::ProceduralBlock) {
-            auto& block = body_member.as<slang::ast::ProceduralBlockSymbol>();
-            if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
-                block.procedureKind != slang::ast::ProceduralBlockKind::Always)
-                continue;
-
-            processBlockEdges(block.getBody(), inst.body, dynamic, inst_path, output_map, port_map, combined_wire_map,
-                              cont_assigns, parent_port_chain, edges);
-        }
-
-        // Recurse into child instances. Append the current port_map to the
-        // chain so deeper descendants can chase a port-to-port connection
-        // back through this level. Pass combined_wire_map so wires from
-        // any ancestor remain visible. Also push the current instance's
-        // cont_assigns onto the parallel ancestor stack so descendants
-        // can chase ancestor `assign d_o = d_i;` /
-        // `always_comb d_o = d_i;` renames.
-        if (body_member.kind == slang::ast::SymbolKind::Instance) {
-            auto& child = body_member.as<slang::ast::InstanceSymbol>();
-            std::string child_path = inst_path + "." + instanceName(child);
-            auto child_chain = parent_port_chain;
-            child_chain.emplace_back(port_map, inst_path);
-            // No depth cap here either (see the generate-scope push
-            // site): capping the chain skipped the whole subtree and
-            // silently dropped every crossing below depth 32.
-            g_parent_cont_chain.push_back(&cont_assigns);
-            processInstanceEdges(child, child_path, output_map, combined_wire_map, edges, child_chain);
-            g_parent_cont_chain.pop_back();
-        }
-    }
-
-    // Walk generate blocks at this instance level. slang elaborates a
-    // `for (genvar i = 0; i < N; i++) begin : gen_x ... end` block into a
-    // GenerateBlockArray containing N GenerateBlockSymbol entries; each
-    // entry is itself a Scope holding its own procedural blocks and any
-    // child module instances. The CDC connectivity tracker needs to walk
-    // those blocks too -- otherwise per-bit synchronizers built with a
-    // generate-for (the canonical cdc_fifo_gray pattern) are invisible.
-    processGenerateBlocks(inst.body, inst, inst_path, output_map,
-                          combined_wire_map, edges, parent_port_chain,
-                          port_map, cont_assigns);
+    processScopeForEdges(inst.body, inst_path, output_map, edges);
 }
 
 void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, FFNode*>& output_map,
                                           std::vector<CrossingReport>* boundaries, std::vector<OutputRoute>* outputs) {
-    std::unordered_map<std::string, FFNode*> empty_wire_map;
-
     // Instance facts and resolutions for resolveThroughHierarchy, shared by
     // the whole walk.
     InstanceFactsCache instance_facts;
@@ -3178,7 +2557,7 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
             continue;
         if (g_extended)
             registerPorts(*inst);
-        processInstanceEdges(*inst, std::string(inst->name), output_map, empty_wire_map, edges_);
+        processInstanceEdges(*inst, std::string(inst->name), output_map, edges_);
         if (g_extended) {
             reportPorts(*inst, output_map, *boundaries, *outputs, edges_);
             g_extended->ports.clear();

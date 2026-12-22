@@ -149,6 +149,12 @@ required and nine forbidden path checks pass. Both endpoints of each
 forbidden path occur elsewhere in the report. All 20 sample rows and
 their manual labels remain unchanged.
 
+The [selector and carry replay](conn_audit/README.md#connection-populations)
+has **189,904 rows** after compaction. It preserves all 46 required and
+nine forbidden checks. Five references require both the original data
+range and an additional unranged influence. Fourteen sample rows were
+retained and six new ones were verified against RTL.
+
 The SoC CDC report grows from 57,415 to 58,380 crossings (55,905 violations,
 2,207 cautions and 268 informational rows). These are structural candidates
 under inferred clocks. The other three CDC reports are unchanged. All six

@@ -686,7 +686,7 @@ def main():
         conn_sample = None
         if target.get("sample_annotations") and conn_report:
             annotations = yaml.safe_load((SCRIPT_DIR / target["sample_annotations"]).read_text()) or {}
-            sample = select_sample(conn_report, annotations.get("seed"), annotations.get("per_stratum"))
+            sample = select_sample(conn_report, annotations.get("seed", ""), annotations.get("per_stratum", 0))
             conn_sample = evaluate_annotations(sample, annotations)
         source_recall = None
         if target.get("source_recall_scopes") and conn_report:

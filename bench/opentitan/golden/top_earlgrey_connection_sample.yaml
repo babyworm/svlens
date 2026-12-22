@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 6a6f6563cb56d5e357c7fa31d97c9f7ac59ffe04148d7c02097e1afc6041f8e0
+population_sha256: 3bb4493afbffcfb89f410eab42e65fe4535693bd2da2a6831ec968e3193716ea
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -37,42 +37,43 @@ labels:
     verdict: confirmed
     evidence: tlul_pkg.sv:38-83; xbar_main.sv:509; top_earlgrey.sv:2099-2102,2691; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:95,20152-20158,22902
     note: TL a_data[24] is aggregate bit 1 d_ready + 21 a_user + 24 = 46 and feeds subregister wd bit 0
+  - id: 000ad65da9ee3f96
+    verdict: confirmed
+    evidence: ibex_top.sv:117-119,305-318,530,575,615-619,675, ibex_register_file_ff.sv:67-95, ibex_id_stage.sv:317-319,972, ibex_ex_block.sv:98-101, ibex_if_stage.sv:183,215,225, ibex_icache.sv:258,871-875, ibex_dummy_instr.sv:137
+    note: The dummy flag controls the x0 read mux on the register path to the jump target. Structural only. The fixed dummy opcode does not establish simultaneous JALR execution.
+  - id: 001be28be191dd33
+    verdict: confirmed
+    evidence: top_earlgrey.sv:34,760,765,777,2619, ibex_controller.sv:394,527-531, ibex_id_stage.sv:571, ibex_core.sv:445,518, ibex_if_stage.sv:214, ibex_icache.sv:258-260,871-875, rv_core_ibex.sv:223,290,298-312, tlul_adapter_host.sv:97,104-105, xbar_main.sv:458,708-717, tlul_socket_1n.sv:73-85,209-216
+    note: Structural only. The address mux feeds the instruction bus through zero-depth FIFOs. BranchPredictor is disabled, so the source remains low in this build.
   - id: 0020789ae0cfe1c4
     verdict: confirmed
     evidence: ibex_cs_registers.sv:278,435-449,729-745,1222-1229,1250-1262
     note: The counter may affect the combinational CSR SET/CLEAR write-data port even when mcycle write-enable is low
-  - id: 006b03e065183d9e
+  - id: 00228a394111086a
     verdict: confirmed
-    evidence: otbn.sv:374; tlul_adapter_sram.sv:123-139,156-178,392-404
-    note: The request FIFO rvalid_o drives reqfifo_rvalid, which gates tl_out.d_valid at u_rsp_gen.tl_i. An error-free write sets d_valid when the FIFO is valid.
-  - id: 009a89bac0c940eb
+    evidence: top_earlgrey/ip/pinmux/rtl/autogen/pinmux_reg_top.sv:7513,7527, pinmux.sv:90-95,200-210,328-336
+    note: The output selector controls out_core_i[36] while awake.
+  - id: 0028e0b474ee8662
     verdict: confirmed
-    evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
-    note: The indexed CSR read mux can place another counter value on the shared CSR SET/CLEAR write-data bus; this does not imply the target counter write-enable is asserted
-  - id: 002d3276cb28c402
-    verdict: confirmed
-    evidence: ibex_id_stage.sv:294,337-385,451,644; ibex_core.sv:535,912,946; ibex_cs_registers.sv:276-278,534,604-615,1251-1260
-    note: The decoder immediate selector controls ALU operand B. The CSR address supplies mhpmcounter_idx, which selects mhpmcounter_we[4] for gen_cntrs[1]. This is structural control flow only.
-  - id: 00591d13c96c1494
-    verdict: confirmed
-    evidence: pinmux.sv:90-95,410-426; pinmux_wkup.sv:20,81-85
-    note: The reg2hw pad selector chooses a wakeup mux input for detector 0. Its pin_value feeds pin_value_i and then the filter input.
+    evidence: ibex_core.sv:428,501, ibex_decoder.sv:127,136,765-774, ibex_id_stage.sv:339,385,644, ibex_alu.sv:73-90, ibex_load_store_unit.sv:107-108,172-178,485, rv_core_ibex.sv:233,329
+    note: Instruction bit 7 sets the low S-immediate bit. Byte store address offsets select different write-data rotations.
   - id: 0000184e8b06eb11
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886
     note: The scan-mode reset mux makes u_0_sys.q_o a possible, not unconditional, source of the entropy-source FIFO reset
-  - id: 0000871f2f4ed00e
-    verdict: confirmed
-    evidence: ibex_core.sv:575,707-713; ibex_load_store_unit.sv:107-108,125-130,171-178,485; ibex_top.sv:216-236; rv_core_ibex.sv:82-83,233,319-350,361-369; tlul_adapter_host.sv:88-106; tlul_cmd_intg_gen.sv:27-30; tlul_fifo_sync.sv:32-56; prim_fifo_sync.sv:36-43; tlul_pkg.sv:35-55,71-83; top_earlgrey.sv:34,765-779,2623; xbar_main.sv:473,779-789; tlul_socket_1n.sv:79-82
-    note: At address offset 2, the LSU rotates lsu_wdata_i[16] to data_wdata_o[0]. The zero-depth data FIFO forwards a_data[0] to fifo_h.tl_h_i[22] above 21 a_user bits and d_ready.
   - id: 0000f82ad3e8dc07
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:516-537; top_earlgrey.sv:1280-1295; spi_host.sv:419
     note: The SPI-host reset crosses a runtime scan mux before the status synchronizer reset input
+  - id: 00010ebfb6e91823
+    verdict: confirmed
+    evidence: tlul_pkg.sv:71-83, ibex_core.sv:551,667,677,721, ibex_multdiv_fast.sv:438-440, ibex_alu.sv:73-90, ibex_load_store_unit.sv:107,481-484, tlul_adapter_host.sv:88-105, rv_core_ibex.sv:82-83,327-367, xbar_main.sv:473,779-792, tlul_socket_1n.sv:130-141,183-192
+    note: The shared ALU can negate B. Changing B from zero to 1, 2 or 4 affects the high address bits broadcast on tl_h_i[89:87]. The address can change while a_valid is low.
+  - id: 0001a275b8c6601b
+    verdict: confirmed
+    evidence: ibex_top.sv:117-124,524-567,615-618, ibex_pkg.sv:15-20,323-337, ibex_decoder.sv:683-686, ibex_id_stage.sv:314-329, ibex_ex_block.sv:94-101, ibex_if_stage.sv:181-183,215,225, ibex_icache.sv:258,871-875
+    note: Buffer 555 carries instr_addr_o[5]. A jump offset of 16 can carry PC bit 4 into bit 5.
   - id: 000221e2e43c6262
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
     note: The Domain0 system reset is a possible branch of the scan mux feeding the PLIC subregister reset
-  - id: 00029290f413b192
-    verdict: confirmed
-    evidence: rv_plic_reg_top.sv:95-101,23286

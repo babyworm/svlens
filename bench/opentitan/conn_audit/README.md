@@ -30,10 +30,11 @@ design-intent labels. No other warning class occurred in this run.
 ## Connection populations
 
 The [stratified sample](../golden/top_earlgrey_connection_sample.yaml)
-selects five rows per combination of kind and range presence. All 20
-previously reviewed rows, their order and their labels survived each
-change. All 20 labels are confirmed. **None of the new rows entered this
-sample.** It cannot estimate the precision of those additions.
+selects five rows per combination of kind and range presence. Fourteen
+labels survived range compaction and the new dependency paths. The six
+new rows were traced back to RTL. All twenty have structural support.
+One new source, the disabled Ibex branch predictor's mispredict flag,
+is constant low. This sample cannot estimate functional reachability.
 
 | Extraction stage | Rows | Direct | Approximate | Bit-flow gaps |
 | --- | ---: | ---: | ---: | ---: |
@@ -43,13 +44,14 @@ sample.** It cannot estimate the precision of those additions.
 | Bitwise complement | 171,813 | 73,972 | 97,841 | 25,064 |
 | Including transformed port inputs | 171,862 | 73,972 | 97,890 | 25,064 |
 | Conditional port arguments | 171,876 | 73,972 | 97,904 | 25,064 |
+| Selector and carry paths, compacted ranges | 189,904 | 73,972 | 115,932 | 24,959 |
 
 The current population has 71,433 ranged and 2,539 unranged direct rows,
-and 94,811 ranged and 3,093 unranged approximate rows. The 8,464 warning
+and 107,988 ranged and 7,944 unranged approximate rows. The 8,464 warning
 paths stayed the same. A bit-flow gap counts an assignment whose positions
 could not be fully mapped. Several connections can depend on one assignment.
 
-Compared with the 158,323-row report, the replay added 13,554 unique
+Compared with the 158,323-row report, the 171,876-row replay added 13,554 unique
 approximate rows and removed one coarse row for the same KeyMgr port pair
 now covered by 800 bit positions. The additions break down as follows.
 
@@ -75,10 +77,10 @@ now covered by 800 bit positions. The additions break down as follows.
 
 ### Additional lane checks
 
-The audit checks 808 of the new rows against three RTL relationships,
-independently of the 20 labels. It requires one `approximate` row per
-specified bit pair and rejects duplicates, other ranges and extra rows
-for these endpoint pairs.
+The audit checks 808 bit pairs against three RTL relationships independently
+of the 20 labels. Each expected pair must occur exactly once in an
+`approximate` row. The checker expands matched ordinal ranges and rejects
+coarse aliases, extra pairs, unequal widths and duplicate coverage.
 
 - **800 repeated bits.** In `keymgr.sv:148-160,299,361,412` the disabled
   stage can feed `gen_data_i[j]` from `state_o[j % 32]`. The 800-bit width
@@ -91,7 +93,9 @@ for these endpoint pairs.
   `top_earlgrey.sv:1925,3002-3007` and `top_earlgrey_pkg.sv:577-582`.
 
 The checks cover wiring positions. They do not prove mode reachability
-or assess the remaining 12,732 new rows individually.
+or assess the remainder of the report individually. The new report keeps
+all 99,201 previous source, destination and kind combinations, including
+their prior lane mappings. The 6,372 additional combinations are approximate.
 
 ## Open output spot checks
 

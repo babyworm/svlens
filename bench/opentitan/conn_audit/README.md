@@ -40,14 +40,15 @@ sample.** It cannot estimate the precision of those additions.
 | Original warning audit (`9ec3834`) | 158,313 | 73,971 | 84,342 | 25,247 |
 | ROM address lanes restored | 158,323 | 73,972 | 84,351 | 25,247 |
 | Repeated operands | 167,888 | 73,972 | 93,916 | 25,173 |
-| Current, including bitwise complement | 171,813 | 73,972 | 97,841 | 25,064 |
+| Bitwise complement | 171,813 | 73,972 | 97,841 | 25,064 |
+| Including transformed port inputs | 171,862 | 73,972 | 97,890 | 25,064 |
 
 The current population has 71,433 ranged and 2,539 unranged direct rows,
-and 94,750 ranged and 3,091 unranged approximate rows. The 8,464 warning
+and 94,799 ranged and 3,091 unranged approximate rows. The 8,464 warning
 paths stayed the same. A bit-flow gap counts an assignment whose positions
 could not be fully mapped. Several connections can depend on one assignment.
 
-Compared with the 158,323-row report, the replay added 13,491 unique
+Compared with the 158,323-row report, the replay added 13,540 unique
 approximate rows and removed one coarse row for the same KeyMgr port pair
 now covered by 800 bit positions. The additions break down as follows.
 
@@ -57,6 +58,11 @@ now covered by 800 bit positions. The additions break down as follows.
   reach pinmux, including 3,384 at `u_pinmux_strap_sampling.oe_core_i`.
   Dynamic output selection in `pinmux.sv:330-340` accounts for many possible
   routes. The rows do not establish which selections occur in operation.
+
+- Transformed port inputs added 49 ranged candidates. These include
+  inverted write data in `prim_subreg_shadow.sv:96` (28), inverted clocks
+  through `prim_generic_clock_inv.sv:18` (18) and the transmit data in
+  `usbdev_iomux.sv:133` (3). Operational reachability is unverified.
 
 ### Additional lane checks
 
@@ -76,7 +82,7 @@ for these endpoint pairs.
   `top_earlgrey.sv:1925,3002-3007` and `top_earlgrey_pkg.sv:577-582`.
 
 The checks cover wiring positions. They do not prove mode reachability
-or assess the remaining 12,683 new rows individually.
+or assess the remaining 12,732 new rows individually.
 
 ## Open output spot checks
 

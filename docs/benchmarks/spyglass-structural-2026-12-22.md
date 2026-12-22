@@ -135,7 +135,7 @@ tool. The additional cases are separate from the 381-site denominator.
 * The original comparison used 158,323 OpenTitan connections, including
   ten paths restored beside constant padding at `u_rom.u_prince.data_i`.
   The [current connection audit](../../bench/opentitan/conn_audit/README.md)
-  has 171,813 rows after tracking repeated and complemented bits. None of
+  has 171,862 rows after tracking repeated and inverted bits through ports. None of
   the added rows entered the original 20-row sample. Default findings
   remain at zero errors and 8,464 warnings.
   The three optional read checks add zero local wire errors, 30 unused

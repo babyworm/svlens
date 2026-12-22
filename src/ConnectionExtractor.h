@@ -230,6 +230,7 @@ private:
         size_t begin, end;
     };
     bool recordTrace_ = false;
+    std::unordered_set<const slang::ast::Symbol*> traceHierarchicalRefs_;
     std::unordered_map<const slang::ast::Expression*, LinkSpan> traceLinks_;
     std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
     std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments

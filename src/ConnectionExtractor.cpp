@@ -2023,6 +2023,14 @@ ConnectionGraph ConnectionExtractor::extract() {
         graph_.allPorts.push_back(pinfo);
     }
 
+    traceHierarchicalRefs_.clear();
+    if (recordTrace_) {
+        // A force or assignment in another instance can bypass the local FF.
+        auto refs = slang::ast::makeVisitor([&](auto&, const slang::ast::HierarchicalValueExpression& ref) {
+            traceHierarchicalRefs_.insert(&ref.symbol);
+        });
+        topInst->body.visit(refs);
+    }
     visitInstance(*topInst, topPath);
     findDriverConflicts();
     if (!pathLanes_.empty()) {
@@ -5847,6 +5855,55 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                 recordSlices(*target, *low, assign->right());
         }
     };
+    // A single-edge capture is a trace route only. It cannot create a
+    // combinational link or prove the identity required by SGDC.
+    auto recordCapture = [&](const TimedStatement& timed) {
+        const auto* event = timed.timing.as_if<SignalEventControl>();
+        if (!event || event->iffCondition || event->edge == EdgeKind::None)
+            return;
+        const auto* clock = event->expr.as_if<NamedValueExpression>();
+        const auto* assign = singleAssignment(timed.stmt, true);
+        if (!clock || !clock->type->isScalar() || !inputs.contains(nodeOf(clock->symbol)) || !assign ||
+            hasNonIdentityConversion(assign->right()))
+            return;
+        const auto* target = assign->left().as_if<NamedValueExpression>();
+        if (!target || !target->type->isSimpleBitVector() || target->symbol.isConnectedToRefPort() ||
+            driven[nodeOf(target->symbol)] != 1)
+            return;
+        const int64_t width = target->type->getBitWidth();
+        if (width <= 1 || width > 4096)
+            return;
+        Slices capture{width, {{0, width - 1}}, {}};
+        int64_t remaining = width;
+        auto append = [&](auto&& self, const Expression& value) -> bool {
+            if (const auto* concat = value.as_if<ConcatenationExpression>()) {
+                for (const auto* part : concat->operands())
+                    if (!part || !self(self, *part))
+                        return false;
+                return true;
+            }
+            const auto* source = namedBaseSymbol(value);
+            const auto size = value.type->getBitWidth();
+            if (!source || !size || size > remaining || !inputs.contains(nodeOf(*source)))
+                return false;
+            const auto wire = resolveWireRange(value, instPath, size);
+            const auto low = wire ? ordinal(*source, *wire) : std::nullopt;
+            if (!low)
+                return false;
+            remaining -= size;
+            capture.segments.push_back({nodeOf(*source), {*low, *low + size - 1}, {remaining, remaining + size - 1}});
+            return true;
+        };
+        if (!append(append, assign->right().unwrapImplicitConversions()) || remaining)
+            return;
+        // A clock transition can update every output bit.
+        const auto clk = nodeOf(clock->symbol);
+        for (int64_t bit = 0; bit < width; ++bit)
+            capture.segments.push_back({clk, {0, 0}, {bit, bit}});
+        slices.try_emplace(nodeOf(target->symbol), std::move(capture));
+    };
+    const TimedStatement* capture = nullptr;
+    size_t processes = 0;
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
         for (const auto& member : scope.members()) {
             switch (member.kind) {
@@ -5861,6 +5918,9 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                 // A disable can bypass even a top-level assignment.
                 bool mayExit = false;
                 addUnit(block.getBody(), &mayExit);
+                ++processes;
+                if (recordTrace_ && !mayExit && block.procedureKind == ProceduralBlockKind::AlwaysFF)
+                    capture = block.getBody().as_if<TimedStatement>();
                 if (!mayExit && block.procedureKind == ProceduralBlockKind::AlwaysComb) {
                     // Only unconditional statements. Conditions can read
                     // other lanes of the same input as the data expression.
@@ -5918,6 +5978,11 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     walk(inst.body);
     if (!supported)
         return;
+    // Additional processes can hide a writer behind a task or force.
+    if (capture && processes == 1 && std::ranges::none_of(signalNode, [&](const auto& entry) {
+            return traceHierarchicalRefs_.contains(entry.first);
+        }))
+        recordCapture(*capture);
 
     // Seed the inputs and everything not modeled, then push sets along the
     // edges until they stop growing.

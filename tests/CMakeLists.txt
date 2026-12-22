@@ -178,6 +178,8 @@ add_test(NAME frontend_inputs
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # --- lane: conn ---
+add_test(NAME conn_ff_trace
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_ff_trace.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_lane_dependencies
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_lane_dependencies.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_bit_paths

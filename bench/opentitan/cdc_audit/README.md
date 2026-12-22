@@ -1,7 +1,7 @@
 # OpenTitan CDC audit, 2026-12-22
 
 The pinned design is lowRISC OpenTitan ed044fc9760bdf9fc075d0015ba1db07fa075355
-(earlgrey_silver_release_v5). The reference checker is svlens f45ad87 in
+(earlgrey_silver_release_v5). The reference checker is svlens fd6d044 in
 Release mode. The default run uses no SDC. Use the filelist from the
 [parent benchmark](../README.md) and a current Release build.
 
@@ -26,15 +26,22 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The audit accepts four matched report pairs. The summary records the
-profile. Mixing reports fails.
+The audit accepts five count profiles. Profiles with the same declared
+counts cannot be distinguished by count alone. Generate both inputs
+with the same binary.
 
 | Profile | VIOLATION | CAUTION | Declared VIOLATION | Declared CAUTION |
 | --- | ---: | ---: | ---: | ---: |
+| lanes | 2,854 | 1,614 | 521 | 1,477 |
 | current | 2,860 | 1,614 | 521 | 1,477 |
 | before_projection | 3,078 | 1,614 | 524 | 1,477 |
 | before_filter | 3,108 | 1,615 | 540 | 1,477 |
 | original | 3,132 | 2,187 | 540 | 2,049 |
+
+The latest profile is `lanes`. The historical name `current` is retained
+for older reports. [Separating the alert bits](../../../docs/benchmarks/spyglass-structural-v6-2026-12-22.md)
+removed six unsampled OTP paths to the recovery channel. The original
+100 ranked pairs are unchanged.
 
 The TL-UL integrity helpers in `tlul_pkg.sv` lines 145–166 read the whole
 bus for a reduction into an unused local. Only selected fields reach the
@@ -56,9 +63,9 @@ from the USB link filter. The [retired sample](retired.tsv) covers one
 blocked path. The replacement was the Ibex fetch-enable flag,
 which feeds CPU sleep and can influence reset cause on low-power entry.
 
-## What the sample measures
+## Historical sample
 
-Of 2,860 unsuppressed VIOLATION rows from 878 sources, **8 of 100 sampled
+Of 2,854 unsuppressed VIOLATION rows from 878 sources, **8 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
 for the fraction labelled FP is 4.1–15.0%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
@@ -113,7 +120,7 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 2,860 and 2,827 violations, or 521
+The original and modified runs give 2,854 and 2,821 violations, or 521
 and 488 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
@@ -131,7 +138,7 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,339 violations and 137 cautions become INFO. The 85 matched
+DFT and reset. 2,333 violations and 137 cautions become INFO. The 85 matched
 sample violations include 64 REVIEW, 15 UNKNOWN and 6 FP rows. An assumption can
 therefore hide a useful review.
 

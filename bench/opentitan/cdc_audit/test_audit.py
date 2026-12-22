@@ -22,14 +22,18 @@ class Population(unittest.TestCase):
         self.assertIn("sd_en_o", hit["evidence"])
 
     def test_pinned_profiles_cannot_be_mixed(self):
+        self.assertEqual(audit.population(2854, 1614, 521, 1477), "lanes")
         self.assertEqual(audit.population(2860, 1614, 521, 1477), "current")
         self.assertEqual(audit.population(3078, 1614, 524, 1477), "before_projection")
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "before_filter")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
-        for counts in ((2860, 1614, 524, 1477), (3078, 1614, 521, 1477), (3108, 1615, 540, 2049),
+        for counts in ((2854, 1614, 524, 1477), (2860, 1614, 524, 1477), (3078, 1614, 521, 1477), (3108, 1615, 540, 2049),
                        (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
             with self.assertRaises(ValueError):
                 audit.population(*counts)
+
+    def test_alert_lane_change_retains_the_historical_sample(self):
+        self.assertEqual(audit.reviewed_sample("lanes"), audit.read_table("sample.tsv"))
 
     def test_filter_changes_one_reviewed_sample_pair(self):
         original = audit.reviewed_sample("original")

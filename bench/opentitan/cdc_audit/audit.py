@@ -48,6 +48,8 @@ def load(path):
 def population(before_v, before_c, after_v, after_c):
     # The two report files must come from the same revision of the checker.
     counts = before_v, before_c, after_v, after_c
+    if counts == (2854, 1614, 521, 1477):
+        return "lanes"
     if counts == (2860, 1614, 521, 1477):
         return "current"
     if counts == (3078, 1614, 524, 1477):
@@ -61,7 +63,7 @@ def population(before_v, before_c, after_v, after_c):
 
 def reviewed_sample(profile):
     rows = read_table("sample.tsv")
-    if profile == "current":
+    if profile in ("lanes", "current"):
         return rows
     # Each reduction filled the last ranks with the next eligible pairs.
     # Undo packed field projection first, then the earlier filter change.

@@ -56,6 +56,17 @@ wire [3:0] y;
                 with self.subTest(direction=direction):
                     self.assertSetEqual(pairs, expected)
 
+    def test_variable_select(self):
+        self.check("assign o={i[2:1],i[sel],i[0]};", "0 012345 1 2", extra=",input wire [1:0] sel",
+                   actual="x[3:0],x[5:4]", count=6, uncertain=(1,))
+
+    def test_resolved_bus(self):
+        self.check("assign o=sel?i:'z; assign o=sel?'z:{i[0],i[3:1]};",
+                   "014 124 234 034", extra=",input wire sel", actual="x[3:0],x[4]", count=5, uncertain=range(4))
+
+    def test_overlapping_writers(self):
+        self.check("assign o=i; assign o={i[0],i[3:1]};", "01 12 23 03")
+
     def test_carry_and_borrow(self):
         for op in ("+", "-"):
             with self.subTest(op=op):

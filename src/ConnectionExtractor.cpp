@@ -1785,13 +1785,41 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
     for (const auto& part : sources)
         interesting |= part.selected;
 
+    // Port bridges follow bit links. A key-only selector dependency stops
+    // at the child when the index is assembled from separate driver pins.
+    bool controlsMapped = true;
+    size_t controlBudget = 4096;
     for (const auto& target : targets) {
         if (!target.wire)
             continue;
         for (const auto& control : controls) {
-            if (std::max(target.offset, control.offset) >=
-                std::min(target.offset + target.width, control.offset + control.width))
+            const auto begin = std::max(target.offset, control.offset);
+            const auto end = std::min(target.offset + target.width, control.offset + control.width);
+            if (begin >= end)
                 continue;
+            const auto width = control.expr->type->getBitWidth();
+            const auto wire = resolveWireRange(*control.expr, scopePath, width);
+            if (wire && width && width <= controlBudget / (end - begin) && !hasNonIdentityConversion(*control.expr) &&
+                namedBaseSymbol(*control.expr) && wire->baseKey != target.wire->baseKey) {
+                controlBudget -= width * (end - begin);
+                for (uint32_t bit = 0; bit < width; ++bit) {
+                    for (auto pos = begin; pos < end; ++pos) {
+                        BitFlowLink link{*wire,
+                                         *target.wire,
+                                         bit,
+                                         pos - target.offset,
+                                         1,
+                                         true,
+                                         true,
+                                         namedBaseSymbol(*control.expr),
+                                         namedBaseSymbol(*target.expr)};
+                        link.control = true;
+                        bitFlowLinks_.push_back(std::move(link));
+                    }
+                }
+            } else {
+                controlsMapped = false;
+            }
             std::vector<std::string> refs;
             collectDependencyKeys(*control.expr, scopePath, refs);
             for (const auto& ref : refs) {
@@ -1800,10 +1828,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 if (control.selector) {
                     auto affected = *target.wire;
                     const int64_t step = affected.left >= affected.right ? 1 : -1;
-                    affected.left = affected.right +
-                                    step * (std::min(target.offset + target.width, control.offset + control.width) -
-                                            target.offset - 1);
-                    affected.right += step * (std::max(target.offset, control.offset) - target.offset);
+                    affected.left = affected.right + step * (end - target.offset - 1);
+                    affected.right += step * (begin - target.offset);
                     selectorTargets_.emplace_back(ref, std::move(affected));
                 } else
                     proceduralDependencies_.emplace_back(ref, target.wire->baseKey);
@@ -1869,9 +1895,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
     }
     // A partial list is useful for the report, but cannot exclude paths
     // in either trace direction. Every missing lane must be a known tie.
-    if (recordTrace_ && targets.size() == 1 && targets.front().wire && !targets.front().approximate &&
-        controls.empty() && !mappedConditional &&
-        std::ranges::all_of(sources, [&](const Part& part) { return !part.approximate && resolved(part); }))
+    if (recordTrace_ && targets.size() == 1 && targets.front().wire && !targets.front().approximate && controlsMapped &&
+        std::ranges::all_of(sources, resolved))
         traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
     return emitted;
 }
@@ -5703,7 +5728,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         parts.width = width;
         for (size_t i = span->second.begin; i < span->second.end; ++i) {
             const auto& link = bitFlowLinks_[i];
-            if (link.destSymbol != &target || !link.sourceSymbol || link.runtimeRead)
+            if (link.destSymbol != &target || !link.sourceSymbol)
                 return;
             const auto start = ordinal(*link.sourceSymbol, link.source);
             if (!start)
@@ -5871,8 +5896,8 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         }
         return std::nullopt;
     };
-    // No lane can be excluded unless every writer was mapped and the
-    // writes exactly partition the target. This also rejects hidden guards.
+    // A resolved net may have overlapping drivers. Keep their union only
+    // when every write is modeled and the union covers the entire net.
     std::erase_if(slices, [&](const auto& entry) {
         const auto& [node, parts] = entry;
         if (external[node] || parts.writes.empty() || parts.writes.size() != driven[node])
@@ -5881,9 +5906,9 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         std::ranges::sort(writes, {}, &BitRange::low);
         int64_t end = 0;
         for (const auto& write : writes) {
-            if (write.low != end)
+            if (write.low > end)
                 return true;
-            end = write.high + 1;
+            end = std::max(end, write.high + 1);
         }
         return end != parts.width;
     });

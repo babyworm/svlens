@@ -201,6 +201,10 @@ endmodule
                     self.check(spec, rtl=rtl.replace("rx r0", extra + " rx r0"),
                                extra=("--no-check-drivers",), error="uncertain path")
             self.check(spec, rtl=rtl.replace("p0(x[2]", "p0(~x[2]"), error="uncertain path")
+            backdrive = "module other(input wire i); assign i=1'b0; endmodule\n"
+            for flags in ((), ("--no-check-drivers",)):
+                self.check(spec, rtl=backdrive + rtl.replace("rx r0", "other c(x[2]); rx r0"),
+                           extra=flags, error="uncertain path")
 
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"

@@ -2064,6 +2064,11 @@ ConnectionGraph ConnectionExtractor::extract() {
             const auto path = symbol->getHierarchicalPath();
             if (graph_.driverConflicts.contains(path) || graph_.pathAssignments.contains(path))
                 continue;
+            // An input net driven from inside a child can back-drive
+            // the shared wire even when driver diagnostics are disabled.
+            if (std::ranges::any_of(
+                    lanes, [&](const LanePin& pin) { return pin.input && graph_.pathAssignments.contains(pin.port); }))
+                continue;
             for (const auto& lane : lanes)
                 graph_.pathBindings.emplace(lane.port, fmt::format("{}[{}]", path, lane.index));
         }
@@ -2931,7 +2936,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     const auto& net = lane->member->as<NetSymbol>();
                     if (net.netType.netKind == NetType::Wire && !net.getFirstPortBackref() && !net.getInitializer() &&
                         !net.isConnectedToRefPort() && net.getType().isSimpleBitVector())
-                        pathLanes_[&net].push_back({&bit->value(), pinfo.fullPath(), lane->right});
+                        pathLanes_[&net].push_back(
+                            {&bit->value(), pinfo.fullPath(), lane->right, pinfo.direction == ArgumentDirection::In});
                 }
             }
         }

@@ -259,6 +259,7 @@ private:
         const slang::ast::Expression* base;
         std::string port;
         int64_t index;
+        bool input;
     };
     std::unordered_map<const slang::ast::Symbol*, std::vector<LanePin>> pathLanes_;
     bool recordUnreadInputs_ = false;

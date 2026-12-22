@@ -44,6 +44,23 @@ module top(input logic clk_a, clk_b, sel, input logic [3:0] d,
         return self.report(rtl, options=("--sgdc", "design.sgdc"), files={"design.sgdc": clocks},
                            extended=extended, all_checks=all_checks)["crossings"]
 
+    def test_reset_pin_and_data_consumers_are_distinct(self):
+        for shared_reset in (False, True):
+            first = ("@(posedge clk_a or negedge sel) if (!sel) a<=0; else a<=d[0];"
+                     if shared_reset else "@(posedge clk_a) a<=sel;")
+            rtl = f"""
+logic a,b;
+always_ff {first}
+always_ff @(posedge clk_b) b<=sel;
+assign y={{a,b}};
+"""
+            with self.subTest(shared_reset=shared_reset):
+                rows = self.sgdc_rows(rtl)
+                port, = (c for c in rows if c["rule"] == "Port_input")
+                self.assertEqual(port["category"], "CAUTION")
+                self.assertCountEqual(port["path"], ["top.a", "top.b"])
+                self.assertIn("reset pins and data" if shared_reset else "First captures", port["rationale"])
+
     def test_sgdc_reset_shared_by_independent_domains(self):
         rtl = """
 logic a, b, c;
@@ -57,6 +74,9 @@ assign y={a,c};
             [port] = [c for c in rows if c["rule"] == "Port_input"]
             self.assertEqual((port["source"], port["category"]), ("top.sel", "CAUTION"))
             self.assertCountEqual(port["path"], ["top.a", "top.b", "top.c"])
+            self.assertIn("reset pins", port["rationale"])
+            self.assertNotIn("First captures", port["rationale"])
+            self.assertIn("reset release", port["recommendation"])
             pins = {r["dest_domain"]: r for r in rows if r["rule"] == "Reset_release"}
             self.assertEqual(set(pins), {"clk_a", "clk_b"})
             for row in pins.values():

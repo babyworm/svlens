@@ -1358,6 +1358,7 @@ void addFeed(Feed& into, const Feed& from, bool through_logic) {
 struct PortUse {
     BitRange bits;
     FFNode* ff;
+    bool reset = false;
 };
 struct Boundary {
     std::string path;
@@ -2285,7 +2286,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             if (!pin)
                 continue;
             if (auto it = resets.find(pin->path); it != resets.end())
-                it->second->uses.push_back({{0, 1}, ff});
+                it->second->uses.push_back({{0, 1}, ff, true});
         }
     }
     // A top-level port and a nested reset receiver can name the same FF.
@@ -2370,9 +2371,12 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             const auto hi = *std::next(lo);
             std::map<std::string, FFNode*> endpoints;
             std::set<ClockDomain*> domains;
+            bool reset = false, data = false;
             for (auto& use : port.uses) {
                 if (!use.ff->domain || use.bits.lo > *lo || use.bits.hi < hi)
                     continue;
+                reset |= use.reset;
+                data |= !use.reset;
                 domains.insert(use.ff->domain);
                 endpoints.emplace(use.ff->hier_path, use.ff);
             }
@@ -2396,8 +2400,12 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             r.category = ViolationCategory::Caution;
             r.severity = Severity::Medium;
             r.relationship = "port_boundary";
-            r.rationale = port.input ? "Input sampled by multiple clock domains. First captures: "
-                                     : "Output combines multiple clock domains. Last drivers: ";
+            if (reset)
+                r.rationale = data ? "Input drives reset pins and data in multiple clock domains. Receivers: "
+                                   : "Input drives reset pins in multiple clock domains. Receivers: ";
+            else
+                r.rationale = port.input ? "Input sampled by multiple clock domains. First captures: "
+                                         : "Output combines multiple clock domains. Last drivers: ";
             for (const auto& [path, ff] : endpoints) {
                 if (!r.path.empty())
                     r.rationale += ", ";
@@ -2409,8 +2417,13 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             r.dest_signal = port.input ? first->hier_path : key;
             r.source_domain = port.input ? nullptr : first->domain;
             r.dest_domain = port.input ? first->domain : nullptr;
-            r.recommendation =
-                "[" + r.rule + "] Review the external timing contract and synchronization in every receiving domain.";
+            if (reset)
+                r.recommendation = data ? "[Port_input] Review reset release and data synchronization in each domain."
+                                        : "[Port_input] Check reset release in each receiving domain.";
+            else
+                r.recommendation =
+                    "[" + r.rule +
+                    "] Review the external timing contract and synchronization in every receiving domain.";
         }
     }
     for (auto& [_, r] : findings)

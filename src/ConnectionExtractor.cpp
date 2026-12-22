@@ -5282,9 +5282,12 @@ void ConnectionExtractor::resolveConnections() {
     // Adjacent pairs at the same displacement share a single range. A
     // 32-bit increment then needs 32 ranges to represent all 528 pairs.
     auto sortKey = [](const BitConnection& connection) {
-        return std::tuple{connection.source->port.fullPath(), connection.dest->port.fullPath(), connection.approximate,
+        return std::tuple{connection.source->port.fullPath(),
+                          connection.dest->port.fullPath(),
+                          connection.approximate,
                           connection.approximate ? connection.destBit - connection.sourceBit : 0,
-                          connection.sourceBit, connection.destBit};
+                          connection.sourceBit,
+                          connection.destBit};
     };
     std::sort(bitConnections.begin(), bitConnections.end(),
               [&](const auto& a, const auto& b) { return sortKey(a) < sortKey(b); });

@@ -548,6 +548,56 @@ assign y={e,c};
             rows = self.sgdc_rows(invalid, reset=False)
             self.assertTrue([r for r in rows if r["dest"] == "top.b" and r["rule"] == "Port_unsync"])
 
+    def test_sgdc_constant_capture_selects_only_the_running_copy(self):
+        body = """
+logic a, x, b, r;
+localparam bit TAKE = 1;
+wire always_on = d[0];
+always_ff @(posedge clk_a) begin a<=sel; x<=a; end
+always_ff @(posedge clk_b) begin LOAD r<=b; end
+assign y={x,r};
+"""
+        for load, safe in (
+            ("if (1'b1) b<=sel;", True),
+            ("if (TAKE) b<=sel;", True),
+            ("if (always_on) b<=sel;", False),
+            ("if (1'b0) b<=d[1]; else b<=sel;", True),
+            ("if (d[0]) b<=sel;", False),
+            ("if (1'bx) b<=d[1]; else b<=sel;", False),
+            ("if (1'bz) b<=d[1]; else b<=sel;", False),
+            ("if (1'b1) b=sel;", False),
+            ("if (1'b1) if (d[0]) b<=sel;", False),
+        ):
+            with self.subTest(load=load):
+                rows = self.sgdc_rows(body.replace("LOAD", load), reset=False)
+                self.assertEqual([(r["rule"], r["category"]) for r in rows if r["dest"] == "top.b"
+                                  and r["source"] == "top.sel" and r["rule"] in ("Port_unsync", "Port_sync")],
+                                 [("Port_sync", "INFO") if safe else ("Port_unsync", "VIOLATION")])
+
+    def test_sgdc_constant_mux_requires_an_exact_second_copy(self):
+        body = """
+logic [3:0] a, x, b, r;
+always_ff @(posedge clk_a) begin a<=d; x<=a; end
+always_ff @(posedge clk_b) begin b<=d; r<=VALUE; end
+assign y={^x,^OBSERVED};
+"""
+        for value, observed, safe in (
+            ("1'b1 ? b : x", "r", True),
+            ("1'b0 ? x : b", "r", True),
+            ("sel ? b : x", "r", False),
+            ("1'bx ? b : x", "r", False),
+            ("1'bz ? b : x", "r", False),
+            ("1'b1 ? ~b : x", "r", False),
+            ("1'b1 ? b[2:0] : x", "r", False),
+            ("1'b1 ? b : x", "b", False),
+        ):
+            with self.subTest(value=value, observed=observed):
+                rtl = body.replace("VALUE", value).replace("OBSERVED", observed)
+                rows = self.sgdc_rows(rtl, reset=False)
+                self.assertEqual([(r["rule"], r["category"]) for r in rows if r["dest"] == "top.b"
+                                  and r["source"] == "top.d[3:0]" and r["rule"] in ("Port_unsync", "Port_sync")],
+                                 [("Port_sync", "INFO") if safe else ("Port_unsync", "VIOLATION")])
+
     def test_sgdc_guarded_or_computed_port_is_not_a_plain_chain(self):
         body = """
 logic a, b, c;

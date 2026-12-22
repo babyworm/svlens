@@ -1,5 +1,6 @@
 #include "sv-cdccheck/ast_utils.h"
 #include "slice_writers.h"
+#include "constant_branch.h"
 
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
@@ -795,6 +796,21 @@ void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, cons
         splitConcatPair(*shift->tail, *shift->previous, emit);
         splitConcatPair(*shift->pipe, assign.right(), emit);
         return;
+    }
+    // Keep gate analysis and fanin tracing on the same live arm. Do not
+    // skip conversions or mistake a selected slice for a whole-register copy.
+    using namespace slang::ast;
+    const auto* mux = assign.right().as_if<ConditionalExpression>();
+    if (mux && assign.isNonBlocking() && !assign.timingControl && !assign.isCompound() &&
+        assign.left().kind == ExpressionKind::NamedValue) {
+        if (const auto known = constantBranch(*mux)) {
+            const auto& selected = *known ? mux->left() : mux->right();
+            if (selected.kind == ExpressionKind::NamedValue && selected.type->isSimpleBitVector() &&
+                selected.type->isEquivalent(*assign.left().type)) {
+                splitConcatPair(assign.left(), selected, emit);
+                return;
+            }
+        }
     }
     splitConcatPair(assign.left(), assign.right(), emit);
 }

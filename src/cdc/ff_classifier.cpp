@@ -1,4 +1,5 @@
 #include "instance_members.h"
+#include "constant_branch.h"
 #include "continuous_drivers.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ff_classifier.h"
@@ -437,6 +438,11 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         }
         case slang::ast::StatementKind::Conditional: {
             auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            if (const auto known = constantBranch(cond)) {
+                if (const auto* taken = *known ? &cond.ifTrue : cond.ifFalse)
+                    collectAssignedVars(*taken, assign_infos, controls);
+                break;
+            }
             auto branch = controls;
             for (const auto& condition : cond.conditions) {
                 collectReferencedSignals(*condition.expr, branch.guards);
@@ -1629,6 +1635,11 @@ static void collectGuardedAssignments(const slang::ast::Statement& stmt, const s
         return;
     case SK::Conditional: {
         const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+        if (const auto known = constantBranch(cond)) {
+            if (const auto* taken = *known ? &cond.ifTrue : cond.ifFalse)
+                collectGuardedAssignments(*taken, guard, writes, guards);
+            return;
+        }
         const auto key = cond.conditions.size() == 1 && !cond.conditions[0].pattern
                              ? guardExprKey(*cond.conditions[0].expr)
                              : std::nullopt;

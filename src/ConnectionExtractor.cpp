@@ -1443,52 +1443,70 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         return false;
     }
 
-    // A mask proves a positional dependency, never signal identity or
+    // Masks and logical shifts prove positions, never signal identity or
     // driver coverage. Keep unsupported expressions on the ordinary path.
-    if (!approximate && rhsWidth > 1 && rhs.kind == slang::ast::ExpressionKind::BinaryOp) {
+    auto mapBinary = [&](const slang::ast::BinaryExpression& op) {
         using namespace slang::ast;
-        const auto& op = rhs.as<BinaryExpression>();
-        if (op.op == BinaryOperator::BinaryAnd || op.op == BinaryOperator::BinaryOr) {
-            auto constant = [](const Expression& expr) -> std::optional<slang::SVInt> {
-                const auto& raw = expr.unwrapImplicitConversions();
-                if (const auto* literal = raw.as_if<IntegerLiteral>())
-                    return literal->getValue();
-                const auto* value = expr.getConstant();
-                if (const auto* ref = raw.as_if<NamedValueExpression>();
-                    ref && ref->symbol.kind == SymbolKind::Parameter)
-                    value = &ref->symbol.as<ParameterSymbol>().getValue();
-                if (value && value->isInteger())
-                    return value->integer();
-                return std::nullopt;
-            };
-            const auto* data = &op.left();
-            auto bits = constant(op.right());
-            if (!bits) {
-                bits = constant(op.left());
-                data = &op.right();
-            }
-            if (bits && !bits->hasUnknown() && bits->getBitWidth() == rhsWidth && namedBaseSymbol(*data) &&
-                !hasNonIdentityConversion(*data) && !hasNonIdentityConversion(lhs)) {
-                const auto source = resolveWireRange(*data, scopePath, rhsWidth);
-                const auto dest = resolveWireRange(lhs, scopePath, lhsWidth);
-                if (source && dest) {
-                    const bool pass = op.op == BinaryOperator::BinaryAnd;
-                    for (uint32_t bit = 0; bit < rhsWidth;) {
-                        if (bool((*bits)[int32_t(bit)]) != pass) {
-                            ++bit;
-                            continue;
-                        }
-                        const auto first = bit++;
-                        while (bit < rhsWidth && bool((*bits)[int32_t(bit)]) == pass)
-                            ++bit;
-                        bitFlowLinks_.push_back({*source, *dest, first, first, bit - first, true, true,
-                                                 namedBaseSymbol(*data), namedBaseSymbol(lhs)});
-                    }
-                    return true;
-                }
-            }
+        const bool mask = op.op == BinaryOperator::BinaryAnd || op.op == BinaryOperator::BinaryOr;
+        if (!mask && op.op != BinaryOperator::LogicalShiftLeft && op.op != BinaryOperator::LogicalShiftRight)
+            return false;
+        auto constant = [](const Expression& expr) -> std::optional<slang::SVInt> {
+            const auto& raw = expr.unwrapImplicitConversions();
+            if (const auto* literal = raw.as_if<IntegerLiteral>())
+                return literal->getValue();
+            const auto* value = expr.getConstant();
+            if (const auto* ref = raw.as_if<NamedValueExpression>(); ref && ref->symbol.kind == SymbolKind::Parameter)
+                value = &ref->symbol.as<ParameterSymbol>().getValue();
+            if (value && value->isInteger())
+                return value->integer();
+            return std::nullopt;
+        };
+        const auto* data = &op.left();
+        auto bits = constant(op.right());
+        if (!bits && mask) {
+            bits = constant(op.left());
+            data = &op.right();
         }
-    }
+        if (!bits || bits->hasUnknown() || !namedBaseSymbol(*data) || data->type->getBitWidth() != rhsWidth ||
+            hasNonIdentityConversion(*data) || hasNonIdentityConversion(lhs))
+            return false;
+        const auto source = resolveWireRange(*data, scopePath, rhsWidth);
+        const auto dest = resolveWireRange(lhs, scopePath, lhsWidth);
+        if (!source || !dest)
+            return false;
+        auto emit = [&](uint32_t from, uint32_t to, uint32_t size) {
+            bitFlowLinks_.push_back(
+                {*source, *dest, from, to, size, true, true, namedBaseSymbol(*data), namedBaseSymbol(lhs)});
+        };
+        if (!mask) {
+            const auto amount = bits->as<uint32_t>();
+            if (!amount)
+                return false;
+            if (*amount < rhsWidth) {
+                const bool left = op.op == BinaryOperator::LogicalShiftLeft;
+                emit(left ? 0 : *amount, left ? *amount : 0, rhsWidth - *amount);
+            }
+            return true;
+        }
+
+        if (bits->getBitWidth() != rhsWidth)
+            return false;
+        const bool pass = op.op == BinaryOperator::BinaryAnd;
+        for (uint32_t bit = 0; bit < rhsWidth;) {
+            if (bool((*bits)[int32_t(bit)]) != pass) {
+                ++bit;
+                continue;
+            }
+            const auto first = bit++;
+            while (bit < rhsWidth && bool((*bits)[int32_t(bit)]) == pass)
+                ++bit;
+            emit(first, first, bit - first);
+        }
+        return true;
+    };
+    if (!approximate && rhsWidth > 1 && rhs.kind == slang::ast::ExpressionKind::BinaryOp &&
+        mapBinary(rhs.as<slang::ast::BinaryExpression>()))
+        return true;
 
     struct Part {
         std::optional<WireRange> wire;

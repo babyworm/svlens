@@ -281,6 +281,16 @@ def mask_cases():
         binary_lanes(expr, "----")
 
 
+def shift_cases():
+    for amount in range(6):
+        left = "".join(str(bit - amount) if bit >= amount else "-" for bit in range(4))
+        right = "".join(str(bit + amount) if bit + amount < 4 else "-" for bit in range(4))
+        binary_lanes(f"i << {amount}", left)
+        binary_lanes(f"i >> {amount}", right)
+    for expr in ("i << i", "i >> 2'bx1", "i << 2'b1z", "1 << i"):
+        binary_lanes(expr, "----")
+
+
 def port_cases():
     low = {("u", i, i) for i in range(4)}
     swap = {("u", i, i + 4) for i in range(4)}
@@ -451,6 +461,7 @@ if __name__ == "__main__":
     transformed_inputs()
     extension_inputs()
     widened_cases()
+    shift_cases()
     mask_cases()
     inverted_cases()
     replication_cases()

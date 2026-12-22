@@ -288,23 +288,36 @@ assign q=^last;
                 ("$signed(i)", "012333"), ("$unsigned(i)", "0123.."),
                 ("$signed(i) >>> 2", "2333"), ("$signed(i) >>> 6", "3333"),
                 ("~i", "0123.."), ("{~i[0], i[2], i[3], i[1]}", "1320")):
-            stages = f"""
-module bridge(input [3:0] i, output [{len(sources)-1}:0] o);
-  assign o={value};
+            self.assert_bridge_sources(f"assign o={value};", sources)
+
+    def assert_bridge_sources(self, wiring, lanes, actual="x", width=4):
+        # Each digit names a launch FF. Check every source/receiver pair,
+        # including unrelated lanes, through a real module boundary.
+        bridge = f"""
+module bridge(input wire [{width-1}:0] i, input wire en, output wire [{len(lanes)-1}:0] o);
+  {wiring}
 endmodule
 module capture(input c,x,output logic y); always_ff @(posedge c) y<=x; endmodule
 """
-            body = f"""
-logic a0,a1,a2,a3;
-wire [{len(sources)-1}:0] m;
-always_ff @(posedge clk_a) begin a0<=d; a1<=e; a2<=d; a3<=e; end
-bridge p({{a3,a2,a1,a0}},m);
-""" + "".join(f"capture r{k}(clk_b,m[{k}],);\n" for k in range(len(sources)))
-            expected = {(f"top.a{s}", f"top.r{k}.y") for k, s in enumerate(sources) if s != "."}
-            for extended in (False, True):
-                with self.subTest(value=value, sources=sources, extended=extended):
-                    rows = self.run_cdc(body, extra=stages, extended=extended)
-                    self.assertEqual({(c["source"], c["dest"]) for c in rows}, expected)
+        body = f"""
+logic a0,a1,a2,a3,a4;
+always_ff @(posedge clk_a) begin a0<=d; a1<=e; a2<=!d; a3<=!e; a4<=sel; end
+wire [3:0] x={{a3,a2,a1,a0}};
+wire [{len(lanes)-1}:0] m;
+bridge p({actual},a4,m);
+""" + "".join(f"capture r{k}(clk_b,m[{k}],);\n" for k in range(len(lanes)))
+        expected = [(f"top.a{s}", f"top.r{k}.y", "VIOLATION")
+                    for k, sources in enumerate(lanes) for s in sources if s != "."]
+        for extended in (False, True):
+            with self.subTest(wiring=wiring, actual=actual, extended=extended):
+                rows = self.run_cdc(body, extra=bridge, extended=extended)
+                self.assertCountEqual([(c["source"], c["dest"], c["category"]) for c in rows], expected)
+
+    def test_mux_port_keeps_control_and_only_matching_data_lanes(self):
+        self.assert_bridge_sources("assign o=i;", ["024", "134"], "a4?x[3:2]:x[1:0]", 2)
+        self.assert_bridge_sources("assign o=en?i[2:1]:i[1:0];", ["014", "124"])
+        self.assert_bridge_sources("wire [1:0] hi=i[3:2],lo=i[1:0]; assign o=en?hi:lo;", ["024", "134"])
+        self.assert_bridge_sources("assign o=en?i[1:0]:i[2+:2];", ["024", "134"])
 
     def test_unknown_shift_and_reduction_keep_all_possible_drivers(self):
         for value in ("i >> sel", "i << 1'bx", "^i", "i + 1"):

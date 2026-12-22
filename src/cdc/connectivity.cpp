@@ -502,7 +502,7 @@ bool shiftInputs(const slang::ast::BinaryExpression& op, BitRange want, const au
 
 // The signals feeding bits `want` of `expr`'s value. Selects, packed struct
 // members, concatenations, replications and conversions pass bits on
-// unchanged. A packed field mux preserves lane positions but still adds logic.
+// unchanged. A packed mux preserves lane positions but still adds logic.
 // Other operations may mix all their inputs. A constant feeds nothing.
 void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<SignalBits>& reads, bool& logic) {
     using EK = slang::ast::ExpressionKind;
@@ -576,12 +576,18 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         const auto width = widthOf(expr);
         const auto& left = mux.left();
         const auto& right = mux.right();
-        // Only refine direct field-to-vector mappings without casts or resizing.
-        if (width == kAllBits || (want.lo == 0 && want.hi == width) || left.kind != EK::NamedValue ||
-            right.kind != EK::NamedValue || widthOf(left) != width || widthOf(right) != width)
+        if (width == kAllBits || (want.lo == 0 && want.hi == width) || widthOf(left) != width ||
+            widthOf(right) != width)
             break;
-        if (!(left.type->isStruct() && right.type->isSimpleBitVector()) &&
-            !(right.type->isStruct() && left.type->isSimpleBitVector()))
+        // Project direct packed arms. Computed expressions and resizing can
+        // expand the number of distinct slices on feedback paths.
+        const auto direct = [](const auto& arm) {
+            return (arm.kind == EK::NamedValue || arm.kind == EK::RangeSelect) && arm.type->isSimpleBitVector();
+        };
+        const bool packet = left.kind == EK::NamedValue && right.kind == EK::NamedValue &&
+                            ((left.type->isStruct() && right.type->isSimpleBitVector()) ||
+                             (right.type->isStruct() && left.type->isSimpleBitVector()));
+        if (!packet && !(direct(left) && direct(right)))
             break;
         // Every selector bit can affect every output lane.
         for (const auto& condition : mux.conditions)

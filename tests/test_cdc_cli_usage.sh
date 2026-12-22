@@ -454,6 +454,75 @@ has grouped_pass out "8 caution(s) not gating"
 run grouped_value 255 "${MS[@]}" -o "$W/gv" --group-by-source=true
 has grouped_value err "--group-by-source does not take a value"
 
+# An open input summary groups only its own unsynchronized receivers.
+# The reset and the data share both destinations. The bus has only one
+# unsafe branch and its own separate coherence warning.
+cat > "$W/inputs.sv" <<'SV'
+module top(input logic clk_a, clk_b, sel, rst_n, input logic [3:0] d, m,
+           output logic [1:0] y, output logic [3:0] left, right);
+logic a,b;
+logic [3:0] da,db;
+always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) a<=0; else a<=sel;
+always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) b<=0; else b<=sel;
+assign y={a,b};
+always_ff @(posedge clk_a) begin da<=d; left<=da; end
+always_ff @(posedge clk_b) begin db<=d; right<=db ^ m; end
+endmodule
+SV
+cat > "$W/inputs.sgdc" <<'SGDC'
+current_design top
+clock -name top.clk_a -domain A -period 10
+clock -name top.clk_b -domain B -period 10
+reset -name top.rst_n -value 0
+SGDC
+INPUTS=(--top top "$W/inputs.sv" --extended-checks --sgdc "$W/inputs.sgdc")
+run inputs 9 "${INPUTS[@]}" --strict -o "$W/input"
+has inputs out "Input top.sel (2 VIOLATION, 1 CAUTION)"
+has inputs out "Input top.d[3:0] (1 VIOLATION, 1 CAUTION)"
+has inputs out "[Port_input] receivers: top.da (clk_a), top.db"
+has inputs out "[Port_input] top.rst_n -> top.a"
+has inputs out "[Bus_coherency] top.d[3:0] -> top.da"
+file_has "$W/input/cdc_report.md" "### Input top.sel (2 VIOLATION, 1 CAUTION)"
+file_has "$W/input/cdc_report.md" "### Input top.d[3:0] (1 VIOLATION, 1 CAUTION)"
+file_has "$W/input/cdc_report.md" "Path: top.db -> top.right"
+file_has "$W/input/cdc_report.md" "Receivers: top.da, top.db"
+file_has "$W/input/cdc_report.md" "The full-width path to top.right includes bitwise ^ logic."
+run inputs_normal 5 "${INPUTS[@]}" -o "$W/normal_input"
+lacks inputs_normal out "[Port_input]"
+run inputs_quiet 9 "${INPUTS[@]}" --strict -q -o "$W/quiet_input"
+[ "$(wc -l <"$W/inputs_quiet.out")" -eq 10 ] || fail "expected nine findings and the summary"
+run inputs_source 9 "${INPUTS[@]}" --strict --group-by-source -o "$W/source_input"
+[ "$(grep -c '^  SOURCE ' "$W/inputs_source.out")" -eq 3 ] || fail "expected three sources"
+has inputs_source out "SOURCE top.sel VIOLATION=2 CAUTION=1"
+# Every gating ID must be reachable once in each human report, including
+# both children of the same input.
+while read -r id _; do
+    [ "$id" != svlens ] || continue
+    [ "$(grep -Fc " $id [" "$W/inputs.out")" -eq 1 ] || fail "expected one console row for $id"
+    [ "$(grep -Fc "### $id:" "$W/input/cdc_report.md")" -eq 1 ] || fail "expected one report row for $id"
+done < "$W/inputs_quiet.out"
+cmp "$W/input/cdc_report.json" "$W/source_input/cdc_report.json"
+cmp "$W/input/cdc_report.json" "$W/quiet_input/cdc_report.json"
+cmp "$W/input/cdc_waiver_template.yaml" "$W/quiet_input/cdc_waiver_template.yaml"
+for dest in a b; do
+    printf 'waivers:\n  - id: REVIEW\n    crossing: "top.sel -> top.%s"\n    reason: reviewed\n' "$dest" > "$W/input.yaml"
+    if [ "$dest" = b ]; then
+        run input_part 8 "${INPUTS[@]}" --strict --waiver "$W/input.yaml" -o "$W/part"
+        has input_part out "Input top.sel (1 VIOLATION, 1 CAUTION)"
+        file_has "$W/part/cdc_report.md" "Waived by: REVIEW"
+    else
+        # The waiver matches both the summary and the first receiver.
+        run input_one 7 "${INPUTS[@]}" --strict --waiver "$W/input.yaml" -o "$W/one"
+        lacks input_one out "Input top.sel ("
+        has input_one out "[Port_unsync] top.sel -> top.b"
+        file_lacks "$W/one/cdc_report.md" "### Input top.sel ("
+    fi
+done
+sed -i 's/right<=db \^ m/right<=db/' "$W/inputs.sv"
+run input_bus 7 "${INPUTS[@]}" --strict -o "$W/bus_input"
+has input_bus out "[Port_input] top.d[3:0] -> top.da"
+file_lacks "$W/bus_input/cdc_report.md" "### Input top.d[3:0] ("
+
 # --- 254 cap: more findings than fit in an exit code saturate below 255 (error)
 run many 254 --top many_violations "$U/many_violations.sv" -o "$W/many" --format json -q
 has many out "svlens cdc: 300 violation(s)"

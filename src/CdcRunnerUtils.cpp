@@ -1,5 +1,6 @@
 #include "CdcRunnerUtils.h"
 #include "cdc/clock_rules.h"
+#include "cdc/port_input_groups.h"
 #include "cdc/reset_rules.h"
 #include "cdc/setup_checks.h"
 #include "CommonCli.h"
@@ -338,13 +339,15 @@ std::string domainName(const sv_cdccheck::ClockDomain* domain) {
     return domain ? domain->canonical_name : std::string();
 }
 
-void printFindingLine(const sv_cdccheck::CrossingReport& c) {
+void printFindingLine(const sv_cdccheck::CrossingReport& c, bool nested = false) {
     std::cout << c.id;
     if (!c.rule.empty())
         std::cout << " [" << c.rule << "]";
-    std::cout << " " << c.source_signal;
-    if (c.source_domain)
-        std::cout << " (" << domainName(c.source_domain) << ")";
+    if (!nested) {
+        std::cout << " " << c.source_signal;
+        if (c.source_domain)
+            std::cout << " (" << domainName(c.source_domain) << ")";
+    }
     std::cout << " -> " << c.dest_signal;
     if (c.dest_domain)
         std::cout << " (" << domainName(c.dest_domain) << ")";
@@ -1006,7 +1009,26 @@ void printCdcSummary(const CdcCliOptions& opts,
         if (opts.groupBySource) {
             sv_cdccheck::ReportGenerator(result).writeFindingsBySource(std::cout, opts.strict, indent);
         } else {
+            const sv_cdccheck::PortInputGroups inputs(result, opts.strict && !opts.quiet);
             for (const auto& c : result.crossings) {
+                if (inputs.nested.contains(&c))
+                    continue;
+                if (const auto it = inputs.branches.find(&c); it != inputs.branches.end()) {
+                    std::cout << indent << "Input " << c.source_signal << " (" << it->second.size()
+                              << " VIOLATION, 1 CAUTION)\n";
+                    for (const auto* branch : it->second) {
+                        std::cout << indent << "  ";
+                        printFindingLine(*branch, true);
+                    }
+                    std::cout << indent << "  " << c.id << " [Port_input] receivers:";
+                    for (size_t i = 0; i < c.path.size(); ++i) {
+                        std::cout << (i ? ", " : " ") << c.path[i];
+                        if (c.path[i] == c.dest_signal && c.dest_domain)
+                            std::cout << " (" << domainName(c.dest_domain) << ")";
+                    }
+                    std::cout << "\n";
+                    continue;
+                }
                 if (c.category == sv_cdccheck::ViolationCategory::Violation ||
                     (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution)) {
                     std::cout << indent;

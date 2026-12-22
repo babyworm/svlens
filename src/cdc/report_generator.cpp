@@ -1,6 +1,7 @@
 #include "sv-cdccheck/report_generator.h"
 #include "CommonCli.h"
 #include "cdc_html_template.h"
+#include "port_input_groups.h"
 #include <slang/text/SourceManager.h>
 #include <fstream>
 #include <algorithm>
@@ -860,9 +861,13 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         }
     }
     out << "\n## Crossings\n\n";
-    for (auto& c : result_.crossings) {
-        out << "### " << c.id << ": ";
-        if (c.source_domain && c.dest_domain) {
+    const PortInputGroups inputs(result_);
+    auto writeCrossing = [&](const CrossingReport& c, bool nested) {
+        const bool summary = nested && c.rule == "Port_input";
+        out << (nested ? "#### " : "### ") << c.id << ": ";
+        if (summary) {
+            out << "Port_input";
+        } else if (c.source_domain && c.dest_domain) {
             out << c.source_domain->canonical_name << " -> " << c.dest_domain->canonical_name;
         } else {
             // Single-clock findings (e.g. Ac_cdc05 clock mux) have no source domain.
@@ -871,10 +876,12 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << (domain ? domain->canonical_name : std::string("unknown domain"));
         }
         out << "\n";
-        out << "- Category: " << categoryToString(c.category);
-        if (!c.rule.empty())
-            out << " (" << c.rule << ")";
-        out << "\n";
+        if (!nested) {
+            out << "- Category: " << categoryToString(c.category);
+            if (!c.rule.empty())
+                out << " (" << c.rule << ")";
+            out << "\n";
+        }
         if (c.waiver) {
             // The former id already starts with its category (VIOLATION-1).
             out << "- Waived by: " << mdEscape(waiverSummary(*c.waiver)) << "; was "
@@ -888,29 +895,34 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                                                        : c.declaration->original_id)
                 << "; downgraded on the designer's declaration, not structural evidence\n";
         }
-        out << "- Source: " << mdEscape(c.source_signal) << "\n";
-        out << "- Dest: " << mdEscape(c.dest_signal) << "\n";
+        if (!nested)
+            out << "- Source: " << mdEscape(c.source_signal) << "\n";
+        out << (summary ? "- Representative: " : "- Dest: ") << mdEscape(c.dest_signal) << "\n";
         if (!c.path.empty()) {
-            out << "- Path: ";
+            out << (summary ? "- Receivers: " : "- Path: ");
             for (size_t i = 0; i < c.path.size(); i++) {
                 out << mdEscape(c.path[i]);
-                if (i + 1 < c.path.size()) out << " -> ";
+                if (i + 1 < c.path.size())
+                    out << (summary ? ", " : " -> ");
             }
             out << "\n";
         }
         for (const auto* port : receiverOutputs.forGroup(c))
             out << "- Receiver output alias: " << mdEscape(*port) << "\n";
-        out << "- Synchronizer: ";
-        if (c.sync_type == SyncType::None)
-            out << "none recognized";
-        else if (c.sync_stages)
-            out << syncTypeToString(c.sync_type) << " (recognized, " << *c.sync_stages << " stages)";
-        else
-            out << syncTypeToString(c.sync_type) << " (recognized)";
-        out << "\n";
+        if (!nested || c.sync_type != SyncType::None) {
+            out << "- Synchronizer: ";
+            if (c.sync_type == SyncType::None)
+                out << "none recognized";
+            else if (c.sync_stages)
+                out << syncTypeToString(c.sync_type) << " (recognized, " << *c.sync_stages << " stages)";
+            else
+                out << syncTypeToString(c.sync_type) << " (recognized)";
+            out << "\n";
+        }
         if (!c.recommendation.empty())
             out << "- Fix: " << mdEscape(c.recommendation) << "\n";
-        out << "- Relationship: " << mdEscape(relationshipFor(c)) << "\n";
+        if (!nested)
+            out << "- Relationship: " << mdEscape(relationshipFor(c)) << "\n";
         if (!c.rationale.empty())
             out << "- Rationale: " << mdEscape(c.rationale) << "\n";
         if (c.timing_basis_ns.has_value())
@@ -957,6 +969,19 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << c.fifo_structure->role << ", gray evidence " << (c.fifo_structure->gray_proven ? "proven" : "named")
                 << ")\n";
         out << "\n";
+    };
+    for (const auto& c : result_.crossings) {
+        if (inputs.nested.contains(&c))
+            continue;
+        if (const auto it = inputs.branches.find(&c); it != inputs.branches.end()) {
+            out << "### Input " << mdEscape(c.source_signal) << " (" << it->second.size()
+                << " VIOLATION, 1 CAUTION)\n\n- Relationship: " << mdEscape(relationshipFor(c)) << "\n\n";
+            for (const auto* branch : it->second)
+                writeCrossing(*branch, true);
+            writeCrossing(c, true);
+        } else {
+            writeCrossing(c, false);
+        }
     }
 
     if (!result_.unused_waivers.empty()) {

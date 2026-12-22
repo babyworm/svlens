@@ -67,6 +67,34 @@ wire [3:0] y;
     def test_overlapping_writers(self):
         self.check("assign o=i; assign o={i[0],i[3:1]};", "01 12 23 03")
 
+    def test_runtime_write_data_and_enable(self):
+        for rhs in ("v & ready", "(v & ready) ? 1'b0 : 1'b1", "idx ? ready : (v & ready)", "{v & ready}"):
+            rtl = """
+module source(input logic clk,d, output logic q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+module load(input wire d); endmodule
+module top(input logic clk, a, b, s);
+  wire v,ready,idx;
+  logic [2:0] y;
+  source f(clk,a,v), g(clk,b,ready), sel(clk,s,idx);
+  always_comb begin
+    y = '0;
+    y[idx] = RHS;
+  end
+  load r0(y[0]), r1(y[1]), r2(y[2]);
+endmodule
+""".replace("RHS", rhs)
+            with self.subTest(rhs=rhs), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "design.sv").write_text(rtl)
+                subprocess.run([BINARY, "conn", "design.sv", "--top", "top", "--format", "json", "-o", "out"],
+                               cwd=root, check=True, capture_output=True, timeout=10)
+                rows = json.loads((root / "out/connect_report.json").read_text())["connections"]
+                self.assertSetEqual({(r["source"], r["dest"], r["kind"]) for r in rows},
+                                    {(f"top.{s}.q", f"top.r{i}.d", "approximate")
+                                     for s in ("f", "g", "sel") for i in range(2)})
+
     def test_bus_carry_ranges(self):
         rtl = """
 module driver(output wire [31:0] q); assign q='1; endmodule

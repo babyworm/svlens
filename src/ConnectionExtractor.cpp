@@ -1831,6 +1831,13 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
     // at the child when the index is assembled from separate driver pins.
     bool controlsMapped = true;
     size_t controlBudget = 4096;
+    auto affectedBits = [](const Part& target, uint32_t begin, uint32_t end) {
+        auto affected = *target.wire;
+        const int64_t step = affected.left >= affected.right ? 1 : -1;
+        affected.left = affected.right + step * (end - target.offset - 1);
+        affected.right += step * (begin - target.offset);
+        return affected;
+    };
     for (const auto& target : targets) {
         if (!target.wire)
             continue;
@@ -1867,13 +1874,9 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             for (const auto& ref : refs) {
                 if (ref == target.wire->baseKey)
                     continue;
-                if (control.selector) {
-                    auto affected = *target.wire;
-                    const int64_t step = affected.left >= affected.right ? 1 : -1;
-                    affected.left = affected.right + step * (end - target.offset - 1);
-                    affected.right += step * (begin - target.offset);
-                    selectorTargets_.emplace_back(ref, std::move(affected));
-                } else
+                if (control.selector || target.approximate)
+                    selectorTargets_.emplace_back(ref, affectedBits(target, begin, end));
+                else
                     proceduralDependencies_.emplace_back(ref, target.wire->baseKey);
             }
         }
@@ -1900,7 +1903,14 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 if (!refs.empty()) {
                     recordGap(source.selected ? "unresolved_source_range" : "nonstructural_source");
                 }
-                if (interesting && !target.selected) {
+                // A known write index says nothing about the completeness
+                // of the data expression. Retain unsupported arms separately.
+                if (target.approximate) {
+                    for (const auto& ref : refs) {
+                        if (ref != target.wire->baseKey)
+                            selectorTargets_.emplace_back(ref, affectedBits(target, low, high));
+                    }
+                } else if (interesting && !target.selected) {
                     for (const auto& ref : refs) {
                         if (ref != target.wire->baseKey)
                             proceduralDependencies_.emplace_back(ref, target.wire->baseKey);

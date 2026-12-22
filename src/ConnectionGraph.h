@@ -204,6 +204,8 @@ struct ConnectionGraph {
     std::unordered_map<std::string, std::string> pathBindings;
     // Directed whole-signal assignments. Empty means multiple or opaque writers.
     std::unordered_map<std::string, std::string> pathAssignments;
+    // Trace-only destination ranges of non-positional control edges.
+    std::map<std::pair<std::string, std::string>, std::vector<BitRange>> selectorBits;
     // Keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits

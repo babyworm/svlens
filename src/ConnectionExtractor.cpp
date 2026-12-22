@@ -4765,10 +4765,17 @@ void ConnectionExtractor::resolveConnections() {
         if (conn.kind == ConnectionKind::Approximate)
             approximatePairs.emplace(conn.source.fullPath(), conn.dest.fullPath());
     }
-    auto appendDynamic = [&](const PortInfo& driver, const PortInfo& load) {
+    auto appendDynamic = [&](const PortInfo& driver, const PortInfo& load, std::optional<BitRange> selected = {}) {
         const auto pair = std::pair{driver.fullPath(), load.fullPath()};
-        if (pair.first != pair.second && approximatePairs.insert(pair).second)
+        if (pair.first == pair.second)
+            return;
+        const bool added = approximatePairs.insert(pair).second;
+        if (added)
             graph_.connections.push_back({driver, load, ConnectionKind::Approximate});
+        // An earlier coarse dependency for this pair can cover more bits
+        // than this selector. Narrow only rows created for selectors alone.
+        if (recordTrace_ && selected && (added || graph_.selectorBits.contains(pair)))
+            graph_.selectorBits[pair].push_back(*selected);
     };
     for (const auto& dynamicKey : boundKeys) {
         if (!hasDynamicIndex(dynamicKey))
@@ -4838,9 +4845,14 @@ void ConnectionExtractor::resolveConnections() {
 
     // Driver truncation is independent of the position of the surviving
     // bits at the sink. A narrow input expression instead extends there.
+    auto appendSelector = [&](const RangeBinding& driver, const RangeBinding& load, BitRange bits) {
+        if (load.implicitExtension() && load.actual->type->isSigned() && bits.high == load.width() - 1)
+            bits.high = load.port.width - 1;
+        appendDynamic(driver.port, load.port, bits);
+    };
     auto emitRange = [&](Connection conn, const RangeBinding& driver, const RangeBinding& load) {
         if (driver.selector) {
-            appendDynamic(driver.port, load.port);
+            appendSelector(driver, load, *conn.destBits);
             return;
         }
         if (conn.kind == ConnectionKind::Direct && driver.width() < driver.port.width && !driver.portRight)
@@ -4976,7 +4988,8 @@ void ConnectionExtractor::resolveConnections() {
                             driver->port.fullPath() == load->port.fullPath())
                             continue;
                         if (driver->selector) {
-                            appendDynamic(driver->port, load->port);
+                            const auto bit = std::abs(state.node.bit - load->portRight.value_or(load->wire.right));
+                            appendSelector(*driver, *load, {bit, bit});
                             continue;
                         }
                         bitConnections.push_back({driver, load, sourceBit,
@@ -4994,6 +5007,9 @@ void ConnectionExtractor::resolveConnections() {
             }
         }
     }
+
+    for (auto& [_, ranges] : graph_.selectorBits)
+        mergeBitRanges(ranges);
 
     auto sortKey = [](const BitConnection& connection) {
         return std::tuple{connection.source->port.fullPath(), connection.dest->port.fullPath(), connection.approximate,

@@ -110,7 +110,7 @@ def path(body, lanes, missing, kind="direct", endpoint="k.d"):
     assert not report["summary"]["bit_flow_gap_count"], body
 
 
-def trace_paths(body, mapping, *, inputs="[3:0]", extra="", conservative=False):
+def trace_paths(body, mapping, *, inputs="[3:0]", extra="", actual="a", conservative=False):
     # A scalar port on each end makes both directions observable, including
     # any false paths through the intermediate module's whole-port summary.
     n = len(mapping)
@@ -123,7 +123,7 @@ module probe;
   wire [3:0] a;
   wire [{n-1}:0] b;
   src u0(a[0]), u1(a[1]), u2(a[2]), u3(a[3]);
-  bridge p(a,b);
+  bridge p({actual},b);
   tiny {', '.join(f'r{k}(b[{k}])' for k in range(n))};
 endmodule
 """
@@ -165,6 +165,8 @@ def trace_cases():
     trace_paths("typedef struct packed {logic [1:0] hi,lo;} pair; pair v;"
                 " assign v='{hi:'{0:i[0],1:i[1]},lo:'{0:i[2],1:i[3]}}; assign o=~v;", "2301")
     trace_paths("assign o='{i[0],i[1],i[2],i[3]};", "3210")
+    trace_paths("assign o=i;", "3..3", actual="a[3]?4'b0101:4'b1100")
+    trace_paths("assign o=i;", ("0", "123"), inputs="[1:0]", actual="{a[3]?a[2]:a[1],a[0]}")
     inner = "module inner(input wire [3:0] a, output wire [3:0] z); assign z={a[2],a[0],a[3],a[1]}; endmodule"
     trace_paths("inner u(i,o);", "1302", extra=inner)
     trace_paths("wire [3:0] x; inner u(i,x); inner v(x,o);", "3210", extra=inner)

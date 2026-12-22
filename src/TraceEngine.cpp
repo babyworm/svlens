@@ -53,10 +53,12 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         size_t hop;
     };
     std::queue<Step> frontier;
-    auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent,
-                   std::optional<BitRange> allowed = std::nullopt) {
+    auto addRange = [&](const Connection& conn, int depth, std::optional<size_t> parent,
+                        std::optional<BitRange> allowed, std::optional<BitRange> selected) {
         auto near = bits(conn, fanOut);
         auto far = bits(conn, !fanOut);
+        if (selected)
+            (fanOut ? far : near) = *selected;
         // Carry the intersected slice through equal-width copies. A full
         // intermediate bus must not restore lanes excluded by a previous hop.
         if (allowed && (near.high < allowed->low || near.low > allowed->high))
@@ -74,13 +76,28 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
             return;
         hops.push_back({conn, depth});
         auto& clipped = hops.back().connection;
-        if (near.width() < bits(conn, fanOut).width()) {
+        if (selected)
+            clipped.destBits = *selected;
+        else if (near.width() < bits(conn, fanOut).width()) {
             clipped.sourceBits = fanOut ? near : far;
             clipped.destBits = fanOut ? far : near;
         }
         children.emplace_back();
         (parent ? children[*parent] : roots).push_back(hops.size() - 1);
         frontier.push({&farEnd(conn), depth + 1, hops.size() - 1});
+    };
+
+    auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent,
+                   std::optional<BitRange> allowed = std::nullopt) {
+        if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !graph_.selectorBits.empty()) {
+            const auto it = graph_.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
+            if (it != graph_.selectorBits.end()) {
+                for (auto slice : it->second)
+                    addRange(conn, depth, parent, allowed, slice);
+                return;
+            }
+        }
+        addRange(conn, depth, parent, allowed, std::nullopt);
     };
 
     for (const auto& conn : graph_.connections)

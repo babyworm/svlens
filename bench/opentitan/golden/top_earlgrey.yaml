@@ -207,6 +207,29 @@ reset_unresolved_references:
 # selected lanes are verified against top_earlgrey.sv and edn_pkg.sv:20-24.
 # Lane 2 goes to the top AST output and is not a child-port connection here.
 known_connections:
+  # The 52-bit constant above addr_i leaves the ROM address in bits 11:0.
+  # Both inputs to the address mux are conditional.
+  - source: top_earlgrey.u_rom_ctrl.u_mux.rom_addr_o[11:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:158,178; rom_ctrl_scrambled_rom.sv:54,91
+  - source: top_earlgrey.u_rom_ctrl.u_checker_fsm.rom_addr_o[11:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:155,158,178,237; rom_ctrl_mux.sv:63; rom_ctrl_scrambled_rom.sv:91
+  - source: top_earlgrey.u_rom_ctrl.u_rom_top.tl_win_o[106:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 60, high: 71}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:90-100,124,131,150,158,178; tlul_adapter_sram.sv:190; tlul_pkg.sv:71-83; rom_ctrl_mux.sv:63; rom_ctrl_scrambled_rom.sv:91
   # Constant part-selects of packed fields must keep their aggregate lane.
   - source: top_earlgrey.u_kmac.u_msgfifo.fifo_depth_o[3:0]
     dest: top_earlgrey.u_kmac.u_reg.u_status_fifo_depth.d[4:0]

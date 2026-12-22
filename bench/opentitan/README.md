@@ -130,6 +130,13 @@ their previous connection findings. The sample retains 18 rows. The two
 new control paths were checked against Ibex counter selection and the
 pinmux wakeup filter input. All 20 sampled paths are confirmed.
 
+Tracking the address next to a constant parameter in the ROM port
+concatenation adds one direct and nine approximate paths. All 158,313
+prior rows remain in the 158,323-row report, including the same 20
+sampled rows. Three checks cover the low 12 bits from the address mux,
+the checker and the bus. The SoC now has 42 required and seven forbidden
+path checks. The 25,247 bit-flow gaps and 8,464 open outputs are unchanged.
+
 The SoC CDC report grows from 57,415 to 58,380 crossings (55,905 violations,
 2,207 cautions and 268 informational rows). These are structural candidates
 under inferred clocks. The other three CDC reports are unchanged. All six

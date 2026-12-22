@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 576804dc83d1cecaad0e2f4e37fde64ccb2fccddc22e95123b255a64d8637abc
+population_sha256: 8f4db394e4bfaf7ff9bb708b40a6c89a8b2efb1b493f9c18617853416f0c89f3
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed

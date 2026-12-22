@@ -132,9 +132,12 @@ tool. The additional cases are separate from the 381-site denominator.
   The reference reports W287a warnings there. It also omits `b` in
   that fixture and `f` in `input_repeat.sv`. svlens keeps their visible
   missing lanes. Neither probe counts toward the 28-port result.
-* The OpenTitan synthesis filelist yields 158,323 connections. The new
-  replication handling adds ten paths to `u_rom.u_prince.data_i`.
-  The default issues are unchanged at zero errors and 8,464 warnings.
+* The original comparison used 158,323 OpenTitan connections, including
+  ten paths restored beside constant padding at `u_rom.u_prince.data_i`.
+  The [current connection audit](../../bench/opentitan/conn_audit/README.md)
+  has 171,813 rows after tracking repeated and complemented bits. None of
+  the added rows entered the original 20-row sample. Default findings
+  remain at zero errors and 8,464 warnings.
   The three optional read checks add zero local wire errors, 30 unused
   outputs and 755 unused inputs. Of the outputs, 17 feed only an assertion
   removed by `SYNTHESIS` and 13 have `unused_*` names.

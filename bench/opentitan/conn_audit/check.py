@@ -1,4 +1,4 @@
-"""Compare the pinned top_earlgrey dangling-output findings to explicit RTL opens."""
+"""Check explicit RTL opens and selected approximate lanes in pinned Earlgrey."""
 
 import argparse
 from functools import cache
@@ -17,7 +17,40 @@ def lines(filename):
     return Path(filename).read_text().splitlines()
 
 
-def check(report, evidence):
+def check_lanes(rows):
+    # keymgr.sv:299,361,412 replicates 32 bits on one mux arm. The
+    # differential alert pair and I2C output enables use bitwise inversion.
+    origin = "top_earlgrey.u_keymgr.u_lfsr.state_o[63:0]"
+    data = "top_earlgrey.u_keymgr.u_kmac_if.gen_data_i[799:0]"
+    alert = "top_earlgrey.u_uart0.gen_alert_tx[0].u_prim_alert_sender.u_prim_generic_flop"
+    expected = {
+        (origin, data): {(bit % 32, bit) for bit in range(800)},
+        (alert + ".q_o[1:0]", alert + ".d_i[1:0]"): {(0, 0), (0, 1)},
+    }
+    pinmux = "top_earlgrey.u_pinmux_aon.periph_to_mio_oe_i[71:0]"
+    for index in range(3):
+        core = f"top_earlgrey.u_i2c{index}.i2c_core"
+        expected[core + ".sda_o", pinmux] = {(0, 32 + 2 * index)}
+        expected[core + ".scl_o", pinmux] = {(0, 33 + 2 * index)}
+
+    # Require every singleton exactly once, without direct or coarse aliases.
+    for row in rows:
+        pair = row["source"], row["dest"]
+        if pair not in expected:
+            continue
+        src, dst = row.get("source_bits", {}), row.get("dest_bits", {})
+        bits = src.get("low"), dst.get("low")
+        if (row["kind"] != "approximate" or bits != (src.get("high"), dst.get("high"))
+                or bits not in expected[pair]):
+            raise ValueError(f"unexpected or duplicate connection: {row}")
+        expected[pair].remove(bits)
+    for pair, missing in expected.items():
+        if missing:
+            raise ValueError(f"missing {len(missing)} lanes for {pair}, including {min(missing)}")
+    return {"replicated": 800, "inverted": 8}
+
+
+def check(report, evidence, source_root=Path(".")):
     issues = report["issues"]
     summary = report["summary"]
     if report["top"] != "top_earlgrey" or summary["warnings"] != len(issues) or report["waived_issues"]:
@@ -34,9 +67,10 @@ def check(report, evidence):
         if port in opens:
             raise ValueError(f"duplicate explicit open: {port}")
         number = int(number)
-        if not 1 <= number <= len(lines(filename)):
+        source = lines(source_root / filename)
+        if not 1 <= number <= len(source):
             raise ValueError(f"bad source line for {port}")
-        raw = lines(filename)[number - 1]
+        raw = source[number - 1]
         name = port.rsplit(".", 1)[-1]
         if not re.search(r"\." + re.escape(name) + r"\s*\(\s*\)", raw):
             raise ValueError(f"cannot verify .{name}() at {filename}:{number}")
@@ -50,6 +84,7 @@ def check(report, evidence):
         raise ValueError("port population changed; repeat the manual spot check")
     ranked = sorted(ports, key=lambda p: hashlib.sha256(f"{SEED}:{p}".encode()).digest())
     return {
+        "checked_approximate_lanes": check_lanes(report["connections"]),
         "paths_sha256": fingerprint,
         "dangling_warnings": len(issues),
         "explicit_open_outputs": len(opens),
@@ -63,6 +98,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("opens", type=Path)
+    parser.add_argument("--source-root", type=Path, default=Path.cwd(),
+                        help="working directory used to run open_outputs")
     args = parser.parse_args()
     with args.opens.open() as evidence:
-        print(json.dumps(check(json.loads(args.report.read_text()), evidence), indent=2))
+        print(json.dumps(check(json.loads(args.report.read_text()), evidence, args.source_root), indent=2))

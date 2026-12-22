@@ -3933,6 +3933,43 @@ void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement
         }
         case SK::Block: {
             auto& block = stmt.as<slang::ast::BlockStatement>();
+            // A conditional exit guards following writes in this named
+            // block. Model the deciding bit separately from the data.
+            if (combinational && block.blockSymbol && block.body.kind == SK::List) {
+                using namespace slang::ast;
+                std::vector<WireRange> exits;
+                for (const auto* child : block.body.as<StatementList>().list) {
+                    if (!child)
+                        continue;
+                    if (const auto* write = exits.empty() ? nullptr : singleAssignment(*child)) {
+                        const auto& lhs = write->left();
+                        const auto width = lhs.type->getBitWidth();
+                        if (const auto out = width <= 4096 ? resolveWireRange(lhs, scopePath, width) : std::nullopt) {
+                            for (const auto& bit : exits) {
+                                BitFlowLink link{bit, *out, 0, 0, width, true, true};
+                                link.control = true;
+                                bitFlowLinks_.push_back(std::move(link));
+                            }
+                        }
+                    }
+                    processProceduralStatement(*child, owner, scopePath, true, exactSingleAssignment, guardKeys);
+                    const auto* cond = child->as_if<ConditionalStatement>();
+                    if (!cond || cond->conditions.size() != 1 || knownIfBranch(*cond))
+                        continue;
+                    auto exitsHere = [&](const Statement* branch) {
+                        const auto* stop = branch ? branch->as_if<DisableStatement>() : nullptr;
+                        return stop && stop->target.getSymbolReference() == block.blockSymbol;
+                    };
+                    if (exitsHere(&cond->ifTrue) == exitsHere(cond->ifFalse))
+                        continue;
+                    const auto& test = *cond->conditions.front().expr;
+                    collectDependencyKeys(test, scopePath, guardKeys);
+                    if (test.type->getBitWidth() == 1)
+                        if (auto bit = resolveWireRange(test, scopePath, 1))
+                            exits.push_back(std::move(*bit));
+                }
+                return;
+            }
             processProceduralStatement(block.body, owner, scopePath, combinational, exactSingleAssignment, guardKeys);
             return;
         }
@@ -4991,6 +5028,7 @@ void ConnectionExtractor::resolveConnections() {
         BitNode dest;
         bool approximate = false;
         bool interesting = false;
+        bool control = false;
     };
     std::unordered_map<BitNode, std::vector<BitEdge>, BitNodeHash> bitEdges;
     auto wireBit = [](const WireRange& range, uint32_t offset) {
@@ -4998,9 +5036,9 @@ void ConnectionExtractor::resolveConnections() {
     };
     for (const auto& link : bitFlowLinks_) {
         for (uint32_t i = 0; i < link.width; ++i) {
-            BitNode source{link.source.baseKey, wireBit(link.source, link.sourceOffset + i)};
+            BitNode source{link.source.baseKey, wireBit(link.source, link.sourceOffset + (link.control ? 0 : i))};
             BitNode dest{link.dest.baseKey, wireBit(link.dest, link.destOffset + i)};
-            bitEdges[std::move(source)].push_back({std::move(dest), link.approximate, link.interesting});
+            bitEdges[std::move(source)].push_back({std::move(dest), link.approximate, link.interesting, link.control});
         }
     }
 
@@ -5027,47 +5065,41 @@ void ConnectionExtractor::resolveConnections() {
             if (!driver->isDriver || !covers(*driver, start.bit))
                 continue;
             const int64_t sourceBit = std::abs(start.bit - driver->portRight.value_or(driver->wire.right));
-            struct State {
-                BitNode node;
-                bool approximate = false;
-                bool interesting = false;
-            };
-            std::vector<State> pending;
-            for (const auto& edge : edges)
-                pending.push_back({edge.dest, edge.approximate, edge.interesting});
+            std::vector<BitEdge> pending(edges);
             std::unordered_map<BitNode, uint8_t, BitNodeHash> visited;
             while (!pending.empty()) {
-                State state = std::move(pending.back());
+                BitEdge state = std::move(pending.back());
                 pending.pop_back();
-                const uint8_t flag = static_cast<uint8_t>(
-                    1u << (static_cast<unsigned>(state.approximate) * 2u + static_cast<unsigned>(state.interesting)));
-                if (visited[state.node] & flag)
+                const uint8_t flag = static_cast<uint8_t>(1u << (static_cast<unsigned>(state.control) * 4u +
+                                                                 static_cast<unsigned>(state.approximate) * 2u +
+                                                                 static_cast<unsigned>(state.interesting)));
+                if (visited[state.dest] & flag)
                     continue;
-                visited[state.node] |= flag;
-                if (auto loads = rangesByNet.find(state.node.key); loads != rangesByNet.end()) {
+                visited[state.dest] |= flag;
+                if (auto loads = rangesByNet.find(state.dest.key); loads != rangesByNet.end()) {
                     for (const auto* load : loads->second) {
                         // Whole copies normally use the alias map, but a port
                         // slice has a distinct key from the wire it selects.
                         if (!state.interesting && !selectedPort(*driver) && !selectedPort(*load))
                             continue;
-                        if (load->isDriver || !covers(*load, state.node.bit) ||
+                        if (load->isDriver || !covers(*load, state.dest.bit) ||
                             driver->port.fullPath() == load->port.fullPath())
                             continue;
-                        if (driver->selector) {
-                            const auto bit = std::abs(state.node.bit - load->portRight.value_or(load->wire.right));
+                        if (driver->selector || state.control) {
+                            const auto bit = std::abs(state.dest.bit - load->portRight.value_or(load->wire.right));
                             appendSelector(*driver, *load, {bit, bit});
                             continue;
                         }
                         bitConnections.push_back({driver, load, sourceBit,
-                                                  std::abs(state.node.bit - load->portRight.value_or(load->wire.right)),
+                                                  std::abs(state.dest.bit - load->portRight.value_or(load->wire.right)),
                                                   state.approximate || driver->kind == ConnectionKind::Approximate ||
                                                       load->kind == ConnectionKind::Approximate});
                     }
                 }
-                if (auto next = bitEdges.find(state.node); next != bitEdges.end()) {
+                if (auto next = bitEdges.find(state.dest); next != bitEdges.end()) {
                     for (const auto& edge : next->second) {
-                        pending.push_back(
-                            {edge.dest, state.approximate || edge.approximate, state.interesting || edge.interesting});
+                        pending.push_back({edge.dest, state.approximate || edge.approximate,
+                                           state.interesting || edge.interesting, state.control || edge.control});
                     }
                 }
             }

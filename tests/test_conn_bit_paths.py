@@ -146,6 +146,33 @@ endmodule
         assert forward == reverse == expected, (body, forward, reverse, expected)
 
 
+def bypassed_assignment():
+    for guard, select, exits in (("i[0]", "0", True), ("i[2]", "2", True),
+                                 ("1'b0", "", True), ("i[0]", "", False)):
+        block = (f"if ({guard}) disable blk; o=~i;" if exits else
+                 f"o=~i; if ({guard}) disable blk;")
+        doc = run(f"""
+module bridge(input wire [3:0] i,output logic [3:0] o);
+  always_comb begin : blk {block} end
+endmodule
+module probe;
+  wire [3:0] a,b;
+  src u0(a[0]), u1(a[1]), u2(a[2]), u3(a[3]);
+  bridge p(a,b);
+  tiny r0(b[0]), r1(b[1]), r2(b[2]), r3(b[3]);
+endmodule""")
+        pairs = set()
+        for row in doc["connections"]:
+            if row["source"].startswith("probe.u") and row["dest"].startswith("probe.r"):
+                u = row["source"].removeprefix("probe.u").removesuffix(".d")
+                r = row["dest"].removeprefix("probe.r").removesuffix(".d")
+                pairs.add((u, r))
+                if u != r:
+                    assert row["kind"] == "approximate" and "source_bits" not in row, row
+        expected = {(u, r) for u in "0123" for r in "0123" if u == r or u == select}
+        assert pairs == expected, (block, pairs, expected)
+
+
 def trace_cases():
     for expr, lanes in (("{i[0],i[1],i[2],i[3]}", "3210"), ("{2{i[1:0]}}", "0101"),
                         ("{2'b0,~i[2:1]}", "12.."), ("i ^ 4'b0101", "0123"),
@@ -650,6 +677,7 @@ def packed_inversion_cases():
 
 if __name__ == "__main__":
     trace_cases()
+    bypassed_assignment()
     transformed_inputs()
     extension_inputs()
     widened_cases()

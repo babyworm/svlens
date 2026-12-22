@@ -115,6 +115,7 @@ private:
         const slang::ast::Symbol* destSymbol = nullptr;
         bool runtimeRead = false;
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
+        bool control = false;            // a scalar guard can affect the entire destination
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);

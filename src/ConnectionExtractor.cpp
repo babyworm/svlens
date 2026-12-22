@@ -2364,11 +2364,34 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
             }
             add(*wire, offset, ConnectionKind::Approximate);
         }
-        if (!known) {
-            // Defer emitting the selector until every packed operand succeeds.
-            const auto key = fmt::format("{}::{}#mux{}", port.instancePath, port.portName, before);
-            add({key, int64_t(width) - 1, 0}, offset, ConnectionKind::Approximate);
+        if (known)
+            return true;
+        // Defer emitting the selector until every packed operand succeeds.
+        auto control = [&](uint32_t first, uint32_t count) {
+            const auto key = fmt::format("{}::{}#mux{}", port.instancePath, port.portName, bindings.size());
+            add({key, int64_t(count) - 1, 0}, offset + first, ConnectionKind::Approximate);
             bindings.back().selector = true;
+        };
+        if (bindings.size() != before) {
+            control(0, width);
+            return true;
+        }
+        // Two constants contribute no data lanes. Only differing bits
+        // depend on the selector after expression sizing.
+        const auto* a = mux->left().getConstant();
+        const auto* b = mux->right().getConstant();
+        if (!a || !b || !a->isInteger() || !b->isInteger() || a->integer().hasUnknown() ||
+            b->integer().hasUnknown() || a->integer().getBitWidth() != width || b->integer().getBitWidth() != width)
+            return false;
+        const auto changed = a->integer() ^ b->integer();
+        for (uint32_t bit = 0; bit < width;) {
+            const auto first = bit;
+            while (bit < width && bool(changed[int32_t(bit)]))
+                ++bit;
+            if (bit != first)
+                control(first, bit - first);
+            else
+                ++bit;
         }
         return true;
     }
@@ -2715,11 +2738,16 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             for (const auto& ref : refs)
                 selectorTargets_.emplace_back(ref, WireRange{key, 0, 0});
         }
-        if (canBridge) {
+        // Literal arms are often promoted from bit to logic. They need
+        // no signal projection, so validate the sized constants in bindParts.
+        const auto* mux = actual.as_if<slang::ast::ConditionalExpression>();
+        const bool constantChoice = mux && pinfo.direction == slang::ast::ArgumentDirection::In &&
+                                    portSym.kind == slang::ast::SymbolKind::Port && pinfo.width <= 4096 &&
+                                    isConstantOnly(&mux->left()) && isConstantOnly(&mux->right());
+        if (canBridge || constantChoice) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
-            const bool conditional = actual.kind == slang::ast::ExpressionKind::ConditionalOp;
-            if ((repeated || conditional || !packedParts(actual).empty() || !selectors.empty()) &&
+            if ((repeated || mux || !packedParts(actual).empty() || !selectors.empty()) &&
                 actual.type->getBitWidth() == pinfo.width && bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
                     hasKnownPadding(actual))
@@ -2727,8 +2755,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 for (size_t i = begin; i < rangeBindings_.size(); ++i) {
                     auto& part = rangeBindings_[i];
                     if (part.selector) {
-                        const auto& mux = part.actual->as<slang::ast::ConditionalExpression>();
-                        const auto& select = *mux.conditions.front().expr;
+                        const auto& choice = part.actual->as<slang::ast::ConditionalExpression>();
+                        const auto& select = *choice.conditions.front().expr;
                         std::vector<std::string> refs;
                         collectDependencyKeys(select, scopePath, refs);
                         // A separate driver on bus[j] binds at the selected key.

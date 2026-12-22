@@ -572,6 +572,16 @@ def conditional_input_cases():
     packed_input("{x[4]?x[3]:x[2],x[3]?x[1]:x[0]}", ("01", "23"), controls=((4, 1), (3, 0)))
 
 
+def constant_choice_cases():
+    # Only unequal constant bits depend on the select input.
+    packed_input("x[4]?2'b11:2'b00", ("", ""), controls=((4, 0), (4, 1)))
+    packed_input("x[4]?4'b0101:4'b1100", ("", "", "", ""), controls=((4, 0), (4, 3)))
+    packed_input("x[4]?2'b10:2'b10", ("", ""))
+    packed_input("x[4]?1'b1:1'b0", ("", ""), controls=((4, 0),))
+    packed_input("x[4]?2'b01:1'b1", ("", ""))
+    packed_input("1'b1 ? x[3:2] : x[1:0]", ("2", "3"))
+
+
 def packed_inversion_cases():
     packed_input("{~x[0],x[3],1'b1,x[1]}", ("1", "", "3", "0"), direct=(0, 2))
     packed_input("{2{~x[3:2]}}", ("2", "3", "2", "3"))
@@ -597,3 +607,4 @@ if __name__ == "__main__":
         masks(mode)
     packed_inversion_cases()
     conditional_input_cases()
+    constant_choice_cases()

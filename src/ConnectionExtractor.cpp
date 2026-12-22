@@ -2534,13 +2534,21 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 outputCopies_.push_back(
                     {*internal, parent, 0, 0, width, false, false, port.internalSymbol, namedBaseSymbol(actual)});
         };
-        auto bridgeExtended = [&](WireRange wire, const slang::ast::Expression& signal, bool signExtend) {
+        auto bridgeExtended = [&](WireRange wire, const slang::ast::Expression& signal, bool signExtend,
+                                  bool transformed = false) {
+            auto add = [&](uint32_t offset, uint32_t width) {
+                // Plain extensions already have a direct range binding.
+                if (transformed)
+                    rangeBindings_.push_back({pinfo, false, wire, pinfo.fullPath(), wire.right - offset,
+                                              ConnectionKind::Approximate, &signal});
+                bridge(wire, signal, offset, width, true);
+            };
             const uint32_t width = signal.type->getBitWidth();
-            bridge(wire, signal, 0, width, true);
+            add(0, width);
             if (signExtend) {
                 wire.right = wire.left;
                 for (uint32_t bit = width; bit < pinfo.width; ++bit)
-                    bridge(wire, signal, bit, 1, true);
+                    add(bit, 1);
             }
         };
         const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
@@ -2599,8 +2607,18 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             }
         }
 
-        if (resolved.netNames.empty())
+        if (resolved.netNames.empty()) {
+            if (!resolved.tieOff && portSym.kind == slang::ast::SymbolKind::Port &&
+                pinfo.direction == slang::ast::ArgumentDirection::In && pinfo.width && pinfo.width <= 4096 &&
+                expr->type->getBitWidth() == pinfo.width) {
+                if (auto transformed = transformedOperand(*expr)) {
+                    const auto& signal = transformed->signal;
+                    if (auto wire = resolveWireRange(signal, scopePath, signal.type->getBitWidth()))
+                        bridgeExtended(*wire, signal, transformed->signExtend, true);
+                }
+            }
             continue;
+        }
 
         const ConnectionKind kind = (portSym.kind == slang::ast::SymbolKind::InterfacePort ||
                                      resolved.approximate)

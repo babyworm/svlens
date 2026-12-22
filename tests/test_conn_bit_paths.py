@@ -161,6 +161,7 @@ endmodule""")
 def input_lanes(expr, lanes, signed="", implicit_width=0):
     # Compare the actual binding and the connection through the relay.
     width = len(lanes)
+    output = "y" if width == 8 else "{4'b0,y}"
     report = run(f"""
 module stage(input wire [{width-1}:0] i, output wire [{width-1}:0] o); assign o=i; endmodule
 module probe;
@@ -168,11 +169,15 @@ module probe;
     wire [{width-1}:0] y;
     src u0(x[3]),u1(x[2]),u2(x[1]),u3(x[0]);
     stage p({expr},y);
-    sink k(y);
+    sink k({output});
 endmodule""")
     rows = []
     for c in report["connections"]:
         if not c["source"].startswith("probe.u"):
+            continue
+        if not lanes.strip("-"):
+            # A coarse dependency is allowed for an unsupported expression.
+            assert c["kind"] == "approximate" and "source_bits" not in c and "dest_bits" not in c, c
             continue
         assert c["source_bits"] == {"low": 0, "high": 0}, c
         assert c["dest_bits"]["low"] == c["dest_bits"]["high"], c
@@ -199,6 +204,18 @@ def extension_inputs():
     input_lanes("x", "0123----", implicit_width=4)
     input_lanes("x", "01233333", signed="signed", implicit_width=4)
     input_lanes("x[1:2]", "12------", implicit_width=2)
+
+
+def transformed_inputs():
+    input_lanes("~x", "0123")
+    input_lanes("~x", "0123----")
+    input_lanes("~x[1:2]", "12------")
+    input_lanes("$signed(x)", "01233333")
+    input_lanes("$signed(x[1:2])", "12222222")
+    input_lanes("$unsigned(x)", "0123----", signed="signed")
+    # A logical reduction and a non-positional operand cannot be projected.
+    input_lanes("!x", "--------")
+    input_lanes("~(x+1'b1)", "--------")
 
 
 def widened_cases():
@@ -396,6 +413,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    transformed_inputs()
     extension_inputs()
     widened_cases()
     inverted_cases()

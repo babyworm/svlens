@@ -1557,9 +1557,10 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             parts.push_back({std::nullopt, current, offset, current->type->getBitWidth(), false});
             return true;
         }
-        if (sourceSide && (expr.kind == EK::UnaryOp || expr.kind == EK::Conversion)) {
+        if (sourceSide && (expr.kind == EK::UnaryOp || expr.kind == EK::Conversion || expr.kind == EK::Call)) {
             const auto transformed = transformedOperand(expr);
-            if (transformed && transformed->signal.type->getBitWidth() < expr.type->getBitWidth()) {
+            if (transformed && (transformed->signal.type->getBitWidth() < expr.type->getBitWidth() ||
+                                expr.unwrapImplicitConversions().kind == EK::Call)) {
                 const auto& signal = transformed->signal;
                 const uint32_t width = signal.type->getBitWidth();
                 if (auto wire = resolveWireRange(signal, scopePath, width)) {
@@ -1593,18 +1594,22 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 const bool unsignedConcat = operand.kind == EK::Concatenation && !operand.type->isSigned();
                 const bool implicit = conversion.conversionKind == slang::ast::ConversionKind::Implicit ||
                                       conversion.conversionKind == slang::ast::ConversionKind::Propagated;
+                // Narrowing the result keeps the low carry prefixes. Clip
+                // after projection so a discarded bit cannot feed a neighbor.
+                const bool narrowSum = implicit && fromWidth > toWidth && operand.kind == EK::BinaryOp &&
+                                       svlens::hasCarryPrefix(operand.as<slang::ast::BinaryExpression>());
                 // An explicit size cast preserves the operand's signedness;
                 // type/sign casts that change it are not positional width mapping.
                 const bool explicitSize = conversion.conversionKind == slang::ast::ConversionKind::Explicit &&
                                           operand.type->isSigned() == current->type->isSigned();
-                if (!sourceSide || (!implicit && !explicitSize) || (!simpleOperand && !unsignedConcat) ||
+                if (!sourceSide || (!implicit && !explicitSize) || (!simpleOperand && !unsignedConcat && !narrowSum) ||
                     fromWidth == 0 || toWidth == 0 || fromWidth > kMaxMappedWidth || !operand.type->isIntegral() ||
                     !current->type->isIntegral() || operand.type->isFourState() != current->type->isFourState()) {
                     widthChangingConversion = true;
                     return false;
                 }
                 const uint32_t copiedWidth = std::min(fromWidth, toWidth);
-                if (unsignedConcat) {
+                if (unsignedConcat || narrowSum) {
                     std::vector<Part> operands;
                     if (!self(self, operand, 0, operands, true)) {
                         widthChangingConversion = true;

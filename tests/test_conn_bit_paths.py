@@ -110,7 +110,7 @@ def path(body, lanes, missing, kind="direct", endpoint="k.d"):
     assert not report["summary"]["bit_flow_gap_count"], body
 
 
-def trace_paths(body, mapping, *, inputs="[3:0]", extra="", actual="a", conservative=False):
+def trace_paths(body, mapping, *, inputs="[3:0]", extra="", actual="a", conservative=False, computed=False):
     # A scalar port on each end makes both directions observable, including
     # any false paths through the intermediate module's whole-port summary.
     n = len(mapping)
@@ -141,6 +141,16 @@ endmodule
                     forward.update((k, int(v)) for v in re.findall(r"-> probe\.r(\d+)\.d ", p.stdout))
                 else:
                     reverse.update((int(u), k) for u in re.findall(r"<- probe\.u(\d+)\.d ", p.stdout))
+        if computed:
+            rows = json.loads(Path(tmp, "out/connect_report.json").read_text())["connections"]
+            found = set()
+            for row in rows:
+                source = re.fullmatch(r"probe\.u(\d+)\.d", row["source"])
+                dest = re.fullmatch(r"probe\.r(\d+)\.d", row["dest"])
+                if source and dest:
+                    assert row["kind"] == "approximate", row
+                    found.add((int(source[1]), int(dest[1])))
+            assert found == expected, (body, found, expected)
     assert expected <= forward and expected <= reverse, (body, forward, reverse, expected)
     if not conservative:
         assert forward == reverse == expected, (body, forward, reverse, expected)
@@ -185,6 +195,14 @@ def trace_cases():
     trace_paths("always_comb begin o[1:0]=i[3:2]; o[3:2]=i[1:0]; end", "2301")
     trace_paths("always_comb o=~i;", "0123")
     trace_paths("always_comb o=i;", "01")
+
+    # Truncation drops high addend bits. A sign cast cannot turn a
+    # computed source into a direct copy, even at the same width.
+    for op in ("+", "-"):
+        trace_paths(f"assign o=i[2:0]{op}i[3];", ("03", "013"), computed=True)
+        trace_paths(f"assign o=i[3]{op}i[2:0];", ("03",), computed=True)
+        trace_paths(f"assign o=$signed(i[1:0]){op}$unsigned(i[3:2]);", ("02", "0123"), computed=True)
+        trace_paths(f"assign o=$signed(i[1:0]){op}$signed(i[3:2]);", ("02",), computed=True)
 
     trace_paths("assign o='{0:i[3],1:i[2],2:i[1],3:i[0]};", "3210")
     trace_paths("assign o='{default:i[3],1:i[2]};", "3233")

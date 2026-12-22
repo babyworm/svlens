@@ -97,10 +97,10 @@ int64_t widthOf(const slang::ast::Expression& expr) {
 }
 
 // A signal read or written: a variable, net or port of an instance, or a
-// hierarchical reference by its path, and its bits.
+// hierarchical reference to a declaration in another scope, and its bits.
 struct SignalBits {
     const slang::ast::ValueSymbol* symbol = nullptr;
-    std::string path;
+    const slang::ast::ValueSymbol* external = nullptr;
     BitRange bits;
     bool exact = true; // false: a dynamic index or an unpacked element picks some of `bits`
     std::string name;  // collectReads only: the read's name, as referenceName gives it
@@ -148,7 +148,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
             return std::nullopt;
         SignalBits signal;
         if (expr.kind == EK::HierarchicalValue)
-            signal.path = symbol.getHierarchicalPath();
+            signal.external = &symbol;
         else
             signal.symbol = &symbol;
         signal.bits = {0, widthOf(expr)};
@@ -1904,7 +1904,9 @@ private:
     static std::string keyOf(const InstanceFrame& frame, const SignalBits& signal) {
         std::string key = frame.path;
         key += '\n';
-        key += signal.symbol ? std::to_string(reinterpret_cast<std::uintptr_t>(signal.symbol)) : signal.path;
+        if (!signal.symbol)
+            key += '@';
+        key += std::to_string(reinterpret_cast<std::uintptr_t>(signal.symbol ? signal.symbol : signal.external));
         key += '\n';
         key += std::to_string(signal.bits.lo);
         key += ':';
@@ -2006,11 +2008,33 @@ private:
             feed.flops.push_back(ff);
     }
 
+    // A hierarchical read can name a wire rather than the FF that drives
+    // it. Enter its elaborated instance, including parent frames so that
+    // an input port there still resolves to the correct actual argument.
+    const InstanceFrame* ownerOf(const slang::ast::ValueSymbol& symbol) {
+        std::vector<const slang::ast::InstanceSymbol*> path;
+        for (auto* scope = symbol.getParentScope(); scope;) {
+            const auto* body = scope->getContainingInstance();
+            if (!body || !body->parentInstance)
+                break;
+            path.push_back(body->parentInstance);
+            scope = body->parentInstance->getParentScope();
+        }
+        const InstanceFrame* parent = nullptr;
+        for (const auto* inst : std::views::reverse(path))
+            parent = &frames_.emplace_back(*inst, inst->getHierarchicalPath(), parent);
+        return parent;
+    }
+
     // The flop `signal` is, or the signals feeding it.
     void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task) {
         if (!signal.symbol) {
-            if (auto it = output_map_.find(signal.path); it != output_map_.end())
+            if (!signal.external)
+                return;
+            if (auto it = output_map_.find(signal.external->getHierarchicalPath()); it != output_map_.end())
                 addFlop(task.feed, it->second, signal.bits);
+            else if (const auto* owner = ownerOf(*signal.external))
+                expand(*owner, {signal.external, {}, signal.bits}, task);
             return;
         }
         const auto& symbol = *signal.symbol;
@@ -2229,12 +2253,12 @@ private:
 
 } // namespace
 
-// The flops feeding bits `ranges` of `sig_name`, read at `scope_path` (the
+// The flops feeding the reads of `sig_name` at `scope_path` (the
 // instance being walked or a generate block inside it), found by walking the
 // instance hierarchy (see above). Sets has_comb when the path goes through
 // logic.
 static void resolveThroughHierarchy(const std::string& sig_name, const std::string& scope_path,
-                                    const std::vector<BitRange>& ranges,
+                                    const std::vector<SignalBits>& reads,
                                     const std::unordered_map<std::string, FFNode*>& output_map,
                                     std::vector<FFNode*>& result, bool& has_comb) {
     const auto* frame = g_instance_frame;
@@ -2244,8 +2268,11 @@ static void resolveThroughHierarchy(const std::string& sig_name, const std::stri
     if (!scope.empty() && scope.front() != '.')
         return;
     HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
-    for (const auto& bits : ranges) {
-        const auto feed = walk.resolveName(*frame, scope, sig_name, bits);
+    const auto ref =
+        std::ranges::find_if(reads, [&](const auto& read) { return read.external && read.name == sig_name; });
+    for (const auto& bits : readRanges(reads, sig_name)) {
+        const auto feed = ref == reads.end() ? walk.resolveName(*frame, scope, sig_name, bits)
+                                             : walk.trace(*frame, {nullptr, ref->external, bits});
         for (auto* ff : feed.flops)
             if (std::find(result.begin(), result.end(), ff) == result.end())
                 result.push_back(ff);
@@ -2720,7 +2747,6 @@ static void processBlockEdges(
                 continue;
             std::vector<FFNode*> resolved;
             bool logic = !control && value.computed;
-            const auto ranges = readRanges(value.reads, name);
             const auto hidden = hiddenBodyReads(value.reads, name, scope);
             for (const auto* symbol : hidden)
                 resolveSymbol(*symbol, value.reads, output_map, resolved, logic);
@@ -2729,7 +2755,7 @@ static void processBlockEdges(
                     return read.name == name && std::find(hidden.begin(), hidden.end(), read.symbol) == hidden.end();
                 });
             if (named)
-                resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
+                resolveThroughHierarchy(name, path, value.reads, output_map, resolved, logic);
             for (auto* source : resolved) {
                 if (!source || source == dest || excluded.contains(source))
                     continue;

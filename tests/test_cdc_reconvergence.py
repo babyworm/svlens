@@ -176,6 +176,59 @@ always_ff @(posedge clk_b) q<=w;
                     hit, = (r for r in rows if r["source"] == "top.qa" and r["dest"] == "top.first")
                     self.assertEqual((hit["category"], hit["sync_type"]), ("VIOLATION", "none"))
 
+    def test_hierarchical_alias_taps(self):
+        body = """
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) first<=qa;
+wire w=~first;
+always_ff @(posedge clk_b) q<=w;
+"""
+        for tapped in (True, False):
+            alias = "w" if tapped else "other"
+            extra = f"""
+module inspect(input c,d, output logic y);
+  wire w=d;
+  always_ff @(posedge c) if (top.{alias}) y<=d;
+endmodule
+"""
+            for consumer in (f"assign r=top.{alias};", f"always_ff @(posedge clk_b) r<=top.{alias};",
+                             "inspect u(clk_b,d,r);"):
+                for extended in (False, True):
+                    with self.subTest(tapped=tapped, consumer=consumer, extended=extended):
+                        rows = self.run_cdc(body + "wire other=e; " + consumer, extra=extra, extended=extended)
+                        hit, = (r for r in rows if r["dest"] == "top.first")
+                        self.assertEqual((hit["category"], hit["sync_type"]),
+                                         ("VIOLATION", "none") if tapped else ("INFO", "two_ff"))
+
+    def test_hierarchical_alias_uses_target_instance_and_lane(self):
+        extra = """
+module expose(input [1:0] x);
+  if (1) begin: g
+    wire [1:0] bus=x;
+  end
+endmodule
+module inspect(input c, output logic y);
+  always_ff @(posedge c) y<=top.live.g.bus[LANE];
+endmodule
+"""
+        body = """
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) first<=qa;
+always_ff @(posedge clk_b) q<=~first;
+expose live({e,first}), other({first,d});
+inspect u(clk_b,r);
+"""
+        for lane in ("0", "1"):
+            for extended in (False, True):
+                with self.subTest(lane=lane, extended=extended):
+                    rows = self.run_cdc(body, extra=extra.replace("LANE", lane), extended=extended)
+                    hit, = (r for r in rows if r["dest"] == "top.first")
+                    # Lane zero also feeds a plain copy, exposing the first stage to two flops.
+                    self.assertEqual((hit["category"], hit["rule"]),
+                                     ("VIOLATION", "Ac_cdc05") if lane == "0" else ("INFO", "Ac_cdc01"))
+
     def test_bus_alias_stage_count(self):
         # A register that only copies the bus is another stage, even after
         # a continuous assignment. Computing parity consumes the bus.

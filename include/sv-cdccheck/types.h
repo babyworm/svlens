@@ -297,7 +297,7 @@ struct FFNode {
     std::string input_port;
     std::vector<std::string> input_logic_sources; // primary inputs combined before this sample
     const FFNode* copied_from = nullptr;          // sole unmodified register input, including wire aliases
-    bool nonblocking_copy = false; // single unconditional load on an unqualified edge
+    bool nonblocking_copy = false;                // single unconditional load on an unqualified edge
     // Single memory write indexed by a named signal or one of its slices.
     std::string storage_index;
     // Nonempty only for an exact conjunction guarding a single running write.

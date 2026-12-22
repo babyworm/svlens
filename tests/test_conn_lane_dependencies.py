@@ -67,6 +67,32 @@ wire [3:0] y;
     def test_overlapping_writers(self):
         self.check("assign o=i; assign o={i[0],i[3:1]};", "01 12 23 03")
 
+    def test_bus_carry_ranges(self):
+        rtl = """
+module driver(output wire [31:0] q); assign q='1; endmodule
+module load(input wire [31:0] d); endmodule
+module top;
+  wire [31:0] a,b;
+  driver u(a);
+  assign b=a+32'd1;
+  load r(b);
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "design.sv").write_text(rtl)
+            subprocess.run([BINARY, "conn", "design.sv", "--top", "top", "--format", "json", "-o", "out"],
+                           cwd=root, check=True, capture_output=True, timeout=10)
+            edges = json.loads((root / "out/connect_report.json").read_text())["connections"]
+            pairs = set()
+            for e in edges:
+                self.assertEqual(e["kind"], "approximate")
+                a, b = e["source_bits"], e["dest_bits"]
+                self.assertEqual(a["high"] - a["low"], b["high"] - b["low"])
+                pairs.update((i, i - a["low"] + b["low"]) for i in range(a["low"], a["high"] + 1))
+            self.assertSetEqual(pairs, {(i, j) for i in range(32) for j in range(i, 32)})
+            self.assertEqual(len(edges), 32)
+
     def test_unsigned_carry_bound(self):
         self.check("assign o=i[1:0]+i[3:2];", "02 0123 0123 -", uncertain=range(4))
         self.check("assign o=i[1:0]-i[3:2];", "02 0123 0123 0123", uncertain=range(4))

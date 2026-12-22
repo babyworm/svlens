@@ -59,12 +59,12 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         auto far = bits(conn, !fanOut);
         if (selected)
             (fanOut ? far : near) = *selected;
-        // Carry the intersected slice through equal-width copies. A full
-        // intermediate bus must not restore lanes excluded by a previous hop.
+        // A pair of ordinal ranges records corresponding positions even
+        // when the value is transformed. A coarse edge has no such proof.
         if (allowed && (near.high < allowed->low || near.low > allowed->high))
             return;
-        if (allowed && conn.kind == ConnectionKind::Direct && !conn.narrowing && !conn.extendedFrom &&
-            near.width() == far.width()) {
+        if (allowed && (conn.kind == ConnectionKind::Direct || (conn.sourceBits && conn.destBits)) && !conn.narrowing &&
+            !conn.extendedFrom && near.width() == far.width()) {
             const auto low = std::max(near.low, allowed->low);
             const auto high = std::min(near.high, allowed->high);
             far = {far.low + (low - near.low), far.low + (high - near.low)};

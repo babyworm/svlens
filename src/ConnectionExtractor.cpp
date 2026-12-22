@@ -152,6 +152,43 @@ bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
     return changesRepresentation;
 }
 
+// A context-sized complement extends its operand before flipping it.
+// A signedness function instead determines which extension follows it.
+struct TransformedOperand {
+    const slang::ast::Expression& signal;
+    bool signExtend;
+};
+
+std::optional<TransformedOperand> transformedOperand(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (!expr.type->isIntegral())
+        return std::nullopt;
+    const auto width = expr.type->getBitWidth();
+    const auto& actual = expr.unwrapImplicitConversions();
+    const Expression* signal;
+    bool signExtend;
+    if (const auto* op = actual.as_if<UnaryExpression>()) {
+        if (op->op != UnaryOperator::BitwiseNot || actual.type->getBitWidth() != width)
+            return std::nullopt;
+        signal = &op->operand().unwrapImplicitConversions();
+        signExtend = signal->type->isSigned();
+    } else if (const auto* call = actual.as_if<CallExpression>()) {
+        if (!call->isSystemCall() || call->arguments().size() != 1 ||
+            (call->getSubroutineName() != "$signed" && call->getSubroutineName() != "$unsigned"))
+            return std::nullopt;
+        signal = call->arguments().front();
+        if (signal->type->getBitWidth() != actual.type->getBitWidth())
+            return std::nullopt;
+        signExtend = actual.type->isSigned();
+    } else {
+        return std::nullopt;
+    }
+    if (!signal->type->isIntegral() || !signal->type->getBitWidth() || signal->type->getBitWidth() > width ||
+        expr.type->isFourState() != signal->type->isFourState() || hasNonIdentityConversion(*signal))
+        return std::nullopt;
+    return TransformedOperand{*signal, signExtend};
+}
+
 const slang::ast::AssignmentExpression* singleAssignment(const slang::ast::Statement& stmt, bool nonblocking = false) {
     using SK = slang::ast::StatementKind;
     switch (stmt.kind) {
@@ -1413,7 +1450,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         uint32_t width = 0;
         bool selected = false;
         bool approximate = false;
-        bool inverted = false;
+        bool transformed = false;
     };
     bool widthChangingConversion = false;
     bool stateChangingConversion = false;
@@ -1436,6 +1473,22 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         if (sourceSide && current->type && current->type->isIntegral() && isConstantOnly(current)) {
             parts.push_back({std::nullopt, current, offset, current->type->getBitWidth(), false});
             return true;
+        }
+        if (sourceSide && (expr.kind == EK::UnaryOp || expr.kind == EK::Conversion)) {
+            const auto transformed = transformedOperand(expr);
+            if (transformed && transformed->signal.type->getBitWidth() < expr.type->getBitWidth()) {
+                const auto& signal = transformed->signal;
+                const uint32_t width = signal.type->getBitWidth();
+                if (auto wire = resolveWireRange(signal, scopePath, width)) {
+                    parts.push_back({*wire, &signal, offset, width, true, false, true});
+                    if (transformed->signExtend) {
+                        wire->right = wire->left;
+                        for (uint32_t bit = width; bit < expr.type->getBitWidth(); ++bit)
+                            parts.push_back({*wire, &signal, offset + bit, 1, true, false, true});
+                    }
+                    return true;
+                }
+            }
         }
         while (current->kind == EK::Conversion) {
             const auto& conversion = current->as<slang::ast::ConversionExpression>();
@@ -1677,14 +1730,14 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 }
                 continue;
             }
-            // Complement needs the same driver on every lane, but never
+            // Each transformed lane needs its driver, but never
             // establishes an identity copy for a required SGDC path.
             const bool uncertain = approximate || source.approximate || target.approximate;
             bitFlowLinks_.push_back({*source.wire, *target.wire, low - source.offset, low - target.offset, high - low,
-                                     uncertain || source.inverted, interesting, namedBaseSymbol(*source.expr),
+                                     uncertain || source.transformed, interesting, namedBaseSymbol(*source.expr),
                                      namedBaseSymbol(*target.expr),
                                      source.approximate && !mappedConditional && !target.approximate,
-                                     source.inverted && !uncertain});
+                                     source.transformed && !uncertain});
             // A whole unpacked-array port binds at the array key, while an
             // exact element link uses its indexed key. Keep the coarse array
             // dependency so an aggregate port driver is not disconnected

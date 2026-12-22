@@ -135,14 +135,15 @@ def truncated_input_cases():
             assert issues == ([("WIDTH_MISMATCH", "probe.p.a", "ERROR")] if actual == "x" else []), issues
 
 
-def relay_lanes(expr, lanes, kind="direct"):
+def relay_lanes(expr, lanes, kind="direct", signed=""):
     # Each symbol names a different driver. A dash denotes a constant lane.
     report = run(f"""
-module bridge(input wire [3:0] i, output wire [7:0] o); assign o={expr}; endmodule
+module bit_source(output wire {signed} d); assign d='1; endmodule
+module bridge(input wire {signed} [3:0] i, output wire [7:0] o); assign o={expr}; endmodule
 module probe;
     wire [3:0] a;
     wire [7:0] y;
-    src u0(a[0]),u1(a[1]),u2(a[2]),u3(a[3]);
+    bit_source u0(a[0]),u1(a[1]),u2(a[2]),u3(a[3]);
     bridge p(a,y);
     sink k(y);
 endmodule""")
@@ -155,6 +156,17 @@ endmodule""")
     expected = [(f"probe.u{src}.d", j) for j, src in enumerate(lanes) if src != "-"]
     assert sorted(paths) == sorted(expected), (expr, paths, expected)
     assert not report["issues"] and not report["summary"]["bit_flow_gap_count"], expr
+
+
+def widened_cases():
+    # Only the sign bit fans out. Complementing zero padding does not
+    # turn it into a data dependency.
+    relay_lanes("$signed(i)", "01233333", "approximate")
+    relay_lanes("$signed(i[2:1])", "12222222", "approximate")
+    relay_lanes("$unsigned(i)", "0123----", "approximate", signed="signed")
+    relay_lanes("~i", "01233333", "approximate", signed="signed")
+    relay_lanes("~i", "0123----", "approximate")
+    relay_lanes("~i[2:1]", "12------", "approximate")
 
 
 def replication_cases():
@@ -341,6 +353,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    widened_cases()
     inverted_cases()
     replication_cases()
     truncated_input_cases()

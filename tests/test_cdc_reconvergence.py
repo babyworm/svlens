@@ -338,6 +338,15 @@ bridge p({actual},a4,m);
         # High bits of a divisor can affect even the lowest bit of a quotient.
         self.assert_bridge_sources("assign o=i[1:0]/i[3:2];", ["0123", "0123"])
 
+    def test_unsigned_sum_stops_after_the_last_possible_carry(self):
+        self.assert_bridge_sources("assign o=i[1:0]+i[3:2];", ["02", "0123", "0123", ""])
+        self.assert_bridge_sources("assign o=i[0]+i[2:1];", ["01", "012", "012", ""])
+        self.assert_bridge_sources("assign o=$signed(i[1:0])+$unsigned(i[3:2]);", ["02", "0123", "0123", ""])
+        # Borrow, signed arithmetic and explicit sign extension can change the top bit.
+        for value in ("i[1:0]-i[3:2]", "$signed(i[1:0])+$signed(i[3:2])",
+                      "4'($signed(i[1:0]))+i[3:2]"):
+            self.assert_bridge_sources(f"assign o={value};", ["02", "0123", "0123", "0123"])
+
     def test_unknown_shift_and_reduction_keep_all_possible_drivers(self):
         for value in ("i >> sel", "i << 1'bx", "^i", "i + 1"):
             with self.subTest(value=value):

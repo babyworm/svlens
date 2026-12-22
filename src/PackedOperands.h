@@ -1,9 +1,11 @@
 #pragma once
 
 #include <slang/ast/Expression.h>
+#include <slang/ast/expressions/ConversionExpression.h>
 #include <slang/ast/expressions/OperatorExpressions.h>
 #include <slang/ast/types/Type.h>
 
+#include <algorithm>
 #include <ranges>
 #include <span>
 
@@ -18,6 +20,28 @@ inline bool hasCarryPrefix(const slang::ast::BinaryExpression& op) {
     const auto width = op.type->getBitWidth();
     return width && op.left().type->isIntegral() && op.right().type->isIntegral() &&
            op.left().type->getBitWidth() == width && op.right().type->getBitWidth() == width;
+}
+
+// Two zero-extended addends can carry at most one bit past the wider
+// operand. A negative result (including a borrow) can fill the entire word.
+inline auto liveSumWidth(const slang::ast::BinaryExpression& op) {
+    using namespace slang::ast;
+    const auto width = op.type->getBitWidth();
+    if (op.op != BinaryOperator::Add || op.type->isSigned())
+        return width;
+    auto live = [width](const Expression& expr) {
+        const auto* cast = expr.as_if<ConversionExpression>();
+        if (!cast || !cast->isImplicit() || expr.type->isSigned() || !cast->operand().type->isIntegral())
+            return width;
+        // Propagated conversions extend according to the operation's sign.
+        // Ordinary conversions extend according to the input's sign.
+        const auto& source = *cast->operand().type;
+        if (cast->conversionKind != ConversionKind::Propagated && source.isSigned())
+            return width;
+        return source.getBitWidth();
+    };
+    const auto bits = std::max(live(op.left()), live(op.right()));
+    return bits < width ? bits + 1 : width;
 }
 
 // Slang expands indexed patterns in increasing index order. Only a

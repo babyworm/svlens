@@ -575,9 +575,11 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         logic = true;
         if (shiftInputs(op, want, [&](BitRange input, BitRange, bool) { feedingBits(op.left(), input, reads, logic); }))
             return;
-        if (svlens::hasCarryPrefix(op))
+        if (svlens::hasCarryPrefix(op)) {
+            if (want.lo >= svlens::liveSumWidth(op))
+                return;
             want.lo = 0;
-        else if (!slang::ast::OpInfo::isBitwise(op.op))
+        } else if (!slang::ast::OpInfo::isBitwise(op.op))
             break;
         feedingBits(op.left(), want, reads, logic);
         feedingBits(op.right(), want, reads, logic);
@@ -1194,9 +1196,17 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             }
             return;
         }
-        if (!OpInfo::isBitwise(op.op)) {
+        if (svlens::hasCarryPrefix(op)) {
+            const auto live = intersect(want, {0, svlens::liveSumWidth(op)});
+            if (live.empty())
+                return;
+            if (via.positional)
+                via.output.hi -= want.hi - live.hi;
             via.positional = false;
-            want = svlens::hasCarryPrefix(op) ? BitRange{0, want.hi} : BitRange{};
+            want = {0, live.hi};
+        } else if (!OpInfo::isBitwise(op.op)) {
+            via.positional = false;
+            want = {};
         }
         routeReads(op.left(), want, via, push);
         routeReads(op.right(), want, via, push);

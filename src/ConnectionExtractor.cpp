@@ -24,6 +24,7 @@
 #include <slang/ast/statements/ConditionalStatements.h>
 #include <slang/ast/statements/LoopStatements.h>
 #include <slang/ast/statements/MiscStatements.h>
+#include <slang/ast/types/AllTypes.h>
 #include <slang/ast/types/Type.h>
 #include <slang/ast/types/NetType.h>
 #include <slang/ast/TimingControl.h>
@@ -2352,6 +2353,13 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         std::vector<bool> changed(width);
         uint32_t dataWidth = 0;
         uint32_t shared = 0;
+        // Defer coarse dependencies until every packed operand succeeds.
+        auto dependency = [&](const Expression& source, uint32_t first, uint32_t count) {
+            const auto key = fmt::format("{}::{}#mux{}", port.instancePath, port.portName, bindings.size());
+            add({key, int64_t(count) - 1, 0}, offset + first, ConnectionKind::Approximate);
+            bindings.back().selector = true;
+            bindings.back().actual = &source;
+        };
         auto reject = [&] {
             bindings.resize(before);
             return false;
@@ -2359,26 +2367,38 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         for (const auto* arm : {&mux->left(), &mux->right()}) {
             if (known && arm != known)
                 continue;
-            if (isConstantOnly(arm)) {
-                const auto& constant = *arm->getConstant();
-                if (!constant.isInteger() || constant.integer().hasUnknown() ||
-                    constant.integer().getBitWidth() != resultWidth)
+            const auto& raw = arm->unwrapImplicitConversions();
+            const auto* constant = arm->getConstant();
+            // Named constants may carry the value only on their symbol.
+            if (const auto* ref = raw.as_if<NamedValueExpression>(); ref && !isConstantOnly(arm)) {
+                if (ref->symbol.kind == SymbolKind::EnumValue)
+                    constant = &ref->symbol.as<EnumValueSymbol>().getValue();
+                else if (ref->symbol.kind == SymbolKind::Parameter)
+                    constant = &ref->symbol.as<ParameterSymbol>().getValue();
+            }
+            if (constant && *constant) {
+                if (!constant->isInteger() || constant->integer().hasUnknown() ||
+                    constant->integer().getBitWidth() != resultWidth)
                     return reject();
                 for (uint32_t bit = 0; bit < width; ++bit)
-                    if (bool(constant.integer()[int32_t(bit)]))
+                    if (bool(constant->integer()[int32_t(bit)]))
                         changed[bit].flip();
                 continue;
             }
-            const auto& raw = arm->unwrapImplicitConversions();
             const auto cast = raw.kind == ExpressionKind::Call ? transformedOperand(raw) : std::nullopt;
             const auto& signal = cast ? cast->signal : raw;
             const uint32_t from = signal.type->getBitWidth();
-            if (!from || from > resultWidth || !signal.type->isIntegral() || hasNonIdentityConversion(signal) ||
-                signal.type->isFourState() != arm->type->isFourState() || arm->type->getBitWidth() != resultWidth)
-                return reject();
-            auto wire = resolveWireRange(signal, scopePath, from);
-            if (!wire)
-                return reject();
+            const bool positional = from && from <= resultWidth && signal.type->isIntegral() &&
+                                    signal.type->isFourState() == arm->type->isFourState() &&
+                                    arm->type->getBitWidth() == resultWidth && !hasNonIdentityConversion(signal);
+            auto wire = positional ? resolveWireRange(signal, scopePath, from) : std::nullopt;
+            if (!wire) {
+                // Unsupported arithmetic and casts can still affect the
+                // result. Preserve the other arm's independent lane map.
+                dependency(*arm, 0, width);
+                dataWidth = width;
+                continue;
+            }
 
             // Conditional operands share signedness. A signed operand paired
             // with an unsigned one is zero extended before the port conversion.
@@ -2407,12 +2427,6 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         }
         if (known)
             return true;
-        // Defer emitting the selector until every packed operand succeeds.
-        auto control = [&](uint32_t first, uint32_t count) {
-            const auto key = fmt::format("{}::{}#mux{}", port.instancePath, port.portName, bindings.size());
-            add({key, int64_t(count) - 1, 0}, offset + first, ConnectionKind::Approximate);
-            bindings.back().selector = true;
-        };
         // Above the data lanes, only unequal constant or padding bits
         // can depend on the selector.
         std::fill(changed.begin() + shared, changed.begin() + dataWidth, true);
@@ -2421,7 +2435,7 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
             while (bit < width && changed[bit])
                 ++bit;
             if (bit != first)
-                control(first, bit - first);
+                dependency(select, first, bit - first);
             else
                 ++bit;
         }
@@ -2789,19 +2803,26 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 for (size_t i = begin; i < rangeBindings_.size(); ++i) {
                     auto& part = rangeBindings_[i];
                     if (part.selector) {
-                        const auto& choice = part.actual->as<slang::ast::ConditionalExpression>();
-                        const auto& select = *choice.conditions.front().expr;
+                        using namespace slang::ast;
                         std::vector<std::string> refs;
-                        collectDependencyKeys(select, scopePath, refs);
-                        // A separate driver on bus[j] binds at the selected key.
-                        const auto ref = resolveExpr(&select);
-                        for (const auto& name : ref.netNames)
-                            refs.push_back(netKeyForExpression(select, name, ref.is_absolute, scopePath));
+                        collectDependencyKeys(*part.actual, scopePath, refs);
+                        // Each selected bit in an expression can have its own driver.
+                        auto addSelected = [&](const Expression& expr) {
+                            const auto ref = resolveExpr(&expr);
+                            for (const auto& name : ref.netNames)
+                                refs.push_back(netKeyForExpression(expr, name, ref.is_absolute, scopePath));
+                        };
+                        auto selected = makeVisitor(
+                            [&](auto&, const ElementSelectExpression& expr) { addSelected(expr); },
+                            [&](auto&, const RangeSelectExpression& expr) { addSelected(expr); });
+                        part.actual->visit(selected);
                         for (const auto& key : refs)
                             selectorTargets_.emplace_back(key, part.wire);
                     }
                     bridge(part.wire, *part.actual, std::abs(*part.portRight - part.wire.right), part.width(),
                            part.kind == ConnectionKind::Approximate);
+                    if (part.selector)
+                        part.actual = nullptr; // A dependency cannot establish input driver coverage.
                 }
                 // Only an aggregate unpacked port lacks individual bit
                 // bindings. For all other drivers the candidate rows suffice.

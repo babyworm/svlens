@@ -612,6 +612,27 @@ def sized_choice_cases():
     packed_input("x[4]?$signed(x[3]):x[1:0]", ("03", "1"), controls=((4, 0), (4, 1)))
 
 
+def uncertain_choice_cases():
+    # Arithmetic reads both inputs but cannot be projected as a copy.
+    # Keep its dependencies unranged without losing the other data arm.
+    coarse = tuple((src, bit) for src in (0, 1, 4) for bit in (0, 1))
+    packed_input("x[4]?x[3:2]:x[0]+x[1]", ("2", "3"), controls=coarse)
+    packed_input("x[4]?x[0]+x[1]:x[3:2]", ("2", "3"), controls=coarse)
+    packed_input("1'b0 ? x[0]+x[1] : x[3:2]", ("2", "3"))
+
+
+def named_constant_choices():
+    for options in ("A : A", "A : B"):
+        doc = run(f"""typedef enum logic {{A=1'b0, B=1'b1}} mode_t;
+module receiver(input mode_t op); endmodule
+module probe;
+    wire q; src u(q); receiver r(q ? {options});
+endmodule""")
+        assert not doc["issues"]
+        assert [(r["source"], r["dest"], r["kind"]) for r in doc["connections"]] == (
+            [] if options == "A : A" else [("probe.u.d", "probe.r.op", "approximate")])
+
+
 def packed_inversion_cases():
     packed_input("{~x[0],x[3],1'b1,x[1]}", ("1", "", "3", "0"), direct=(0, 2))
     packed_input("{2{~x[3:2]}}", ("2", "3", "2", "3"))
@@ -641,3 +662,5 @@ if __name__ == "__main__":
     constant_choice_cases()
     mixed_choice_cases()
     sized_choice_cases()
+    uncertain_choice_cases()
+    named_constant_choices()

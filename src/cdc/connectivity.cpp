@@ -359,6 +359,43 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     }
 }
 
+// A signedness cast changes the interpretation of a vector, not its lanes.
+const slang::ast::Expression* signednessOperand(const slang::ast::CallExpression& call) {
+    if (call.isSystemCall() && call.arguments().size() == 1 &&
+        (call.getSubroutineName() == "$signed" || call.getSubroutineName() == "$unsigned") &&
+        widthOf(call) == widthOf(*call.arguments()[0]))
+        return call.arguments()[0];
+    return nullptr;
+}
+
+// Project a fixed shift onto its live data and, for a signed right shift,
+// the sign bit. The caller keeps the whole fanin for variable or X/Z counts.
+bool shiftInputs(const slang::ast::BinaryExpression& op, BitRange want, const auto& emit) {
+    using namespace slang::ast;
+    using BO = BinaryOperator;
+    const bool left = op.op == BO::LogicalShiftLeft || op.op == BO::ArithmeticShiftLeft;
+    if (!left && op.op != BO::LogicalShiftRight && op.op != BO::ArithmeticShiftRight)
+        return false;
+    const auto width = widthOf(op);
+    if (!width || width == kAllBits || width != widthOf(op.left()))
+        return false;
+    const auto* value = op.right().getConstant();
+    const auto* literal = op.right().as_if<IntegerLiteral>();
+    if (!literal && (!value || !value->isInteger()))
+        return false;
+    const auto bits = literal ? literal->getValue() : value->integer();
+    const auto count = bits.hasUnknown() ? std::nullopt : bits.as<uint64_t>();
+    if (!count)
+        return false;
+    const int64_t n = std::min<uint64_t>(*count, width);
+    const auto data = intersect(want, left ? BitRange{n, width} : BitRange{0, width - n});
+    if (!data.empty())
+        emit(shifted(data, left ? -n : n), data, true);
+    if (op.op == BO::ArithmeticShiftRight && op.left().type->isSigned() && want.hi > width - n)
+        emit(BitRange{width - 1, width}, intersect(want, {width - n, width}), false);
+    return true;
+}
+
 // The signals feeding bits `want` of `expr`'s value. Selects, packed struct
 // members, concatenations, replications and conversions pass bits on
 // unchanged. A packed field mux preserves lane positions but still adds logic.
@@ -400,6 +437,31 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         }
         return;
     }
+    case EK::Call:
+        if (const auto* arg = signednessOperand(expr.as<slang::ast::CallExpression>())) {
+            feedingBits(*arg, want, reads, logic);
+            return;
+        }
+        break;
+    case EK::UnaryOp: {
+        const auto& op = expr.as<slang::ast::UnaryExpression>();
+        if (op.op != slang::ast::UnaryOperator::BitwiseNot)
+            break;
+        logic = true;
+        feedingBits(op.operand(), want, reads, logic);
+        return;
+    }
+    case EK::BinaryOp: {
+        const auto& op = expr.as<slang::ast::BinaryExpression>();
+        logic = true;
+        if (shiftInputs(op, want, [&](BitRange input, BitRange, bool) { feedingBits(op.left(), input, reads, logic); }))
+            return;
+        if (!slang::ast::OpInfo::isBitwise(op.op))
+            break;
+        feedingBits(op.left(), want, reads, logic);
+        feedingBits(op.right(), want, reads, logic);
+        return;
+    }
     case EK::ConditionalOp: {
         const auto& mux = expr.as<slang::ast::ConditionalExpression>();
         const auto width = widthOf(expr);
@@ -420,10 +482,23 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         logic = true;
         return;
     }
-    case EK::Replication:
-        // Every copy holds all bits of the replicated value.
-        feedingBits(expr.as<slang::ast::ReplicationExpression>().concat(), {}, reads, logic);
+    case EK::Replication: {
+        const auto& unit = expr.as<slang::ast::ReplicationExpression>().concat();
+        const auto width = widthOf(unit);
+        if (width <= 0 || width == kAllBits)
+            break;
+        // A contiguous selection touches at most two partial copies.
+        const auto length = want.hi - want.lo;
+        if (length >= width)
+            feedingBits(unit, {}, reads, logic);
+        else {
+            const auto start = want.lo % width;
+            feedingBits(unit, {start, start + length}, reads, logic);
+            if (start + length > width)
+                feedingBits(unit, {0, start + length - width}, reads, logic);
+        }
         return;
+    }
     case EK::Conversion: {
         const auto& operand = expr.as<slang::ast::ConversionExpression>().operand();
         const auto width = widthOf(operand);
@@ -891,6 +966,12 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         return;
     }
     switch (expr.kind) {
+    case EK::Call:
+        if (const auto* arg = signednessOperand(expr.as<CallExpression>())) {
+            routeReads(*arg, want, via, push);
+            return;
+        }
+        break;
     case EK::ConditionalOp: {
         const auto& mux = expr.as<ConditionalExpression>();
         if (const auto* chosen = mux.knownSide()) {
@@ -909,6 +990,14 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         const auto& op = expr.as<BinaryExpression>();
         if (via.operation.empty())
             via.operation = OpInfo::getText(op.op);
+        if (shiftInputs(op, want, [&](BitRange input, BitRange output, bool positional) {
+                auto part = via;
+                if (via.positional)
+                    part.output = shifted(output, via.output.lo - want.lo);
+                part.positional &= positional;
+                routeReads(op.left(), input, part, push);
+            }))
+            return;
         std::vector<BitRange> live;
         if (const auto* masked = maskedOperand(op, want, live)) {
             blocked(*masked);

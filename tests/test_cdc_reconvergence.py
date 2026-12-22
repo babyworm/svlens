@@ -127,6 +127,46 @@ assign q=^last;
                     if copies:
                         self.assertEqual(row["sync_stages"], stages)
 
+    def test_each_bit_reaches_only_its_consumers(self):
+        # Each decimal digit names the launch flop for a sink bit, LSB first.
+        for value, sources in (
+                ("i", "0123"), ("~i", "0123"), ("~i[2:1]", "12"),
+                ("i ^ 4'b0101", "0123"), ("{2{i[1:0]}}", "0101"),
+                ("i << 1", ".012"), ("i >> 1", "123."), ("i << 4", "...."),
+                ("$signed(i)", "012333"), ("$unsigned(i)", "0123.."),
+                ("$signed(i) >>> 2", "2333"), ("$signed(i) >>> 6", "3333"),
+                ("~i", "0123.."), ("{~i[0], i[2], i[3], i[1]}", "1320")):
+            stages = f"""
+module bridge(input [3:0] i, output [{len(sources)-1}:0] o);
+  assign o={value};
+endmodule
+module capture(input c,x,output logic y); always_ff @(posedge c) y<=x; endmodule
+"""
+            body = f"""
+logic a0,a1,a2,a3;
+wire [{len(sources)-1}:0] m;
+always_ff @(posedge clk_a) begin a0<=d; a1<=e; a2<=d; a3<=e; end
+bridge p({{a3,a2,a1,a0}},m);
+""" + "".join(f"capture r{k}(clk_b,m[{k}],);\n" for k in range(len(sources)))
+            expected = {(f"top.a{s}", f"top.r{k}.y") for k, s in enumerate(sources) if s != "."}
+            for extended in (False, True):
+                with self.subTest(value=value, sources=sources, extended=extended):
+                    rows = self.run_cdc(body, extra=stages, extended=extended)
+                    self.assertEqual({(c["source"], c["dest"]) for c in rows}, expected)
+
+    def test_unknown_shift_and_reduction_keep_all_possible_drivers(self):
+        for value in ("i >> sel", "i << 1'bx", "^i", "i + 1"):
+            with self.subTest(value=value):
+                body = f"""
+logic a0,a1;
+always_ff @(posedge clk_a) begin a0<=d; a1<=e; end
+wire [1:0] i={{a1,a0}};
+wire [1:0] w={value};
+always_ff @(posedge clk_b) q<=w[{"0" if value == "^i" or ">>" in value else "1"}];
+"""
+                rows = self.run_cdc(body)
+                self.assertEqual({c["source"] for c in rows}, {"top.a0", "top.a1"})
+
     def test_sgdc_chain_and_enable(self):
         chain = """
 logic s,m;

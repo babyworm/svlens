@@ -93,6 +93,11 @@ endmodule
             self.assertSetEqual(pairs, {(i, j) for i in range(32) for j in range(i, 32)})
             self.assertEqual(len(edges), 32)
 
+    def test_scalar_function(self):
+        for op in ("^", "&", "|"):
+            self.check("function automatic logic f(input logic a,b); return b" + op + "a; endfunction "
+                       "assign o={i[3:2],f(i[1],i[3]),i[0]};", "0 13 2 3", uncertain=(1,))
+
     def test_unsigned_carry_bound(self):
         self.check("assign o=i[1:0]+i[3:2];", "02 0123 0123 -", uncertain=range(4))
         self.check("assign o=i[1:0]-i[3:2];", "02 0123 0123 0123", uncertain=range(4))

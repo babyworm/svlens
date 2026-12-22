@@ -504,6 +504,32 @@ const slang::ast::Symbol* wholeSignal(const slang::ast::Expression& expr) {
     return selected->left == declared.left && selected->right == declared.right ? selected->member : nullptr;
 }
 
+// Only remove the unknown-call barrier when the complete body reads
+// exactly the two input formals, without implicit state or side effects.
+bool scalarBinaryFunction(const slang::ast::CallExpression& call) {
+    using namespace slang::ast;
+    if (call.isSystemCall() || call.arguments().size() != 2 || !call.type->isScalar() || call.thisClass())
+        return false;
+    const auto* fn = std::get<0>(call.subroutine);
+    if (!fn || fn->defaultLifetime != VariableLifetime::Automatic || fn->getArguments().size() != 2)
+        return false;
+    const auto args = fn->getArguments();
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i]->direction != ArgumentDirection::In || !args[i]->getType().isScalar() || !call.arguments()[i] ||
+            !call.arguments()[i]->type->isScalar())
+            return false;
+    }
+    const auto* ret = fn->getBody().as_if<ReturnStatement>();
+    const auto* op = ret && ret->expr ? ret->expr->as_if<BinaryExpression>() : nullptr;
+    if (!op || (op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryXnor &&
+                op->op != BinaryOperator::BinaryAnd && op->op != BinaryOperator::BinaryOr))
+        return false;
+    const auto* a = op->left().as_if<NamedValueExpression>();
+    const auto* b = op->right().as_if<NamedValueExpression>();
+    return a && b &&
+           ((&a->symbol == args[0] && &b->symbol == args[1]) || (&b->symbol == args[0] && &a->symbol == args[1]));
+}
+
 // Raw operands in elaborator order. Indexed vectors need inDeclarationOrder.
 std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
     using namespace slang::ast;
@@ -1709,6 +1735,17 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 }
                 controls.resize(before);
             }
+        }
+        if (sourceSide && current->kind == EK::Call &&
+            scalarBinaryFunction(current->as<slang::ast::CallExpression>())) {
+            const auto start = parts.size();
+            for (const auto* argument : current->as<slang::ast::CallExpression>().arguments()) {
+                if (!self(self, *argument, offset, parts, true))
+                    return false;
+            }
+            for (size_t i = start; i < parts.size(); ++i)
+                parts[i].computed = true;
+            return true;
         }
         if (current->kind == EK::ConditionalOp) {
             if (!sourceSide)
@@ -5523,7 +5560,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             [&](auto&, const HierarchicalValueExpression&) { unknown[reader] = 1; },
             [&](auto&, const ArbitrarySymbolExpression&) { unknown[reader] = 1; },
             [&](auto& v, const CallExpression& call) {
-                if (!call.isSystemCall())
+                if (!call.isSystemCall() && !scalarBinaryFunction(call))
                     unknown[reader] = 1;
                 v.visitDefault(call);
             });

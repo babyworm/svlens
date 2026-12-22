@@ -735,6 +735,28 @@ assign y=bundle[5:4];
             with self.subTest(after=after):
                 self.assertFalse(evidence(body.replace(before, after)))
 
+    def test_generated_parent_slices_keep_their_writer_domains(self):
+        # Both writers live in the same generate scope. Declaration order
+        # must not choose the clock of a packed bit declared in the parent.
+        writers = ("always_ff @(posedge clk_a) q[1] <= d[1];",
+                   "always_ff @(posedge clk_b) q[0] <= d[0];")
+        for order in (writers, writers[::-1]):
+            for bit in (0, 1):
+                with self.subTest(order=order, bit=bit):
+                    body = f"""
+logic [1:0] q;
+if (1) begin : g
+  {order[0]}
+  {order[1]}
+end
+logic sink;
+always_ff @(posedge clk_b) sink <= q[{bit}];
+assign y = {{sink, 1'b0}};
+"""
+                    rows = self.sgdc_rows(body, reset=False)
+                    actual = [(r["source"], r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"]
+                    self.assertEqual(actual, [("top.g.q[1]", "top.sink", "VIOLATION")] if bit else [])
+
     def test_output_port_extension(self):
         extra = """
 module child(input logic c, input logic [1:0] d, output logic SIGN [1:0] o);

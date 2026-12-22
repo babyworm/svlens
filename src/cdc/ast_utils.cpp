@@ -1630,19 +1630,43 @@ static const slang::ast::Expression& selectedBase(const slang::ast::Expression& 
                : target.as<slang::ast::RangeSelectExpression>().value();
 }
 
+// A generate scope is normally enough to identify a parent signal's
+// writer. Two blocks in that same scope can own different slices of it.
+static bool sharesParentSignal(const slang::ast::Scope& scope, const std::string& name) {
+    using namespace slang::ast;
+    const auto blocks = scope.membersOfType<ProceduralBlockSymbol>();
+    if (std::ranges::distance(blocks) < 2)
+        return false;
+    bool found = false;
+    for (const auto& block : blocks) {
+        if (block.procedureKind != ProceduralBlockKind::Always && block.procedureKind != ProceduralBlockKind::AlwaysFF)
+            continue;
+        const auto& body = block.getBody();
+        if (body.kind != StatementKind::Timed || levelSensitive(body.as<TimedStatement>().timing))
+            continue;
+        std::vector<AssignInfo> writes;
+        collectAssignments(body, writes);
+        if (std::ranges::none_of(writes, [&](const auto& write) { return write.lhs_name == name; }))
+            continue;
+        if (found)
+            return true;
+        found = true;
+    }
+    return false;
+}
+
 void SliceWriters::record(const slang::ast::Scope& scope, const std::string& name,
                           const slang::ast::Expression& target) {
     using EK = slang::ast::ExpressionKind;
     if (target.kind == EK::ElementSelect || target.kind == EK::RangeSelect) {
         const auto& base = selectedBase(target);
-        // Generated flops driving a parent signal already have a distinct
-        // scope in their names and are found through their bit drivers.
-        if (!scope.find(std::string_view(name).substr(0, name.find_first_of(".[")))) {
+        auto& coverage = ranges_.at(name);
+        if (coverage.parts.empty() && !scope.find(std::string_view(name).substr(0, name.find_first_of(".["))) &&
+            !sharesParentSignal(scope, name)) {
             ranges_.erase(name);
             return;
         }
         if (auto range = selectedIndices(target, base)) {
-            auto& coverage = ranges_.at(name);
             // Complementary slices in different rows do not cover the array.
             coverage.nested |= base.kind == EK::ElementSelect || base.kind == EK::RangeSelect;
             coverage.full = base.type->getFixedRange();

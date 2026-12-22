@@ -2352,7 +2352,7 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
             if ((known && arm != known) || isConstantOnly(arm))
                 continue;
             auto wire = resolveWireRange(*arm, scopePath, width);
-            if (!wire || arm->type->getBitWidth() != width) {
+            if (!wire || arm->type->getBitWidth() != width || hasNonIdentityConversion(*arm)) {
                 bindings.resize(before);
                 return false;
             }
@@ -2741,10 +2741,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         // Literal arms are often promoted from bit to logic. They need
         // no signal projection, so validate the sized constants in bindParts.
         const auto* mux = actual.as_if<slang::ast::ConditionalExpression>();
-        const bool constantChoice = mux && pinfo.direction == slang::ast::ArgumentDirection::In &&
-                                    portSym.kind == slang::ast::SymbolKind::Port && pinfo.width <= 4096 &&
-                                    isConstantOnly(&mux->left()) && isConstantOnly(&mux->right());
-        if (canBridge || constantChoice) {
+        const bool inputChoice = mux && pinfo.direction == slang::ast::ArgumentDirection::In &&
+                                 portSym.kind == slang::ast::SymbolKind::Port && pinfo.width <= 4096 &&
+                                 expr->type->isFourState() == actual.type->isFourState();
+        if (canBridge || inputChoice) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
             if ((repeated || mux || !packedParts(actual).empty() || !selectors.empty()) &&

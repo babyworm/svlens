@@ -592,6 +592,13 @@ def constant_choice_cases():
     packed_input("1'b1 ? x[3:2] : x[1:0]", ("2", "3"))
 
 
+def mixed_choice_cases():
+    packed_input("x[4]?x[3:2]:2'b00", ("2", "3"), controls=((4, 0), (4, 1)))
+    packed_input("x[4]?2'b11:x[1:0]", ("0", "1"), controls=((4, 0), (4, 1)))
+    packed_input("1'b1 ? x[3:2] : 2'b00", ("2", "3"))
+    packed_input("1'b0 ? x[3:2] : 2'b00", ("", ""))
+
+
 def packed_inversion_cases():
     packed_input("{~x[0],x[3],1'b1,x[1]}", ("1", "", "3", "0"), direct=(0, 2))
     packed_input("{2{~x[3:2]}}", ("2", "3", "2", "3"))
@@ -619,3 +626,4 @@ if __name__ == "__main__":
     packed_inversion_cases()
     conditional_input_cases()
     constant_choice_cases()
+    mixed_choice_cases()

@@ -2380,8 +2380,8 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         // depend on the selector after expression sizing.
         const auto* a = mux->left().getConstant();
         const auto* b = mux->right().getConstant();
-        if (!a || !b || !a->isInteger() || !b->isInteger() || a->integer().hasUnknown() ||
-            b->integer().hasUnknown() || a->integer().getBitWidth() != width || b->integer().getBitWidth() != width)
+        if (!a || !b || !a->isInteger() || !b->isInteger() || a->integer().hasUnknown() || b->integer().hasUnknown() ||
+            a->integer().getBitWidth() != width || b->integer().getBitWidth() != width)
             return false;
         const auto changed = a->integer() ^ b->integer();
         for (uint32_t bit = 0; bit < width;) {
@@ -5464,7 +5464,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         } else if (auto it = child.copies.find(name); it != child.copies.end()) {
             const auto& copy = it->second;
             if (copy.inputBits.width() != target->bits.width() ||
-                !append({child.inputBit.at(copy.input), copy.inputBits, {0, target->bits.width() - 1}}))
+                !append({child.inputBit.at(copy.input), copy.inputBits, {0, target->bits.high - target->bits.low}}))
                 return;
         } else
             return;

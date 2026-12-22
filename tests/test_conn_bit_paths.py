@@ -164,6 +164,16 @@ def replication_cases():
     relay_lanes("{4'b0,i}", "0123----")
 
 
+def inverted_cases():
+    # Bitwise complement preserves positions, never signal identity.
+    path("src #(4) u(a[3:0]); assign y=~a; sink k(y);",
+         {("u", bit, bit) for bit in range(4)}, range(4, 8), "approximate")
+    relay_lanes("{4'b0,~i}", "0123----", "approximate")
+    relay_lanes("{3'b0,~i[2:1],3'b0}", "---12---", "approximate")
+    logical = run("module probe; wire [7:0] a; src #(8) u(a); wire y=!a; tiny k(y); endmodule")
+    assert not any(c["kind"] == "direct" or "source_bits" in c for c in logical["connections"])
+
+
 def port_cases():
     low = {("u", i, i) for i in range(4)}
     swap = {("u", i, i + 4) for i in range(4)}
@@ -331,6 +341,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    inverted_cases()
     replication_cases()
     truncated_input_cases()
     dynamic_masks()

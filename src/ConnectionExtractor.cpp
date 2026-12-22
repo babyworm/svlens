@@ -1413,6 +1413,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         uint32_t width = 0;
         bool selected = false;
         bool approximate = false;
+        bool inverted = false;
     };
     bool widthChangingConversion = false;
     bool stateChangingConversion = false;
@@ -1498,6 +1499,18 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 return true;
             }
             current = &operand;
+        }
+        if (sourceSide && current->kind == EK::UnaryOp) {
+            const auto& op = current->as<slang::ast::UnaryExpression>();
+            const auto& data = op.operand();
+            const auto width = current->type->getBitWidth();
+            if (op.op == slang::ast::UnaryOperator::BitwiseNot && data.type->getBitWidth() == width &&
+                !hasNonIdentityConversion(data)) {
+                if (auto wire = resolveWireRange(data, scopePath, width)) {
+                    parts.push_back({*wire, &data, offset, width, true, false, true});
+                    return true;
+                }
+            }
         }
         if (sourceSide && current->kind == EK::Replication) {
             const auto& block = current->as<slang::ast::ReplicationExpression>().concat();
@@ -1664,10 +1677,14 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 }
                 continue;
             }
+            // Complement needs the same driver on every lane, but never
+            // establishes an identity copy for a required SGDC path.
+            const bool uncertain = approximate || source.approximate || target.approximate;
             bitFlowLinks_.push_back({*source.wire, *target.wire, low - source.offset, low - target.offset, high - low,
-                                     approximate || source.approximate || target.approximate, interesting,
-                                     namedBaseSymbol(*source.expr), namedBaseSymbol(*target.expr),
-                                     source.approximate && !mappedConditional && !target.approximate});
+                                     uncertain || source.inverted, interesting, namedBaseSymbol(*source.expr),
+                                     namedBaseSymbol(*target.expr),
+                                     source.approximate && !mappedConditional && !target.approximate,
+                                     source.inverted && !uncertain});
             // A whole unpacked-array port binds at the array key, while an
             // exact element link uses its indexed key. Keep the coarse array
             // dependency so an aggregate port driver is not disconnected

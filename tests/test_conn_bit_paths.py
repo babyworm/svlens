@@ -109,6 +109,32 @@ def path(body, lanes, missing, kind="direct", endpoint="k.d"):
     assert not report["summary"]["bit_flow_gap_count"], body
 
 
+def truncated_input_cases():
+    # Separate drivers expose a missing or swapped bit even if the bus
+    # itself is present. Only the two rightmost lanes reach the relay.
+    for ascending in (False, True):
+        order = [3, 2, 1, 0] if ascending else [0, 1, 2, 3]
+        for actual in ("x", "2'(x)", "x[2:3]" if ascending else "x[1:0]"):
+            decl = "[0:3]" if ascending else "[3:0]"
+            drivers = " ".join(f"src u{j}(x[{bit}]);" for j, bit in enumerate(order))
+            design = (f"module probe; wire {decl} x; wire [1:0] m; {drivers} "
+                      f"relay p({actual},m); tiny r0(m[0]),r1(m[1]); endmodule")
+            report = run(design, "--trace", "probe.u0.d")
+            paths = set()
+            for row in report["connections"]:
+                if not row["source"].startswith("probe.u"):
+                    continue
+                assert row["kind"] == "direct" and row["source_bits"] == {"low": 0, "high": 0}, row
+                dest = row["dest_bits"]
+                assert dest["high"] == dest["low"], row
+                paths.add((row["source"], row["dest"], dest["low"]))
+            expected = {(f"probe.u{j}.d", "probe.p.a[1:0]", j) for j in range(2)}
+            expected |= {(f"probe.u{j}.d", f"probe.r{j}.d", 0) for j in range(2)}
+            assert paths == expected, (actual, decl, paths)
+            issues = [(i["type"], i["port"], i["severity"]) for i in report["issues"]]
+            assert issues == ([("WIDTH_MISMATCH", "probe.p.a", "ERROR")] if actual == "x" else []), issues
+
+
 def port_cases():
     low = {("u", i, i) for i in range(4)}
     swap = {("u", i, i + 4) for i in range(4)}
@@ -276,6 +302,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    truncated_input_cases()
     dynamic_masks()
     dynamic_cases()
     register_cases()

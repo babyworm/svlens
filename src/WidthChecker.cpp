@@ -25,7 +25,11 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             continue;
         if (!unpaired.empty()) {
             unpaired.erase(conn.source.fullPath());
-            unpaired.erase(conn.dest.fullPath());
+            // Ranged drivers describe only the surviving lanes. A matching
+            // slice does not account for truncation at the input binding.
+            const auto dst = unpaired.find(conn.dest.fullPath());
+            if (dst != unpaired.end() && (!conn.destBits || conn.narrowing || dst->second.width <= conn.dest.width))
+                unpaired.erase(dst);
         }
         // Ports joined through a narrower net: the source bits above it never
         // reach the destination, whatever the two port widths are.

@@ -2546,15 +2546,23 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         for (const auto& netName : resolved.netNames) {
             std::string netKey = netKeyForExpression(*expr, netName, resolved.is_absolute, scopePath);
 
-            // A smaller actual occupies only the low ordinals of a port.
-            // Do not map through a cast that narrows the actual itself.
+            // A positional truncation keeps the low ordinals of the actual.
+            // Resolve the complete wire before clipping at its declared right
+            // bound. Exclude casts narrower than the port that re-extend.
+            const bool truncatedInput = widths && widths->positional && widths->net > pinfo.width &&
+                                        widths->net <= 4096 && widths->narrowest == pinfo.width &&
+                                        pinfo.direction == slang::ast::ArgumentDirection::In;
             const bool smallerActual = widths && widths->positional && widths->net < pinfo.width &&
                                        widths->narrowest == widths->net &&
                                        pinfo.direction != slang::ast::ArgumentDirection::InOut;
             if (portSym.kind == slang::ast::SymbolKind::Port && kind == ConnectionKind::Direct &&
                 resolved.netNames.size() == 1 && (!widths || widths->narrowest == pinfo.width || smallerActual)) {
-                const auto wireWidth = smallerActual ? widths->net : pinfo.width;
+                const auto wireWidth = smallerActual || truncatedInput ? widths->net : pinfo.width;
                 if (auto wireRange = resolveWireRange(*expr, scopePath, wireWidth)) {
+                    if (truncatedInput) {
+                        const auto step = wireRange->left >= wireRange->right ? 1 : -1;
+                        wireRange->left = wireRange->right + step * (int64_t(pinfo.width) - 1);
+                    }
                     if (pinfo.direction == slang::ast::ArgumentDirection::InOut) {
                         rangeBindings_.push_back({pinfo, true, *wireRange, netKey});
                         rangeBindings_.push_back({pinfo, false, *wireRange, netKey});
@@ -2564,7 +2572,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                         if (pinfo.direction == slang::ast::ArgumentDirection::In)
                             rangeBindings_.back().actual = &expr->unwrapImplicitConversions();
                     }
-                    if (canBridge && !smallerActual)
+                    if ((canBridge && !smallerActual) || truncatedInput)
                         bridge(*wireRange, *expr, 0, pinfo.width);
                 }
             }

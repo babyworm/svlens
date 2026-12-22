@@ -63,6 +63,66 @@ from the USB link filter. The [retired sample](retired.tsv) covers one
 blocked path. The replacement was the Ibex fetch-enable flag,
 which feeds CPU sleep and can influence reset cause on low-power entry.
 
+## Fresh review for fd6d044
+
+Run the following after generating the baseline and declared reports above.
+Use a fresh directory with `--blank` for a worksheet without the decisions.
+
+```sh
+python3 -B "$audit/resample.py" "$out/base/cdc_report.json" "$out/declared/cdc_report.json" "$out/new"
+```
+
+[The review ledger](review-2854.tsv) contains 139 unique pairs. Two AI
+reviewers inspected the RTL separately, without access to each other's
+judgments, declarations or earlier labels. Both used the same model.
+The assessments are provisional pending independent design-owner review.
+
+| Draw | FP | REVIEW | TP | UNKNOWN | Initial agreement |
+|---|---:|---:|---:|---:|---:|
+| P, 100 paths from 69 sources | 26 | 69 | 3 | 2 | 97/100 |
+| S, 40 sources with one path each | 6 | 34 | 0 | 0 | 40/40 |
+
+The share labelled FP was 26% for paths and 15% for the source-balanced
+draw. Approximate 95% Wilson intervals are 18.4–35.4% and 7.1–29.1%.
+They describe sampling variation only. These estimates use all findings
+sampled before declarations, including unresolved cases. No negative-case
+population or measured review time is available. REVIEW indicates a
+plausible dependency, with no claim of a functional failure.
+
+* P covers distinct (source, destination) pairs uniformly. Rank by SHA-256
+  of the UTF-8 strings seed, `path`, source and destination separated by NUL.
+  Use seed `svlens-20261222-fd6d044`. S ranks the 878 unique sources with
+  seed, `source`, source, then selects the lowest-ranked destination with
+  seed, `within`, source and destination. P034 and S39 are the same pair.
+  S estimates the average within-source share. It cannot establish how many
+  sources have any false alarm. Keep the denominators separate.
+* P's 26 FP judgments came from 12 sources. Four involve functional clock
+  relationships (P019, P030, P033, P041). The other 22 concern path
+  feasibility, including mutually exclusive selections, constant controls
+  and intervening registers. P062, for example, requires the same CSR
+  address to select MIP and PMPCFG1. P030 uses complementary edges of
+  one SCK. Half-cycle timing, mode changes and scan remain outside the
+  judgment. A structural dependency may still warrant a glitch check.
+* P069, P078 and P079 share one depth-two FIFO defect, reproduced below.
+  The judgments count reported paths, not independent failures.
+* Reviewers disagreed on P023, P063 and P089. The recorded P063 path
+  explicitly names `trst_ni`. The strap gates this reset, so it needs
+  reset-release review even though TDO data is registered. P023 needs a
+  full integrity-path check. P089 has combinational command data and a
+  registered request. Whether both can affect output enable together
+  remains open. These last two stay UNKNOWN.
+* Example declarations leave 23 of the P rows (3 FP, 17 REVIEW, 3 TP)
+  and 11 of S (4 FP, 7 REVIEW). These subsets were not sampled separately
+  from the residual 521. The declarations document assumptions.
+* P028 and P060 overlap the older path sample and retain REVIEW. S40
+  changes from UNKNOWN to REVIEW because the PWM inversion bit reaches
+  MIO sleep mode 3. The old sample is frozen below for reproducibility.
+  Different draws and reviews of the same software cannot measure a trend.
+
+The script checks both full sets of violation pairs, domains, rules and
+relationships before replay. An unchanged set cannot detect an RTL edit
+that preserves endpoints. Use the pinned design and checker.
+
 ## Historical sample
 
 Of 2,854 unsuppressed VIOLATION rows from 878 sources, **8 of 100 sampled

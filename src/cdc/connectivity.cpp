@@ -256,6 +256,99 @@ void appendSignalReads(SignalBits signal, const slang::ast::Expression& expr, st
     reads.push_back(std::move(signal));
 }
 
+struct FieldCopy {
+    BitRange input;
+    BitRange output;
+};
+
+// Prove a packed field extractor from its writes, including code that
+// reduces unused input bits into a separate local. No control flow, calls,
+// partial coverage or writes to an argument are allowed in this proof.
+std::vector<FieldCopy> packedProjection(const slang::ast::CallExpression& call) {
+    using namespace slang::ast;
+    if (call.isSystemCall() || call.arguments().size() != 1 || !call.arguments()[0])
+        return {};
+    const auto* fn = std::get<0>(call.subroutine);
+    if (!fn || !fn->returnValVar || fn->getArguments().size() != 1 || widthOf(call) == kAllBits)
+        return {};
+    const auto* formal = fn->getArguments().front();
+    if (formal->direction != ArgumentDirection::In || !formal->getType().isStruct() ||
+        !formal->getType().isIntegral() || !formal->getType().isEquivalent(*call.arguments()[0]->type))
+        return {};
+    const auto& body = fn->getBody();
+    const auto* list = body.as_if<StatementList>();
+    if (list && list->list.empty())
+        return {};
+    const auto* last = list ? list->list.back() : &body;
+    const auto* ret = last->as_if<ReturnStatement>();
+    if (!ret || !ret->expr || widthOf(*ret->expr) != widthOf(call))
+        return {};
+    const auto result = signalBits(*ret->expr);
+    if (!result || !result->symbol || !result->exact || result->stride)
+        return {};
+    const bool direct = result->symbol == formal;
+    if (!direct && ret->expr->kind != ExpressionKind::NamedValue)
+        return {};
+    std::vector<FieldCopy> copies;
+    if (direct)
+        copies.push_back({result->bits, {0, widthOf(call)}});
+    std::unordered_set<const ValueSymbol*> locals;
+    if (list) {
+        for (const auto* item : list->list) {
+            if (item == last)
+                break;
+            if (const auto* decl = item->as_if<VariableDeclStatement>()) {
+                if (decl->symbol.getInitializer() || decl->symbol.lifetime != VariableLifetime::Automatic)
+                    return {};
+                locals.insert(&decl->symbol);
+                continue;
+            }
+            const auto* stmt = item->as_if<ExpressionStatement>();
+            const auto* assign = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+            if (!assign || assign->isNonBlocking() || assign->isCompound() || assign->timingControl)
+                return {};
+            const auto dst = signalBits(assign->left());
+            if (!dst || !dst->exact || dst->stride || !locals.contains(dst->symbol))
+                return {};
+            const auto* rhs = &assign->right();
+            if (dst->symbol != result->symbol) {
+                if (const auto* op = rhs->as_if<UnaryExpression>(); op && op->op == UnaryOperator::BitwiseXor)
+                    rhs = &op->operand();
+            }
+            const auto src = signalBits(*rhs);
+            if (!src || !src->exact || src->stride || src->symbol != formal)
+                return {};
+            if (dst->symbol == result->symbol) {
+                if (src->bits.hi - src->bits.lo != dst->bits.hi - dst->bits.lo)
+                    return {};
+                copies.push_back({src->bits, dst->bits});
+            }
+        }
+    }
+    std::ranges::sort(copies, {}, [](const FieldCopy& copy) { return copy.output.lo; });
+    int64_t end = 0;
+    for (const auto& copy : copies) {
+        if (copy.output.lo != end)
+            return {};
+        end = copy.output.hi;
+    }
+    if (end != widthOf(call))
+        return {};
+    return copies;
+}
+
+bool projectCall(const slang::ast::CallExpression& call, BitRange want, const auto& emit) {
+    const auto copies = packedProjection(call);
+    if (copies.empty())
+        return false;
+    for (const auto& copy : copies) {
+        const auto part = intersect(want, copy.output);
+        if (!part.empty())
+            emit(*call.arguments().front(), shifted(part, copy.input.lo - copy.output.lo), part);
+    }
+    return true;
+}
+
 // Every signal `expr` reads and the bits it names.
 void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& reads) {
     using EK = slang::ast::ExpressionKind;
@@ -335,6 +428,15 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
         return;
     case EK::Call: {
         const auto& call = expr.as<slang::ast::CallExpression>();
+        if (const auto actual =
+                call.arguments().size() == 1 && call.arguments()[0] ? signalBits(*call.arguments()[0]) : std::nullopt;
+            actual && actual->exact && !actual->stride &&
+            projectCall(call, {}, [&](const auto& arg, BitRange input, BitRange) {
+                auto read = *actual;
+                read.bits = shifted(input, actual->bits.lo);
+                appendSignalReads(std::move(read), arg, reads);
+            }))
+            return;
         const auto task = taskOutputReads(call);
         for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
             if (arg)
@@ -440,6 +542,11 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
     case EK::Call:
         if (const auto* arg = signednessOperand(expr.as<slang::ast::CallExpression>())) {
             feedingBits(*arg, want, reads, logic);
+            return;
+        }
+        if (projectCall(expr.as<slang::ast::CallExpression>(), want,
+                        [&](const auto& arg, BitRange input, BitRange) { feedingBits(arg, input, reads, logic); })) {
+            logic = true;
             return;
         }
         break;
@@ -971,6 +1078,13 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             routeReads(*arg, want, via, push);
             return;
         }
+        if (projectCall(expr.as<CallExpression>(), want, [&](const auto& arg, BitRange input, BitRange output) {
+                auto part = via;
+                if (via.positional)
+                    part.output = shifted(output, via.output.lo - want.lo);
+                routeReads(arg, input, part, push);
+            }))
+            return;
         break;
     case EK::ConditionalOp: {
         const auto& mux = expr.as<ConditionalExpression>();

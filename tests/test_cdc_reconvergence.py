@@ -167,6 +167,43 @@ always_ff @(posedge clk_b) q<=w[{"0" if value == "^i" or ">>" in value else "1"}
                 rows = self.run_cdc(body)
                 self.assertEqual({c["source"] for c in rows}, {"top.a0", "top.a1"})
 
+    def test_packed_function_reads_only_the_returned_fields(self):
+        # Reading all bits for an unused parity sink must not connect them
+        # to a function's return value. Unknown code keeps the full fanin.
+        for code, result, use, sources in (
+                ("", "v.ready", "", {"a"}),
+                ("o.hi=v.data; o.lo=v.error;", "o", "", {"b", "c"}),
+                ("o.hi=v.data; o.lo=v.error;", "o", ".lo", {"b"}),
+                ("o.hi=v.error; o.lo=v.data;", "o", ".lo", {"c"}),
+                ("o.hi=v.data; o.lo=v.ready;", "o", ".lo", {"a"}),
+                ("o.hi=v.data; o.lo=v.error; if(v.ready) o.lo=v.data;", "o", "", {"a", "b", "c"}),
+                ("v.data=v.data^v.ready; o.hi=v.data; o.lo=v.error;", "o", "", {"a", "b", "c"}),
+                ("o.hi=v.data; o.lo=v.error; o.lo=unused;", "o", "", {"a", "b", "c"})):
+            type_name = "logic" if not code else "payload_t"
+            body = f"""
+typedef struct packed {{logic ready, error, data;}} bus_t;
+typedef struct packed {{logic hi, lo;}} payload_t;
+function automatic {type_name} extract(input bus_t v);
+  payload_t o;
+  logic unused;
+  unused=^v;
+  {code}
+  return {result};
+endfunction
+logic a,b,c;
+always_ff @(posedge clk_a) begin a<=d; b<=e; c<=d; end
+bus_t bus;
+assign bus='{{ready:a, error:b, data:c}};
+{type_name} payload;
+assign payload=extract(bus);
+always_ff @(posedge clk_b) q<=^payload{use};
+"""
+            for extended in (False, True):
+                with self.subTest(code=code, use=use, extended=extended):
+                    rows = self.run_cdc(body, extended=extended)
+                    self.assertEqual({c["source"] for c in rows if c["dest"] == "top.q"},
+                                     {"top." + s for s in sources})
+
     def test_sgdc_chain_and_enable(self):
         chain = """
 logic s,m;

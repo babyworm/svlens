@@ -26,6 +26,7 @@ public:
     // SGDC also needs to distinguish physical bindings from derived peer edges.
     void setRecordPortDependencies(bool trace, bool sgdc = false) {
         recordPortDependencies_ = trace || sgdc;
+        recordTrace_ = trace;
         recordPathBindings_ = sgdc;
     }
     void setCheckPartialInputs(bool on) { checkPartialInputs_ = on; }
@@ -223,6 +224,12 @@ private:
     std::vector<RangeBinding> rangeBindings_;
     std::vector<RangeBinding> captureInputs_;
     std::vector<BitFlowLink> bitFlowLinks_;
+    // Complete RHS mappings, indexed before port bridges are appended.
+    struct LinkSpan {
+        size_t begin, end;
+    };
+    bool recordTrace_ = false;
+    std::unordered_map<const slang::ast::Expression*, LinkSpan> traceLinks_;
     std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
     std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments
 
@@ -255,6 +262,7 @@ private:
     std::unordered_map<const slang::ast::Symbol*, UnreadBinding> unreadCandidates_;
     std::unordered_map<const slang::ast::InstanceSymbol*, const PortDependencies*> portSummaries_; // in graph_
     size_t portDependencyWork_ = 0;
+    size_t traceWork_ = 0;
 };
 
 } // namespace connect

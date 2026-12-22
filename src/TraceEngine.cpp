@@ -116,6 +116,22 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
             if (out != known.outputs.end() &&
                 (bit == known.inputBit.end() || !PortDependencies::has(out->second, bit->second)))
                 continue;
+            if (out != known.outputs.end()) {
+                const auto routes = known.routes.find(out->first);
+                if (routes != known.routes.end()) {
+                    for (const auto& route : routes->second) {
+                        if (route.inputBit != bit->second)
+                            continue;
+                        const auto from = fanOut ? route.input : route.output;
+                        const auto to = fanOut ? route.output : route.input;
+                        const auto low = std::max(from.low, active.low);
+                        const auto high = std::min(from.high, active.high);
+                        if (low <= high)
+                            add(*conn, depth, hop, BitRange{to.low + low - from.low, to.low + high - from.low});
+                    }
+                    continue;
+                }
+            }
             const auto copy = known.copies.find(fanOut ? conn->source.portName : reached->portName);
             if (copy == known.copies.end() ||
                 copy->second.input != (fanOut ? reached->portName : conn->dest.portName)) {

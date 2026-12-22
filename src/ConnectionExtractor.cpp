@@ -1443,6 +1443,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         return false;
     }
 
+    const size_t firstLink = bitFlowLinks_.size();
     // Masks and logical shifts prove positions, never signal identity or
     // driver coverage. Keep unsupported expressions on the ordinary path.
     auto mapBinary = [&](const slang::ast::BinaryExpression& op) {
@@ -1505,8 +1506,11 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         return true;
     };
     if (!approximate && rhsWidth > 1 && rhs.kind == slang::ast::ExpressionKind::BinaryOp &&
-        mapBinary(rhs.as<slang::ast::BinaryExpression>()))
+        mapBinary(rhs.as<slang::ast::BinaryExpression>())) {
+        if (recordTrace_)
+            traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
         return true;
+    }
 
     struct Part {
         std::optional<WireRange> wire;
@@ -1821,6 +1825,20 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             emitted = true;
         }
     }
+    // A partial list is useful for the report, but cannot exclude paths
+    // in either trace direction. Every missing lane must be a known tie.
+    if (recordTrace_ && targets.size() == 1 && targets.front().wire && !targets.front().approximate &&
+        controls.empty() && !mappedConditional && std::ranges::all_of(sources, [](const Part& part) {
+            using namespace slang::ast;
+            if (part.approximate || !part.expr)
+                return false;
+            const auto& value = part.expr->unwrapImplicitConversions();
+            const auto* ref = value.as_if<NamedValueExpression>();
+            return part.wire || isConstantOnly(&value) || value.kind == ExpressionKind::IntegerLiteral ||
+                   value.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral ||
+                   (ref && ref->symbol.kind == SymbolKind::Parameter);
+        }))
+        traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
     return emitted;
 }
 
@@ -1839,12 +1857,14 @@ ConnectionGraph ConnectionExtractor::extract() {
     selectorTargets_.clear();
     captureInputs_.clear();
     bitFlowLinks_.clear();
+    traceLinks_.clear();
     outputCopies_.clear();
     loopWrites_.clear();
     netAliases_.clear();
     proceduralDependencies_.clear();
     portSummaries_.clear();
     portDependencyWork_ = 0;
+    traceWork_ = 0;
 
     auto& root = compilation_.getRoot();
 
@@ -2952,6 +2972,8 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& 
                 if (recordBitFlow(target, data, scopePath, true, true)) {
                     for (size_t i = first; i < bitFlowLinks_.size(); ++i)
                         bitFlowLinks_[i].positionalCoverage = true;
+                    if (recordTrace_ && traceLinks_.contains(&data))
+                        traceLinks_[&value] = traceLinks_.at(&data);
                     return;
                 }
             }
@@ -5157,7 +5179,8 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     // Edge y -> x: x can depend on y. Bit 0 of a node's set is "unknown";
     // bit b >= 1 is the input/inout port with PortDependencies::inputBit b.
     std::vector<std::vector<uint32_t>> dependents;
-    std::vector<char> unknown, driven, external;
+    std::vector<char> unknown, external;
+    std::vector<uint32_t> driven;
     std::unordered_map<const Symbol*, uint32_t> signalNode;
     auto newNode = [&] {
         dependents.emplace_back();
@@ -5245,7 +5268,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             if (const auto& sym = lhs.as<NamedValueExpression>().symbol; !isBlockLocal(sym)) {
                 const auto node = nodeOf(sym);
                 dependents[writer].push_back(node);
-                driven[node] = driven[node] ? 2 : 1;
+                ++driven[node];
             }
             return;
         case ExpressionKind::ElementSelect:
@@ -5350,10 +5373,70 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         if (low + width <= type.getBitWidth())
             copies[nodeOf(target)] = {nodeOf(*source), {low, low + width - 1}};
     };
+    struct Segment {
+        uint32_t source;
+        BitRange input, output;
+    };
+    struct Slices {
+        int64_t width;
+        std::vector<BitRange> writes;
+        std::vector<Segment> segments;
+    };
+    std::unordered_map<uint32_t, Slices> slices;
+    auto ordinal = [](const Symbol& symbol, const WireRange& wire) -> std::optional<int64_t> {
+        if (!symbol.isValue())
+            return std::nullopt;
+        const auto& type = symbol.as<ValueSymbol>().getType();
+        if (!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType)
+            return std::nullopt;
+        const auto range = type.getFixedRange();
+        if (!range.containsPoint(wire.left) || !range.containsPoint(wire.right))
+            return std::nullopt;
+        return std::abs(wire.right - range.right);
+    };
+    auto recordSlices = [&](const Symbol& target, int64_t low, const Expression& rhs) {
+        const auto span = traceLinks_.find(&rhs);
+        if (span == traceLinks_.end() || !target.isValue())
+            return;
+        const auto width = target.as<ValueSymbol>().getType().getBitWidth();
+        const auto end = low + rhs.type->getBitWidth();
+        if (width > 4096 || end > width || end <= low)
+            return;
+        const auto targetNode = nodeOf(target);
+        auto& parts = slices[targetNode];
+        parts.width = width;
+        for (size_t i = span->second.begin; i < span->second.end; ++i) {
+            const auto& link = bitFlowLinks_[i];
+            if (link.destSymbol != &target || !link.sourceSymbol || link.runtimeRead)
+                return;
+            const auto start = ordinal(*link.sourceSymbol, link.source);
+            if (!start)
+                return;
+            const int64_t from = *start + link.sourceOffset;
+            const int64_t to = low + link.destOffset;
+            if (to + link.width > end ||
+                from + link.width > link.sourceSymbol->as<ValueSymbol>().getType().getBitWidth())
+                return;
+            parts.segments.push_back(
+                {nodeOf(*link.sourceSymbol), {from, from + link.width - 1}, {to, to + link.width - 1}});
+        }
+        parts.writes.push_back({low, end - 1});
+    };
     auto recordAssignment = [&](const Expression& expr) {
         const auto* assign = expr.as_if<AssignmentExpression>();
-        if (assign && !assign->isCompound() && assign->left().kind == ExpressionKind::NamedValue)
-            recordCopy(assign->left().as<NamedValueExpression>().symbol, assign->right());
+        if (!assign || assign->isCompound())
+            return;
+        const auto& lhs = assign->left();
+        if (lhs.kind == ExpressionKind::NamedValue)
+            recordCopy(lhs.as<NamedValueExpression>().symbol, assign->right());
+        if (!recordTrace_)
+            return;
+        const auto* target = namedBaseSymbol(lhs);
+        const auto range = resolveWireRange(lhs, instPath, lhs.type->getBitWidth());
+        if (target && range) {
+            if (auto low = ordinal(*target, *range))
+                recordSlices(*target, *low, assign->right());
+        }
     };
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
         for (const auto& member : scope.members()) {
@@ -5387,12 +5470,15 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             case SymbolKind::Net:
             case SymbolKind::Variable:
                 if (const auto* init = member.as<ValueSymbol>().getInitializer()) {
-                    if (member.kind == SymbolKind::Net)
+                    if (member.kind == SymbolKind::Net) {
                         recordCopy(member.as<ValueSymbol>(), *init);
+                        if (recordTrace_)
+                            recordSlices(member, 0, *init);
+                    }
                     const auto unit = addUnit(*init);
                     const auto node = nodeOf(member);
                     dependents[unit].push_back(node);
-                    driven[node] = driven[node] ? 2 : 1;
+                    ++driven[node];
                 }
                 break;
             case SymbolKind::GenerateBlock:
@@ -5487,12 +5573,72 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         }
         return std::nullopt;
     };
+    // No lane can be excluded unless every writer was mapped and the
+    // writes exactly partition the target. This also rejects hidden guards.
+    std::erase_if(slices, [&](const auto& entry) {
+        const auto& [node, parts] = entry;
+        if (external[node] || parts.writes.empty() || parts.writes.size() != driven[node])
+            return true;
+        auto writes = parts.writes;
+        std::ranges::sort(writes, {}, &BitRange::low);
+        int64_t end = 0;
+        for (const auto& write : writes) {
+            if (write.low != end)
+                return true;
+            end = write.high + 1;
+        }
+        return end != parts.width;
+    });
+    auto project = [&](uint32_t node, std::vector<PortDependencies::Route>& routes) {
+        const auto start = slices.find(node);
+        if (start == slices.end())
+            return false;
+        const BitRange full{0, start->second.width - 1};
+        struct Step {
+            Segment segment;
+            size_t depth;
+        };
+        std::vector<Step> pending{{{node, full, full}, 0}};
+        // Bail out on cycles and expensive reconvergence without publishing
+        // a partial result. Each segment preserves ordinal bit distance.
+        size_t budget = 65536;
+        while (!pending.empty()) {
+            const auto [step, depth] = pending.back();
+            pending.pop_back();
+            if (const auto in = inputs.find(step.source); in != inputs.end() && !driven[step.source]) {
+                routes.push_back({deps.inputBit.at(in->second), step.input, step.output});
+                continue;
+            }
+            const auto it = slices.find(step.source);
+            if (it == slices.end() || depth >= slices.size() || it->second.segments.size() > budget)
+                return false;
+            budget -= it->second.segments.size();
+            traceWork_ += it->second.segments.size();
+            if (traceWork_ > kWorkBudget)
+                return false;
+            for (const auto& next : it->second.segments) {
+                const auto lo = std::max(step.input.low, next.output.low);
+                const auto hi = std::min(step.input.high, next.output.high);
+                if (lo > hi)
+                    continue;
+                const auto from = next.input.low + lo - next.output.low;
+                const auto to = step.output.low + lo - step.input.low;
+                pending.push_back({{next.source, {from, from + hi - lo}, {to, to + hi - lo}}, depth + 1});
+            }
+        }
+        return true;
+    };
     for (auto& [name, node] : outputNodes) {
         if (sets[node].empty())
             sets[node].assign(words, 0); // driven by constants only
         if (!(sets[node][0] & 1)) {
             if (const auto copy = findCopy(node))
                 deps.copies.emplace(name, *copy);
+            else if (recordTrace_) {
+                std::vector<PortDependencies::Route> routes;
+                if (project(node, routes))
+                    deps.routes.emplace(name, std::move(routes));
+            }
             deps.outputs.emplace(std::move(name), sets[node]);
         }
     }

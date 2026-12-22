@@ -161,6 +161,13 @@ struct PortDependencies {
         BitRange inputBits; // ordinal slice copied to the whole output
     };
     std::unordered_map<std::string, Copy> copies;
+    // A complete positional dependency can include inversions, repetitions
+    // and constant holes. It is never evidence of an SGDC identity copy.
+    struct Route {
+        size_t inputBit;
+        BitRange input, output;
+    };
+    std::unordered_map<std::string, std::vector<Route>> routes;
     std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
     std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
     // An output that is absent is unknown: it may depend on any input.

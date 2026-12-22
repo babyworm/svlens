@@ -1,5 +1,6 @@
 """Compare reported bits with the RTL's source positions, independent of row merging."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -107,6 +108,65 @@ def path(body, lanes, missing, kind="direct", endpoint="k.d"):
     assert actual == lanes, (body, actual, lanes)
     assert gaps(report) == ({"probe." + endpoint: set(missing)} if missing else {}), (body, report["issues"])
     assert not report["summary"]["bit_flow_gap_count"], body
+
+
+def trace_paths(body, mapping, *, inputs="[3:0]", conservative=False):
+    # A scalar port on each end makes both directions observable, including
+    # any false paths through the intermediate module's whole-port summary.
+    n = len(mapping)
+    design = f"""
+module bridge(input wire {inputs} i, output logic [{n-1}:0] o);
+  {body}
+endmodule
+module probe;
+  wire [3:0] a;
+  wire [{n-1}:0] b;
+  src u0(a[0]), u1(a[1]), u2(a[2]), u3(a[3]);
+  bridge p(a,b);
+  tiny {', '.join(f'r{k}(b[{k}])' for k in range(n))};
+endmodule
+"""
+    expected = {(int(u), r) for r, lanes in enumerate(mapping) for u in lanes if u != "."}
+    forward, reverse = set(), set()
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "test.sv").write_text(PRELUDE + design)
+        for fanout, count in ((True, 4), (False, n)):
+            for k in range(count):
+                port = f"probe.u{k}.d" if fanout else f"probe.r{k}.d"
+                p = subprocess.run([BINARY, "conn", "test.sv", "--top", "probe", "--trace", port,
+                                    "--format", "json", "-o", "out"], cwd=tmp, capture_output=True, text=True)
+                assert 0 <= p.returncode < 255, p.stderr
+                if fanout:
+                    forward.update((k, int(v)) for v in re.findall(r"-> probe\.r(\d+)\.d ", p.stdout))
+                else:
+                    reverse.update((int(u), k) for u in re.findall(r"<- probe\.u(\d+)\.d ", p.stdout))
+    assert expected <= forward and expected <= reverse, (body, forward, reverse, expected)
+    if not conservative:
+        assert forward == reverse == expected, (body, forward, reverse, expected)
+
+
+def trace_cases():
+    for expr, lanes in (("{i[0],i[1],i[2],i[3]}", "3210"), ("{2{i[1:0]}}", "0101"),
+                        ("{2'b0,~i[2:1]}", "12.."), ("i ^ 4'b0101", "0123"),
+                        ("i & 4'b0101", "0.2."), ("i | 4'b0101", ".1.3"),
+                        ("i << 1", ".012"), ("i >> 1", "123."), ("2'(i)", "01"),
+                        ("$signed(i)", "012333"), ("~i", "0123..")):
+        trace_paths(f"assign o={expr};", lanes)
+    trace_paths("assign o={i[5:4],i[7:6]};", "2301", inputs="[7:4]")
+    trace_paths("assign o={i[2:3],i[0:1]};", "2301", inputs="[0:3]")
+    trace_paths("always_comb begin o[1:0]=i[3:2]; o[3:2]=i[1:0]; end", "2301")
+    trace_paths("always_comb o=~i;", "0123")
+    trace_paths("always_comb o=i;", "01")
+
+    # Missing expressions, hidden writes and cycles must never yield a
+    # partial whitelist. Each real path must survive in both directions.
+    trace_paths("assign o={i[3],i[2:1]+{1'b0,i[0]},i[0]};", ("0","01","012","3"), conservative=True)
+    trace_paths("assign o={i[3:1],i[i[1:0]]};", ("0123","1","2","3"), conservative=True)
+    trace_paths("always_comb begin o=~i; if(i[3]) o[1]=i[2]; end",
+                ("0","123","2","3"), conservative=True)
+    trace_paths("wire [3:0] t; assign t=i; assign t={i[0],i[3:1]}; assign o=~t;",
+                ("01","12","23","30"), conservative=True)
+    trace_paths("wire [3:0] t; assign t={t[3],i[2:0]}; assign o=~t;", "012.", conservative=True)
 
 
 def truncated_input_cases():
@@ -458,6 +518,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    trace_cases()
     transformed_inputs()
     extension_inputs()
     widened_cases()

@@ -254,6 +254,12 @@ private:
     void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
     bool recordPortDependencies_ = false;
     bool recordPathBindings_ = false;
+    struct LanePin {
+        const slang::ast::Expression* base;
+        std::string port;
+        int64_t index;
+    };
+    std::unordered_map<const slang::ast::Symbol*, std::vector<LanePin>> pathLanes_;
     bool recordUnreadInputs_ = false;
     bool recordUnreadOutputs_ = false;
     struct UnreadBinding {

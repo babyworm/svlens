@@ -1955,6 +1955,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
 
 ConnectionGraph ConnectionExtractor::extract() {
     graph_ = ConnectionGraph{};
+    pathLanes_.clear();
     graph_.topModule = topModule_;
     activeDrives_.clear();
     guardedOutputs_.clear();
@@ -2024,6 +2025,28 @@ ConnectionGraph ConnectionExtractor::extract() {
 
     visitInstance(*topInst, topPath);
     findDriverConflicts();
+    if (!pathLanes_.empty()) {
+        // A packed net used exclusively for fixed scalar pin bindings
+        // behaves like separate wires. Reject any other reference before
+        // letting the ordinary SGDC driver and alias checks see a lane.
+        using namespace slang::ast;
+        std::unordered_set<const Expression*> pins;
+        for (const auto& [_, lanes] : pathLanes_)
+            for (const auto& lane : lanes)
+                pins.insert(lane.base);
+        auto otherUse = makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+            if (!pins.contains(&ref))
+                pathLanes_.erase(&ref.symbol);
+        });
+        topInst->body.visit(otherUse);
+        for (const auto& [symbol, lanes] : pathLanes_) {
+            const auto path = symbol->getHierarchicalPath();
+            if (graph_.driverConflicts.contains(path) || graph_.pathAssignments.contains(path))
+                continue;
+            for (const auto& lane : lanes)
+                graph_.pathBindings.emplace(lane.port, fmt::format("{}[{}]", path, lane.index));
+        }
+    }
     if (!unreadCandidates_.empty()) {
         // Only the output's own binding is exempt. Any other reference,
         // including one bit, an alias or a hierarchical tap, disqualifies it.
@@ -2880,6 +2903,16 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             actual.type->getBitWidth() == pinfo.width) {
             if (const auto* symbol = wholeSignal(actual))
                 graph_.pathBindings.emplace(pinfo.fullPath(), symbol->getHierarchicalPath());
+            else if (const auto* bit = actual.as_if<slang::ast::ElementSelectExpression>(); bit && pinfo.width == 1) {
+                using namespace slang::ast;
+                const auto lane = directSelectedRange(actual);
+                if (lane && bit->value().kind == ExpressionKind::NamedValue && lane->member->kind == SymbolKind::Net) {
+                    const auto& net = lane->member->as<NetSymbol>();
+                    if (net.netType.netKind == NetType::Wire && !net.getFirstPortBackref() && !net.getInitializer() &&
+                        !net.isConnectedToRefPort() && net.getType().isSimpleBitVector())
+                        pathLanes_[&net].push_back({&bit->value(), pinfo.fullPath(), lane->right});
+                }
+            }
         }
         if (recordUnreadOutputs_ && pinfo.direction == slang::ast::ArgumentDirection::Out &&
             actual.kind == slang::ast::ExpressionKind::NamedValue && actual.type->isIntegral()) {

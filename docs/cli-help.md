@@ -633,6 +633,9 @@ Passing a file only to the CDC stage does not check its paths.
 Each path runs from a whole instance output to a whole instance input.
 Use absolute dotted names starting at the elaborated top. The checker
 follows direct connections and proven copies through intermediate ports.
+A scalar pin may bind to a fixed bit of a local packed wire when all uses
+of that wire are fixed scalar pin bindings. Other uses or contested lanes
+can leave the route uncertain. Keep the SGDC endpoints as whole port names.
 A missing required path produces `EXPECT_MISSING`. An observed illegal
 path produces `EXPECT_FORBIDDEN`. Both have ERROR severity.
 

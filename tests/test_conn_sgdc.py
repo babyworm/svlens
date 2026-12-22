@@ -173,6 +173,35 @@ endmodule
                         changed = rtl.replace("rx r0", added + " rx r0")
                         self.check(command + pair, rtl=changed, error="uncertain path", extra=("--no-check-drivers",))
 
+    def test_scalar_pins_on_packed_lanes(self):
+        rtl = """
+module tx(input wire i,output wire o); assign o=i; endmodule
+module rx(input wire i); endmodule
+module top(input wire a,b);
+  wire [2:1] x;
+  wire [0:1] y;
+  tx u0(a,x[2]), u1(b,x[1]);
+  tx p0(x[2],y[0]), p1(x[1],y[1]);
+  rx r0(y[0]),r1(y[1]);
+endmodule
+"""
+        pair = " -from top.u0.o -to top.r0.i"
+        for command in ("require_path", "illegal_path"):
+            spec = command + pair
+            for swapped in (False, True):
+                design = rtl if not swapped else rtl.replace("r0(y[0]),r1(y[1])", "r0(y[1]),r1(y[0])")
+                with self.subTest(command=command, swapped=swapped):
+                    issues = self.check(spec, rtl=design)
+                    expected = (["EXPECT_MISSING"] if swapped else []) if command == "require_path" else (
+                        [] if swapped else ["EXPECT_FORBIDDEN"])
+                    self.assertEqual([i["type"] for i in issues], expected)
+            for extra in ("assign y='0;", "assign x[2]=a;", "assign y[0]=~a;", "tx v(b,y[0]);",
+                          "tx v(b,{y[0]});", "assign y[0]=1'bz;"):
+                with self.subTest(command=command, extra=extra):
+                    self.check(spec, rtl=rtl.replace("rx r0", extra + " rx r0"),
+                               extra=("--no-check-drivers",), error="uncertain path")
+            self.check(spec, rtl=rtl.replace("p0(x[2]", "p0(~x[2]"), error="uncertain path")
+
     def test_invalid_paths(self):
         rule = "require_path -from top.u0.o -to top.r0.i"
         for text, error in (

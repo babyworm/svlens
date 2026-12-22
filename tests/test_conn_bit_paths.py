@@ -135,6 +135,35 @@ def truncated_input_cases():
             assert issues == ([("WIDTH_MISMATCH", "probe.p.a", "ERROR")] if actual == "x" else []), issues
 
 
+def relay_lanes(expr, lanes, kind="direct"):
+    # Each symbol names a different driver. A dash denotes a constant lane.
+    report = run(f"""
+module bridge(input wire [3:0] i, output wire [7:0] o); assign o={expr}; endmodule
+module probe;
+    wire [3:0] a;
+    wire [7:0] y;
+    src u0(a[0]),u1(a[1]),u2(a[2]),u3(a[3]);
+    bridge p(a,y);
+    sink k(y);
+endmodule""")
+    paths = []
+    for row in report["connections"]:
+        if row["source"].startswith("probe.u") and row["dest"] == "probe.k.d[7:0]":
+            assert row["kind"] == kind and row["source_bits"] == {"low": 0, "high": 0}, row
+            assert row["dest_bits"]["high"] == row["dest_bits"]["low"], row
+            paths.append((row["source"], row["dest_bits"]["low"]))
+    expected = [(f"probe.u{src}.d", j) for j, src in enumerate(lanes) if src != "-"]
+    assert sorted(paths) == sorted(expected), (expr, paths, expected)
+    assert not report["issues"] and not report["summary"]["bit_flow_gap_count"], expr
+
+
+def replication_cases():
+    relay_lanes("{{4{i[3]}},i}", "01233333")
+    relay_lanes("{4{i[2:1]}}", "12121212")
+    relay_lanes("{2{1'b0,i[2:0]}}", "012-012-")
+    relay_lanes("{4'b0,i}", "0123----")
+
+
 def port_cases():
     low = {("u", i, i) for i in range(4)}
     swap = {("u", i, i + 4) for i in range(4)}
@@ -302,6 +331,7 @@ def dynamic_masks():
 
 
 if __name__ == "__main__":
+    replication_cases()
     truncated_input_cases()
     dynamic_masks()
     dynamic_cases()

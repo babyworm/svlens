@@ -1499,6 +1499,32 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             }
             current = &operand;
         }
+        if (sourceSide && current->kind == EK::Replication) {
+            const auto& block = current->as<slang::ast::ReplicationExpression>().concat();
+            const uint32_t total = current->type->getBitWidth();
+            const uint32_t width = block.type->getBitWidth();
+            if (!total)
+                return true;
+            if (!width || total % width || total > kMaxMappedWidth)
+                return false;
+            // Resolve one pattern, then repeat its positions. Never multiply
+            // a runtime selector's candidate set by the repetition count.
+            std::vector<Part> pattern;
+            const auto before = controls.size();
+            if (!self(self, block, 0, pattern, true))
+                return false;
+            if (controls.size() == before && pattern.size() <= width &&
+                std::ranges::none_of(pattern, &Part::approximate)) {
+                for (uint32_t pos = 0; pos < total; pos += width) {
+                    for (auto part : pattern) {
+                        part.offset += offset + pos;
+                        parts.push_back(std::move(part));
+                    }
+                }
+                return true;
+            }
+            controls.resize(before);
+        }
         if (!current->type || current->type->getBitWidth() == 0)
             return false;
         if (current->kind == EK::ConditionalOp) {

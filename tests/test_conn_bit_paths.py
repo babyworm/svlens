@@ -110,11 +110,12 @@ def path(body, lanes, missing, kind="direct", endpoint="k.d"):
     assert not report["summary"]["bit_flow_gap_count"], body
 
 
-def trace_paths(body, mapping, *, inputs="[3:0]", conservative=False):
+def trace_paths(body, mapping, *, inputs="[3:0]", extra="", conservative=False):
     # A scalar port on each end makes both directions observable, including
     # any false paths through the intermediate module's whole-port summary.
     n = len(mapping)
     design = f"""
+{extra}
 module bridge(input wire {inputs} i, output logic [{n-1}:0] o);
   {body}
 endmodule
@@ -157,6 +158,13 @@ def trace_cases():
     trace_paths("always_comb begin o[1:0]=i[3:2]; o[3:2]=i[1:0]; end", "2301")
     trace_paths("always_comb o=~i;", "0123")
     trace_paths("always_comb o=i;", "01")
+
+    inner = "module inner(input wire [3:0] a, output wire [3:0] z); assign z={a[2],a[0],a[3],a[1]}; endmodule"
+    trace_paths("inner u(i,o);", "1302", extra=inner)
+    trace_paths("wire [3:0] x; inner u(i,x); inner v(x,o);", "3210", extra=inner)
+    half = "module half(input wire [1:0] a, output wire [1:0] z); assign z=a; endmodule"
+    trace_paths("half u(i[3:2],o[1:0]); half v(i[1:0],o[3:2]);", "2301", extra=half)
+    trace_paths("inner u(i[3]?i:~i,o);", ("13","3","03","23"), extra=inner, conservative=True)
 
     # Missing expressions, hidden writes and cycles must never yield a
     # partial whitelist. Each real path must survive in both directions.

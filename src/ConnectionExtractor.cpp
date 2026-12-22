@@ -5368,71 +5368,6 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     auto connectedNet = [](const Expression& expr) -> const Expression& {
         return expr.kind == ExpressionKind::Assignment ? expr.as<AssignmentExpression>().left() : expr;
     };
-    auto addChild = [&](const InstanceSymbol& child) {
-        const auto summary = portSummaries_.find(&child);
-        const PortDependencies* childDeps = summary == portSummaries_.end() ? nullptr : summary->second;
-        std::vector<std::pair<size_t, uint32_t>> inputConns; // child input bit -> node reading its connection
-        std::vector<std::pair<std::string_view, const Expression*>> childOutputs;
-        for (const auto* conn : child.getPortConnections()) {
-            const auto* expr = conn->getExpression();
-            if (conn->port.kind != SymbolKind::Port || !expr)
-                continue;
-            const auto& port = conn->port.as<PortSymbol>();
-            if (port.direction == ArgumentDirection::Out) {
-                childOutputs.emplace_back(port.name, expr);
-                continue;
-            }
-            const auto reader = newNode();
-            collectReads(*expr, reader);
-            if (childDeps)
-                if (const auto bit = childDeps->inputBit.find(std::string(port.name)); bit != childDeps->inputBit.end())
-                    inputConns.emplace_back(bit->second, reader);
-            if (port.direction != ArgumentDirection::In) { // inout / ref: the child may drive it too
-                const auto writer = newNode();
-                unknown[writer] = 1;
-                addWrites(connectedNet(*expr), writer);
-            }
-        }
-        std::map<std::vector<uint64_t>, uint32_t> groups; // child input set -> node
-        for (const auto& [name, expr] : childOutputs) {
-            const std::vector<uint64_t>* bits = nullptr;
-            if (childDeps)
-                if (const auto out = childDeps->outputs.find(std::string(name)); out != childDeps->outputs.end())
-                    bits = &out->second;
-            uint32_t writer = 0;
-            if (!bits) {
-                writer = newNode();
-                unknown[writer] = 1;
-            } else if (const auto [group, inserted] = groups.try_emplace(*bits, 0); !inserted) {
-                writer = group->second;
-            } else {
-                writer = group->second = newNode();
-                portDependencyWork_ += inputConns.size();
-                for (const auto& [bit, reader] : inputConns)
-                    if ((*bits)[bit / 64] >> (bit % 64) & 1)
-                        dependents[reader].push_back(writer);
-            }
-            addWrites(connectedNet(*expr), writer);
-        }
-    };
-
-    // A direct copy of a constant input slice preserves ordinal positions.
-    // Keep the whole-port summary for expressions or multiple writers.
-    auto recordCopy = [&](const ValueSymbol& target, const Expression& rhs) {
-        const auto* source = namedBaseSymbol(rhs);
-        if (!source || !source->isValue() || hasNonIdentityConversion(rhs))
-            return;
-        const auto& type = source->as<ValueSymbol>().getType();
-        if (!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType)
-            return;
-        const auto width = target.getType().getBitWidth();
-        const auto range = resolveWireRange(rhs, instPath, width);
-        if (!range)
-            return;
-        const auto low = std::abs(range->right - type.getFixedRange().right);
-        if (low + width <= type.getBitWidth())
-            copies[nodeOf(target)] = {nodeOf(*source), {low, low + width - 1}};
-    };
     struct Segment {
         uint32_t source;
         BitRange input, output;
@@ -5453,6 +5388,128 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         if (!range.containsPoint(wire.left) || !range.containsPoint(wire.right))
             return std::nullopt;
         return std::abs(wire.right - range.right);
+    };
+    // Project a child summary only through width-preserving, fixed pin
+    // bindings. Unknown pins retain the existing whole-port dependency.
+    auto pinSlice = [&](const PortSymbol& port, const Expression& expr) -> std::optional<Copy> {
+        const auto width = port.getType().getBitWidth();
+        const auto* symbol = namedBaseSymbol(expr);
+        if (!symbol || !width || width > 4096 || expr.type->getBitWidth() != width || hasNonIdentityConversion(expr))
+            return std::nullopt;
+        if (auto range = resolveWireRange(expr, instPath, width)) {
+            if (auto low = ordinal(*symbol, *range))
+                return Copy{nodeOf(*symbol), {*low, *low + width - 1}};
+        }
+        return std::nullopt;
+    };
+    auto recordChild = [&](const PortDependencies& child, const std::unordered_map<size_t, Copy>& pins,
+                           const PortSymbol& port, const Expression& expr) {
+        const auto target = pinSlice(port, expr);
+        if (!target)
+            return;
+        const auto width = namedBaseSymbol(expr)->as<ValueSymbol>().getType().getBitWidth();
+        if (width > 4096 || target->bits.high >= width)
+            return;
+        auto& parts = slices[target->source];
+        parts.width = width;
+        auto append = [&](const PortDependencies::Route& route) {
+            const auto pin = pins.find(route.inputBit);
+            if (pin == pins.end() || route.input.high >= pin->second.bits.width() ||
+                route.output.high >= target->bits.width())
+                return false;
+            const auto from = pin->second.bits.low;
+            const auto to = target->bits.low;
+            parts.segments.push_back({pin->second.source,
+                                      {from + route.input.low, from + route.input.high},
+                                      {to + route.output.low, to + route.output.high}});
+            return true;
+        };
+        const std::string name(port.name);
+        if (auto mapped = child.routes.find(name); mapped != child.routes.end()) {
+            for (const auto& route : mapped->second)
+                if (!append(route))
+                    return;
+        } else if (auto it = child.copies.find(name); it != child.copies.end()) {
+            const auto& copy = it->second;
+            if (copy.inputBits.width() != target->bits.width() ||
+                !append({child.inputBit.at(copy.input), copy.inputBits, {0, target->bits.width() - 1}}))
+                return;
+        } else
+            return;
+        parts.writes.push_back(target->bits);
+    };
+    auto addChild = [&](const InstanceSymbol& child) {
+        const auto summary = portSummaries_.find(&child);
+        const PortDependencies* childDeps = summary == portSummaries_.end() ? nullptr : summary->second;
+        std::vector<std::pair<size_t, uint32_t>> inputConns; // child input bit -> node reading its connection
+        std::unordered_map<size_t, Copy> pins;
+        std::vector<std::pair<const PortSymbol*, const Expression*>> childOutputs;
+        for (const auto* conn : child.getPortConnections()) {
+            const auto* expr = conn->getExpression();
+            if (conn->port.kind != SymbolKind::Port || !expr)
+                continue;
+            const auto& port = conn->port.as<PortSymbol>();
+            if (port.direction == ArgumentDirection::Out) {
+                childOutputs.emplace_back(&port, expr);
+                continue;
+            }
+            const auto reader = newNode();
+            collectReads(*expr, reader);
+            if (childDeps)
+                if (const auto bit = childDeps->inputBit.find(std::string(port.name));
+                    bit != childDeps->inputBit.end()) {
+                    inputConns.emplace_back(bit->second, reader);
+                    if (recordTrace_ && port.direction == ArgumentDirection::In)
+                        if (const auto pin = pinSlice(port, *expr))
+                            pins.emplace(bit->second, *pin);
+                }
+            if (port.direction != ArgumentDirection::In) { // inout / ref: the child may drive it too
+                const auto writer = newNode();
+                unknown[writer] = 1;
+                addWrites(connectedNet(*expr), writer);
+            }
+        }
+        std::map<std::vector<uint64_t>, uint32_t> groups; // child input set -> node
+        for (const auto& [port, expr] : childOutputs) {
+            const std::vector<uint64_t>* bits = nullptr;
+            if (childDeps)
+                if (const auto out = childDeps->outputs.find(std::string(port->name)); out != childDeps->outputs.end())
+                    bits = &out->second;
+            uint32_t writer = 0;
+            if (!bits) {
+                writer = newNode();
+                unknown[writer] = 1;
+            } else if (const auto [group, inserted] = groups.try_emplace(*bits, 0); !inserted) {
+                writer = group->second;
+            } else {
+                writer = group->second = newNode();
+                portDependencyWork_ += inputConns.size();
+                for (const auto& [bit, reader] : inputConns)
+                    if ((*bits)[bit / 64] >> (bit % 64) & 1)
+                        dependents[reader].push_back(writer);
+            }
+            addWrites(connectedNet(*expr), writer);
+            if (recordTrace_ && childDeps && bits)
+                recordChild(*childDeps, pins, *port, connectedNet(*expr));
+        }
+    };
+
+    // A direct copy of a constant input slice preserves ordinal positions.
+    // Keep the whole-port summary for expressions or multiple writers.
+    auto recordCopy = [&](const ValueSymbol& target, const Expression& rhs) {
+        const auto* source = namedBaseSymbol(rhs);
+        if (!source || !source->isValue() || hasNonIdentityConversion(rhs))
+            return;
+        const auto& type = source->as<ValueSymbol>().getType();
+        if (!type.isSimpleBitVector() && type.getCanonicalType().kind != SymbolKind::PackedStructType)
+            return;
+        const auto width = target.getType().getBitWidth();
+        const auto range = resolveWireRange(rhs, instPath, width);
+        if (!range)
+            return;
+        const auto low = std::abs(range->right - type.getFixedRange().right);
+        if (low + width <= type.getBitWidth())
+            copies[nodeOf(target)] = {nodeOf(*source), {low, low + width - 1}};
     };
     auto recordSlices = [&](const Symbol& target, int64_t low, const Expression& rhs) {
         const auto span = traceLinks_.find(&rhs);

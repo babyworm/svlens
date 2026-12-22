@@ -2823,9 +2823,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                             for (const auto& name : ref.netNames)
                                 refs.push_back(netKeyForExpression(expr, name, ref.is_absolute, scopePath));
                         };
-                        auto selected = makeVisitor(
-                            [&](auto&, const ElementSelectExpression& expr) { addSelected(expr); },
-                            [&](auto&, const RangeSelectExpression& expr) { addSelected(expr); });
+                        auto selected =
+                            makeVisitor([&](auto&, const ElementSelectExpression& expr) { addSelected(expr); },
+                                        [&](auto&, const RangeSelectExpression& expr) { addSelected(expr); });
                         part.actual->visit(selected);
                         for (const auto& key : refs)
                             selectorTargets_.emplace_back(key, part.wire);

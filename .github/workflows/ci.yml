@@ -169,7 +169,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: coverage-html
-          path: build-cov/coverage.html
+          path: |
+            build-cov/coverage*.html
+            build-cov/coverage*.css
 
   build-and-test:
     runs-on: ubuntu-latest

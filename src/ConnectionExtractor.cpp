@@ -5375,10 +5375,14 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             unknown[writer] = 1; // e.g. a streaming concatenation
         }
     };
-    auto addUnit = [&](const auto& tree) {
+    auto addUnit = [&](const auto& tree, bool* mayExit = nullptr) {
         const auto unit = newNode();
         collectReads(tree, unit);
         auto visitor = makeVisitor(
+            [&](auto&, const DisableStatement&) {
+                if (mayExit)
+                    *mayExit = true;
+            },
             [&](auto& v, const AssignmentExpression& assign) {
                 addWrites(assign.left(), unit);
                 v.visitDefault(assign);
@@ -5594,8 +5598,10 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             }
             case SymbolKind::ProceduralBlock: {
                 const auto& block = member.as<ProceduralBlockSymbol>();
-                addUnit(block.getBody());
-                if (block.procedureKind == ProceduralBlockKind::AlwaysComb) {
+                // A disable can bypass even a top-level assignment.
+                bool mayExit = false;
+                addUnit(block.getBody(), &mayExit);
+                if (!mayExit && block.procedureKind == ProceduralBlockKind::AlwaysComb) {
                     // Only unconditional statements. Conditions can read
                     // other lanes of the same input as the data expression.
                     auto collect = [&](auto&& self, const Statement& stmt) -> void {

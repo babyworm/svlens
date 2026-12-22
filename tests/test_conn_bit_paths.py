@@ -166,6 +166,10 @@ def trace_cases():
     trace_paths("half u(i[3:2],o[1:0]); half v(i[1:0],o[3:2]);", "2301", extra=half)
     trace_paths("inner u(i[3]?i:~i,o);", ("13","3","03","23"), extra=inner, conservative=True)
 
+    for rhs in ("i", "~i"):
+        trace_paths(f"always_comb begin : blk if (i[0]) disable blk; o={rhs}; end",
+                    ("0", "01", "02", "03"), conservative=True)
+
     # Missing expressions, hidden writes and cycles must never yield a
     # partial whitelist. Each real path must survive in both directions.
     trace_paths("assign o={i[3],i[2:1]+{1'b0,i[0]},i[0]};", ("0","01","012","3"), conservative=True)

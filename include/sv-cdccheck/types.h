@@ -320,6 +320,7 @@ struct FFNode {
     bool partial_slices = false;
     // A scalar expression is sampled on every active edge. It is not a copy.
     bool unconditional_logic_load = false;
+    bool scalar_load = false; // one unguarded, untimed nonblocking write to a scalar
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -390,6 +391,10 @@ struct FFEdge {
     bool bit_mapping_missing = false; // bit tracing ran but could not identify a captured lane
     // A runtime address selects the receiving storage.
     bool indexed_write = false;
+    // Independent of has_comb_logic. Never use an inverter as an identity
+    // for reset, protocol qualification or stage-equality assertions.
+    enum class ScalarPath { Unknown, Wire, Inverter };
+    ScalarPath scalar_path = ScalarPath::Unknown;
 };
 
 /// Crossing severity

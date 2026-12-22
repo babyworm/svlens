@@ -22,6 +22,7 @@
 #include "slang/ast/expressions/ConversionExpression.h"
 #include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/types/Type.h"
+#include "slang/ast/types/NetType.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/ASTVisitor.h"
@@ -660,10 +661,35 @@ std::vector<BitRange> readRanges(const std::vector<SignalBits>& reads, const std
 // identified by its declaration, instance and bit range. An unrelated
 // ancestor net with the same spelling must never short-circuit the walk.
 
+using ScalarPath = FFEdge::ScalarPath;
+
+ScalarPath scalarPath(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    const auto& value = expr.unwrapImplicitConversions();
+    if (!expr.type || !value.type || widthOf(expr) != 1 || widthOf(value) != 1 ||
+        expr.type->isFourState() != value.type->isFourState())
+        return ScalarPath::Unknown;
+    if (value.kind == ExpressionKind::NamedValue && value.type->isScalar())
+        return ScalarPath::Wire;
+    const auto* op = value.as_if<UnaryExpression>();
+    if (op && (op->op == UnaryOperator::BitwiseNot || op->op == UnaryOperator::LogicalNot) &&
+        op->operand().kind == ExpressionKind::NamedValue && op->operand().type->isScalar())
+        return ScalarPath::Inverter;
+    return ScalarPath::Unknown;
+}
+
+// Compose only wires with a single NOT. Two NOTs also cost two delays.
+ScalarPath compose(ScalarPath a, ScalarPath b) {
+    if (a == ScalarPath::Wire)
+        return b;
+    return b == ScalarPath::Wire ? a : ScalarPath::Unknown;
+}
+
 // One driver of some bits of a net or variable of an instance: an assign, a
 // write in a combinational always block, a net declaration assignment, a
 // child instance's output port, or a flop written in a generate block.
 struct Driver {
+    ScalarPath scalar = ScalarPath::Unknown;
     BitRange target;          // the bits of the net it drives
     bool exact = true;        // false: a dynamic index picks which of `target`
     int64_t offset = 0;       // where `target` starts in the value driven (an LHS concatenation splits one)
@@ -763,17 +789,21 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
 
 class DriverCollector : public slang::ast::ASTVisitor<DriverCollector, true, true> {
 public:
-    explicit DriverCollector(InstanceFacts& facts) : facts_(facts) {}
+    DriverCollector(InstanceFacts& facts, bool delayed) : facts_(facts), delayed_(delayed) {}
 
     void handle(const slang::ast::AssignmentExpression& assign) {
         Driver source;
         source.value = &assign.right();
         source.logic = assign.isCompound();
+        if (!delayed_ && !source.logic && !assign.timingControl &&
+            assign.left().kind == slang::ast::ExpressionKind::NamedValue)
+            source.scalar = scalarPath(assign.right());
         addDriver(assign.left(), 0, source, facts_);
     }
 
 private:
     InstanceFacts& facts_;
+    bool delayed_;
 };
 
 // The combinational drivers and child output connections of `scope` and
@@ -812,8 +842,9 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 opaque(pin);
             break;
         case SK::ContinuousAssign: {
-            DriverCollector collector(facts);
-            member.as<slang::ast::ContinuousAssignSymbol>().getAssignment().visit(collector);
+            const auto& assign = member.as<slang::ast::ContinuousAssignSymbol>();
+            DriverCollector collector(facts, assign.getDelay() != nullptr);
+            assign.getAssignment().visit(collector);
             break;
         }
         case SK::Net: {
@@ -824,6 +855,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 driver.target = {0, widthOf(&net.getType())};
                 driver.width = driver.target.hi;
                 driver.value = init;
+                driver.scalar = scalarPath(*init);
                 facts.drivers[&net].push_back(std::move(driver));
             }
             break;
@@ -899,7 +931,9 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                     continue;
                 // slang models an output connection as `net = port`.
                 source.port = &port.internalSymbol->as<slang::ast::ValueSymbol>();
-                addDriver(expr->as<slang::ast::AssignmentExpression>().left(), 0, source, facts);
+                const auto& lhs = expr->as<slang::ast::AssignmentExpression>().left();
+                source.scalar = scalarPath(lhs);
+                addDriver(lhs, 0, source, facts);
             }
             break;
         }
@@ -1362,6 +1396,7 @@ BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) 
 }
 
 struct Feed {
+    ScalarPath scalar = ScalarPath::Unknown;
     bool incomplete = false;
     std::vector<Origin> origins;
     std::vector<FFNode*> flops;
@@ -1878,6 +1913,7 @@ private:
 
     static void acceptRoutes(Feed& into, const Feed& cached, const std::deque<Task>& stack) {
         if (stack.empty()) {
+            into.scalar = cached.scalar;
             into.incomplete = cached.incomplete;
             into.logic = cached.logic;
             into.ambiguous_driver = cached.ambiguous_driver;
@@ -1886,6 +1922,7 @@ private:
         }
         const auto& parent = stack.back();
         const auto& step = parent.pending[parent.next - 1];
+        into.scalar = parent.pending.size() == 1 ? compose(into.scalar, cached.scalar) : ScalarPath::Unknown;
         project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1);
     }
 
@@ -1984,8 +2021,13 @@ private:
             declared = facts.scope_paths.find(scope);
         if (declared == facts.scope_paths.end())
             return;
+        const auto* net = symbol.as_if<slang::ast::NetSymbol>();
+        const bool scalar = tracing() && symbol.getType().isScalar() && !facts.opaque.contains(&symbol) &&
+                            (!net || (net->netType.netKind == slang::ast::NetType::Wire && !net->getDelay()));
         if (auto it = output_map_.find(frame.path + declared->second + "." + std::string(symbol.name));
             it != output_map_.end()) {
+            if (scalar && !facts.drivers.contains(&symbol) && !facts.inputs.contains(&symbol))
+                task.feed.scalar = ScalarPath::Wire;
             addFlop(task.feed, it->second, signal.bits);
             return;
         }
@@ -2020,6 +2062,8 @@ private:
             // leaving a second FF origin. Check only drivers of the bits read.
             if (tracing() && active.size() > 1)
                 task.feed.ambiguous_driver = true;
+            if (scalar && active.size() == 1 && active.front()->exact && !facts.inputs.contains(&symbol))
+                task.feed.scalar = active.front()->scalar;
             for (const auto* driver : active) {
                 if (!driver->flop_path.empty()) {
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
@@ -2115,6 +2159,8 @@ private:
             std::vector<SignalBits> reads;
             bool logic = false;
             if (tracing()) {
+                if (scalar)
+                    task.feed.scalar = scalarPath(*input->second);
                 task.feed.logic |=
                     input->second->unwrapImplicitConversions().kind != slang::ast::ExpressionKind::NamedValue;
                 routeReads(*input->second, bits, {bits, true}, [&](SignalBits read, Projection via) {
@@ -2234,6 +2280,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     Feed feed;
     auto resolve = [&](const SignalBits& signal, Projection via) {
         const auto from = walk.trace(*g_instance_frame, signal);
+        if (dest->scalar_load && assign.value && locals.empty())
+            feed.scalar = compose(scalarPath(*assign.value), from.scalar);
         project(feed, from, signal.bits, via);
     };
     auto push = [&](const SignalBits& signal, Projection via) {
@@ -2252,6 +2300,13 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         routeReads(*assign.value, {}, {slice, fixed && widthOf(*assign.value) == slice.hi - slice.lo}, push);
     else if (assign.assignment)
         routeReads(assign.assignment->right(), {}, {slice, false}, push);
+    if (feed.scalar != ScalarPath::Unknown && !feed.incomplete && !feed.ambiguous_driver && fixed &&
+        feed.origins.size() == 1 && assign.guards.empty() && target->symbol) {
+        const auto& facts = factsOf(*g_instance_facts, g_instance_frame->inst);
+        const auto it = incoming.find(feed.origins.front().ff);
+        if (it != incoming.end() && !facts.drivers.contains(target->symbol) && !facts.opaque.contains(target->symbol))
+            edges[it->second].scalar_path = feed.scalar;
+    }
     // Inspect the sampled expression before adding the assignment guards.
     // A local FF and an unconstrained input can share one RHS wire.
     dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
@@ -2741,7 +2796,8 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
                                  const std::unordered_map<std::string, FFNode*>& output_map,
                                  std::vector<FFEdge>& edges) {
     const InstanceFrameScope frame(inst, inst_path);
-    if (g_extended && g_extended->summary && g_instance_facts && g_walk_memo) {
+    // An opaque tap also invalidates isolation in the default data checks.
+    if (g_extended && g_instance_facts && g_walk_memo) {
         for (const auto* pin : factsOf(*g_instance_facts, inst).opaque) {
             HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
             for (auto* ff :

@@ -3616,7 +3616,9 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         const bool scalarLogic = ff->width == 1 && !shape.plain && ff->fanin_signals.size() == 2;
                         const bool copy =
                             (shape.plain || (shape.every_clock && ff->width > 1)) && ff->fanin_signals.size() == 1;
-                        if ((copy || scalarLogic) && !multi_clock) {
+                        const bool scalar = varSymbol->getType().isScalar() && ff->fanin_signals.size() == 1 &&
+                                            shape.every_clock && !ff->reset && ff->async_guard.path.empty();
+                        if ((copy || scalarLogic || scalar) && !multi_clock) {
                             const auto* event = timing->as_if<slang::ast::SignalEventControl>();
                             const bool clocked =
                                 event ? !event->iffCondition && (event->edge == slang::ast::EdgeKind::PosEdge ||
@@ -3630,6 +3632,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                                     updateGuard(functional, var_name) == "";
                                 ff->nonblocking_copy = shape.plain && direct;
                                 ff->unconditional_logic_load = scalarLogic && direct;
+                                ff->scalar_load = scalar && direct;
                                 if (copy && !shape.plain && direct && varSymbol->getType().isSimpleBitVector() &&
                                     functional.runningBody &&
                                     containsDirectWrite(*functional.runningBody, loads.front()->target) &&

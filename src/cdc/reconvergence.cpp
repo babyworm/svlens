@@ -246,8 +246,9 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             continue;
         }
         const auto count = stages.size();
+        const auto* inverter = invertingStage(edge);
         for (const auto* capture : out->second) {
-            if (!isSyncCopy(*capture, c.source_domain))
+            if (capture != inverter && !isSyncCopy(*capture, c.source_domain))
                 continue;
             const auto* second = capture->dest;
             for (const auto& input : edge->bit_routes) {

@@ -82,7 +82,7 @@ receive u(clk_b,{actual},q);
 
     def test_second_stage_across_a_wire(self):
         leaf = "module receive(input c,x,output logic y); always_ff @(posedge c) y<=x; endmodule\n"
-        for width, expr, use, copied in (("", "first", "w", True), ("", "~first", "w", False),
+        for width, expr, use, synced in (("", "first", "w", True), ("", "~first", "w", True),
                                          ("[1:0]", "{first,1'b0}", "w[0]", False),
                                          ("[1:0]", "{first,1'b0}", "w[1]", True)):
             for nested in (False, True):
@@ -101,7 +101,80 @@ always_ff @(posedge clk_b) first<=qa;
                         rows = self.run_cdc(body, extra=leaf, extended=extended)
                         hit, = (c for c in rows if c["source"] == "top.qa" and c["dest"] == "top.first")
                         self.assertEqual((hit["category"], hit["sync_type"]),
-                                         ("INFO", "two_ff") if copied else ("VIOLATION", "none"))
+                                         ("INFO", "two_ff") if synced else ("VIOLATION", "none"))
+
+    def test_isolated_scalar_inverter(self):
+        launch = """
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) first<=qa;
+"""
+        leaf = """
+module receive(input c,x,output logic y); always_ff @(posedge c) y<=x; endmodule
+module invert(input x, output y); assign y = ~x; endmodule
+"""
+        clocks = """current_design top
+clock -name top.clk_a -domain A -period 8 -edge {0 4}
+clock -name top.clk_b -domain B -period 10 -edge {0 5}
+"""
+        for capture in ("always_ff @(posedge clk_b) q<=~first;",
+                        "always_ff @(posedge clk_b) q<=!first;",
+                        "wire w=first; always_ff @(posedge clk_b) q<=~w;",
+                        "receive u(clk_b,~first,q);",
+                        "wire w; invert i(first,w); receive u(clk_b,w,q);"):
+            for extended in (False, True):
+                with self.subTest(capture=capture, extended=extended):
+                    rows = self.run_cdc(launch + capture, extra=leaf, extended=extended, sgdc=clocks)
+                    hit, = (r for r in rows if r["source"] == "top.qa" and r["dest"] == "top.first")
+                    self.assertEqual((hit["category"], hit["sync_type"], hit.get("sync_stages")),
+                                     ("INFO", "two_ff", 2))
+                    self.assertIn("polarity", hit["rationale"])
+                    self.assertIn("delay", hit["rationale"])
+                    self.assertNotIn("sva_assertion_id", hit)
+        rows = self.run_cdc(launch + "always_ff @(posedge clk_b) q<=~first;", "--sync-stages", "3")
+        hit, = (r for r in rows if r["dest"] == "top.first")
+        self.assertEqual((hit["category"], hit.get("sync_stages")), ("VIOLATION", 2))
+
+    def test_inversion_preserves_independent_join_review(self):
+        body = self.pair("assign q=a2^b2;").replace("a2 <= a1", "a2 <= ~a1")
+        for extended in (False, True):
+            rows = self.run_cdc(body, extended=extended)
+            self.assertEqual([(r["rule"], r["category"]) for r in rows], [("Ac_cdc03", "CAUTION")] * 2)
+            self.assertIn("polarity", rows[0]["rationale"])
+
+    def test_inverter_requires_one_isolated_bit(self):
+        body = """
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) first<=qa;
+wire w=~first;
+always_ff @(posedge clk_b) q<=w;
+"""
+        for old, new in (("~first", "~(first & sel)"), ("~first", "~(~first)"),
+                         ("~first", "first ^ 1'b1"), ("~first", "sel ? ~first : first"),
+                         ("first<=qa", "if(sel) first<=qa"), ("first<=qa", "first<=~qa"),
+                         ("q<=w", "if(sel) q<=w"), ("q<=w", "q<=~w"),
+                         ("wire w=~first", "wire #1 w; assign w=~first"),
+                         ("wire w=~first", "tri1 w=~first"),
+                         ("wire w=~first", "wire [0:0] w=~first"),
+                         ("q<=w", "q<=w; wire z=w; peek u(z)"),
+                         ("q<=w", "q<=w; always @(posedge clk_b) q<=d"),
+                         ("q<=w", "q<=w; always @(posedge clk_b) first<=d"),
+                         ("q<=w", "q<=w; always_ff @(posedge clk_b or negedge q) if(!q) r<=0; else r<=d"),
+                         ("posedge clk_b) q", "posedge clk_b iff sel) q"),
+                         ("posedge clk_b) q", "posedge clk_b or negedge rst_n) if(!rst_n) q<=0; else q"),
+                         ("q<=w", "q<=w; assign w=1'b0"), ("q<=w", "q<=w; assign r=w"),
+                         ("q<=w", "q<=w; assign r=first"), ("q<=w", "q<=w; always_ff @(posedge clk_b) r<=w"),
+                         ("q<=w", "q<=w; always_ff @(posedge first) r<=d"),
+                         ("wire w=~first", "wire [1:0] v={first,d}; wire w=~v[sel]"),
+                         ("wire w=~first", "wire [1:0] v={first,d}; wire w=~v[1]"),
+                         ("logic qa, first", "logic [1:0] qa, first")):
+            for extended in (False, True):
+                with self.subTest(change=new, extended=extended):
+                    rows = self.run_cdc(body.replace(old, new), extended=extended,
+                                        extra="module peek(inout wire x); endmodule\n")
+                    hit, = (r for r in rows if r["source"] == "top.qa" and r["dest"] == "top.first")
+                    self.assertEqual((hit["category"], hit["sync_type"]), ("VIOLATION", "none"))
 
     def test_bus_alias_stage_count(self):
         # A register that only copies the bus is another stage, even after

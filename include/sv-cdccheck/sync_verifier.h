@@ -69,7 +69,8 @@ private:
     /// the stage's width (an enable, logic, a resize); after a shift-register
     /// synchronizer that width is one element. Any other self-shift register
     /// (a deserializer or enabled shift) counts 2 and ends the chain.
-    int countSyncStages(const FFNode* first, const FFEdge* incoming) const;
+    int countSyncStages(const FFNode* first, const FFEdge* incoming, const FFEdge* inverter) const;
+    const FFEdge* invertingStage(const FFEdge* incoming) const;
 
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;

@@ -140,7 +140,8 @@ endmodule
                 self.violation("logic s1; logic [1:0] v; " + FF +
                                "begin logic m; v <= {other,d}; s1 <= src; m=" + expr +
                                "; q <= m; end", dest="s1")
-        self.violation("logic s1; " + FF + "begin s1<=src; q<=~s1; end", dest="s1")
+        self.assertEqual(self.crossings("logic s1; " + FF + "begin s1<=src; q<=~s1; end"),
+                         [("top.src", "top.s1", "INFO", "two_ff")])
 
     def test_capture_conditions(self):
         for stmt in ("if (src) q <= other;", "q <= src ? other : q;",

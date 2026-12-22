@@ -206,7 +206,30 @@ const FFNode* SyncVerifier::findNextFF(const FFNode* ff, const FFEdge* incoming)
     return nullptr;
 }
 
-int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming) const {
+// A single scalar NOT preserves transitions, not the sampled level. Keep
+// it out of isSyncCopy and the protocol checks that depend on equality.
+const FFEdge* SyncVerifier::invertingStage(const FFEdge* incoming) const {
+    if (!incoming || incoming->scalar_path != FFEdge::ScalarPath::Wire || incoming->has_comb_logic)
+        return nullptr;
+    const auto* first = incoming->dest;
+    const auto out = edges_from_.find(first);
+    if (out == edges_from_.end() || out->second.size() != 1 || outputs_.contains(first))
+        return nullptr;
+    const auto* next = out->second.front();
+    const auto valid = [this](const FFEdge& edge) {
+        return edge.dest && !edge.dest->drives_event_or_primitive && !edge.bit_mapping_missing && !edge.control_only &&
+               !edge.indexed_write && !edge.reconvergent && edge.bit_routes.size() == 1 &&
+               !edge.bit_routes.front().control && !ambiguous_ff_paths_.contains(edge.dest->hier_path);
+    };
+    if (next->scalar_path != FFEdge::ScalarPath::Inverter || !next->has_comb_logic || !valid(*incoming) ||
+        !valid(*next) || ambiguous_ff_paths_.contains(incoming->source->hier_path) ||
+        !sameCaptureDomain(first->domain, next->dest->domain) ||
+        sameCaptureDomain(incoming->source->domain, next->dest->domain))
+        return nullptr;
+    return next;
+}
+
+int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, const FFEdge* inverter) const {
     if (!first)
         return 0;
 
@@ -236,7 +259,7 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming) c
     if (first->self_shift && first->shift_stages == 0)
         return 2;
     int stages = first->self_shift ? first->shift_stages : 1;
-    const FFNode* next = findNextFF(first, incoming);
+    const FFNode* next = inverter ? inverter->dest : findNextFF(first, incoming);
     if (!next)
         return stages;
     std::unordered_set<const FFNode*> seen{first};
@@ -1151,10 +1174,15 @@ void SyncVerifier::analyze() {
             // second domain into the first stage is not a clean capture.
             multiple = !sameCaptureDomain(it->second.front()->source->domain, it->second.back()->source->domain);
         }
-        const int stages = control || unresolved || multiple ? 0 : countSyncStages(dest_ff, edge);
+        const auto* inverter = crossing.relationship == "asynchronous" ? invertingStage(edge) : nullptr;
+        const int stages = control || unresolved || multiple ? 0 : countSyncStages(dest_ff, edge, inverter);
         if (stages >= 2) {
             crossing.sync_stages = stages;
             crossing.sync_type = flopChainSyncType(stages);
+            if (inverter)
+                crossing.rationale += " A single scalar inverter feeds " + inverter->dest->hier_path +
+                                      " from the isolated first stage. Verify inverted polarity and physical "
+                                      "delay between stages, including metastability resolution time.";
         } else if (unresolved) {
             crossing.rationale +=
                 " Cannot establish a capture through combinational logic with unresolved bit mapping.";

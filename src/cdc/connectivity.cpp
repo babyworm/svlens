@@ -719,8 +719,16 @@ struct DriverIndex {
     std::vector<int64_t> reach;
 };
 
+// External writes can appear after their targets in elaboration order.
+// Index them before caching scalar path evidence in any receiver.
+struct DriverInventory {
+    std::vector<const slang::ast::InstanceSymbol*> pending;
+    std::unordered_set<const slang::ast::ValueSymbol*> external;
+};
+
 // Facts about one instance that do not depend on its hierarchical path.
 struct InstanceFacts {
+    DriverInventory* inventory = nullptr;
     // A bidirectional or opaque terminal can drive an alias or expose a stage.
     std::unordered_set<const slang::ast::ValueSymbol*> opaque;
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<BitRange>> aliased_bits;
@@ -769,6 +777,8 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
         return;
     }
     auto target = signalBits(lhs);
+    if (target && target->external && facts.inventory)
+        facts.inventory->external.insert(target->external);
     if (!target || !target->symbol)
         return;
     Driver driver = source;
@@ -816,7 +826,11 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
         if (!pin)
             return;
         auto visitor = slang::ast::makeVisitor(
-            [&](auto&, const slang::ast::NamedValueExpression& ref) { facts.opaque.insert(&ref.symbol); });
+            [&](auto&, const slang::ast::NamedValueExpression& ref) { facts.opaque.insert(&ref.symbol); },
+            [&](auto&, const slang::ast::HierarchicalValueExpression& ref) {
+                if (facts.inventory)
+                    facts.inventory->external.insert(&ref.symbol);
+            });
         pin->visit(visitor);
     };
     auto bidirectional = [&](const slang::ast::Expression* pin) {
@@ -914,6 +928,8 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
         }
         case SK::Instance: {
             const auto& child = member.as<slang::ast::InstanceSymbol>();
+            if (facts.inventory)
+                facts.inventory->pending.push_back(&child);
             Driver source;
             source.child = &child;
             source.child_path = rel_path + "." + instanceName(child);
@@ -961,8 +977,9 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
     }
 }
 
-InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst) {
+InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst, DriverInventory* inventory = nullptr) {
     InstanceFacts facts;
+    facts.inventory = inventory;
     for (const auto* conn : inst.getPortConnections()) {
         if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
             continue;
@@ -1536,6 +1553,7 @@ struct ExtendedWalk {
     std::set<std::string> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     WalkMemo memo;
+    DriverInventory drivers;
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
 };
 
@@ -2048,6 +2066,7 @@ private:
             return;
         const auto* net = symbol.as_if<slang::ast::NetSymbol>();
         const bool scalar = tracing() && symbol.getType().isScalar() && !facts.opaque.contains(&symbol) &&
+                            !g_extended->drivers.external.contains(&symbol) &&
                             (!net || (net->netType.netKind == slang::ast::NetType::Wire && !net->getDelay()));
         if (auto it = output_map_.find(frame.path + declared->second + "." + std::string(symbol.name));
             it != output_map_.end()) {
@@ -2332,7 +2351,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         feed.origins.size() == 1 && assign.guards.empty() && target->symbol) {
         const auto& facts = factsOf(*g_instance_facts, g_instance_frame->inst);
         const auto it = incoming.find(feed.origins.front().ff);
-        if (it != incoming.end() && !facts.drivers.contains(target->symbol) && !facts.opaque.contains(target->symbol))
+        if (it != incoming.end() && !facts.drivers.contains(target->symbol) && !facts.opaque.contains(target->symbol) &&
+            !g_extended->drivers.external.contains(target->symbol))
             edges[it->second].scalar_path = feed.scalar;
     }
     // Inspect the sampled expression before adding the assignment guards.
@@ -2850,6 +2870,17 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
         }
     } reset_facts;
 
+    if (g_extended) {
+        auto& inventory = g_extended->drivers;
+        for (const auto* top : compilation_.getRoot().topInstances)
+            if (top)
+                inventory.pending.push_back(top);
+        while (!inventory.pending.empty()) {
+            auto* inst = inventory.pending.back();
+            inventory.pending.pop_back();
+            instance_facts.emplace(inst, collectInstanceFacts(*inst, &inventory));
+        }
+    }
     // The elaborated tops only, as in FFClassifier::analyze().
     for (const auto* inst : compilation_.getRoot().topInstances) {
         if (!inst)

@@ -229,6 +229,32 @@ inspect u(clk_b,r);
                     self.assertEqual((hit["category"], hit["rule"]),
                                      ("VIOLATION", "Ac_cdc05") if lane == "0" else ("INFO", "Ac_cdc01"))
 
+    def test_hierarchical_writes_block_only_the_driven_inverter(self):
+        extra = """
+module invert(input x, output y);
+  wire w=~x;
+  assign y=w;
+endmodule
+module drive; assign top.TARGET.w=1'b0; endmodule
+"""
+        body = """
+logic qa, first;
+always_ff @(posedge clk_a) qa<=d;
+always_ff @(posedge clk_b) first<=qa;
+wire w, other;
+invert live(first,w), spare(e,other);
+always_ff @(posedge clk_b) q<=w;
+"""
+        for target in ("live", "spare"):
+            for writer in ("assign top.TARGET.w=1'b0;", "drive u();"):
+                for extended in (False, True):
+                    with self.subTest(target=target, writer=writer, extended=extended):
+                        rows = self.run_cdc(body + writer.replace("TARGET", target),
+                                            extra=extra.replace("TARGET", target), extended=extended)
+                        hit, = (r for r in rows if r["dest"] == "top.first")
+                        self.assertEqual((hit["category"], hit["sync_type"]),
+                                         ("VIOLATION", "none") if target == "live" else ("INFO", "two_ff"))
+
     def test_bus_alias_stage_count(self):
         # A register that only copies the bus is another stage, even after
         # a continuous assignment. Computing parity consumes the bus.

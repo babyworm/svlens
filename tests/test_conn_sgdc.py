@@ -71,6 +71,32 @@ class SgdcPaths(unittest.TestCase):
         self.assertEqual([i["type"] for i in missing], ["EXPECT_MISSING"])
         self.assertEqual(self.check("require_path" + pair.replace("u0", "p1"), rtl=chain), [])
 
+    def test_a_transformed_input_does_not_contest_the_output_wire(self):
+        for expr in ("~i", "i & 4'b0101", "i << 1", "{2{i[1:0]}}", "$signed(i)"):
+            width = 8 if expr == "$signed(i)" else 4
+            rtl = f"""
+module src(output wire [3:0] o); assign o='1; endmodule
+module mid(input wire [3:0] i,output wire [{width-1}:0] o); assign o={expr}; endmodule
+module rx(input wire [{width-1}:0] i); endmodule
+module top;
+  wire [3:0] x;
+  wire [{width-1}:0] m;
+  src u(x);
+  mid p(x,m);
+  rx r(m);
+endmodule
+"""
+            direct = " -from top.p.o -to top.r.i"
+            for command in ("require_path", "illegal_path"):
+                with self.subTest(expr=expr, command=command):
+                    issues = self.check(command + direct, rtl=rtl)
+                    self.assertEqual([i["type"] for i in issues],
+                                     [] if command == "require_path" else ["EXPECT_FORBIDDEN"])
+                    self.check(command + direct.replace("p.o", "u.o"), rtl=rtl, error="uncertain path")
+                    for contested in ("assign m[1]=x[0];", "assign m='0;", "mid p2(x,m);"):
+                        self.check(command + direct, rtl=rtl.replace("rx r(m);", contested + " rx r(m);"),
+                                   error="uncertain path", extra=("--no-check-drivers",))
+
     def test_uncertain_intermediate(self):
         middle = "module mid(input logic i,output logic o); assign o = ~i; endmodule\n"
         chain = middle + RTL.replace("wire x,w;", "wire x,w,m; mid p0(x,m);").replace("r0(x,y)", "r0(m,y)")

@@ -104,6 +104,31 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             if (!unique)
                 it->second.clear();
         }
+        // A transformed input can appear at the same sink as the
+        // requested output. Only set it aside when the output itself is
+        // the unique whole-wire driver. This never proves a path across
+        // the transformation.
+        auto inputDrivers = [&](const PortInfo& from) {
+            std::unordered_set<std::string> result;
+            const auto deps = graph.portDependencies.find(from.instancePath);
+            if (deps == graph.portDependencies.end())
+                return result;
+            const auto out = deps->second.outputs.find(from.portName);
+            if (out == deps->second.outputs.end())
+                return result;
+            for (const auto& [name, bit] : deps->second.inputBit) {
+                if (!PortDependencies::has(out->second, bit))
+                    continue;
+                const auto path = from.instancePath + "." + name;
+                const auto input = graph.pathBindings.find(path);
+                if (input == graph.pathBindings.end() || ports.at(path)->direction != ArgumentDirection::In)
+                    continue;
+                const auto src = driven.find(input->second);
+                if (src != driven.end() && !src->second.empty() && src->second != from.fullPath())
+                    result.insert(src->second);
+            }
+            return result;
+        };
         for (const auto& rule : paths_) {
             auto fail = [&](const std::string& why) {
                 throw std::runtime_error(fmt::format("--sgdc '{}': line {}: {}", sgdcFile_, rule.line, why));
@@ -118,6 +143,7 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
             };
             const auto* from = endpoint(rule.from, ArgumentDirection::Out);
             endpoint(rule.to, ArgumentDirection::In);
+            const auto upstream = inputDrivers(*from);
             const Connection* match = nullptr;
             auto uncertain = [&]() { fail("uncertain path " + rule.from + " -> " + rule.to); };
             std::unordered_set<std::string> seen;
@@ -155,8 +181,12 @@ std::vector<Issue> ExpectChecker::check(const ConnectionGraph& graph) const {
                         uncertain();
                     break;
                 }
+                const auto driver = driven.find(net);
+                const bool adjacent = driver != driven.end() && driver->second == rule.from;
                 const Connection* edge = nullptr;
                 for (const auto* candidate : it->second) {
+                    if (adjacent && upstream.contains(candidate->source.fullPath()))
+                        continue;
                     if (candidate->kind != ConnectionKind::Direct || candidate->narrowing || candidate->extendedFrom ||
                         !candidate->source.width || candidate->source.width != candidate->dest.width ||
                         (candidate->sourceBits && candidate->sourceBits->width() != candidate->source.width) ||

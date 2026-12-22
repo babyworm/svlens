@@ -366,6 +366,16 @@ def evaluate_conn(conn_report: dict, golden: dict | None = None) -> dict:
             endpoint_rows = [row for row in connections
                              if row.get("source") == reference["source"] and
                              row.get("dest") == reference["dest"]]
+            # A packed bus can supply both data and its selector. Require
+            # exactly one unranged influence in addition to the data range.
+            if reference.get("require_unranged_approximate"):
+                if len(endpoint_rows) != 2 or "source_bits" not in reference or "dest_bits" not in reference:
+                    return False
+                coarse = [row for row in endpoint_rows if row.get("kind") == "approximate"
+                          and "source_bits" not in row and "dest_bits" not in row]
+                if len(coarse) != 1:
+                    return False
+                endpoint_rows.remove(coarse[0])
             evidence_keys = tuple(key for key in ("kind", "source_bits", "dest_bits") if key in reference)
             if not any(all(row.get(key) == reference[key] for key in evidence_keys) for row in endpoint_rows):
                 return False

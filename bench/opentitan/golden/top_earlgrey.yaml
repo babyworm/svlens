@@ -227,6 +227,7 @@ known_connections:
     dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 60, high: 71}
     dest_bits: {low: 0, high: 11}
     evidence: rom_ctrl.sv:90-100,124,131,150,158,178; tlul_adapter_sram.sv:190; tlul_pkg.sv:71-83; rom_ctrl_mux.sv:63; rom_ctrl_scrambled_rom.sv:91
@@ -259,12 +260,15 @@ known_connections:
     source_bits: {low: 2, high: 11}
     dest_bits: {low: 0, high: 9}
     evidence: spi_device.sv:209-212,750; spi_fwmode.sv:54
+  # a_valid gates the address at tlul_adapter_sram.sv:190. Check the
+  # extra control row separately from the ranged address data.
   # TL address adapters preserve possible data influence, not an
   # unconditional direct wire.
   - source: top_earlgrey.u_rom_ctrl.u_rom_top.tl_win_o[106:0]
     dest: top_earlgrey.u_rom_ctrl.u_mux.bus_addr_i[11:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 60, high: 71}
     dest_bits: {low: 0, high: 11}
     evidence: rom_ctrl.sv:90-100,113-150; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
@@ -272,15 +276,18 @@ known_connections:
     dest: top_earlgrey.u_usbdev.u_memory_2p.a_addr_i[8:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 60, high: 68}
     dest_bits: {low: 0, high: 8}
     evidence: usbdev.sv:666-710,735; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
+  # csid also selects configopts at spi_host.sv:228-234.
   # These CSID paths are four-state structural may-flow. With NumCS=1 the
   # binary-valued output is constant zero, but an X/Z input can produce X.
   - source: top_earlgrey.u_spi_host0.u_reg.u_csid.q[31:0]
     dest: top_earlgrey.u_spi_host0.u_cmd_cdc.command_i[45:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 0, high: 0}
     dest_bits: {low: 45, high: 45}
     evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references
@@ -288,6 +295,7 @@ known_connections:
     dest: top_earlgrey.u_spi_host1.u_cmd_cdc.command_i[45:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 0, high: 0}
     dest_bits: {low: 45, high: 45}
     evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references

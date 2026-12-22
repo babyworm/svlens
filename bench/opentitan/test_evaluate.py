@@ -525,6 +525,17 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(evaluate_conn({"summary": {"connections_analyzed": 1},
                                         "connections": [wrong_kind]}, golden)["reference_paths_found"], 0)
 
+    def test_conn_reference_requires_both_data_and_control(self):
+        control = {"source": "u.packet", "dest": "r.addr", "kind": "approximate"}
+        data = dict(control, source_bits={"low": 1, "high": 4}, dest_bits={"low": 0, "high": 3})
+        golden = {"known_connections": [dict(data, exclusive=True, require_unranged_approximate=True)]}
+        for rows, want in (([control, data], 1), ([data], 0), ([control], 0),
+                           ([control, data, control], 0), ([data, data, control], 0),
+                           ([dict(control, kind="direct"), data], 0),
+                           ([control, dict(data, source_bits={"low": 0, "high": 3})], 0)):
+            report = {"summary": {"connections_analyzed": len(rows)}, "connections": rows}
+            self.assertEqual(evaluate_conn(report, golden)["reference_paths_found"], want)
+
     def test_conn_summary_must_match_emitted_connection_rows(self):
         with self.assertRaisesRegex(ValueError, "connection count mismatch"):
             evaluate_conn({"summary": {"connections_analyzed": 2},

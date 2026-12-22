@@ -1,4 +1,5 @@
 #include "clock_rules.h"
+#include "PackedOperands.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 
@@ -331,13 +332,13 @@ struct ClockRules {
             }
             return Driver{};
         }
-        const auto parts = positionalOperands(value);
-        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-            if (!*it || !(*it)->type)
+        const auto parts = svlens::inDeclarationOrder(value, positionalOperands(value));
+        for (const auto* part : std::views::reverse(parts)) {
+            if (!part || !part->type)
                 return Driver{};
-            const auto width = int((*it)->type->getBitWidth());
+            const auto width = int(part->type->getBitWidth());
             if (bit < width)
-                return bitDriver(**it, bit);
+                return bitDriver(*part, bit);
             bit -= width;
         }
         return Driver{bitPath(clockPath(value), bit)};

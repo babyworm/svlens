@@ -1,4 +1,5 @@
 #include "ConnectionExtractor.h"
+#include "PackedOperands.h"
 #include "StyleSyntaxScanner.h"
 
 #include <slang/ast/Expression.h>
@@ -502,7 +503,7 @@ const slang::ast::Symbol* wholeSignal(const slang::ast::Expression& expr) {
     return selected->left == declared.left && selected->right == declared.right ? selected->member : nullptr;
 }
 
-// Slang expands named pattern members in declaration order.
+// Raw operands in elaborator order. Indexed vectors need inDeclarationOrder.
 std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
     using namespace slang::ast;
     if (!expr.type->isIntegral())
@@ -1689,8 +1690,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         }
         if (const auto operands = packedParts(*current); !operands.empty()) {
             uint32_t childOffset = offset;
-            for (size_t i = operands.size(); i > 0; --i) {
-                const auto* operand = operands[i - 1];
+            for (const auto* operand : std::views::reverse(svlens::inDeclarationOrder(*current, operands))) {
                 if (!operand || !operand->type || !self(self, *operand, childOffset, parts, sourceSide))
                     return false;
                 childOffset += operand->type->getBitWidth();
@@ -2300,7 +2300,7 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
     const auto& value = expr.unwrapImplicitConversions();
     if (const auto parts = packedParts(value); !parts.empty()) {
         const auto before = bindings.size();
-        for (const auto* part : std::views::reverse(parts)) {
+        for (const auto* part : std::views::reverse(svlens::inDeclarationOrder(value, parts))) {
             if (!bindParts(*part, scopePath, port, offset, bindings)) {
                 bindings.resize(before);
                 return false;

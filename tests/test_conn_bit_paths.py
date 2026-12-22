@@ -159,6 +159,12 @@ def trace_cases():
     trace_paths("always_comb o=~i;", "0123")
     trace_paths("always_comb o=i;", "01")
 
+    trace_paths("assign o='{0:i[3],1:i[2],2:i[1],3:i[0]};", "3210")
+    trace_paths("assign o='{default:i[3],1:i[2]};", "3233")
+    trace_paths("wire [0:3] t; assign t='{0:i[3],1:i[2],2:i[1],3:i[0]}; assign o=~t;", "0123")
+    trace_paths("typedef struct packed {logic [1:0] hi,lo;} pair; pair v;"
+                " assign v='{hi:'{0:i[0],1:i[1]},lo:'{0:i[2],1:i[3]}}; assign o=~v;", "2301")
+    trace_paths("assign o='{i[0],i[1],i[2],i[3]};", "3210")
     inner = "module inner(input wire [3:0] a, output wire [3:0] z); assign z={a[2],a[0],a[3],a[1]}; endmodule"
     trace_paths("inner u(i,o);", "1302", extra=inner)
     trace_paths("wire [3:0] x; inner u(i,x); inner v(x,o);", "3210", extra=inner)
@@ -609,6 +615,7 @@ if __name__ == "__main__":
     port_cases()
     for mode in ("wire", "fields", "swap", "port_bits", "wire_init", "child_output", "ff_input", "ff_output"):
         masks(mode)
+    packed_input("'{0:x[3],1:x[2],2:x[1],3:x[0]}", ("3","2","1","0"), direct=range(4))
     packed_inversion_cases()
     conditional_input_cases()
     constant_choice_cases()

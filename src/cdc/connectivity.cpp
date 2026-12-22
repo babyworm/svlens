@@ -1,4 +1,5 @@
 #include "instance_members.h"
+#include "PackedOperands.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/ast_utils.h"
@@ -526,7 +527,7 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
     case EK::StructuredAssignmentPattern:
     case EK::ReplicatedAssignmentPattern:
     case EK::Concatenation: {
-        const auto operands = positionalOperands(expr);
+        const auto operands = svlens::inDeclarationOrder(expr, positionalOperands(expr));
         if (std::any_of(operands.begin(), operands.end(),
                         [](const auto* operand) { return !operand || widthOf(*operand) == kAllBits; }))
             break;
@@ -1205,7 +1206,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
     case EK::StructuredAssignmentPattern:
     case EK::ReplicatedAssignmentPattern:
     case EK::Concatenation: {
-        const auto operands = positionalOperands(expr);
+        const auto operands = svlens::inDeclarationOrder(expr, positionalOperands(expr));
         if (std::any_of(operands.begin(), operands.end(),
                         [](const auto* op) { return !op || widthOf(*op) == kAllBits; }))
             break;

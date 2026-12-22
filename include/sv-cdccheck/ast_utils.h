@@ -90,7 +90,7 @@ private:
     SubroutineReadsCacheData* saved_;
 };
 
-/// Elaboration puts named pattern elements in declaration order.
+/// Raw elaboration order. Indexed array patterns use increasing numeric indices.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
 
 /// Collect all referenced signal names from an expression (RHS of assignment).

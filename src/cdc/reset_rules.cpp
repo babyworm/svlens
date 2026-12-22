@@ -1,4 +1,5 @@
 #include "reset_rules.h"
+#include "PackedOperands.h"
 
 #include "instance_members.h"
 #include "slice_writers.h"
@@ -165,7 +166,7 @@ struct ResetGraph {
             const auto& type = target ? *target : *value.type;
             const auto* bundle = type.getCanonicalType().as_if<PackedStructType>();
             const auto& rhs = value.unwrapImplicitConversions();
-            const auto parts = positionalOperands(rhs);
+            const auto parts = svlens::inDeclarationOrder(rhs, positionalOperands(rhs));
             if (!bundle) {
                 // Preserve declared indices even for ascending packed ranges.
                 // Only scalar operands can independently drive reset pins here.

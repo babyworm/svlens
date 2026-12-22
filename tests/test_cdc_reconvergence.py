@@ -545,6 +545,21 @@ always_ff @(posedge clk_b) begin m<=EXPR; p<=m; q<=p; end
                                          ("CAUTION", "Ac_cdc02", "three_ff") if other == "clk_a"
                                          else ("VIOLATION", "Ac_cdc01", "none"))
 
+    def test_indexed_pattern_routes_in_declaration_order(self):
+        for packed in ("[3:0]", "[0:3]", "[7:4]", "[4:7]"):
+            low = min(int(packed[1]), int(packed[3]))
+            for extended in (False, True):
+                with self.subTest(packed=packed, extended=extended):
+                    rows = self.run_cdc(f"""
+logic a,b;
+always_ff @(posedge clk_a) begin a<=d; b<=e; end
+wire {packed} bus;
+assign bus='{{default:b, {low}:a}};
+always_ff @(posedge clk_b) begin q<=bus[{low}]; r<=bus[{low+3}]; end
+""", extended=extended)
+                    self.assertEqual([(c["source"], c["dest"]) for c in rows],
+                                     [("top.a", "top.q"), ("top.b", "top.r")])
+
     def test_shared_alias_preserves_each_consumers_bit_mapping(self):
         for extended in (False, True):
             for reverse in (False, True):

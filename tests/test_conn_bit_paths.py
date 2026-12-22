@@ -517,6 +517,41 @@ def dynamic_masks():
         assert ".after_ff." not in c["dest"], c
 
 
+def packed_input(expr, lanes, direct=()):
+    # Give each input lane a separate port, then check both the binding
+    # and the forwarded lanes across the child.
+    width = len(lanes)
+    report = run(f"""
+module bridge(input wire [{width-1}:0] i, output wire [{width-1}:0] o); assign o=i; endmodule
+module probe;
+    wire [4:0] x;
+    wire [{width-1}:0] y;
+    src u0(x[0]),u1(x[1]),u2(x[2]),u3(x[3]),u4(x[4]);
+    bridge p({expr},y);
+    {" ".join(f"tiny r{j}(y[{j}]);" for j in range(width))}
+endmodule""")
+    assert not report["issues"], report["issues"]
+    seen = []
+    for row in report["connections"]:
+        if not row["source"].startswith("probe.u"):
+            continue
+        assert row["source_bits"] == {"low": 0, "high": 0}, row
+        assert row["dest_bits"]["low"] == row["dest_bits"]["high"], row
+        seen.append((row["source"], row["dest"], row["dest_bits"]["low"], row["kind"]))
+    expected = []
+    for bit, sources in enumerate(lanes):
+        for src in sources:
+            kind = "direct" if bit in direct else "approximate"
+            expected.append((f"probe.u{src}.d", f"probe.p.i[{width-1}:0]", bit, kind))
+            expected.append((f"probe.u{src}.d", f"probe.r{bit}.d", 0, kind))
+    assert sorted(seen) == sorted(expected), (expr, seen, expected)
+
+
+def packed_inversion_cases():
+    packed_input("{~x[0],x[3],1'b1,x[1]}", ("1", "", "3", "0"), direct=(0, 2))
+    packed_input("{2{~x[3:2]}}", ("2", "3", "2", "3"))
+
+
 if __name__ == "__main__":
     trace_cases()
     transformed_inputs()
@@ -535,3 +570,4 @@ if __name__ == "__main__":
     port_cases()
     for mode in ("wire", "fields", "swap", "port_bits", "wire_init", "child_output", "ff_input", "ff_output"):
         masks(mode)
+    packed_inversion_cases()

@@ -2336,6 +2336,18 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         const auto right = wire.right + (wire.left >= wire.right ? -shift : shift);
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});
     };
+    if (&bindings == &rangeBindings_ && port.direction == ArgumentDirection::In &&
+        value.kind == ExpressionKind::UnaryOp) {
+        if (const auto operand = transformedOperand(value);
+            operand && operand->signal.type->getBitWidth() == value.type->getBitWidth()) {
+            const auto& signal = operand->signal;
+            if (auto wire = resolveWireRange(signal, scopePath, signal.type->getBitWidth())) {
+                add(*wire, offset, ConnectionKind::Approximate);
+                bindings.back().actual = &signal;
+                return true;
+            }
+        }
+    }
     if (auto wire = resolveWireRange(value, scopePath, value.type->getBitWidth())) {
         add(*wire, offset, ConnectionKind::Direct);
         return true;

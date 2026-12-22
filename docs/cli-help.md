@@ -548,17 +548,27 @@ accept these ids.
 (connections they drive, then onward) and their fan-in. Each hop is
 indented under the hop that reached it.
 
-When a trace reaches an input or inout of an instance, it continues only
-with the outputs that can depend on that port; the fan-in does the same in
-reverse. The dependence is coarse: each `assign`, each net or variable
-initializer and each whole `always` block (clocked or not) is one unit, and
-every signal the unit writes depends on every signal it reads. So an
-`always_comb` that writes `o_b1 = i_a` and `o_b2 = i_b` makes both outputs
-depend on both inputs, and a trace from `i_a` lists both; separate `assign`s
-or blocks keep them apart. Dependence passes through child instances, and
-through an inout the module also writes.
+At each instance, both directions follow possible dependencies between
+ports. When a bit mapping is complete, the trace intersects the active
+slice with it and forwards only the corresponding bits. This works across
+fixed slices, repeated or rearranged operands, constant masks and logical
+shifts, sign extension, inversion and nested instances with fixed pin
+bindings. A control can affect several disjoint result bits. For example,
+`sel ? 4'b0101 : 4'b1100` can change bits 3 and 0. The trace keeps both
+ranges. The JSON control edge stays unnumbered because the selector has
+no one-to-one correspondence with those output bits.
 
-svlens follows every output whose dependence it cannot work out:
+The positional analysis requires complete, nonoverlapping writes through
+supported assignments. It handles vectors up to 4,096 bits and visits up
+to 65,536 segments per output, with a separate design limit of 2^28
+segment visits. A cycle, incomplete mapping, bypassed write or exhausted
+budget discards the partial mapping. The trace then uses port dependencies.
+Each assignment, initializer or procedural block can relate every output
+it writes to every input it reads. This can retain extra candidates,
+especially for clocked blocks. Positional evidence never proves an SGDC
+identity path.
+
+svlens follows every output whose dependency it cannot resolve, including
 
 - one that reads a hierarchical or interface reference, calls a user
   function or task, or has a signal in its cone with no driver in the
@@ -649,7 +659,12 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
 - Default: progress lines, then `=== CDC Findings ===` with one line per
   VIOLATION (and per CAUTION with `--strict`), then the `=== CDC Summary ===`
   counts.
-- `-q` / `--quiet`: the same finding lines plus a one-line summary.
+- With `--strict`, the console groups a `Port_input` caution with open
+  `Port_unsync` violations for the same input slice and listed receivers.
+  Markdown also groups these records. Ambiguous matches and waived rows
+  stay separate. Each record keeps its ID, grade and contribution to the
+  exit count. JSON, HTML and waiver templates retain individual rows.
+- `-q` / `--quiet` keeps the individual finding lines and a one-line summary.
 - `--group-by-source` prints one line per source that contributes to
   the exit code, in JSON `source_groups` order. For example,
   `SOURCE top.cfg_q VIOLATION=8` groups eight crossings. With
@@ -695,7 +710,16 @@ How stages are counted:
   second flop that also reads another signal as data (`q <= {m, x}`) or
   uses the first stage to enable its own copy (`if (m) q <= m;`) cannot
   establish a second stage.
-- The capture flop may feed other flops besides stage 2. Counting goes on,
+- For an asynchronous scalar crossing, one isolated inverter between
+  stages 1 and 2 can also qualify. Both stages must load on every edge
+  without a reset, enable or explicit delay. Stage 1 must receive a plain
+  wire and feed only the second stage. The path may include ordinary wire
+  aliases and module connections. A second inverter, extra logic, a tap
+  or ambiguous driver prevents recognition. The rationale calls out
+  inverted polarity and interstage delay. Check polarity and available
+  metastability resolution time separately. This exception cannot prove
+  protocol equality or generate a stage-equality assertion.
+- For a direct pair the capture flop may feed other flops besides stage 2. Counting goes on,
   but the crossing becomes a VIOLATION with `Ac_cdc05` (data used before the
   synchronizer chain completes; only the second stage may fan out, and a
   first stage driving an output port is the same finding).

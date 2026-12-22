@@ -1,0 +1,67 @@
+"""Check observable lanes, including both trace directions through a child."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+
+
+class Lanes(unittest.TestCase):
+    def check(self, body, inputs, *, extra="", actual="x", count=4, uncertain=()):
+        # One scalar source and one scalar sink per bit avoid assumptions
+        # about how adjacent report ranges are merged.
+        expected = {(int(i), j) for j, word in enumerate(inputs.split()) for i in word}
+        rtl = f"""
+module driver(input wire clk,d,output logic q); always_ff @(posedge clk) q<=d; endmodule
+module load(input wire d); endmodule
+module stage(input wire [3:0] i{extra},output wire [3:0] o);
+{body}
+endmodule
+module top(input wire clk,input wire [{count-1}:0] d);
+wire [{count-1}:0] x;
+wire [3:0] y;
+""" + "".join(f"driver s{i}(clk,d[{i}],x[{i}]);\n" for i in range(count)) + (
+            f"stage b({actual},y);\n") + "".join(f"load r{j}(y[{j}]);\n" for j in range(4)) + "endmodule\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "design.sv").write_text(rtl)
+            cmd = [BINARY, "conn", "design.sv", "--top", "top", "--format", "json", "-o", "out"]
+            for direction, n in (("json", 1), ("out", count), ("in", 4)):
+                pairs = set()
+                for k in range(n):
+                    query = f"top.s{k}.q" if direction == "out" else f"top.r{k}.d"
+                    args = [] if direction == "json" else ["--trace", query]
+                    p = subprocess.run(cmd + args, cwd=root, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+                    if direction == "json":
+                        report = json.loads((root / "out/connect_report.json").read_text())
+                        for e in report["connections"]:
+                            s = re.fullmatch(r"top.s(\d+)\.q", e["source"])
+                            d = re.fullmatch(r"top.r(\d+)\.d", e["dest"])
+                            if s and d:
+                                pair = int(s[1]), int(d[1])
+                                pairs.add(pair)
+                                if pair[1] in uncertain:
+                                    self.assertEqual(e["kind"], "approximate", e)
+                    else:
+                        out, rev = p.stdout.split("=== Fan-In Trace:")
+                        if direction == "out":
+                            pairs.update((k, int(j)) for j in re.findall(r"-> top\.r(\d+)\.d\b", out))
+                        else:
+                            pairs.update((int(i), k) for i in re.findall(r"<- top\.s(\d+)\.q\b", rev))
+                with self.subTest(direction=direction):
+                    self.assertSetEqual(pairs, expected)
+
+    def test_carry_and_borrow(self):
+        for op in ("+", "-"):
+            with self.subTest(op=op):
+                self.check("assign o={i[3],i[2:1]" + op + "{1'b0,i[0]},i[0]};",
+                           "0 01 012 3", uncertain=(1, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

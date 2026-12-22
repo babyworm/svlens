@@ -1,12 +1,24 @@
 #pragma once
 
 #include <slang/ast/Expression.h>
+#include <slang/ast/expressions/OperatorExpressions.h>
 #include <slang/ast/types/Type.h>
 
 #include <ranges>
 #include <span>
 
 namespace svlens {
+
+// In a sized integer sum or difference, output j can read bits 0..j
+// of either elaborated operand. Extension is handled at each operand.
+inline bool hasCarryPrefix(const slang::ast::BinaryExpression& op) {
+    using slang::ast::BinaryOperator;
+    if ((op.op != BinaryOperator::Add && op.op != BinaryOperator::Subtract) || !op.type->isIntegral())
+        return false;
+    const auto width = op.type->getBitWidth();
+    return width && op.left().type->isIntegral() && op.right().type->isIntegral() &&
+           op.left().type->getBitWidth() == width && op.right().type->getBitWidth() == width;
+}
 
 // Slang expands indexed patterns in increasing index order. Only a
 // descending packed dimension needs reversing. Named fields and simple

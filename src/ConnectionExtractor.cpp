@@ -1522,6 +1522,17 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         bool selected = false;
         bool approximate = false;
         bool transformed = false;
+        bool computed = false;
+    };
+    auto resolved = [](const Part& part) {
+        using namespace slang::ast;
+        if (!part.expr)
+            return false;
+        const auto& value = part.expr->unwrapImplicitConversions();
+        const auto* ref = value.as_if<NamedValueExpression>();
+        return part.wire || isConstantOnly(&value) || value.kind == ExpressionKind::IntegerLiteral ||
+               value.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral ||
+               (ref && ref->symbol.kind == SymbolKind::Parameter);
     };
     bool widthChangingConversion = false;
     bool stateChangingConversion = false;
@@ -1534,6 +1545,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         bool selector = false;
     };
     std::vector<ControlDependency> controls;
+    size_t carryBudget = 4096;
     auto flatten = [&](auto&& self, const slang::ast::Expression& expr, uint32_t offset, std::vector<Part>& parts,
                        bool sourceSide) -> bool {
         using EK = slang::ast::ExpressionKind;
@@ -1664,6 +1676,35 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         }
         if (!current->type || current->type->getBitWidth() == 0)
             return false;
+        if (sourceSide && current->kind == EK::BinaryOp) {
+            const auto& op = current->as<slang::ast::BinaryExpression>();
+            const auto width = current->type->getBitWidth();
+            if (svlens::hasCarryPrefix(op) && width <= 64 && 2 * width * width <= carryBudget) {
+                // Keep prefixes bounded even for nested expressions. Publish
+                // neither operand unless all of its positions are known.
+                carryBudget -= 2 * width * width;
+                const size_t before = controls.size();
+                std::vector<Part> operands;
+                if (self(self, op.left(), 0, operands, true) && self(self, op.right(), 0, operands, true) &&
+                    controls.size() == before && std::ranges::all_of(operands, [&](const Part& p) {
+                        return !p.approximate && !p.computed && resolved(p);
+                    })) {
+                    for (auto part : operands) {
+                        if (!part.wire)
+                            continue;
+                        part.computed = true;
+                        part.selected = true;
+                        for (auto pos = part.offset; pos < width; ++pos) {
+                            part.offset = offset + pos;
+                            part.width = std::min(part.width, width - pos);
+                            parts.push_back(part);
+                        }
+                    }
+                    return true;
+                }
+                controls.resize(before);
+            }
+        }
         if (current->kind == EK::ConditionalOp) {
             if (!sourceSide)
                 return false;
@@ -1802,7 +1843,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
             }
             // Each transformed lane needs its driver, but never
             // establishes an identity copy for a required SGDC path.
-            const bool uncertain = approximate || source.approximate || target.approximate;
+            const bool uncertain = approximate || source.approximate || target.approximate || source.computed;
             bitFlowLinks_.push_back({*source.wire, *target.wire, low - source.offset, low - target.offset, high - low,
                                      uncertain || source.transformed, interesting, namedBaseSymbol(*source.expr),
                                      namedBaseSymbol(*target.expr),
@@ -1829,16 +1870,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
     // A partial list is useful for the report, but cannot exclude paths
     // in either trace direction. Every missing lane must be a known tie.
     if (recordTrace_ && targets.size() == 1 && targets.front().wire && !targets.front().approximate &&
-        controls.empty() && !mappedConditional && std::ranges::all_of(sources, [](const Part& part) {
-            using namespace slang::ast;
-            if (part.approximate || !part.expr)
-                return false;
-            const auto& value = part.expr->unwrapImplicitConversions();
-            const auto* ref = value.as_if<NamedValueExpression>();
-            return part.wire || isConstantOnly(&value) || value.kind == ExpressionKind::IntegerLiteral ||
-                   value.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral ||
-                   (ref && ref->symbol.kind == SymbolKind::Parameter);
-        }))
+        controls.empty() && !mappedConditional &&
+        std::ranges::all_of(sources, [&](const Part& part) { return !part.approximate && resolved(part); }))
         traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
     return emitted;
 }

@@ -1443,6 +1443,53 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         return false;
     }
 
+    // A mask proves a positional dependency, never signal identity or
+    // driver coverage. Keep unsupported expressions on the ordinary path.
+    if (!approximate && rhsWidth > 1 && rhs.kind == slang::ast::ExpressionKind::BinaryOp) {
+        using namespace slang::ast;
+        const auto& op = rhs.as<BinaryExpression>();
+        if (op.op == BinaryOperator::BinaryAnd || op.op == BinaryOperator::BinaryOr) {
+            auto constant = [](const Expression& expr) -> std::optional<slang::SVInt> {
+                const auto& raw = expr.unwrapImplicitConversions();
+                if (const auto* literal = raw.as_if<IntegerLiteral>())
+                    return literal->getValue();
+                const auto* value = expr.getConstant();
+                if (const auto* ref = raw.as_if<NamedValueExpression>();
+                    ref && ref->symbol.kind == SymbolKind::Parameter)
+                    value = &ref->symbol.as<ParameterSymbol>().getValue();
+                if (value && value->isInteger())
+                    return value->integer();
+                return std::nullopt;
+            };
+            const auto* data = &op.left();
+            auto bits = constant(op.right());
+            if (!bits) {
+                bits = constant(op.left());
+                data = &op.right();
+            }
+            if (bits && !bits->hasUnknown() && bits->getBitWidth() == rhsWidth && namedBaseSymbol(*data) &&
+                !hasNonIdentityConversion(*data) && !hasNonIdentityConversion(lhs)) {
+                const auto source = resolveWireRange(*data, scopePath, rhsWidth);
+                const auto dest = resolveWireRange(lhs, scopePath, lhsWidth);
+                if (source && dest) {
+                    const bool pass = op.op == BinaryOperator::BinaryAnd;
+                    for (uint32_t bit = 0; bit < rhsWidth;) {
+                        if (bool((*bits)[int32_t(bit)]) != pass) {
+                            ++bit;
+                            continue;
+                        }
+                        const auto first = bit++;
+                        while (bit < rhsWidth && bool((*bits)[int32_t(bit)]) == pass)
+                            ++bit;
+                        bitFlowLinks_.push_back({*source, *dest, first, first, bit - first, true, true,
+                                                 namedBaseSymbol(*data), namedBaseSymbol(lhs)});
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
     struct Part {
         std::optional<WireRange> wire;
         const slang::ast::Expression* expr = nullptr;

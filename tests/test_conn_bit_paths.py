@@ -246,6 +246,41 @@ def inverted_cases():
     assert not any(c["kind"] == "direct" or "source_bits" in c for c in logical["connections"])
 
 
+def binary_lanes(expr, lanes):
+    # Keep each source and sink independent even with ascending declarations.
+    for order in ("[3:0]", "[2:5]"):
+        report = run(f"""
+module route(input wire {order} i, output wire {order} o);
+    localparam logic [3:0] MASK = 4'b0110;
+    assign o={expr};
+endmodule
+module probe;
+    wire [3:0] a,y;
+    src u0(a[0]),u1(a[1]),u2(a[2]),u3(a[3]);
+    route p(a,y);
+    tiny r0(y[0]),r1(y[1]),r2(y[2]),r3(y[3]);
+endmodule""")
+        pairs = []
+        for row in report["connections"]:
+            if row["source"].startswith("probe.u") and row["dest"].startswith("probe.r"):
+                assert row["kind"] == "approximate", row
+                pairs.append((row["source"], row["dest"]))
+        expected = [(f"probe.u{s}.d", f"probe.r{d}.d") for d, s in enumerate(lanes) if s != "-"]
+        assert sorted(pairs) == sorted(expected), (expr, order, pairs, expected)
+        assert not report["issues"], report["issues"]
+
+
+def mask_cases():
+    for mask in range(16):
+        for op, pass_bit in (("&", 1), ("|", 0)):
+            expected = "".join(str(i) if ((mask >> i) & 1) == pass_bit else "-" for i in range(4))
+            binary_lanes(f"i {op} 4'b{mask:04b}", expected)
+            binary_lanes(f"4'b{mask:04b} {op} i", expected)
+    binary_lanes("i & MASK", "-12-")
+    for expr in ("i & 4'bx101", "i | 4'b01z1", "i & ~i", "i + 4'b0101"):
+        binary_lanes(expr, "----")
+
+
 def port_cases():
     low = {("u", i, i) for i in range(4)}
     swap = {("u", i, i + 4) for i in range(4)}
@@ -416,6 +451,7 @@ if __name__ == "__main__":
     transformed_inputs()
     extension_inputs()
     widened_cases()
+    mask_cases()
     inverted_cases()
     replication_cases()
     truncated_input_cases()

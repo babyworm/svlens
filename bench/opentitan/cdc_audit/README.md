@@ -1,7 +1,7 @@
 # OpenTitan CDC audit, 2026-12-22
 
 The pinned design is lowRISC OpenTitan ed044fc9760bdf9fc075d0015ba1db07fa075355
-(earlgrey_silver_release_v5). The reference checker is svlens 8703e08 in
+(earlgrey_silver_release_v5). The reference checker is svlens f45ad87 in
 Release mode. The default run uses no SDC. Use the filelist from the
 [parent benchmark](../README.md) and a current Release build.
 
@@ -26,23 +26,39 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The current pair contains 3,078 violations and 1,614 cautions before
-declarations, 524 and 1,477 after. Two earlier pairs remain available
-for replay. The original had 3,132 and 2,187 before, 540 and 2,049 after.
-Before filter pruning the counts were 3,108 and 1,615 before, 540 and
-1,477 after. Mixing reports fails. The summary records the profile.
+The audit accepts four matched report pairs. The summary records the
+profile. Mixing reports fails.
 
-A literal high input selects the registered value of `prim_filter` at
-line 48. It prevents a direct path through the bypass. This removed 27
+| Profile | VIOLATION | CAUTION | Declared VIOLATION | Declared CAUTION |
+| --- | ---: | ---: | ---: | ---: |
+| current | 2,860 | 1,614 | 521 | 1,477 |
+| before_projection | 3,078 | 1,614 | 524 | 1,477 |
+| before_filter | 3,108 | 1,615 | 540 | 1,477 |
+| original | 3,132 | 2,187 | 540 | 2,049 |
+
+The TL-UL integrity helpers in `tlul_pkg.sv` lines 145–166 read the whole
+bus for a reduction into an unused local. Only selected fields reach the
+return value.
+Tracking those fields excludes `a_ready` from the response payload and
+`d_ready` from the command payload. Relative to `before_projection`, 218
+violations disappeared before declarations and three after. No violations
+were added. The [six retired sample rows](retired_projection.tsv) retain
+their earlier UNKNOWN labels for replay. The current [sample](sample.tsv)
+retains 94 pairs from `before_projection`. Five of the six new pairs at
+ranks 95–100 merit review. For the timer to flash counter route, concurrent
+host arbitration and immediate program completion remain unproven.
+
+The earlier filter change excludes a direct bypass when a literal high
+input selects the register in `prim_filter` at line 48. This removed 27
 violations at the USB wake state FF while preserving all 27 corresponding
 captures in the filter. Three further violations and one caution came
 from the USB link filter. The [retired sample](retired.tsv) covers one
-blocked path. The next ranked endpoint is the Ibex fetch-enable flag,
+blocked path. The replacement was the Ibex fetch-enable flag,
 which feeds CPU sleep and can influence reset cause on low-power entry.
 
 ## What the sample measures
 
-Of 3,078 unsuppressed VIOLATION rows from 881 sources, **8 of 100 sampled
+Of 2,860 unsuppressed VIOLATION rows from 878 sources, **8 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
 for the fraction labelled FP is 4.1–15.0%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
@@ -52,11 +68,10 @@ known negative cases. The effect of human judgement is outside this interval.
   related functional clock pair. Half-cycle timing and scan modes remain open.
 * TP (1) is a confirmed structural dependency with a reproduced transfer
   failure. The original review overlooked the depth-two generate branch.
-  Of the 100 current labels, 97 are carried forward from the original review.
-* REVIEW (66) means a plausible data or control crossing that merits a check.
+* REVIEW (71) means a plausible data or control crossing that merits a check.
   This includes documented stability assumptions. A review is not a defect.
-* UNKNOWN (25) means an unresolved route, bit mapping or operating mode.
-  Assigning all unknowns to FP would give 33 of these 100. This is a sensitivity
+* UNKNOWN (20) means an unresolved route, bit mapping or operating mode.
+  Assigning all unknowns to FP would give 28 of these 100. This is a sensitivity
   check on the sample only.
 
 The unit is a row, so high fanout sources have proportionately more weight.
@@ -98,8 +113,8 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 3,078 and 3,045 violations, or 524
-and 491 with declarations. These deltas measure an RTL change. The
+The original and modified runs give 2,860 and 2,827 violations, or 521
+and 488 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
 ```sh
@@ -116,14 +131,14 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,554 violations and 137 cautions become INFO. The matched
-sample includes 59 REVIEW, 19 UNKNOWN and 6 FP rows. An assumption can
+DFT and reset. 2,339 violations and 137 cautions become INFO. The 85 matched
+sample violations include 64 REVIEW, 15 UNKNOWN and 6 FP rows. An assumption can
 therefore hide a useful review.
 
-All **524** residual violations are asynchronous Ac_cdc01 with no recognized
-synchronizer, from 231 sources. USB supplies 93, SPI device 82, system reset
+All **521** residual violations are asynchronous Ac_cdc01 with no recognized
+synchronizer, from 228 sources. USB supplies 93, SPI device 82, system reset
 83, pinmux 42, lifecycle 42 and SPI host 0 another 28. The largest destination
-is pinmux (123). Of 524, 499 have combinational hints, 240 mention conditional
+is pinmux (123). Of 521, 496 have combinational hints, 240 mention conditional
 wide capture and 168 involve independent destinations. Hints overlap.
 `residual.tsv` gives every pair, domain, IP and secondary hint.
 `summary.json` gives the full counts. `candidates.yaml.txt` groups existing
@@ -157,7 +172,7 @@ and 2 unclassified. The example leaves 1,477, changing only asynchronous
   control had 2,175 cautions. Set subtraction on endpoints adds exactly
   [these 12](added.tsv) and removes none. Eleven are pointers, so the
   current pointer total is 92 (63 write and 29 read). All 93 joins remain
-  open. Fourteen require bit mapping before any conclusion.
+  open. Twelve require bit mapping before any conclusion.
 * In 33 ADC paths, the synchronized channel condition and FIFO controls feed
   the pulse toggle at different depths (2 and 3). Check configuration
   stability and event spacing at prim_pulse_sync.sv lines 25–31.

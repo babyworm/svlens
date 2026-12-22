@@ -48,8 +48,10 @@ def load(path):
 def population(before_v, before_c, after_v, after_c):
     # The two report files must come from the same revision of the checker.
     counts = before_v, before_c, after_v, after_c
-    if counts == (3078, 1614, 524, 1477):
+    if counts == (2860, 1614, 521, 1477):
         return "current"
+    if counts == (3078, 1614, 524, 1477):
+        return "before_projection"
     if counts == (3108, 1615, 540, 1477):
         return "before_filter"
     if counts == (3132, 2187, 540, 2049):
@@ -61,8 +63,12 @@ def reviewed_sample(profile):
     rows = read_table("sample.tsv")
     if profile == "current":
         return rows
-    # Removing a disabled filter bypass retired one sampled pair. The next
-    # ranked endpoint entered at rank 100. Reconstruct the old order by hash.
+    # Each reduction filled the last ranks with the next eligible pairs.
+    # Undo packed field projection first, then the earlier filter change.
+    retired = read_table("retired_projection.tsv")
+    rows = sorted(rows[:-len(retired)] + retired, key=rank)
+    if profile == "before_projection":
+        return rows
     return sorted(rows[:-1] + read_table("retired.tsv"), key=rank)
 
 

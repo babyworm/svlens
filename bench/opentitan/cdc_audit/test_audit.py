@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 import audit
@@ -21,24 +22,40 @@ class Population(unittest.TestCase):
         self.assertIn("sd_en_o", hit["evidence"])
 
     def test_pinned_profiles_cannot_be_mixed(self):
-        self.assertEqual(audit.population(3078, 1614, 524, 1477), "current")
+        self.assertEqual(audit.population(2860, 1614, 521, 1477), "current")
+        self.assertEqual(audit.population(3078, 1614, 524, 1477), "before_projection")
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "before_filter")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
-        for counts in ((3108, 1615, 540, 2049), (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
+        for counts in ((2860, 1614, 524, 1477), (3078, 1614, 521, 1477), (3108, 1615, 540, 2049),
+                       (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
             with self.assertRaises(ValueError):
                 audit.population(*counts)
 
     def test_filter_changes_one_reviewed_sample_pair(self):
         original = audit.reviewed_sample("original")
-        current = audit.reviewed_sample("current")
+        filtered = audit.reviewed_sample("before_projection")
         self.assertEqual(original, audit.reviewed_sample("before_filter"))
-        for group in (original, current):
+        for group in (original, filtered):
             self.assertEqual(len(set(map(audit.key, group))), 100)
             self.assertEqual(group, sorted(group, key=audit.rank))
-        dropped, = set(map(audit.key, original)) - set(map(audit.key, current))
+        dropped, = set(map(audit.key, original)) - set(map(audit.key, filtered))
         self.assertTrue(dropped[1].endswith("u_usbdev_aon_wake.astate_q"))
-        added, = set(map(audit.key, current)) - set(map(audit.key, original))
+        added, = set(map(audit.key, filtered)) - set(map(audit.key, original))
         self.assertTrue(added[0].endswith("u_core.fetch_enable_q"))
+
+    def test_projection_replaces_six_unresolved_routes(self):
+        previous = audit.reviewed_sample("before_projection")
+        current = audit.reviewed_sample("current")
+        self.assertEqual(current, sorted(current, key=audit.rank))
+        self.assertEqual(Counter(r["verdict"] for r in current), dict(REVIEW=71, UNKNOWN=20, FP=8, TP=1))
+        pairs = set(map(audit.key, current))
+        self.assertEqual(len(pairs), 100)
+        removed = [r for r in previous if audit.key(r) not in pairs]
+        self.assertEqual(removed, audit.read_table("retired_projection.tsv"))
+        self.assertEqual([r["verdict"] for r in removed], ["UNKNOWN"] * 6)
+        self.assertEqual(current[:94], [r for r in previous if r not in removed])
+        self.assertEqual([r["dest"] for r in current[94:] if r["verdict"] == "UNKNOWN"],
+                         ["top_earlgrey.u_flash_ctrl.u_flash_ctrl_prog.cnt"])
 
     def test_duplicate_pairs_cannot_replace_distinct_crossings(self):
         row = dict(source="a", dest="b", category="VIOLATION")

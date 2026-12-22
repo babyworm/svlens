@@ -2338,31 +2338,72 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
     };
     const bool inputBinding = &bindings == &rangeBindings_ && port.direction == ArgumentDirection::In;
     if (const auto* mux = value.as_if<ConditionalExpression>(); inputBinding && mux) {
-        const auto width = value.type->getBitWidth();
+        const uint32_t resultWidth = value.type->getBitWidth();
         const auto* known = mux->knownSide();
-        if (!width || mux->conditions.size() != 1)
+        if (!resultWidth || resultWidth > 4096 || offset >= port.width || mux->conditions.size() != 1)
             return false;
+        const auto width = std::min(resultWidth, port.width - offset);
         const auto& select = *mux->conditions.front().expr;
         if (!known && (select.type->getBitWidth() != 1 || !resolveWireRange(select, scopePath, 1)))
             return false;
 
         // A branch is a possible source, never a mandatory driver or copy.
         const auto before = bindings.size();
+        std::vector<bool> changed(width);
+        uint32_t dataWidth = 0;
+        uint32_t shared = 0;
+        auto reject = [&] {
+            bindings.resize(before);
+            return false;
+        };
         for (const auto* arm : {&mux->left(), &mux->right()}) {
-            if ((known && arm != known) || isConstantOnly(arm))
+            if (known && arm != known)
                 continue;
-            auto wire = resolveWireRange(*arm, scopePath, width);
-            if (!wire || arm->type->getBitWidth() != width || hasNonIdentityConversion(*arm)) {
-                bindings.resize(before);
-                return false;
+            if (isConstantOnly(arm)) {
+                const auto& constant = *arm->getConstant();
+                if (!constant.isInteger() || constant.integer().hasUnknown() ||
+                    constant.integer().getBitWidth() != resultWidth)
+                    return reject();
+                for (uint32_t bit = 0; bit < width; ++bit)
+                    if (bool(constant.integer()[int32_t(bit)]))
+                        changed[bit].flip();
+                continue;
             }
+            const auto& raw = arm->unwrapImplicitConversions();
+            const auto cast = raw.kind == ExpressionKind::Call ? transformedOperand(raw) : std::nullopt;
+            const auto& signal = cast ? cast->signal : raw;
+            const uint32_t from = signal.type->getBitWidth();
+            if (!from || from > resultWidth || !signal.type->isIntegral() || hasNonIdentityConversion(signal) ||
+                signal.type->isFourState() != arm->type->isFourState() || arm->type->getBitWidth() != resultWidth)
+                return reject();
+            auto wire = resolveWireRange(signal, scopePath, from);
+            if (!wire)
+                return reject();
+
+            // Conditional operands share signedness. A signed operand paired
+            // with an unsigned one is zero extended before the port conversion.
+            const auto copied = std::min(from, width);
+            const auto used = raw.type->isSigned() && value.type->isSigned() ? width : copied;
+            const auto step = wire->left >= wire->right ? 1 : -1;
+            wire->left = wire->right + step * int64_t(copied - 1);
             if (bindings.size() != before) {
-                // Selecting the same lanes twice adds no control dependency.
-                const auto& first = bindings.back().wire;
-                if (wire->baseKey == first.baseKey && wire->left == first.left && wire->right == first.right)
-                    return true;
+                const auto& first = bindings[before].wire;
+                // The same right-aligned source slice in both branches
+                // contributes one data path and no selector dependence.
+                if (wire->baseKey == first.baseKey && wire->right == first.right) {
+                    shared = std::min(copied, bindings[before].width());
+                    if (wire->left == first.left && used == dataWidth)
+                        return true;
+                }
             }
-            add(*wire, offset, ConnectionKind::Approximate);
+            if (copied > shared) {
+                wire->right += step * int64_t(shared);
+                add(*wire, offset + shared, ConnectionKind::Approximate);
+            }
+            wire->right = wire->left;
+            for (uint32_t bit = copied; bit < used; ++bit)
+                add(*wire, offset + bit, ConnectionKind::Approximate);
+            dataWidth = std::max(used, dataWidth);
         }
         if (known)
             return true;
@@ -2372,21 +2413,12 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
             add({key, int64_t(count) - 1, 0}, offset + first, ConnectionKind::Approximate);
             bindings.back().selector = true;
         };
-        if (bindings.size() != before) {
-            control(0, width);
-            return true;
-        }
-        // Two constants contribute no data lanes. Only differing bits
-        // depend on the selector after expression sizing.
-        const auto* a = mux->left().getConstant();
-        const auto* b = mux->right().getConstant();
-        if (!a || !b || !a->isInteger() || !b->isInteger() || a->integer().hasUnknown() || b->integer().hasUnknown() ||
-            a->integer().getBitWidth() != width || b->integer().getBitWidth() != width)
-            return false;
-        const auto changed = a->integer() ^ b->integer();
+        // Above the data lanes, only unequal constant or padding bits
+        // can depend on the selector.
+        std::fill(changed.begin() + shared, changed.begin() + dataWidth, true);
         for (uint32_t bit = 0; bit < width;) {
             const auto first = bit;
-            while (bit < width && bool(changed[int32_t(bit)]))
+            while (bit < width && changed[bit])
                 ++bit;
             if (bit != first)
                 control(first, bit - first);
@@ -2738,8 +2770,8 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             for (const auto& ref : refs)
                 selectorTargets_.emplace_back(ref, WireRange{key, 0, 0});
         }
-        // Literal arms are often promoted from bit to logic. They need
-        // no signal projection, so validate the sized constants in bindParts.
+        // Validate each live mux arm in bindParts, including the promotion
+        // of constants and the low ordinals that survive a narrow port.
         const auto* mux = actual.as_if<slang::ast::ConditionalExpression>();
         const bool inputChoice = mux && pinfo.direction == slang::ast::ArgumentDirection::In &&
                                  portSym.kind == slang::ast::SymbolKind::Port && pinfo.width <= 4096 &&
@@ -2747,8 +2779,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (canBridge || inputChoice) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
+            const bool truncateMux = inputChoice && actual.type->getBitWidth() > pinfo.width;
             if ((repeated || mux || !packedParts(actual).empty() || !selectors.empty()) &&
-                actual.type->getBitWidth() == pinfo.width && bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
+                (actual.type->getBitWidth() == pinfo.width || truncateMux) &&
+                bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
                     hasKnownPadding(actual))
                     partialInputDrivers_.insert(pinfo.fullPath());

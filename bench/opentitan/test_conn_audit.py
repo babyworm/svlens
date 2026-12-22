@@ -25,6 +25,16 @@ def paths():
 
 
 class LaneChecks(unittest.TestCase):
+    def test_compacted_lanes_still_require_one_match_per_bit(self):
+        rows = list(paths())
+        compact = dict(rows[8], source_bits={"low": 0, "high": 31}, dest_bits={"low": 768, "high": 799})
+        rest = rows[:8] + rows[40:]
+        self.assertEqual(check_lanes(rest + [compact]), {"replicated": 800, "inverted": 8})
+        for changes in ([compact, rows[15]], [dict(compact, dest_bits={"low": 767, "high": 798})],
+                        [dict(compact, source_bits={"low": 31, "high": 0})]):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check_lanes(rest + changes)
+
     def test_checked_rows_and_unrelated_paths(self):
         self.assertEqual(check_lanes([*paths(), lane("other.q", "other.d", 0, 0)]),
                          {"replicated": 800, "inverted": 8})

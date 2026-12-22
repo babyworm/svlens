@@ -33,17 +33,21 @@ def check_lanes(rows):
         expected[core + ".sda_o", pinmux] = {(0, 32 + 2 * index)}
         expected[core + ".scl_o", pinmux] = {(0, 33 + 2 * index)}
 
-    # Require every singleton exactly once, without direct or coarse aliases.
+    # A run of adjacent ordinal pairs can occupy one report row.
     for row in rows:
         pair = row["source"], row["dest"]
         if pair not in expected:
             continue
         src, dst = row.get("source_bits", {}), row.get("dest_bits", {})
-        bits = src.get("low"), dst.get("low")
-        if (row["kind"] != "approximate" or bits != (src.get("high"), dst.get("high"))
-                or bits not in expected[pair]):
-            raise ValueError(f"unexpected or duplicate connection: {row}")
-        expected[pair].remove(bits)
+        if (row["kind"] != "approximate" or
+                any(type(r.get(k)) is not int for r in (src, dst) for k in ("low", "high")) or
+                src["high"] < src["low"] or src["high"] - src["low"] != dst["high"] - dst["low"]):
+            raise ValueError(f"invalid lane mapping: {row}")
+        for offset in range(src["high"] - src["low"] + 1):
+            bits = src["low"] + offset, dst["low"] + offset
+            if bits not in expected[pair]:
+                raise ValueError(f"unexpected or duplicate connection: {row}")
+            expected[pair].remove(bits)
     for pair, missing in expected.items():
         if missing:
             raise ValueError(f"missing {len(missing)} lanes for {pair}, including {min(missing)}")

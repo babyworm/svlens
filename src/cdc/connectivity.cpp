@@ -575,7 +575,9 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         logic = true;
         if (shiftInputs(op, want, [&](BitRange input, BitRange, bool) { feedingBits(op.left(), input, reads, logic); }))
             return;
-        if (!slang::ast::OpInfo::isBitwise(op.op))
+        if (svlens::hasCarryPrefix(op))
+            want.lo = 0;
+        else if (!slang::ast::OpInfo::isBitwise(op.op))
             break;
         feedingBits(op.left(), want, reads, logic);
         feedingBits(op.right(), want, reads, logic);
@@ -1102,7 +1104,8 @@ const slang::ast::Expression* maskedOperand(const slang::ast::BinaryExpression& 
 }
 
 // Carry a destination slice through each expression to the reads that
-// contribute to it. Arithmetic and reductions may mix all operand bits.
+// contribute to it. Carry and borrow mix only the prefix through the
+// requested slice. This is still a dependency, never a positional copy.
 using ReadSink = std::function<void(SignalBits, Projection)>;
 void routeReads(const slang::ast::Expression& expr, BitRange want, Projection via, const ReadSink& push) {
     using namespace slang::ast;
@@ -1193,7 +1196,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         }
         if (!OpInfo::isBitwise(op.op)) {
             via.positional = false;
-            want = {};
+            want = svlens::hasCarryPrefix(op) ? BitRange{0, want.hi} : BitRange{};
         }
         routeReads(op.left(), want, via, push);
         routeReads(op.right(), want, via, push);

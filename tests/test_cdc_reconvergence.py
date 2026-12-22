@@ -327,6 +327,17 @@ bridge p({actual},a4,m);
         self.assert_bridge_sources("assign o=en?i[1:0]:'z; assign o=i[3]?{i[0],i[2]}:'z;",
                                    ["0234", "0134"])
 
+    def test_carry_and_borrow_reach_higher_lanes_only(self):
+        for op in ("+", "-"):
+            self.assert_bridge_sources("assign o={i[3],i[2:1]" + op + "{1'b0,i[0]},i[0]};",
+                                       ["0", "01", "012", "3"])
+            self.assert_bridge_sources(f"assign o=i[1:0]{op}i[3:2];", ["02", "0123"])
+            self.assert_bridge_sources(f"assign o=i[2:1]{op}i[0];", ["01", "012"])
+            self.assert_bridge_sources(f"assign o=$signed(i[3:1]){op}$signed(i[0]);",
+                                       ["01", "012", "0123", "0123"])
+        # High bits of a divisor can affect even the lowest bit of a quotient.
+        self.assert_bridge_sources("assign o=i[1:0]/i[3:2];", ["0123", "0123"])
+
     def test_unknown_shift_and_reduction_keep_all_possible_drivers(self):
         for value in ("i >> sel", "i << 1'bx", "^i", "i + 1"):
             with self.subTest(value=value):

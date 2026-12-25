@@ -8,6 +8,15 @@ milestones freeze them.
 only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
+CDC classifies registers by clock and reset, follows data and control
+dependencies between them, and checks the clock relationship at each
+crossing. The default pass inspects synchronizer structure and checks
+payload hold and FIFO protocols on eligible paths. A hold result of
+`unproven` leaves stability open. `--extended-checks` adds structural
+clock, reset and setup rules. The port graph used by
+[`conn --trace`](../cli-help.md#--trace) can show a path through several
+registers without identifying the clock boundary.
+
 ## Top-level keys
 - `version` -- report format version, `"1.7"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
@@ -113,7 +122,9 @@ elaborated design before waiver application and gated-crossing filtering.
   when every sink resolves to the same unique FF with a known source domain.
   Supported routes include direct assignments/ports, simple one-bit inversions
   (including one unconditional `always_comb` assignment), and one fixed-selected
-  vector bit feeding a scalar reset port. A distinct FF driving that indexed
+  vector bit feeding a scalar reset port. Fixed, in-range `[i]`, `[i:i]`,
+  `[i +: 1]` and `[i -: 1]` select the same clock or reset bit.
+  A distinct FF driving that indexed
   output bit can also be identified without choosing a sibling bit's driver.
   Omission means the driver is
   unresolved or conflicting, not that the reset is safe.
@@ -803,6 +814,13 @@ or a waiver handled it.
   itself. They must start from the constants of a reset or, without one,
   from initial values that fit together. The start values of the two pointers
   of a FIFO are not compared.
+  A register driven only by one such counter and asynchronous controls
+  may load the reflected Gray bits in a fixed permutation, as in a lookup
+  table with reversed output bits. Outside reset each output must match
+  a distinct Gray bit of the current counter for every input. The verifier
+  then checks the reordered register for the same startup, reset, hold
+  and unit-step transitions, including wraparound. This does not establish
+  physical skew bounds or verify how the receiver decodes the word.
   A reset can change several bits at once. That is an asynchronous control,
   an input that is named like a reset or declared as one, or a register that
   depends on such inputs alone, like the last one of a reset synchronizer.
@@ -1062,9 +1080,18 @@ model or that is too large to search:
 - a port of the top module that stands for an expression, such as
   `input .word(data[7:0])`
 - an array index that can be out of range, if the value read there matters
-- tasks, functions that write an output argument or a signal of the module or
+- functions that write an output argument or a signal of the module or
   that keep a value from an earlier call, `while` and `repeat` loops, `break`,
   `continue` and `disable`
+- tasks outside a limited register update. A local call to an automatic module
+  task may contain one untimed, nonblocking assignment to a whole register.
+  The source can be another module signal for a task with no arguments, or a
+  single input argument with implicit conversions and integer-literal
+  `+`, `-`, `&`, `|` or `^` operations (up to eight levels in total).
+  The call site determines the gate and the actual data. A hierarchical call,
+  multiple writes or control flow inside the task may leave the receiver
+  undiscovered. Check that the requested crossing appears before interpreting
+  the absence of a violation.
 - an `always` block that waits for an `event`, an `always_ff` without a clock
   edge, and a register that an `initial` block writes after a delay
 - a division or remainder by anything but a constant power of two, a power of

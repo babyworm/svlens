@@ -22,6 +22,18 @@ from sample_connections import select_sample
 
 
 class EvaluateTests(unittest.TestCase):
+    def test_payload_hold_distinguishes_absent_paths_and_stability(self):
+        proof = {"rule": "Ac_cdc01", "sync_type": "none", "category": "INFO",
+                 "hold_check": {"status": "proven"}}
+        report = {"crossings": [
+            proof, {**proof, "sync_type": "mux_sync"}, {**proof, "declaration": {"id": "d"}},
+            {**proof, "category": "VIOLATION"}, {"hold_check": {"status": "violated"}},
+            {"hold_check": {"status": "unproven"}}, {"category": "INFO"},
+        ]}
+        self.assertEqual(evaluate_cdc(report, {})["payload_hold"],
+                         {"stable": 1, "no_path": 1, "other": 2, "violated": 1, "unproven": 1})
+        self.assertIsNone(evaluate_cdc({}, {})["payload_hold"])
+
     def test_connection_sample_audit_rejects_stale_or_contradicted_labels(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

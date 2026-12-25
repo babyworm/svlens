@@ -59,6 +59,7 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     result = {
         "total_violations": None, "total_cautions": None,
         "total_info": None, "total_waived": None,
+        "payload_hold": None,
         "known_expected": len(known), "known_found": None,
         "known_pair_coverage": None, "known_root_found": None,
         "known_root_pair_coverage": None, "root_labeled_crossings": None,
@@ -101,8 +102,22 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
             mux.get("selected_input") not in (0, 1) for mux in usage.get("conditional_muxes", []))
         for usage in reset_usage)
     crossings = cdc_report.get("crossings", [])
+    holds = {"stable": 0, "no_path": 0, "other": 0, "violated": 0, "unproven": 0}
+    result["payload_hold"] = holds
     for c in crossings:
         cat = c.get("category", "").upper()
+        if check := c.get("hold_check"):
+            status = check.get("status")
+            if status == "proven" and c.get("sync_type") == "mux_sync":
+                holds["stable"] += 1
+            elif (status == "proven" and cat == "INFO" and c.get("rule") == "Ac_cdc01"
+                  and c.get("sync_type") == "none" and not c.get("declaration")):
+                # The bit model ruled out the structural path itself.
+                holds["no_path"] += 1
+            elif status in ("violated", "unproven"):
+                holds[status] += 1
+            else:
+                holds["other"] += 1
         if cat == "VIOLATION":
             result["total_violations"] += 1
         elif cat == "CAUTION":
@@ -496,6 +511,15 @@ def generate_report(evals: list) -> str:
         lines.append(f"| {ev['name']} | {fmt(c['total_violations'])} | {fmt(c['total_cautions'])} | "
                      f"{fmt(c['total_info'])} | {references} | {guidance} | {reset_probe} | {pair_count} | "
                      f"{root_pair_count} | {fmt(c['root_labeled_crossings'])} |")
+    lines += ["", "## Payload Hold", "",
+              "Each row counts crossings with a hold check. A stable payload requires a proven mux transfer.",
+              "A ruled-out bit path needs no transfer. Unproven checks leave stability open.", "",
+              "| Target | Stable payload | No bit path | Violated | Unproven | Other |",
+              "|--------|---------------:|------------:|---------:|---------:|------:|"]
+    for ev in evals:
+        holds = ev["cdc"]["payload_hold"] or {}
+        cells = [fmt(holds.get(key)) for key in ("stable", "no_path", "violated", "unproven", "other")]
+        lines.append(f"| {ev['name']} | " + " | ".join(cells) + " |")
     lines += ["", "## Reset Mux Topology", "",
               "Counts are structural reset routes; `selected_input` marks an elaboration-time branch, not RDC safety.",
               "",

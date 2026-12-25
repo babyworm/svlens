@@ -24,9 +24,11 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
         if (conn.kind == ConnectionKind::Approximate)
             continue;
         if (!unpaired.empty()) {
-            unpaired.erase(conn.source.fullPath());
-            // Ranged drivers describe only the surviving lanes. A matching
-            // slice does not account for truncation at the input binding.
+            // Matching slices describe only the surviving lanes. They can
+            // hide extension at the driver or truncation at the load.
+            const auto src = unpaired.find(conn.source.fullPath());
+            if (src != unpaired.end() && (!conn.sourceBits || conn.narrowing || src->second.width <= conn.source.width))
+                unpaired.erase(src);
             const auto dst = unpaired.find(conn.dest.fullPath());
             if (dst != unpaired.end() && (!conn.destBits || conn.narrowing || dst->second.width <= conn.dest.width))
                 unpaired.erase(dst);

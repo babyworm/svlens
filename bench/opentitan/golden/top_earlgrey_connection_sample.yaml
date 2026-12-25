@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 3bb4493afbffcfb89f410eab42e65fe4535693bd2da2a6831ec968e3193716ea
+population_sha256: b9b07b7b19e7588961f32a6dc4191d4155e15b3279bfea39f4dd8b8fc86c696e
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -37,43 +37,71 @@ labels:
     verdict: confirmed
     evidence: tlul_pkg.sv:38-83; xbar_main.sv:509; top_earlgrey.sv:2099-2102,2691; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:95,20152-20158,22902
     note: TL a_data[24] is aggregate bit 1 d_ready + 21 a_user + 24 = 46 and feeds subregister wd bit 0
-  - id: 000ad65da9ee3f96
+  - id: 00007a8d2c67073d
     verdict: confirmed
-    evidence: ibex_top.sv:117-119,305-318,530,575,615-619,675, ibex_register_file_ff.sv:67-95, ibex_id_stage.sv:317-319,972, ibex_ex_block.sv:98-101, ibex_if_stage.sv:183,215,225, ibex_icache.sv:258,871-875, ibex_dummy_instr.sv:137
-    note: The dummy flag controls the x0 read mux on the register path to the jump target. Structural only. The fixed dummy opcode does not establish simultaneous JALR execution.
-  - id: 001be28be191dd33
+    evidence: top_earlgrey.sv:1854, adc_ctrl.sv:77, tlul_cmd_intg_chk.sv:19-32, adc_ctrl_reg_top.sv:50-52,85-102,3033-3038,3141,3455, prim_subreg.sv:17,36-37
+    note: >-
+      On a valid ADC_INTR_STATUS write with no other error, either checker flag sets
+      the live intg_err via a reduction OR. reg_error suppresses the write at address
+      hit 30. The path to the arbiter bypasses the sticky alert register.
+  - id: 000098f2913ca8d3
     verdict: confirmed
-    evidence: top_earlgrey.sv:34,760,765,777,2619, ibex_controller.sv:394,527-531, ibex_id_stage.sv:571, ibex_core.sv:445,518, ibex_if_stage.sv:214, ibex_icache.sv:258-260,871-875, rv_core_ibex.sv:223,290,298-312, tlul_adapter_host.sv:97,104-105, xbar_main.sv:458,708-717, tlul_socket_1n.sv:73-85,209-216
-    note: Structural only. The address mux feeds the instruction bus through zero-depth FIFOs. BranchPredictor is disabled, so the source remains low in this build.
-  - id: 0020789ae0cfe1c4
+    evidence: top_earlgrey.sv:1510, usbdev.sv:728, usbdev_reg_top.sv:133-150,4961-4966,6085,6098,6122,6632, usbdev_reg_pkg.sv:642,666
+    note: >-
+      For ISO at address hit 23, USBDEV_PERMIT[23] is 0011. Missing either of
+      be_o bits 0 and 1 sets wr_err and blocks iso_iso_9_we. Only these two
+      byte enables contribute through the selected permit term. The row is unranged.
+  - id: 0001c2c4faa83dc6
     verdict: confirmed
-    evidence: ibex_cs_registers.sv:278,435-449,729-745,1222-1229,1250-1262
-    note: The counter may affect the combinational CSR SET/CLEAR write-data port even when mcycle write-enable is low
-  - id: 00228a394111086a
+    evidence: top_earlgrey.sv:1876, pwm.sv:29-36, tlul_cmd_intg_chk.sv:19-32, pwm_reg_top.sv:50-52,81-98,879-884,1871,1984, prim_subreg.sv:17,36-37
+    note: >-
+      A valid PWM_PARAM_2 write at address hit 6 is suppressed when either checker
+      flag asserts the transactional intg_err. The live reg_error reaches phase_delay_2
+      through the subregister write enable.
+  - id: 0002aebb58d0f7ba
     verdict: confirmed
-    evidence: top_earlgrey/ip/pinmux/rtl/autogen/pinmux_reg_top.sv:7513,7527, pinmux.sv:90-95,200-210,328-336
-    note: The output selector controls out_core_i[36] while awake.
-  - id: 0028e0b474ee8662
+    evidence: top_earlgrey.sv:1300, spi_host.sv:58-68, spi_host_reg_top.sv:133-150,294-299,1676,1695, prim_subreg.sv:17,36-37
+    note: >-
+      Structural only. reg_re feeds addrmiss, reg_error and intr_state_error_we at the arbiter.
+      reg_we low blocks the write and reg_we high masks reg_re in the OR. An unknown reg_we
+      also leaves the result independent of reg_re. This is a false positive for value influence.
+  - id: 000335a55aff42ce
     verdict: confirmed
-    evidence: ibex_core.sv:428,501, ibex_decoder.sv:127,136,765-774, ibex_id_stage.sv:339,385,644, ibex_alu.sv:73-90, ibex_load_store_unit.sv:107-108,172-178,485, rv_core_ibex.sv:233,329
-    note: Instruction bit 7 sets the low S-immediate bit. Byte store address offsets select different write-data rotations.
+    evidence: top_earlgrey.sv:1224, spi_device.sv:958-972, spi_device_reg_top.sv:133-150,1631-1636,12668,12708-12714,12775
+    note: >-
+      we_o drives reg_we. On an INTR_ENABLE address hit with all byte lanes enabled
+      and no integrity error, intr_enable_rxlvl_we follows reg_we.
   - id: 0000184e8b06eb11
     verdict: confirmed
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886
     note: The scan-mode reset mux makes u_0_sys.q_o a possible, not unconditional, source of the entropy-source FIFO reset
-  - id: 0000f82ad3e8dc07
+  - id: 00001d242583f350
     verdict: confirmed
-    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:516-537; top_earlgrey.sv:1280-1295; spi_host.sv:419
-    note: The SPI-host reset crosses a runtime scan mux before the status synchronizer reset input
-  - id: 00010ebfb6e91823
+    evidence: otbn_rf_base.sv:86-90,105-106,129,164-178, prim_secded_39_32_dec.sv:17-23,59-62, otbn_core.sv:249-254,291,406, otbn_controller.sv:223-224,322-331, otbn.sv:109-115,443-452,720-725, prim_intr_hw.sv:32-37, otbn_reg_pkg.sv:52-55,130-135
+    note: >-
+      Both stack bits 3 and 4 feed the read integrity check when the stack is selected.
+      A read error contributes to fatal_reg and hence done. With no other event and
+      interrupt state clear, done drives intr_state.d at bit 58 and intr_state.de at
+      bit 57. This is a shared control path. An error-free stack read need not trigger it.
+  - id: 0000321ff59d282e
     verdict: confirmed
-    evidence: tlul_pkg.sv:71-83, ibex_core.sv:551,667,677,721, ibex_multdiv_fast.sv:438-440, ibex_alu.sv:73-90, ibex_load_store_unit.sv:107,481-484, tlul_adapter_host.sv:88-105, rv_core_ibex.sv:82-83,327-367, xbar_main.sv:473,779-792, tlul_socket_1n.sv:130-141,183-192
-    note: The shared ALU can negate B. Changing B from zero to 1, 2 or 4 affects the high address bits broadcast on tl_h_i[89:87]. The address can change while a_valid is low.
-  - id: 0001a275b8c6601b
+    evidence: otbn_rf_bignum.sv:53-63,95-111, prim_secded_39_32_dec.sv:17-23,59-62, otbn_core.sv:249-254,305,438, otbn_controller.sv:223-224,322-331, otbn.sv:443-452,482-483,720-725, otbn_reg_pkg.sv:61-65,130-135
+    note: >-
+      Bit 210 is bit 15 of read word 5 (5 times 39 + 15). Its enabled read checker
+      can raise fatal_reg and done. Packed bit 54 is bad_data_addr.de, the shared
+      update enable driven by done. The address-error value itself occupies bit 55.
+  - id: 00005575903c3f0c
     verdict: confirmed
-    evidence: ibex_top.sv:117-124,524-567,615-618, ibex_pkg.sv:15-20,323-337, ibex_decoder.sv:683-686, ibex_id_stage.sv:314-329, ibex_ex_block.sv:94-101, ibex_if_stage.sv:181-183,215,225, ibex_icache.sv:258,871-875
-    note: Buffer 555 carries instr_addr_o[5]. A jump offset of 16 can carry PC bit 4 into bit 5.
-  - id: 000221e2e43c6262
+    evidence: top_pkg.sv:8-15, tlul_pkg.sv:40-55,71-83, xbar_peri.sv:66,216, top_earlgrey.sv:592,1876-1883,2749-2751, pwm.sv:29-36, pwm_reg_top.sv:75-98,1673-1678,1883,2071, tlul_adapter_reg.sv:53-59,112,127, prim_subreg.sv:17,36-37
+    note: >-
+      Bit 106 is a_valid, the most significant bit in the 107-bit request.
+      On a ready, error-free write targeting BLINK_PARAM_2, a_valid enables
+      a_ack, wr_req and reg_we, reaching the y_2 write arbiter at address hit 18.
+  - id: 00008108443aaaef
     verdict: confirmed
-    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
-    note: The Domain0 system reset is a possible branch of the scan mux feeding the PLIC subregister reset
+    evidence: prim_generic_flash_bank.sv:47,203-204,403-421,442-444, prim_generic_flash.sv:61-91, flash_phy.sv:96-97,228-231,266-273, flash_phy_core.sv:276-282,412, prim_secded_hamming_72_64_dec.sv:16-23,91-93, flash_phy_rd.sv:349-359,367-378,418,512-514,567-577, top_earlgrey.sv:1049,2074, top_earlgrey/ip/flash_ctrl/rtl/autogen/flash_ctrl.sv:384-408,557-571,588-595,808-809, flash_ctrl_rd.sv:79-84,109, prim_fifo_sync.sv:11-13,151-162
+    note: >-
+      This is a conditional error-fill path. Select bank 1, information type 0,
+      ECC enabled, error reporting enabled, and a forwarded read to the empty pass-through
+      FIFO. With only check bit 64 set, the low word is zero. Toggling any data bit 1
+      through 32 raises the double-error flag and fills all 32 bits with ones.

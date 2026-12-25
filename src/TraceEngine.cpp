@@ -47,6 +47,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     std::vector<std::vector<size_t>> children;
     std::vector<size_t> roots;
     std::unordered_set<std::string> visited;
+    std::unordered_set<std::string> expanded;
     struct Step {
         const PortInfo* reached; // far end of the hop, inside the next instance
         int depth;
@@ -54,11 +55,14 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     };
     std::queue<Step> frontier;
     auto addRange = [&](const Connection& conn, int depth, std::optional<size_t> parent,
-                        std::optional<BitRange> allowed, std::optional<BitRange> selected) {
+                        std::optional<BitRange> allowed, std::optional<BitRange> selected,
+                        std::optional<int64_t> selector = {}) {
         auto near = bits(conn, fanOut);
         auto far = bits(conn, !fanOut);
         if (selected)
             (fanOut ? far : near) = *selected;
+        if (selector)
+            (fanOut ? near : far) = BitRange{*selector, *selector};
         // A pair of ordinal ranges records corresponding positions even
         // when the value is transformed. A coarse edge has no such proof.
         if (allowed && (near.high < allowed->low || near.low > allowed->high))
@@ -76,9 +80,11 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
             return;
         hops.push_back({conn, depth});
         auto& clipped = hops.back().connection;
-        if (selected)
+        if (selected) {
             clipped.destBits = *selected;
-        else if (near.width() < bits(conn, fanOut).width()) {
+            if (selector)
+                clipped.sourceBits = BitRange{*selector, *selector};
+        } else if (near.width() < bits(conn, fanOut).width()) {
             clipped.sourceBits = fanOut ? near : far;
             clipped.destBits = fanOut ? far : near;
         }
@@ -92,8 +98,9 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !graph_.selectorBits.empty()) {
             const auto it = graph_.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
             if (it != graph_.selectorBits.end()) {
-                for (auto slice : it->second)
-                    addRange(conn, depth, parent, allowed, slice);
+                for (const auto& [selector, ranges] : it->second)
+                    for (auto slice : ranges)
+                        addRange(conn, depth, parent, allowed, slice, selector);
                 return;
             }
         }
@@ -109,6 +116,11 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         frontier.pop();
         if (depth > maxDepth)
             continue;
+        // Multiple edges can reach the same slice. BFS reaches it first
+        // with the most depth left. Keep all incoming edges but expand once.
+        const auto active = bits(hops[hop].connection, !fanOut);
+        if (!expanded.insert(fmt::format("{}[{}:{}]", reached->fullPath(), active.high, active.low)).second)
+            continue;
         auto it = index.find(reached->instancePath);
         if (it == index.end())
             continue;
@@ -122,7 +134,6 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
                 add(*conn, depth, hop);
             continue;
         }
-        const auto active = bits(hops[hop].connection, !fanOut);
         const auto& known = deps->second;
         const auto reachedBit = fanOut ? known.inputBit.find(reached->portName) : known.inputBit.end();
         const auto reachedOut = fanOut ? known.outputs.end() : known.outputs.find(reached->portName);
@@ -147,6 +158,20 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
                             add(*conn, depth, hop, BitRange{to.low + low - from.low, to.low + high - from.low});
                     }
                     continue;
+                }
+                if (const auto windows = known.windows.find(out->first);
+                    windows != known.windows.end() && !known.copies.contains(out->first)) {
+                    const auto bound = windows->second.find(bit->second);
+                    if (bound != windows->second.end()) {
+                        const auto& [input, aligned] = bound->second;
+                        if (fanOut || aligned) {
+                            const BitRange overlap{std::max(active.low, input.low), std::min(active.high, input.high)};
+                            if (overlap.low <= overlap.high)
+                                add(*conn, depth, hop, aligned ? std::optional(overlap) : std::nullopt);
+                        } else
+                            add(*conn, depth, hop, input);
+                        continue;
+                    }
                 }
             }
             const auto copy = known.copies.find(fanOut ? conn->source.portName : reached->portName);

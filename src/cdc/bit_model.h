@@ -18,6 +18,7 @@
 namespace slang::ast {
 class Compilation;
 class Expression;
+class Statement;
 class ProceduralBlockSymbol;
 class ValueSymbol;
 } // namespace slang::ast
@@ -81,6 +82,14 @@ public:
     BitModel& operator=(const BitModel&) = delete;
 
     BitGraph graph;
+
+    // Evaluate a combinational expression with explicit signal bindings.
+    // With a validated blocking body, expr names its sole result variable.
+    // This never resolves through a driver or indexes the surrounding design.
+    // Unbound signals, unsupported expressions and unknown values give no result.
+    using Bindings = std::unordered_map<const slang::ast::Expression*, Word>;
+    static Word expression(slang::ast::Compilation& compilation, BitGraph& graph, const slang::ast::Expression& expr,
+                           const Bindings& bindings, const slang::ast::Statement* body = nullptr);
 
     /// What an Opaque leaf says about a bit that nothing drives, or an unknown module, and about one
     /// that only clocked blocks drive, but several of them. No logic leads to the last kind.

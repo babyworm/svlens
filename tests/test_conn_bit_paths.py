@@ -1,10 +1,10 @@
 """Compare reported bits with the RTL's source positions, independent of row merging."""
 import json
 import re
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 BINARY = Path(sys.argv[1]).resolve()
 PRELUDE = """typedef struct packed {logic [3:0] hi, lo;} pair_t;
@@ -19,7 +19,7 @@ def run(design, *options):
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "test.sv").write_text(PRELUDE + design)
         p = subprocess.run([BINARY, "conn", "test.sv", "--top", "probe", "--format", "json",
-                            "-o", "out", "-q", *options], cwd=tmp, capture_output=True, text=True)
+                            "-o", "out", "-q", *options], cwd=tmp, capture_output=True, text=True, check=False)
         assert p.returncode != 255, p.stderr
         report = json.loads(Path(tmp, "out/connect_report.json").read_text())
         assert p.returncode == min(254, len(report["issues"])), p.stderr
@@ -135,7 +135,7 @@ endmodule
             for k in range(count):
                 port = f"probe.u{k}.d" if fanout else f"probe.r{k}.d"
                 p = subprocess.run([BINARY, "conn", "test.sv", "--top", "probe", "--trace", port,
-                                    "--format", "json", "-o", "out"], cwd=tmp, capture_output=True, text=True)
+                                    "--format", "json", "-o", "out"], cwd=tmp, capture_output=True, text=True, check=False)
                 assert 0 <= p.returncode < 255, p.stderr
                 if fanout:
                     forward.update((k, int(v)) for v in re.findall(r"-> probe\.r(\d+)\.d ", p.stdout))
@@ -194,6 +194,8 @@ def trace_cases():
     trace_paths("assign o={i[2:3],i[0:1]};", "2301", inputs="[0:3]")
     trace_paths("always_comb begin o[1:0]=i[3:2]; o[3:2]=i[1:0]; end", "2301")
     trace_paths("always_comb o=~i;", "0123")
+    trace_paths("always_comb o=i^(i>>1);", ("01", "12", "23", "3"), computed=True)
+    trace_paths("always_comb o=(i+4'd1)&4'b0101;", ("0", ".", "012", "."), computed=True)
     trace_paths("always_comb o=i;", "01")
 
     # Truncation drops high addend bits. A sign cast cannot turn a
@@ -209,6 +211,15 @@ def trace_cases():
     trace_paths("wire [0:3] t; assign t='{0:i[3],1:i[2],2:i[1],3:i[0]}; assign o=~t;", "0123")
     trace_paths("typedef struct packed {logic [1:0] hi,lo;} pair; pair v;"
                 " assign v='{hi:'{0:i[0],1:i[1]},lo:'{0:i[2],1:i[3]}}; assign o=~v;", "2301")
+    # A FIFO mask controls readiness independently of its payload.
+    word = "typedef struct packed {logic [1:0] data, mask;} word_t;"
+    trace_paths("assign o=~&i.mask;", ("01",), inputs="word_t", extra=word, computed=True)
+    trace_paths("assign o={^i.data,~&i.mask};", ("01", "23"), inputs="word_t", extra=word, computed=True)
+    trace_paths("always_comb begin o=1'b0; if (~&i.mask) o=i.data[0]; end",
+                ("012",), inputs="word_t", extra=word, computed=True)
+    # An unknown choice must not silently discard either field.
+    for unknown in ("1'bx", "1'bz"):
+        trace_paths(f"assign o={unknown} ? ^i.data : ^i.mask;", ("0123",), inputs="word_t", extra=word, computed=True)
     trace_paths("assign o='{i[0],i[1],i[2],i[3]};", "3210")
     trace_paths("assign o=i;", "3..3", actual="a[3]?4'b0101:4'b1100")
     trace_paths("assign o=i;", ("0", "123"), inputs="[1:0]", actual="{a[3]?a[2]:a[1],a[0]}")
@@ -413,7 +424,14 @@ def shift_cases():
         right = "".join(str(bit + amount) if bit + amount < 4 else "-" for bit in range(4))
         binary_lanes(f"i << {amount}", left)
         binary_lanes(f"i >> {amount}", right)
-    for expr in ("i << i", "i >> 2'bx1", "i << 2'b1z", "1 << i"):
+    # Check all 16 input assignments, including a shift amount that
+    # shares its bits with the data being shifted.
+    for expr, shift in (("i << i", lambda i: i << i), ("1 << i", lambda i: 1 << i)):
+        lanes = [[bit for bit in range(4)
+                  if any((shift(x) ^ shift(x ^ (1 << bit))) & (1 << out) for x in range(16))]
+                 for out in range(4)]
+        binary_lanes(expr, lanes)
+    for expr in ("i >> 2'bx1", "i << 2'b1z"):
         binary_lanes(expr, "----")
 
 

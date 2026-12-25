@@ -790,13 +790,16 @@ static std::optional<SelectedElementPath> selectedIntegralElementPath(const slan
             selected = &conversion.operand();
         }
     }
-    if (selected->kind != EK::ElementSelect || !selected->type || !selected->type->isIntegral())
+    if (!selected->type || !selected->type->isIntegral())
         return std::nullopt;
-    const auto& select = selected->as<slang::ast::ElementSelectExpression>();
-    const auto index = selectedIndices(select, select.value());
+    const bool singleBitPart = selected->kind == EK::RangeSelect && selected->type->getBitWidth() == 1;
+    if (selected->kind != EK::ElementSelect && !singleBitPart)
+        return std::nullopt;
+    const auto& value = selectedBase(*selected);
+    const auto index = selectedIndices(*selected, value);
     if (!index)
         return std::nullopt;
-    auto base = extractSignalPathFromExpr(select.value(), scope_path);
+    auto base = extractSignalPathFromExpr(value, scope_path);
     if (base.empty())
         return std::nullopt;
     auto bit = base + "[" + std::to_string(index->left) + "]";

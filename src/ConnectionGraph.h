@@ -168,6 +168,14 @@ struct PortDependencies {
         BitRange input, output;
     };
     std::unordered_map<std::string, std::vector<Route>> routes;
+    // A necessary input interval, even when the other inputs have no
+    // positional mapping. Aligned means only like-numbered bits can interact.
+    struct Window {
+        BitRange bits;
+        bool aligned;
+    };
+    using Windows = std::unordered_map<size_t, Window>;
+    std::unordered_map<std::string, Windows> windows;
     std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
     std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
     // An output that is absent is unknown: it may depend on any input.
@@ -204,8 +212,10 @@ struct ConnectionGraph {
     std::unordered_map<std::string, std::string> pathBindings;
     // Directed whole-signal assignments. Empty means multiple or opaque writers.
     std::unordered_map<std::string, std::string> pathAssignments;
-    // Trace-only destination ranges of non-positional control edges.
-    std::map<std::pair<std::string, std::string>, std::vector<BitRange>> selectorBits;
+    // A selector bit controls a set of destination ranges, without
+    // positional correspondence. An absent bit means the full input.
+    using SelectorTargets = std::map<std::optional<int64_t>, std::vector<BitRange>>;
+    std::map<std::pair<std::string, std::string>, SelectorTargets> selectorBits;
     // Keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
     std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits

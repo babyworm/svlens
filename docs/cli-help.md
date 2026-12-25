@@ -555,9 +555,24 @@ accept these ids.
 
 ### --trace
 
-`--trace <glob>` prints, on stdout, the fan-out of the matching ports
-(connections they drive, then onward) and their fan-in. Each hop is
-indented under the hop that reached it.
+`--trace <glob>` queries the same graph that produces the connection
+report. It prints fan-out and fan-in on stdout, with each hop indented
+under its parent. The report lists individual port connections. A trace
+can continue through an instance, including a register whose input can
+affect its output on a later cycle. This leaves the report and rule
+results unchanged. A trace alone cannot establish CDC safety.
+
+To run both analyses on one elaboration, use `svlens all`. For example,
+
+```sh
+svlens all -f rtl/filelist.f --top soc_top --conn-trace "*.u_cpu.o_addr" \
+  --conn-format json --cdc-format json --cdc-extended-checks -o reports
+```
+
+The connection view groups likely clock and reset ports by name with
+`--check-clock-reset`. The [CDC analysis](schema/cdc_report.md) follows
+clock sources and reset connections to registers and checks crossings
+on a separate register graph.
 
 At each instance, both directions follow possible dependencies between
 ports. When a bit mapping is complete, the trace intersects the active
@@ -574,10 +589,14 @@ supported assignments. It handles vectors up to 4,096 bits and visits up
 to 65,536 segments per output, with a separate design limit of 2^28
 segment visits. A cycle, incomplete mapping, bypassed write or exhausted
 budget discards the partial mapping. The trace then uses port dependencies.
-Each assignment, initializer or procedural block can relate every output
-it writes to every input it reads. This can retain extra candidates,
-especially for clocked blocks. Positional evidence never proves an SGDC
-identity path.
+When only part of a mapping is known, the trace can still bound the input
+bits read by an output. For example, a FIFO can forward a whole word while
+the consumer tests only its mask. Whole-word register writes, reads and
+mux arms can preserve data positions. Addresses, enables and mux selects
+can affect multiple positions. A simple block can track sibling writes
+independently. Complex blocks can still relate every write to every read.
+An incomplete analysis retains extra candidates. Positional evidence
+alone cannot establish an SGDC identity path.
 
 svlens follows every output whose dependency it cannot resolve, including
 

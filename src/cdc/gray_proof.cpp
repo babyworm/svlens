@@ -380,6 +380,40 @@ bool isRefuted(BitModel& model, const Word& code, const Word& count, Effort& eff
     return depends & jumps;
 }
 
+// A table can put the reflected Gray bits in any order. Match its outputs as functions of the counter
+// outside reset, then prove the reordered register with the same reset and transition checks as usual.
+Word grayOrder(BitModel& model, const Word& code, const Word& count, const Word& reads, Effort& effort) {
+    const Word controls = model.clocking(code[0]).controls;
+    std::unordered_set<Bit> inputs(count.begin(), count.end());
+    for (const Bit control : controls)
+        inputs.insert(control & ~Bit(1));
+    if (!std::ranges::all_of(reads, [&](Bit x) { return inputs.contains(x); }))
+        return {};
+    const Word next = nextOf(model, code);
+    Functions::Scope scope{.roots = next, .states = {count}, .whole = true};
+    scope.roots.insert(scope.roots.end(), controls.begin(), controls.end());
+    Functions logic(model.graph, scope, effort);
+    logic.set(count, logic.bits[0]);
+    logic.run();
+    Bdd& bdd = logic.bdd;
+    Fn running = True;
+    for (const Fn active : logic.of(controls))
+        running = bdd.both(running, active ^ 1);
+    std::unordered_map<Fn, Bit> outputs;
+    for (size_t i = 0; i < code.size(); ++i)
+        if (!outputs.emplace(bdd.both(running, logic.of(next[i])), code[i]).second)
+            return {};
+    Word ordered;
+    for (const Fn bit : grayOf(bdd, logic.bits[0])) {
+        const auto it = outputs.find(bdd.both(running, bit));
+        if (it == outputs.end())
+            return {};
+        ordered.push_back(it->second);
+        outputs.erase(it);
+    }
+    return ordered;
+}
+
 // Whether `code` always holds the Gray code of `count`, in the way that `relation` says, and that goes up by at most
 // one at each edge, except in a reset.
 bool isGrayCodeOf(BitModel& model, const Word& code, const Word& count, Count relation, bool whole, InReset& in_reset,
@@ -715,7 +749,8 @@ Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effor
     std::vector<Word> counters;
     std::unordered_set<const slang::ast::ValueSymbol*> seen;
     try {
-        for (const Bit x : leavesOf(g, nextOf(model, code), effort)) {
+        const Word reads = leavesOf(g, nextOf(model, code), effort);
+        for (const Bit x : reads) {
             const auto* symbol = g.leafOf(x).symbol;
             if (g.node(x).kind != Kind::Register || std::ranges::find(code, x) != code.end() ||
                 !seen.insert(symbol).second)
@@ -730,14 +765,25 @@ Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effor
         // shortcut: looks behind 4 registers, as in a large design everything decides about a reset at some distance
         if (isDecidedBy(model, own, model.clocking(code[0]).controls, 4, effort).value_or(true))
             return {}; // a pointer that clears itself jumps
-        std::erase_if(counters, [&](const Word& count) { return isRefuted(model, code, count, effort); });
+        std::vector<const Word*> plausible;
+        for (const Word& count : counters)
+            if (!isRefuted(model, code, count, effort))
+                plausible.push_back(&count);
         const bool alone = !isRefuted(model, code, {}, effort);
         for (const bool whole : {false, true}) {
-            for (const auto& count : counters)
-                if (isProven(count, Count::Current, whole) || isProven(count, Count::Earlier, whole))
-                    return count;
+            for (const Word* count : plausible)
+                if (isProven(*count, Count::Current, whole) || isProven(*count, Count::Earlier, whole))
+                    return *count;
             if (alone && isProven({}, Count::Itself, whole)) // last, as it takes long when there is a counter
                 return code;
+        }
+        // Limit the fallback to encoders driven only by a single counter and asynchronous controls.
+        if (counters.size() == 1) {
+            const Word& count = counters.front();
+            const Word ordered = grayOrder(model, code, count, reads, effort);
+            if (!ordered.empty() && ordered != code &&
+                isGrayCodeOf(model, ordered, count, Count::Earlier, true, in_reset, effort))
+                return count;
         }
     } catch (const GiveUp&) {}
     return {};

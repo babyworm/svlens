@@ -49,6 +49,65 @@ class PayloadHold(unittest.TestCase):
             self.assertEqual(bool(hold["trace"]), hold["status"] == "violated")
         return proc.returncode, rows
 
+    @staticmethod
+    def task_capture(guard, task, call):
+        return f"""
+module transfer(input logic clk_a, clk_b, rst_n, send, input logic [7:0] d, output logic [7:0] q);
+    logic req, ack, a1, a2, b1, b2;
+    logic [7:0] data_a, data_b;
+    wire ready = req == a2;
+    always_ff @(posedge clk_a)
+        if (!rst_n) begin req <= 0; a1 <= 0; a2 <= 0; data_a <= 0; end
+        else begin
+            a1 <= ack; a2 <= a1;
+            if (send && ready) req <= ~req;
+            if ({guard}) data_a <= d;
+        end
+    {task}
+    always_ff @(posedge clk_b)
+        if (!rst_n) begin b1 <= 0; b2 <= 0; ack <= 0; data_b <= 0; end
+        else begin
+            b1 <= req; b2 <= b1; ack <= b2;
+            if (b2 != ack) {call};
+        end
+    assign q = data_b;
+endmodule
+"""
+
+    def test_task_capture(self):
+        # The receiver gate and source must survive substitution of the actual argument.
+        for formal, value, call in (
+            ("input logic [7:0] x", "x", "store(data_a)"),
+            ("input logic [15:0] x", "x", "store(data_a)"),
+            ("input logic [7:0] x", "x + 8'd0", "store(data_a)"),
+            ("", "data_a", "store()"),
+        ):
+            task = f"task automatic store({formal}); begin data_b <= {value}; end endtask"
+            for guard, expected in (("send", "violated"), ("send && ready", "proven")):
+                with self.subTest(guard=guard, task=task), tempfile.TemporaryDirectory() as tmp:
+                    rtl = Path(tmp, "task.sv")
+                    rtl.write_text(self.task_capture(guard, task, call))
+                    code, (row,) = self.payload("transfer", "--strict", rtl=[rtl])
+                    self.assertEqual(row["hold_check"]["status"], expected)
+                    self.assertEqual(code > 0, expected == "violated")
+
+    def test_task_in_another_instance(self):
+        # A hierarchical write to u.data_b must never appear on the parent's data_b.
+        design = self.task_capture("send", "box u();", "u.store(data_a)")
+        design = design.replace("data_b <= 0", "u.data_b <= 0").replace("q = data_b", "q = u.data_b")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "task.sv")
+            rtl.write_text(design + """
+module box;
+    logic [7:0] data_b;
+    task automatic store(input logic [7:0] x); data_b <= x; endtask
+endmodule
+""")
+            subprocess.run([BINARY, "cdc", "--top", "transfer", rtl, "--format", "json", "-o", "out", "-q"],
+                           cwd=tmp, capture_output=True, check=False, timeout=10)
+            rows = json.loads(Path(tmp, "out/cdc_report.json").read_text())["crossings"]
+            self.assertFalse(any(r["dest"].split("[")[0] == "transfer.data_b" for r in rows))
+
     def test_held_payload_is_proven(self):
         self.assertGreater(len(tops("held")), 35)
         # Findings of their own: a valid bit that belongs to a wide register, a bus or a bit that looks

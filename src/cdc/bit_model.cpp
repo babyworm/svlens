@@ -405,8 +405,12 @@ struct BitModel::Impl {
     };
     Context context;
 
-    Impl(Compilation& compilation, BitGraph& graph)
-        : g(graph), constants(ASTContext(compilation.getRoot(), LookupLocation::max)) {
+    const Bindings* bindings;
+
+    Impl(Compilation& compilation, BitGraph& graph, const Bindings* bindings = nullptr)
+        : g(graph), constants(ASTContext(compilation.getRoot(), LookupLocation::max)), bindings(bindings) {
+        if (bindings)
+            return;
         for (const auto* top : compilation.getRoot().topInstances)
             for (const std::string_view text : compilation.getOptions().paramOverrides)
                 if (const auto* target = top->body.lookupName(text.substr(0, text.find('='))))
@@ -554,6 +558,8 @@ struct BitModel::Impl {
         }
         // An expression that is run for its effect.
         void effect(const Expression& e) {
+            if (const auto* copy = taskRegisterCopy(e))
+                return effect(*copy);
             if (const auto* assign = e.as_if<AssignmentExpression>()) {
                 waits |= assign->timingControl != nullptr;
                 note(assign->left(), false);
@@ -1209,6 +1215,8 @@ struct BitModel::Impl {
     // An expression that is run for its effect. A write hidden in any other
     // kind of expression was found by Writes.
     void effect(const Expression& e, Env& env) {
+        if (const auto* copy = taskRegisterCopy(e))
+            return effect(*copy, env);
         if (const auto* assign = e.as_if<AssignmentExpression>()) {
             if (assign->timingControl && assign->timingControl->kind != TimingControlKind::Delay)
                 throw Unsupported{"an event control inside an assignment"};
@@ -1765,6 +1773,8 @@ struct BitModel::Impl {
             return unknown(flatWidth(s.getType()), "a write inside an expression or subroutine", &s);
         if (const auto* w = env ? env->find(&Env::now, s) : nullptr)
             return *w;
+        if (bindings)
+            throw Unsupported{"a read before a blocking assignment"};
         return value(s);
     }
 
@@ -1781,6 +1791,8 @@ struct BitModel::Impl {
         if (const auto* known = e.getConstant(); known && !(out.size() == width && isConstant(out)) && !isMisread(e))
             if (auto w = literal(*known, *e.type); !w.empty())
                 out = std::move(w);
+        if (out.size() != width && bindings)
+            throw Unsupported{"an incomplete expression"};
         if (out.size() != width)
             out = opaque(e, env, width);
         return out;
@@ -1895,9 +1907,15 @@ struct BitModel::Impl {
                 return eval(*value, env);
             const auto& s = canonicalSignal(e.as<ValueExpressionBase>().symbol);
             if (const auto* parameter = s.as_if<ParameterSymbol>())
-                return constant(*parameter);
+                return bindings ? literal(parameter->getValue(), *e.type) : constant(*parameter);
             if (const auto* enumerator = s.as_if<EnumValueSymbol>())
                 return literal(enumerator->getValue(), *e.type);
+            if (bindings) {
+                const auto it = bindings->find(&e);
+                if (it == bindings->end())
+                    throw Unsupported{"an unbound expression"};
+                return it->second;
+            }
             return read(s, env);
         }
         case ExpressionKind::Conversion:
@@ -2380,6 +2398,35 @@ struct BitModel::Impl {
 BitModel::BitModel(Compilation& compilation) : impl_(std::make_unique<Impl>(compilation, graph)) {}
 
 BitModel::~BitModel() = default;
+
+Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expression& expr, const Bindings& bindings,
+                          const Statement* body) {
+    Impl model(compilation, graph, &bindings);
+    const auto before = graph.size();
+    try {
+        Word value;
+        if (body) {
+            Impl::Env env;
+            model.limit = graph.size() + 32768;
+            model.exec(*body, env);
+            const auto& assigned = env.now.all();
+            const auto* target = expr.as_if<NamedValueExpression>();
+            if (!target || assigned.size() != 1 || assigned.front().first != &target->symbol ||
+                !env.later.all().empty())
+                return {};
+            value = assigned.front().second;
+        } else {
+            value = model.eval(expr, nullptr);
+        }
+        for (size_t i = before; i < graph.size(); ++i) {
+            if (BitGraph::isLeaf(graph.node(Bit(i * 2))))
+                return {};
+        }
+        return value;
+    } catch (const Impl::Unsupported&) {
+        return {};
+    }
+}
 
 const BitModel::Clocking& BitModel::clocking(Bit leaf) {
     return impl_->clocking(leaf);

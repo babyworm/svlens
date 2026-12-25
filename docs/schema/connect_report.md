@@ -221,17 +221,47 @@ earlier entry already waived it. Each has the fields of
   arm's positional may-flow, or a simple implicit integral width change or
   explicit size cast of a resolved signal or unsigned concatenation. Signed high
   bits can appear as repeated one-bit links from the
-  source sign bit. For an `approximate` whole-interface computed or guard read,
+  source sign bit.
+  The default report and both directions of `--trace` use the same local
+  bit dependencies for supported packed expressions. A source bit affects
+  a result bit if changing that source alone can change the result for at
+  least one binary input assignment. For example, bit 1 of `x ^ (x >> 1)`
+  depends on bits 1 and 2 of a four-bit vector. These paths remain
+  `approximate`. A dependency does not prove an identity copy, driver
+  coverage, four-state behavior or glitch freedom.
+
+  The extractor builds Boolean functions for bounded combinations of
+  bitwise and reduction operators, shifts, comparisons, arithmetic,
+  indexed reads and conditional expressions. It can follow a private wire
+  when all its uses outside a single continuous driver are accounted for.
+  A plain input binding can expose constants and repeated actual lanes.
+  For example, a mux selector cannot change a lane shared by both arms.
+  Other inputs remain independent. For a bounded `always_comb` block with
+  one target variable, the extractor can evaluate ordinary `case`, priority
+  `if/else` chains and indexed writes in statement order. A later enabled
+  write supersedes an earlier write. This requires complete, blocking
+  assignments, with at most 128 writes and 32 levels of statement nesting.
+  A possible implicit hold causes the block to use the ordinary traversal.
+
+  The local solver limits each value to 1,024 bits and a group of expressions
+  to 64 input signals, 1,024 input bits (counting separate data and control
+  reads), 32,768 Boolean graph nodes, 32,768 decision diagram nodes and
+  32,768 dependencies. Further depth and work limits apply. An unsupported
+  value, unknown literal or exhausted budget discards the partial function.
+  Positional rules can still resolve some cases, including up to 131,072
+  carry or borrow edges per expression. The report can omit unresolved
+  paths and tracing can include additional possible paths.
+  For an `approximate` whole-interface computed or guard read,
   ranges bound the accessed member lanes but do not prove expression-level
-  bit correspondence or branch reachability. For an `approximate` ternary
-  assignment, ranges map each possible arm positionally, not prove which arm
-  is selected. Guarded `if/case` copies of resolved integral nets can likewise
+  bit correspondence or branch reachability. When a ternary expression
+  falls back to positional mapping, its ranges describe possible arm
+  positions. Guarded `if/case` copies of resolved integral nets can likewise
   provide positional `approximate` ranges while retaining a range-free may-flow
   row for transitive paths through unsupported conversions. A compile-time-known
   `if`, `case`, `casez`, or `casex` contributes only its selected branch; runtime selectors
-  retain may-flow from all possible branches. A runtime `?:` selector is a
-  separate range-free `approximate` control dependency on the affected output;
-  it does not supply the selected data bits. Ranges are omitted when even the
+  retain possible paths through unresolved branches. A selector that affects
+  an output only as a control produces a range-free `approximate` row.
+  A bit that also supplies data can have a single ranged row for that pair. Ranges are omitted when even the
   accessed lanes are unknown.
   Runtime element selects and fixed-width `+:` and `-:` selects can produce
   positional `approximate` rows for reads, combinational writes and port
@@ -290,8 +320,8 @@ Interface-instance arrays are subject to Slang's elaboration limits.
 ## `bit_flow_gaps[*]` (provisional)
 
 At most four source-ordered examples per reason (32 total) of assignments
-containing a concatenation or bit selection whose exact positional bit mapping
-is incomplete. Signal-free tie-offs are excluded. The summary count includes
+with incomplete positional mapping for a concatenation, bit selection or
+eligible binary operation. Signal-free tie-offs are excluded. The summary count includes
 all qualifying elaborated assignment instances, not just the examples. A gap
 may still have conservative approximate connection edges; the count is not
 the number of missing edges or a recall estimate.

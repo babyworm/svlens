@@ -1314,6 +1314,38 @@ assign q = |last;
                 self.assertEqual(row["category"], "INFO" if step == 1 else "CAUTION")
                 self.assertEqual("encoding=gray" in row["rationale"], step == 1)
 
+    def test_gray_table_bit_order(self):
+        # A permutation preserves every transition, including wraparound. A
+        # matching table alone does not prove that the counter takes unit steps.
+        for order in itertools.permutations(range(3)):
+            codes = [sum((((i ^ (i >> 1)) >> b) & 1) << j for j, b in enumerate(order))
+                     for i in range(8)]
+            for table, step, initial, safe in (
+                    (codes, 1, 0, True),
+                    (codes[:-1] + [7], 1, 0, False),
+                    (codes, 2, 0, False),
+                    (codes, 1, 7, False)):
+                with self.subTest(order=order, table=table, step=step, initial=initial):
+                    items = "\n".join(f"3'd{i}: enc = 3'd{v};" for i, v in enumerate(table))
+                    case = f"""
+logic [2:0] b, enc, tx, first, last;
+always_comb case (b)
+    {items}
+    default: enc = '0;
+endcase
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin b <= 0; tx <= {initial}; end
+    else begin b <= b + {step}; tx <= enc; end
+always_ff @(posedge clk_b) begin first <= tx; last <= first; end
+assign q = |last;
+"""
+                    row, = self.run_cdc(case)
+                    if safe:
+                        self.assertEqual(row["category"], "INFO")
+                        self.assertIn("encoding=gray", row["rationale"])
+                    else:
+                        self.assertEqual(row["rule"], "Ac_cdc04")
+
     def test_gray_encoder_requires_shared_reset_and_clock(self):
         for reset, active, valid in (("negedge rst_n", "!rst_n", True),
                                      ("negedge rst_copy_n", "!rst_copy_n", True),

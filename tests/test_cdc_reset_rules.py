@@ -1,11 +1,10 @@
 """Exercise reset paths at the opt-in CDC CLI boundary."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Optional
 import unittest
+from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 SGDC = ("clock -name clk_a -period 10 -domain D -tag A\n"
@@ -13,7 +12,7 @@ SGDC = ("clock -name clk_a -period 10 -domain D -tag A\n"
 ASYNC = SGDC + "sg_clock_group -asynchronous -group1 A -group2 B\n"
 
 
-def ff(name, value, reset: Optional[str] = "rst_a_n", clock="clk_a", high=False, init="0"):
+def ff(name, value, reset: str | None = "rst_a_n", clock="clk_a", high=False, init="0"):
     if not reset:
         return f"always_ff @(posedge {clock}) {name} <= {value};\n"
     edge, test = ("posedge", "") if high else ("negedge", "!")
@@ -40,7 +39,7 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
                 args = (*args, "--extended-checks")
             proc = subprocess.run([BINARY, "cdc", "--top", "top", "case.sv", "--strict",
                                    "--format", "json", "-o", "out", "-q", *args],
-                                  cwd=tmp, text=True, capture_output=True)
+                                  cwd=tmp, text=True, capture_output=True, check=False)
             self.assertGreaterEqual(proc.returncode, 0, proc.stderr)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
@@ -52,6 +51,34 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
 
     def findings(self, rule, *args, **kwargs):
         return [c for c in self.run_case(*args, **kwargs) if c["rule"] == rule]
+
+    def test_single_bit_reset_slice_across_port(self):
+        sink = """
+module sink(input logic clk, rst_n, d, output logic q);
+  always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else q <= d;
+endmodule
+"""
+        source = "logic generated_n; wire [1:0] clocks = {clk_b, clk_a};" + ff("generated_n", "d", None)
+
+        def check(bus, reset, extended=True, clock="clocks[1:1]"):
+            body = source + f"wire {bus} pins = {{rst_a_n, generated_n}}; sink u({clock}, {reset}, e, q);"
+            rows = self.run_case(body, prefix=sink, extended=extended)
+            return [(c["rule"], c["source"], c["dest"], c["category"]) for c in rows
+                    if c["category"] in ("VIOLATION", "CAUTION")]
+
+        for bus, bit, neighbor in (("[3:2]", 2, 3), ("[2:3]", 3, 2)):
+            for select in (f"[{bit}]", f"[{bit}:{bit}]", f"[{bit} +: 1]", f"[{bit} -: 1]"):
+                with self.subTest(bus=bus, select=select):
+                    for extended in (False, True):
+                        self.assertEqual(check(bus, "pins" + select, extended),
+                                         [("Ac_cdc06", "top.generated_n", "top.u.q", "VIOLATION")])
+            self.assertEqual(check(bus, f"pins[{neighbor}:{neighbor}]"), [])
+
+        self.assertEqual(check("[3:2]", "pins[2:2]", clock="clocks[0:0]"),
+                         [("Reset_release", "top.generated_n", "top.u.q", "CAUTION")])
+        for reset in ("pins[2 + sel +: 1]", "pins[4:4]", "pins[3:2]", "sel ? pins[2:2] : pins[3:3]"):
+            with self.subTest(reset=reset):
+                self.assertEqual(check("[3:2]", reset), [("Reset_logic", "top.u.rst_n", "top.u.q", "CAUTION")])
 
     def test_unnamed_foreign_reset_only_on_the_flop_it_resets(self):
         source = "logic event_n;" + ff("event_n", "d", None)

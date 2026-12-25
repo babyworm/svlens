@@ -18,7 +18,8 @@ using ResetPins = std::function<bool(const slang::ast::ValueSymbol&, uint32_t, b
 
 /// The register that counts for `code`, the bits of one register, if `code` always holds the Gray code of a count
 /// that stays or goes up by one at each clock edge, except in a reset. That is another register, which `code` follows
-/// at once or one edge later, or `code` itself. Empty when this is not proven.
+/// at once or one edge later, or `code` itself. A fixed permutation of the Gray bits is allowed when the register
+/// loads only from the counter and asynchronous controls. Empty when this is not proven.
 Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effort& effort);
 
 /// Whether the registers of a write pointer can wait for the registers `other_side`, or for logic that is not modelled,

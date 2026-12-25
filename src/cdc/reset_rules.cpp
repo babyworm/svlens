@@ -45,9 +45,11 @@ std::string reference(const Expression& expr) {
         auto base = reference(field->value());
         if (!base.empty())
             return base + "." + std::string(field->member.name);
-    } else if (const auto* sel = expr.as_if<ElementSelectExpression>()) {
-        if (const auto bit = selectedIndices(expr, sel->value())) {
-            auto base = reference(sel->value());
+    } else if (expr.kind == ExpressionKind::ElementSelect ||
+               (expr.kind == ExpressionKind::RangeSelect && expr.type->getBitWidth() == 1)) {
+        const auto& value = selectedBase(expr);
+        if (const auto bit = selectedIndices(expr, value)) {
+            auto base = reference(value);
             if (!base.empty())
                 return base + "[" + std::to_string(bit->left) + "]";
         }

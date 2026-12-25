@@ -207,6 +207,10 @@ const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt);
 /// slang has not made, `s = s << 1`. slang has none for `count++`: it gets one that reads the count.
 std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr);
 
+/// A module task consisting of one nonblocking register copy, with the actual argument substituted.
+/// Returns null if the call cannot be treated as an ordinary assignment at the call site.
+const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr);
+
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
 /// records which signals the RHS references. Follows blocks, if/else, case
 /// items (and default) and loop bodies, and the initializers of automatic

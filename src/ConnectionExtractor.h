@@ -71,8 +71,12 @@ private:
     void resolveConnections();
     using Writes = std::unordered_set<const slang::ast::Symbol*>;
     Writes guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking, bool* allKnown = nullptr);
-    bool isSingleUseDrivenWire(const slang::ast::Expression& rhs);
-    std::optional<std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*>> singleWireUses_;
+    using Reads = std::unordered_set<const slang::ast::Expression*>;
+    static const slang::ast::Expression* inputBinding(const slang::ast::ValueSymbol& symbol);
+    bool allWireUses(const slang::ast::Expression& expr, const Reads* reads = nullptr);
+    const slang::ast::Expression* privateSource(const slang::ast::Expression& expr, const Reads* reads = nullptr);
+    std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*> wireAssignments_;
+    std::optional<std::unordered_map<const slang::ast::Symbol*, std::vector<const slang::ast::Expression*>>> wireUses_;
     void recordGuardedOutputs(const slang::ast::Statement& body, bool nonblocking);
     Writes guardedOutputs_;
     void projectOutputDrives();
@@ -117,6 +121,21 @@ private:
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
         bool control = false;            // a scalar guard can affect the entire destination
     };
+    struct Influence {
+        const slang::ast::Expression* source;
+        uint32_t inputBit, outputBit;
+        bool control;
+    };
+    static Reads expressionReads(const slang::ast::Expression& expr);
+    size_t supportWork_ = 0;
+    struct BlockInputs {
+        const slang::ast::Statement& body;
+        std::vector<std::pair<const slang::ast::Expression*, bool>> reads;
+    };
+    std::optional<std::vector<Influence>> bitSupport(const slang::ast::Expression& expr,
+                                                     const BlockInputs* block = nullptr,
+                                                     const Reads* surrounding = nullptr);
+    bool recordGuardedFlow(const slang::ast::Statement& body, const std::string& scopePath);
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);
     static void collectDependencyKeys(const slang::ast::Expression& expr, const std::string& scopePath,
@@ -221,17 +240,24 @@ private:
     };
     bool bindParts(const slang::ast::Expression& expr, const std::string& scopePath, const PortInfo& port,
                    uint32_t offset, std::vector<RangeBinding>& bindings);
-    std::vector<std::pair<std::string, WireRange>> selectorTargets_;
+    struct SelectorTarget {
+        std::string source;
+        WireRange target;
+        bool procedural = false;
+    };
+    std::vector<SelectorTarget> selectorTargets_;
     std::vector<RangeBinding> rangeBindings_;
     std::vector<RangeBinding> captureInputs_;
     std::vector<BitFlowLink> bitFlowLinks_;
     // Complete RHS mappings, indexed before port bridges are appended.
     struct LinkSpan {
         size_t begin, end;
+        size_t mergedWrites = 0;
     };
     bool recordTrace_ = false;
     std::unordered_set<const slang::ast::Symbol*> traceHierarchicalRefs_;
     std::unordered_map<const slang::ast::Expression*, LinkSpan> traceLinks_;
+    std::unordered_map<const slang::ast::Statement*, const slang::ast::Expression*> traceBlocks_;
     std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
     std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments
 

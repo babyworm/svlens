@@ -52,8 +52,13 @@ The guard check requires the binary counter to index memory and a single
 guarded write at each endpoint. It compares conjunctions of one-bit tests
 with polarity preserved. A proper nonempty subset on storage raises a caution.
 The mutant exits 0 by default and 1 under `--strict`.
-Other guard shapes, unknown addresses and external traffic assumptions
-remain outside this check. Gray proof covers encoding only.
+A second check raises the same caution for any other RTL, up to a memory of
+8,192 bits, when the memory can be written while the write pointer waits for the
+read side. It also flags a correct FIFO that always leaves the entry at the write
+address free. A guard that reads the full flag in the wrong way remains INFO, with
+a recommendation to check the write. Unknown addresses and external traffic
+assumptions remain outside both checks.
+Gray proof covers encoding only.
 
 The [directed simulation](protocol/README.md) exercises an actual write while
 full, empty reads and reset. It confirms an overwrite for this mutation and
@@ -67,11 +72,11 @@ below describe the measured run. The checks use specific paths.
 
 | Case | Counts | Additional check or change |
 | --- | --- | --- |
-| `axis` | 1 / 4 / 7 | Both pointer chains must be `two_ff` with two stages. |
-| `axis_binary`, `axis_step_two` | 1 / 4 / 7 each | Return binary from `bin2gray` or advance the read pointer by two. The changed pointer must retain at least a caution without FIFO credit. |
-| `axis_ignore_empty`, `axis_ignore_full`, `axis_ignore_reset` | 1 / 4 / 7 each | Remove one check from read acceptance or input readiness. |
-| `axis_address_zero`, `axis_force_valid` | 1 / 4 / 7 each | Read only row zero or set the first pipeline valid bit even on a bubble. |
-| `axis_bypass` | 3 / 2 / 8 | Both read-pointer receivers sample the source directly. Each must raise an `Ac_cdc01` violation. |
+| `axis` | 1 / 4 / 8 | Both pointer chains must be `two_ff` with two stages. |
+| `axis_binary`, `axis_step_two` | 1 / 4 / 8 each | Return binary from `bin2gray` or advance the read pointer by two. The changed pointer must retain at least a caution without FIFO credit. |
+| `axis_ignore_empty`, `axis_ignore_full`, `axis_ignore_reset` | 1 / 4 / 8 each | Remove one check from read acceptance or input readiness. |
+| `axis_address_zero`, `axis_force_valid` | 1 / 4 / 8 each | Read only row zero or set the first pipeline valid bit even on a bubble. |
+| `axis_bypass` | 3 / 2 / 9 | Both read-pointer receivers sample the source directly. Each must raise an `Ac_cdc01` violation. |
 
 All seven edits preserve the original crossing counts. Each must add its
 own [fifo_review code](../../docs/schema/cdc_report.md) to the storage
@@ -92,9 +97,11 @@ In the default RTL, `mem` can feed the output pipeline even when empty.
 The valid bit and pointer advance have additional guards. Reset can also
 drop or terminate an interrupted frame. A storage exemption would need
 evidence that only valid data reaches consumers, including under stalls
-and reset. Both 13-bit pointer chains retain `Ac_cdc04`. Their synchronous
-clears and temporary next values differ from the supported counter proof.
-The unpacked output pipeline also makes the single-storage check ambiguous.
+and reset. Both 13-bit pointers are proven to hold a Gray code, but they keep
+an `Ac_cdc03` caution, since each meets a reset synchronizer in the same logic.
+A binary write pointer and a read pointer that advances by two raise
+`Ac_cdc04` instead. The unpacked output pipeline makes the single-storage
+check ambiguous.
 Frame FIFO mode uses a separate commit handshake and can roll back the
 write pointer. These nine runs keep that mode disabled.
 

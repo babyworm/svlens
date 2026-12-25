@@ -109,6 +109,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
         <div class="trace" id="trace-path"></div>
         <p class="timing" id="detail-phase"></p>
         <p class="timing" id="timing-review"></p>
+        <p id="detail-hold"></p><ol id="detail-hold-trace"></ol>
         <p id="detail-rationale"></p><p id="detail-recommendation"></p>
       </section>
       <section class="panel timing" id="unused-phases" hidden>
@@ -209,6 +210,15 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       node.textContent = point;
       trace.append(node);
     });
+    const hold = crossing.hold_check;
+    $('detail-hold').textContent = hold
+      ? ['Payload hold ' + hold.status + '.', hold.reason,
+         ...hold.assumptions.map(condition => 'Assumed: ' + condition)].join(' ') : '';
+    $('detail-hold-trace').replaceChildren(...(hold?.trace || []).map(step => {
+      const item = document.createElement('li');
+      item.textContent = step;
+      return item;
+    }));
     $('detail-rationale').textContent = crossing.rationale || '';
     $('detail-recommendation').textContent = crossing.recommendation || '';
     document.querySelectorAll('#crossing-list tr').forEach(row =>

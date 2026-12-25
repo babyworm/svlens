@@ -3,8 +3,8 @@
 //   * q_body: the task body reads a_body (`o = a_body;`)
 //   * q_arg:  the task copies its input argument, a_arg, to its output
 //   * q_comb: a task called in an always_comb drives the net q_comb captures
-//   * s1:     the first stage of a 2-FF synchronizer from clk_c: a
-//     recognized synchronizer, INFO, as with `s1 <= a_sync`
+//   * s1:     the first stage of a 2-FF synchronizer from clk_c, INFO. s2
+//     reads it before the task call, which writes it at once
 //   * q_part: a task in an always_comb writes bit 0 of mp, another
 //     always_comb bit 1 (clk_b data): q_part captures bit 0 (was missed)
 // The others have no synchronizer: Ac_cdc01 VIOLATIONs.
@@ -47,8 +47,8 @@ module task_output_read (
         rd_body(q_body);
         copy(a_arg, q_arg);
         q_comb <= m;
-        copy(a_sync, s1);
         s2 <= s1;
+        copy(a_sync, s1);
     end
     assign q_sync = s2;
 

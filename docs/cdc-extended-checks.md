@@ -38,7 +38,7 @@ Dynamic selections and overlapping writers give no such evidence.
 | `Reset_data`, `Reset_style`, `Reset_polarity` | A reset also feeds data or control, selects a synchronous constant load, or has conflicting effective polarities. A normal outer asynchronous guard and release-stage copies are excluded. |
 | `Reset_constant`, `Clock_constant`, `Clock_data_constant` | Check whether a tied-off reset, clock or single unconditional D input is intentional in this elaboration. The D-input hint is informational. A value that calls a user function is not evaluated, so it gives none of these. |
 | `Clock_enable` | A gate control comes from another clock with insufficient synchronization, or its origin is unresolved. `--ignore-gated` only hides low-severity gated data crossings. |
-| `Ac_cdc05` | Review combinational clocks, latch phase, shared mux inputs and upstream clock logic. A separate use of this ID covers early synchronizer fanout (a VIOLATION in both modes). Both can occur on the same FF. |
+| `Ac_cdc05` | Review combinational clocks, latch phase, shared mux inputs and upstream clock logic. A separate use of this ID covers early synchronizer fanout (a VIOLATION in both modes, or a CAUTION where svlens cannot tell). Both can occur on the same FF. |
 | `Clock_edges`, `Clock_driver`, `Clock_divider` | Review both-edge use, selected bus bits, FF-driven clocks and cascaded dividers. |
 | `Port_input`, `Port_output` | One top-level bit range reaches first captures in multiple domains, or combines last drivers from multiple domains. `path` lists the participating FFs. One representative FF appears in the endpoint pair. In default mode `Port_output` is reported only when a participating driver is itself a crossing source (its raw value fans out past the synchronizer); other multi-domain outputs, `Port_input` and the structural port inventory are extended-only. |
 | `Ac_cdc01`, `Ac_cdc02` | Look for a capture selector, a repeated path from the same source, and the operation before capture. An unsynchronized violation retains its severity. |
@@ -95,8 +95,8 @@ lists the matched sites and the remaining differences.
   can refer to the same receiver.
 * Multiple launch paths feeding combinational logic before the same
   synchronizer raise `Ac_cdc02` to a violation. A packed reduction can
-  join two lanes of one synchronized bus. `Ac_cdc03` gives the first-stage
-  offsets and the output bit where they meet.
+  join two lanes of one synchronized bus. `Ac_cdc03` names the first-stage
+  bits and the output bit where they meet.
 * `Bus_coherency` asks for skew and transition checks even when the Gray
   encoding is structurally proven. For a shared primary input, a full
   per-bit chain gets a separate CAUTION when an independent domain uses
@@ -134,13 +134,14 @@ other layouts can still contribute conservative dependencies.
   An enable that qualifies a bundled data transfer must have reached the
   required synchronization depth. A first sample of a top-level input
   cannot serve as a settled qualifier, including when combined with a local
-  register through a wire or a child module. The data stability requirement
-  still needs a separate protocol check.
+  register through a wire or a child module. Whether the source holds the
+  data is a [separate check](schema/cdc_report.md#payload-hold) that also runs
+  without extended checks.
 * Gray encoding requires a matching counter, capture domain, update guard,
-  reset root and asserted level. Both modes reject a known binary counter
+  reset root and asserted level, or a [proof](schema/cdc_report.md) that one bit
+  changes at a time. Both modes reject a known binary counter
   or a mismatched encoder even when the register name contains `gray` or
-  `gry`. Use extended checks to require structural evidence for other
-  Gray-like names.
+  `gry`.
 * If bit tracing cannot map a combinational dependency to a receiving
   lane, a downstream copy alone cannot establish a synchronizer.
   Review the affected crossing and any `Setup_trace` entries.
@@ -184,10 +185,12 @@ other layouts can still contribute conservative dependencies.
   mapping is unknown. This leaves the cell classification unchanged.
   A data/control join calls for review of data stability and pulse spacing.
 * Supplemental hierarchy walks cache partial results on cycles. They limit
-  expansions to 100,000 per walk and incoming bit dependencies to 4,096
-  per merge. Large replications and dynamic array selections can fall back
-  to whole-value dependencies. Unresolved synchronizer bit mappings are
-  recorded in the crossing rationale. A missing witness cannot establish safety.
+  expansions to 100,000 per walk, one for each output, and incoming bit
+  dependencies to 4,096 per merge. The search for a first stage that an
+  output shows has no such limit. Large replications and dynamic array
+  selections can fall back to whole-value dependencies. Unresolved
+  synchronizer bit mappings are recorded in the crossing rationale. A
+  missing witness cannot establish safety.
 * A clock declaration on a gate input pin takes precedence over upstream
   aliases. Gate-enable checks compare the receiving clocks pairwise.
   Logic between stages interrupts the copy chain. For a serial shift

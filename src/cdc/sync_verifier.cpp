@@ -1,8 +1,10 @@
 #include "sv-cdccheck/sync_verifier.h"
+#include "bit_model.h"
 
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <limits>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -159,7 +161,8 @@ bool SyncVerifier::isSingleSourceFF(const FFNode* ff) {
     // empty-fanin case is the inverse: it's acceptable only when
     // the body was NOT walked (stub), since a walked-but-empty
     // body means no runtime input. (Code-reviewer Round 12 #3.)
-    return (fanin.size() == 1 && ff->fanin_populated) ||
+    // A shift register is an input of itself.
+    return (fanin.size() == 1 + (ff->self_shift ? ff->own_inputs : 0) && ff->fanin_populated) ||
            (fanin.empty() && !ff->fanin_populated);
 }
 
@@ -184,26 +187,66 @@ bool SyncVerifier::isSyncCopy(const FFEdge& edge, const ClockDomain* launch) con
     return edge.dest && sameCaptureDomain(edge.dest->domain, edge.source->domain) &&
            (!launch || (!sameCaptureDomain(launch, edge.dest->domain) &&
                         std::ranges::none_of(edge.bit_routes, &BitRoute::control))) &&
-           !edge.control_only && !edge.has_comb_logic && !edge.indexed_write && isSingleSourceFF(edge.dest);
+           !edge.control_only && !edge.has_comb_logic && !edge.dest->overlaps &&
+           // The proof of a shift register shows what each of its bits takes.
+           (edge.dest->proven_shift ||
+            (!edge.indexed_write &&
+             (isSingleSourceFF(edge.dest) || (edge.dest->fanin_signals.size() > 1 && !isMixture(*edge.dest)))));
+}
+
+bool SyncVerifier::isMixture(const FFNode& ff) const {
+    const auto [known, added] = mixtures_.try_emplace(&ff, ff.fanin_signals.size() > 1);
+    // In `s0 <= {a, b}` each input has bits of its own, as if a wire held the word.
+    if (const auto it = data_to_.find(&ff); added && known->second && it != data_to_.end())
+        known->second = std::ranges::any_of(it->second, [&](const FFEdge* input) {
+            return input->has_comb_logic || input->bit_mapping_missing || sharesDestBits(*input) ||
+                   std::ranges::any_of(input->bit_routes,
+                                       [](const BitRoute& bits) { return bits.control || !bits.positional; });
+        });
+    return known->second;
+}
+
+bool SyncVerifier::sharesDestBits(const FFEdge& edge) const {
+    if (edge.dest->proven_shift)
+        return false;
+    if (edge.indexed_read)
+        return true;
+    return std::ranges::any_of(edge.bit_routes,
+                               [&](const BitRoute& route) { return sharesDestBits(*edge.dest, *edge.source, route); });
+}
+
+bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, const BitRoute& route) const {
+    // The routes of a loop or an array copy give every lane the whole range.
+    if (route.control || !route.positional)
+        return false;
+    auto overlaps = [&](int lo, int hi) { return route.dst_lo < hi && lo < route.dst_hi; };
+    auto other = [&](const FFNode* from, const BitRoute& b) {
+        return overlaps(b.dst_lo, b.dst_hi) && (from != &source || route.src_lo - route.dst_lo != b.src_lo - b.dst_lo);
+    };
+    if (std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); }) ||
+        std::ranges::any_of(dest.outside_data, [&](const auto& bits) { return overlaps(bits.first, bits.second); }))
+        return true;
+    const auto it = data_to_.find(&dest);
+    return it != data_to_.end() && std::ranges::any_of(it->second, [&](const FFEdge* input) {
+               return std::ranges::any_of(input->bit_routes, [&](const BitRoute& b) {
+                   return !b.control && b.positional && other(input->source, b);
+               });
+           });
+}
+
+bool SyncVerifier::isNextStage(const FFEdge& edge, const FFEdge* incoming) const {
+    return isSyncCopy(edge, incoming ? incoming->source->domain : nullptr) && !sharesDestBits(edge) &&
+           (edge.source->self_shift || !incoming || edge.bit_routes.empty() ||
+            std::ranges::any_of(edge.bit_routes,
+                                [&](const BitRoute& use) { return !use.control && usesCapturedBit(incoming, use); }));
 }
 
 const FFNode* SyncVerifier::findNextFF(const FFNode* ff, const FFEdge* incoming) const {
-    // Find an FF in the same domain that is directly fed by this FF
-    // with no combinational logic in between (sync chain characteristic).
     auto it = edges_from_.find(ff);
     if (it == edges_from_.end()) return nullptr;
-
-    const auto* launch = incoming ? incoming->source->domain : nullptr;
-    for (auto* edge : it->second) {
-        if (!isSyncCopy(*edge, launch))
-            continue;
-        if (ff->self_shift || !incoming || edge->bit_routes.empty() ||
-            std::ranges::any_of(edge->bit_routes,
-                                [&](const BitRoute& use) { return !use.control && usesCapturedBit(incoming, use); })) {
-            return edge->dest;
-        }
-    }
-    return nullptr;
+    const auto next =
+        std::ranges::find_if(it->second, [&](const FFEdge* edge) { return isNextStage(*edge, incoming); });
+    return next == it->second.end() ? nullptr : (*next)->dest;
 }
 
 // A single scalar NOT preserves transitions, not the sampled level. Keep
@@ -244,13 +287,45 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, c
     // delay flop next to an edge detector is functional logic after the
     // synchronizer.
     auto extendsPlainChain = [this](const FFNode* stage, const FFNode* next) {
-        const int stageWidth = stage->shift_stages > 0 ? stage->width / stage->shift_stages : stage->width;
-        if (!next->plain_capture || next->width != stageWidth || outputs_.contains(stage))
+        const int stageWidth = stage->shift_stages > 0 ? stage->bitSpan() / stage->shift_stages : stage->width;
+        if (!next->plain_capture || next->width != stageWidth || outputs_.contains(stage) ||
+            !stage->other_reads.empty())
             return false;
         const auto it = edges_from_.find(stage);
-        return it == edges_from_.end() || std::all_of(it->second.begin(), it->second.end(), [&](const FFEdge* edge) {
-                   return !edge->dest || edge->dest == stage || edge->dest == next;
-               });
+        if (it == edges_from_.end())
+            return false;
+        for (const auto* edge : it->second) {
+            if (!edge->dest || edge->dest == stage)
+                continue;
+            if (edge->dest != next)
+                return false;
+            // Equal widths can hide a dropped or duplicated lane. Beyond the
+            // second stage only an unchanged word extends the entire chain.
+            if (stage->self_shift || stage->bitSpan() == 1)
+                continue;
+            if (edge->bit_mapping_missing)
+                return false;
+            // A counted loop has already been checked by the classifier.
+            // The basic graph has no bit routes, and loops can lack positions.
+            if (edge->bit_routes.empty() || !std::ranges::all_of(edge->bit_routes, &BitRoute::positional))
+                continue;
+            std::vector<std::pair<int, int>> lanes;
+            for (const auto& bits : edge->bit_routes) {
+                if (bits.control || bits.src_lo != bits.dst_lo)
+                    return false;
+                lanes.emplace_back(bits.src_lo, bits.src_hi);
+            }
+            std::ranges::sort(lanes);
+            int end = 0;
+            for (const auto& [lo, hi] : lanes) {
+                if (lo > end)
+                    return false;
+                end = std::max(end, hi);
+            }
+            if (end != stage->bitSpan())
+                return false;
+        }
+        return true;
     };
     // A self-shift register holds its stages itself when it is a
     // synchronizer (FFNode::shift_stages). Any other one (a deserializer read
@@ -258,25 +333,38 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, c
     // historically credited to it and extends no further.
     if (first->self_shift && first->shift_stages == 0)
         return 2;
-    int stages = first->self_shift ? first->shift_stages : 1;
-    const FFNode* next = inverter ? inverter->dest : findNextFF(first, incoming);
-    if (!next)
+    const int own = first->self_shift ? first->shift_stages : 1;
+    auto countFrom = [&](const FFNode* next) {
+        int stages = own;
+        std::unordered_set<const FFNode*> seen{first};
+        const FFNode* stage = first;
+        for (; next && seen.insert(next).second; next = findNextFF(stage)) {
+            if (stages >= 2 && !extendsPlainChain(stage, next))
+                break;
+            // A shared SGDC domain cannot bridge a pair explicitly declared asynchronous.
+            if (stage->domain != next->domain &&
+                ((incoming && sameCaptureDomain(incoming->source->domain, next->domain)) ||
+                 std::ranges::any_of(
+                     seen, [&](const FFNode* prior) { return !sameCaptureDomain(prior->domain, next->domain); })))
+                break;
+            stages += std::max(next->shift_stages, 1);
+            stage = next;
+            if (next->self_shift && !next->shift_stages)
+                break; // something reads its stages, so that no later flop is behind all of them
+        }
         return stages;
-    std::unordered_set<const FFNode*> seen{first};
-    const FFNode* stage = first;
-    for (; next && seen.insert(next).second; next = findNextFF(stage)) {
-        if (stages >= 2 && !extendsPlainChain(stage, next))
-            break;
-        // A shared SGDC domain cannot bridge a pair explicitly declared asynchronous.
-        if (stage->domain != next->domain && ((incoming && sameCaptureDomain(incoming->source->domain, next->domain)) ||
-                                              std::ranges::any_of(seen, [&](const FFNode* prior) {
-                                                  return !sameCaptureDomain(prior->domain, next->domain);
-                                              })))
-            break;
-        ++stages;
-        stage = next;
-    }
-    return stages;
+    };
+    if (inverter)
+        return countFrom(inverter->dest);
+    // Each bit of a wide first stage can have a chain of its own. The shortest one counts.
+    std::optional<int> shortest;
+    if (const auto out = edges_from_.find(first); out != edges_from_.end())
+        for (const auto* edge : out->second)
+            if (isNextStage(*edge, incoming)) {
+                const int stages = countFrom(edge->dest);
+                shortest = std::min(shortest.value_or(stages), stages);
+            }
+    return shortest.value_or(own);
 }
 
 void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
@@ -325,12 +413,10 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
         if (c.rule == "Ac_cdc04" || c.rule == "Ac_cdc03" || c.relationship != "asynchronous")
             continue;
         const auto* edge = findEdge(c.source_signal, c.dest_signal);
-        if (!edge || edge->source->width < 2 || edge->dest->width < 2 ||
-            !std::ranges::any_of(
-                edge->bit_routes,
-                [](const BitRoute& route) {
-                    return !route.control && route.src_hi - route.src_lo > 1 && route.dst_hi - route.dst_lo > 1;
-                }))
+        if (!edge || edge->source->width < 2 || edge->dest->bitSpan() < 2 ||
+            !std::ranges::any_of(edge->bit_routes, [](const BitRoute& route) {
+                return !route.control && route.src_hi - route.src_lo > 1 && route.dst_hi - route.dst_lo > 1;
+            }))
             continue;
         if (const auto it = overlapping_enables_.find(edge); it != overlapping_enables_.end() &&
                                                              c.category == ViolationCategory::Violation &&
@@ -834,7 +920,8 @@ void SyncVerifier::detectCombBeforeSync() {
             if (edge->has_comb_logic && !edge->operation.empty())
                 crossing.rationale += " Pre-capture op=" + edge->operation + ".";
         }
-        if (!edge->has_comb_logic)
+        // A run-time index in front of a synchronizer is a multiplexer.
+        if (!edge->has_comb_logic && !(edge->indexed_read && isFlopChainSync(crossing.sync_type)))
             continue;
 
         // Logic in front of a crossing with no synchronizer at all adds a
@@ -896,6 +983,13 @@ void SyncVerifier::detectResetSyncIssues() {
         return resolved;
     };
 
+    // The path of the scope around the flop is not the path of the pin in a generate block.
+    auto resetPin = [](const FFNode& ff) -> const std::string& {
+        if (!ff.reset)
+            return ff.async_guard.path;
+        return ff.reset->declared_path.empty() ? ff.reset->hier_path : ff.reset->declared_path;
+    };
+
     // Build index for existing crossings: "source|dest" -> index
     std::unordered_map<std::string, size_t> crossing_index;
     for (size_t i = 0; i < crossings_.size(); ++i) {
@@ -919,7 +1013,8 @@ void SyncVerifier::detectResetSyncIssues() {
     };
     auto uniqueRoute = [&](const std::string& path, const ResolvedFFDriver& expected) {
         const auto root = resetRoot({path, true}, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
-        return root && root->path == expected.ff->hier_path && root->high != expected.inverted;
+        const auto it = root ? ff_by_path_.find(root->path) : ff_by_path_.end();
+        return it != ff_by_path_.end() && it->second == expected.ff && root->high != expected.inverted;
     };
     std::unordered_map<const FFNode*, ResetDriver> reset_driver_of;
     for (const auto& ff : ff_nodes_) {
@@ -928,7 +1023,7 @@ void SyncVerifier::detectResetSyncIssues() {
         const auto* pin = ff->reset;
         if (pin ? !pin->is_async : ff->async_guard.path.empty())
             continue;
-        const auto& path = pin ? pin->hier_path : ff->async_guard.path;
+        const auto& path = resetPin(*ff);
         if (const auto resolution = findResetDriver(path)) {
             if (!uniqueRoute(path, *resolution))
                 continue;
@@ -948,7 +1043,8 @@ void SyncVerifier::detectResetSyncIssues() {
         if (driver == reset_driver_of.end() || pred_driver == reset_driver_of.end() ||
             driver->second != pred_driver->second || edge.indexed_write ||
             dest->reset_stage->asserted_value != edge.source->reset_stage->asserted_value ||
-            !uniqueRoute(dest->reset_stage->input, {edge.source, false}))
+            (dest->reset_stage->input != edge.source->reset_stage->lane &&
+             !uniqueRoute(dest->reset_stage->input, {edge.source, false})))
             continue;
         // A plain copy has one data source; a second candidate means the
         // copy source is not established.
@@ -993,7 +1089,7 @@ void SyncVerifier::detectResetSyncIssues() {
         auto* reset = ff->reset;
         if (!reset && ff->async_guard.path.empty())
             continue;
-        const auto resolution = findResetDriver(reset ? reset->hier_path : ff->async_guard.path);
+        const auto resolution = findResetDriver(resetPin(*ff));
         const FFNode* reset_source_ff = resolution ? resolution->ff : nullptr;
         if (reset) {
             reset->driver_ff_path.clear();
@@ -1084,15 +1180,22 @@ void SyncVerifier::detectResetSyncIssues() {
     }
 }
 
-void SyncVerifier::analyze() {
+void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
+    modelPointers(compilation);
     // Build hash indexes for O(1) lookups
     ff_by_path_.clear();
     ambiguous_ff_paths_.clear();
     for (auto& ff : ff_nodes_) {
-        if (ff_by_path_.contains(ff->hier_path))
-            ambiguous_ff_paths_.insert(ff->hier_path);
-        ff_by_path_[ff->hier_path] = ff.get();
+        const auto [it, inserted] = ff_by_path_.try_emplace(ff->hier_path, ff.get());
+        if (inserted)
+            continue;
+        ambiguous_ff_paths_.insert(ff->hier_path);
+        // Always blocks can declare different registers with one path, or write one register from two
+        // clocks. The path identifies none of these flops.
+        const auto* prior = it->second;
+        it->second = prior && (!prior->variable || !ff->variable) ? ff.get() : nullptr;
     }
+    std::erase_if(ff_by_path_, [](const auto& entry) { return !entry.second; });
     ff_by_declared_path_.clear();
     for (auto& ff : ff_nodes_) {
         if (ff->declared_path.empty())
@@ -1101,18 +1204,21 @@ void SyncVerifier::analyze() {
         if (!inserted)
             it->second = nullptr;
     }
+    // A reset or clock pin names a register by its declaration, also if a generate block writes it.
+    for (const auto& [path, ff] : ff_by_declared_path_)
+        if (ff && !ambiguous_ff_paths_.contains(path))
+            ff_by_path_.try_emplace(path, ff);
     edges_from_.clear();
+    data_to_.clear();
     edge_to_.clear();
-    // An intermediate wire can hide multiple inputs from the first
-    // flop's syntactic fan-in. Use the bit graph for scalar logic.
-    std::unordered_map<const FFNode*, std::vector<const FFEdge*>> logicInputs;
+    mixtures_.clear();
     for (auto& edge : edges_) {
         if (edge.source) {
             edges_from_[edge.source].push_back(&edge);
             if (edge.dest)
                 edge_to_[edge.source].try_emplace(edge.dest->hier_path, &edge);
-            if (edge.dest && edge.dest->width == 1 && !edge.control_only)
-                logicInputs[edge.dest].push_back(&edge);
+            if (edge.dest && !edge.control_only)
+                data_to_[edge.dest].push_back(&edge);
         }
     }
 
@@ -1152,9 +1258,15 @@ void SyncVerifier::analyze() {
 
         crossing.sync_type = SyncType::None;
         crossing.sync_stages.reset();
+        if (std::ranges::any_of(std::array{&crossing.source_signal, &crossing.dest_signal}, [&](const auto* path) {
+                return ambiguous_ff_paths_.contains(*path) && !ff_by_path_.contains(*path);
+            })) {
+            crossing.rationale += " Several registers have this path, so no synchronizer can be matched to it.";
+            continue;
+        }
         // One source can supply both write data and the enable. A copy
         // of the data does not establish a synchronizer for that enable.
-        if (edge && edge->indexed_write) {
+        if (edge && edge->indexed_write && !(dest_ff && dest_ff->proven_shift)) {
             crossing.rationale += " A runtime write address selects the receiving storage.";
             continue;
         }
@@ -1162,9 +1274,12 @@ void SyncVerifier::analyze() {
         // A combinational dependency with no mapped bits can be a guard
         // rather than data. A copy downstream cannot resolve that ambiguity.
         const bool unresolved = edge && edge->has_comb_logic && edge->bit_mapping_missing;
-        bool multiple = dest_ff && !dest_ff->self_shift && dest_ff->fanin_signals.size() > 1;
-        if (const auto it = logicInputs.find(dest_ff);
-            it != logicInputs.end() && it->second.size() == 2 && dest_ff->fanin_signals.size() <= 2 && edge &&
+        bool multiple = dest_ff && !dest_ff->self_shift && (dest_ff->overlaps || isMixture(*dest_ff));
+        // An intermediate wire can hide multiple inputs from the first
+        // flop's syntactic fan-in. Use the bit graph for scalar logic.
+        if (const auto it = data_to_.find(dest_ff);
+            it != data_to_.end() && dest_ff->width == 1 && it->second.size() == 2 &&
+            dest_ff->fanin_signals.size() <= 2 && edge &&
             (edge->operation == "^" || edge->operation == "|" || edge->operation == "&") &&
             std::ranges::all_of(it->second, [&](const FFEdge* input) {
                 return input->has_comb_logic && input->operation == edge->operation && input->bit_routes.size() == 1 &&
@@ -1252,7 +1367,7 @@ void SyncVerifier::analyze() {
     detectPulseSyncPattern();
 
     // Phase 6: Detect fan-out before sync completion
-    detectFanoutBeforeSync();
+    const auto unclear = detectFanoutBeforeSync();
 
     // Phase 7: Detect Johnson counter pattern (before non-pow2 check,
     // since Johnson counters are valid for non-pow2 depths)
@@ -1276,6 +1391,7 @@ void SyncVerifier::analyze() {
     // Phase 12b: Recognized async-FIFO storage data path (phase 5b
     // annotation) is INFO unless a write guard mismatch raises Ac_cdc13.
     propagateAsyncFifoStorage();
+    modelPointers(nullptr);
 
     // Phase 12c: Held-data/control traces into a recognized req/ack
     // primitive's destination FSM are INFO handshake, not independent
@@ -1292,9 +1408,33 @@ void SyncVerifier::analyze() {
     // CAUTION (see recognizeAlertDiffPairSync).
     recognizeAlertDiffPairSync();
 
+    // Phase 12f: What phase 6 could not follow, after the phases that give a chain another label or text.
+    for (const auto& [row, second] : unclear) {
+        auto& crossing = crossings_[row];
+        const auto advice = "Check that " + second->hier_path +
+                            " reads no bit of the first stage more than once; svlens could not tell.";
+        if (crossing.category != ViolationCategory::Info) {
+            crossing.recommendation += (crossing.recommendation.ends_with('.') ? " " : ". ") + advice;
+            continue;
+        }
+        crossing.category = ViolationCategory::Caution;
+        crossing.severity = Severity::Medium;
+        crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
+        crossing.rule = "Ac_cdc05";
+        crossing.recommendation = "[Ac_cdc05] " + advice;
+    }
+
     // Phase 13: --sync-stages is a requirement, so a short chain stays a
     // VIOLATION whatever review hint a later phase attached to it.
     enforceRequiredStages();
+
+    // Phase 14: a synchronized enable says when the data is captured, not
+    // that the source still holds it by then. An Ac_cdc12 record repeats a crossing.
+    for (auto& crossing : crossings_) {
+        if (crossing.sync_type == SyncType::MuxSync && crossing.rule != "Ac_cdc12" &&
+            (crossing.category == ViolationCategory::Info || crossing.category == ViolationCategory::Caution))
+            applyHoldCheck(crossing, {.reason = "The source register's load condition was not analyzed."});
+    }
     for (auto& hit : reductions)
         crossings_.push_back(std::move(hit));
 }
@@ -1374,7 +1514,7 @@ void SyncVerifier::enforceRequiredStages() {
     }
 }
 
-bool SyncVerifier::isGrayCounter(const FFNode& ff) const {
+bool SyncVerifier::hasGrayForm(const FFNode& ff) const {
     if (ff.gray_counter.empty() || !ff.domain)
         return false;
     const auto it = ff_by_declared_path_.find(ff.gray_counter);
@@ -1581,7 +1721,7 @@ void SyncVerifier::detectAsyncFifoStructures() {
         if (src->second->width < 1 || (src->second->width > 1 && src->second->unit_counter))
             continue;
         const auto* edge = findEdge(c.source_signal, c.dest_signal);
-        if (!edge || edge->control_only || edge->has_comb_logic || edge->indexed_write)
+        if (!edge || edge->control_only || edge->has_comb_logic || (edge->indexed_write && !edge->dest->proven_shift))
             continue;
         if (isGrayCounter(*src->second))
             pointers.push_back({i, src->second});
@@ -1598,13 +1738,14 @@ void SyncVerifier::detectAsyncFifoStructures() {
     // address. A depth-1 memory (storage[0], toggle pointers) has
     // neither span nor indexed write; its unpacked-array depth is the
     // evidence a plain register of the same width does not have.
+    // An array that moves its entries on, such as a synchronizer, is none.
     std::unordered_set<const FFNode*> indexedWriteDests;
     for (const auto& edge : edges_)
         if (edge.indexed_write && edge.dest)
             indexedWriteDests.insert(edge.dest);
     std::vector<const FFNode*> storages;
     for (const auto& ff : ff_nodes_) {
-        if (ff->domain && ff->width >= 1 && !ambiguous_ff_paths_.contains(ff->hier_path) &&
+        if (ff->domain && ff->width >= 1 && !ff->self_shift && !ambiguous_ff_paths_.contains(ff->hier_path) &&
             (ff->storage_bits > ff->width || ff->storage_depth == 1 || indexedWriteDests.contains(ff.get())))
             storages.push_back(ff.get());
     }
@@ -1682,12 +1823,17 @@ void SyncVerifier::detectAsyncFifoStructures() {
 void SyncVerifier::propagateAsyncFifoStorage() {
     // Match the memory address to the binary counter behind this instance's
     // proven write pointer before comparing write enables.
-    std::unordered_map<std::string, const FFNode*> counters;
+    std::unordered_map<std::string, const FFNode*> counters, write_pointers, read_pointers;
+    std::unordered_map<std::string, std::optional<bool>> written_when_full;
     for (const auto& c : crossings_) {
-        if (!c.fifo_structure || c.fifo_structure->role != "write_pointer" || !c.fifo_structure->gray_proven)
+        if (!c.fifo_structure || !c.fifo_structure->gray_proven)
             continue;
+        const bool writes = c.fifo_structure->role == "write_pointer";
         const auto ptr = ff_by_path_.find(c.source_signal);
-        if (ptr == ff_by_path_.end())
+        if (ptr == ff_by_path_.end() || (!writes && c.fifo_structure->role != "read_pointer"))
+            continue;
+        (writes ? write_pointers : read_pointers)[c.fifo_structure->instance_path] = ptr->second;
+        if (!writes)
             continue;
         const auto counter = ff_by_declared_path_.find(ptr->second->gray_counter);
         if (counter != ff_by_declared_path_.end())
@@ -1704,13 +1850,16 @@ void SyncVerifier::propagateAsyncFifoStorage() {
         c.sync_type = SyncType::AsyncFIFO;
         const auto counter = counters.find(c.fifo_structure->instance_path);
         const auto storage = ff_by_path_.find(c.source_signal);
+        bool guarded = false; // the RTL itself says that every write advances the pointer
         if (counter != counters.end() && storage != ff_by_path_.end() && !storage->second->storage_index.empty() &&
             storage->second->storage_index == counter->second->declared_path) {
             const auto& store = storage->second->write_enable;
             const auto& advance = counter->second->write_enable;
-            if (!store.empty() && store.size() < advance.size() && std::ranges::all_of(store, [&](const auto& term) {
-                    return std::ranges::find(advance, term) != advance.end();
-                })) {
+            auto isIn = [](const auto& all) {
+                return [&](const auto& term) { return std::ranges::find(all, term) != all.end(); };
+            };
+            guarded = !advance.empty() && std::ranges::all_of(advance, isIn(store));
+            if (!guarded && !store.empty() && std::ranges::all_of(store, isIn(advance))) {
                 c.category = ViolationCategory::Caution;
                 c.severity = Severity::Medium;
                 c.rule = "Ac_cdc13";
@@ -1725,12 +1874,31 @@ void SyncVerifier::propagateAsyncFifoStorage() {
                 continue;
             }
         }
+        const auto write = write_pointers.find(c.fifo_structure->instance_path);
+        const auto read = read_pointers.find(c.fifo_structure->instance_path);
+        const auto [known, added] = written_when_full.try_emplace(c.fifo_structure->instance_path);
+        if (added && write != write_pointers.end() && read != read_pointers.end() && storage != ff_by_path_.end())
+            known->second = writesWhenFull(*write->second, *storage->second, *read->second);
+        if (known->second.value_or(false)) {
+            c.category = ViolationCategory::Caution;
+            c.severity = Severity::Medium;
+            c.rule = "Ac_cdc13";
+            c.id = "CAUTION-" + std::to_string(++caution_counter_);
+            c.rationale = "The storage can be written while the write pointer waits for the read side.";
+            c.recommendation = "Check for overwrite while full. Write the storage under the condition that advances "
+                               "the pointer. Without it, the FIFO must always leave the entry at the write address "
+                               "free.";
+            continue;
+        }
         c.category = ViolationCategory::Info;
         c.severity = Severity::Info;
         c.id = "INFO-" + std::to_string(++info_counter_);
         c.recommendation = "Async FIFO data path recognized at " + c.fifo_structure->instance_path +
                            ": storage read data captured in the read domain. Verify the empty/full "
                            "protocol and reset sequencing; they are not checked structurally.";
+        if (!known->second && !guarded)
+            c.recommendation += " Whether the storage can be written while the FIFO is full could not be determined; "
+                                "check that, too.";
         c.rationale = "The FIFO has structurally proven Gray pointers synchronized in both directions. "
                       "The storage data is captured in the read domain or a proven same-edge gated branch. "
                       "Capture gated by synchronized empty/full flags is assumed, not verified.";
@@ -2126,11 +2294,14 @@ void SyncVerifier::detectPulseSyncPattern() {
         const auto* tap = second;
         for (int i = 2; tap && i < crossing.sync_stages.value_or(2); ++i)
             tap = findNextFF(tap);
-        const auto* delayed = tap ? findNextFF(tap) : nullptr;
+        const auto readers = edges_from_.find(tap);
         if (launch && crossing.category == ViolationCategory::Info && crossing.relationship == "asynchronous" &&
             launch->source->samples_input && launch->source->plain_capture && launch->source->width == 1 &&
-            dest_ff->width == 1 && second->width == 1 && delayed && delayed->width == 1 && delayed->plain_capture &&
-            hasEdgeDetector(tap, delayed)) {
+            dest_ff->width == 1 && second->width == 1 && readers != edges_from_.end() &&
+            std::ranges::any_of(readers->second, [&](const FFEdge* edge) {
+                return isNextStage(*edge) && edge->dest->width == 1 && edge->dest->plain_capture &&
+                       hasEdgeDetector(tap, edge->dest);
+            })) {
             crossing.category = ViolationCategory::Caution;
             crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
             crossing.severity = Severity::Medium;
@@ -2142,17 +2313,9 @@ void SyncVerifier::detectPulseSyncPattern() {
             continue;
         }
 
-        const FFNode* third = findNextFF(second);
-        const FFNode* last_sync = third ? third : second;
-        auto edge_it = edges_from_.find(last_sync);
-        if (edge_it == edges_from_.end()) continue;
-
         // A registered edge detector must use two different chain
         // stages. Older graph producers may omit the operator.
-        std::unordered_set<const FFNode*> chain_ffs;
-        chain_ffs.insert(dest_ff);
-        chain_ffs.insert(second);
-        if (third) chain_ffs.insert(third);
+        std::unordered_set<const FFNode*> chain_ffs{dest_ff, second};
         // Bounded BFS forward extension: any same-domain FF
         // reachable from a chain FF via a no-comb single-source
         // edge is part of the delay path. Walks up to MAX_DEPTH
@@ -2168,7 +2331,7 @@ void SyncVerifier::detectPulseSyncPattern() {
         // bound also prevents pathological explosion on dense
         // graphs. (Round 10 US-803.)
         constexpr size_t MAX_DEPTH = 6;
-        std::vector<const FFNode*> frontier{last_sync};
+        std::vector<const FFNode*> frontier{second};
         for (size_t depth = 0; depth < MAX_DEPTH && !frontier.empty(); ++depth) {
             std::vector<const FFNode*> next_frontier;
             for (auto* node : frontier) {
@@ -2176,7 +2339,8 @@ void SyncVerifier::detectPulseSyncPattern() {
                 if (fe_it == edges_from_.end()) continue;
                 for (auto* fwd_edge : fe_it->second) {
                     if (!fwd_edge->dest) continue;
-                    if (fwd_edge->dest->domain != last_sync->domain) continue;
+                    if (fwd_edge->dest->domain != second->domain)
+                        continue;
                     if (fwd_edge->control_only || fwd_edge->has_comb_logic)
                         continue;
                     if (!isSingleSourceFF(fwd_edge->dest)) continue;
@@ -2187,44 +2351,23 @@ void SyncVerifier::detectPulseSyncPattern() {
             frontier = std::move(next_frontier);
         }
 
-        // Collect candidate XOR-consumer FFs: any same-domain FF
-        // with fanin.size() >= 2 reachable from ANY chain FF (not
-        // just last_sync). For deep chains where the XOR taps live
-        // multiple hops downstream, the consumer's incoming edge
-        // comes from `s4`/`s4_d` -- not from the original last_sync.
-        std::unordered_set<const FFNode*> candidates;
-        for (auto* chain_ff : chain_ffs) {
-            auto ce_it = edges_from_.find(chain_ff);
-            if (ce_it == edges_from_.end()) continue;
-            for (auto* ce : ce_it->second) {
-                if (!ce->dest || ce->control_only)
-                    continue;
-                if (ce->dest->domain != last_sync->domain) continue;
-                if (ce->dest->fanin_signals.size() < 2) continue;
-                candidates.insert(ce->dest);
-            }
-        }
-        for (auto* candidate : candidates) {
-            // Count distinct chain FFs that have a direct edge to
-            // this candidate. Require >= 2 for the XOR pair
-            // signature.
-            size_t chain_inputs = 0;
-            for (auto* chain_ff : chain_ffs) {
-                auto ce_it = edges_from_.find(chain_ff);
-                if (ce_it == edges_from_.end()) continue;
-                for (auto* ce : ce_it->second) {
-                    if (!ce->control_only && ce->dest == candidate &&
-                        (ce->operation.empty() || ce->operation == "^" || ce->operation == "~^" ||
-                         ce->operation == "!=")) {
-                        ++chain_inputs;
-                        break;
-                    }
-                }
-            }
-            if (chain_inputs < 2) continue;
+        // The XOR consumer: a same-domain FF that two chain FFs feed
+        // directly. For deep chains the taps live multiple hops
+        // downstream (`s4`/`s4_d`).
+        std::unordered_map<const FFNode*, const FFNode*> first_tap;
+        const bool pulse = std::ranges::any_of(chain_ffs, [&](const FFNode* chain_ff) {
+            const auto uses = edges_from_.find(chain_ff);
+            return uses != edges_from_.end() && std::ranges::any_of(uses->second, [&](const FFEdge* edge) {
+                       return edge->dest && !edge->control_only && edge->dest->domain == second->domain &&
+                              edge->dest->fanin_signals.size() >= 2 &&
+                              (edge->operation.empty() || edge->operation == "^" || edge->operation == "~^" ||
+                               edge->operation == "!=") &&
+                              first_tap.try_emplace(edge->dest, chain_ff).first->second != chain_ff;
+                   });
+        });
+        if (pulse) {
             crossing.sync_type = SyncType::PulseSync;
             crossing.recommendation = "Pulse synchronizer detected.";
-            break;
         }
     }
 }
@@ -2297,6 +2440,8 @@ void SyncVerifier::detectSyncedEnableCapture() {
     // a crossing's capture flop or a stage before --sync-stages (which may
     // be metastable), or a net or port svlens cannot place, may load some
     // bits and not others. Anything else leaves the VIOLATION.
+    // A bit of a shift register is such a stage too, as `s[1]` of
+    // `s <= {s[0], req}` is.
 
     // Keep the receiving clocks as well as the launch clock. A pairwise
     // exception may separate the data receiver from an earlier enable stage.
@@ -2305,69 +2450,222 @@ void SyncVerifier::detectSyncedEnableCapture() {
         const FFNode* first;
         std::vector<const ClockDomain*> receivers;
     };
+    // The flops that hold nothing but the request, however deep they are (see `unsettled`).
     std::unordered_map<const FFNode*, EnableChain> synced_stage_source;
-    std::unordered_set<const FFNode*> unsettled;
-    // A top-level input has no launching FF or crossing record. Fewer
-    // data drivers than inputs is evidence of an untraced sample, even
-    // when a local signal also feeds the expression. FF edges omit self.
-    std::unordered_map<const FFNode*, size_t> driven;
+    // The depth of the first stage of each flop that is not behind enough of them.
+    std::unordered_map<const FFNode*, int> unsettled;
+    auto addUnsettled = [&](const FFNode* ff, int depth) {
+        const auto [it, inserted] = unsettled.try_emplace(ff, depth);
+        const bool nearer = inserted || depth < it->second;
+        if (nearer)
+            it->second = depth;
+        return nearer;
+    };
+    // The shift registers that a signal of another clock controls. Each stage
+    // of them can be unstable.
+    std::unordered_set<const FFNode*> exposed;
     for (const auto& edge : edges_) {
-        if (edge.source && edge.dest && !edge.control_only)
-            ++driven[edge.dest];
-    }
-    for (const auto& ff : ff_nodes_) {
-        if (ff->samples_input)
-            unsettled.insert(ff.get());
-        if (!ff->fanin_populated || ff->fanin_signals.empty())
+        if (!edge.source || !edge.dest)
             continue;
-        const auto self = std::string_view(ff->hier_path).substr(ff->hier_path.rfind('.') + 1);
-        const auto inputs = ff->fanin_signals.size() - std::ranges::count(ff->fanin_signals, self);
-        if (inputs && driven[ff.get()] < inputs)
-            unsettled.insert(ff.get());
-    }
-    std::vector<const FFNode*> level(unsettled.begin(), unsettled.end());
-    for (int depth = 2; depth < required_stages_ && !level.empty(); ++depth) {
-        std::vector<const FFNode*> next;
-        for (const auto* stage : level) {
-            if (auto out = edges_from_.find(stage); out != edges_from_.end()) {
-                for (const auto* edge : out->second)
-                    if (isSyncCopy(*edge, nullptr) && unsettled.insert(edge->dest).second)
-                        next.push_back(edge->dest);
-            }
+        // The crossings below do not tell registers with one path apart.
+        if (ambiguous_ff_paths_.contains(edge.dest->hier_path) &&
+            !sameCaptureDomain(edge.source->domain, edge.dest->domain)) {
+            addUnsettled(edge.dest, 1);
+            if (edge.control_only)
+                exposed.insert(edge.dest);
         }
-        level.swap(next);
     }
+    // What comes from a top-level input has no launching FF or crossing record.
+    for (const auto& ff : ff_nodes_)
+        if (ff->samples_input || !ff->outside_data.empty())
+            addUnsettled(ff.get(), 1);
+    auto takes = [](const std::vector<BitRoute>& routes, int bit) {
+        return std::ranges::any_of(routes, [bit](const BitRoute& r) { return r.src_lo <= bit && bit < r.src_hi; });
+    };
+    // How many stages of its source `edge` is behind, one if the routes do not tell.
+    auto stagesPassed = [&](const FFEdge& edge) {
+        const auto& order = edge.source->shift_order;
+        const auto taken = std::ranges::find_if(order, [&](int bit) { return takes(edge.bit_routes, bit); });
+        return taken == order.end() ? 1 : static_cast<int>(taken - order.begin()) + 1;
+    };
+    std::vector<const FFNode*> samples;
+    for (const auto& [ff, depth] : unsettled)
+        samples.push_back(ff);
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const auto out = edges_from_.find(samples[i]);
+        if (out == edges_from_.end())
+            continue;
+        for (const auto* edge : out->second) {
+            const int depth = unsettled.at(samples[i]) + stagesPassed(*edge);
+            if (depth < required_stages_ && isSyncCopy(*edge, nullptr) && addUnsettled(edge->dest, depth))
+                samples.push_back(edge->dest);
+        }
+    }
+    for (const auto& c : crossings_) {
+        const auto first = ff_by_path_.find(c.dest_signal);
+        if (first == ff_by_path_.end() || first->second->shift_order.empty())
+            continue;
+        const auto* edge = findEdge(c.source_signal, c.dest_signal);
+        if (!edge || edge->control_only || std::ranges::any_of(edge->bit_routes, &BitRoute::control))
+            exposed.insert(first->second);
+    }
+    // The bits of a flop that hold the request. The others belong to other signals.
+    using Lanes = std::vector<std::pair<int, int>>;
+    auto whole = [](const FFNode& ff) { return Lanes{{0, ff.bitSpan()}}; };
+    auto joined = [](Lanes lanes) {
+        std::ranges::sort(lanes);
+        Lanes out;
+        for (const auto& lane : lanes)
+            if (out.empty() || out.back().second < lane.first)
+                out.push_back(lane);
+            else
+                out.back().second = std::max(out.back().second, lane.second);
+        return out;
+    };
+    // The routes of a loop do not tell the bits apart.
+    std::map<std::pair<const FFNode*, const FFNode*>, std::vector<BitRoute>> copied;
+    auto exact = [&](const std::vector<BitRoute>& routes, const FFNode& source,
+                     const FFNode& dest) -> const std::vector<BitRoute>& {
+        if (!routes.empty() && std::ranges::all_of(routes, [](const auto& r) { return r.control || r.positional; }))
+            return routes;
+        const auto [it, added] = copied.try_emplace({&source, &dest});
+        if (added)
+            it->second = copiedBits(source, dest);
+        return it->second;
+    };
+    // Where `edge` puts them: `w <= {s1, x}` holds the request in one bit, so `if (w)` waits for x as well.
+    auto carry = [&](const FFEdge& edge, const Lanes& lanes, bool first = false) {
+        const auto& ff = *edge.dest;
+        // One bit, or one in each stage, that reads nothing but the request holds nothing else.
+        const bool single = !ff.shift_order.empty() || (ff.bitSpan() == 1 && isSingleSourceFF(&ff));
+        if (single && (lanes == whole(*edge.source) || !edge.bit_mapping_missing) &&
+            std::ranges::all_of(edge.bit_routes, [&](const BitRoute& r) {
+                return r.control || std::ranges::any_of(lanes, [&](const auto& lane) {
+                           return lane.first <= r.src_lo && r.src_hi <= lane.second;
+                       });
+            }))
+            return whole(ff);
+        Lanes held;
+        auto pass = [&](const std::vector<BitRoute>& routes, std::pair<int, int> lane, bool function) {
+            for (const auto& r : routes) {
+                const int lo = std::max(lane.first, r.src_lo), hi = std::min(lane.second, r.src_hi);
+                if (r.control || lo >= hi || (!r.positional && !function))
+                    continue;
+                const std::pair taken = r.positional ? std::pair(lo - r.src_lo + r.dst_lo, hi - r.src_lo + r.dst_lo)
+                                                     : std::pair(r.dst_lo, r.dst_hi);
+                if (std::ranges::find(held, taken) == held.end())
+                    held.push_back(taken);
+            }
+        };
+        // The first stage can take a function of the request, which Ac_cdc02 reports. The later ones copy it.
+        for (const auto& lane : lanes)
+            pass(exact(edge.bit_routes, *edge.source, ff), lane, first);
+        if (!ff.own_routes.empty())
+            for (size_t i = 0; i < held.size(); ++i)
+                pass(exact(ff.own_routes, ff, ff), held[i], false);
+        return joined(held);
+    };
     for (const auto& c : crossings_) {
         const auto first = ff_by_path_.find(c.dest_signal);
         if (first == ff_by_path_.end())
             continue;
-        unsettled.insert(first->second);
+        addUnsettled(first->second, 1);
         if (c.sync_type == SyncType::None || c.sync_type == SyncType::MuxSync || !c.source_domain)
             continue;
+        // A status register that samples a stage must not hide the delay flop beside it.
+        struct Step {
+            const FFNode* ff;
+            EnableChain chain;
+            int depth;
+            Lanes lanes;
+        };
+        // No stage counts in a chain that misses some, or whose first stage enables the others.
+        const auto& order = first->second->shift_order;
+        const bool counts =
+            !missesRequiredStages(c) && (order.empty() || !takes(first->second->own_controls, order.front()));
+        const int depth = counts ? 1 : std::numeric_limits<int>::min() / 2;
+        const auto* incoming = findEdge(c.source_signal, c.dest_signal);
+        std::vector<Step> steps{{first->second,
+                                 {c.source_domain, first->second, {c.dest_domain}},
+                                 depth,
+                                 incoming ? carry(*incoming, whole(*incoming->source), true) : Lanes{}}};
         std::unordered_set<const FFNode*> seen{first->second};
-        EnableChain chain{c.source_domain, first->second, {c.dest_domain}};
-        int depth = 2;
-        for (const FFNode* stage = findNextFF(first->second, findEdge(c.source_signal, c.dest_signal));
-             stage && seen.insert(stage).second; stage = findNextFF(stage), ++depth) {
-            if (std::ranges::find(chain.receivers, stage->domain) == chain.receivers.end()) {
-                if (sameCaptureDomain(c.source_domain, stage->domain) ||
-                    std::ranges::any_of(chain.receivers, [&](auto* d) { return !sameCaptureDomain(d, stage->domain); }))
-                    break;
-                chain.receivers.push_back(stage->domain);
+        for (size_t i = 0; i < steps.size(); ++i) {
+            const auto step = steps[i];
+            if (step.depth < required_stages_)
+                addUnsettled(step.ff, step.depth);
+            if (step.lanes == whole(*step.ff)) {
+                const auto [it, inserted] = synced_stage_source.try_emplace(step.ff, step.chain);
+                if (!inserted && (it->second.source != step.chain.source || it->second.first != step.chain.first ||
+                                  it->second.receivers != step.chain.receivers))
+                    it->second.source = nullptr;
             }
-            if (depth < required_stages_ || missesRequiredStages(c)) {
-                unsettled.insert(stage);
+            const auto out = edges_from_.find(step.ff);
+            if (out == edges_from_.end())
                 continue;
+            for (const auto* edge : out->second) {
+                const auto* stage = edge->dest;
+                if (!isNextStage(*edge, i ? nullptr : incoming) || !seen.insert(stage).second)
+                    continue;
+                auto chain = step.chain;
+                if (std::ranges::find(chain.receivers, stage->domain) == chain.receivers.end()) {
+                    if (sameCaptureDomain(c.source_domain, stage->domain) ||
+                        std::ranges::any_of(chain.receivers,
+                                            [&](auto* d) { return !sameCaptureDomain(d, stage->domain); }))
+                        continue;
+                    chain.receivers.push_back(stage->domain);
+                }
+                steps.push_back({stage, std::move(chain), step.depth + stagesPassed(*edge), carry(*edge, step.lanes)});
             }
-            const auto [it, inserted] = synced_stage_source.try_emplace(stage, chain);
-            if (!inserted && (it->second.source != chain.source || it->second.first != chain.first ||
-                              it->second.receivers != chain.receivers))
-                it->second.source = nullptr;
         }
     }
     auto flopAt = [this](const std::string& path) -> const FFNode* {
         const auto it = ff_by_declared_path_.find(path);
         return it == ff_by_declared_path_.end() ? nullptr : it->second;
+    };
+    // What a condition names: a flop, or one bit of it.
+    struct Stage {
+        const FFNode* ff = nullptr;
+        int number = 1; // of the bit among the stages of a shift register, 0 if it is none
+        int bit = -1;   // if it is one
+        std::string select;
+    };
+    auto stageAt = [&](const std::string& path) -> Stage {
+        if (const auto* ff = flopAt(path))
+            return {ff, 1, ff->bitSpan() == 1 ? 0 : -1, {}};
+        const auto open = path.ends_with(']') ? path.rfind('[') : 0;
+        const auto* ff = open ? flopAt(path.substr(0, open)) : nullptr;
+        Stage stage{ff, 0, -1, path.substr(open)};
+        if (ff && ff->variable && !exposed.contains(ff))
+            for (size_t i = 0; i < ff->shift_order.size(); ++i)
+                if (BitModel::selectOf(*ff->variable, ff->shift_order[i]) == stage.select) {
+                    stage.number = static_cast<int>(i) + 1;
+                    stage.bit = ff->shift_order[i];
+                }
+        return stage;
+    };
+    auto isSettled = [&](const Stage& stage) {
+        const auto it = unsettled.find(stage.ff);
+        return it == unsettled.end() || it->second + stage.number > required_stages_;
+    };
+    // The flops that are a part of a variable each. `st <= '0` makes one that has the name of all of it.
+    std::unordered_map<const slang::ast::ValueSymbol*, std::vector<const FFNode*>> parts;
+    for (const auto& ff : ff_nodes_)
+        if (ff->variable && !ff->parts.empty())
+            parts[ff->variable].push_back(ff.get());
+    auto feeds = [&](const Stage& stage, const Stage& next) {
+        if (stage.ff == next.ff)
+            return stage.number && !stage.select.empty() && next.number == stage.number + 1;
+        const auto out = edges_from_.find(stage.ff);
+        return out != edges_from_.end() && std::ranges::any_of(out->second, [&](const FFEdge* edge) {
+                   return edge->dest == next.ff && isNextStage(*edge) &&
+                          ((stage.select.empty() && next.select.empty() &&
+                            carry(*edge, whole(*stage.ff)) == whole(*next.ff)) ||
+                           std::ranges::any_of(edge->bit_routes, [&](const BitRoute& r) {
+                               return r.positional && r.src_lo <= stage.bit && stage.bit < r.src_hi &&
+                                      stage.bit - r.src_lo + r.dst_lo == next.bit;
+                           }));
+               });
     };
 
     for (auto& c : crossings_) {
@@ -2383,14 +2681,22 @@ void SyncVerifier::detectSyncedEnableCapture() {
         const auto* data = findEdge(c.source_signal, c.dest_signal);
         if (!data || data->control_only)
             continue;
-        const bool local =
-            std::all_of(ff.load_condition_reads.begin(), ff.load_condition_reads.end(), [&](const std::string& path) {
-                if (ff.reset && ff.reset->is_async && ff.reset->declared_path == path)
-                    return true;
-                const FFNode* signal = flopAt(path);
-                return signal && !unsettled.contains(signal) && signal->domain &&
-                       sameCaptureDomain(signal->domain, c.dest_domain);
-            });
+        auto isLocal = [&](const std::string& path, const Stage& signal) {
+            return (ff.reset && ff.reset->is_async && ff.reset->declared_path == path) ||
+                   (signal.ff && isSettled(signal) && signal.ff->domain &&
+                    sameCaptureDomain(signal.ff->domain, c.dest_domain));
+        };
+        const bool local = std::ranges::all_of(ff.load_condition_reads,
+                                               [&](const auto& path) { return isLocal(path, stageAt(path)); }) &&
+                           std::ranges::all_of(ff.load_condition_bits, [&](const BitsRead& read) {
+                               const auto it = parts.find(read.variable);
+                               return it == parts.end() || std::ranges::all_of(it->second, [&](const FFNode* part) {
+                                          return isLocal(part->hier_path, {part}) ||
+                                                 std::ranges::none_of(part->parts, [&](const auto& bits) {
+                                                     return bits.first < read.last && read.first < bits.second;
+                                                 });
+                                      });
+                           });
         if (!local)
             continue;
         const FFEdge* overlap = nullptr;
@@ -2415,21 +2721,21 @@ void SyncVerifier::detectSyncedEnableCapture() {
             overlap = qualifier;
             return false;
         };
-        const FFNode* enable = nullptr;
+        std::string enable;
         const bool gated = std::all_of(ff.load_gates.begin(), ff.load_gates.end(), [&](const auto& gates) {
             return std::any_of(gates.begin(), gates.end(), [&](const LoadGate& gate) {
-                const FFNode* stage = flopAt(gate.signal);
+                auto stage = stageAt(gate.signal);
                 if (!gate.partner.empty()) {
-                    const FFNode* other = flopAt(gate.partner);
-                    if (other && stage && findNextFF(other) == stage)
+                    auto other = stageAt(gate.partner);
+                    if (feeds(other, stage))
                         std::swap(stage, other);
-                    if (!other || !stage || findNextFF(stage) != other)
+                    if (!feeds(stage, other))
                         return false;
                 }
-                if (!synced(stage))
+                if (!stage.number || !synced(stage.ff))
                     return false;
-                if (!enable)
-                    enable = stage;
+                if (enable.empty())
+                    enable = stage.ff->hier_path + stage.select;
                 return true;
             });
         });
@@ -2448,44 +2754,98 @@ void SyncVerifier::detectSyncedEnableCapture() {
         c.severity = Severity::Info;
         c.id = "INFO-" + std::to_string(++info_counter_);
         c.rule = "Ac_cdc01";
-        c.recommendation =
-            "MUX synchronizer detected: data captured under synchronized enable " + enable->hier_path + ".";
+        c.recommendation = "MUX synchronizer detected: data captured under synchronized enable " + enable + ".";
         c.rationale = "The destination loads only under an enable synchronized from the source domain; the "
                       "protocol must hold the data stable until that enable is seen.";
     }
 }
 
-void SyncVerifier::detectFanoutBeforeSync() {
+void SyncVerifier::applyHoldCheck(CrossingReport& row, HoldCheck check) {
+    const bool proven = check.status == HoldCheck::Status::Proven;
+    // A payload with receivers in several domains stays a CAUTION: the proof is about one of them.
+    if (proven && row.recommendation.find("[Ac_cdc11]") == std::string::npos) {
+        row.category = ViolationCategory::Info;
+        row.severity = Severity::Info;
+        row.id = "INFO-" + std::to_string(++info_counter_);
+    } else {
+        row.category = ViolationCategory::Caution;
+        row.severity = Severity::Medium;
+        row.id = "CAUTION-" + std::to_string(++caution_counter_);
+    }
+    row.rule = proven ? "Ac_cdc01" : "Ac_cdc15";
+    row.hold_check = std::move(check);
+}
+
+std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSync() {
+    std::vector<std::pair<size_t, const FFNode*>> out;
     for (auto& crossing : crossings_) {
-        if (!isFlopChainSync(crossing.sync_type) && crossing.sync_type != SyncType::Handshake)
+        const auto type = crossing.sync_type; // each of these starts as a chain of flops
+        if (!isFlopChainSync(type) && type != SyncType::Handshake && type != SyncType::PulseSync &&
+            type != SyncType::GrayCode && type != SyncType::AsyncFIFO)
             continue;
 
         // Find the first sync FF via hash index
         auto ff_it = ff_by_path_.find(crossing.dest_signal);
         if (ff_it == ff_by_path_.end()) continue;
         const FFNode* first_sync = ff_it->second;
+        // Only the last stage is read, or any but the first.
+        if (first_sync->shift_stages || first_sync->enabled_shift || first_sync->proven_shift)
+            continue;
 
         const auto* incoming = findEdge(crossing.source_signal, crossing.dest_signal);
         // Distinct lanes may have separate second flops. Conversely, two
         // bits of the same second register can sample one first-stage bit.
         std::vector<std::pair<int, int>> uses;
+        bool consumed = false;           // by anything but a second flop
+        const FFNode* unclear = nullptr; // a second flop that may take in one bit twice
+        const auto* inverter = invertingStage(incoming);
+        for (const auto& own : first_sync->own_routes) {
+            if (!usesCapturedBit(incoming, own) || (own.positional && own.src_lo == own.dst_lo))
+                continue; // another bit, or one that holds its value
+            uses.emplace_back(own.src_lo, own.src_hi);
+            // The second stage can occupy a different bit of the first register.
+            consumed |= !own.positional || sharesDestBits(*first_sync, *first_sync, own);
+        }
         if (auto out = edges_from_.find(first_sync); out != edges_from_.end()) {
             for (const auto* edge : out->second) {
                 if (!edge->dest)
                     continue;
-                if (edge->bit_routes.empty() || first_sync->self_shift) {
+                if (edge->bit_routes.empty()) {
                     uses.emplace_back(0, first_sync->width);
                     continue;
                 }
+                const bool copies =
+                    edge == inverter ||
+                    (!edge->has_comb_logic && !edge->dest->overlaps &&
+                     (!edge->indexed_write || edge->dest->proven_shift) &&
+                     sameCaptureDomain(edge->dest->domain, first_sync->domain) && !sharesDestBits(*edge) &&
+                     (edge->dest->proven_shift || std::ranges::all_of(edge->bit_routes, &BitRoute::positional) ||
+                      !isMixture(*edge->dest)));
+                bool vague = false; // a route without positions, as from a loop: do two bits take in the same one?
                 for (const auto& route : edge->bit_routes) {
-                    if (usesCapturedBit(incoming, route))
-                        uses.emplace_back(route.src_lo, route.src_hi);
+                    if (!usesCapturedBit(incoming, route))
+                        continue;
+                    uses.emplace_back(route.src_lo, route.src_hi);
+                    consumed |= route.control || !copies;
+                    vague |= !route.positional && route.dst_hi - route.dst_lo > 1;
+                }
+                if (vague && !consumed) {
+                    const auto twice = readsTwice(*first_sync, *edge->dest, [&](int bit) {
+                        return usesCapturedBit(incoming, {bit, bit + 1, 0, 0, true, false});
+                    });
+                    consumed = twice.value_or(false);
+                    if (!twice)
+                        unclear = edge->dest;
                 }
             }
         }
         std::sort(uses.begin(), uses.end());
-        const bool fanout = std::adjacent_find(uses.begin(), uses.end(),
-                                               [](auto a, auto b) { return b.first < a.second; }) != uses.end();
+        const bool fanout = consumed ||
+                            std::adjacent_find(uses.begin(), uses.end(),
+                                               [](auto a, auto b) { return b.first < a.second; }) != uses.end() ||
+                            std::ranges::any_of(first_sync->other_reads, [&](auto bits) {
+                                return usesCapturedBit(incoming, {bits.first, bits.second, 0, 0, true, false});
+                            });
 
         // A packed shift exposes its final stage in the same register.
         // Only a tap overlapping the incoming lane exposes the first stage.
@@ -2513,8 +2873,11 @@ void SyncVerifier::detectFanoutBeforeSync() {
             crossing.recommendation =
                 tap ? "[Ac_cdc05] First stage drives an output before synchronization completes."
                     : "[Ac_cdc05] Data used before completing sync chain. First sync FF has multiple fanouts.";
+        } else if (unclear) {
+            out.emplace_back(&crossing - crossings_.data(), unclear);
         }
     }
+    return out;
 }
 
 void SyncVerifier::detectNonPow2FIFO() {
@@ -2704,7 +3067,9 @@ void SyncVerifier::detectClockAsData() {
         const std::string ff_scope = ff->hier_path.substr(0, last_dot);
         const std::string& module_scope = ff->module_path.empty() ? ff_scope : ff->module_path;
 
-        for (auto& fanin : ff->fanin_signals) {
+        auto inputs = ff->fanin_signals;
+        inputs.insert(inputs.end(), ff->stored_inputs.begin(), ff->stored_inputs.end());
+        for (auto& fanin : inputs) {
             const ClockNet* clock_net = nullptr;
             std::string scope = ff_scope;
             while (!scope.empty()) {
@@ -2720,7 +3085,9 @@ void SyncVerifier::detectClockAsData() {
                     break;
                 scope.resize(dot);
             }
-            if (!clock_net && module_scope.find('.') == std::string::npos) {
+            // A signal that is named by a path, such as bus.clk, has its full path.
+            if (!clock_net && (module_scope.find('.') == std::string::npos ||
+                               fanin.starts_with(ff->hier_path.substr(0, ff->hier_path.find('.') + 1)))) {
                 auto it = clock_db_->net_by_path.find(fanin);
                 if (it != clock_db_->net_by_path.end())
                     clock_net = it->second;
@@ -2886,10 +3253,9 @@ void SyncVerifier::detectMultiDomainCrossing() {
             }
             // Annotate with Ac_cdc11 (supplement, don't replace existing rule)
             if (c.rule.empty()) c.rule = "Ac_cdc11";
-            if (c.recommendation.empty())
-                c.recommendation = "[Ac_cdc11] Signal crosses to multiple clock domains independently";
-            else
-                c.recommendation += ". [Ac_cdc11] Signal crosses to multiple clock domains independently";
+            if (!c.recommendation.empty())
+                c.recommendation += c.recommendation.ends_with('.') ? " " : ". ";
+            c.recommendation += "[Ac_cdc11] Signal crosses to multiple clock domains independently";
         }
     }
 }

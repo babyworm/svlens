@@ -88,6 +88,34 @@ always_ff @(posedge clk_b or {edge} event_n)
                         rows = self.run_case(body, extended=extended)
                         self.assertFalse([c for c in rows if c["category"] in ("VIOLATION", "CAUTION")])
 
+    def test_release_chain_of_each_lane(self):
+        """A stage that is a bit of a vector or of an array, or a field of a row, is a flop like a scalar one."""
+        stages = "if (!rst_c_n) begin S1 <= 0; S2 <= 0; end else begin S1 <= 1; S2 <= S1; end"
+        use = "always_ff @(posedge clk_b or negedge S2) if (!S2) o[i] <= 0; else o[i] <= e;"
+        good = {"correct": (stages, use),
+                "joined": ("if (!rst_c_n) {S2, S1} <= 2'b00; else {S2, S1} <= {S1, 1'b1};", use)}
+        bad = {"alone": (stages.replace("S2 <= S1", "S2 <= 1"), use),
+               "same value": (stages.replace("S1 <= 1", "S1 <= 0"), use),
+               "enabled": (stages.replace("S2 <= S1", "if (sel) S2 <= S1"), use),
+               "tapped": (stages, use.replace("<= e", "<= e ^ S1")),
+               "one lane": (stages.replace("S2 <= S1", "S2 <= ZERO"), use)}
+        for s1, s2, declaration in (("s1", "s2", ""), ("s1[i]", "s2[i]", "logic [1:0] s1, s2;"),
+                                    ("s1[i]", "s2[i]", "logic s1 [2], s2 [2];"),
+                                    ("s[i].a", "s[i].b", "struct packed {logic a, b;} s [2];"),
+                                    ("s.a[i]", "s.b[i]", "struct packed {logic [1:0] a, b;} s;")):
+            for case, (block, uses) in {**good, **bad}.items():
+                if case == "one lane" and not declaration:
+                    continue
+                lane = f"always_ff @(posedge clk_b or negedge rst_c_n) {block} {uses}"
+                for name, value in (("S1", s1), ("S2", s2), ("ZERO", s1.replace("[i]", "[0]"))):
+                    lane = lane.replace(name, value)
+                with self.subTest(stage=s1, declaration=declaration, case=case):
+                    rows = self.run_case("logic rst_c_n;" + ff("rst_c_n", "d") + "logic [1:0] o; assign q = ^o;" + declaration
+                                         + "for (genvar i = 0; i < 2; i++) begin : g "
+                                         + ("" if declaration else "logic s1, s2;") + lane + " end", extended=False)
+                    self.assertEqual({(c["category"], c["rule"]) for c in rows},
+                                     set() if case in good else {("VIOLATION", "Ac_cdc06")})
+
     def test_unnamed_release_chain_does_not_cover_bypasses(self):
         source = "logic event_n, s, t;" + ff("event_n", "d", None)
         stages = (ff("s", "1", "event_n", "clk_b") + "wire a = ~event_n;"
@@ -404,7 +432,10 @@ module child(input logic clk_a, rst_a_n, d, output logic q);
         ordinary = ff("q", "d")
         self.assertFalse(self.findings("Reset_data", ordinary + ff("r", "q")))
         for body in (ff("r", "rst_a_n & e", None), ff("r", "rst_a_n & e"),
-                     "wire ctrl = rst_a_n & e; always_ff @(posedge clk_a) if(ctrl) r <= d;"):
+                     "wire ctrl = rst_a_n & e; always_ff @(posedge clk_a) if(ctrl) r <= d;",
+                     "logic t; always_ff @(posedge clk_a) begin t = rst_a_n & e; r <= t; end",
+                     "logic t; always_ff @(posedge clk_a) begin t = rst_a_n; if (t) r <= d; end",
+                     "always_ff @(posedge clk_a) begin automatic logic t; t = rst_a_n; r <= t; end"):
             with self.subTest(body=body):
                 [hit] = self.findings("Reset_data", ordinary + body)
                 self.assertEqual((hit["source"], hit["dest"]), ("top.rst_a_n", "top.r"))
@@ -519,6 +550,67 @@ module child(input logic clk_a, d, input bundle_t ctrl, output logic q);
                 "if (!rst_a_n) q<=0; else if (enable) q<=d;")
         [hit] = self.findings("Reset_data", body)
         self.assertIn("control", hit["rationale"])
+
+    def test_blocks_that_clear_and_load_parts_of_one_register(self):
+        half = ("always_ff @(posedge clk_a or negedge rst_a_n) if (!rst_a_n) v[{0}:{1}] <= 0; "
+                "else for (int i = {1}; i <= {0}; i++) v[i] <= {2};\n")
+        body = "logic [3:0] v;\n" + half.format(1, 0, "d") + half.format(3, 2, "d ^ rst_a_n")
+        [hit] = self.findings("Reset_data", body)
+        self.assertEqual((hit["source"], hit["dest"]), ("top.rst_a_n", "top.v[*]#2"))
+
+    def test_reset_of_a_whole_struct(self):
+        """`st <= '0` resets each field, as an assignment to every one of them does."""
+        def block(clock, reset, body):
+            return f"always_ff @(posedge {clock} or negedge rst_a_n) if (!rst_a_n) {reset} else begin {body} end\n"
+
+        fields = "typedef struct packed {logic a, b;} pair; pair st;\n"
+        whole, apart = "st <= '0;", "begin st.a <= 0; st.b <= 0; end"
+        for source, sink, rule in (
+                (("clk_a", "st.a <= d; st.b <= e;"), ff("q", "st.a", "rst_b_n"), "Rdc_crossing"),
+                (("clk_a", "st.a <= 1; st.b <= st.a;"), ff("q", "d", "st.b"), None),
+                (("clk_b", "st.a <= 1; st.b <= st.a;"), ff("q", "d", "st.b"), "Ac_cdc06")):
+            clock, body = source
+            found = []
+            for reset in (whole, apart):
+                rows = self.run_case(fields + block(clock, reset, body) + sink, sgdc=ASYNC)
+                found.append(sorted({(c["source"], c["rule"], c["category"]) for c in rows if c["category"] != "INFO"}))
+            with self.subTest(rule=rule):
+                self.assertEqual([found_rule for _, found_rule, _ in found[1]], [rule] if rule else [])
+                self.assertEqual(*found)
+        # Not if a field is left out.
+        rows = self.run_case(fields + block("clk_a", "st.b <= 0;", "st.a <= d; st.b <= e;") + ff("q", "st.a", "rst_b_n"))
+        self.assertNotIn("Rdc_crossing", {c["rule"] for c in rows})
+
+    def test_clocks_and_resets_spread_over_instances(self):
+        """An instance has the element that IEEE 1800-2017 23.3.3.5 gives it, a pin the one that it names."""
+        flop = "module flop(input logic clk, rst_n, d, output logic q);\n" + ff("q", "d", "rst_n", "clk") + "endmodule\n"
+        first = "logic a;" + ff("a", "d", None)
+        for array, instances, foreign in (
+                ("[1:0] v", "u[1:0]", "u[0]"), ("[1:0] v", "u[0:1]", "u[1]"), ("[0:1] v", "u[1:0]", "u[1]"),
+                ("[0:1] v", "u[0:1]", "u[0]"), ("v [2]", "u[1:0]", "u[1]"), ("v [2]", "u[0:1]", "u[0]"),
+                ("v [1:0]", "u[1:0]", "u[0]"), ("[5:0] v", "u[1:0][2:0]", "u[0][0]"),
+                ("[1:0] v", None, "u"), ("v [2]", None, "u")):
+            count = 6 if "5" in array else 2
+            pins = f"{{{count}{{PIN}}}}, w[{count - 1}:0]" if instances else "PIN, w[0]"
+            head = f"logic [5:0] w; assign {{q, r}} = w[1:0]; flop {instances or 'u'}("
+            net = "v" if instances else "v[0]"
+            others = "v[1]" if count == 2 else "v[5:1]"
+            with self.subTest(array=array, instances=instances):
+                # The reset of one instance comes from the other domain.
+                hits = self.run_case(f"logic {array};" + ff("v[0]", "d", None) + ff(others, "'1", None, "clk_b")
+                                     + f"{head}clk_b, {net}, {pins.replace('PIN', 'e')});", prefix=flop, extended=False)
+                self.assertEqual([(h["source"], h["dest"], h["category"], h["rule"]) for h in hits],
+                                 [("top.v[0]", f"top.{foreign}.q", "VIOLATION", "Ac_cdc06")])
+                # The clock of one instance is the other one.
+                hits = self.run_case(f"wire {array}; assign v[0] = clk_b;"
+                                     + "".join(f"assign v[{i}] = clk_a;" for i in range(1, count)) + first
+                                     + f"{head}{net}, rst_b_n, {pins.replace('PIN', 'a')});", prefix=flop, extended=False)
+                self.assertEqual([(h["source"], h["dest"], h["category"], h["rule"]) for h in hits],
+                                 [("top.a", f"top.{foreign}.q", "VIOLATION", "Ac_cdc01")])
+                if not instances:
+                    self.assertEqual(self.run_case(f"wire {array}; assign v[0] = clk_a;" + first
+                                                   + f"{head}{net}, rst_b_n, {pins.replace('PIN', 'a')});", prefix=flop,
+                                                   extended=False), [])
 
     def test_static_masks_on_resets(self):
         for value in ("1'b1 & rst_a_n", "rst_a_n | 1'b0", "rst_a_n && tie", "rst_a_n ^ 1'b0",

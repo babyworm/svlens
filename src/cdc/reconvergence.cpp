@@ -1,4 +1,7 @@
+#include "bit_model.h"
 #include "sv-cdccheck/sync_verifier.h"
+#include "slang/ast/symbols/ValueSymbol.h"
+#include "slang/ast/types/Type.h"
 
 #include <algorithm>
 #include <deque>
@@ -187,6 +190,27 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             crossings_[index].rationale += " Incomplete reconvergence analysis: unresolved bit mapping.";
         incomplete[index] = true;
     };
+    // `ff` takes in a crossing at `bits`. Only the last stage of a counted shift register is read.
+    // Of any other, follow() takes the routes from stage to stage, which a loop or an array does not have.
+    auto enter = [&](const FFNode& ff, Bits bits, size_t index, int depth, Capture lanes) {
+        if (!ff.shift_stages) {
+            stages.push_back({&ff, bits, index, depth, lanes});
+            const auto vague = [](const BitRoute& own) { return !own.positional; };
+            if (ff.self_shift && (ff.own_routes.empty() || std::ranges::any_of(ff.own_routes, vague)))
+                unknown(index);
+            return;
+        }
+        depth += ff.shift_stages - 1;
+        const int moved = (ff.shift_stages - 1) * ff.shift_step; // 0 if the stages lie at no one distance
+        if (!moved || bits.hi - bits.lo > std::abs(ff.shift_step))
+            stages.push_back({&ff, {0, ff.bitSpan()}, index, depth, {-1, false}});
+        else
+            stages.push_back({&ff,
+                              {bits.lo + moved, bits.hi + moved},
+                              index,
+                              depth,
+                              {lanes.offset - (lanes.positional ? moved : 0), lanes.positional}});
+    };
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         const bool cell = c.sync_type == SyncType::SyncCell;
@@ -222,22 +246,17 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         }
         const auto* first = edge->dest;
         if (first->self_shift) {
-            // The shift classifier requires all observable reads to be
-            // from the last element for a counted shift chain.
-            if (first->shift_stages) {
-                const int head = edge->bit_routes.front().dst_lo;
-                const bool single = std::ranges::all_of(edge->bit_routes, [&](const BitRoute& input) {
-                    return !input.control && input.dst_lo == head && input.dst_hi == head + 1;
-                });
-                stages.push_back({first, {0, first->width}, i, first->shift_stages, {single ? head : -1, false}});
-                for (const auto& input : edge->bit_routes) {
-                    if (!input.control && !edge->has_comb_logic)
-                        forDomain(c.dest_domain, [&](Pair pair) {
-                            groups[{edge->source, pair}].record(i, {input.src_lo, input.src_hi});
-                        });
-                }
-            } else
-                unknown(i);
+            c.parallel_capture |=
+                first->shift_stages ? first->bitSpan() > first->shift_stages : std::abs(first->shift_step) > 1;
+            // The lanes of the first stage are independent, whichever of the others are read.
+            for (const auto& input : edge->bit_routes) {
+                enter(*first, {input.dst_lo, input.dst_hi}, i, 1, {});
+                if (!input.control && !edge->has_comb_logic)
+                    forDomain(c.dest_domain, [&](Pair pair) {
+                        groups[{edge->source, pair}].record(i, {input.src_lo, input.src_hi},
+                                                            input.positional ? input.dst_lo - input.src_lo : 0);
+                    });
+            }
             continue;
         }
         const auto out = edges_from_.find(first);
@@ -264,7 +283,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                         const auto lane = firstLane.try_emplace(first, middle.lo).first->second;
                         c.parallel_capture |= lane != middle.lo || middle.hi - middle.lo > 1;
                     }
-                    stages.push_back({second, bits, i, 2, Capture{}.through(middle, copy)});
+                    enter(*second, bits, i, 2, Capture{}.through(middle, copy));
                     if (edge->has_comb_logic)
                         continue;
                     // A wider first stage may have bits that never reach the
@@ -385,10 +404,17 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         if (op.empty())
             op = a.control || b.control ? "control" : "data";
         auto witness = [&](Arrival arrival) {
-            const auto& name = crossings_[arrival.index].dest_signal;
+            const auto& c = crossings_[arrival.index];
             if (a.index != b.index)
-                return name;
-            return name + "[" + std::to_string(arrival.capture.offset) + "]";
+                return c.dest_signal;
+            const auto& ff = *findEdge(c.source_signal, c.dest_signal)->dest;
+            const auto* type = ff.variable && ff.parts.empty() ? &ff.variable->getType() : nullptr;
+            while (type && type->isUnpackedArray())
+                type = type->getArrayElementType();
+            // The model has the fields of an unpacked struct in the other order.
+            return c.dest_signal + (type && type->isIntegral()
+                                        ? BitModel::selectOf(*ff.variable, arrival.capture.offset)
+                                        : "[" + std::to_string(arrival.capture.offset) + "]");
         };
         const std::string evidence =
             " Independent synchronizers " + witness(a) + " (" + left.source_domain->canonical_name + ") and " +
@@ -464,7 +490,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                 prior, reached, {index, depth, op, route.control, lanes},
                 [&](Bits fresh) {
                     if (next)
-                        stages.push_back({next, fresh, index, depth + 1, lanes});
+                        enter(*next, fresh, index, depth + 1, lanes);
                 },
                 [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap); });
         };
@@ -474,6 +500,13 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                     follow(ports[{pair, route->port}], route->bits, route->port, route->operation, nullptr);
                 });
             }
+        }
+        if (!ff->shift_stages) { // no edge shows what a flop takes from itself
+            for (const auto& own : ff->own_routes)
+                if (own.positional || !ff->self_shift) // a loop gives a shift every bit
+                    follow(arrivals[ff], own, ff->hier_path, "", ff);
+            for (const auto& own : ff->own_controls)
+                follow(arrivals[ff], own, ff->hier_path, "", ff);
         }
         const auto out = edges_from_.find(ff);
         if (out == edges_from_.end())

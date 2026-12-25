@@ -191,6 +191,12 @@ worded the same way in every mode:
   compilation failed with N error(s); see the diagnostics above`. An unknown
   `--top` ends with `svlens <mode>: error: top module '<name>' not found in
   the compiled sources (...)`.
+- `svlens <mode>: warning: <file>:<line>: slang reads this constant in reverse
+  (...)` names an assignment pattern with index keys (`'{0: 8'h11, 1: 8'h22}`)
+  for an array with a descending range. Results can be wrong where the design
+  uses that constant. List the elements in order without keys instead. The
+  pattern can stand in a function that a constant calls. svlens does not see a
+  call that stands in the condition of a generate block itself.
 
 ### Check order
 
@@ -243,7 +249,12 @@ Other lines on stderr do not start with `svlens <mode>: error:` or
   read, so it can come before the error line), a path to quote, a filelist
   option to skip with `--cmd-ignore`, or the slang option
   `--ignore-unknown-modules` for a module or interface that has no definition
-  (vendor IP, black boxes).
+  (vendor IP, black boxes). With that option, cdc can miss a read of a
+  synchronizer's first stage by an undefined module. For example, if
+  `vendor_ip u(.x(s1));` also reads `s1` in `s1 <= a; s2 <= s1;`, the
+  crossing can stay INFO `two_ff` (exit 0). `--extended-checks` flags
+  the instance as INFO `Setup_blackbox`. Supply its definition to check
+  how the module uses `s1`.
 - `svlens metrics --fail-on-regression` reports a regression with
   `svlens metrics: N root(s) regressed vs baseline '<path>'
   (--fail-on-regression, exit 2)` (`svlens all: ...` in `svlens all`). It is
@@ -703,34 +714,49 @@ How stages are counted:
 - Stage 1 is the capture flop, the flop on the destination clock that
   receives the crossing as data. A source used only as an enable, case
   selector or runtime index does not qualify, even if a second flop
-  copies the selected data. Control uses also count toward fanout.
+  copies the selected data. Control uses also count toward fanout. The flop can
+  take several source registers side by side (`m <= {a, b}`); each is a crossing
+  of its own. When the bits of one crossing feed separate chains, the
+  shortest recognized chain determines the stage count.
 - Stage 2 is a flop on the same clock that the capture flop feeds directly,
   with no logic in between, whose data is the capture flop alone (the
   conditions it is written under, such as an `if` enable or a `case`
-  selector, aside). Together they are the recognized pair, and stage 2 does
+  selector, aside) or a word in which each bit copies a flop (`q <= {n, m}`).
+  Together they are the recognized pair, and stage 2 does
   not have to be a plain copy: it may be enabled (`if (en) q <= m;`), written
   in `case` items, or take only part of the capture flop (`q <= m[0]`). A
-  second flop that also reads another signal as data (`q <= {m, x}`) or
-  uses the first stage to enable its own copy (`if (m) q <= m;`) cannot
-  establish a second stage.
+  second flop that can load other data into the same bits
+  (`if (c) q <= x; else q <= m;`), has logic of other flops in its word
+  (`q <= {m, j ^ k}`) or uses the first stage to enable its own copy
+  (`if (m) q <= m;`) cannot
+  establish a second stage. Neither can one that picks one of several first-stage
+  bits at run time, such as `q <= m[i]` or `if (c) q <= m[1]; else q <= m[0];`.
+  The select of a `?:` is data and not a condition, so neither
+  `m <= c ? d : 1'b0;` nor `q <= c ? m : 1'b0;` is a stage. With `if` they are.
+- A block that writes a variable with `=` and then reads it gets the new value,
+  so the variable is no stage for that read: `m = a; q <= m;` is one flop.
 - For an asynchronous scalar crossing, one isolated inverter between
-  stages 1 and 2 can also qualify. Both stages must load on every edge
-  without a reset, enable or explicit delay. Stage 1 must receive a plain
-  wire and feed only the second stage. The path may include ordinary wire
+  stages 1 and 2 can also qualify. Both stages must load on every edge with
+  `<=`, outside a loop and without a reset, enable or explicit delay. Stage 1
+  must receive a plain wire and feed only the second stage. The path may include ordinary wire
   aliases and module connections. A second inverter, extra logic, a tap
   or ambiguous driver prevents recognition. The rationale calls out
   inverted polarity and interstage delay. Check polarity and available
   metastability resolution time separately. This exception cannot prove
   protocol equality or generate a stage-equality assertion.
-- For a direct pair the capture flop may feed other flops besides stage 2. Counting goes on,
+- For a direct pair the capture flop may have readers besides stage 2. Counting goes on,
   but the crossing becomes a VIOLATION with `Ac_cdc05` (data used before the
-  synchronizer chain completes; only the second stage may fan out, and a
-  first stage driving an output port is the same finding).
-  `--no-check-clock-mux` does not turn this VIOLATION off; it disables only
-  the clock-mux use of `Ac_cdc05` below.
+  synchronizer chain completes; only the second stage may fan out). A reader is
+  a flop, logic, an event control or its `iff` condition, a clock gate, a gate
+  primitive, or an `output` or `inout` port. An assertion is not one. Two bits
+  of stage 2 that load the same bit of stage 1 are two readers. If svlens cannot
+  tell, as when a task writes stage 2, the crossing is a CAUTION that says so,
+  with `Ac_cdc05` or the rule that it has anyway.
+  `--no-check-clock-mux` does not turn this check off; it disables only
+  the checks of clock logic with `Ac_cdc05` below.
 - From stage 3 on, a flop counts only when it is fed directly by the
   previous stage, with no logic in between, at the same width, the previous
-  stage drives no other flop, and the flop is a plain copy of it. A plain
+  stage has no other reader, and the flop is a plain copy of it. A plain
   copy means that on every pass through its always block, outside the branch
   its recognized asynchronous reset runs: every bit is written; the last
   write to each bit either copies the same bits of the previous stage
@@ -759,9 +785,23 @@ How stages are counted:
 - A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`) as the
   capture flop counts its N elements only when nothing but the element
   shifted out last is read; the flop after it may then be one element wide.
-  A deserializer read in parallel, an enabled shift, or a shift register
-  that is itself a port counts 2 when the pair qualifies. XOR/LFSR
-  feedback does not qualify as a direct shift.
+  An array with one such register per bit (`q[i] <= {q[i][N-2:0], d[i]}`) and
+  a flat vector that shifts whole words (`q <= {q[W-1:0], d}` with `2*W` bits)
+  count the same way, but the flop after one of these counts only if a net or a
+  port carries the last word to it (`wire [W-1:0] last = q[2*W-1:W];`).
+  A register whose next value has a name of its own (`assign q_d = {q[N-2:0], d};`
+  and `q <= q_d;`) also counts, unless something else reads the first element
+  through that name. A deserializer read in parallel or an enabled shift counts 2
+  when the pair qualifies. So does a shift register of single bits or packed words
+  (`logic [N-1:0][W-1:0]`) that is itself a port; one of the other kinds that is
+  a port is a VIOLATION. The first element is stage 1, so another reader of it is
+  an `Ac_cdc05` VIOLATION too.
+  Behind a capture flop (`m <= d; q <= {q[N-2:0], m};`) it adds N stages, or
+  one if it has an enable or if anything reads an element before the last.
+  Several flops may read the last element of an enabled shift, unless the enable
+  reads an earlier element. An enable from another clock is a VIOLATION of its
+  own. XOR/LFSR feedback does not qualify as a direct shift, nor does a register
+  with an element that holds its value.
 
 `two_ff` and `three_ff` mean exactly 2 and 3 counted stages; `n_ff` means 4 or
 more. With `--sync-stages 3`, every 2-stage synchronizer -- including 2-FF
@@ -779,8 +819,18 @@ synchronizer (`Ac_cdc06`; the stages of a constant-load async-assert /
 sync-deassert chain are exempt). CAUTION means safety depends on protocol
 or intent the structure cannot prove, so it gates only with `--strict`:
 combinational logic before a synchronizer (`Ac_cdc02`), reconvergence
-(`Ac_cdc03`), a wide bus without gray code or handshake (`Ac_cdc04`), and
-raw-source fanout at an output port (`Port_output`).
+(`Ac_cdc03`), a wide bus without gray code or handshake (`Ac_cdc04`), a
+payload that the source is not proven to hold until it is captured
+(`Ac_cdc15`), a second stage that may read a bit of the first one twice
+(`Ac_cdc05`), and raw-source fanout at an output port (`Port_output`).
+`Ac_cdc15` is a VIOLATION, and gates without `--strict`, when the payload
+changes at every edge of its clock and the known clock periods leave its enable
+no time to arrive.
+
+`Ac_cdc15` comes from a [search of both domains](schema/cdc_report.md#payload-hold).
+The report says whether the payload can change, with the clock edges that lead
+there, or what stopped the search. If the environment holds the payload,
+declare the crossing as `protocol-assumed`.
 
 Recommended CI progression: gate on VIOLATIONs first and track the CAUTION
 count (the summary warns when CAUTIONs pass ungated); then fix or waive
@@ -803,9 +853,27 @@ the CAUTIONs and switch the gate to `--strict -q`
   2-flop cell such as `sync_2ff` is a VIOLATION under `--sync-stages 3`.
 - `--glitch-free-mux-cell <module>` (repeatable) and the cdc-config
   `glitch_free_mux_cells` list trust instances as glitch-free clock muxes.
-  Other clock muxes, including a run-time `sel ? a : b` inside a child
-  module, are `Ac_cdc05` VIOLATIONs. A condition fixed at elaboration (for
-  example a parameter select) is not a mux.
+  Other clock muxes, such as a run-time `sel ? a : b`, `c[sel]` or an `if` or
+  `case` around the assignment of a clock, are `Ac_cdc05` VIOLATIONs. A condition
+  fixed at elaboration (for example a parameter select) is not a mux.
+- Other logic that drives a flop's clock, such as `clk & en`, is an `Ac_cdc05`
+  VIOLATION too, unless it cannot glitch, in whatever way it is written: an
+  inversion or logic with constants, an AND with an enable from low-transparent
+  latches or negedge flops, or an OR with one from high-transparent latches or
+  posedge flops. These latches and flops must run on the same clock, and none
+  may have an asynchronous reset, set or load, whatever the name of its pin is.
+- A default run checks the logic that drives the clock net itself, or an element
+  or a field of it: in an `assign`, a net declaration, a combinational always
+  block, or the clock event, as in `posedge (clk & en)`. The report calls that
+  clock `(clk&en)`. `posedge ~clk` is the same as `negedge clk`.
+- Behind an output of a child module, in a port connection and behind another
+  wire, a default run finds only muxes that are written as `sel ? a : b`, or as
+  `if` and `else` in an `always_comb` block. `--extended-checks` also finds gates
+  there, and latches that pass a clock. Both can miss a `case`, `c[sel]`, an
+  `always @*` block, a gate or a mux in a concatenation or an unpacked array
+  there. Both miss clock logic in a gate primitive, in a replication such as
+  `{2{clk & en}}`, or in a function that an assignment calls.
+- `--no-check-clock-mux` turns off all of these checks, of muxes and of gates.
 
 ### Input files
 
@@ -953,6 +1021,13 @@ The same path syntax applies. A matching asynchronous edge and an
 unconditional constant assignment on assertion are required for each
 bound register. Direct aliases preserve polarity and a one-bit inverter
 reverses it. An unmatched target or conflicting polarity emits a warning.
+A synchronous reset has no such edge and is unmatched too, as is one of several
+asynchronous controls of a register. The
+[payload hold check](schema/cdc_report.md#payload-hold) still uses the declaration
+and assumes that the reset stays inactive during a transfer. So does the proof
+that a pointer is Gray-coded, where a reset can change several bits at once. For
+both, the name can also be that of a net or child port, if it has the value of a
+top input or the inverse.
 Use `--verbose` to inspect the number of matched flops per declaration.
 The declaration cannot establish safe release, clock phase or data stability.
 With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)

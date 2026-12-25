@@ -9,7 +9,7 @@ only the design hierarchy under `--top`; flops, clocks and crossings of other
 modules in the sources are not reported.
 
 ## Top-level keys
-- `version` -- report format version, `"1.6"` (see [Versions](#versions))
+- `version` -- report format version, `"1.7"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `source_groups`
@@ -239,11 +239,34 @@ written in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`, and so on. A read
 of `q` is fed by the flops that write the bits it reads: `z <= q` crosses
 from both, `z <= q[1]` from `top.g_ch[1].q` only. This also holds in the
 module body or a generate scope that writes other bits of `q`, in a scope
-nested inside one, and through a module-level assign; only the bits the
-reading scope writes come from its own flop. Limit: a child instance in a
-generate scope that writes part of `q`, with `q` or a slice of it on an input
-port, is fed by that scope's flop alone; crossings from the other writers are
-missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
+nested inside one, through a module-level assign and through an input port of
+a child instance; only the bits the reading scope writes come from its own
+flop. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
+
+The name ends with the field and the constant indices that the block writes:
+`v.hi`, `v[1]`, `v[7:4]`, `v[1][0]`, `v[1].valid`. It is the name alone when the
+block writes all of a vector or a one-dimensional array, also one element at a
+time. A generate scope leaves out the last indices of a variable from outside,
+as for `q[i]` above. An index that a signal or a loop gives is left out too:
+`v[1]` for `v[1][n]`. If several blocks of a scope write one array by such an
+index, each name has the address (`mem[wr_addr]`), or a number if another block
+uses the same address or the address is an expression (`mem[*]#1`). The other
+writes of that block, such as a reset of `mem[0]`, belong to the same flop.
+A struct or a slice that is reset as a whole (`st <= '0;`, `s[1:0] <= '0;`) and
+loaded by field or bit has a flop for each of them, such as `st.valid` or `s[0]`;
+`st` is only the source of fields that nothing loads. Reports before version 1.7
+had `st` as the source of all of them, more rows for `s[1:0]`, `v[0]` for
+`v[1][0]` and `v.valid` for `v[1].valid` in unpacked arrays, and `mem` for both
+ports of a memory if one of them also clears an entry. A waiver for such a flop
+needs the new path.
+
+A register that a block writes by a path, such as a member of an interface, has
+the path of its declaration, `top.bus.valid`, in whatever scope the block is. If
+blocks in different generate scopes write one array by a signal or a loop, their
+registers share one path. No synchronizer is matched to such a path, so a
+crossing from or into it stays a VIOLATION. If a modport port stands for an
+expression (`modport tx(output .valid(data[1]))`), a register written through it
+has the path of that port: `top.bus.tx.valid`.
 
 - `source_domain`
 - `dest_domain`
@@ -254,9 +277,11 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   A structural `gated` classification requires matching edges and a unique
   path from both clock pins to one origin through aliases, ports and at least
   one low-latched AND gate. The enable latch must open while that same clock
-  is low. A `prim_clock_div` output or explicit generated-clock target starts
-  a new branch. An unrecognized driver, mux, inversion or conflicting drive
-  blocks this inference. Explicit asynchronous groups take precedence.
+  is low (`!clk`, `~clk` or `clk == 1'b0`), in an `always_latch` or in an
+  `always` block without an edge. A `prim_clock_div` output or explicit
+  generated-clock target starts a new branch. An unrecognized driver, mux,
+  inversion or conflicting drive blocks this inference. Explicit asynchronous
+  groups take precedence.
   These paths remain visible as low-severity `INFO` unless `--ignore-gated`
   removes them. They do not contribute to asynchronous fanout or require a
   synchronizer. Gate timing and transfer stability are unverified.
@@ -265,8 +290,8 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   synchronized or that source data is stable when captured. A conditional
   wide-bus async crossing can carry an `Ac_cdc08` recommendation while
   remaining a `VIOLATION`.
-- `path` -- list of the combinational signals between source and
-  destination (`[]` for a direct flop-to-flop connection). For shared
+- `path` -- the signals through which the assignment of the destination
+  reads the source: the source itself or, for example, a wire. For shared
   `Port_input` and raw declared `Reset_release` groups it lists the
   receiving FFs. When a receiver also has proven top-level output
   aliases, these names follow the FFs. The optional `receiver_count`
@@ -312,13 +337,19 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   selector or address) does not start a chain. Control uses count as fanout.
   Stage 2 is a flop on the destination clock
   that the capture flop feeds directly, with no logic in between, whose data
-  is the capture flop alone (an `if` enable or a `case` selector aside). It
+  is the capture flop alone (an `if` enable or a `case` selector aside) or a
+  word in which each bit copies a flop (`q <= {n, m}`). It
   forms the recognized pair with the capture flop and need not be a plain
   copy: it may be enabled, written in `case` items, or read only part of the
-  capture flop, and the capture flop may also feed other flops (that makes
-  the crossing an `Ac_cdc05` VIOLATION). Each further stage (3 and up) is a
+  capture flop. Any other reader of the capture flop makes the crossing an
+  `Ac_cdc05` VIOLATION: a flop, logic, an event control or its `iff` condition,
+  a clock gate, a gate primitive, or an `output` or `inout` port. So do two bits
+  of stage 2 that load the same bit of it. If svlens cannot tell, as when a task
+  writes stage 2, the `recommendation` says so, and the crossing is a CAUTION
+  with `Ac_cdc05` or the rule that it has anyway.
+  Each further stage (3 and up) is a
   flop on the destination clock, fed directly by the previous stage at the
-  same width, with the previous stage driving no other flop, that is a plain
+  same width, with no other reader of the previous stage, that is a plain
   copy of it: on every pass through its always block, outside the branch its
   recognized asynchronous reset runs, every bit is written; the last write to
   each bit either copies the same bits of the previous stage unchanged or
@@ -336,19 +367,30 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   or clear branch holds like an enabled flop and does not count. A
   synchronous reset or clear to a constant in the stage's own writes is
   allowed. A self-shift register (`q <= {q[N-2:0], d}` or `q[i] <= q[i-1]`)
-  as the capture flop counts its N elements only when nothing but the
-  element shifted out last is read; the flop after it may then be one
-  element wide. A deserializer read in parallel, an enabled shift or a shift
-  register that is itself a port counts 2 when the pair qualifies. XOR/LFSR
-  feedback does not qualify as a direct shift. From stage 3
-  on, an enabled flop, an observer flop on one bit of the synchronized
-  value, and an edge detector's delay flop are not stages. `--sync-stages N`
-  compares against this count. Present only when a chain was counted; absent
-  for `none`, `sync_cell` and `mux_sync` except that extended `Reset_release`
-  reports can record the release stage count with `sync_type: none`. `sync_type` and `sync_stages`
-  always agree for flop chains, including the `Ac_cdc12` quasi-static hint
-  record.
-- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc14`, a convention rule or
+  as the capture flop counts the elements that the value passes, and only when
+  nothing but the last of them is read; the flop after it may then be one
+  element wide. An array with one such register per bit
+  (`q[i] <= {q[i][N-2:0], d[i]}`) and a flat vector that shifts whole words
+  (`q <= {q[W-1:0], d}` with `2*W` bits) count the same way, also when the next
+  value has a name of its own (`q <= q_d`). The flop after such an array or flat
+  vector counts only if a net or a port carries the last word to it. A deserializer
+  read in parallel or an enabled shift counts 2 when the pair qualifies. So does a
+  shift register of single bits or packed words that is itself a port; one of the
+  other kinds that is a port is a VIOLATION. If anything but the second element
+  reads the first one, the crossing is an `Ac_cdc05` VIOLATION. Behind a capture flop
+  (`m <= d; q <= {q[N-2:0], m};`) a shift register adds N stages, or one if it has
+  an enable or if anything reads an element before the last.
+  Several flops may read the last element of an enabled shift, unless the enable
+  reads an earlier element. An enable from another clock is a VIOLATION of its
+  own. XOR/LFSR feedback does not qualify as a direct shift. From stage 3 on, an enabled flop,
+  an observer flop on one bit of the synchronized value, and an edge detector's
+  delay flop are not stages. The [option](../cli-help.md#--sync-stages) has more
+  details. `--sync-stages N` compares against this count. Present only when a
+  chain was counted; absent for `none`, `sync_cell` and `mux_sync` except that
+  extended `Reset_release` reports can record the release stage count with
+  `sync_type: none`. `sync_type` and `sync_stages` always agree for flop chains,
+  including the `Ac_cdc12` quasi-static hint record.
+- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc15`, a convention rule or
   an [extended rule](../cdc-extended-checks.md#interpreting-the-findings)).
   When `--sync-stages` makes a short chain a VIOLATION, `rule` keeps a more
   specific rule the crossing already had (`Ac_cdc02`, `Ac_cdc03`,
@@ -360,7 +402,8 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   requirement.
 - `recommendation` -- for an unsynchronized multi-bit async crossing, this points to a
   coherent bus-transfer scheme rather than independent per-bit 2FFs; it does
-  not verify a bundled-data hold interval, Gray constraints, or FIFO protocol.
+  not verify Gray constraints or FIFO protocol. `hold_check` covers the hold
+  interval of a payload that is captured under a condition.
   For a single-bit unsynchronized crossing, it asks for clock-relationship and
   signal-semantics review before suggesting a level synchronizer or event
   transfer; neither capture assumptions nor mode-dependent timing are proven.
@@ -486,6 +529,21 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   multiple writers and more complex pipelines. A guard hint means the
   checker could not establish the expected condition in the supported
   form. A missing hint carries no safety guarantee.
+- optional `hold_check` -- whether the source keeps a payload unchanged while
+  the other domain captures it; see [Payload hold](#payload-hold). Present on
+  every `mux_sync` crossing, but not on the `Ac_cdc12` hint that repeats one.
+  Also on an `Ac_cdc01` or `Ac_cdc05` VIOLATION, and on an `Ac_cdc04` CAUTION
+  where another flop copies the capture, unless the destination loads the data
+  at every edge of its clock or has a path that names several flops. A search
+  that stops before it can tell such a load leaves the key as `unproven`. Keys:
+  * `status` -- `proven`, `violated` or `unproven`
+  * `reason` -- how the payload can change, that it cannot or does not reach
+    the destination, or what stopped the search. It names a payload by its
+    variable, with the indices that all of the checked bits share
+  * `assumptions` -- conditions that a `proven` or `violated` status depends
+    on, such as a reset that stays inactive
+  * `trace` -- with `violated`, the clock edges that lead from the start to a
+    changed capture (see [Reading a trace](#reading-a-trace)); empty otherwise
 - `fifo_structure` -- nullable object; present when the crossing
   belongs to a recognized async-FIFO structure: one storage memory
   plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
@@ -503,13 +561,30 @@ missed. Before v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   branches do not qualify. General phase, setup and hold remain STA checks.
   A plain unsynchronized `Ac_cdc01` VIOLATION on that storage path
   normally becomes INFO `async_fifo`. The checker does not prove
-  empty/full generation or reset sequencing.
+  empty/full generation, the addresses of the memory or reset sequencing.
   * `Ac_cdc13` keeps the storage path at CAUTION if the same binary
     counter indexes the memory and the write condition is a proper
     nonempty subset of the pointer enable terms. This requires single
     guarded writes and simple conjunctions of one-bit signals with
     matching polarity. Check whether the missing guard can allow a
     write while full. Other guard shapes remain unverified.
+  * `Ac_cdc13` also applies when a model of the logic shows that the memory
+    can be written while the write pointer waits for the read side: a change
+    of signals that come from the read pointer, or if none of them can, from
+    logic that is not modelled, would let the pointer go on. The write overwrites
+    an entry unless the FIFO always leaves the one at the write address free, such
+    as one that stops a word early, or the logic before the FIFO never asks for
+    it. This covers every bit, in memories of up to 8,192 bits. It can miss a
+    write whose address has a counter of its own, and does not look for one while
+    the pointer stays for a reason of its own side, such as no request. It does
+    not decide about a write that is possible while the pointer waits but reads
+    what the pointer waits for, such as a full flag with the wrong polarity, or
+    that signals which the pointer does not read could prevent, such as a late
+    copy of the full flag or the output of a gate primitive. The same goes for a
+    pointer that is not modelled, or that waits for such logic and at other times
+    for the read pointer. A large memory whose bits are written on thousands of
+    different conditions can be too much as well. An INFO row of a memory without
+    a decision says so in its `recommendation`.
   * Packed pointer stages such as `{tail, pipe} <= {pipe, word}` count
     when the pipe consists of whole words and shifts unconditionally.
     A tap on an intermediate word prevents full stage credit.
@@ -693,7 +768,9 @@ or a waiver handled it.
 - `date`
 
 ### Recognized `sync_type` values
-- `none` -- no synchronizer recognized
+- `none` -- no synchronizer recognized. On an INFO `Ac_cdc01` with a
+  `hold_check` and no `declaration`, no bit of the source reaches the
+  destination, so there is nothing to synchronize
 - `two_ff` -- flop-chain synchronizer of exactly 2 counted stages (see
   `sync_stages`)
 - `three_ff` -- flop-chain synchronizer of exactly 3 counted stages
@@ -719,6 +796,28 @@ or a waiver handled it.
   `always_ff` blocks, and share an asynchronous reset root and effective
   polarity. The encoder's reset value must encode the counter's reset
   value. For a nonstandard encoding, the counter must reset to zero.
+  RTL in any other form needs a proof on a model of its logic. At each
+  clock edge the register must hold the standard Gray code of a count that
+  stays or goes up by one. The count is another register of the same clock and
+  width, which the code follows at once or one edge later, or the code
+  itself. They must start from the constants of a reset or, without one,
+  from initial values that fit together. The start values of the two pointers
+  of a FIFO are not compared.
+  A reset can change several bits at once. That is an asynchronous control,
+  an input that is named like a reset or declared as one, or a register that
+  depends on such inputs alone, like the last one of a reset synchronizer.
+  It must be active for as long as those inputs are, so a pulse at an edge
+  of a reset is a jump. A synchronous clear by any other
+  signal is a jump, and so is an asynchronous one that the pointer itself
+  decides about, at once or through up to four registers and their clocks.
+  Logic without a model, such as a tri-state net or a module without a
+  definition, counts with every signal at its pins or in its statements. If
+  even these are unknown, the code is not proven. That goes for all such
+  modules and for undriven signals if one of these modules connects by `.*`
+  or to an interface, or if anything names a signal inside one (`u_ip.done`).
+  A system task that slang does not know, such as `$fsdbDumpvars`, counts as
+  one for simulation only: what it names is not looked at.
+  Each proof has a limit of steps, and so have all those of a run together.
   An early wrap, mismatched enables, or an unproven encoding leaves
   the ordinary bus checks in effect, regardless of signal names.
   A proven Gray bus synchronized as a single bus keeps its flop-chain
@@ -738,23 +837,35 @@ or a waiver handled it.
   stage at least `--sync-stages` deep (never the first) of a recognized
   synchronizer chain, carrying a signal from the data's own source domain,
   is 1, or on an edge of it
-  (`s != t` or `s ^ t`, t the stage after s). That stage must be the
-  condition of an `if` whose true branch holds the load, or the select of a
-  `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
+  (`s != t` or `s ^ t`, t the stage after s). A stage is a flop, or one bit
+  of a shift register with a constant index, such as `s[1]` of
+  `s <= {s[0], req}`. A bit of a bus, of a shift register whose stages are
+  wider, or of one that is written as a part (`s[3:1] <= ...`) counts only
+  after a flop of its own has copied it. Where a flop holds other signals
+  beside the request, only a copy of the request's bits counts. The stage
+  must be the condition of an `if` whose true branch holds the load, or the
+  select of a `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
   branch, a `case` item, `||` or `!` does not qualify. Every other signal
   the load conditions read must be a settled flop of the destination domain
-  (the flop's own asynchronous reset aside), found by its declaration: a
-  net, a port, a flop of another domain, a crossing's capture flop, a first
-  sample of a top input or a synchronizer stage before `--sync-stages`
-  keeps the VIOLATION. svlens does not
-  check that the protocol holds the data stable until the enable is seen.
-  The crossing is INFO with no `sync_stages` and is not counted for
-  `Ac_cdc03` reconvergence; the enable's own crossing carries the stage
-  requirement, so with `--sync-stages 3` a 2-stage enable qualifies no data. A flop chain whose capture flop also reads the source of
-  another synchronized crossing into the same domain is labeled `mux_sync`
-  too
+  (the flop's own asynchronous reset aside), found by its declaration, and not
+  a net, a port, a flop of another domain, a crossing's capture flop, a first
+  sample of a top input or a synchronizer stage before `--sync-stages`. A field
+  of a struct is found if one assignment, such as a reset, writes the struct as
+  a whole; the flops of the fields read must then be settled, too.
+  The crossing is INFO only when `hold_check` proves that the source keeps the
+  data until it is captured, and an `Ac_cdc15` CAUTION otherwise. A conditional
+  capture that does not fit this pattern keeps its VIOLATION unless the same
+  check proves it. Then it is `mux_sync` as well (see
+  [Payload hold](#payload-hold)). The crossing has no `sync_stages` and is not
+  counted for `Ac_cdc03` reconvergence, except where the structure looked like
+  a synchronizer before the proof (an `Ac_cdc03` CAUTION on the enable can then
+  remain); the enable's own crossing carries the
+  stage requirement, so with `--sync-stages 3` a 2-stage enable qualifies no
+  data
 - `pulse_sync` -- a registered consumer of two chain taps suggests a
-  pulse detector. A separate `Ac_cdc14` CAUTION keeps the counted chain
+  pulse detector. One that reads the first stage is an `Ac_cdc05` VIOLATION:
+  compare the second stage with a third.
+  A separate `Ac_cdc14` CAUTION keeps the counted chain
   when a plain one-bit source samples an input and the synchronized
   level and a delayed copy feed an XOR on the same output lane or the
   same receiving register. Verify event spacing, pulse width and whether
@@ -772,7 +883,9 @@ or a waiver handled it.
   a third domain, a source inside the primitive, a same-named module without
   the recognized handshake pair, and related-clock CAUTIONs keep their
   verdicts; whether the caller holds the data stable and asserts ack only
-  while the synchronized request is active is not checked.
+  while the synchronized request is active is not checked. This row covers
+  the request and the acknowledge. A payload that the other domain captures
+  under a condition has a crossing of its own, with a `hold_check`.
 - `async_fifo` -- a `gray_code` crossing whose register name contains
   `ptr`, `addr` or `fifo` (a FIFO pointer), or the storage data path
   of a recognized async-FIFO structure (see `fifo_structure`).
@@ -809,7 +922,231 @@ or a waiver handled it.
   verdicts; the encoding values, the leg skew bound, and the
   handshake protocol are not checked
 
+### Payload hold
+A synchronized enable tells when the destination loads a payload. It does not
+tell that the source still holds it. svlens therefore searches the states of
+both sides for a capture whose payload changed after the previous edge of the
+capturing clock, up to the moment of the capture. A capture that an
+asynchronous control overwrites right after the edge does not count. A proof
+covers that capture window. If a protocol also requires the sender to keep
+the data stable after capture until it receives an acknowledgement, check
+that requirement separately.
+
+| `status` | Captured under a synchronized enable | Other conditional capture |
+|---|---|---|
+| `proven` | INFO `mux_sync`, `Ac_cdc01` | INFO `mux_sync`, `Ac_cdc01`; keeps its finding if `reason` adds a condition |
+| `violated` | CAUTION `Ac_cdc15` | keeps its finding, with the trace |
+| `unproven` | CAUTION `Ac_cdc15` | keeps its finding |
+
+Every further sentence in the `reason` of a proof is such a condition. The
+capture also depends on a signal that no synchronizer has settled, the proof
+relies on declared initial values, or it assumes that a pin that is not named or
+declared as a reset, nor named as a test pin, stays inactive. A register that has
+captured another word counts as settled if the source holds that word as well. A
+capture under a synchronized enable is INFO in spite of these conditions, so read
+them there too.
+
+If no bit of the payload reaches the destination after all, for example because
+a function picks another element of the array, there is no crossing. `reason`
+says so, and the row is INFO `Ac_cdc01` with `sync_type` `none`.
+
+A payload with receivers in several domains (`Ac_cdc11`) stays a CAUTION even
+when it is `proven`, because a proof covers one receiver.
+
+A one-bit payload that an `if` loads and another flop copies after the capture is
+reported as a flop chain (`two_ff`) and has no `hold_check`. The same load as
+`en ? new : old` gives a `mux_sync` row with one.
+
+`Ac_cdc15` is a VIOLATION when the payload changes at every edge of its clock
+whatever the inputs do, and the clock periods are known and leave the enable
+no time to arrive: with N required stages, the source period is shorter than
+N + 1 periods of the capturing clock.
+
+What a verdict means:
+
+- Every clock can tick at any time. A proof holds for all periods and phases.
+  A counterexample can need a clock ratio that the real design excludes, so
+  compare its edges with the real periods.
+- Every input can take any value at every edge. A counterexample can rely on
+  an input that the surrounding design never drives that way. Declare such a
+  protocol as `protocol-assumed` (see
+  [Declarations](../cli-help.md#declarations)).
+- A register that samples another clock just after its source changed gets
+  the old or the new value. So does one that samples a register while an
+  asynchronous control sets or clears it. The search only approximates how long
+  the old value can be read, so a result that depends on it is `unproven`.
+- A transfer that uses a request or acknowledge before `--sync-stages` stages is
+  not `proven`. If only the capture reads such a value, the result can be
+  `proven`, and `reason` names the value. An input pin that the capture reads
+  without a synchronizer, or that opens its clock gate, is such a value.
+- Asynchronous resets are active before the start and inactive after it. A pin
+  is such a reset if it is named like one or if an SGDC file declares it, its
+  field or its bit, or a net or child port that has its value or the inverse. The
+  declaration of a bit goes before that of its word, and any declaration before
+  the name. Two of the same width that disagree do not count. If the level is not
+  the one at which the pin acts, `reason` says so.
+  In a name, at most one letter or `ni` may follow `reset`, `rst` or `por` before the
+  word ends: `aresetn`, `rst1_n`, `trst_ni`, `por_b`, but not `resetting`.
+  `first`, `burst`, `worst` and `port` do not count. With an
+  `n` as in `rst_n` or `aresetn`, only 0 can be the active level.
+- Another pin counts as a reset if it alone brings the registers of the transfer
+  on its clocks to fixed values. That does not apply to a pin that clears one
+  side only while a named reset covers the same registers. Such a pin, and one
+  that sets or clears only some registers, can do so at any time.
+- A pin that can only keep a reset from a flop, such as a scan mode, stays at the
+  value that lets the reset through.
+- `reason` names every pin that the last two rules hold at a value, also behind
+  a result that is `unproven` for want of a capture or a change. With a
+  counterexample, only `assumptions` names them. Declare a real reset, and check
+  that the others do keep their value.
+- An input is a test pin if a word of its name starts with `test`, `scan` or
+  `dft`: `test_en_i`, `testmode` or `scan_cg_en`, but not `latest`. If it can open
+  a clock gate, it stays at the value that leaves the gate to its other enables.
+  `assumptions` names a test pin that is held at a value, and `reason` does not. A
+  pin that alone enables a gate can change, and so can one with another name. If
+  that one only serves a test, tie it off for the run.
+- A synchronous input is a reset if it is named like one, or declared as one in
+  an SGDC file at the level that clears. On each clock that it acts on, directly
+  or through flops that only delay it, it must also set every register that the
+  search follows and that a reset or an initial value defines. The two edges of
+  a clock count as one clock here, and so do its gates and dividers. The rule
+  leaves out the payload, unless a bit of its register is the request, flops
+  that copy another register, and flops that only follow other inputs, such as a
+  synchronizer for another reset. The input is then assumed to stay inactive
+  during a transfer, even if it resets only one side. Any other input can clear
+  registers during a transfer.
+- An input that selects a reset, such as a test mode pin, keeps its value. If
+  the design also uses it elsewhere, tie it off for the run or the result can
+  stay `unproven`.
+- A register that takes its reset at a clock edge is defined if that edge comes
+  during the reset, whatever value each register starts with. `assumptions` then
+  says that the reset lasts until the register settles. If a pin has to open a
+  clock gate for that, open it during the reset. The register is undefined if the
+  reset stops its clock, or if a register that can start with either value can
+  keep its clock gate closed. It is undefined as well if the gate needs a pin that
+  selects a reset, or a pin that also decides when that clock runs. A divider
+  without a reset has to toggle within 1,024 edges of its own clock.
+- If `assumptions` names the payload as such a register, the reset also has to
+  cover an edge of the receiving clock after the payload settles.
+- A proof holds for every start value of a register that no reset defines. A
+  counterexample starts such a register at its declared initial value, or else
+  at 0, or at the value that an asynchronous control holds it at. A failure that
+  needs another start value leaves the result `unproven`.
+- `assumptions` names the resets, the pins that select one, and every start
+  value that a counterexample needs and no reset defines.
+- A clock gate with a latch is an enable: the flops behind it run on the source
+  clock, and all of them see the same value of the enable. For rising edges that
+  is `clk & latch` with a latch that is open while `clk` is low, for falling edges
+  `clk | latch` with one that is open while it is high. Gates in a row count too.
+  The latch samples another clock on its own, so it can still get the old value of
+  a signal when a flop behind it gets the new one.
+- Clocks count as one when an SGDC file gives them the same domain, period
+  and edges. A counterexample between clocks that are otherwise related, or
+  that the design generates or gates in another way, is reported as `unproven`.
+- The delay of the payload against its enable, glitches and metastability are
+  not covered. Constrain the path with `set_max_delay`.
+
+The result is `unproven`, never `proven`, when the payload never changes after
+the start or no capture can be reached from there, since a proof would say
+nothing. It is also `unproven` if it depends on something that svlens does not
+model or that is too large to search:
+
+- latches other than those of clock gates, combinational loops, gate
+  primitives, `alias` statements, `inout` nets, `x` and `z` values, modules
+  without a definition, signals that nothing drives, even with an initial value,
+  bits that several blocks or assigns drive, all the targets of a statement that
+  assigns a bit twice (`{v, v} = w`; if only a loop or a signal in an index shows
+  that, the left one counts), and variables of more than 8,192 bits. Blocks that write
+  different parts of one array are told apart by constant indices and loops,
+  also behind an address (`mem[addr][i*8 +: 8]`), but not by the addresses
+- a port of the top module that stands for an expression, such as
+  `input .word(data[7:0])`
+- an array index that can be out of range, if the value read there matters
+- tasks, functions that write an output argument or a signal of the module or
+  that keep a value from an earlier call, `while` and `repeat` loops, `break`,
+  `continue` and `disable`
+- an `always` block that waits for an `event`, an `always_ff` without a clock
+  edge, and a register that an `initial` block writes after a delay
+- a division or remainder by anything but a constant power of two, a power of
+  anything but 2, wide products of two signals, streaming concatenations, and
+  system functions such as `$onehot` and `$countones`
+- an `always` block that is very large once its loops are unrolled, such as one
+  that writes hundreds of 32-bit registers in the branches of a `case`, or logic
+  that is nested thousands of levels deep
+- the start value of a register that no reset defines, or that has no initial
+  value in a design without resets
+- more than 96 control register bits, too many states, or a transfer that takes
+  thousands of clock edges. In a run of a whole chip, the logic around a block is
+  part of every search. A run with the block as `--top` decides more
+
+If only the capture reads such logic, the result can still be `proven`, and
+`reason` says what the capture depends on. It can also be `proven` if the payload
+is held whatever the value is, as when `$onehot(count)` only starts a transfer.
+That goes for a register that an `initial` block writes, and for an `x` or `z`
+value, an index, an operator or a system function, since svlens knows the signals
+that these read. The other logic in the list could read any clock.
+
+All searches of a run share one limit, so a run with many such crossings can
+leave some `unproven` that a smaller run decides. The limits are counts, so a
+verdict does not depend on the machine.
+
+An input pin that passes logic before its first flop counts as synchronous to
+that flop's clock, so another flop of this clock that copies the pin reads the
+same value. A reset of the flop is not such logic. As in synthesis, an
+`always` block that waits for signals and no clock edge is combinational logic
+even if its sensitivity list leaves out a signal. A bit that a `unique`,
+`unique0` or `priority` statement without `else` or `default` leaves unassigned
+can have any value, but it is no latch. Assertions are ignored.
+
+#### Reading a trace
+Each entry is one edge of one clock: the inputs that it needs, then the
+registers that it changes, as far as the verdict depends on them. For example:
+
+```
+clk_a edge: send=1, req 0->1
+clk_b edge: r1 0->1
+clk_b edge: r2 0->1
+clk_a edge: aux=1, d[0]=1, data_a[0] changes
+clk_b edge: data_b captures data_a[0], which changed since the previous clk_b edge
+```
+
+- An input that an entry does not list is 0 at that edge, unless `assumptions`
+  says that it stays at 1. It is listed as 0 if that changes a register, as an
+  active-low clear does. Before the first entry, such a clear is 1.
+- An input has its value shortly before the edge, so it can set or clear
+  registers of any clock there. It keeps the value until the next entry.
+  `then load=1` is a change after the edge: at the moment when the registers
+  change, or just before the next entry if a register there `still reads` what
+  the input sets or clears.
+- `between edges: load=1, busy 0->1`: the input sets or clears registers, and no
+  clock ticks.
+- `r1 still reads req=0`: r1 samples `req` while it changes, and gets the old
+  value. `r1 samples ready=1` is the same for an input pin. Other registers
+  read the new value of `req`, or the value that is listed for the pin. The latch
+  of a clock gate is listed like a register: `u_gate.en_q still reads data_a=0`.
+  If an input sets or clears at this edge what the latch reads, the entry names
+  the register behind the gate instead. If the old value of either of two
+  registers would do, the entry names neither.
+- `if mode=0`: the entry needs this value of a register that svlens could not
+  follow, such as one with several clocks.
+- `count[2:1] 01->10`: the bits are in the order of the range, which follows the
+  declaration. A clock that is one bit of a vector has its index, as in
+  `clk[0] edge`.
+- A register can have two asynchronous controls, such as a clear and a weaker
+  set. If the clear ends while the set is active, the trace sets the register at
+  once, as the circuit does. A simulator waits for the next event of the block,
+  so it can differ there. Before the first entry, a register has the value of its
+  reset even if its other control is active.
+
 ## Versions
+- `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
+  payload captured under a synchronized enable was always INFO `mux_sync`
+  before. It is now an `Ac_cdc15` CAUTION unless the hold is proven, and a
+  proof can turn an `Ac_cdc01` or `Ac_cdc05` VIOLATION or an `Ac_cdc04` CAUTION
+  into INFO `mux_sync`, or into INFO `none` if the payload does not reach the
+  destination. Some registers in unpacked arrays have a longer path (see
+  [`source`](#crossings) above). `path` no longer lists what the assignment
+  reads besides the source of the row.
 - `1.6` adds `divided_clock_pairs`, `unused_clock_phases`, per-crossing
   edge, phase and timing review fields, and independent MCP references.
   A zero hold exception now appears as 0. The existing CDC gates are unchanged.

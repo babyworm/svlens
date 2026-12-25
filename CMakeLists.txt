@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(svlens VERSION 0.5.3 LANGUAGES CXX)
+project(svlens VERSION 0.5.4 LANGUAGES CXX)
 
 # C++20 required by slang library headers
 set(CMAKE_CXX_STANDARD 20)
@@ -227,6 +227,7 @@ target_link_libraries(svlens-conn-lib PUBLIC svlens-common-lib slang::slang ${FM
 add_library(svlens-cdc-lib OBJECT
     src/CdcRunnerUtils.cpp
     src/cdc/ast_utils.cpp
+    src/cdc/bit_model.cpp
     src/cdc/clock_rules.cpp
     src/cdc/clock_tree.cpp
     src/cdc/clock_yaml_parser.cpp
@@ -236,6 +237,9 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/ff_classifier.cpp
     src/cdc/fifo_pointer_review.cpp
     src/cdc/fifo_review.cpp
+    src/cdc/gray_proof.cpp
+    src/cdc/hold_review.cpp
+    src/cdc/hold_search.cpp
     src/cdc/reconvergence.cpp
     src/cdc/reset_rules.cpp
     src/cdc/report_generator.cpp

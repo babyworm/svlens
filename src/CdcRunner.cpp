@@ -97,7 +97,7 @@ void cdccli::printCdcUsage() {
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
-        "  --no-check-clock-mux    Disable Ac_cdc05 clock-mux glitch detection\n"
+        "  --no-check-clock-mux    Disable the Ac_cdc05 check of clock muxes, gates and other clock logic\n"
         "  --sync-cell <name>      Trust instances of module <name> as synchronizers (repeatable);\n"
         "                          a crossing captured inside one is INFO (sync_type sync_cell)\n"
         "                          unless a flop chain is recognized inside it: that chain is\n"

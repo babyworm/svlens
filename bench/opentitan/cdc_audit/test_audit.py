@@ -22,18 +22,33 @@ class Population(unittest.TestCase):
         self.assertIn("sd_en_o", hit["evidence"])
 
     def test_pinned_profiles_cannot_be_mixed(self):
+        self.assertEqual(audit.population(2736, 1616, 521, 1477), "selects")
         self.assertEqual(audit.population(2854, 1614, 521, 1477), "lanes")
         self.assertEqual(audit.population(2860, 1614, 521, 1477), "current")
         self.assertEqual(audit.population(3078, 1614, 524, 1477), "before_projection")
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "before_filter")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
-        for counts in ((2854, 1614, 524, 1477), (2860, 1614, 524, 1477), (3078, 1614, 521, 1477), (3108, 1615, 540, 2049),
+        for counts in ((2736, 1616, 524, 1477), (2736, 1614, 521, 1477), (2760, 1614, 521, 1477), (2854, 1614, 524, 1477), (2860, 1614, 524, 1477), (3078, 1614, 521, 1477), (3108, 1615, 540, 2049),
                        (3108, 1616, 540, 1477), (3108, 1615, 507, 1477)):
             with self.assertRaises(ValueError):
                 audit.population(*counts)
 
     def test_alert_lane_change_retains_the_historical_sample(self):
-        self.assertEqual(audit.reviewed_sample("lanes"), audit.read_table("sample.tsv"))
+        self.assertEqual(audit.reviewed_sample("lanes"), audit.reviewed_sample("current"))
+
+    def test_constant_selects_replace_three_unresolved_routes(self):
+        previous = audit.reviewed_sample("lanes")
+        current = audit.reviewed_sample("selects")
+        self.assertEqual(current, audit.read_table("sample.tsv"))
+        self.assertEqual(current, sorted(current, key=audit.rank))
+        self.assertEqual(Counter(r["verdict"] for r in current), dict(REVIEW=73, UNKNOWN=17, FP=9, TP=1))
+        pairs = set(map(audit.key, current))
+        self.assertEqual(len(pairs), 100)
+        removed = [r for r in previous if audit.key(r) not in pairs]
+        self.assertEqual(removed, audit.read_table("retired_selects.tsv"))
+        self.assertEqual([r["verdict"] for r in removed], ["UNKNOWN"] * 3)
+        self.assertEqual(current[:97], [r for r in previous if r not in removed])
+        self.assertEqual([r["verdict"] for r in current[97:]], ["FP", "REVIEW", "REVIEW"])
 
     def test_filter_changes_one_reviewed_sample_pair(self):
         original = audit.reviewed_sample("original")
@@ -187,7 +202,8 @@ class TimingReview(unittest.TestCase):
         pair = dict(source_domain="src", dest_domain="dst", source_edge="negedge",
                     dest_edge="posedge", cautions=2, phase_id="CLK-1")
         report = dict(version="1.6", crossings=rows, divided_clock_pairs=[pair])
-        self.assertEqual(self.load(report), rows[:2])
+        for version in ("1.6", "1.7"):
+            self.assertEqual(self.load(dict(report, version=version)), rows[:2])
         for pairs in (None, [], [pair, pair], [dict(pair, cautions=1)], [dict(pair, phase_id=None)],
                       [dict(pair, dest_edge="negedge")], [pair, dict(pair, source_domain="other")]):
             with self.subTest(pairs=pairs), self.assertRaises(ValueError):

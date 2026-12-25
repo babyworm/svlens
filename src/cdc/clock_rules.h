@@ -9,6 +9,10 @@ namespace slang::ast {
 class Compilation;
 class Expression;
 class AssignmentExpression;
+class ConditionalStatement;
+class ProceduralBlockSymbol;
+class Scope;
+class SignalEventControl;
 class Statement;
 } // namespace slang::ast
 
@@ -18,6 +22,15 @@ void appendClockRules(slang::ast::Compilation& compilation, const ClockDatabase&
                       const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,
                       int requiredStages, std::vector<CrossingReport>& reports,
                       const std::unordered_set<std::string>& safeMuxCells, bool checkClockMux);
+
+// Drops the `Ac_cdc05` clock records of the flops whose clock these rules find free of glitches, such as one
+// behind an inverter or a gate with a latch. The default checks do not add the other records of the rules.
+void dropSafeClockRecords(slang::ast::Compilation& compilation, const ClockDatabase& db,
+                          const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,
+                          std::vector<CrossingReport>& reports, const std::unordered_set<std::string>& safeMuxCells);
+
+// The declared path of the net, field or element that `expr` names, as in ClockSource::origin_signal.
+std::string eventSignalPath(const slang::ast::Expression& expr);
 
 // Shared with the clock tree walk to preserve generate indices, selected clock
 // bits, constant mux arms and casts when tracing a gate back to its enable.
@@ -29,6 +42,16 @@ std::unordered_map<std::string, std::string> clockAliases(slang::ast::Compilatio
 std::string clockPath(const slang::ast::Expression& expr, const std::string& scope = {});
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope = {});
 std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr, const std::string& scope = {});
+// The event of the clocking block that `event` names, as in `@(cb)`, or else `event` itself.
+const slang::ast::SignalEventControl& clockEvent(const slang::ast::SignalEventControl& event);
+// What a clock event samples, without casts, inversions and logic with constants: `posedge (clk ^ 1'b1)` is
+// `negedge clk`. The signal can be `outside` the instance of `scope`, behind a modport or a clocking block.
+const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bool& inverted);
+bool isOutside(const slang::ast::Expression& signal, const slang::ast::Scope& scope);
+// The name of a clock that its event computes, as in `posedge (clk & en)`. Empty if `clock` is one signal.
+std::string eventLogic(const slang::ast::Expression& clock, const slang::ast::Scope& scope);
 const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang::ast::Statement& stmt);
+// The `if` without an `else` that is all of a latch, in an always_latch or in an always block without an edge.
+const slang::ast::ConditionalStatement* latchTest(const slang::ast::ProceduralBlockSymbol& block);
 } // namespace clock_detail
 } // namespace sv_cdccheck

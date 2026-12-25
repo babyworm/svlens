@@ -120,12 +120,21 @@ class Crossings(PairedCDC):
             dict(source_lo=1, dest_lo=1, width=7, kind="enable", witness="top.r2"),
         ])
         self.assertEqual([r["dest"] for r in rows if "lane_evidence" in r], ["top.data_b"])
-        direct = self.run_case(name, [("r1<=gw", "r1<=req_a")])
-        self.sites(direct, "Ac_cdc02")
-        self.assertFalse(any("lane_evidence" in r for r in direct))
-        self.assertEqual(self.hit(direct, "Ac_cdc01", "I", "data_a", "data_b")["sync_type"], "mux_sync")
-        for sample in (rows, direct):
-            self.hit(sample, "Ac_cdc01", "I", "ack_b", "a1")
+        self.hit(rows, "Ac_cdc01", "I", "ack_b", "a1")
+        # The request alone does not hold the payload. The source has to wait for the answer.
+        direct = [("r1<=gw", "r1<=req_a")]
+        held = direct + [("logic req_a, ack_b;", "logic req_a, ack_b, a1, a2;"), ("r1,r2,a1,a2,gw", "r1,r2,gw"),
+                         ("ack_in ^ r2", "r2"),
+                         ("req_a<=req_in;data_a<=data_in;",
+                          "if(a2) req_a<=0; else if(req_in && !req_a) begin req_a<=1;data_a<=data_in;end ")]
+        for edits, rule, grade, status in ((direct, "Ac_cdc15", "C", "violated"), (held, "Ac_cdc01", "I", "proven")):
+            with self.subTest(status=status):
+                rows = self.run_case(name, edits)
+                self.sites(rows, "Ac_cdc02")
+                self.assertFalse(any("lane_evidence" in r for r in rows))
+                payload = self.hit(rows, rule, grade, "data_a", "data_b")
+                self.assertEqual((payload["sync_type"], payload["hold_check"]["status"]), ("mux_sync", status))
+                self.hit(rows, "Ac_cdc01", "I", "ack_b", "a1")
 
     def test_multiple_enable_dependencies(self):
         name = "handshake__req_comb_before"

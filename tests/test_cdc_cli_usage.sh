@@ -101,6 +101,60 @@ file_has "$W/sh44/cdc_report.json" '"sync_stages": 4'
 run shift3_3 0 --top stage_count_shift3 "$SC" -o "$W/sh33" --format json --sync-stages 3
 run shift3_4 1 --top stage_count_shift3 "$SC" -o "$W/sh34" --format json --sync-stages 4
 file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required"
+# The same stages written by a loop, fed through an assign, or written in a generate block.
+for top in stage_count_loop3 stage_count_loop_input3 stage_count_loop_array stage_count_foreach3 \
+    stage_count_generate3 stage_count_scope3 stage_count_asserted3; do
+    run "$top" 0 --top "$top" "$SC" -o "$W/$top" --format json --sync-stages 3 --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+done
+for form in 0 1 5 8; do
+    run "lanes$form" 0 --top stage_count_lanes3 -G FORM=$form "$SC" -o "$W/ln$form" --format json --sync-stages 3 -q
+    file_has "$W/ln$form/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+done
+# A constant condition leaves one source and no logic.
+for form in 0 1 2; do
+    run "select$form" 0 --top stage_count_constant_select -G FORM=$form "$SC" -o "$W/cs$form" --format json --strict -q
+    file_has "$W/cs$form/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+done
+for form in 0 1; do
+    run "enable$form" 0 --top stage_count_enable -G FORM=$form "$SC" -o "$W/en$form" --format json --strict -q
+    file_has "$W/en$form/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+done
+# The defect is the enable of the other clock, not the data.
+run enable2 1 --top stage_count_enable -G FORM=2 "$SC" -o "$W/en2" --format json -q
+has enable2 out "[Ac_cdc01] stage_count_enable.b_q (clk_a) -> stage_count_enable.g_foreign.s (clk_b)"
+file_has "$W/en2/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+for form in 4 5; do
+    run "enable$form" 1 --top stage_count_enable -G FORM=$form "$SC" -o "$W/en$form" --format json -q
+done
+run enable3 0 --top stage_count_enable -G FORM=3 "$SC" -o "$W/en3" --format json --sync-stages 3 --strict -q
+run wire3 0 --top stage_count_wire3 "$SC" -o "$W/w3" --format json --sync-stages 3 --strict -q
+run loop_edge_2 0 --top stage_count_loop_edge "$SC" -o "$W/le2" --format json --strict -q
+file_has "$W/le2/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+run loop_edge_3 1 --top stage_count_loop_edge "$SC" -o "$W/le3" --format json --sync-stages 3 -q
+run loop_inverse 0 --top stage_count_loop_inverse "$SC" -o "$W/li" --format json --sync-stages 3 -q
+file_has "$W/li/cdc_report.json" '"rule": "Ac_cdc02"'
+for top in stage_count_loop_feedback stage_count_loop_cleared stage_count_loop_tap \
+    stage_count_scope_first stage_count_loop_probe stage_count_modport_first stage_count_shift_probe \
+    stage_count_package; do
+    run "$top" 1 --top "$top" "$SC" -o "$W/$top" --format json -q
+    has "$top" out "VIOLATION"
+done
+run loop_primitive 1 --top stage_count_loop_cleared -G PRIMITIVE=1 "$SC" -o "$W/lp" --format json -q
+has loop_primitive out "VIOLATION"
+for form in 6 7; do
+    run "lanes$form" 1 --top stage_count_lanes3 -G FORM=$form "$SC" -o "$W/ln$form" --format json -q
+    has "lanes$form" out "VIOLATION"
+done
+run lanes2 2 --top stage_count_lanes3 -G FORM=2 "$SC" -o "$W/ln2" --format json -q
+has lanes2 out "VIOLATION"
+run lanes3 0 --top stage_count_lanes3 -G FORM=3 "$SC" -o "$W/ln3" --format json -q
+file_has "$W/ln3/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+run lanes4 2 --top stage_count_lanes3 -G FORM=4 "$SC" -o "$W/ln4" --format json --sync-stages 4 -q
+for form in 0 1 2 3 4 5 6 7 8; do
+    run "loop_form$form" 1 --top stage_count_loop_form -G FORM=$form "$SC" -o "$W/lf$form" --format json -q
+    has "loop_form$form" out "VIOLATION"
+done
 # Gray-code / async-FIFO pointer chains are held to the same requirement, and a
 # handshake VIOLATION still says why (the shortfall) next to what was found.
 SR="$U/sync_recognition.sv"
@@ -153,12 +207,26 @@ for top in en_capture_if en_capture_ternary en_capture_reqack; do
     file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
     file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
 done
+# The SVA file calls a mux_sync capture verified only if the data is proven to hold.
+run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
+file_has "$W/en_sva.sva" "// Hold      : proven. "
+file_has "$W/en_sva.sva" "Verified mux_sync"
+HR="$F/../hold/payload_hold.sv"
+run en_free_sva 1 --top run_ack_output "$HR" -o "$W/en_free" --format json --strict --emit-sva "$W/en_free.sva" -q
+has en_free_sva out "CAUTION-1 [Ac_cdc15] run_ack_output.data_a"
+file_has "$W/en_free.sva" "// Hold      : violated. "
+file_lacks "$W/en_free.sva" "Verified mux_sync"
+# A declaration accepts the capture, but does not verify it.
+cat > "$W/hold.yaml" <<'YAML'
+declarations:
+  - {id: hold, kind: protocol-assumed, signal: "*.data_a", reason: "The sender waits for the answer in software"}
+YAML
+run en_free_declared 0 --top run_ack_output "$HR" -o "$W/en_dec" --format json --strict --declare "$W/hold.yaml" --emit-sva "$W/en_dec.sva" -q
+file_has "$W/en_dec/cdc_report.json" '"status": "violated"'
+file_has "$W/en_dec.sva" "Recognized mux_sync pattern, accepted on the declaration above; not verified"
+file_lacks "$W/en_dec.sva" "Verified mux_sync"
 # With --sync-stages 3 the 2-stage enable chain is short, and its 2nd stage
 # no longer qualifies the data either.
-# The SVA file does not call a mux_sync capture verified: the data hold is not checked.
-run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
-file_has "$W/en_sva.sva" "Recognized mux_sync capture under a synchronized enable; the data hold until that enable is seen is not checked"
-file_lacks "$W/en_sva.sva" "Verified mux_sync"
 run en_capture_s3 2 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
 has en_capture_s3 out "en_capture_if.v_a"
 has en_capture_s3 out "VIOLATION-2 [Ac_cdc01] en_capture_if.data_a"
@@ -253,6 +321,9 @@ file_has "$W/net/cdc_report.json" '"sva_assertion_id": "cdc_INFO_1_3ff"'
 file_has "$W/net/a.sva" "cdc_INFO_1_3ff: assert property"
 file_has "$W/net/a.sva" "stage_count_enabled_tail.p1 == \$past(stage_count_enabled_tail.s2))"
 file_lacks "$W/net/a.sva" "no safe generic assertion"
+# An array has no assertion that compares it with a flop: the file still compiles with the design.
+run array_sva 0 --top stage_count_loop_array "$SC" -o "$W/arr" --format json --emit-sva "$W/arr/a.sva" -q
+run array_sva_read 0 --top stage_count_loop_array "$SC" "$W/arr/a.sva" -o "$W/arr2" -q
 # The Ac_cdc12 hint for a quasi-static source repeats the stage count and the
 # assertion; with --sync-stages 5 only the crossing itself is a VIOLATION.
 QS="$U/sync_quasi_static.sv"
@@ -544,6 +615,7 @@ has help out "cdc_report.html"
 has help out "255"
 has help out "relative paths resolve from the filelist's directory"
 lacks help out "-v, --verbose"
+has help out "Disable the Ac_cdc05 check of clock muxes, gates and other clock logic"
 
 # --- gap-03 / rs-12: the template never replaces the --waiver file, and an
 # unedited template cannot waive anything

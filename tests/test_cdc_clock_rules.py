@@ -126,6 +126,24 @@ endmodule
         tied = TOP.replace("ena, 1'b0,", "1'b0 ? ena : 1'b1, 1'b0,")
         self.assertFalse(any(r["rule"] == "Clock_enable" for r in self.rows(GATE + tied)))
 
+    def test_gates_on_one_clock_have_their_own_enables(self):
+        """Also when a latch is an element of an array, so that the logic of the gate has to show it."""
+        for held in ("logic held [2]", "logic [1:0] held"):
+            with self.subTest(held=held):
+                rows = self.rows(f"""
+module top(input logic clk_a, clk_b, en, d, output logic q, r);
+  logic same, other; {held};
+  always_ff @(posedge clk_a) same <= en;
+  always_ff @(posedge clk_b) other <= en;
+  always_latch if (!clk_a) held[0] = same;
+  always_latch if (!clk_a) held[1] = other;
+  always_ff @(posedge (clk_a & held[0])) q <= d;
+  always_ff @(posedge (clk_a & held[1])) r <= d;
+endmodule
+""")
+                self.assertEqual([(r["rule"], r["category"], r["source"], r["dest"]) for r in rows],
+                                 [("Clock_enable", "CAUTION", "top.other", "top.(clk_a&held[1])")])
+
     def test_inverted_gate_and_mux(self):
         template = """
 module top(input logic clk_a, clk_b, en, d, output logic q);
@@ -267,14 +285,16 @@ clock -name u/clk_i -domain D -period 10 -tag G
                                  ["top.ena"] if warning else [])
 
     def test_gate_shift_register_tap(self):
-        for shift, first in (("{s[1:0],ena}", 0), ("{ena,s[2:1]}", 2)):
-            for bit in range(3):
+        for shift, bits in (("{s[1:0],ena}", (0, 1, 2)), ("{ena,s[2:1]}", (2, 1, 0)),
+                            ("{s[3:0],enb,ena}", (0, 2, 4)), ("{ena,enb,s[5:2]}", (5, 3, 1))):
+            for depth, bit in enumerate(bits, 1):
                 with self.subTest(shift=shift, bit=bit):
                     rtl = TOP.replace("gate u(clk_a, ena,", f"""
-                      logic [2:0] s;
+                      logic enb;
+                      always_ff @(posedge clk_b) enb <= d;
+                      logic [{2 if max(bits) < 3 else 5}:0] s;
                       always_ff @(posedge clk_a) s <= {shift};
                       gate u(clk_a, s[{bit}],""")
-                    depth = abs(bit - first) + 1
                     for stages in (2, 3, 4):
                         rows = self.rows(GATE + rtl, "--sync-stages", str(stages))
                         self.assertEqual([(r["source"], f"after {depth} of {stages}" in r["rationale"])
@@ -291,7 +311,8 @@ clock -name u/clk_i -domain D -period 10 -tag G
                               (rtl, ("--sync-stages", "3"))):
             with self.subTest(options=options):
                 rows = self.rows(GATE + case, *options)
-                self.assertEqual([(r["rule"], r["source"]) for r in rows], [("Clock_enable", "top.ena")])
+                first = [] if options else [("Ac_cdc05", "top.ena")]  # The gate reads the first of two stages.
+                self.assertEqual([(r["rule"], r["source"]) for r in rows], [*first, ("Clock_enable", "top.ena")])
 
     def test_inline_unused_and_inactive_branches(self):
         inline = TOP.replace("gate u(clk_a, ena, 1'b0, gated);", """
@@ -560,6 +581,45 @@ endmodule
         self.assertEqual(self.rows(rtl, "--glitch-free-mux-cell", "mux"), [])
         self.assertEqual(self.rows(rtl.replace("clk_b, sel, clk_mux", "clk_b, 1'b0, clk_mux")), [])
 
+    def test_clock_logic_behind_a_port_expression(self):
+        """A port that stands for one bit of a net passes a clock on as a plain port does."""
+        cells = """
+module gate(input logic c, e, output .y(t[1])); logic [1:0] t; assign t[1] = EXPR; endmodule
+module flop(.c(ck[1]), d, q); input logic [1:0] ck; input logic d; output logic q;
+  always_ff @(posedge ck[1]) q <= d;
+endmodule
+module top(input logic clk_a, en, d, output logic q);
+  logic e, g; BODY
+endmodule
+"""
+        for body, clock in (("gate u(.c(clk_a), .e, .y(g)); always_ff @(posedge g) q <= d;", "top.g"),
+                            ("assign g = EXPR; flop u(.c(g), .d, .q);", "top.u.ck[1]"),
+                            ("gate u(.c(clk_a), .e, .y(g)); flop v(.c(g), .d, .q);", "top.v.ck[1]")):
+            for logic in ("{} & e", "{} & ~e", "e ? 1'b0 : {}"):
+                for edge, unsafe in (("posedge", True), ("negedge", False)):
+                    with self.subTest(body=body, logic=logic, edge=edge):
+                        enable = f"always_ff @({edge} clk_a) e <= en; "
+                        rtl = cells.replace("BODY", enable + body.replace("EXPR", logic.format("clk_a")))
+                        rtl = rtl.replace("EXPR", logic.format("c"))
+                        self.assertEqual([r["source"] for r in self.rows(rtl) if r["rule"] == "Ac_cdc05"],
+                                         [clock] if unsafe else [])
+
+    def test_clock_gate_whose_clock_comes_through_a_port_expression(self):
+        for edge, unsafe in (("posedge", True), ("negedge", False)):
+            with self.subTest(edge=edge):
+                rtl = f"""
+module gated(.c(ck[1]), en, d, q); input logic [1:0] ck; input logic en, d; output logic q;
+  logic e, g; always_ff @({edge} ck[1]) e <= en;
+  assign g = ck[1] & ~e;
+  always_ff @(posedge g) q <= d;
+endmodule
+module top(input logic clk_a, en, d, output logic q);
+  gated u(.c(clk_a), .en, .d, .q);
+endmodule
+"""
+                self.assertEqual([r["source"] for r in self.rows(rtl) if r["rule"] == "Ac_cdc05"],
+                                 ["top.u.g"] if unsafe else [])
+
     def test_masked_and_static_clock_selection(self):
         for expr in ("clk_a & 1'b1", "clk_a | 1'b0", "sel ? clk_a : clk_b"):
             with self.subTest(expr=expr):
@@ -578,7 +638,8 @@ endmodule
           always_ff @(posedge clk_a) begin z_meta <= ena; a_final <= z_meta; end
           gate u(clk_a, a_final | z_meta,""")
         rows = self.rows(GATE + rtl)
-        self.assertEqual([(r["rule"], r["source"]) for r in rows], [("Clock_enable", "top.ena")])
+        self.assertEqual([(r["rule"], r["source"]) for r in rows],
+                         [("Ac_cdc05", "top.ena"), ("Clock_enable", "top.ena")])
 
     def test_gate_ff_inactive_edge_is_one_stage(self):
         rtl = TOP.replace("gate u(clk_a, ena, 1'b0, gated);", """

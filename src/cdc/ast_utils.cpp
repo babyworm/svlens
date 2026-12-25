@@ -1,5 +1,6 @@
 #include "sv-cdccheck/ast_utils.h"
 #include "slice_writers.h"
+#include "PackedOperands.h"
 #include "constant_branch.h"
 
 #include "slang/ast/expressions/MiscExpressions.h"
@@ -13,11 +14,15 @@
 #include "slang/ast/statements/LoopStatements.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/ASTVisitor.h"
+#include "slang/ast/Compilation.h"
+#include "slang/ast/TypeProvider.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/types/Type.h"
+#include "slang/syntax/AllSyntax.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -28,6 +33,119 @@
 #include <unordered_set>
 
 namespace sv_cdccheck {
+
+const slang::ast::ValueSymbol& canonicalSignal(const slang::ast::ValueSymbol& symbol) {
+    const auto* signal = &symbol;
+    while (const auto* port = signal->as_if<slang::ast::ModportPortSymbol>()) {
+        if (!port->internalSymbol || !slang::ast::ValueSymbol::isKind(port->internalSymbol->kind))
+            break;
+        signal = &port->internalSymbol->as<slang::ast::ValueSymbol>();
+    }
+    return *signal;
+}
+
+const slang::ast::ValueSymbol* namedSignal(const slang::ast::Expression& expr) {
+    const auto* named = expr.as_if<slang::ast::ValueExpressionBase>();
+    return named ? &canonicalSignal(named->symbol) : nullptr;
+}
+
+const slang::ast::Expression* modportValue(const slang::ast::Expression& expr) {
+    const auto* signal = namedSignal(expr);
+    const auto* port = signal ? signal->as_if<slang::ast::ModportPortSymbol>() : nullptr;
+    return port ? port->explicitConnection : nullptr;
+}
+
+const slang::ast::Expression* connectionOf(const slang::ast::InstanceSymbol& child,
+                                           const slang::ast::PortConnection& conn) {
+    using namespace slang::ast;
+    const auto* bound = conn.getExpression();
+    const auto* port = conn.port.as_if<PortSymbol>();
+    if (child.arrayPath.empty() || !bound || bound->bad() || !port || port->direction == ArgumentDirection::Ref)
+        return bound;
+    // slang does not hand out the syntax of a connection, but the expressions in it have theirs. A name without
+    // one is an implicit connection.
+    const slang::syntax::SyntaxNode* node = nullptr;
+    const Expression* name = nullptr;
+    bound->visit(makeVisitor([&]<std::derived_from<Expression> E>(auto& self, const E& e) {
+        if (node || name)
+            return;
+        node = e.syntax;
+        if (!node && ValueExpressionBase::isKind(e.kind))
+            name = &e;
+        else if (!node)
+            self.visitDefault(e);
+    }));
+    const slang::syntax::ExpressionSyntax* syntax = nullptr;
+    for (; node && !slang::syntax::PortConnectionSyntax::isKind(node->kind); node = node->parent)
+        if (slang::syntax::ExpressionSyntax::isKind(node->kind))
+            syntax = &node->as<slang::syntax::ExpressionSyntax>();
+    if (!name && !node) // the default value of the port
+        return bound;
+
+    // Without an instance in the context, slang cuts nothing.
+    // shortcut: binds all of the connection again for each element, keep it if arrays of thousands are slow
+    const ASTContext context(*child.getParentScope(), LookupLocation::after(child), ASTFlags::NonProcedural);
+    auto* part = const_cast<Expression*>(name ? name : &Expression::bind(*syntax, context));
+    const auto& type = port->getType();
+    slang::SmallVector<slang::ConstantRange> dims;
+    child.getArrayDimensions(dims);
+    uint64_t count = 1;
+    for (const auto& dim : dims)
+        count *= dim.width();
+    if (part->bad() || part->type->isEquivalent(type) ||
+        part->type->getBitstreamWidth() != count * type.getBitstreamWidth()) // each element has all of it
+        return name ? bound : &Expression::bindArgument(type, port->direction, {}, *syntax, context);
+
+    // The left elements of an unpacked dimension belong to each other. The parts of a packed value go out from the
+    // right, to the rightmost dimension first.
+    auto& compilation = context.getCompilation();
+    int32_t place = 0;
+    for (size_t i = 0; i < dims.size(); ++i) {
+        const auto size = int32_t(dims[i].width()), index = int32_t(child.arrayPath[i]);
+        const auto at = dims[i].isLittleEndian() ? index : size - 1 - index; // from the right
+        if (part->type->isUnpackedArray()) {
+            const auto range = part->type->getFixedRange();
+            part = &ElementSelectExpression::fromConstant(
+                compilation, *part, range.isLittleEndian() ? range.right + at : range.right - at, context);
+        } else {
+            place = place * size + at;
+        }
+    }
+    if (const auto width = int32_t(type.getBitWidth()); part->type->isIntegral())
+        part =
+            &Expression::buildPackedSelectTree(compilation, *part, {(place + 1) * width - 1, place * width}, context);
+    return port->direction == ArgumentDirection::In ? part : &Expression::bindLValue(*part, type, context, {});
+}
+
+// The expression under the selects, members and conversions of `expr`.
+static const slang::ast::Expression& rootOf(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    const auto* e = &expr;
+    for (;;) {
+        if (const auto* element = e->as_if<ElementSelectExpression>())
+            e = &element->value();
+        else if (const auto* range = e->as_if<RangeSelectExpression>())
+            e = &range->value();
+        else if (const auto* member = e->as_if<MemberAccessExpression>())
+            e = &member->value();
+        else if (const auto* conversion = e->as_if<ConversionExpression>())
+            e = &conversion->operand();
+        else
+            return *e;
+    }
+}
+
+bool namedByPath(const slang::ast::Expression& expr) {
+    return rootOf(expr).kind == slang::ast::ExpressionKind::HierarchicalValue;
+}
+
+const slang::ast::ValueSymbol* targetSignal(const slang::ast::Expression& target) {
+    return namedSignal(rootOf(target));
+}
+
+std::string registerPath(const std::string& path, const std::string& name, const slang::ast::Expression& target) {
+    return namedByPath(target) ? name : path + "." + name;
+}
 
 std::string extractSignalName(const slang::ast::Expression& expr) {
     if (expr.kind == slang::ast::ExpressionKind::NamedValue) {
@@ -66,6 +184,8 @@ static std::string extractLHSBaseName(const slang::ast::Expression& expr, bool k
     switch (expr.kind) {
     case EK::NamedValue:
         return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
+    case EK::HierarchicalValue:
+        return namedSignal(expr)->getHierarchicalPath();
     case EK::MemberAccess: {
         const auto& member = expr.as<slang::ast::MemberAccessExpression>();
         auto base = extractLHSBaseName(member.value(), true);
@@ -73,7 +193,7 @@ static std::string extractLHSBaseName(const slang::ast::Expression& expr, bool k
     }
     case EK::ElementSelect: {
         const auto& select = expr.as<slang::ast::ElementSelectExpression>();
-        auto base = extractLHSBaseName(select.value(), !select.selector().getConstant());
+        auto base = extractLHSBaseName(select.value(), keepRow || !select.selector().getConstant());
         if (keepRow && !base.empty())
             if (const auto index = selectedIndices(select, select.value()))
                 base += "[" + std::to_string(index->left) + "]";
@@ -95,7 +215,8 @@ static std::string extractMemberReferenceName(const slang::ast::Expression& expr
         if (symbol.kind == slang::ast::SymbolKind::Parameter || symbol.kind == slang::ast::SymbolKind::TypeParameter ||
             symbol.kind == slang::ast::SymbolKind::EnumValue)
             return {};
-        return expr.kind == EK::HierarchicalValue ? symbol.getHierarchicalPath() : std::string(symbol.name);
+        return expr.kind == EK::HierarchicalValue ? canonicalSignal(symbol).getHierarchicalPath()
+                                                  : std::string(symbol.name);
     }
     if (expr.kind == EK::MemberAccess) {
         const auto& member = expr.as<slang::ast::MemberAccessExpression>();
@@ -105,7 +226,7 @@ static std::string extractMemberReferenceName(const slang::ast::Expression& expr
     return {};
 }
 
-std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call) {
+std::vector<const slang::ast::Expression*> callReads(const slang::ast::CallExpression& call) {
     // A function's result depends on its arguments: `mix(a, b)` reads a and
     // b, and so do $signed(a) and $countones(a). A query about an argument's
     // type or shape does not read its value.
@@ -117,7 +238,12 @@ std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallE
         if (std::find(std::begin(kQueries), std::end(kQueries), call.getSubroutineName()) != std::end(kQueries))
             return {};
     }
-    return call.arguments();
+    const auto arguments = call.arguments();
+    std::vector<const slang::ast::Expression*> reads(arguments.begin(), arguments.end());
+    if (call.isSystemCall())
+        if (const auto* with = std::get<1>(call.subroutine).getIteratorInfo().first)
+            reads.push_back(with);
+    return reads;
 }
 
 std::vector<const slang::ast::Expression*> inoutReads(const slang::ast::CallExpression& call) {
@@ -268,13 +394,12 @@ public:
 
 private:
     void written(const slang::ast::Expression& target) {
-        using EK = slang::ast::ExpressionKind;
         if (const auto* assign = target.as_if<slang::ast::AssignmentExpression>())
             return written(assign->left());
-        if (target.kind == EK::Concatenation) {
-            for (const auto* operand : target.as<slang::ast::ConcatenationExpression>().operands())
-                if (operand)
-                    written(*operand);
+        if (const auto list = targetList(target); !list.parts.empty()) {
+            for (const auto* part : list.parts)
+                if (part)
+                    written(*part);
             return;
         }
         std::vector<const slang::ast::Expression*> indices;
@@ -283,10 +408,10 @@ private:
     }
 
     void writeIndices(const slang::ast::Expression& target) {
-        if (target.kind == slang::ast::ExpressionKind::Concatenation) {
-            for (const auto* operand : target.as<slang::ast::ConcatenationExpression>().operands())
-                if (operand)
-                    writeIndices(*operand);
+        if (const auto list = targetList(target); !list.parts.empty()) {
+            for (const auto* part : list.parts)
+                if (part)
+                    writeIndices(*part);
             return;
         }
         std::vector<const slang::ast::Expression*> indices;
@@ -540,6 +665,23 @@ std::span<const slang::ast::Expression* const> positionalOperands(const slang::a
     }
 }
 
+TargetList targetList(const slang::ast::Expression& target) {
+    using namespace slang::ast;
+    TargetList list;
+    if (const auto* streams = target.as_if<StreamingConcatenationExpression>()) {
+        list.ordered = false;
+        for (const auto& stream : streams->streams())
+            list.parts.push_back(stream.operand);
+    }
+    for (const auto* part : positionalOperands(target)) {
+        // slang has `x = <the bits for it>` for the element `x` of a pattern, with a conversion if x has another width.
+        const auto* element = part ? part->as_if<AssignmentExpression>() : nullptr;
+        list.parts.push_back(element ? &element->left() : part);
+        list.ordered &= !element || element->right().kind == ExpressionKind::EmptyArgument;
+    }
+    return list;
+}
+
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals) {
     switch (expr.kind) {
@@ -557,6 +699,7 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
                 case slang::ast::SymbolKind::Parameter:
                 case slang::ast::SymbolKind::TypeParameter:
                 case slang::ast::SymbolKind::EnumValue:
+                case slang::ast::SymbolKind::Iterator: // stands for the elements of an array that is read too
                     return;
                 default:
                     break;
@@ -569,7 +712,7 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             // name. NamedValue stays at the leaf.
             std::string name;
             if (expr.kind == slang::ast::ExpressionKind::HierarchicalValue) {
-                name = named.symbol.getHierarchicalPath();
+                name = canonicalSignal(named.symbol).getHierarchicalPath();
             } else {
                 name = std::string(named.symbol.name);
             }
@@ -590,6 +733,10 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
         }
         case slang::ast::ExpressionKind::ConditionalOp: {
             auto& cond = expr.as<slang::ast::ConditionalExpression>();
+            if (const auto* chosen = cond.knownSide()) {
+                collectReferencedSignals(*chosen, signals);
+                return;
+            }
             for (auto& condition : cond.conditions)
                 collectReferencedSignals(*condition.expr, signals);
             collectReferencedSignals(cond.left(), signals);
@@ -636,7 +783,10 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
         }
         case slang::ast::ExpressionKind::MemberAccess: {
             auto name = extractMemberReferenceName(expr);
-            if (!name.empty() && std::find(signals.begin(), signals.end(), name) == signals.end())
+            // A field of an array entry has the name of the array.
+            if (name.empty())
+                collectReferencedSignals(expr.as<slang::ast::MemberAccessExpression>().value(), signals);
+            else if (std::find(signals.begin(), signals.end(), name) == signals.end())
                 signals.push_back(std::move(name));
             return;
         }
@@ -645,11 +795,17 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(conv.operand(), signals);
             return;
         }
+        case slang::ast::ExpressionKind::Assignment: { // `(t = a)` has the value of a
+            const auto& assign = expr.as<slang::ast::AssignmentExpression>();
+            if (assign.isCompound())
+                collectReferencedSignals(assign.left(), signals);
+            collectReferencedSignals(assign.right(), signals);
+            return;
+        }
         case slang::ast::ExpressionKind::Call: {
             const auto& call = expr.as<slang::ast::CallExpression>();
             const auto task = taskOutputReads(call);
-            for (const auto* arg :
-                 task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
+            for (const auto* arg : task ? task->arguments : callReads(call))
                 if (arg)
                     collectReferencedSignals(*arg, signals);
             // No output taskOutputReads follows reads an inout's incoming value.
@@ -666,8 +822,65 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
     }
 }
 
+using TargetEmit = std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression&,
+                                      const slang::ast::Expression*)>;
+
+// The width of all `parts` together. Zero if one of them has none.
+static uint64_t widthOf(std::span<const slang::ast::Expression* const> parts) {
+    uint64_t width = 0;
+    for (const auto* part : parts) {
+        const uint64_t bits = part && part->type ? part->type->getBitWidth() : 0;
+        if (!bits)
+            return 0;
+        width += bits;
+    }
+    return width;
+}
+
+// Adds the signals in the bits [lo, hi) of `value`. Returns the operand that is exactly these bits, if there is one.
+static const slang::ast::Expression* collectSignalsAt(const slang::ast::Expression& value, uint64_t lo, uint64_t hi,
+                                                      std::vector<std::string>& signals) {
+    const auto parts = positionalOperands(value);
+    auto top = widthOf(parts);
+    if (!top) {
+        collectReferencedSignals(value, signals);
+        return !lo && hi == value.type->getBitWidth() ? &value : nullptr;
+    }
+    const slang::ast::Expression* same = nullptr;
+    for (const auto* part : svlens::inDeclarationOrder(value, parts)) {
+        const auto low = top - part->type->getBitWidth();
+        if (low < hi && lo < top) {
+            const auto* found = collectSignalsAt(*part, std::max(lo, low) - low, std::min(hi, top) - low, signals);
+            same = low <= lo && hi <= top ? found : nullptr;
+        }
+        top = low;
+    }
+    return same;
+}
+
+// Every register that a write target names takes all of `signals`, or those of `value` that lie at its bits.
+static void broadcast(const slang::ast::Expression& target, const std::vector<std::string>& signals,
+                      const TargetEmit& emit, const slang::ast::Expression* value = nullptr, uint64_t low = 0) {
+    if (std::string base = extractLHSBaseName(target); !base.empty()) {
+        std::vector<std::string> own;
+        const auto* same = value ? collectSignalsAt(*value, low, low + target.type->getBitWidth(), own) : nullptr;
+        emit(std::move(base), value ? std::move(own) : signals, target, same);
+        return;
+    }
+    const auto [parts, ordered] = targetList(target);
+    auto top = low + widthOf(parts);
+    if (!ordered || top == low)
+        value = nullptr;
+    for (const auto* part : parts) {
+        if (value)
+            top -= part->type->getBitWidth();
+        if (part)
+            broadcast(*part, signals, emit, value, top);
+    }
+}
+
 // Recursive helper: paired LHS/RHS expressions are split positional
-// when both are same-arity, width-matching concatenations; otherwise
+// when both are same-arity, width-matching concatenations or patterns; otherwise
 // the RHS is broadcast to every leaf in the LHS subtree. Recursion
 // handles arbitrary nesting depth (`{{{a,b},{c,d}},{e,f}}`).
 // Round 13: replaces the previous 2-level hand-inlined version that
@@ -679,69 +892,27 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
 // preventing stack exhaustion on adversarial input.
 static constexpr int kMaxConcatDepth = 64;
 
-using TargetEmit = std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression&,
-                                      const slang::ast::Expression*)>;
-
 static void splitConcatPair(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                             const TargetEmit& emit, int depth = 0) {
-    if (depth >= kMaxConcatDepth) {
-        // Adversarial input: stop recursing. Broadcast the full RHS
-        // fanin to every leaf reachable in the LHS via the same
-        // local broadcast lambda used by the normal fallback.
-        std::vector<std::string> rhs_signals;
-        collectReferencedSignals(rhs, rhs_signals);
-        std::function<void(const slang::ast::Expression&)> broadcast =
-            [&](const slang::ast::Expression& sub) {
-                if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                    emit(std::move(base), rhs_signals, sub, nullptr);
-                    return;
-                }
-                if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
-                    auto& inner = sub.as<slang::ast::ConcatenationExpression>();
-                    for (auto* op : inner.operands())
-                        if (op) broadcast(*op);
-                }
-            };
-        broadcast(lhs);
-        return;
-    }
+    std::vector<std::string> rhs_signals;
     // Single-target LHS path: NamedValue / ElementSelect /
     // RangeSelect drilled to its base register name.
-    if (std::string base = extractLHSBaseName(lhs); !base.empty()) {
-        std::vector<std::string> rhs_signals;
+    if (std::string base = extractLHSBaseName(lhs); depth < kMaxConcatDepth && !base.empty()) {
         collectReferencedSignals(rhs, rhs_signals);
         emit(std::move(base), std::move(rhs_signals), lhs, &rhs);
         return;
     }
 
-    if (lhs.kind != slang::ast::ExpressionKind::Concatenation) return;
-    auto& lhs_cat = lhs.as<slang::ast::ConcatenationExpression>();
-    auto lhs_ops = lhs_cat.operands();
-
     // Positional matching only when RHS is also a same-arity,
-    // width-matching concatenation. Defensive null guard on the
+    // width-matching list. Defensive null guard on the
     // type pointers covers slang error-recovery cases.
-    bool positional = false;
-    const slang::ast::ConcatenationExpression* rhs_cat = nullptr;
-    if (rhs.kind == slang::ast::ExpressionKind::Concatenation) {
-        rhs_cat = &rhs.as<slang::ast::ConcatenationExpression>();
-        if (rhs_cat->operands().size() == lhs_ops.size()) {
-            positional = true;
-            auto rhs_ops = rhs_cat->operands();
-            for (size_t i = 0; i < lhs_ops.size(); ++i) {
-                if (!lhs_ops[i] || !rhs_ops[i] ||
-                    !lhs_ops[i]->type || !rhs_ops[i]->type ||
-                    lhs_ops[i]->type->getBitWidth() !=
-                    rhs_ops[i]->type->getBitWidth()) {
-                    positional = false;
-                    break;
-                }
-            }
-        }
-    }
-
+    const auto [lhs_ops, ordered] = targetList(lhs);
+    const auto rhs_ops = svlens::inDeclarationOrder(rhs, positionalOperands(rhs));
+    bool positional = depth < kMaxConcatDepth && ordered && !lhs_ops.empty() && rhs_ops.size() == lhs_ops.size();
+    for (size_t i = 0; positional && i < lhs_ops.size(); ++i)
+        positional = lhs_ops[i] && rhs_ops[i] && lhs_ops[i]->type && rhs_ops[i]->type &&
+                     lhs_ops[i]->type->getBitWidth() == rhs_ops[i]->type->getBitWidth();
     if (positional) {
-        auto rhs_ops = rhs_cat->operands();
         for (size_t i = 0; i < lhs_ops.size(); ++i)
             splitConcatPair(*lhs_ops[i], *rhs_ops[i], emit, depth + 1);
         return;
@@ -750,24 +921,9 @@ static void splitConcatPair(const slang::ast::Expression& lhs, const slang::ast:
     // Fallback: broadcast the full RHS fanin to every leaf name in
     // the LHS subtree (recursing into nested concats so a 3-level
     // LHS still sees all its leaves named).
-    std::vector<std::string> rhs_signals;
     collectReferencedSignals(rhs, rhs_signals);
-    std::function<void(const slang::ast::Expression&)> broadcast_lhs =
-        [&](const slang::ast::Expression& sub) {
-            if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                emit(std::move(base), rhs_signals, sub, nullptr);
-                return;
-            }
-            if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
-                auto& inner = sub.as<slang::ast::ConcatenationExpression>();
-                for (auto* op : inner.operands()) {
-                    if (op) broadcast_lhs(*op);
-                }
-            }
-        };
-    for (auto* op : lhs_ops) {
-        if (op) broadcast_lhs(*op);
-    }
+    const auto width = widthOf(positionalOperands(rhs));
+    broadcast(lhs, rhs_signals, emit, width && width == widthOf(lhs_ops) ? &rhs : nullptr);
 }
 
 std::optional<PackedShift> packedShift(const slang::ast::AssignmentExpression& assign) {
@@ -778,15 +934,15 @@ std::optional<PackedShift> packedShift(const slang::ast::AssignmentExpression& a
         return std::nullopt;
     const auto left = lhs->operands(), right = rhs->operands();
     for (const auto* part : {left[0], left[1], right[0], right[1]})
-        if (!part || part->kind != ExpressionKind::NamedValue || !part->type || !part->type->isIntegral())
+        if (!part || !namedSignal(*part) || !part->type || !part->type->isIntegral())
             return std::nullopt;
-    const auto& pipe = left[1]->as<NamedValueExpression>().symbol;
-    const auto& tail = left[0]->as<NamedValueExpression>().symbol;
-    const auto& input = right[1]->as<NamedValueExpression>().symbol;
+    const auto* pipe = namedSignal(*left[1]);
+    const auto* tail = namedSignal(*left[0]);
+    const auto* input = namedSignal(*right[1]);
     const auto word = left[0]->type->getBitWidth();
     const auto width = left[1]->type->getBitWidth();
-    if (&pipe != &right[0]->as<NamedValueExpression>().symbol || &pipe == &input || &tail == &pipe || &tail == &input ||
-        !word || word != right[1]->type->getBitWidth() || width <= word || width % word)
+    if (pipe != namedSignal(*right[0]) || pipe == input || tail == pipe || tail == input || !word ||
+        word != right[1]->type->getBitWidth() || width <= word || width % word)
         return std::nullopt;
     return PackedShift{left[0], left[1], right[0], static_cast<int>(width / word)};
 }
@@ -801,11 +957,10 @@ void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, cons
     // skip conversions or mistake a selected slice for a whole-register copy.
     using namespace slang::ast;
     const auto* mux = assign.right().as_if<ConditionalExpression>();
-    if (mux && assign.isNonBlocking() && !assign.timingControl && !assign.isCompound() &&
-        assign.left().kind == ExpressionKind::NamedValue) {
+    if (mux && assign.isNonBlocking() && !assign.timingControl && !assign.isCompound() && namedSignal(assign.left())) {
         if (const auto known = constantBranch(*mux)) {
             const auto& selected = *known ? mux->left() : mux->right();
-            if (selected.kind == ExpressionKind::NamedValue && selected.type->isSimpleBitVector() &&
+            if (namedSignal(selected) && selected.type->isSimpleBitVector() &&
                 selected.type->isEquivalent(*assign.left().type)) {
                 splitConcatPair(assign.left(), selected, emit);
                 return;
@@ -958,7 +1113,7 @@ private:
                 std::vector<const Expression*> indices;
                 const auto* to = BodySummarizer::chainBase(write->left(), indices).as_if<NamedValueExpression>();
                 // A write to a module signal leaves the body's own variables alone.
-                if (write->left().kind != ExpressionKind::Concatenation && (!to || !declaredIn(to->symbol, sub_)))
+                if (targetList(write->left()).parts.empty() && (!to || !declaredIn(to->symbol, sub_)))
                     return Flow::Next;
                 if (write->isCompound() || write->timingControl || !to || &write->left() != to)
                     return unknown(stmt);
@@ -1399,7 +1554,7 @@ std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr, slang
 bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs,
                      slang::ast::EvalContext* eval) {
     using EK = slang::ast::ExpressionKind;
-    if (target.kind == EK::NamedValue || target.kind == EK::MemberAccess)
+    if (target.kind == EK::NamedValue || target.kind == EK::HierarchicalValue || target.kind == EK::MemberAccess)
         return isPlainCopy(rhs, eval);
     const slang::ast::Expression* source = &rhs;
     while (source->kind == EK::Conversion) {
@@ -1417,187 +1572,601 @@ bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Exp
 // here. A later write inside a branch or loop may never execute.
 static bool replacesWrite(const AssignInfo& first, const AssignInfo& next) {
     using namespace slang::ast;
-    const auto* lhs = first.target->as_if<NamedValueExpression>();
-    const auto* rhs = next.target->as_if<NamedValueExpression>();
-    if (!lhs || !rhs || &lhs->symbol != &rhs->symbol || next.assignment->isCompound() ||
+    const auto* written = namedSignal(*first.target);
+    if (!written || written != namedSignal(*next.target) || next.assignment->isCompound() ||
         first.target != &first.assignment->left() || next.target != &next.assignment->left() ||
         first.assignment->isNonBlocking() != next.assignment->isNonBlocking())
         return false;
     if (next.assignment->isNonBlocking())
         return true;
     bool readsPrior = false;
-    next.value->visit(
-        makeVisitor([&](auto&, const NamedValueExpression& ref) { readsPrior |= &ref.symbol == &lhs->symbol; }));
+    next.value->visit(makeVisitor([&](auto& self, const ValueExpressionBase& ref) {
+        if (const auto* inside = modportValue(ref))
+            inside->visit(self);
+        else
+            readsPrior |= namedSignal(ref) == writtenVariable(*first.target);
+    }));
     return !readsPrior;
 }
 
-void collectAssignments(const slang::ast::Statement& stmt,
-                        std::vector<AssignInfo>& assignments) {
+const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
     switch (stmt.kind) {
-        case slang::ast::StatementKind::ExpressionStatement: {
-            auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
-            auto& expr = exprStmt.expr;
-            if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-                const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
-                splitAssignmentTargets(assignment, [&assignments, &assignment](std::string lhs_name,
-                                                                               std::vector<std::string> rhs_signals,
-                                                                               const slang::ast::Expression& target,
-                                                                               const slang::ast::Expression* rhs) {
-                    AssignInfo info;
-                    info.lhs_name = std::move(lhs_name);
-                    info.rhs_signals = std::move(rhs_signals);
-                    info.target = &target;
-                    info.assignment = &assignment;
-                    info.value = rhs ? rhs : &assignment.right();
-                    assignments.push_back(std::move(info));
-                });
-            } else if (expr.kind == slang::ast::ExpressionKind::Call) {
-                splitCallOutputs(expr.as<slang::ast::CallExpression>(),
-                                 [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
-                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                                     const slang::ast::Expression& value,
-                                     std::span<const slang::ast::Expression* const> guards) {
-                                     AssignInfo info;
-                                     info.lhs_name = std::move(lhs_name);
-                                     info.rhs_signals = std::move(rhs_signals);
-                                     info.target = &target;
-                                     info.assignment = &output;
-                                     info.value = &value;
-                                     info.guards.assign(guards.begin(), guards.end());
-                                     assignments.push_back(std::move(info));
-                                 });
-            }
-            break;
-        }
-        case slang::ast::StatementKind::Timed: {
-            auto& timed = stmt.as<slang::ast::TimedStatement>();
-            collectAssignments(timed.stmt, assignments);
-            break;
-        }
-        case slang::ast::StatementKind::Block: {
-            auto& block = stmt.as<slang::ast::BlockStatement>();
-            collectAssignments(block.body, assignments);
-            break;
-        }
-        case slang::ast::StatementKind::List: {
-            auto& list = stmt.as<slang::ast::StatementList>();
-            bool adjacent = false;
-            for (auto* child : list.list) {
-                const size_t before = assignments.size();
-                if (child)
-                    collectAssignments(*child, assignments);
-                const bool single = child && child->kind == slang::ast::StatementKind::ExpressionStatement &&
-                                    assignments.size() == before + 1;
-                if (adjacent && single && replacesWrite(assignments[before - 1], assignments.back()))
-                    assignments.erase(assignments.end() - 2);
-                adjacent = single;
-            }
-            break;
-        }
-        case slang::ast::StatementKind::Conditional: {
-            const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
-            if (cond.conditions.size() == 1 && !cond.conditions.front().pattern) {
-                const auto* value = cond.conditions.front().expr->getConstant();
-                if (value && (value->isTrue() || value->isFalse())) {
-                    if (value->isTrue())
-                        collectAssignments(cond.ifTrue, assignments);
-                    else if (cond.ifFalse)
-                        collectAssignments(*cond.ifFalse, assignments);
-                    break;
-                }
-            }
-            const auto start = assignments.size();
-            collectAssignments(cond.ifTrue, assignments);
-            const auto middle = assignments.size();
-            if (cond.ifFalse)
-                collectAssignments(*cond.ifFalse, assignments);
-            for (size_t i = start; i < assignments.size(); ++i) {
-                auto& write = assignments[i];
-                write.outer_choice = &stmt;
-                write.outer_arm = i < middle ? &cond.ifTrue : cond.ifFalse;
-                for (const auto& condition : cond.conditions) {
-                    write.guards.push_back(condition.expr);
-                    if (i < middle && !condition.pattern)
-                        write.required.push_back(condition.expr);
-                }
-            }
-            break;
-        }
-        case slang::ast::StatementKind::Case: {
-            const auto& cs = stmt.as<slang::ast::CaseStatement>();
-            // Matching depends on the selector and preceding item expressions.
-            std::vector<const slang::ast::Expression*> guards{&cs.expr};
-            auto collect = [&](const slang::ast::Statement& branch) {
-                const auto start = assignments.size();
-                collectAssignments(branch, assignments);
-                for (size_t i = start; i < assignments.size(); ++i) {
-                    assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
-                    assignments[i].outer_choice = &stmt;
-                    assignments[i].outer_arm = &branch;
-                }
-            };
-            for (const auto& item : cs.items) {
-                for (const auto* value : item.expressions)
-                    if (value && !value->getConstant())
-                        guards.push_back(value);
-                collect(*item.stmt);
-            }
-            if (cs.defaultCase)
-                collect(*cs.defaultCase);
-            break;
-        }
-        case slang::ast::StatementKind::ForLoop:
-        case slang::ast::StatementKind::ForeachLoop: {
-            const auto start = assignments.size();
-            collectAssignments(stmt.kind == slang::ast::StatementKind::ForLoop
-                                   ? stmt.as<slang::ast::ForLoopStatement>().body
-                                   : stmt.as<slang::ast::ForeachLoopStatement>().body,
-                               assignments);
-            for (size_t i = start; i < assignments.size(); ++i)
-                assignments[i].in_loop = true;
-            break;
-        }
-        default: break;
+    case StatementKind::ForLoop:
+        return &stmt.as<ForLoopStatement>().body;
+    case StatementKind::ForeachLoop:
+        return &stmt.as<ForeachLoopStatement>().body;
+    case StatementKind::RepeatLoop:
+        return &stmt.as<RepeatLoopStatement>().body;
+    case StatementKind::WhileLoop:
+        return &stmt.as<WhileLoopStatement>().body;
+    case StatementKind::DoWhileLoop:
+        return &stmt.as<DoWhileLoopStatement>().body;
+    case StatementKind::ForeverLoop:
+        return &stmt.as<ForeverLoopStatement>().body;
+    default:
+        return nullptr;
     }
 }
 
-std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes) {
+// The run-time variables that `read` names, and those that the functions it calls read. An expression
+// that is equivalent to `part` does not count.
+static std::unordered_set<const slang::ast::ValueSymbol*> variablesIn(const BlockRead& read,
+                                                                      const slang::ast::Expression* part = nullptr) {
     using namespace slang::ast;
-    std::vector<const ValueSymbol*> locals;
-    for (const auto& write : writes) {
-        if (!write.assignment || write.assignment->isNonBlocking() || write.target->kind != ExpressionKind::NamedValue)
-            continue;
-        const auto& symbol = write.target->as<NamedValueExpression>().symbol;
-        const auto* scope = symbol.getParentScope();
-        if (scope && scope->asSymbol().kind == SymbolKind::StatementBlock &&
-            std::find(locals.begin(), locals.end(), &symbol) == locals.end())
-            locals.push_back(&symbol);
+    std::unordered_set<const ValueSymbol*> found;
+    auto select = [&](auto& self, const auto& e) {
+        if (!part || !e.isEquivalentTo(*part))
+            self.visitDefault(e);
+    };
+    auto visitor =
+        makeVisitor([&](auto& self, const ElementSelectExpression& e) { select(self, e); },
+                    [&](auto& self, const RangeSelectExpression& e) { select(self, e); },
+                    [&](auto& self, const MemberAccessExpression& e) { select(self, e); },
+                    [&](auto& self, const ValueExpressionBase& e) {
+                        if (const auto* inside = modportValue(e))
+                            inside->visit(self);
+                        else if (e.symbol.kind != SymbolKind::Parameter && e.symbol.kind != SymbolKind::EnumValue)
+                            found.insert(namedSignal(e));
+                    },
+                    [&](auto& self, const AssignmentExpression& assign) { assign.right().visit(self); },
+                    [&](auto& self, const CallExpression& call) {
+                        for (const auto* argument : callReads(call))
+                            if (argument)
+                                argument->visit(self);
+                        for (const auto* argument : inoutReads(call))
+                            argument->visit(self);
+                        for (const auto& inner : subroutineReads(call))
+                            rootOf(*inner.expr).visit(self);
+                    });
+    for (const auto* e : read.expressions)
+        e->visit(visitor);
+    return found;
+}
+
+// `s <<= 1` as `s = s << 1`. slang puts a placeholder for the old value into the right side.
+static const slang::ast::AssignmentExpression* writtenOut(const slang::ast::AssignmentExpression& assign) {
+    using namespace slang::ast;
+    Compilation* nodes = nullptr;
+    assign.left().visit(makeVisitor(
+        [&](auto&, const ValueExpressionBase& e) { nodes = &e.symbol.getParentScope()->getCompilation(); }));
+    if (!nodes)
+        return &assign;
+    // slang takes operands that are not const.
+    auto fill = [&](auto& self, const Expression& e) -> Expression& {
+        if (const auto* cast = e.as_if<ConversionExpression>())
+            return *nodes->emplace<ConversionExpression>(*cast->type, cast->conversionKind, self(self, cast->operand()),
+                                                         cast->sourceRange);
+        if (const auto* op = e.as_if<BinaryExpression>())
+            return *nodes->emplace<BinaryExpression>(op->op, *op->type, self(self, op->left()),
+                                                     const_cast<Expression&>(op->right()), op->sourceRange,
+                                                     op->opRange);
+        return const_cast<Expression&>(e.kind == ExpressionKind::LValueReference ? assign.left() : e);
+    };
+    return nodes->emplace<AssignmentExpression>(std::nullopt, false, *assign.type,
+                                                const_cast<Expression&>(assign.left()), fill(fill, assign.right()),
+                                                assign.timingControl, assign.sourceRange);
+}
+
+static const slang::ast::AssignmentExpression* assignmentOf(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (const auto* assign = expr.as_if<AssignmentExpression>())
+        return assign->isCompound() ? writtenOut(*assign) : assign;
+    const auto* step = expr.as_if<UnaryExpression>();
+    const auto* count = step && OpInfo::isLValue(step->op) ? writtenVariable(step->operand()) : nullptr;
+    if (!count)
+        return nullptr;
+    // slang takes operands that are not const.
+    return count->getParentScope()->getCompilation().emplace<AssignmentExpression>(
+        BinaryOperator::Add, false, *step->type, const_cast<Expression&>(step->operand()),
+        const_cast<Expression&>(expr), nullptr, expr.sourceRange);
+}
+
+std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    std::vector<const AssignmentExpression*> found;
+    auto add = [&](auto& self, const auto& e) {
+        self.visitDefault(e);
+        if (const auto* write = assignmentOf(e); write && !write->isLValueArg())
+            found.push_back(write);
+    };
+    auto visitor = makeVisitor([&](auto& self, const AssignmentExpression& e) { add(self, e); },
+                               [&](auto& self, const UnaryExpression& e) { add(self, e); });
+    expr.visit(visitor);
+    return found;
+}
+
+// The variables that count the passes of a loop. An initializer of several variables at once leaves a null.
+static std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    std::vector<const ValueSymbol*> counters;
+    if (const auto* all = stmt.as_if<ForeachLoopStatement>()) {
+        for (const auto& dim : all->loopDims)
+            if (dim.loopVar)
+                counters.push_back(dim.loopVar);
+    } else if (const auto* loop = stmt.as_if<ForLoopStatement>()) {
+        counters.assign(loop->loopVars.begin(), loop->loopVars.end());
+        for (const auto* init : loop->initializers)
+            if (const auto* assign = init->as_if<AssignmentExpression>())
+                counters.push_back(writtenVariable(assign->left()));
     }
-    // Keep actual storage when the old value can be read before the
-    // first whole assignment, or a write might be skipped.
-    std::erase_if(locals, [&](const ValueSymbol* symbol) {
-        bool assigned = false;
-        bool read = false;
-        auto visitor = makeVisitor([&](auto&, const NamedValueExpression& ref) { read |= &ref.symbol == symbol; });
-        for (const auto& write : writes) {
-            if (!assigned) {
-                for (auto* guard : write.guards)
-                    guard->visit(visitor);
-                write.assignment->right().visit(visitor);
-                if (read)
-                    return true;
-            }
-            if (write.lhs_name != symbol->name)
-                continue;
-            if (write.assignment->isNonBlocking() || !write.guards.empty() || write.assignment->isCompound() ||
-                write.target->kind != ExpressionKind::NamedValue ||
-                &write.target->as<NamedValueExpression>().symbol != symbol)
-                return true;
-            assigned = true;
-        }
-        return !assigned;
+    return counters;
+}
+
+// What decides how often a loop runs, except for constants and its own counters.
+static std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    std::vector<const Expression*> limits;
+    if (const auto* loop = stmt.as_if<ForLoopStatement>()) {
+        for (const auto* counter : loop->loopVars)
+            limits.push_back(counter->getInitializer());
+        limits.insert(limits.end(), loop->initializers.begin(), loop->initializers.end());
+        limits.push_back(loop->stopExpr);
+        limits.insert(limits.end(), loop->steps.begin(), loop->steps.end());
+    } else if (const auto* repeat = stmt.as_if<RepeatLoopStatement>())
+        limits.push_back(&repeat->count);
+    else if (const auto* loop = stmt.as_if<WhileLoopStatement>())
+        limits.push_back(&loop->cond);
+    else if (const auto* loop = stmt.as_if<DoWhileLoopStatement>())
+        limits.push_back(&loop->cond);
+    const auto counters = loopCounters(stmt);
+    std::erase_if(limits, [&](const Expression* limit) {
+        return !limit || std::ranges::all_of(variablesIn({nullptr, {}, {limit}}), [&](const ValueSymbol* read) {
+            return std::ranges::find(counters, read) != counters.end();
+        });
     });
-    return locals;
+    return limits;
+}
+
+// Whether a loop gets to its body, with these writes, at most once, as one over the lanes of a module
+// with a single lane does. Only for the loops that count.
+static bool runsOnce(const slang::ast::Statement& stmt, std::span<const AssignInfo> writes) {
+    using namespace slang::ast;
+    if (const auto* all = stmt.as_if<ForeachLoopStatement>())
+        return std::ranges::all_of(
+            all->loopDims, [](const auto& dim) { return !dim.loopVar || (dim.range && dim.range->width() == 1); });
+    const auto* loop = stmt.as_if<ForLoopStatement>();
+    const auto counters = loopCounters(stmt);
+    if (!loop || !loop->stopExpr || counters.empty() || !counters.front() ||
+        std::ranges::any_of(writes, [&](const AssignInfo& write) {
+            return write.target && std::ranges::find(counters, writtenVariable(*write.target)) != counters.end();
+        }))
+        return false;
+    EvalContext eval(*counters.front());
+    eval.pushEmptyFrame();
+    auto start = [&](const ValueSymbol* counter, const Expression* value) {
+        auto first = value ? value->eval(eval) : slang::ConstantValue();
+        return counter && first && eval.createLocal(counter, std::move(first));
+    };
+    for (const auto* counter : loop->loopVars)
+        if (!start(counter, counter->getInitializer()))
+            return false;
+    for (const auto* init : loop->initializers)
+        if (const auto* assign = init->as_if<AssignmentExpression>();
+            !assign || !start(namedSignal(assign->left()), &assign->right()))
+            return false;
+    return std::ranges::all_of(loop->steps, [&](const auto* step) { return bool(step->eval(eval)); }) &&
+           loop->stopExpr->eval(eval).isFalse();
+}
+
+// The conditions of the jump at `jump` decide whether the writes from `first` on happen.
+static void skipAfter(std::vector<AssignInfo>& writes, size_t jump, size_t first) {
+    const auto conditions = writes[jump].guards;
+    for (; first < writes.size(); ++first)
+        for (const auto* condition : writes[first].target ? conditions : decltype(conditions){})
+            if (auto& known = writes[first].guards; std::ranges::find(known, condition) == known.end()) {
+                known.push_back(condition);
+                writes[first].jumps.push_back(condition);
+            }
+}
+
+// Adds a `break` or a similar statement as an entry without a target, so that it gets a path and conditions.
+static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments) {
+    const auto start = assignments.size();
+    auto assign = [&](const slang::ast::AssignmentExpression& assignment) {
+        splitAssignmentTargets(assignment,
+                               [&](std::string lhs_name, std::vector<std::string> rhs_signals,
+                                   const slang::ast::Expression& target, const slang::ast::Expression* rhs) {
+                                   AssignInfo info;
+                                   info.lhs_name = std::move(lhs_name);
+                                   info.rhs_signals = std::move(rhs_signals);
+                                   info.target = &target;
+                                   info.assignment = &assignment;
+                                   info.value = rhs ? rhs : &assignment.right();
+                                   info.statement = &stmt;
+                                   assignments.push_back(std::move(info));
+                               });
+    };
+    switch (stmt.kind) {
+    case slang::ast::StatementKind::VariableDeclaration: {
+        const auto& symbol = stmt.as<slang::ast::VariableDeclStatement>().symbol;
+        const auto* init = symbol.getInitializer();
+        // The header of a loop declares its counters in statements like this one: see loopLimits().
+        const auto* parent = symbol.getSyntax() ? symbol.getSyntax()->parent : nullptr;
+        if (!init || symbol.lifetime != slang::ast::VariableLifetime::Automatic ||
+            (parent && parent->kind == slang::syntax::SyntaxKind::ForVariableDeclaration))
+            break;
+        // slang has no assignment for it, and takes operands that are not const.
+        auto& nodes = symbol.getParentScope()->getCompilation();
+        auto& target = *nodes.emplace<slang::ast::NamedValueExpression>(symbol, stmt.sourceRange);
+        assign(*nodes.emplace<slang::ast::AssignmentExpression>(std::nullopt, false, symbol.getType(), target,
+                                                                const_cast<slang::ast::Expression&>(*init), nullptr,
+                                                                stmt.sourceRange));
+        break;
+    }
+    case slang::ast::StatementKind::ExpressionStatement: {
+        auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
+        auto& expr = exprStmt.expr;
+        for (const auto* assignment : assignmentsIn(expr))
+            assign(*assignment);
+        if (expr.kind == slang::ast::ExpressionKind::Call) {
+            splitCallOutputs(expr.as<slang::ast::CallExpression>(),
+                             [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
+                                 std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                                 const slang::ast::Expression& value,
+                                 std::span<const slang::ast::Expression* const> guards) {
+                                 AssignInfo info;
+                                 info.lhs_name = std::move(lhs_name);
+                                 info.rhs_signals = std::move(rhs_signals);
+                                 info.target = &target;
+                                 info.assignment = &output;
+                                 info.value = &value;
+                                 info.guards.assign(guards.begin(), guards.end());
+                                 info.body_guards = guards.size();
+                                 info.statement = &stmt;
+                                 assignments.push_back(std::move(info));
+                             });
+        }
+        break;
+    }
+    case slang::ast::StatementKind::Timed: {
+        auto& timed = stmt.as<slang::ast::TimedStatement>();
+        collect(timed.stmt, assignments);
+        break;
+    }
+    case slang::ast::StatementKind::Block: {
+        auto& block = stmt.as<slang::ast::BlockStatement>();
+        collect(block.body, assignments);
+        break;
+    }
+    case slang::ast::StatementKind::List: {
+        auto& list = stmt.as<slang::ast::StatementList>();
+        bool adjacent = false;
+        for (auto* child : list.list) {
+            const size_t before = assignments.size();
+            if (child)
+                collect(*child, assignments);
+            const bool single = child && child->kind == slang::ast::StatementKind::ExpressionStatement &&
+                                assignments.size() == before + 1;
+            if (adjacent && single && replacesWrite(assignments[before - 1], assignments.back()))
+                assignments.erase(assignments.end() - 2);
+            adjacent = single;
+        }
+        break;
+    }
+    case slang::ast::StatementKind::Conditional: {
+        const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+        if (cond.conditions.size() == 1 && !cond.conditions.front().pattern) {
+            const auto* value = cond.conditions.front().expr->getConstant();
+            if (value && (value->isTrue() || value->isFalse())) {
+                if (value->isTrue())
+                    collect(cond.ifTrue, assignments);
+                else if (cond.ifFalse)
+                    collect(*cond.ifFalse, assignments);
+                break;
+            }
+        }
+        for (const auto& condition : cond.conditions)
+            for (const auto* assignment : assignmentsIn(*condition.expr))
+                assign(*assignment);
+        const auto first = assignments.size();
+        collect(cond.ifTrue, assignments);
+        const auto middle = assignments.size();
+        if (cond.ifFalse)
+            collect(*cond.ifFalse, assignments);
+        for (size_t i = first; i < assignments.size(); ++i) {
+            auto& write = assignments[i];
+            write.outer_choice = &stmt;
+            write.outer_arm = i < middle ? &cond.ifTrue : cond.ifFalse;
+            write.path.push_back({write.outer_choice, write.outer_arm});
+            for (const auto& condition : cond.conditions) {
+                write.guards.push_back(condition.expr);
+                if (i < middle && !condition.pattern)
+                    write.required.push_back(condition.expr);
+            }
+        }
+        break;
+    }
+    case slang::ast::StatementKind::Case: {
+        const auto& cs = stmt.as<slang::ast::CaseStatement>();
+        for (const auto* assignment : assignmentsIn(cs.expr))
+            assign(*assignment);
+        // Matching depends on the selector and preceding item expressions.
+        std::vector<const slang::ast::Expression*> guards{&cs.expr};
+        auto arm = [&](const slang::ast::Statement& branch) {
+            const auto first = assignments.size();
+            collect(branch, assignments);
+            for (size_t i = first; i < assignments.size(); ++i) {
+                assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
+                assignments[i].outer_choice = &stmt;
+                assignments[i].outer_arm = &branch;
+                assignments[i].path.push_back({&stmt, &branch});
+            }
+        };
+        for (const auto& item : cs.items) {
+            for (const auto* value : item.expressions)
+                if (value && !value->getConstant())
+                    guards.push_back(value);
+            arm(*item.stmt);
+        }
+        if (cs.defaultCase)
+            arm(*cs.defaultCase);
+        break;
+    }
+    case slang::ast::StatementKind::Break:
+    case slang::ast::StatementKind::Continue:
+    case slang::ast::StatementKind::Disable:
+        assignments.emplace_back().statement = &stmt;
+        break;
+    default:
+        if (const auto* body = loopBody(stmt)) {
+            collect(*body, assignments);
+            // Leaving the loop also skips the passes that would follow.
+            for (size_t i = start; i < assignments.size(); ++i)
+                if (!assignments[i].target)
+                    skipAfter(assignments, i,
+                              assignments[i].statement->kind == slang::ast::StatementKind::Continue ? i : start);
+            std::erase_if(assignments, [](const AssignInfo& entry) {
+                return !entry.target && entry.statement->kind != slang::ast::StatementKind::Disable;
+            });
+            const auto limits = loopLimits(stmt);
+            const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
+            for (size_t i = start; i < assignments.size(); ++i) {
+                auto& write = assignments[i];
+                write.in_loop |= repeats;
+                write.path.push_back({&stmt, nullptr, repeats});
+                write.guards.insert(write.guards.end(), limits.begin(), limits.end());
+            }
+        }
+        break;
+    }
+}
+
+void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments) {
+    const auto start = assignments.size();
+    collect(stmt, assignments);
+    for (size_t i = start; i < assignments.size(); ++i)
+        if (!assignments[i].target)
+            skipAfter(assignments, i, i);
+    std::erase_if(assignments, [](const AssignInfo& entry) { return !entry.target; });
+}
+
+// The indices in a write target, each variable inside them being read.
+std::vector<const slang::ast::Expression*> indicesOf(const slang::ast::Expression& target) {
+    std::vector<const slang::ast::Expression*> indices;
+    BodySummarizer::chainBase(target, indices);
+    return indices;
+}
+
+BlockRead readBy(const AssignInfo& write) {
+    BlockRead read{write.statement, write.path, indicesOf(*write.target)};
+    // The arguments of a call show which variables its formal arguments stand for.
+    const auto* call =
+        write.assignment->isLValueArg() ? write.statement->as_if<slang::ast::ExpressionStatement>() : nullptr;
+    read.expressions.push_back(call ? &call->expr : write.value);
+    if (write.assignment->isCompound())
+        read.expressions.push_back(write.target);
+    return read;
+}
+
+BlockRead conditionsOf(const AssignInfo& write, size_t step) {
+    using namespace slang::ast;
+    const auto& choice = *write.path[step].statement;
+    BlockRead read{&choice, std::span(write.path).subspan(step + 1), {}};
+    if (const auto* cond = choice.as_if<ConditionalStatement>()) {
+        for (const auto& condition : cond->conditions)
+            read.expressions.push_back(condition.expr);
+    } else if (const auto* select = choice.as_if<CaseStatement>()) {
+        read.expressions.push_back(&select->expr);
+        for (const auto& item : select->items)
+            read.expressions.insert(read.expressions.end(), item.expressions.begin(), item.expressions.end());
+    } else { // each pass of a loop reads them, so they are inside it
+        read.path = std::span(write.path).subspan(step);
+        read.expressions = loopLimits(choice);
+    }
+    return read;
+}
+
+// Whether each pass of the loops around a write takes a part of its variable that no other pass takes.
+static bool takesOwnPart(const AssignInfo& write) {
+    using namespace slang::ast;
+    std::vector<const ValueSymbol*> counters, used;
+    for (const auto& step : write.path)
+        if (step.repeats) {
+            const auto own = loopCounters(*step.statement);
+            if (own.empty())
+                return false;
+            counters.insert(counters.end(), own.begin(), own.end());
+        }
+    auto constant = [](const Expression& e) { return variablesIn({nullptr, {}, {&e}}).empty(); };
+    for (const auto* e = write.target;;) {
+        if (const auto* element = e->as_if<ElementSelectExpression>()) {
+            const auto* index = &element->selector().unwrapImplicitConversions();
+            // `i + 1` and `7 - i` differ from pass to pass as `i` does.
+            while (const auto* sum = index->as_if<BinaryExpression>()) {
+                if ((sum->op != BinaryOperator::Add && sum->op != BinaryOperator::Subtract) ||
+                    constant(sum->left()) == constant(sum->right()))
+                    break;
+                index = &(constant(sum->left()) ? sum->right() : sum->left()).unwrapImplicitConversions();
+            }
+            if (const auto* counter = index->as_if<NamedValueExpression>())
+                used.push_back(&counter->symbol);
+            e = &element->value();
+        } else if (const auto* range = e->as_if<RangeSelectExpression>())
+            e = &range->value();
+        else if (const auto* member = e->as_if<MemberAccessExpression>())
+            e = &member->value();
+        else
+            break;
+    }
+    return std::ranges::all_of(
+        counters, [&](const ValueSymbol* counter) { return std::ranges::find(used, counter) != used.end(); });
+}
+
+std::vector<const slang::ast::ValueSymbol*> loopCounters(const AssignInfo& write) {
+    std::vector<const slang::ast::ValueSymbol*> counters;
+    for (const auto& step : write.path)
+        if (!step.arm) {
+            const auto own = loopCounters(*step.statement);
+            counters.insert(counters.end(), own.begin(), own.end());
+        }
+    return counters;
+}
+
+// Whether nothing but the counters of the loops around a write decides which part it takes.
+static bool takesKnownPart(const AssignInfo& write) {
+    const auto counters = loopCounters(write);
+    return std::ranges::all_of(variablesIn({nullptr, {}, indicesOf(*write.target)}),
+                               [&](const auto* index) { return std::ranges::find(counters, index) != counters.end(); });
+}
+
+// Whether `read` takes nothing of the variable but the part that `write` names, and the same part
+// if both are in one pass of the loops around them.
+static bool readsOnlyPart(const AssignInfo& write, const BlockRead& read) {
+    return !variablesIn(read, write.target).contains(writtenVariable(*write.target)) && takesKnownPart(write);
+}
+
+Reach reaches(const AssignInfo& write, const BlockRead& read) {
+    if (write.statement == read.statement)
+        return Reach::None;
+    bool looped = false;
+    auto theirs = read.path.rbegin();
+    for (auto ours = write.path.rbegin(); ours != write.path.rend(); ++ours, ++theirs) {
+        if (theirs == read.path.rend() || ours->statement != theirs->statement)
+            return Reach::Some;
+        if (ours->arm != theirs->arm) // another pass of a loop can take the other branch
+            return looped ? Reach::Some : Reach::None;
+        looped |= ours->repeats;
+    }
+    // `t ^= a` keeps the old value too. A call lists every value that it can leave in an output,
+    // with its conditions.
+    if (write.assignment->isCompound() || write.body_guards || !write.jumps.empty())
+        return Reach::Some;
+    // A modport can name a part of a signal, which is then not the variable itself.
+    const auto* named = namedSignal(*write.target);
+    return (named && named == writtenVariable(*write.target)) || readsOnlyPart(write, read) ? Reach::All : Reach::Some;
+}
+
+bool fillsPart(const AssignInfo& write, const BlockRead& read) {
+    for (size_t i = 0; i < write.path.size(); ++i)
+        if (write.path[i].arm ? std::ranges::find(read.path, write.path[i]) == read.path.end()
+                              : !conditionsOf(write, i).expressions.empty())
+            return false;
+    return !write.assignment->isCompound() && !write.body_guards && write.jumps.empty() && takesKnownPart(write) &&
+           takesOwnPart(write);
+}
+
+// Whether a loop that repeats is around both.
+static bool sharesLoop(const AssignInfo& write, const BlockRead& read) {
+    return std::ranges::any_of(write.path, [&](const BlockStep& step) {
+        return step.repeats && std::ranges::find(read.path, step) != read.path.end();
+    });
+}
+
+bool reachesNextPass(const AssignInfo& write, const BlockRead& read) {
+    return sharesLoop(write, read) && !(takesOwnPart(write) && readsOnlyPart(write, read));
+}
+
+const slang::ast::ValueSymbol* writtenVariable(const slang::ast::Expression& target) {
+    const auto* part = modportValue(rootOf(target));
+    return part ? writtenVariable(*part) : targetSignal(target);
+}
+
+bool isBlockLocal(const slang::ast::ValueSymbol& symbol) {
+    const auto* scope = symbol.getParentScope();
+    return scope && scope->asSymbol().kind == slang::ast::SymbolKind::StatementBlock;
+}
+
+BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes) {
+    using namespace slang::ast;
+    std::vector<const ValueSymbol*> written; // with blocking assignments
+    std::unordered_map<const ValueSymbol*, std::vector<const AssignInfo*>> stores;
+    std::unordered_set<const ValueSymbol*> used;
+    std::unordered_set<const ValueSymbol*> kept;   // hold a value from one clock edge to the next
+    std::unordered_set<const ValueSymbol*> partly; // unless what is written before a read is all of it
+    std::unordered_set<const Statement*> entered;
+    std::unordered_map<const ValueSymbol*, std::span<const BlockStep>> around; // every use so far
+    auto use = [&](const ValueSymbol* symbol, std::span<const BlockStep> path) {
+        auto& shared = around.try_emplace(symbol, path).first->second;
+        const auto last = std::mismatch(shared.rbegin(), shared.rend(), path.rbegin(), path.rend()).first;
+        shared = shared.last(static_cast<size_t>(last - shared.rbegin()));
+    };
+    auto check = [&](const BlockRead& read) {
+        for (const auto* symbol : variablesIn(read)) {
+            used.insert(symbol);
+            use(symbol, read.path);
+            const auto& earlier = stores[symbol];
+            if (std::any_of(earlier.rbegin(), earlier.rend(),
+                            [&](const AssignInfo* store) { return reaches(*store, read) == Reach::All; }))
+                continue;
+            // `{t, u} = {a, t}` reads what t had before.
+            const bool early = earlier.empty() || std::ranges::any_of(earlier, [&](const AssignInfo* store) {
+                                   return store->statement == read.statement || sharesLoop(*store, read);
+                               });
+            (early ? kept : partly).insert(symbol);
+        }
+    };
+    for (const auto& write : writes) {
+        for (size_t i = 0; i < write.path.size(); ++i)
+            if (entered.insert(write.path[i].statement).second)
+                check(conditionsOf(write, i));
+        check(readBy(write));
+        kept.merge(variablesIn({nullptr, {}, write.jumps}));
+        const auto* target = writtenVariable(*write.target);
+        use(target, write.path);
+        if (write.assignment->isNonBlocking() || partly.contains(target))
+            kept.insert(target);
+        auto& earlier = stores[target];
+        if (earlier.empty())
+            written.push_back(target);
+        earlier.push_back(&write);
+    }
+    BlockTemporaries result;
+    for (const auto* symbol : written) {
+        if (!symbol || !(used.contains(symbol) || isBlockLocal(*symbol)))
+            continue; // keep the row of a register that nothing reads
+        // Each run starts with a new automatic variable, whatever part of it the run writes.
+        const auto* variable = symbol->as_if<VariableSymbol>();
+        if ((variable && variable->lifetime == VariableLifetime::Automatic) ||
+            !(kept.contains(symbol) || partly.contains(symbol))) {
+            result.known.push_back(symbol);
+        } else if (!kept.contains(symbol)) {
+            const auto& shared = around.at(symbol);
+            const auto branch = std::ranges::find_if(shared, [](const BlockStep& step) { return step.arm; });
+            result.if_filled.emplace(symbol, branch == shared.end() ? nullptr : branch->arm);
+        }
+    }
+    return result;
 }
 
 std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
@@ -1607,7 +2176,7 @@ std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression
         return std::nullopt;
     if (!value.type->isIntegral()) {
         const auto* row = value.type->getArrayElementType();
-        if (!row || !row->isIntegral())
+        if (!row || !row->isFixedSize())
             return std::nullopt;
     }
     const auto range = value.type->getFixedRange();
@@ -1615,6 +2184,9 @@ std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression
         for (const auto& [fixed, number] : g_fixed_indices)
             if (fixed == &expr)
                 return number;
+        // slang gives no constant to the literals with which it divides a connection among an array.
+        if (const auto* literal = expr.as_if<IntegerLiteral>())
+            return literal->getValue().as<int32_t>();
         const auto* value = expr.getConstant();
         if (!value || !value->isInteger())
             return std::nullopt;
@@ -1640,7 +2212,7 @@ std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression
     return result && range.contains(*result) ? result : std::nullopt;
 }
 
-static const slang::ast::Expression& selectedBase(const slang::ast::Expression& target) {
+const slang::ast::Expression& selectedBase(const slang::ast::Expression& target) {
     return target.kind == slang::ast::ExpressionKind::ElementSelect
                ? target.as<slang::ast::ElementSelectExpression>().value()
                : target.as<slang::ast::RangeSelectExpression>().value();
@@ -1677,7 +2249,9 @@ void SliceWriters::record(const slang::ast::Scope& scope, const std::string& nam
     if (target.kind == EK::ElementSelect || target.kind == EK::RangeSelect) {
         const auto& base = selectedBase(target);
         auto& coverage = ranges_.at(name);
-        if (coverage.parts.empty() && !scope.find(std::string_view(name).substr(0, name.find_first_of(".["))) &&
+        // Other modules and generate scopes can write the rest of a signal that is named by its path.
+        if (coverage.parts.empty() && !namedByPath(target) &&
+            !scope.find(std::string_view(name).substr(0, name.find_first_of(".["))) &&
             !sharesParentSignal(scope, name)) {
             ranges_.erase(name);
             return;
@@ -1743,8 +2317,6 @@ static const slang::ast::Expression* writeAddress(const slang::ast::Expression& 
 }
 
 std::string DynamicWriters::suffix(const slang::ast::Expression& target) {
-    if (!writeAddress(target))
-        return {};
     if (!scanned_)
         scan();
     const auto it = suffixes_.find(&target);
@@ -1772,11 +2344,22 @@ void DynamicWriters::scan() {
         std::vector<AssignInfo> writes;
         collectAssignments(body, writes);
         const SliceWriters slices(scope_, writes);
+        auto nameOf = [&](const AssignInfo& write) {
+            return write.lhs_name + slices.fixedSuffix(write.lhs_name, *write.target);
+        };
+        for (const auto& write : writes)
+            if (const auto* index = write.target ? writeAddress(*write.target) : nullptr)
+                ports[nameOf(write)].push_back({&block, write.target, extractSignalName(*index)});
+        // Another write of the name in this block, such as a reset, belongs to its first port.
         for (const auto& write : writes) {
-            if (const auto* index = write.target ? writeAddress(*write.target) : nullptr) {
-                const auto key = write.lhs_name + slices.fixedSuffix(write.lhs_name, *write.target);
-                ports[key].push_back({&block, write.target, extractSignalName(*index)});
-            }
+            if (!write.target || writeAddress(*write.target))
+                continue;
+            const auto it = ports.find(nameOf(write));
+            if (it == ports.end())
+                continue;
+            const auto port = std::ranges::find(it->second, &block, &Port::block);
+            if (port != it->second.end())
+                it->second.push_back({&block, write.target, port->address});
         }
     }
     for (const auto& [name, writers] : ports) {

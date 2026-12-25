@@ -450,12 +450,21 @@ void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
     if (c.rule == "Bus_coherency")
         return;
     if (c.sync_stages && *c.sync_stages >= 2 && c.recommendation.starts_with("[Ac_cdc11]")) {
-        c.recommendation += ". This branch has a local chain. Check whether independent receivers can "
+        c.recommendation += c.recommendation.ends_with('.') ? " " : ". ";
+        c.recommendation += "This branch has a local chain. Check whether independent receivers can "
                             "observe different cycles.";
         return;
     }
     if (c.recommendation.find("--declare") != std::string::npos)
         return;
+    if (c.rule == "Ac_cdc15") {
+        // Nothing outside the design holds a payload that changes at every edge.
+        if (c.category != sv_cdccheck::ViolationCategory::Violation)
+            c.recommendation +=
+                " If a protocol outside this design holds the payload, declare it as protocol-assumed in "
+                "a --declare file (with the reason) to downgrade it on that designer declaration.";
+        return;
+    }
     const std::string kind = suggestedDeclarationKind(c);
     const char* intent = kind == "quasi-static"  ? "quasi-static configuration that is stable while it is captured"
                          : kind == "async-input" ? "asynchronous-input level or protocol that the receiver tolerates"
@@ -660,12 +669,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (clockAnalyzer.skippedSdcRelationshipGroups())
         std::cerr << "svlens cdc: warning: skipped " << clockAnalyzer.skippedSdcRelationshipGroups()
                   << " SDC clock relationship group(s) with unresolved, ambiguous, or overlapping clocks\n";
-    if (opts.checkClockMux)
-        clockAnalyzer.detectUnsafeCombClocks();
 
     auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
     classifier->analyze();
     if (opts.checkClockMux) {
+        // The classifier adds the clocks of flops in generate blocks.
+        clockAnalyzer.detectUnsafeCombClocks();
         for (auto& src : clockDb.sources)
             if (src->type == sv_cdccheck::ClockSource::Type::AutoDetected &&
                 clockDb.mux_events.contains(src->origin_signal))
@@ -723,6 +732,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         detector.setMulticyclePaths(sdcMulticyclePaths);
     detector.analyze();
     auto crossings = detector.getCrossings();
+    classifier->proveShifts(crossings, connectivity.getEdges(), outputRoutes);
 
     // Emit Ac_cdc05 violations for any flop using a comb-driven (unsafe)
     // clock. Each flop in such a domain gets a structural violation
@@ -754,6 +764,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                 "<name> or --cdc-config <yaml>.";
             crossings.push_back(std::move(r));
         }
+        sv_cdccheck::dropSafeClockRecords(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
+                                          crossings, inputs.safeMuxCells);
     }
 
     // Only instances below a top qualify: a block-level run whose top happens
@@ -773,7 +785,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setOutputRoutes(outputRoutes);
     verifier.setRequiredStages(opts.syncStages);
     verifier.setSyncCellInstances(std::move(syncCellInstances));
-    verifier.analyze();
+    verifier.analyze(&compilation);
+    verifier.reviewPayloadHold(compilation);
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration
     // must not make a crossing disappear from the connectivity graph.
@@ -790,7 +803,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             if (std::ranges::any_of(unresolvedTargets, [&](const auto& d) { return d.message.starts_with(label); }))
                 continue;
             auto message = label + (use.polarity_conflict ? ": polarity conflicts with an asynchronous reset edge"
-                                                          : ": no matching asynchronous reset guard");
+                                                          : ": no matching asynchronous reset guard, so only the "
+                                                            "payload hold check and the proof of Gray codes can "
+                                                            "use it, if a top input or its inverse drives it");
             unresolvedTargets.push_back({reset.line, message});
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << reset.line << ": " << message << "\n";
         }

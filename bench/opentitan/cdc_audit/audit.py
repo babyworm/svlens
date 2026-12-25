@@ -38,7 +38,7 @@ def load(path):
     with path.open() as stream:
         report = json.load(stream)
     rows = [x for x in report["crossings"] if x["category"] in ("VIOLATION", "CAUTION")]
-    if report.get("version") == "1.6":
+    if report.get("version") in ("1.6", "1.7"):
         check_clock_pairs(divided_cautions(rows), report.get("divided_clock_pairs"))
     elif report.get("version") not in ("1.4", "1.5"):
         raise ValueError(f"Unsupported CDC report version in {path}")
@@ -48,6 +48,8 @@ def load(path):
 def population(before_v, before_c, after_v, after_c):
     # The two report files must come from the same revision of the checker.
     counts = before_v, before_c, after_v, after_c
+    if counts == (2736, 1616, 521, 1477):
+        return "selects"
     if counts == (2854, 1614, 521, 1477):
         return "lanes"
     if counts == (2860, 1614, 521, 1477):
@@ -63,10 +65,15 @@ def population(before_v, before_c, after_v, after_c):
 
 def reviewed_sample(profile):
     rows = read_table("sample.tsv")
+    if profile == "selects":
+        return rows
+    # Each reduction filled the last ranks with the next eligible pairs. Undo the
+    # constant selects first, then packed field projection, then the filter change.
+    # The 24 USB paths that `selects` leaves out as well were not in the sample.
+    retired = read_table("retired_selects.tsv")
+    rows = sorted(rows[:-len(retired)] + retired, key=rank)
     if profile in ("lanes", "current"):
         return rows
-    # Each reduction filled the last ranks with the next eligible pairs.
-    # Undo packed field projection first, then the earlier filter change.
     retired = read_table("retired_projection.tsv")
     rows = sorted(rows[:-len(retired)] + retired, key=rank)
     if profile == "before_projection":

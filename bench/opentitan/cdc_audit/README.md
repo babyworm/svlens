@@ -1,8 +1,8 @@
 # OpenTitan CDC audit, 2026-12-22
 
 The pinned design is lowRISC OpenTitan ed044fc9760bdf9fc075d0015ba1db07fa075355
-(earlgrey_silver_release_v5). The reference checker is svlens fd6d044 in
-Release mode. The default run uses no SDC. Use the filelist from the
+(earlgrey_silver_release_v5). The reference checker is svlens with report
+schema 1.7 in Release mode. The default run uses no SDC. Use the filelist from the
 [parent benchmark](../README.md) and a current Release build.
 
 ```bash
@@ -26,20 +26,41 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The audit accepts five count profiles. Profiles with the same declared
+The audit accepts six count profiles. Profiles with the same declared
 counts cannot be distinguished by count alone. Generate both inputs
 with the same binary.
 
 | Profile | VIOLATION | CAUTION | Declared VIOLATION | Declared CAUTION |
 | --- | ---: | ---: | ---: | ---: |
+| selects | 2,736 | 1,616 | 521 | 1,477 |
 | lanes | 2,854 | 1,614 | 521 | 1,477 |
 | current | 2,860 | 1,614 | 521 | 1,477 |
 | before_projection | 3,078 | 1,614 | 524 | 1,477 |
 | before_filter | 3,108 | 1,615 | 540 | 1,477 |
 | original | 3,132 | 2,187 | 540 | 2,049 |
 
-The latest profile is `lanes`. The historical name `current` is retained
-for older reports. [Separating the alert bits](../../../docs/benchmarks/spyglass-structural-v6-2026-12-22.md)
+The latest profile is `selects`. The historical name `current` is retained
+for older reports.
+
+`entropy_src.sv` line 95 selects the block or its stub with the constant `Stub`.
+The checker now follows only the chosen side of such a `? :`. This removed 94
+violations from the two OTP override inputs to 47 registers of the block. In a
+gate netlist from Yosys, neither input reaches any of the 47 without another
+register on the way. The [three retired sample rows](retired_selects.tsv) were
+UNKNOWN. The new pairs at ranks 98–100 are one FP and two REVIEW.
+
+The profile also lacks 24 unsampled violations from the sizes of the 12 USB IN
+endpoints to `oe_shift_reg_q` and `se0_shift_reg_q` in `usb_fs_tx.sv`. The size
+only decides between two branches (lines 183 and 191) that assign the same values
+to them. The [payload hold check](../../../docs/schema/cdc_report.md#payload-hold)
+finds that no bit arrives, now that it can follow the clock gates of the chip. A
+gate netlist from Yosys does not have the paths either.
+
+It has two more cautions. `u_aon_timer_aon.u_intr_hw` keeps two interrupts in one
+register, `intr_o`, and two synchronizers take one bit each (`Ac_cdc04`). The register
+is written in a generate block, where the checker used to count it as one bit wide.
+
+[Separating the alert bits](../../../docs/benchmarks/spyglass-structural-v6-2026-12-22.md)
 removed six unsampled OTP paths to the recovery channel. The original
 100 ranked pairs are unchanged.
 
@@ -50,8 +71,8 @@ Tracking those fields excludes `a_ready` from the response payload and
 `d_ready` from the command payload. Relative to `before_projection`, 218
 violations disappeared before declarations and three after. No violations
 were added. The [six retired sample rows](retired_projection.tsv) retain
-their earlier UNKNOWN labels for replay. The current [sample](sample.tsv)
-retains 94 pairs from `before_projection`. Five of the six new pairs at
+their earlier UNKNOWN labels for replay. That sample
+retained 94 pairs from `before_projection`. Five of the six new pairs at
 ranks 95–100 merit review. For the timer to flash counter route, concurrent
 host arbitration and immediate program completion remain unproven.
 
@@ -65,8 +86,10 @@ which feeds CPU sleep and can influence reset cause on low-power entry.
 
 ## Fresh review for fd6d044
 
-Run the following after generating the baseline and declared reports above.
-Use a fresh directory with `--blank` for a worksheet without the decisions.
+Run the following on a baseline and a declared report of svlens fd6d044, which
+have the `lanes` population. The current checker no longer reports P032, so the
+script rejects its reports. Use a fresh directory with `--blank` for a
+worksheet without the decisions.
 
 ```sh
 python3 -B "$audit/resample.py" "$out/base/cdc_report.json" "$out/declared/cdc_report.json" "$out/new"
@@ -125,20 +148,20 @@ that preserves endpoints. Use the pinned design and checker.
 
 ## Historical sample
 
-Of 2,854 unsuppressed VIOLATION rows from 878 sources, **8 of 100 sampled
+Of 2,736 unsuppressed VIOLATION rows from 878 sources, **9 of 100 sampled
 rows** were judged spurious in the functional RTL. The 95% Wilson interval
-for the fraction labelled FP is 4.1–15.0%. The denominator is reported
+for the fraction labelled FP is 4.8–16.2%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
 known negative cases. The effect of human judgement is outside this interval.
 
-* FP (8) means an infeasible dependency, wrong bit, register boundary or
+* FP (9) means an infeasible dependency, wrong bit, register boundary or
   related functional clock pair. Half-cycle timing and scan modes remain open.
 * TP (1) is a confirmed structural dependency with a reproduced transfer
   failure. The original review overlooked the depth-two generate branch.
-* REVIEW (71) means a plausible data or control crossing that merits a check.
+* REVIEW (73) means a plausible data or control crossing that merits a check.
   This includes documented stability assumptions. A review is not a defect.
-* UNKNOWN (20) means an unresolved route, bit mapping or operating mode.
-  Assigning all unknowns to FP would give 28 of these 100. This is a sensitivity
+* UNKNOWN (17) means an unresolved route, bit mapping or operating mode.
+  Assigning all unknowns to FP would give 26 of these 100. This is a sensitivity
   check on the sample only.
 
 The unit is a row, so high fanout sources have proportionately more weight.
@@ -180,7 +203,7 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 2,854 and 2,821 violations, or 521
+The original and modified runs give 2,736 and 2,703 violations, or 521
 and 488 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
@@ -198,8 +221,8 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,333 violations and 137 cautions become INFO. The 85 matched
-sample violations include 64 REVIEW, 15 UNKNOWN and 6 FP rows. An assumption can
+DFT and reset. 2,215 violations and 139 cautions become INFO. The 83 matched
+sample violations include 65 REVIEW, 12 UNKNOWN and 6 FP rows. An assumption can
 therefore hide a useful review.
 
 All **521** residual violations are asynchronous Ac_cdc01 with no recognized
@@ -214,7 +237,7 @@ empty. Never turn these into declarations without reviewing the capture windows.
 
 ## CAUTION policy
 
-Baseline 1,614 consists of 929 divided, 617 asynchronous, 66 port-boundary
+Baseline 1,616 consists of 929 divided, 619 asynchronous, 66 port-boundary
 and 2 unclassified. The example leaves 1,477, changing only asynchronous
 (480). The 66 ports belong to CAUTION. Review their external timing contracts.
 
@@ -258,7 +281,7 @@ and 2 unclassified. The example leaves 1,477, changing only asynchronous
 Before applying TSV offsets or writing review files, the audit compares
 the divided CAUTIONs in both reports by signal endpoints, rule, directed
 domains, edges and full native phase declaration. Row order and finding
-IDs can change. In schema 1.6 each report must supply both sampling edges
+IDs can change. From schema 1.6 on, each report must supply both sampling edges
 and exactly one `divided_clock_pairs` entry per group. Its `cautions` count
 and `phase_id` (null when absent) must agree with the individual crossings.
 Schemas 1.4 and 1.5 can omit edges and the group table.

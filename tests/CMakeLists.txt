@@ -13,6 +13,7 @@ add_executable(svlens-tests
     test_cli_parsers.cpp
     test_cdc_clock_database.cpp
     test_cdc_ast_utils.cpp
+    test_cdc_bit_model.cpp
     test_cdc_clock_tree.cpp
     test_cdc_ff_classifier.cpp
     test_cdc_filelist.cpp
@@ -184,7 +185,7 @@ add_test(NAME conn_lane_dependencies
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_lane_dependencies.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_bit_paths
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_bit_paths.py $<TARGET_FILE:svlens>)
-foreach(check clock_rules clock_constraints reset_rules reconvergence)
+foreach(check clock_rules clock_constraints reset_rules reconvergence payload_hold interfaces)
     add_test(NAME cdc_${check}
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_${check}.py $<TARGET_FILE:svlens>)
 endforeach()

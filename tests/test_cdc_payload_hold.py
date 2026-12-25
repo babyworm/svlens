@@ -1,0 +1,655 @@
+"""Check that the source holds a payload captured under a synchronized request."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+HOLD = Path(__file__).resolve().parent / "cdc/hold"
+RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"]
+
+
+def tops(kind):
+    return re.findall(rf"^module ({kind}_\w+)", "".join(f.read_text() for f in RTL), re.M)
+
+
+class PayloadHold(unittest.TestCase):
+    def payload(self, top, *args, rtl=RTL, **files):
+        """The exit code and the rows from the payload of a design to its receiver."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                Path(tmp, name).write_text(text)
+                args = (*args, f"--{name}", name)
+            proc = subprocess.run([BINARY, "cdc", "--top", top, *rtl, "--format", "json", "-o", "out", "-q", *args],
+                                  cwd=tmp, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 255, proc.stderr)
+            report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+        rows = [c for c in report["crossings"] if re.search(r"\.data_b(\[0\])?$", c["dest"]) and
+                re.search(r"\.(data_a|data_h|held_a)[^.]*$", c["source"]) and c["rule"] != "Ac_cdc12"]
+        self.assertTrue(rows)
+        for row in rows:
+            # A row is clean only with a proof. A finding keeps the rule that the structure gave it,
+            # also if the proof has a reservation, which follows the first sentence.
+            kind, hold = (row["category"], row["rule"], row["sync_type"]), row["hold_check"]
+            clean, unclaimed = ("INFO", "Ac_cdc01", "mux_sync"), ("VIOLATION", "Ac_cdc01", "none")
+            if "[Ac_cdc11]" in row["recommendation"]:
+                self.assertNotEqual(row["category"], "INFO")
+            elif hold["status"] != "proven":
+                self.assertIn(kind, (("CAUTION", "Ac_cdc15", "mux_sync"), ("VIOLATION", "Ac_cdc15", "mux_sync"),
+                                     ("CAUTION", "Ac_cdc04", "two_ff"), unclaimed))
+            elif hold["reason"].endswith("edge before a capture and the capture."):
+                self.assertEqual(kind, clean)
+            elif hold["reason"].startswith("No bit of "):
+                self.assertEqual(kind, ("INFO", "Ac_cdc01", "none"))
+            else:
+                self.assertIn(kind, (clean, unclaimed))
+            self.assertEqual(bool(hold["trace"]), hold["status"] == "violated")
+        return proc.returncode, rows
+
+    def test_held_payload_is_proven(self):
+        self.assertGreater(len(tops("held")), 35)
+        # Findings of their own: a valid bit that belongs to a wide register, a bus or a bit that looks
+        # like a synchronizer, a first stage with a reset and an inverter, an asynchronous clear from the
+        # other clock, a signal that two synchronizers copy, two synchronizers whose outputs meet, and a
+        # gate on a divider that can stop, which counts as a clock of its own.
+        others = {"held_struct": 1, "held_pipeline": 1, "held_early_use": 1, "held_inverted_stage": 1,
+                  "held_pulse_clear": 1, "held_in_order": 2, "held_copied_reset": 2, "held_divided_gate": 4}
+        for top in tops("held"):
+            with self.subTest(top=top):
+                code, rows = self.payload(top, "--strict")
+                self.assertEqual({r["hold_check"]["status"] for r in rows}, {"proven"})
+                self.assertEqual(code, others.get(top, 0))
+
+    def test_register_that_is_not_read_is_no_crossing(self):
+        for top, reason in (("held_other_entry", "No bit of data_a reaches data_b."),
+                            ("held_own_entry", "No bit of data_a[0] reaches data_b.")):
+            with self.subTest(top=top):
+                _, rows = self.payload(top)
+                self.assertIn(reason, [r["hold_check"]["reason"] for r in rows])
+
+    def test_payload_that_can_change_is_reported(self):
+        self.assertGreater(len(tops("run")), 35)
+        for top in tops("run"):
+            with self.subTest(top=top):
+                code, rows = self.payload(top)
+                violated = [r for r in rows if r["hold_check"]["status"] == "violated"]
+                self.assertEqual(len(violated), 1)
+                if violated[0]["category"] == "VIOLATION":
+                    self.assertGreater(code, 0)
+                self.assertGreater(self.payload(top, "--strict")[0], 0)
+
+    def test_trace_names_the_inputs_that_the_design_needs(self):
+        # A step can depend on registers that do not matter for the verdict, and on inputs that are 0.
+        for top, step in (("run_mode", "clk_a edge: aux=1, d[0]=1, data_a[0] changes"),
+                          ("run_two_events", "clk_a edge: aux=1, d[0]=1, send=1, req 1->0, data_a[0] changes"),
+                          ("run_async_load", "clk_a edge: send=1, req_a 0->1"),
+                          ("run_any_mode", "clk_a edge: if mode=0, send=1, req 0->1, state[1] 0->1"),
+                          ("run_muxed_clear", "clk_b edge: pick=1, pin=0, ack 1->0"),
+                          ("run_mixed_clear", "clk_b edge: clr_n=0, r2 still reads r1=1, ack 1->0, r1 1->0"),
+                          ("run_low_set", "clk_b edge: set_n=1, then set_n=0, again 0->1, u_rx.u_sync.q 0->1"),
+                          ("run_early_pin", "between edges: aux=1, open 0->1"),
+                          ("run_early_pin", "clk_b edge: count[0:1] 01->10, u_open.q 0->1"),
+                          ("run_request_pin", "clk_b edge: aux=0, r1 1->0, r2 0->1"),
+                          ("run_clock_bits", "clk[1] edge: u_rx.u_sync.m 0->1"),
+                          ("run_soft_reset", "clk_a edge: d[0]=1, send=1, tx_rst=0, busy 0->1, req 1->0, "
+                                             "data_a[0] changes"),
+                          ("run_quiet_pin", "clk_a edge: send=0, req 0->1"),
+                          ("run_seen_pin", "clk_a edge: aux=1, d[0]=1, data_a[0] still reads seen=0, "
+                                           "req still reads seen=0, req 1->0, seen 0->1, data_a[0] changes"),
+                          ("run_first_word", "clk_a edge: stop_n=1, req 0->1"),
+                          ("run_cleared_twice", "ok still reads live=1"),
+                          ("run_mode_race", "clk_a edge: aux=1, req still reads mode=1, req 0->1"),
+                          ("run_set_and_clear", "clk_b edge: aux=0, r1 still reads busy=1, stop_n=0, busy 1->0, "
+                                                "r1 0->1"),
+                          ("run_split_release", "clk_a edge: aux=1, first samples aux=0, send=1, then aux=0, "
+                                                "first 0->1, u_tx.req 0->1"),
+                          # The latch of the clock gate and the flop behind it read different values.
+                          ("run_own_gate", "clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
+                                           "which changed since the previous clk_b edge"),
+                          ("run_own_opening", "clk_b edge: data_b still reads data_a=0, data_b captures data_a, "
+                                              "which changed since the previous clk_b edge"),
+                          ("run_opposite_gate", "clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
+                                                "which changed since the previous clk_b edge")):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                if " edge" in step:
+                    self.assertIn(step, row["hold_check"]["trace"])
+                else:
+                    self.assertIn(step, ", ".join(row["hold_check"]["trace"]))
+
+    def test_trace_can_be_repeated(self):
+        # The input values were checked against a simulation of the RTL.
+        for top, trace in (
+                ("run_request_clear", [
+                    "clk_a edge: send=1, req_a 0->1",
+                    "clk_b edge: r1 0->1",
+                    "clk_b edge: r2 0->1",
+                    "clk_b edge: ack_b 0->1",
+                    "clk_a edge: a1 0->1",
+                    "clk_a edge: a2 0->1, req_a 1->0",
+                    "clk_a edge: d[0]=1, send=1, data_a[0] changes",
+                    "clk_b edge: data_b captures data_a[0], which changed since the previous clk_b edge"]),
+                ("run_two_synchronizers", [
+                    "clk_a edge: send=1, u_tx.req_q 0->1",
+                    "clk_b edge: u_take.m still reads u_tx.req_q=0, u_answer.m 0->1",
+                    "clk_b edge: u_answer.q 0->1, u_take.m 0->1",
+                    "clk_b edge: ack_b 0->1, u_take.q 0->1",
+                    "clk_a edge: u_tx.u_sync.m 0->1",
+                    "clk_a edge: u_tx.u_sync.q 0->1",
+                    "clk_a edge: d[0]=1, send=1, u_tx.req_q 1->0, u_tx.data_a[0] changes",
+                    "clk_b edge: data_b captures u_tx.data_a[0], which changed since the previous clk_b edge"]),
+                ("run_clear_pin", [
+                    "clk_a edge: clr_n=1, send=1, req 0->1",
+                    "clk_b edge: clr_n=1, u_rx.u_sync.m 0->1",
+                    "clk_b edge: clr_n=1, then clr_n=0, req 1->0, u_rx.u_sync.q 0->1",
+                    "clk_a edge: d[0]=1, send=1, data_a[0] changes",
+                    "clk_b edge: u_rx.data_b captures data_a[0], which changed since the previous clk_b edge"]),
+                ("run_set_pin", [
+                    "clk_a edge: then aux=1, go 0->1",
+                    "clk_a edge: aux=0, go 1->0, req 0->1",
+                    "clk_b edge: u_rx.u_sync.m 0->1",
+                    "clk_b edge: then aux=1, go 0->1, u_rx.u_sync.q 0->1",
+                    "clk_a edge: aux=0, d[0]=1, go 1->0, req 1->0, data_a[0] changes",
+                    "clk_b edge: u_rx.data_b captures data_a[0], which changed since the previous clk_b edge"])):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                self.assertEqual(row["hold_check"]["trace"], trace)
+
+    def test_undecided_payload_is_not_clean(self):
+        reasons = {
+            "open_start": "start value of state",
+            "open_one_stage": "fewer than the required 2",
+            "open_primitive": "without a modelled driver (parity)",
+            "open_latch": "not modelled",
+            "open_break": "through an unsupported statement",
+            "open_word_break": "word is not a register that is modelled",
+            "open_wide": "too wide",
+            "open_foreign_gate": "The clock gate of u_rx.u_sync.q reads open_a of another clock without a synchronizer",
+            "open_high_latch": "generated or gated",
+            "open_closed_gate": "start value of ack and full",
+            "open_still_divider": "start value of ack",
+            "open_paused_divider": "start value of ack",
+            "open_gate_of_two": "start value of ack",
+            "open_dead_clock": "u_tx.data_a[0] reads again, which can change between two clock edges, through logic",
+            "open_select_gate": "start value of ack",
+            "open_rare_load": "start value of data_a",
+            "open_unused": "No capture",
+            "open_early_compare": "r1 is used after 1 synchronizer stage, fewer than the required 2",
+            "open_kept_stage": "r1 reads u_tx.req_q of another clock through logic",
+            "open_free_stage": "r1 can keep a value of another clock while r2 reads it",
+            "open_stage_gate": "r1 is used after 1 synchronizer stage, fewer than the required 2",
+            "open_gated_flip": "The clock gate of flip reads wake of another clock without a synchronizer",
+            "open_split_state": "Asynchronous controls depend on each other",
+            "open_clear_both": "how long u_rx.data_b[0] can read the old value of",
+            "open_brief_pin": "how long data_b[0] can read the old value of stop",
+            "open_late_change": "how long data_b[0] can read the old value of live",
+            "open_cleared_at_once": "how long on2 can read the old value of on",
+            "open_sampled_at_once": "how long data_b[0] can read the old value of r2",
+            "open_missed_clear": "a pulse that armed misses",
+            "open_missed_pulse": "a pulse of aux that u_seen.m samples and that live misses",
+            "open_pin_stops": "how long data_a[0] can read the old value of stop",
+            "open_trigger": "u.ready, which can change between two clock edges, through logic",
+            "open_struct_logic": "depends on a function call",
+            "open_overtaken": "how long u_first.m can read the old value of first",
+            "open_lock": "how long a1 can read the old value of busy",
+            "open_initial_value": "start value of live",
+            "open_request_start": "start value of req_a",
+            "open_blocked_reset": "start value of u_tx.req_q",
+            "open_stopped_clock": "start value of a2",
+            "open_strapped": "never changes after the start.",
+            "open_pin_loads": "data_a never changes after the start. The search assumes that aux, which is not named "
+                              "or declared as a reset, stays inactive.",
+            "open_unknown_start": "start value of live, which no reset or initial value defines",
+            "open_mode_strap": "reads mode of another clock through logic",
+            "open_joined_request": "reads even of another clock through logic",
+            "open_clear_gate": "Combinational logic drives the asynchronous control of req_a",
+            "open_payload_clears": "reaches an asynchronous control",
+            "open_short_pulse": "Asynchronous controls depend on each other",
+            "open_half_cycle": "are unrelated, but they are not",
+            "open_reset_edge": "are unrelated, but they are not",
+            "open_clock_as_data": "a clock that is read as data (clk_b)",
+            "open_wide_read": "data_b reads the payload through a function call",
+            "open_sr_latch": "a combinational loop",
+            "open_index": "an index out of range",
+            "open_dont_care": "an x or z value",
+            "open_black_box": "a module without a definition (refill)",
+            "open_function_loop": "a function call",
+            "open_function_result": "a function call",
+            "open_carry": "data_b reads the payload through an unsupported expression",
+            "open_function_body": "reads the payload through a function call",
+            "open_nested_count": "reads the payload through a function call",
+            "open_long_timeout": "too many clock edges",
+            "open_long_delay": "more than 96 register bits",
+            "open_follower": "data_b loads data_a without a clock edge",
+            "open_lanes": "data_b reads the payload through an unsupported expression",
+            "open_second_writer":
+                "data_a is not a register that is modelled: a register that several always blocks write",
+            "open_word_gate": "data_a is not a register that is modelled: a signal with several drivers",
+            "open_kind": "The transfer depends on a function call",
+            "open_inout": "data_b reads the payload through a signal without a modelled driver (u_rx.word)",
+            "open_event": "busy has an event that is not a clock edge",
+            "open_late_initial": "live has an initial value that comes after a delay",
+        }
+        self.assertEqual(sorted(reasons), sorted(tops("open")))
+        for top, reason in reasons.items():
+            with self.subTest(top=top):
+                code, rows = self.payload(top, "--strict", "--ignore-unknown-modules")
+                self.assertGreater(code, 0)
+                self.assertEqual(len(rows), 2 if top in ("open_lanes", "open_second_writer") else 1)
+                for row in rows:
+                    self.assertEqual(row["hold_check"]["status"], "unproven")
+                    self.assertIn(reason, row["hold_check"]["reason"])
+
+    def test_net_that_a_port_drives_too(self):
+        # An assignment beside the port does not tell what the net carries. x[0] is not in the port.
+        sender = "logic data_a, data_b; always_ff @(posedge clk_a) data_a <= d;"
+        receiver = "always_ff @(posedge clk_b) if (d) data_b <= {}; assign q = data_b;"
+        for port, declared, driven, net in (
+            ("input wire x", "", "x = data_a", "x"),
+            ("input wire x", "", "x = d ? data_a : 1'bz", "x"),
+            ("input .hi(x[1])", "wire [1:0] x;", "x[1] = data_a", "x[1]"),
+            ("input .hi(x[1])", "wire [1:0] x;", "x[0] = data_a", "x[0]"),
+            ("input .hi(x[1])", "wire [1:0] x;", "x[1] = 1'bz", ""),
+            ("input .hi({x[1], y})", "wire [1:0] x; wire y;", "y = 1'bz", ""),
+            ("input wire x", "", "x = 1'bz", ""),
+            ("inout wire x", "", "x = 1'bz", ""),
+        ):
+            with self.subTest(port=port, driven=driven), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "top.sv")
+                if net:
+                    rtl.write_text(f"""
+module top (input logic clk_a, clk_b, d, {port}, output logic q);
+    {declared} {sender} assign {driven}; {receiver.format(net)}
+endmodule
+""")
+                else:
+                    rtl.write_text(f"""
+module rx (input logic clk_b, d, {port}, output logic q);
+    {declared} logic data_b; assign {driven}; {receiver.format(driven.split()[0])}
+endmodule
+module top (input logic clk_a, clk_b, d, output logic q);
+    {sender} wire [{int("{" in port)}:0] net; assign net = data_a; rx u (clk_b, d, net, q);
+endmodule
+""")
+                code, (row,) = self.payload("top", rtl=[rtl])
+                self.assertEqual((code, row["category"], row["hold_check"]["status"]),
+                                 (1, "VIOLATION", "violated" if net == "x[0]" else "unproven"))
+
+    def test_net_that_one_statement_drives_twice(self):
+        # v carries both bits of the word, and only the upper one waits for the acknowledge.
+        for ports, body, value in (
+            ("input .w({v, v})", "wand v;", "v"),
+            ("input .w({x[1:0], x[2:1]})", "wand [2:0] x;", "x[1]"),
+            ("input .w({x[2:1], x[1:0]})", "wand [2:0] x;", "x[1]"),
+            ("input logic [1:0] w", "wand v; assign {v, v} = w;", "v"),
+            ("input logic [1:0] w", "wand v; two u (.a(w), .y({v, v}));", "v"),
+            ("input logic [1:0] w", "logic v; always_comb {v, v} = w;", "v"),
+            ("input logic [1:0] w", "logic v; always_comb begin logic x; {x, x} = w; v = x; end", "v"),
+            ("input logic [1:0] w", "logic [2:0] v; always_comb {v[2:1], v[1:0]} = {w, w};", "v[1]"),
+            ("input logic [1:0] w", "", "w"),
+            # Each bit once.
+            ("input .w({x[0], x[1]})", "wire [1:0] x;", "x[0]"),
+            ("input logic [1:0] w", "wire [1:0] x; assign {x[0], x[1]} = w;", "x[0]"),
+            ("input logic [1:0] w", "wire [1:0] x; two u (.a(w), .y({x[0], x[1]}));", "x[0]"),
+            ("input logic [1:0] w", "logic [1:0] x; always_comb {x[0], x[1]} = w;", "x[0]"),
+            ("input logic [1:0] w", "logic [1:0] x; always_comb for (int i = 0; i < 2; i++) {x[i]} = w[1 - i];", "x[0]"),
+        ):
+            with self.subTest(ports=ports, body=body), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "top.sv")
+                target = "{data_b, data_b}" if value == "w" else "data_b"
+                word = ("{data_a, 2'b11, data_h}" if "x[1:0], x[2:1]" in ports else
+                        "{1'b1, data_a, data_h, 1'b1}" if "x[2:1], x[1:0]" in ports else "{data_a, data_h}")
+                rtl.write_text(f"""
+module two (input logic [1:0] a, output logic [1:0] y); assign y = a; endmodule
+module rx (input logic clk, take, {ports}, output logic q);
+    {body} logic data_b; always_ff @(posedge clk) if (take) {target} <= {value}; assign q = data_b;
+endmodule
+module top (input logic clk_a, clk_b, rst_n, send, d, e, output logic q);
+    logic req, a1, a2, r1, r2, ack, data_a, data_h;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) {{req, a2, a1, data_a}} <= '0;
+        else begin {{a2, a1}} <= {{a1, ack}}; if (send && req == a2) begin req <= ~req; data_a <= d; end end
+    always_ff @(posedge clk_a) data_h <= e;
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) {{ack, r2, r1}} <= '0; else {{ack, r2, r1}} <= {{r2, r1, req}};
+    rx u_rx (.clk(clk_b), .take(r2 != ack), .w({word}), .q);
+endmodule
+""")
+                code, rows = self.payload("top", rtl=[rtl])
+                if value == "x[0]":
+                    self.assertEqual((code, {r["hold_check"]["status"] for r in rows}), (0, {"proven"}))
+                else:
+                    self.assertGreater(code, 0)
+                    (row,) = (r for r in rows if r["source"] == "top.data_h")
+                    self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "unproven"))
+                    self.assertIn("an unsupported assignment" if "always" in body or value == "w" else
+                                  "a signal with several drivers", row["hold_check"]["reason"])
+
+    def test_held_payload_with_an_unsettled_capture_is_a_violation(self):
+        signals = {"raw_enable": "aux", "raw_pin": "ready", "raw_reset_pin": "ready", "raw_trigger": "u.ready",
+                   "raw_request": "req", "raw_clock_gate": "open_a", "raw_gate_pin": "open_b",
+                   "raw_two_gates": "aux", "raw_mode": "mode_a",
+                   "raw_sampled_enable": "en_b", "raw_sampled_reset": "en_b", "raw_sampled_clear": "en_b",
+                   "raw_falling_enable": "en_b", "raw_unlisted_enable": "en_b", "raw_cleared_enable": "en_b",
+                   "raw_packed_enable": "data_b[8]", "raw_two_pins": "aux and d[0]",
+                   "raw_open_gate": "aux", "raw_gate_chain": "aux",
+                   "raw_foreign_mode": "mode_b", "raw_gated_mode": "mode_b", "raw_moving_mode": "mode_b",
+                   "raw_function": "a function call",
+                   "raw_inout": "a signal without a modelled driver (u_rx.word) and logic that is not modelled"}
+        self.assertEqual(sorted((*signals, "raw_initial", "raw_reset_block")), sorted(tops("raw")))
+        for top, signal in signals.items():
+            with self.subTest(top=top):
+                code, (row,) = self.payload(top)
+                self.assertGreater(code, 0)
+                self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "proven"))
+                self.assertIn(f"depends on {signal}, which no synchronizer has settled", row["hold_check"]["reason"])
+
+    def test_request_of_a_third_clock_needs_every_stage(self):
+        for stages, required, opaque, status in ((1, 2, 0, "unproven"), (2, 2, 0, "proven"), (2, 3, 0, "unproven"),
+                                                 (3, 3, 0, "proven"), (1, 2, 1, "unproven"), (2, 2, 1, "proven")):
+            with self.subTest(stages=stages, required=required, opaque=opaque):
+                _, (row,) = self.payload("third_start", "-G", f"STAGES={stages}", "-G", f"OPAQUE={opaque}",
+                                         "--sync-stages", str(required))
+                self.assertEqual(row["hold_check"]["status"], status)
+
+    def test_required_stages_reach_the_search(self):
+        _, (row,) = self.payload("held_4phase", "--sync-stages", "3")
+        self.assertEqual(row["hold_check"]["status"], "unproven")
+        self.assertIn("r2 is used after 2 synchronizer stages, fewer than the required 3", row["hold_check"]["reason"])
+
+    def test_scopes_that_repeat_a_name_are_kept_apart(self):
+        _, rows = self.payload("scopes")
+        self.assertEqual({(r["source"], r["dest"]): r["hold_check"]["status"] for r in rows}, {
+            ("scopes.g_tx.data_a", "scopes.data_b"): "proven",
+            ("scopes.g_tx.data_a", "scopes.g_rx.data_b"): "proven",
+            ("scopes.g_ch.g_tx.data_a", "scopes.g_ch.g_rx.data_b"): "violated",
+            ("scopes.g_tx.data_a", "scopes.g_mon.data_b"): "violated"})
+
+    def test_every_receiving_clock_needs_a_proof(self):
+        for both, statuses in ((1, ("proven", "proven")), (0, ("proven", "violated"))):
+            with self.subTest(both=both):
+                _, rows = self.payload("receivers", "-G", f"BOTH={both}")
+                self.assertEqual({r["dest"]: r["hold_check"]["status"] for r in rows},
+                                 dict(zip(("receivers.data_b", "receivers.g_c.data_b"), statuses)))
+                for row in rows:
+                    self.assertIn(". [Ac_cdc11] Signal", row["recommendation"])
+
+    def test_hint_about_the_name_is_not_a_second_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "named.sv")
+            rtl.write_text(RTL[0].read_text().replace("data_a", "data_a_cfg_q"))
+            for top, count in (("held_4phase", 0), ("run_ack_output", 1), ("run_counter", 1)):
+                with self.subTest(top=top):
+                    subprocess.run([BINARY, "cdc", "--top", top, rtl, "--format", "json", "-o", "out", "-q"], cwd=tmp)
+                    report = json.loads(Path(tmp, "out/cdc_report.json").read_text())["crossings"]
+                    hint, = (c for c in report if c["rule"] == "Ac_cdc12" and c["source"].endswith("_cfg_q"))
+                    self.assertEqual((hint["category"], "hold_check" in hint), ("INFO", False))
+                    self.assertEqual([c["rule"] for c in report].count("Ac_cdc15"), count)
+
+    def test_proof_without_a_reset_says_so(self):
+        # Such a proof does not clear a violation. The structure alone makes the held ones a mux_sync.
+        for top, category in (("held_initial", "INFO"), ("held_power_on", "INFO"), ("raw_initial", "VIOLATION")):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                self.assertEqual((row["category"], row["hold_check"]["status"]), (category, "proven"))
+                self.assertIn("relies on declared initial values", row["hold_check"]["reason"])
+
+    def test_pin_that_blocks_a_reset_has_to_stay_inactive(self):
+        for top, category in (("held_scan_block", "INFO"), ("held_scan_name", "INFO"),
+                              ("raw_reset_block", "VIOLATION")):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                self.assertEqual((row["category"], row["hold_check"]["status"]), (category, "proven"))
+                self.assertEqual("assumes that bypass, which is not named" in row["hold_check"]["reason"],
+                                 top == "raw_reset_block")
+
+    def test_assumptions_are_listed(self):
+        for top, wanted in (
+                ("held_4phase", ["rst_n stays inactive after the start."]),
+                ("held_two_resets", ["rst_a_n and rst_b_n stay inactive after the start, "
+                                     "and none of them is asserted alone."]),
+                ("held_sync_reset", ["rst_n is a synchronous reset and stays inactive after the start.",
+                                     "The reset lasts until r2, ack_b, r1, req_a and others settle."]),
+                ("held_test_mode", ["rst_n stays inactive after the start.",
+                                    "The reset lasts until u_rx.u_sync.q, u_rx.ack_q, u_rx.u_sync.m, u_tx.data_a "
+                                    "and others settle.",
+                                    "test_mode selects a reset and does not change."]),
+                ("held_many_resets", ["rst2_n, rst1_n, rst3_n, rst0_n, rst5_n and rst4_n stay inactive after the "
+                                      "start, and none of them is asserted alone."]),
+                ("held_config_reset", ["rst_n and por_n stay inactive after the start, "
+                                       "and none of them is asserted alone."]),
+                ("held_gated_reset", ["rst_n stays inactive after the start.", "The reset lasts until req settles."]),
+                ("held_reset_gate", ["rst_n stays inactive after the start.", "The reset lasts until ack settles."]),
+                ("held_free_divider", ["rst_n stays inactive after the start.",
+                                       "The reset lasts until r2, ack and r1 settle."]),
+                ("held_divided_gate", ["rst_n stays inactive after the start.", "The reset lasts until ack settles."]),
+                ("held_first_load", ["rst_n stays inactive after the start.", "The reset lasts until data_a settles."]),
+                ("held_scan_block", ["rst_n stays inactive after the start.", "scan_mode stays at 0."]),
+                ("held_gated_payload", ["rst_n stays inactive after the start.", "scan_mode stays at 0."]),
+                ("run_test_mode", ["rst_n stays inactive after the start.",
+                                   "The reset lasts until data_a, req and u_sync.q settle.",
+                                   "test_mode stays at 1."]),
+                ("held_quiet_test", ["rst_n and scan_rst_n stay inactive after the start, "
+                                     "and none of them is asserted alone.",
+                                     "test_mode selects a reset and does not change."]),
+                ("run_quiet_pin", ["rst_n and scan_rst_n stay inactive after the start, "
+                                   "and none of them is asserted alone.",
+                                   "quiet starts at 1.", "func_n stays at 0."]),
+                ("run_async_load", ["rst_n stays inactive after the start.", "a1 and a2 start at 0."]),
+                ("run_preset_ack", ["rst_n stays inactive after the start.", "live starts at 0.", "ack starts at 1."]),
+                ("run_either_reset", ["rst_n stays inactive after the start.", "on and req start at 0."]),
+                ("run_reset_edge", ["rst_n stays inactive after the start.", "on starts at 0."]),
+                ("run_other_reset", ["rst_n stays inactive after the start.", "data_a starts at 0."])):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                self.assertEqual(row["hold_check"]["assumptions"], wanted)
+
+    def test_sgdc_reset_is_a_reset(self):
+        clocks = ("current_design sgdc_reset\nclock -name clk_a -domain A -period 10\n"
+                  "clock -name clk_b -domain B -period 13\n")
+        for sgdc, status in ((clocks, "violated"), (clocks + "reset -name wipe -value 1\n", "proven"),
+                             (clocks + "reset -name wipe -value 0\n", "violated")):
+            with self.subTest(sgdc=sgdc):
+                _, (row,) = self.payload("sgdc_reset", sgdc=sgdc)
+                self.assertEqual(row["hold_check"]["status"], status)
+
+    def test_pin_without_a_reset_name_has_to_be_declared(self):
+        # wipe clears one end, so it can be a pulse. pok is the only reset of its design.
+        for top, pin, value, undeclared in (("sgdc_clear", "wipe", 1, "violated"), ("sgdc_pok", "pok", 0, "proven")):
+            clocks = (f"current_design {top}\nclock -name clk_a -domain A -period 10\n"
+                      "clock -name clk_b -domain B -period 13\n")
+            for sgdc, result in ((clocks, ("VIOLATION", undeclared)),
+                                 (clocks + f"reset -name {pin} -value {value}\n", ("INFO", "proven"))):
+                with self.subTest(sgdc=sgdc):
+                    _, (row,) = self.payload(top, sgdc=sgdc)
+                    self.assertEqual((row["category"], row["hold_check"]["status"]), result)
+                    self.assertEqual("pok, which is not named or declared as a reset" in row["hold_check"]["reason"],
+                                     result == ("VIOLATION", "proven"))
+        # At the wrong level, the declaration does not describe the pin.
+        for top, pin, value in (("sgdc_clear", "wipe", 0), ("sgdc_pok", "pok", 1)):
+            with self.subTest(top=top, pin=pin, value=value):
+                _, (row,) = self.payload(top, sgdc=f"current_design {top}\nclock -name clk_a -domain A -period 10\n"
+                                                   "clock -name clk_b -domain B -period 13\n"
+                                                   f"reset -name {pin} -value {value}\n")
+                self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "proven"))
+                self.assertIn(", which is named or declared as a reset at the other level, stays inactive.",
+                              row["hold_check"]["reason"])
+        # Two declarations of a pin that differ do not either, whatever their names are.
+        for name in ("a_wipe", "z_wipe"):
+            rtl = RTL[1].read_text().replace("wire clear_n = rst_n & ~wipe;",
+                                             f"wire {name} = wipe; wire clear_n = rst_n & ~{name};")
+            for value in (0, 1):
+                with self.subTest(name=name, value=value), tempfile.TemporaryDirectory() as tmp:
+                    Path(tmp, "top.sv").write_text(rtl)
+                    _, (row,) = self.payload(
+                        "sgdc_clear", rtl=[RTL[0], Path(tmp, "top.sv")],
+                        sgdc="current_design sgdc_clear\nclock -name clk_a -domain A -period 10\n"
+                             f"clock -name clk_b -domain B -period 13\nreset -name wipe -value {value}\n"
+                             f"reset -name {name} -value {1 - value}\n")
+                    self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "violated"))
+        for top, pins in (("held_clear_both", "aux, which is not named or declared as a reset, stays inactive."),
+                          ("held_unnamed_plain", "pok_b and pok_a, which are not named or declared as resets, "
+                                                 "stay inactive.")):
+            _, (row,) = self.payload(top)
+            self.assertIn(pins, row["hold_check"]["reason"])
+
+    def test_common_names_of_resets(self):
+        text = RTL[1].read_text()
+        for names, category in (("rst1_n wrst_n trst_ni rstni nTRST PORESETn por_b sysrst_n rstz", "INFO"),
+                                ("first_n burst_n export_n", "VIOLATION")):
+            for name in names.split():
+                with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                    Path(tmp, "named.sv").write_text(re.sub(r"\bpok\b", name, text))
+                    _, (row,) = self.payload("sgdc_pok", rtl=[RTL[0], Path(tmp, "named.sv")])
+                    self.assertEqual((row["category"], row["hold_check"]["status"]), (category, "proven"))
+
+    def test_field_or_bit_can_be_declared_as_a_reset(self):
+        clocks = ("current_design sgdc_fields\nclock -name clk_a -domain A -period 10\n"
+                  "clock -name clk_b -domain B -period 13\n")
+        # The other bit of the field resets nothing, and then a pin that clears one side can be a pulse.
+        for pins, result in (((), ("VIOLATION", "proven")), (("wipe",), ("INFO", "proven")),
+                             (("wipe.sender", "wipe.receiver[1]"), ("INFO", "proven")),
+                             (("wipe.sender", "wipe.receiver"), ("INFO", "proven")),
+                             (("wipe.sender", "wipe.receiver[0]"), ("VIOLATION", "violated")),
+                             # The pin of a child is the inverted bit, and names that bit as the reset.
+                             (("genblk1.u_tx.rst_n", "genblk2[0].u_rx.rst_n"), ("INFO", "proven")),
+                             (("genblk1/u_tx/rst_n", "sgdc_fields.genblk2[0].u_rx.u_sync.rst_n"), ("INFO", "proven")),
+                             # They mean fewer bits than the word does, so they decide.
+                             (("wipe -value 0", "genblk1.u_tx.rst_n", "genblk2[0].u_rx.rst_n"), ("INFO", "proven")),
+                             # Two that differ do not count, but the one of the word does.
+                             (("wipe", "wipe.sender -value 0", "genblk1.u_tx.rst_n"), ("INFO", "proven")),
+                             (("wipe.sender", "genblk1.u_tx.rst_n"), ("VIOLATION", "violated"))):
+            with self.subTest(pins=pins):
+                declared = (pin if "-value" in pin else f"{pin} -value {int(pin[0] == 'w')}" for pin in pins)
+                _, (row,) = self.payload("sgdc_fields", sgdc=clocks + "".join(f"reset -name {x}\n" for x in declared))
+                self.assertEqual((row["category"], row["hold_check"]["status"]), result)
+
+    def test_only_clocks_that_tick_together_are_one(self):
+        top = "sgdc_clock"
+        clock = "current_design sgdc_clock\nclock -name clk_a -domain A -period 10\n"
+        for b, c, extra, verdict in (
+                ("D -period 13", "D -period 13", "", ("INFO", "mux_sync", "proven")),
+                # A trace needs clocks that are known to be unrelated.
+                ("D -period 13", "D -period 26", "", ("VIOLATION", "none", "unproven")),
+                ("D -period 12 -edge {0 6}", "D -period 12 -edge {3 9}", "", ("VIOLATION", "none", "unproven")),
+                ("D -period 13", "E -period 13", "", ("VIOLATION", "none", "violated")),
+                ("D -period 13 -tag B", "D -period 13 -tag C",
+                 "sg_clock_group -asynchronous -group1 B -group2 C\n", ("VIOLATION", "none", "violated"))):
+            with self.subTest(b=b, c=c, extra=extra):
+                _, (row,) = self.payload(top, sgdc=f"{clock}clock -name clk_b -domain {b}\n"
+                                                   f"clock -name clk_c -domain {c}\n{extra}")
+                self.assertEqual((row["category"], row["sync_type"], row["hold_check"]["status"]), verdict)
+        _, (row,) = self.payload(top)
+        self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "violated"))
+
+    def test_free_running_payload_is_a_violation(self):
+        # No environment can hold a register that updates itself on every
+        # clock. Only a source clock slower than the whole transfer can.
+        for period, code in ((10, 1), (38, 1), (39, 0), (None, 0)):
+            with self.subTest(period=period):
+                sdc = {} if period is None else {
+                    "sdc": f"create_clock -name clk_a -period {period} [get_ports clk_a]\n"
+                           "create_clock -name clk_b -period 13 [get_ports clk_b]\n"
+                           "set_clock_groups -asynchronous -group clk_a -group clk_b\n"}
+                got, (row,) = self.payload("run_counter", **sdc)
+                self.assertEqual((got, row["category"], row["rule"], row["hold_check"]["status"]),
+                                 (code, "VIOLATION" if code else "CAUTION", "Ac_cdc15", "violated"))
+                self.assertEqual("--declare" in row["recommendation"], not code)
+
+    def test_one_free_running_bit_is_enough(self):
+        # With N synchronizer stages, the source has to be slower than N + 1 receiving clocks.
+        for stages, period, receiver, category in (
+                (2, 38, 13, "VIOLATION"), (2, 39, 13, "CAUTION"), (3, 51, 13, "VIOLATION"), (3, 52, 13, "CAUTION"),
+                (2, 3.89, 1.3, "VIOLATION"), (2, 3.9, 1.3, "CAUTION"), (2, 19.2, 6.4, "CAUTION")):
+            with self.subTest(stages=stages, period=period):
+                _, (row,) = self.payload(
+                    "run_toggle_bit", "--sync-stages", str(stages),
+                    sdc=f"create_clock -name clk_a -period {period} [get_ports clk_a]\n"
+                        f"create_clock -name clk_b -period {receiver} [get_ports clk_b]\n"
+                        "set_clock_groups -asynchronous -group clk_a -group clk_b\n")
+                self.assertEqual((row["category"], row["rule"]), (category, "Ac_cdc15"))
+
+    def test_capture_without_a_condition_is_not_judged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([BINARY, "cdc", "--top", "plain_unnamed_reset", *RTL, "--format", "json", "-o", tmp, "-q"],
+                           capture_output=True)
+            rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+        self.assertEqual([(r["category"], "hold_check" in r) for r in rows], [("VIOLATION", False)])
+
+    def test_large_design_is_searched_as_far_as_possible(self):
+        # A word that needs more variables than the search has. The bank next to it is too large to model.
+        bank = [f"held_a{i}" for i in range(512)]
+        text = """
+module big_rx (input logic clk, en, input logic [31:0] d, output logic [31:0] data_b);
+    always_ff @(posedge clk) if (en) data_b <= d;
+endmodule
+
+module big (input logic clk_a, clk_b, rst_n, send, input logic [15:0] at, input logic [5119:0] d,
+            output logic [5119:0] q, output logic [31:0] q0, q1);
+    logic req, req_s, ack, ack_s;
+    logic [5119:0] data_a, data_b;
+    logic [31:0] BANK;
+    hold_sync2 u_ack (.clk(clk_a), .rst_n, .d(ack), .q(ack_s));
+    hold_sync2 u_req (.clk(clk_b), .rst_n, .d(req), .q(req_s));
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin req <= 1'b0; data_a <= '0; end
+        else if (send && req == ack_s) begin req <= ~req; data_a <= d; end
+    always_ff @(posedge clk_a)
+        case (at)
+            ARMS
+            default: ;
+        endcase
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) begin ack <= 1'b0; data_b <= '0; end
+        else if (req_s != ack) begin ack <= req_s; data_b <= data_a; end
+    big_rx u_0 (.clk(clk_b), .en(req_s != ack), .d(held_a0), .data_b(q0));
+    big_rx u_1 (.clk(clk_b), .en(req_s != ack), .d(held_a1), .data_b(q1));
+    assign q = data_b;
+endmodule
+""".replace("BANK", ", ".join(bank)).replace("ARMS", " ".join(f"{i}: {x} <= d[31:0];" for i, x in enumerate(bank)))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "big.sv").write_text(text)
+            _, rows = self.payload("big", rtl=[*RTL, Path(tmp, "big.sv")])
+        self.assertEqual({r["source"]: r["hold_check"]["reason"] for r in rows}, {
+            "big.data_a": "data_a cannot change between the last clk_b edge before a capture and the capture.",
+            "big.held_a0": "The transfer depends on a block that is too large (held_a0).",
+            "big.held_a1": "The transfer depends on a block that is too large (held_a1)."})
+
+    def test_every_report_shows_the_verdict(self):
+        for top, verdict in (("run_request_clear", "violated"), ("held_4phase", "proven")):
+            with self.subTest(top=top), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([BINARY, "cdc", "--top", top, *RTL, "--format", "all", "--emit-sva", "a.sva",
+                                "-o", "out", "-q"], cwd=tmp, check=True, capture_output=True)
+                text = {f: Path(tmp, f).read_text() for f in (
+                    "out/cdc_report.json", "out/cdc_report.md", "out/cdc_report.html", "out/cdc_constraints.sdc",
+                    "a.sva")}
+                hold, = (c["hold_check"] for c in json.loads(text["out/cdc_report.json"])["crossings"]
+                         if "hold_check" in c)
+                self.assertEqual(hold["status"], verdict)
+                self.assertIn(f"- Payload Hold: {verdict}. ", text["out/cdc_report.md"])
+                self.assertIn(f"// Hold      : {verdict}. {hold['reason']}", text["a.sva"])
+                self.assertEqual("payload hold not verified" in text["out/cdc_constraints.sdc"], verdict == "violated")
+                for step in hold["trace"]:
+                    self.assertIn(f". {step}\n", text["out/cdc_report.md"])
+                # The page carries the JSON, and its script writes the verdict from there.
+                page = re.split(r'<script id="report-data".*?</script>', text["out/cdc_report.html"], flags=re.S)
+                self.assertEqual(len(page), 2)
+                for code in ("crossing.hold_check", "hold.reason", "hold.assumptions", "hold?.trace"):
+                    self.assertIn(code, page[1])
+
+    def test_sva_file_asserts_nothing_for_a_row_without_a_crossing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([BINARY, "cdc", "--top", "held_other_entry", *RTL, "--emit-sva", "a.sva", "--dump-graph",
+                            "a.dot", "-o", "out", "-q"], cwd=tmp, check=True, capture_output=True)
+            self.assertIn('label="no path"', Path(tmp, "a.dot").read_text())
+            text = Path(tmp, "a.sva").read_text()
+            self.assertIn("// Hold      : proven. No bit of data_a reaches data_b.\n", text)
+            self.assertIn("\n// INFO: no assertion for this record.\n", text)
+            self.assertNotIn("review manually", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

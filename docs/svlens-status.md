@@ -1,6 +1,6 @@
 # svlens Implementation Status
 
-Updated: 2026-12-11
+Updated: 2026-12-23
 
 ## Summary
 
@@ -386,8 +386,7 @@ Dependency bootstrap:
   before. A function body's read is looked up where the function is
   declared, not in a calling generate block that declares a signal of the
   same name. Limits: logic inside the capturing `always_ff` is not
-  marked combinational. The walk runs only when the name maps find no flop,
-  and one query records at most 100000 new (instance, signal, bits) keys.
+  marked combinational.
 - Combinational logic in front of a crossing with no synchronizer (an
   `assign` alias included) keeps the `Ac_cdc01` VIOLATION (severity
   `high`); its recommendation adds `[Ac_cdc02, Ac_glitch01] combinational
@@ -427,6 +426,15 @@ Dependency bootstrap:
   enabled flop and does not count. A synchronous reset or clear to a
   constant in the stage's own writes is allowed. Flops written only inside
   case items or loop bodies are detected as flops.
+- Payload hold (`hold_check`, rule `Ac_cdc15`): for data that a synchronized
+  condition captures, svlens searches the registers of both clock domains for a
+  capture whose data changed after the previous edge of the capturing clock. It
+  proves that there is none, prints the clock edges that lead to one, or says
+  why it cannot decide. The [schema](schema/cdc_report.md#payload-hold) lists
+  the assumptions and limits, and the
+  [comparison](benchmarks/payload-hold-2026-12-23.md) the results. A run of the
+  whole OpenTitan chip leaves 2,775 of 2,799 rows undecided, so run a block as
+  `--top`.
 - `--emit-sva` produces covers for eligible unsynchronized crossings and
   stage-transfer assertions for flop chains (`two_ff`, `three_ff`, `n_ff`)
   that check each counted stage up to the first one that is not a pure

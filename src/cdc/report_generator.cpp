@@ -320,6 +320,18 @@ static const char* severityToString(Severity sev) {
     return "unknown";
 }
 
+static const char* holdStatusToString(HoldCheck::Status status) {
+    switch (status) {
+    case HoldCheck::Status::Unproven:
+        return "unproven";
+    case HoldCheck::Status::Violated:
+        return "violated";
+    case HoldCheck::Status::Proven:
+        return "proven";
+    }
+    return "unknown";
+}
+
 static const char* syncTypeToString(SyncType st) {
     switch (st) {
     case SyncType::None:
@@ -919,6 +931,16 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << syncTypeToString(c.sync_type) << " (recognized)";
             out << "\n";
         }
+        if (c.hold_check) {
+            out << "- Payload Hold: " << holdStatusToString(c.hold_check->status) << ". "
+                << mdEscape(c.hold_check->reason) << "\n";
+            for (const auto& condition : c.hold_check->assumptions)
+                out << "- Assumed: " << mdEscape(condition) << "\n";
+            if (!c.hold_check->trace.empty())
+                out << "- Counterexample:\n";
+            for (size_t i = 0; i < c.hold_check->trace.size(); ++i)
+                out << "  " << i + 1 << ". " << mdEscape(c.hold_check->trace[i]) << "\n";
+        }
         if (!c.recommendation.empty())
             out << "- Fix: " << mdEscape(c.recommendation) << "\n";
         if (!nested)
@@ -1472,11 +1494,21 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"clock_phase\": ";
             writePhase(out, *c.clock_phase);
         }
-        if (!c.fifo_review.empty()) {
-            out << ", \"fifo_review\": [";
-            for (size_t j = 0; j < c.fifo_review.size(); ++j)
-                out << (j ? ", " : "") << "\"" << jsonEscape(c.fifo_review[j]) << "\"";
+        const auto list = [&](const char* key, const std::vector<std::string>& items) {
+            out << ", \"" << key << "\": [";
+            for (size_t j = 0; j < items.size(); ++j)
+                out << (j ? ", " : "") << "\"" << jsonEscape(items[j]) << "\"";
             out << "]";
+        };
+        if (!c.fifo_review.empty())
+            list("fifo_review", c.fifo_review);
+        if (c.hold_check) {
+            const auto& hold = *c.hold_check;
+            out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
+                << jsonEscape(hold.reason) << "\"";
+            list("assumptions", hold.assumptions);
+            list("trace", hold.trace);
+            out << "}";
         }
         if (c.fifo_structure) {
             out << ", \"fifo_structure\": {\"instance\": \"" << jsonEscape(c.fifo_structure->instance_path)
@@ -1587,6 +1619,9 @@ bool ReportGenerator::generateSDC(const std::filesystem::path& output_path) cons
             out << "# DECLARED: " << c.id << " " << c.source_signal << " -> " << c.dest_signal << "; declared "
                 << c.declaration->kind << " by " << c.declaration->id
                 << "; a CDC declaration is not a timing exception.\n";
+        } else if (c.rule == "Ac_cdc15") {
+            out << "# WARNING: payload hold not verified " << c.id << " " << c.source_signal << " -> " << c.dest_signal
+                << "; a delay limit does not keep the payload unchanged.\n";
         } else if (c.category == ViolationCategory::Violation) {
             out << "# WARNING: unsynchronized crossing " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; add synchronization before considering timing exceptions.\n";
@@ -1734,7 +1769,8 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const ReportIndex& index
     // state as a transfer: one that is not a pure capture (an enable, logic
     // on the data, a later write overriding part of the copy), one whose
     // copy depends on a condition svlens cannot state (a case item, a
-    // multi-bit or compound condition), a width change, a fan-out, an
+    // multi-bit or compound condition), a width change, an unpacked array
+    // (no flop is equal to a whole one), a fan-out, an
     // unnamed or unsafe path, or a loop back (a self-shift register's own
     // edge, a ring). A synchronous reset or clear is stated: the transfer is
     // checked on the edges where it is inactive (the antecedent), as the
@@ -1750,7 +1786,8 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const ReportIndex& index
     while (stages.size() < stageCount) {
         const FFNode* next = index.successor(prior);
         if (!next || std::find(stages.begin(), stages.end(), next) != stages.end() || next->declared_path.empty() ||
-            next->width <= 0 || prior->width != next->width || !next->plain_capture)
+            next->width <= 0 || prior->width != next->width || prior->storage_bits || next->storage_bits ||
+            !next->plain_capture)
             break;
         const auto copies = svaCopyCondition(*next);
         std::string priorExpr;
@@ -1987,6 +2024,9 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Source    : " << c.source_signal << "  (" << src_clk << ")\n";
         out << "// Dest      : " << c.dest_signal   << "  (" << dst_clk << ")\n";
         out << "// Sync type : " << sync_type << "\n";
+        if (c.hold_check)
+            out << "// Hold      : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
+                << "\n";
         if (c.waiver)
             out << "// Waiver    : " << waiverSummary(*c.waiver) << "\n";
         if (c.declaration)
@@ -2097,16 +2137,17 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             }
             if (!stageAssertion && !fifoAssertion && !fifoTransferAssertion && !reqAckAssertion && !dataHoldAssertion) {
                 if (c.sync_type != SyncType::None) {
-                    // A mux_sync capture is recognized from its enable; the data hold it relies on is not checked.
-                    if (c.category == ViolationCategory::Info && c.sync_type == SyncType::MuxSync)
-                        out << "// Recognized mux_sync capture under a synchronized enable; the data hold until "
-                               "that enable is seen is not checked; no safe generic assertion for this record.\n";
+                    if (c.declaration)
+                        out << "// Recognized " << sync_type
+                            << " pattern, accepted on the declaration above; not verified for this record.\n";
                     else if (c.category == ViolationCategory::Info)
                         out << "// Verified " << sync_type
                             << " synchronizer; no safe generic assertion for this record.\n";
                     else
                         out << "// Review " << sync_type
                             << " pattern; synchronization is not verified for this record.\n";
+                } else if (c.category == ViolationCategory::Info) {
+                    out << "// INFO: no assertion for this record.\n";
                 } else {
                     out << "// CAUTION/CONVENTION class — review manually.\n";
                 }
@@ -2124,7 +2165,7 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
         return false;
     out << "// Edge styles: red bold \"CDC\" = unsynchronized crossing (VIOLATION, or a cross-domain\n";
     out << "// edge with no crossing record); orange dashed = CAUTION/CONVENTION (review);\n";
-    out << "// green = recognized synchronizer (INFO); gray dotted = waived.\n";
+    out << "// green = INFO, a recognized synchronizer or no path after all; gray dotted = waived.\n";
     out << "digraph CDC {\n";
     out << "  rankdir=LR;\n";
     out << "  node [shape=box, style=filled];\n\n";
@@ -2219,7 +2260,7 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
                 out << " [color=darkgreen, label=\""
                     << dotEscape(crossing->declaration ? "declared: " + crossing->declaration->kind
                                  : crossing->sync_type == SyncType::None
-                                     ? std::string("synchronized")
+                                     ? std::string(crossing->hold_check ? "no path" : "synchronized")
                                      : std::string("sync: ") + syncTypeToString(crossing->sync_type))
                     << "\"]";
                 break;

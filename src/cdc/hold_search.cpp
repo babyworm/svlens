@@ -1,0 +1,2921 @@
+#include "hold_search.h"
+
+#include "bdd.h"
+
+#include "slang/ast/symbols/ValueSymbol.h"
+
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <iterator>
+#include <map>
+#include <ranges>
+#include <set>
+#include <tuple>
+#include <unordered_set>
+#include <utility>
+
+namespace sv_cdccheck {
+namespace {
+
+// Limits are counts, so that a verdict never depends on the speed of the machine.
+constexpr size_t MaxNodes = size_t(1) << 20;     // of the decision diagram, for one payload bit
+constexpr size_t MaxWordNodes = size_t(1) << 16; // for several bits at once
+constexpr size_t MaxGarbage = size_t(1) << 13;   // before the intermediate results are dropped
+constexpr size_t MaxTracked = 96;                // register bits
+constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
+constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
+constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
+constexpr size_t MaxStages = 1000;               // flops from an input to a register that only follows it
+constexpr size_t MaxGateNodes = size_t(1) << 12; // of the decision diagram of a clock or what opens its gate
+constexpr size_t MaxGateReads = 32;              // signals that decide when a clock runs or its gate opens
+constexpr size_t MaxGateSteps = 1024;            // clock edges until that happens
+
+constexpr const char* NoTrace =
+    "The payload seems to change too late, but no order of clock edges that shows it was found.";
+
+// ── Search ──────────────────────────────────────────────────────────────────
+
+class Search {
+public:
+    Search(BitModel& model, const HoldQuery& query)
+        : model_(model), g_(model.graph), query_(query), effort_{query.effort, query.effort < MaxHoldEffort} {}
+
+    HoldResult run() {
+        HoldResult out;
+        try {
+            const Transfer transfer = connected();
+            if (isUnread(transfer))
+                return {{.status = HoldCheck::Status::Proven,
+                         .reason = "No bit of " + nameOf(query_.payload) + " reaches " + nameOf(query_.capture) + "."},
+                        false,
+                        true};
+            transfers_.push_back(transfer);
+            const auto outcome = decide(transfer);
+            nested_ = true;
+            const auto clock = clockName(to_);
+            if (outcome == Outcome::Changes) {
+                if (!doubt_.empty())
+                    throw GiveUp{doubt_};
+                out.check.status = HoldCheck::Status::Violated;
+                out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock + " edge before " +
+                                   nameOf(transfer.capture) + " captures it.";
+                out.check.trace = trace_;
+                out.every_edge = every_edge_;
+            } else {
+                if (outcome == Outcome::StartDependent)
+                    throw GiveUp{"The result depends on the start value of " + list(start_names_, 4) +
+                                 (held_in_reset_.empty() ? ", which no reset or initial value defines."
+                                                         : ", which the reset does not define.")};
+                if (outcome == Outcome::Unused)
+                    throw GiveUp{unused_ + inactivePins("search")};
+                if (const auto* other = notHeld(1))
+                    throw GiveUp{describe(*other)};
+                if (!others_read_.empty() && !captureHeld(others_read_, transfer.capture))
+                    std::ranges::for_each(others_read_, [&](Bit x) { addUnsettled(x); });
+                if (!early_.empty()) {
+                    std::set<Bit> words;
+                    for (const Bit reader : early_)
+                        for (const Bit input : inputsOf(reader))
+                            for (const Bit source : sourcesOf(input).registers)
+                                if (isForeign(source, reader))
+                                    words.insert(source);
+                    const bool held = captureHeld(words, {early_.begin(), early_.end()});
+                    for (const Bit reader : early_)
+                        if (!held || stagesOf(reader, true) < query_.sync_stages)
+                            addUnsettled(reader);
+                }
+                if (initial_values_)
+                    out.caveat += " The proof relies on declared initial values, not on a reset.";
+                out.caveat += inactivePins("proof");
+                std::vector<std::string> names;
+                for (const auto& [name, bits] : unsettled_)
+                    names.push_back(bits.empty() ? name : nameOf(bits));
+                if (!names.empty())
+                    out.caveat +=
+                        " The capture also depends on " + list(names, 4) + ", which no synchronizer has settled.";
+                out.check.status = HoldCheck::Status::Proven;
+                out.check.reason = nameOf(transfer.payload) + " cannot change between the last " + clock +
+                                   " edge before a capture and the capture.";
+            }
+            out.check.assumptions = assumptions();
+        } catch (const GiveUp& e) {
+            out.check = {.reason = e.reason};
+        }
+        out.no_condition = no_condition_;
+        return out;
+    }
+
+private:
+    enum class Outcome { Held, Unused, Changes, StartDependent };
+
+    // A word of one clock and the registers of another clock that read it.
+    struct Transfer {
+        Word payload, capture;
+    };
+
+    enum class Kind : uint8_t { State, Fresh, Dirty, Choice, Input, Register, Unknown, Probe };
+    struct Variable {
+        Kind kind;
+        Bit leaf = 0;       // the register, input or Opaque leaf it stands for
+        Bit by = 0;         // the register or latch that reads it (Fresh: the clock), or 0 when it is shared
+        bool after = false; // its value after the clock edge, as an asynchronous control sees it
+        auto operator<=>(const Variable&) const = default;
+    };
+    static bool isState(const Variable& v) {
+        return v.kind == Kind::State || v.kind == Kind::Fresh || v.kind == Kind::Dirty;
+    }
+    // Chosen by the environment. The other variables hide a part of the design.
+    static bool isFree(const Variable& v) { return v.kind == Kind::Choice || v.kind == Kind::Input; }
+    // Hidden values that can follow the inputs of the same step.
+    static bool isLate(const Variable& v) {
+        return v.kind == Kind::Unknown || v.kind == Kind::Probe || (v.kind == Kind::Register && v.after);
+    }
+
+    // In place of a clock, for a step in which only inputs change.
+    static constexpr Bit NoClock = 1;
+
+    // How one register reads the design.
+    struct View {
+        Bit reader, clock;
+        Bit step = 0;                // the clock that has just ticked, for asynchronous controls
+        Fn self = None;              // then the reader's own value at that moment
+        const Word* probe = nullptr; // payload bits whose influence is measured
+        bool apart = false;          // `memo` starts with the values of some nodes
+        bool before = false;         // asynchronous controls, right before an edge
+        std::unordered_map<uint32_t, Fn> memo;
+    };
+
+    // ── Names ──
+
+    std::string nameOf(Bit leaf) const {
+        const auto& l = g_.leafOf(leaf);
+        if (!l.symbol)
+            return l.what ? l.what : "a signal";
+        const auto path = l.symbol->getHierarchicalPath();
+        const auto dot = path.find('.');
+        return dot == std::string::npos ? path : path.substr(dot + 1);
+    }
+    std::string bitName(Bit leaf) const {
+        const auto& l = g_.leafOf(leaf);
+        return nameOf(leaf) + (l.symbol ? BitModel::selectOf(*l.symbol, l.bit) : "");
+    }
+    // The variable that a word is a part of, with the select that all of its bits have in common.
+    std::string nameOf(const Word& word) const {
+        const auto name = nameOf(word[0]);
+        auto part = bitName(word[0]).substr(name.size());
+        for (const Bit bit : word) {
+            const auto other = bitName(bit).substr(name.size());
+            const auto ends = [&](const std::string& s, size_t at) {
+                return at == s.size() || s[at] == '[' || s[at] == '.';
+            };
+            size_t same = 0;
+            for (size_t i = 0; i <= std::min(part.size(), other.size()); ++i) {
+                if (ends(part, i) && ends(other, i))
+                    same = i;
+                if (i == part.size() || i == other.size() || part[i] != other[i])
+                    break;
+            }
+            part.resize(same);
+        }
+        return name + part;
+    }
+    std::string clockName(Bit edge) const {
+        return BitGraph::isLeaf(g_.node(edge)) ? bitName(edge) + (edge & 1 ? " falling" : "") : "gated clock";
+    }
+    // An Opaque leaf, as the subject or object of a sentence.
+    std::string partName(Bit leaf) const {
+        const auto& l = g_.leafOf(leaf);
+        const std::string what = l.what ? l.what : "a clock that is read as data";
+        return what + (l.symbol ? " (" + nameOf(leaf) + ")" : "");
+    }
+    static std::string list(const std::vector<std::string>& names, size_t limit = std::string::npos) {
+        std::string out;
+        for (size_t i = 0; i < names.size() && i < limit; ++i)
+            out += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return names.size() > limit ? out + " and others" : out;
+    }
+    static void addName(std::vector<std::string>& names, const std::string& name) {
+        if (std::ranges::find(names, name) == names.end())
+            names.push_back(name);
+    }
+
+    // ── Graph queries ──
+
+    template <typename T> static bool contains(const std::vector<T>& list, const T& x) {
+        return std::ranges::find(list, x) != list.end();
+    }
+    bool isRegister(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Register; }
+    bool isInput(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Input; }
+    bool isOpaque(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Opaque; }
+    bool isTracked(Bit leaf) const { return tracked_set_.contains(leaf); }
+    // Input clocks that are declared to tick together count as one.
+    Bit clockOf(Bit leaf) {
+        const Bit edge = model_.clocking(leaf).edge;
+        const auto [it, added] = same_clock_.try_emplace(edge, edge);
+        if (!added || !isInput(edge))
+            return it->second;
+        for (const Bit user : clock_users_) {
+            const Bit other = model_.clocking(user).edge;
+            if ((other & 1) == (edge & 1) &&
+                query_.same_clock(*model_.clocking(leaf).block, *model_.clocking(user).block))
+                return it->second = other;
+        }
+        clock_users_.push_back(leaf);
+        return edge;
+    }
+    bool isClock(Bit leaf) const {
+        return std::ranges::any_of(same_clock_, [&](auto& c) { return c.first >> 1 == leaf >> 1; });
+    }
+    // Why a register is never followed, so that it can hold any value: mostly that it does not have one clock.
+    const char* problemOf(Bit leaf) {
+        return model_.startsLate(leaf) ? "an initial value that comes after a delay" : model_.clocking(leaf).problem;
+    }
+    bool canTrack(Bit leaf) { return !problemOf(leaf); }
+
+    // The nodes a function is built from, operands first. `place_` then has the position of each.
+    const std::vector<uint32_t>& coneOf(Bit root) {
+        seen_.resize(g_.size());
+        place_.resize(g_.size());
+        cone_.assign(1, root >> 1);
+        seen_[root >> 1] = ++epoch_;
+        for (size_t i = 0; i < cone_.size(); ++i) {
+            const auto& n = g_.node(cone_[i] << 1);
+            if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                continue;
+            for (const Bit x : {n.a, n.b, n.c})
+                if (seen_[x >> 1] != epoch_) {
+                    seen_[x >> 1] = epoch_;
+                    cone_.push_back(x >> 1);
+                }
+        }
+        effort_.spend(cone_.size());
+        std::ranges::sort(cone_);
+        for (uint32_t i = 0; i < cone_.size(); ++i)
+            place_[cone_[i]] = i;
+        return cone_;
+    }
+    const std::vector<Bit>& leavesOf(Bit root) {
+        const auto [it, added] = leaves_.try_emplace(root >> 1);
+        if (added)
+            for (const auto n : coneOf(root))
+                if (BitGraph::isLeaf(g_.node(n << 1)))
+                    it->second.push_back(n << 1);
+        return it->second;
+    }
+
+    std::vector<Bit> registersOf(Bit root) {
+        auto out = leavesOf(root);
+        std::erase_if(out, [&](Bit x) { return !isRegister(x); });
+        return out;
+    }
+
+    // The registers that a value is computed from, through logic that is not modelled as well.
+    struct Sources {
+        bool unknown = false;
+        std::unordered_set<Bit> registers;
+    };
+    const Sources& sourcesOf(Bit x) {
+        if (isOpaque(x)) // the bits of one expression are computed from the same signals
+            x = alike_.try_emplace(model_.reads(x & ~Bit(1)), x).first->second;
+        const auto [it, added] = sources_.try_emplace(x & ~Bit(1));
+        auto& out = it->second;
+        if (!added)
+            return out;
+        // Such logic can lead back to itself through another part of a variable.
+        Word todo{x};
+        std::unordered_set<const Word*> seen;
+        while (!todo.empty()) {
+            const auto& leaves = leavesOf(todo.back());
+            todo.pop_back();
+            for (const Bit leaf : leaves)
+                if (isRegister(leaf)) {
+                    out.registers.insert(leaf);
+                } else if (!isInput(leaf)) {
+                    const auto* reads = model_.reads(leaf);
+                    out.unknown |= !reads;
+                    if (reads && seen.insert(reads).second)
+                        todo.insert(todo.end(), reads->begin(), reads->end());
+                }
+        }
+        return out;
+    }
+    bool mayRead(Bit x, const Word& registers) {
+        const auto& from = sourcesOf(x);
+        return from.unknown || std::ranges::any_of(registers, [&](Bit r) { return from.registers.contains(r); });
+    }
+
+    // ── Resets and start values ──
+
+    using Held = std::map<uint32_t, bool>; // nodes that keep one value
+    struct Settled {
+        std::unordered_map<Bit, bool> known;
+        std::unordered_map<Bit, bool> seen; // whether for its value, not only for when a clock runs
+        std::set<std::pair<Bit, Bit>> sure; // clocks that run, each with a condition that holds at some of its edges
+    };
+
+    // 0, 1 or nothing, for a function of leaves that are mostly unknown.
+    std::optional<bool> constantOf(Bit root, const Held& held, const std::unordered_map<Bit, bool>& known) {
+        const auto& cone = coneOf(root);
+        std::vector<char> values(cone.size()); // 2: unknown
+        auto get = [&](Bit x) {
+            const char v = values[place_[x >> 1]];
+            return v == 2 ? v : char(v ^ char(x & 1));
+        };
+        for (size_t i = 0; i < cone.size(); ++i) {
+            const auto& n = g_.node(cone[i] << 1);
+            char v = 2;
+            if (const auto it = held.find(cone[i]); it != held.end()) {
+                v = it->second;
+            } else if (n.kind == BitGraph::Kind::Constant) {
+                v = 0;
+            } else if (n.kind == BitGraph::Kind::Register) {
+                if (const auto value = known.find(cone[i] << 1); value != known.end())
+                    v = value->second;
+            } else if (n.kind == BitGraph::Kind::And) {
+                const char a = get(n.a), b = get(n.b);
+                v = a == 0 || b == 0 ? 0 : a == 2 || b == 2 ? 2 : 1;
+            } else if (n.kind == BitGraph::Kind::Xor) {
+                const char a = get(n.a), b = get(n.b);
+                v = a == 2 || b == 2 ? 2 : char(a ^ b);
+            } else if (n.kind == BitGraph::Kind::Mux) {
+                const char a = get(n.a), b = get(n.b), c = get(n.c);
+                v = a == 2 ? (b == c ? b : char(2)) : a ? b : c;
+            }
+            values[i] = v;
+        }
+        const char out = get(root);
+        return out == 2 ? std::nullopt : std::optional(out == 1);
+    }
+
+    // The decision diagram of a function, from what `leaf` returns for each of its leaves.
+    template <typename F> Fn functionOf(Bdd& bdd, Bit root, F&& leaf) {
+        const auto& cone = coneOf(root);
+        std::vector<Fn> values(cone.size());
+        auto get = [&](Bit x) { return values[place_[x >> 1]] ^ (x & 1); };
+        for (size_t i = 0; i < cone.size(); ++i) {
+            const auto& n = g_.node(cone[i] << 1);
+            if (BitGraph::isLeaf(n))
+                values[i] = leaf(cone[i] << 1);
+            else if (n.kind == BitGraph::Kind::And)
+                values[i] = bdd.both(get(n.a), get(n.b));
+            else if (n.kind == BitGraph::Kind::Xor)
+                values[i] = bdd.differ(get(n.a), get(n.b));
+            else if (n.kind == BitGraph::Kind::Mux)
+                values[i] = bdd.ite(get(n.a), get(n.b), get(n.c));
+        }
+        return get(root);
+    }
+
+    bool isActive(Bit leaf, const Held& held, const std::unordered_map<Bit, bool>& known) {
+        return std::ranges::any_of(model_.clocking(leaf).controls,
+                                   [&](Bit c) { return constantOf(c, held, known) == true; });
+    }
+    // What decides when a clock has its edges, through registers that have not settled as well.
+    std::unordered_set<Bit> behindClock(Bit clock, const Settled& out) {
+        std::unordered_set<Bit> seen;
+        std::vector<Bit> todo{clock};
+        while (!todo.empty()) {
+            const auto& leaves = leavesOf(todo.back());
+            todo.pop_back();
+            effort_.spend(leaves.size());
+            for (const Bit x : leaves)
+                if (seen.insert(x).second && isRegister(x) && canTrack(x) && !out.known.contains(x)) {
+                    std::ranges::copy(inputsOf(x), std::back_inserter(todo));
+                    todo.push_back(model_.clocking(x).edge);
+                }
+        }
+        return seen;
+    }
+    // Whether some values of the inputs make a function 1 at an edge of `clock`, or without one at any time,
+    // whatever the registers hold that have not settled. That can take more edges of the clock on which these
+    // registers run. An input cannot be chosen if it decides when that clock runs, or if it selects a reset
+    // and so keeps its value.
+    bool canSet(Bit root, std::optional<Bit> clock, const Held& held, const Settled& out) {
+        if (const auto value = constantOf(root, held, out.known))
+            return *value;
+        try {
+            Bdd bdd(effort_, MaxGateNodes);
+            std::vector<Bit> leaves;
+            auto function = [&](Bit of) {
+                return functionOf(bdd, of, [&](Bit x) {
+                    if (const auto it = held.find(x >> 1); it != held.end())
+                        return Fn(it->second);
+                    if (const auto it = out.known.find(x); it != out.known.end())
+                        return Fn(it->second);
+                    const auto at = size_t(std::ranges::find(leaves, x) - leaves.begin());
+                    if (at == leaves.size())
+                        leaves.push_back(x);
+                    return bdd.variable(uint32_t(at));
+                });
+            };
+            const Fn set = function(root);
+            // What the registers hold after the next edge of the first one's clock. Others can change at any time.
+            std::vector<Fn> next;
+            std::optional<Bit> common;
+            for (size_t i = 0; i < leaves.size(); ++i) {
+                const Bit x = leaves[i];
+                next.push_back(None);
+                if (leaves.size() > MaxGateReads || !isRegister(x) || !canTrack(x))
+                    continue;
+                const auto& clocking = model_.clocking(x);
+                const Bit edge = clocking.edge;
+                if (common.value_or(edge) == edge && clock.value_or(edge) >> 1 == edge >> 1 && runs(edge, held, out) &&
+                    std::ranges::all_of(clocking.controls,
+                                        [&](Bit c) { return constantOf(c, held, out.known) == false; })) {
+                    common = edge;
+                    next.back() = function(model_.next(x));
+                }
+            }
+            std::unordered_set<Bit> timing;
+            if (clock || common)
+                timing = behindClock(clock ? *clock : *common, out);
+            std::vector<bool> chosen, free;
+            for (size_t i = 0; i < leaves.size(); ++i) {
+                const bool kept = selects_.contains(leaves[i]);
+                chosen.push_back(isInput(leaves[i]) && !kept && !timing.contains(leaves[i]));
+                free.push_back(!chosen[i] && !kept && next[i] == None);
+            }
+            Fn reached = False;
+            for (size_t steps = 0; steps < MaxGateSteps; ++steps) {
+                const Fn before = bdd.either(set, steps ? bdd.compose(reached, next) : False);
+                const Fn more = bdd.either(reached, bdd.forall(bdd.exists(before, chosen), free));
+                if (more == True || more == reached)
+                    return more == True;
+                reached = more;
+            }
+        } catch (const GiveUp&) { // too large a function
+        }
+        return false;
+    }
+    bool runs(Bit edge, const Held& held, const Settled& out) const {
+        return isInput(edge) ? !held.contains(edge >> 1) : out.sure.contains({edge, BitGraph::True});
+    }
+
+    // The values that registers come to while the nodes in `held` keep theirs, whatever they start with. A flop
+    // without a reset settles through the few it reads. One behind a clock gate needs an edge that the gate
+    // passes, or it has to hold the value already. Inputs can open a gate, but not while they stop its clock.
+    void settle(const std::vector<Bit>& roots, const Held& held, Settled& out) {
+        std::vector<Bit> open;
+        std::set<std::pair<Bit, Bit>> unsure;
+        auto isSure = [&](std::pair<Bit, Bit> x, auto&& check) {
+            if (out.sure.contains(x))
+                return true;
+            if (unsure.contains(x))
+                return false;
+            const bool sure = check();
+            (sure ? out.sure : unsure).insert(x);
+            return sure;
+        };
+        auto loaded = [&](Bit leaf) -> std::optional<bool> {
+            Bit next = model_.ungated(leaf);
+            if (!isActive(leaf, held, out.known)) {
+                const Bit edge = model_.clocking(leaf).edge, gate = model_.clocking(leaf).gate;
+                const auto toggles = [&] { return canSet(edge, {}, held, out) && canSet(edge ^ 1, {}, held, out); };
+                if (!runs(edge, held, out) && (isInput(edge) || !isSure({edge, BitGraph::True}, toggles)))
+                    return std::nullopt;
+                if (gate != BitGraph::True && !isSure({edge, gate}, [&] { return canSet(gate, edge, held, out); }))
+                    next = model_.next(leaf);
+            }
+            auto value = constantOf(next, held, out.known);
+            if (!value && contains(leavesOf(next), leaf)) { // it can load the same value whatever it holds
+                out.known[leaf] = false;
+                value = constantOf(next, held, out.known);
+                out.known[leaf] = true;
+                if (value != constantOf(next, held, out.known))
+                    value.reset();
+                out.known.erase(leaf);
+            }
+            return value;
+        };
+        auto visit = [&](Bit leaf, bool value) {
+            if (!canTrack(leaf))
+                return;
+            const auto [it, added] = out.seen.try_emplace(leaf, value);
+            if (added || (value && !std::exchange(it->second, true)))
+                open.push_back(leaf);
+        };
+        for (const Bit root : roots)
+            visit(root, true);
+        for (size_t i = 0; i < open.size(); ++i) {
+            const Bit leaf = open[i];
+            if (out.known.contains(leaf))
+                continue;
+            if (const auto value = loaded(leaf)) {
+                out.known.emplace(leaf, *value);
+                continue;
+            }
+            const Bit next = model_.ungated(leaf);
+            for (const Bit x : {next, model_.clocking(leaf).edge, model_.clocking(leaf).gate})
+                if (const auto reads = registersOf(x); reads.size() <= MaxResetReads)
+                    for (const Bit read : reads)
+                        visit(read, x == next && out.seen.at(leaf));
+        }
+        for (size_t before = 0; before != out.known.size() + out.sure.size();) {
+            before = out.known.size() + out.sure.size();
+            unsure.clear();
+            for (const Bit leaf : open)
+                if (!out.known.contains(leaf))
+                    if (const auto value = loaded(leaf))
+                        out.known.emplace(leaf, *value);
+        }
+    }
+
+    // The inputs that a register follows through flops alone, as in a synchronizer of a reset.
+    // Nothing for one with a state of its own, or one that reads such a register.
+    // shortcut: a chain of more than MaxStages flops counts as a state, raise it if one delays a reset
+    const std::optional<Word>& pinsOf(Bit x, size_t depth = 0) {
+        static const std::optional<Word> none;
+        if (!isRegister(x) || !canTrack(x))
+            return none;
+        const auto [it, added] = pins_.try_emplace(x); // nothing while it is open, as in a loop
+        auto& out = it->second;
+        if (!added)
+            return out;
+        const auto& reads = leavesOf(model_.ungated(x));
+        if (depth > MaxStages || contains(reads, x))
+            return out;
+        Word pins;
+        for (const Bit from : reads) {
+            if (isInput(from)) {
+                pins.push_back(from);
+                continue;
+            }
+            const auto& more = pinsOf(from, depth + 1);
+            if (!more)
+                return out;
+            effort_.spend(more->size());
+            pins.insert(pins.end(), more->begin(), more->end());
+        }
+        std::ranges::sort(pins);
+        pins.erase(std::ranges::unique(pins).begin(), pins.end());
+        return out = std::move(pins);
+    }
+
+    // The level at which an input alone brings to a constant every register in
+    // view that runs on a clock it acts on, or on one that is timed against it.
+    // The payload and flops that copy another register do not count: they are
+    // often left without a reset. They decide only as long as nothing else is in
+    // view. With `defined`, neither does a register that no reset or initial value
+    // defines, such as a buffer, or one that only follows inputs. An input that
+    // clears only one end of the transfer is no reset if the nodes in `held`
+    // settle the same registers.
+    std::optional<bool> resetLevel(Bit input, const Settled* defined, const Held& held = {}) {
+        // At once, or through flops that only delay it.
+        auto actsOn = [&](Bit bit) {
+            return !pinsOf(bit) && std::ranges::any_of(leavesOf(model_.ungated(bit)), [&](Bit x) {
+                const auto& pins = pinsOf(x);
+                return x == input || (pins && std::ranges::binary_search(*pins, input));
+            });
+        };
+        auto &payload = transfers_[0].payload, &capture = transfers_[0].capture;
+        std::map<Bit, Bit> clocks; // each with a register
+        for (const auto* word : {&view_, &payload, &capture, &word_, &capture_})
+            for (const Bit bit : *word)
+                if (!clocks.contains(clockOf(bit)) && actsOn(bit))
+                    clocks.emplace(clockOf(bit), bit);
+        auto runsOnOne = [&](Bit bit) {
+            return std::ranges::any_of(clocks, [&](const auto& clock) {
+                return clock.first >> 1 == clockOf(bit) >> 1 ||
+                       query_.synchronous(*model_.clocking(clock.second).block, *model_.clocking(bit).block);
+            });
+        };
+        auto copied = [&](Bit bit) -> std::optional<Bit> { // while its own reset is inactive
+            Word from = leavesOf(model_.ungated(bit));
+            std::erase_if(from, [&](Bit x) { return isInput(x) || pinsOf(x) || drivesControl(x, bit); });
+            return from.size() == 1 && isRegister(from[0]) && from[0] != bit ? std::optional(from[0]) : std::nullopt;
+        };
+        // The word of the payload can hold the request as well, which a flop of another clock samples.
+        auto isRequest = [&](Bit bit) {
+            return std::ranges::any_of(view_, [&](Bit x) { return clockOf(x) != clockOf(bit) && copied(x) == bit; });
+        };
+        auto counts = [&](Bit bit) {
+            if (isRegister(model_.ungated(bit)) || (contains(payload, bit) && !isRequest(bit)))
+                return false;
+            return !defined || ((defined->known.contains(bit) || model_.initial(bit)) && !pinsOf(bit) &&
+                                (actsOn(bit) || !copied(bit)));
+        };
+        std::vector<Bit> registers;
+        for (const Bit bit : view_)
+            if (runsOnOne(bit) && counts(bit))
+                registers.push_back(bit);
+        if (view_.empty())
+            for (const auto* word : {&payload_, &capture_})
+                registers.insert(registers.end(), word->begin(), word->end());
+        auto settles = [&](const Held& nodes) {
+            Settled values;
+            settle(registers, nodes, values);
+            return std::ranges::all_of(registers, [&](Bit r) { return values.known.contains(r); });
+        };
+        auto isInView = [&](Bit clock) {
+            return std::ranges::any_of(view_, [&](Bit bit) { return clockOf(bit) == clock; });
+        };
+        const bool low = settles({{input >> 1, false}}), high = settles({{input >> 1, true}});
+        const bool part = !std::ranges::all_of(view_, runsOnOne) && isInView(from_) && isInView(to_);
+        return low == high || (part && settles(held)) ? std::nullopt : std::optional(high);
+    }
+
+    // The level of an input that brings more of the registers in view to a constant,
+    // at once or through the flops that sample the input.
+    std::optional<bool> clearLevel(Bit input) {
+        ptrdiff_t cleared[2];
+        for (const bool level : {false, true}) {
+            Settled values;
+            settle(view_, {{input >> 1, level}}, values);
+            cleared[level] = std::ranges::count_if(view_, [&](Bit bit) { return values.known.contains(bit); });
+        }
+        return cleared[0] == cleared[1] ? std::nullopt : std::optional(cleared[1] > cleared[0]);
+    }
+
+    // Whether an input is named or declared as a reset.
+    bool isNamed(Bit input, bool level) const {
+        const auto& l = g_.leafOf(input);
+        return query_.is_reset(*l.symbol, l.bit, level);
+    }
+    bool isNamed(Bit input) const { return isNamed(input, false) || isNamed(input, true); }
+    bool isTest(Bit input) const { return query_.is_test(*g_.leafOf(input).symbol, g_.leafOf(input).bit); }
+
+    // Finds the resets again in each round, as more registers have come into
+    // view: the tracked ones, and those that one without a reset, such as a
+    // synchronizer, takes its start value from.
+    void readResets() {
+        view_ = tracked_;
+        for (int pass = 0; pass < 3; ++pass) {
+            findResets();
+            std::set<Bit> origins;
+            for (const auto& [leaf, value] : starts_.seen)
+                if (value && !tracked_set_.contains(leaf))
+                    origins.insert(leaf);
+            Word view = tracked_;
+            view.insert(view.end(), origins.begin(), origins.end());
+            if (view == view_)
+                return;
+            view_ = std::move(view);
+        }
+    }
+
+    // Finds the inputs that reset the registers in view. They are active before
+    // the start and inactive after it. An input that only clears some of the
+    // registers can also be pulsed during a transfer, so it stays free.
+    void findResets() {
+        resets_ = Bdd(effort_, MaxNodes);
+        reset_leaves_.clear();
+        reset_levels_.clear();
+        forced_off_.clear();
+        running_.clear();
+        by_name_.clear();
+        const auto selected = std::exchange(selects_, {});
+        late_.clear();
+        settled_.clear();
+        std::vector<Bit> controls;
+        for (const auto* word : {&payload_, &capture_, &view_})
+            for (const Bit bit : *word)
+                for (const Bit control : model_.clocking(bit).controls)
+                    if (!BitGraph::isConstant(control) && !contains(controls, control))
+                        controls.push_back(control);
+        const auto own = controls.size(); // the other ones only show more of the resets that have a name
+        std::ranges::copy_if(other_controls_, std::back_inserter(controls),
+                             [&](Bit control) { return !contains(controls, control); });
+
+        // By input: whether it can assert a control when it is low, and when it is high.
+        std::map<Bit, std::array<bool, 2>> asserts;
+        std::vector<Fn> functions;
+        for (size_t i = 0; i < controls.size(); ++i) {
+            const Fn f = functions.emplace_back(resetFunction(controls[i]));
+            for (const auto level : resets_.support(f)) {
+                const Bit leaf = reset_leaves_[level];
+                if (!isInput(leaf) || (i >= own && (!isNamed(leaf) || asserts.contains(leaf))))
+                    continue;
+                Fn at[2];
+                for (const bool value : {false, true}) {
+                    std::vector<Fn> by(reset_leaves_.size(), None);
+                    by[level] = Fn(value);
+                    at[value] = resets_.compose(f, by);
+                }
+                const bool low = resets_.both(at[0], at[1] ^ 1) != False;
+                const bool high = resets_.both(at[1], at[0] ^ 1) != False;
+                if (!low || !high)
+                    asserts[leaf][high] = true;
+                else if (i < own)
+                    selects_.insert(leaf); // selects a reset, as a test mode does
+            }
+        }
+        // While the design is in reset, all of its resets are active, and so are the controls that
+        // they assert. A pin that blocks resets keeps one level for good.
+        Held held;
+        auto add = [&](const std::vector<Bit>& pins, bool block = false) {
+            for (const Bit x : pins) {
+                running_[x] = asserts[x][block];
+                held[x >> 1] = asserts[x][1];
+            }
+            std::vector<Fn> idle, on;
+            for (const Bit leaf : reset_leaves_) {
+                const auto it = running_.find(leaf);
+                idle.push_back(it != running_.end() ? Fn(it->second) : None);
+                on.push_back(it != running_.end() ? Fn(held.at(leaf >> 1)) : None);
+            }
+            for (size_t i = 0; i < controls.size(); ++i) {
+                if (resets_.compose(functions[i], idle) == False)
+                    forced_off_.insert(controls[i]);
+                if (resets_.compose(functions[i], on) == True)
+                    held[controls[i] >> 1] = !(controls[i] & 1);
+            }
+        };
+        // Whether all that a pin does is to switch off controls that the resets assert, as a scan mode can.
+        auto blocks = [&](Bit pin) {
+            return std::ranges::all_of(controls | std::views::take(own), [&](Bit control) {
+                if (!contains(leavesOf(control), pin))
+                    return true;
+                Held in = held;
+                in[pin >> 1] = asserts[pin][0];
+                if (constantOf(control, in, {}) != false)
+                    return false;
+                in[pin >> 1] = asserts[pin][1];
+                Settled values;
+                settle(registersOf(control), in, values);
+                return constantOf(control, in, values.known) == true &&
+                       constantOf(control, {{pin >> 1, asserts[pin][1]}}, {}) != true;
+            });
+        };
+        holdTestPins(held);
+        for (const auto& [pin, value] : running_) {
+            asserts.erase(pin);
+            selects_.erase(pin);
+        }
+        std::vector<Bit> resets, others;
+        for (const auto& [input, levels] : asserts) {
+            if (isNamed(input) && levels[0] && levels[1])
+                throw GiveUp{"The asynchronous resets are never all inactive."};
+            if (levels[0] != levels[1])
+                (isNamed(input) ? resets : others).push_back(input);
+        }
+        add(resets);
+        std::vector<Bit> blocking;
+        std::ranges::copy_if(others, std::back_inserter(blocking), blocks);
+        add(blocking, true);
+        // Another pin is a reset if these leave a register to it, or if it drops the transfer as a whole.
+        std::erase_if(others,
+                      [&](Bit x) { return contains(blocking, x) || resetLevel(x, nullptr, held) != asserts[x][1]; });
+        add(others);
+        std::vector<Bit> synchronous;
+        for (const Bit bit : view_)
+            for (const Bit x : leavesOf(model_.ungated(bit)))
+                if (isInput(x) && !isFixed(x) && isNamed(x) && !contains(synchronous, x))
+                    synchronous.push_back(x);
+        if (!synchronous.empty()) {
+            Held cleared = held;
+            Settled defined;
+            for (const Bit x : synchronous)
+                if (const auto level = clearLevel(x); level && isNamed(x, *level))
+                    cleared[x >> 1] = *level;
+            settle(view_, cleared, defined);
+            for (const Bit x : synchronous)
+                if (const auto level = resetLevel(x, &defined); level && isNamed(x, *level)) {
+                    running_[x] = !*level;
+                    held[x >> 1] = *level;
+                    by_name_.insert(x);
+                }
+        }
+        if (std::ranges::all_of(running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; }))
+            held.clear(); // only test pins, which define no start
+        if (held != held_in_reset_ || selects_ != selected) {
+            held_in_reset_ = std::move(held);
+            starts_ = {};
+        }
+        settle(tracked_, held_in_reset_, starts_);
+    }
+
+    // A test pin that can open clock gates keeps the level that leaves them to their other enables.
+    void holdTestPins(Held& held) {
+        for (const auto* word : {&payload_, &capture_, &view_})
+            for (const Bit bit : *word)
+                for (const auto& [latch, open] : model_.clocking(bit).latches)
+                    for (const bool level : {false, true}) {
+                        Held off;
+                        for (const Bit x : leavesOf(open))
+                            if (isInput(x) && isTest(x))
+                                off[x >> 1] = level;
+                        if (off.empty() || constantOf(open, off, {}))
+                            continue;
+                        for (const auto& [node, value] : off)
+                            running_[node << 1] = held[node] = value;
+                        break;
+                    }
+    }
+
+    Fn resetFunction(Bit root) {
+        return functionOf(resets_, root, [&](Bit x) {
+            const auto [it, added] = reset_levels_.try_emplace(x, uint32_t(reset_leaves_.size()));
+            if (added)
+                reset_leaves_.push_back(x);
+            return resets_.variable(it->second);
+        });
+    }
+
+    // The declared value of a register, or the one that an asynchronous control gives it at once.
+    // With `zero`, the registers that drive the control are 0 if nothing defines them.
+    std::optional<bool> atPowerUp(Bit leaf, bool zero = false) {
+        if (isInput(leaf)) // a pin that selects a reset is a state as well
+            return std::nullopt;
+        for (const Bit control : model_.clocking(leaf).controls) {
+            std::unordered_map<Bit, bool> known;
+            for (const Bit x : leavesOf(control))
+                if (isRegister(x) && model_.clocking(x).controls.empty())
+                    if (const auto value = model_.initial(x); value || zero)
+                        known[x] = value.value_or(false);
+            if (constantOf(control, {}, known) == true)
+                return constantOf(model_.next(leaf), {}, known);
+        }
+        return model_.initial(leaf);
+    }
+
+    std::optional<bool> startOf(Bit leaf) {
+        // Without any reset the design starts at power-up, before anything settles.
+        if (held_in_reset_.empty())
+            return atPowerUp(leaf);
+        const auto it = starts_.known.find(leaf);
+        return it != starts_.known.end() ? std::optional(it->second) : std::nullopt;
+    }
+
+    // Whether the resets give a register its value at once, without a clock edge.
+    bool isReset(Bit leaf) {
+        return isActive(leaf, held_in_reset_, {}) && constantOf(model_.next(leaf), held_in_reset_, {});
+    }
+
+    // Records what the outcome of the current round depends on.
+    void noteAssumptions() {
+        for (const auto& [input, value] : running_) {
+            const auto in_reset = held_in_reset_.find(input >> 1);
+            const bool blocks = in_reset == held_in_reset_.end() || in_reset->second == value;
+            addName(blocks                     ? chosen_[2 + value]
+                    : by_name_.contains(input) ? named_resets_
+                                               : resets_off_,
+                    bitName(input));
+            if (!isNamed(input, !value) && !isTest(input))
+                addName(isNamed(input) ? opposite_resets_ : unnamed_resets_, bitName(input));
+        }
+        for (const auto& v : variables_) {
+            if (v.kind == Kind::State && isInput(v.leaf))
+                addName(kept_, bitName(v.leaf));
+            if (v.kind != Kind::State || !startOf(v.leaf))
+                continue;
+            if (held_in_reset_.empty())
+                initial_values_ = true;
+            else if (!isReset(v.leaf))
+                addName(settling_, nameOf(v.leaf));
+        }
+    }
+    // The same for what the trace needs of the start.
+    void noteStarts() {
+        for (const auto& [leaf, value, settled] : needed_)
+            if (settled)
+                addName(settling_, nameOf(leaf));
+            else if (held_in_reset_.empty() && atPowerUp(leaf))
+                initial_values_ = true;
+            else
+                addName(chosen_[2 * isInput(leaf) + value], bitName(leaf));
+    }
+    // What the outcome needs of pins that no name or declaration makes a reset at the level at which they act.
+    std::string inactivePins(const std::string& what) const {
+        std::string out;
+        if (!unnamed_resets_.empty())
+            out += " The " + what + " assumes that " + list(unnamed_resets_) +
+                   (unnamed_resets_.size() == 1 ? ", which is not named or declared as a reset, stays inactive."
+                                                : ", which are not named or declared as resets, stay inactive.");
+        if (!opposite_resets_.empty())
+            out += " The " + what + " assumes that " + list(opposite_resets_) +
+                   (opposite_resets_.size() == 1
+                        ? ", which is named or declared as a reset at the other level, stays inactive."
+                        : ", which are named or declared as resets at the other level, stay inactive.");
+        return out;
+    }
+    std::vector<std::string> assumptions() const {
+        std::vector<std::string> out;
+        if (resets_off_.size() == 1)
+            out.push_back(resets_off_[0] + " stays inactive after the start.");
+        if (resets_off_.size() > 1)
+            out.push_back(list(resets_off_) + " stay inactive after the start, and none of them is asserted alone.");
+        if (named_resets_.size() == 1)
+            out.push_back(named_resets_[0] + " is a synchronous reset and stays inactive after the start.");
+        if (named_resets_.size() > 1)
+            out.push_back(list(named_resets_) + " are synchronous resets and stay inactive after the start.");
+        if (!settling_.empty())
+            out.push_back("The reset lasts until " + list(settling_, 4) + " settle" +
+                          (settling_.size() == 1 ? "s" : "") + ".");
+        if (initial_values_)
+            out.push_back("The registers start at their declared initial values.");
+        if (!kept_.empty())
+            out.push_back(list(kept_) + (kept_.size() == 1 ? " selects a reset and does" : " select a reset and do") +
+                          " not change.");
+        for (size_t i = 0; i < chosen_.size(); ++i)
+            if (const auto& names = chosen_[i]; !names.empty())
+                out.push_back(list(names) + (i < 2 ? " start" : " stay") + (names.size() == 1 ? "s" : "") + " at " +
+                              std::to_string(i % 2) + ".");
+        return out;
+    }
+
+    // ── Functions of one clock step ──
+
+    Fn variable(const Variable& v) {
+        const auto [it, added] = levels_.try_emplace(v, uint32_t(variables_.size()));
+        if (added) {
+            if (variables_.size() >= MaxVariables)
+                throw GiveUp{TooManyStates};
+            variables_.push_back(v);
+        }
+        return bdd_->variable(it->second);
+    }
+
+    // The value of a leaf for one reader. Sets `own` when no other register may share it.
+    Fn leafValue(Bit leaf, View& view, bool& own) {
+        const bool after = view.step != 0;
+        // The latch of a clock gate samples the payload apart from the flop behind it.
+        const auto probe = [&] {
+            own = true;
+            return variable({Kind::Probe, leaf, isRegister(view.reader) || in_time_ ? 0 : view.reader});
+        };
+        if (isInput(leaf)) {
+            if (const auto it = running_.find(leaf); it != running_.end())
+                return Fn(it->second);
+            if (selects_.contains(leaf))
+                return variable({Kind::State, leaf});
+            return variable({isClock(leaf) ? Kind::Unknown : Kind::Input, leaf, 0, after});
+        }
+        if (isRegister(leaf)) {
+            if (view.probe && contains(*view.probe, leaf))
+                return probe();
+            if (after) {
+                own = true;
+                if (leaf == view.reader && view.self != None)
+                    return view.self;
+                return isTracked(leaf) ? stateAfter(leaf, view.step)
+                                       : variable({Kind::Register, leaf, isSettled(leaf) ? 0 : view.reader, true});
+            }
+            if (view.before) {
+                own = true;
+                return currentOf(leaf);
+            }
+            // The registers of a clock agree on a value only if it is settled and changes with that clock.
+            const bool late = canTrack(leaf) && changesLate(leaf) && isTracked(leaf); // any register can show a reset
+            own = !canTrack(leaf) || clockOf(leaf) != view.clock || late || !(isTracked(leaf) || isSettled(leaf));
+            if (!own || leaf == view.reader || (late && in_time_))
+                return currentOf(leaf);
+            if (!isTracked(leaf))
+                return variable({Kind::Register, leaf, view.reader});
+            const Fn fresh = variable({Kind::Fresh, leaf, view.clock});
+            const Fn choice = variable({Kind::Choice, leaf, view.reader});
+            return bdd_->ite(fresh, choice, currentOf(leaf));
+        }
+        if (view.probe && mayRead(leaf, *view.probe))
+            return probe();
+        const auto& from = sourcesOf(leaf);
+        effort_.spend(from.registers.size());
+        const bool local = !after && !from.unknown && std::ranges::all_of(from.registers, [&](Bit r) {
+            return canTrack(r) && clockOf(r) == view.clock && isSettled(r);
+        });
+        own = !local;
+        return variable({Kind::Unknown, leaf, local ? 0 : view.reader, after});
+    }
+
+    Fn valueOf(Bit root, View& view) {
+        auto& shared = view.step || view.probe || view.apart || view.before ? view.memo : shared_[view.clock];
+        auto find = [&](Bit x) -> const Fn* {
+            if (const auto it = view.memo.find(x >> 1); it != view.memo.end())
+                return &it->second;
+            const auto it = shared.find(x >> 1);
+            return it == shared.end() ? nullptr : &it->second;
+        };
+        auto get = [&](Bit x) { return *find(x) ^ (x & 1); };
+        // Operands in order, so that the bits of words that are compared or added sit together.
+        std::vector<Bit> stack{root};
+        while (!stack.empty()) {
+            const Bit x = stack.back();
+            if (find(x)) {
+                stack.pop_back();
+                continue;
+            }
+            const auto n = g_.node(x);
+            bool own = false;
+            Fn out = False;
+            if (BitGraph::isLeaf(n)) {
+                out = leafValue(x & ~Bit(1), view, own);
+            } else if (n.kind != BitGraph::Kind::Constant) {
+                const auto height = stack.size();
+                for (const Bit operand : {n.c, n.b, n.a})
+                    if (!find(operand))
+                        stack.push_back(operand);
+                if (stack.size() > height)
+                    continue;
+                for (const Bit operand : {n.a, n.b, n.c})
+                    own |= view.memo.contains(operand >> 1);
+                out = n.kind == BitGraph::Kind::And   ? bdd_->both(get(n.a), get(n.b))
+                      : n.kind == BitGraph::Kind::Xor ? bdd_->differ(get(n.a), get(n.b))
+                                                      : bdd_->ite(get(n.a), get(n.b), get(n.c));
+            }
+            (own ? view.memo : shared).emplace(x >> 1, out);
+            stack.pop_back();
+        }
+        return get(root);
+    }
+
+    Fn currentOf(Bit leaf) { return variable({isTracked(leaf) ? Kind::State : Kind::Register, leaf}); }
+
+    // What a register loads at an edge of its clock.
+    Fn loadOf(Bit leaf) {
+        if (const auto it = loads_.find(leaf); it != loads_.end())
+            return it->second;
+        View view{leaf, clockOf(leaf)};
+        Fn out = valueOf(model_.ungated(leaf), view);
+        std::vector<Fn> by;
+        // A first stage on an input pin samples it on its own. Inputs that go
+        // through logic are taken as synchronous, and agree for all readers.
+        if (const auto pin = sampledPin(leaf); pin && !running_.contains(*pin) && !passesLogic(*pin, clockOf(leaf))) {
+            Fn own = variable({Kind::Input, *pin, leaf});
+            const Fn shared = variable({Kind::Input, *pin});
+            if (in_time_ && std::ranges::any_of(tracked_, [&](Bit x) { return drivesControl(*pin, x); }))
+                own = bdd_->ite(bdd_->differ(shared, variable({Kind::Input, *pin, 0, true})), own, shared);
+            by.resize(variables_.size(), None);
+            by[bdd_->level(shared)] = own;
+            out = bdd_->compose(out, by);
+        }
+        out = gated(leaf, out, view, by);
+        loaded_.push_back(leaf);
+        loads_.emplace(leaf, out);
+        return out;
+    }
+    // What a register holds after a clock edge that would load `out` if its clock gates are open. One latch
+    // reads what opens a gate, for all the registers behind it. `own` replaces the values of the pins that this
+    // register samples on its own.
+    Fn gated(Bit leaf, Fn out, View& view, const std::vector<Fn>& own = {}) {
+        const auto& clocking = model_.clocking(leaf);
+        if (clocking.latches.empty())
+            return out;
+        Fn ticks = True;
+        for (const auto& [latch, open] : clocking.latches) {
+            View by{latch, view.clock};
+            by.probe = view.probe;
+            ticks = bdd_->both(ticks, valueOf(open, by));
+        }
+        for (const Bit control : clocking.controls) {
+            const Fn active = valueOf(control, view);
+            ticks = bdd_->either(ticks, own.empty() ? active : bdd_->compose(active, own));
+        }
+        return bdd_->ite(ticks, out, currentOf(leaf));
+    }
+    // The input pin that a register copies. What its resets add is not logic on the way: inputs that
+    // stay inactive, registers behind its asynchronous controls, those that only synchronize a reset,
+    // and its own value if a reset leaves that alone. Nor is its clock gate, unless the pin opens that
+    // as well.
+    std::optional<Bit> sampledPin(Bit r) {
+        const Bit next = model_.ungated(r);
+        std::optional<Bit> pin;
+        std::vector<Bit> resets;
+        if (isInput(next))
+            pin = next & ~Bit(1);
+        else
+            for (const Bit x : leavesOf(next)) {
+                if (isFixed(x) || (isRegister(x) && drivesControl(x, r)))
+                    continue;
+                if (x == r || (pinsOf(x) && std::ranges::all_of(*pinsOf(x), [&](Bit p) { return isFixed(p); }))) {
+                    resets.push_back(x);
+                    continue;
+                }
+                if (pin || !isInput(x))
+                    return std::nullopt;
+                pin = x;
+            }
+        if (!pin || contains(leavesOf(model_.clocking(r).gate), *pin))
+            return std::nullopt;
+        if (!resets.empty()) {
+            Held held;
+            for (const auto& [x, level] : running_)
+                held[x >> 1] = level;
+            Settled values;
+            settle(resets, held, values);
+            values.known.erase(r);
+            for (const Bit c : model_.clocking(r).controls)
+                if (!BitGraph::isConstant(c))
+                    held[c >> 1] = c & 1;
+            std::optional<bool> copies[2];
+            for (const bool level : {false, true}) {
+                held[*pin >> 1] = level;
+                copies[level] = constantOf(next, held, values.known);
+            }
+            if (!copies[0] || !copies[1] || *copies[0] == *copies[1])
+                return std::nullopt;
+        }
+        return pin;
+    }
+    // Whether logic of a register in view reads a pin at the edges of a clock, as data or to open its clock gate.
+    bool passesLogic(Bit pin, Bit clock) {
+        if (!logic_pins_) {
+            logic_pins_.emplace();
+            for (const auto* word : {&tracked_, &payload_, &readers_})
+                for (const Bit r : *word)
+                    for (const Bit root : {model_.ungated(r), model_.clocking(r).gate})
+                        for (const Bit x : leavesOf(root))
+                            if (isInput(x) && !drivesControl(x, r) && sampledPin(r) != x)
+                                logic_pins_->emplace(x, clockOf(r));
+        }
+        return logic_pins_->contains({pin, clock});
+    }
+    // Whether an input keeps one value while the design runs.
+    bool isFixed(Bit x) const { return running_.contains(x) || selects_.contains(x); }
+    bool drivesControl(Bit x, Bit r) {
+        return std::ranges::any_of(model_.clocking(r).controls, [&](Bit c) { return contains(leavesOf(c), x); });
+    }
+
+    bool isLive(Bit control) const { return !BitGraph::isConstant(control) && !forced_off_.contains(control); }
+    bool hasLiveControl(Bit leaf) {
+        return std::ranges::any_of(model_.clocking(leaf).controls, [&](Bit c) { return isLive(c); });
+    }
+
+    // The value of a register after a tick of `clock`, with its asynchronous controls.
+    Fn stateAfter(Bit leaf, Bit clock) {
+        const auto [it, added] = after_.try_emplace({leaf, clock}, None);
+        if (!added) {
+            if (it->second == None)
+                throw GiveUp{"Asynchronous controls depend on each other."};
+            return it->second;
+        }
+        const Fn out = controlled(leaf, stateAt(leaf, clock), clock);
+        after_[{leaf, clock}] = out;
+        return out;
+    }
+    // The value of a register at a tick of `clock`: what it loads, or for another clock what the inputs
+    // have made of it. They have their values since before the edge, and set or clear a register at once.
+    Fn stateAt(Bit leaf, Bit clock) {
+        if (clockOf(leaf) == clock)
+            return loadOf(leaf);
+        return clock != NoClock && changesWithPin(leaf) ? controlled(leaf, currentOf(leaf), 0) : currentOf(leaf);
+    }
+    // What the asynchronous controls of a register make of a value, before an edge or after the one in `step`.
+    Fn controlled(Bit leaf, Fn out, Bit step) {
+        for (const Bit control : model_.clocking(leaf).controls) {
+            if (forced_off_.contains(control))
+                continue;
+            // A register with such a control of its own can pulse between two clock edges.
+            for (const Bit x : leavesOf(control))
+                if (isTracked(x) && hasLiveControl(x))
+                    throw GiveUp{"Asynchronous controls depend on each other."};
+            View view{leaf, clockOf(leaf), step};
+            view.before = step == 0;
+            const Fn active = valueOf(control, view);
+            if (active == False)
+                continue;
+            view.self = out;
+            // Mostly a constant, and then nothing else that the register reads matters.
+            const auto value = constantOf(model_.ungated(leaf), {{control >> 1, !(control & 1)}}, {});
+            out = bdd_->ite(active, value ? Fn(*value) : valueOf(model_.ungated(leaf), view), out);
+        }
+        return out;
+    }
+
+    // Whether the branch of an asynchronous control replaces the value of a capturing register.
+    Fn overrides(Bit bit, Bit control) {
+        if (constantOf(model_.ungated(bit), {{control >> 1, !(control & 1)}}, {}))
+            return True;
+        Word word = payload_;
+        word.push_back(bit);
+        View branch{bit, to_, to_};
+        branch.probe = &word;
+        branch.memo.emplace(control >> 1, Fn(!(control & 1)));
+        const Fn out = valueOf(model_.ungated(bit), branch);
+        for (const auto level : bdd_->support(out))
+            if (const auto v = variables_[level]; v.kind == Kind::Probe && v.leaf != bit)
+                throw GiveUp{nameOf(bit) + " loads " + nameOf(payload_[0]) + " without a clock edge."};
+        const auto probes = levelsOf([](const Variable& v) { return v.kind == Kind::Probe; });
+        return bdd_->both(bdd_->exists(out, probes), bdd_->exists(out ^ 1, probes)) ^ 1;
+    }
+
+    // Whether a payload bit changes at a tick of `clock`, and for the receiver after the edge.
+    Fn changeAt(Bit clock) {
+        std::vector<Fn> changes;
+        for (const Bit bit : payload_)
+            changes.push_back(
+                bdd_->differ(stateAfter(bit, clock), clock == to_ ? stateAt(bit, clock) : currentOf(bit)));
+        // The last variables first: the other way, each bit copies the result for the ones before it.
+        Fn out = False;
+        for (; !changes.empty(); changes.pop_back())
+            out = bdd_->either(changes.back(), out);
+        return out;
+    }
+
+    Fn after(const Variable& v, Bit clock) {
+        if (v.kind == Kind::State)
+            return isInput(v.leaf) ? variable(v) : stateAfter(v.leaf, clock);
+        if (v.kind == Kind::Dirty)
+            return clock == to_ ? changeAt(clock) : bdd_->either(variable(v), changeAt(clock));
+        // What a register has at the reader's own edge is in time for the next one, unlike what an
+        // asynchronous control does to it later.
+        const Fn change =
+            bdd_->differ(stateAfter(v.leaf, clock), clock == v.by ? stateAt(v.leaf, clock) : currentOf(v.leaf));
+        // Only the last change before the reader's own edge can be too close to it.
+        const bool restart = clock == v.by || (clock == clockOf(v.leaf) && !changesLate(v.leaf));
+        return restart ? change : bdd_->either(variable(v), change);
+    }
+
+    // The levels of the variables of some kinds, as a set to quantify.
+    template <typename F> std::vector<bool> levelsOf(F&& f) const {
+        std::vector<bool> out;
+        for (const auto& v : variables_)
+            out.push_back(f(v));
+        return out;
+    }
+
+    // What decides the next value of a register: its data, its controls and what opens its clock gates. The
+    // latch of a gate samples on its own, so a read counts even if the gate and the data cancel it out.
+    std::vector<Bit> inputsOf(Bit leaf) {
+        const auto& clocking = model_.clocking(leaf);
+        auto out = clocking.controls;
+        out.push_back(model_.ungated(leaf));
+        for (const auto& [latch, open] : clocking.latches)
+            out.push_back(open);
+        return out;
+    }
+
+    // The registers of the query, and of the payload the bits that the capture can depend on.
+    Transfer connected() {
+        Transfer out;
+        std::vector<Bit> opaque;
+        std::unordered_set<Bit> read;
+        for (const auto* word : {&query_.payload, &query_.capture})
+            for (const Bit bit : *word) {
+                if (isRegister(bit))
+                    (word == &query_.payload ? out.payload : out.capture).push_back(bit);
+                else if (word == &query_.capture && isOpaque(bit))
+                    throw GiveUp{nameOf(bit) + " is not a register that is modelled: " + g_.leafOf(bit).what + "."};
+            }
+        for (const Bit bit : out.capture)
+            for (const Bit control : model_.clocking(bit).controls)
+                for (const Bit x : leavesOf(control))
+                    if (mayRead(x, out.payload))
+                        throw GiveUp{nameOf(x) + " reaches an asynchronous control of " + nameOf(bit) + "."};
+        for (const Bit bit : out.capture)
+            for (const Bit input : inputsOf(bit))
+                for (const Bit x : leavesOf(input))
+                    if (isRegister(x))
+                        read.insert(x);
+                    else if (!isInput(x) && !contains(opaque, x))
+                        opaque.push_back(x);
+        // Other logic without a model can read a payload bit that has none, too.
+        const bool hidden = std::ranges::any_of(opaque, [&](Bit x) {
+            return g_.leafOf(x).what != std::string_view(BitModel::Shared) && sourcesOf(x).unknown;
+        });
+        for (const Bit bit : query_.payload)
+            if (isOpaque(bit) && (hidden || contains(opaque, bit)))
+                throw GiveUp{nameOf(bit) + " is not a register that is modelled: " + g_.leafOf(bit).what + "."};
+        std::erase_if(out.payload, [&](Bit bit) {
+            return !read.contains(bit) && std::ranges::none_of(opaque, [&](Bit x) { return mayRead(x, {bit}); });
+        });
+        return out;
+    }
+
+    // Whether the capture does not read the payload at all, but another element of its array.
+    bool isUnread(const Transfer& transfer) {
+        return transfer.payload.empty() && !transfer.capture.empty() &&
+               std::ranges::none_of(transfer.capture, [&](Bit x) {
+                   return !canTrack(x) || mayRead(model_.clocking(x).edge, query_.payload);
+               });
+    }
+
+    void begin(const Transfer& transfer) {
+        payload_ = word_ = transfer.payload;
+        capture_ = transfer.capture;
+        if (word_.empty() || capture_.empty())
+            throw GiveUp{"No path from the payload to the capturing register is modelled."};
+        for (const auto* word : {&word_, &capture_})
+            for (const Bit bit : *word) {
+                if (const auto* problem = problemOf(bit))
+                    throw GiveUp{nameOf(bit) + " has " + problem + "."};
+                if (clockOf(bit) != clockOf((*word)[0]))
+                    throw GiveUp{nameOf(bit) + " has bits on several clocks."};
+            }
+        from_ = clockOf(word_[0]);
+        to_ = clockOf(capture_[0]);
+        if (from_ == to_)
+            throw GiveUp{"Both registers use the same clock."};
+    }
+
+    // Builds the functions of every clock step for the registers tracked so far.
+    void build() {
+        readResets();
+        // Whether the payload has not changed right before the start.
+        auto starts = starts_;
+        payload_settled_ = std::ranges::all_of(payload_, [&](Bit bit) {
+            if (held_in_reset_.empty())
+                return startOf(bit) || constantOf(model_.ungated(bit), {}, {});
+            settle({bit}, held_in_reset_, starts);
+            return starts.known.contains(bit);
+        });
+        bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
+        variables_.clear();
+        levels_.clear();
+        shared_.clear();
+        loads_.clear();
+        loaded_.clear();
+        logic_pins_.reset();
+        after_.clear();
+        clocks_ = {from_, to_};
+        // A register on an edge of the reset itself keeps its value after the start.
+        for (const Bit bit : {payload_[0], capture_[0]})
+            if (isFixed(clockOf(bit) & ~Bit(1)))
+                throw GiveUp{nameOf(bit) + " only changes at an edge of " + nameOf(clockOf(bit)) +
+                             ", which keeps its level after the start." + inactivePins("search")};
+        for (const Bit bit : tracked_)
+            if (!contains(clocks_, clockOf(bit)) && !isFixed(clockOf(bit) & ~Bit(1)))
+                clocks_.push_back(clockOf(bit));
+        // The steps have inputs at an edge and after it. Before the first one an input can act as well.
+        if (std::ranges::any_of(tracked_, [&](Bit bit) { return changesWithPin(bit); }))
+            clocks_.push_back(NoClock);
+
+        // The capturing register depends on the payload at this edge.
+        captures_.clear();
+        hidden_ = 0;
+        may_capture_ = must_capture_ = False;
+        for (const Bit bit : readers_) {
+            View view{bit, to_};
+            view.probe = &payload_;
+            const Fn f = gated(bit, valueOf(model_.ungated(bit), view), view);
+            const auto probes = levelsOf([](const Variable& v) { return v.kind == Kind::Probe; });
+            Fn depends = bdd_->both(bdd_->exists(f, probes), bdd_->exists(f ^ 1, probes));
+            // An asynchronous control that is active after the edge overrides what the register captures.
+            View over{bit, to_, to_};
+            for (const Bit control : model_.clocking(bit).controls)
+                if (isLive(control))
+                    depends = bdd_->both(depends, bdd_->both(valueOf(control, over), overrides(bit, control)) ^ 1);
+            if (depends == False)
+                continue;
+            captured_ = bit;
+            may_capture_ = bdd_->either(may_capture_, depends);
+            const auto support = bdd_->support(f);
+            const auto hidden = std::ranges::find_if(support, [&](uint32_t level) {
+                return variables_[level].kind == Kind::Probe && !isRegister(variables_[level].leaf);
+            });
+            if (hidden != support.end())
+                hidden_ = variables_[*hidden].leaf;
+            captures_.push_back({bit, f, hidden == support.end() ? depends : False});
+            must_capture_ = bdd_->either(must_capture_, captures_.back().when);
+        }
+        steps_.assign(clocks_.size(), {});
+        const Fn dirty = variable({Kind::Dirty});
+        // Reading a state variable can add others, up to the end of the list.
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            for (size_t c = 0; c < clocks_.size(); ++c) {
+                const auto v = variables_[level];
+                steps_[c].push_back(isState(v) ? after(v, clocks_[c]) : None);
+            }
+        may_ = bdd_->both(dirty, may_capture_);
+        must_ = bdd_->both(dirty, must_capture_);
+    }
+
+    // The controls that only read pins that keep their level, so that they set or clear a register from the
+    // start on, with the constant that it gets.
+    std::vector<std::pair<Bit, bool>> fixedControls(Bit leaf) {
+        std::vector<std::pair<Bit, bool>> out;
+        for (const Bit control : model_.clocking(leaf).controls)
+            if (isLive(control) && std::ranges::all_of(leavesOf(control), [&](Bit x) { return isFixed(x); }))
+                if (const auto held = constantOf(model_.ungated(leaf), {{control >> 1, !(control & 1)}}, {}))
+                    out.emplace_back(control, *held);
+        return out;
+    }
+
+    // The states at the start. Registers that nothing defines are free, or 0 when `zero`.
+    Fn start(bool zero) {
+        Fn out = True;
+        for (uint32_t level = 0; level < variables_.size(); ++level) {
+            const auto v = variables_[level];
+            if (!isState(v) || isInput(v.leaf))
+                continue;
+            std::optional<bool> value;
+            if (v.kind == Kind::State)
+                value = startOf(v.leaf);
+            else if (v.kind == Kind::Dirty ? payload_settled_ : startOf(v.leaf).has_value())
+                value = false;
+            if (!value && zero)
+                value = v.kind == Kind::State && atPowerUp(v.leaf, true).value_or(false);
+            const Fn own = bdd_->variable(level);
+            Fn begin = value ? Fn(*value) : own;
+            if (v.kind == Kind::State && !startOf(v.leaf))
+                for (const auto& [control, held] : fixedControls(v.leaf)) {
+                    View view{v.leaf, clockOf(v.leaf)};
+                    begin = bdd_->ite(valueOf(control, view), Fn(held), begin);
+                }
+            out = bdd_->both(out, bdd_->differ(own, begin) ^ 1);
+        }
+        return out;
+    }
+
+    // ── Reachability ──
+
+    // Without the values that can follow the inputs: `f` holds for some of them, or for all (`must`).
+    Fn withoutLate(Fn f, bool must) {
+        const auto late = levelsOf(isLate);
+        return must ? bdd_->forall(f, late) : bdd_->exists(f, late);
+    }
+    // Then without the inputs, and without the registers that are not tracked.
+    Fn project(Fn f, bool must) {
+        const auto registers = levelsOf([](const Variable& v) { return v.kind == Kind::Register; });
+        const Fn given = bdd_->exists(f, levelsOf(isFree));
+        return must ? bdd_->forall(given, registers) : bdd_->exists(given, registers);
+    }
+
+    // By level, the variables that no step function of a level above it reads. With
+    // `must` only the hidden ones, as those follow the inputs.
+    std::vector<std::vector<bool>> droppable(const std::vector<Fn>& step, bool must) const {
+        std::vector<std::vector<bool>> out(step.size());
+        std::vector<bool> seen(variables_.size());
+        for (uint32_t level = 0; level < step.size(); ++level)
+            if (step[level] != None)
+                for (const auto x : bdd_->support(step[level]))
+                    if (!seen[x] && (must ? isLate(variables_[x]) : !isState(variables_[x]))) {
+                        seen[x] = true;
+                        out[level].resize(variables_.size());
+                        out[level][x] = true;
+                    }
+        return out;
+    }
+
+    // Collects in `rings` the states that reach `target` in at most 0, 1, 2, ...
+    // clock edges, until one of them is a start state. With `must` they do so
+    // whatever the hidden parts of the design hold.
+    bool reach(Fn target, Fn from, bool must, std::vector<Fn>& rings, size_t limit = MaxRings) {
+        rings = {project(withoutLate(target, must), must)};
+        std::vector<std::vector<std::vector<bool>>> gone;
+        for (const auto& step : steps_)
+            gone.push_back(droppable(step, must));
+        while (bdd_->both(rings.back(), from) == False) {
+            if (rings.size() >= limit) {
+                if (limit == MaxRings)
+                    throw GiveUp{"A transfer takes too many clock edges to search."};
+                return false;
+            }
+            const auto size = bdd_->size();
+            Fn next = False;
+            for (size_t c = 0; c < steps_.size(); ++c)
+                next = bdd_->either(next, withoutLate(bdd_->before(rings.back(), steps_[c], gone[c], must), must));
+            next = bdd_->either(rings.back(), project(next, must));
+            if (bdd_->size() > size + MaxGarbage)
+                next = bdd_->rewind(size, next);
+            if (next == rings.back())
+                return false;
+            rings.push_back(next);
+        }
+        return true;
+    }
+
+    // Whether no function reads a hidden value, so that what may happen does.
+    bool isExact() const {
+        const auto hides = [&](Fn f) {
+            return f != None && std::ranges::any_of(bdd_->support(f), [&](uint32_t level) {
+                       return !isState(variables_[level]) && !isFree(variables_[level]);
+                   });
+        };
+        return may_ == must_ && !hides(may_) &&
+               std::ranges::none_of(steps_, [&](const auto& step) { return std::ranges::any_of(step, hides); });
+    }
+
+    // What selects between the value that a register has and a new one, or its clock gate, or 0.
+    uint32_t loadSelectOf(Bit bit) {
+        std::vector<Bit> nodes{model_.ungated(bit)};
+        for (size_t i = 0; i < nodes.size() && nodes.size() < 64; ++i) {
+            const auto& n = g_.node(nodes[i]);
+            if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                continue;
+            if (n.b >> 1 == bit >> 1 || n.c >> 1 == bit >> 1)
+                return n.a >> 1;
+            if (n.a >> 1 == bit >> 1)
+                return n.b >> 1;
+            nodes.insert(nodes.end(), {n.a, n.b, n.c});
+        }
+        return model_.clocking(bit).gate >> 1;
+    }
+
+    // Whether the payload is held for a transfer. One bit that can change
+    // settles it, and one bit of the capture is enough to show it. After the
+    // first bit, the ones that are loaded together, such as an entry of a FIFO,
+    // are proven at once, or else in the largest parts that work.
+    Outcome decide(const Transfer& transfer) {
+        begin(transfer);
+        std::vector<Word> parts;
+        std::map<uint32_t, size_t> groups;
+        for (const Bit bit : transfer.payload) {
+            const auto select = parts.empty() ? None : loadSelectOf(bit);
+            const auto [it, added] = groups.try_emplace(select, parts.size());
+            if (added)
+                parts.emplace_back();
+            parts[it->second].push_back(bit);
+        }
+        std::ranges::reverse(parts);
+
+        bool used = false, start = false;
+        size_t most = transfer.payload.size(); // bits to try at once
+        std::optional<Word> known;             // the registers that decide the first bit mostly decide the others
+        const Word first{transfer.payload[0]};
+        readers_ = readersOf(first);
+        if (readers_.size() > 1) {
+            readers_.resize(1);
+            try {
+                if (solve(first, used) == Outcome::Changes) {
+                    every_edge_ = changesAtEveryEdge();
+                    return Outcome::Changes;
+                }
+                known = tracked_;
+            } catch (const GiveUp& e) {
+                if (e.final)
+                    throw;
+                trackOnly({});
+            }
+        }
+        while (!parts.empty()) {
+            const Word part = std::move(parts.back());
+            parts.pop_back();
+            if (known)
+                trackOnly(*known);
+            auto outcome = Outcome::Changes;
+            try {
+                if (part.size() <= most) {
+                    readers_ = readersOf(part);
+                    outcome = solve(part, used);
+                }
+            } catch (const GiveUp& e) {
+                if (e.final || part.size() == 1)
+                    throw;
+                most = part.size() / 2 + 1;
+            }
+            if (!known)
+                known = tracked_;
+            used |= outcome == Outcome::Held;
+            if (outcome == Outcome::Held || outcome == Outcome::Unused)
+                continue;
+            if (part.size() > 1) {
+                const auto half = part.begin() + ptrdiff_t(part.size() / 2);
+                parts.emplace_back(half, part.end());
+                parts.emplace_back(part.begin(), half);
+            } else if (outcome == Outcome::Changes) {
+                every_edge_ = changesAtEveryEdge();
+                return outcome;
+            } else {
+                start = true;
+            }
+        }
+        return start ? Outcome::StartDependent : used ? Outcome::Held : Outcome::Unused;
+    }
+
+    // The capturing registers that can depend on a part of the payload.
+    Word readersOf(const Word& part) {
+        const std::unordered_set<Bit> bits(part.begin(), part.end());
+        const auto reads = [&](Bit input) {
+            return std::ranges::any_of(leavesOf(input),
+                                       [&](Bit x) { return bits.contains(x) || (isOpaque(x) && mayRead(x, part)); });
+        };
+        Word out;
+        for (const Bit bit : capture_)
+            if (std::ranges::any_of(inputsOf(bit), reads))
+                out.push_back(bit);
+        return out;
+    }
+
+    // Whether no input can keep the word from changing at an edge of its clock.
+    bool changesAtEveryEdge() {
+        payload_ = word_;
+        in_time_ = false;
+        try {
+            build();
+            return changeAt(from_) == True;
+        } catch (const GiveUp&) {
+            return false;
+        }
+    }
+
+    void trackOnly(const Word& registers) {
+        tracked_ = registers;
+        tracked_set_ = {registers.begin(), registers.end()};
+    }
+
+    Outcome solve(const Word& payload, bool used) {
+        payload_ = payload;
+        in_time_ = false;
+        bool zero = false;
+        std::vector<Fn> rings, real;
+        while (true) { // until a verdict, or MaxTracked
+            build();
+            if (std::exchange(again_, false))
+                continue;
+            if (may_capture_ == True) {
+                if (hidden_ && must_capture_ != True)
+                    throw GiveUp{nameOf(captured_) + " reads the payload through " + partName(hidden_) + ".", true};
+                no_condition_ |= !nested_;
+                throw GiveUp{nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " + clockName(to_) +
+                                 " edge.",
+                             true};
+            }
+            const Fn from = start(zero);
+            if (!reach(may_, from, false, rings)) {
+                if (in_time_)
+                    throw GiveUp{doubt_};
+                if (zero)
+                    return Outcome::StartDependent;
+                checkSynchronizers();
+                if (std::exchange(again_, false))
+                    continue;
+                noteAssumptions();
+                // The receiver may take the value that the reset left in the payload.
+                const auto dirty = levelsOf([](const Variable& v) { return v.kind == Kind::Dirty; });
+                if (!held_in_reset_.empty() && bdd_->both(rings.back(), bdd_->exists(from, dirty)) != False)
+                    for (const Bit bit : payload_)
+                        if (!isReset(bit))
+                            addName(settling_, nameOf(bit));
+                return used || exercised(from) ? Outcome::Held : Outcome::Unused;
+            }
+            const bool exact = isExact(); // then the second search would repeat the first
+            if (exact)
+                real = rings;
+            if (exact || reach(must_, from, true, real, rings.size())) {
+                const Fn known = start(true);
+                if (bdd_->both(real.back(), known) == False) {
+                    nameStarts(bdd_->both(real.back(), from));
+                    zero = true;
+                    continue;
+                }
+                if (payload.size() == 1 && !nested_) {
+                    if (readsApart() && !isTracked(payload[0])) { // then the trace needs its value
+                        tracked_.push_back(payload[0]);
+                        tracked_set_.insert(payload[0]);
+                        continue;
+                    }
+                    resets_off_.clear();
+                    named_resets_.clear();
+                    settling_.clear();
+                    kept_.clear();
+                    chosen_ = {};
+                    initial_values_ = false;
+                    noteAssumptions();
+                    kept_.clear(); // the trace has a value for each
+                    const auto left = effort_;
+                    writeTrace(real, known);
+                    noteStarts();
+                    effort_ = left; // what follows does not depend on the length of the trace
+                    if (!doubt_.empty() && !std::exchange(in_time_, true))
+                        continue;
+                    checkClocks();
+                }
+                return Outcome::Changes;
+            }
+            refine(rings, real, from);
+        }
+    }
+
+    // A proof says nothing when no transfer happens for any part of the payload.
+    bool exercised(Fn from) {
+        std::vector<Fn> rings;
+        if (!reach(may_capture_, from, false, rings)) {
+            unused_ = "No capture of " + nameOf(payload_[0]) + " is reachable from the start.";
+            return false;
+        }
+        Fn changes = False;
+        for (const Bit clock : clocks_)
+            changes = bdd_->either(changes, changeAt(clock));
+        if (!reach(changes, from, false, rings)) {
+            unused_ = nameOf(payload_[0]) + " never changes after the start.";
+            return false;
+        }
+        return true;
+    }
+
+    // ── Paths ──
+
+    // A value for every state variable, as constants to compose with.
+    std::vector<Fn> pickState(Fn f) const {
+        auto out = pickValues(f);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (isState(variables_[level]) && out[level] == None)
+                out[level] = False;
+        return out;
+    }
+    std::vector<Fn> pickValues(Fn f) const {
+        std::vector<Fn> out(variables_.size(), None);
+        for (const auto& [level, value] : bdd_->shortest(f))
+            out[level] = Fn(value);
+        return out;
+    }
+
+    std::vector<Fn> valuesOf(const std::vector<Fn>& state, const std::vector<Fn>& picked, std::vector<Fn> rest) const {
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (state[level] != None)
+                rest[level] = state[level];
+            else if (picked[level] != None)
+                rest[level] = picked[level];
+        return rest;
+    }
+    // The state after a step whose other variables have the values `picked`, or else those of `rest`.
+    std::vector<Fn> advance(const std::vector<Fn>& state, const std::vector<Fn>& step, const std::vector<Fn>& picked,
+                            const std::vector<Fn>& rest) {
+        const auto all = valuesOf(state, picked, rest);
+        std::vector<Fn> out(variables_.size(), None);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (state[level] != None)
+                out[level] = bdd_->compose(step[level], all);
+        return out;
+    }
+    // What a step from one state must choose to get into `target`.
+    Fn stepInto(Fn target, const std::vector<Fn>& state, const std::vector<Fn>& step) {
+        std::vector<Fn> next(step.size(), None);
+        for (uint32_t level = 0; level < step.size(); ++level)
+            if (step[level] != None)
+                next[level] = bdd_->compose(step[level], state);
+        return bdd_->compose(target, next);
+    }
+
+    // `rings` holds the states that may reach the target and `real` the ones
+    // that do for every hidden value. Follows a path through states that are
+    // only in the first, and tracks the registers that decide one of its steps:
+    // the step with the fewest, as controls are fewer than the bits of a word.
+    void refine(const std::vector<Fn>& rings, const std::vector<Fn>& real, Fn from) {
+        const auto free = levelsOf(isFree);
+        auto state = pickState(bdd_->both(rings.back(), from));
+        std::vector<Fn> needs; // by step: the hidden values that allow it
+        for (size_t k = rings.size() - 1;; --k) {
+            if (k == 0) {
+                needs.push_back(bdd_->exists(bdd_->compose(may_, state), free));
+                break;
+            }
+            const Fn sure = real[std::min(k, real.size()) - 1];
+            Fn need = False, safe = False;
+            std::vector<Fn> doubtful;
+            for (const auto& step : steps_) {
+                const Fn any = stepInto(rings[k - 1], state, step), good = stepInto(sure, state, step);
+                need = bdd_->either(need, bdd_->exists(any, free));
+                safe = bdd_->either(safe, bdd_->exists(withoutLate(good, true), free));
+                doubtful.push_back(bdd_->both(any, good ^ 1));
+            }
+            needs.push_back(need);
+            size_t c = 0;
+            Fn picked = False;
+            for (; c < steps_.size() && picked == False; ++c)
+                picked = bdd_->both(doubtful[c], safe ^ 1);
+            if (picked == False)
+                break;
+            state = advance(state, steps_[c - 1], pickValues(picked), std::vector<Fn>(variables_.size(), False));
+        }
+        std::string obstacle;
+        std::vector<Bit> fewest;
+        for (; !needs.empty(); needs.pop_back()) {
+            const Fn need = needs.back();
+            if (need == True)
+                continue;
+            // All the registers that decide the step if they are few, else enough to refute it.
+            auto levels = bdd_->support(need);
+            if (levels.size() > 8) {
+                levels.clear();
+                for (const auto& [level, value] : bdd_->shortest(need ^ 1))
+                    levels.insert(level);
+            }
+            std::vector<Bit> deciding;
+            for (const auto level : levels) {
+                const auto v = variables_[level];
+                if (v.kind != Kind::Register || !canTrack(v.leaf)) {
+                    if (obstacle.empty())
+                        obstacle = v.kind == Kind::Register ? nameOf(v.leaf) + " has " + problemOf(v.leaf)
+                                                            : "The transfer depends on " + partName(v.leaf);
+                } else if (!contains(deciding, v.leaf)) {
+                    deciding.push_back(v.leaf);
+                }
+            }
+            if (!deciding.empty() && (fewest.empty() || deciding.size() < fewest.size()))
+                fewest = std::move(deciding);
+        }
+        if (!fewest.empty()) {
+            tracked_.insert(tracked_.end(), fewest.begin(), fewest.end());
+            tracked_set_.insert(fewest.begin(), fewest.end());
+            if (tracked_.size() > MaxTracked)
+                throw GiveUp{"The transfer depends on more than " + std::to_string(MaxTracked) + " register bits."};
+            return;
+        }
+        if (obstacle.empty() && hidden_)
+            obstacle = nameOf(captured_) + " reads the payload through " + partName(hidden_);
+        for (const auto& v : variables_)
+            if (obstacle.empty() && v.kind == Kind::Unknown)
+                obstacle = "The transfer depends on " + partName(v.leaf);
+        throw GiveUp{obstacle.empty() ? "The search did not converge." : obstacle + "."};
+    }
+
+    void nameStarts(Fn states) {
+        start_names_.clear();
+        for (const auto& [level, value] : bdd_->shortest(states))
+            if (const auto& v = variables_[level]; v.kind == Kind::State && isRegister(v.leaf) && !startOf(v.leaf))
+                addName(start_names_, bitName(v.leaf));
+        if (start_names_.empty())
+            start_names_.push_back(nameOf(payload_[0]));
+    }
+
+    // ── Synchronizers ──
+
+    // Whether a value can change close to the clock edge at which a register reads it.
+    bool isForeign(Bit source, Bit reader) {
+        if (canTrack(source) && clockOf(source) == clockOf(reader))
+            return source != reader && changesLate(source);
+        return !query_.synchronous(*model_.clocking(reader).block, *model_.clocking(source).block);
+    }
+    // Whether an input or a register of another clock can set or clear a register at any time,
+    // at once or through other registers of its clock. An input that is a reset by name does not:
+    // the next round has it among the resets.
+    bool changesLate(Bit r) {
+        const auto [it, added] = late_.try_emplace(r, false);
+        if (!added)
+            return it->second;
+        Word via{r};
+        for (size_t i = 0; i < via.size(); ++i)
+            for (const Bit control : model_.clocking(via[i]).controls)
+                if (isLive(control))
+                    for (const Bit x : leavesOf(control)) {
+                        if (isFixed(x) || contains(via, x))
+                            continue;
+                        if (isInput(x) && isNamed(x) && !contains(other_controls_, control)) {
+                            other_controls_.push_back(control);
+                            again_ = true;
+                            continue;
+                        }
+                        if (!isRegister(x) || !canTrack(x) || clockOf(x) != clockOf(r))
+                            return it->second = true;
+                        via.push_back(x);
+                    }
+        return false;
+    }
+    // Whether one of the transfers accounts for what a register reads.
+    bool isCovered(Bit source, Bit reader) const {
+        return std::ranges::any_of(
+            transfers_, [&](const Transfer& t) { return contains(t.capture, reader) && contains(t.payload, source); });
+    }
+
+    // The registers of other clocks that a function reads for one register, or
+    // nothing when it reads logic that is not modelled and can depend on them.
+    std::optional<std::vector<Bit>> foreignSources(Fn f, Bit reader) {
+        std::set<Bit> out;
+        for (const auto level : bdd_->support(f)) {
+            const auto v = variables_[level];
+            if (v.kind == Kind::Choice || v.kind == Kind::Register) {
+                if (isForeign(v.leaf, reader))
+                    out.insert(v.leaf);
+            } else if (v.kind == Kind::Unknown || (v.kind == Kind::Probe && !isRegister(v.leaf))) {
+                const auto& from = sourcesOf(v.leaf);
+                if (from.unknown)
+                    return std::nullopt;
+                for (const Bit source : from.registers)
+                    if (isForeign(source, reader))
+                        out.insert(source);
+            }
+        }
+        return std::vector<Bit>(out.begin(), out.end());
+    }
+
+    // The search lets a synchronizer settle to the old or the new value. That
+    // only covers a flop that copies one bit of the other clock, and whose
+    // output nothing uses before the required number of stages. Registers that
+    // read such bits through logic need them held, like the payload.
+    void checkSynchronizers() {
+        // By the clock of the reader, or the latch in its clock gate, and by that of the source.
+        std::map<std::pair<Bit, Bit>, std::pair<std::set<Bit>, Word>> decoded;
+        auto uncovered = [&](Fn f, Bit reader) {
+            auto sources = foreignSources(f, reader);
+            if (!sources)
+                throw GiveUp{bitName(reader) + " depends on logic that is not modelled and can read another clock."};
+            std::erase_if(*sources, [&](Bit x) { return isCovered(x, reader); });
+            return *sources;
+        };
+        auto decode = [&](Bit by, const std::vector<Bit>& sources, Bit reader) {
+            for (const Bit x : sources) {
+                auto& [word, readers] = decoded[{by, canTrack(x) ? clockOf(x) : x}];
+                word.insert(x);
+                if (readers.empty() || readers.back() != reader)
+                    readers.push_back(reader);
+            }
+        };
+        for (const Bit reader : loaded_) {
+            const auto& latches = model_.clocking(reader).latches;
+            for (const auto& [latch, open] : latches) {
+                View by{latch, clockOf(reader)};
+                decode(latch, uncovered(valueOf(open, by), reader), reader);
+            }
+            const Fn load = dataOf(reader);
+            const auto sources = uncovered(load, reader);
+            if (sources.empty())
+                continue;
+            View view{reader, clockOf(reader)};
+            bool own = false;
+            const Fn source = sources.size() == 1 ? leafValue(sources.front(), view, own) : None;
+            if (source != None && copies(load, source)) {
+                const auto early = usedEarly(reader, 1);
+                if (early.empty())
+                    continue;
+                if (load >> 1 == source >> 1) {
+                    if (latches.empty())
+                        throw GiveUp{early};
+                    unsafe_[reader] = early; // unless the gate only opens while the source is held
+                }
+            }
+            decode(clockOf(reader), sources, reader);
+        }
+        for (const auto& [clocks, words] : decoded)
+            transfers_.push_back({{words.first.begin(), words.first.end()}, words.second});
+        // Of a longer synchronizer the search may need the later stages alone.
+        for (const Bit reader : loaded_)
+            if (const int depth = stagesOf(reader, false); depth > 1)
+                if (const auto early = usedEarly(reader, depth); !early.empty())
+                    throw GiveUp{early};
+        // A pulse of combinational logic can trigger an asynchronous control.
+        for (const auto& [key, value] : after_)
+            for (const Bit control : model_.clocking(key.first).controls)
+                if (!forced_off_.contains(control) &&
+                    std::ranges::count_if(leavesOf(control), [&](Bit x) { return !isFixed(x); }) > 1)
+                    throw GiveUp{"Combinational logic drives the asynchronous control of " + bitName(key.first) + "."};
+        if (!nested_)
+            checkCondition();
+    }
+
+    // Notes what the capture reads besides the payload if that is not settled. More registers of
+    // another clock can be a part of the word, or a register can have captured a word before. That
+    // needs a proof as well.
+    void checkCondition() {
+        // So does the gate of its clock. The registers that open it run on the clock itself or on what it gates.
+        if (!isInput(to_) && !isRegister(to_)) {
+            const auto from = sourcesOf(to_).registers;
+            for (const Bit r : from)
+                if (!canTrack(r) || (clockOf(r) != to_ && !contains(leavesOf(to_), clockOf(r) & ~Bit(1))) ||
+                    stagesOf(r, true) < query_.sync_stages)
+                    addUnsettled(r);
+            // One of the inputs is the clock.
+            auto pins = leavesOf(to_);
+            std::erase_if(pins, [&](Bit x) { return !isInput(x) || isFixed(x); });
+            auto gates = pins;
+            std::erase_if(gates, [&](Bit x) { return query_.is_clock(*g_.leafOf(x).symbol, g_.leafOf(x).bit); });
+            for (const Bit x : gates.empty() && pins.size() > 1 ? pins : gates)
+                addUnsettled(x);
+        }
+        const auto readers = readersOf(word_);
+        for (const auto& capture : captures_) {
+            for (const auto level : bdd_->support(capture.load)) {
+                const auto v = variables_[level];
+                if (v.kind == Kind::Dirty || contains(readers, v.leaf) || contains(word_, v.leaf))
+                    continue;
+                if (isInput(v.leaf) && !isFixed(v.leaf))
+                    addUnsettled(v.leaf);
+                else if (isRegister(v.leaf) && canTrack(v.leaf) && !isForeign(v.leaf, capture_[0]) &&
+                         stagesOf(v.leaf, true) < query_.sync_stages)
+                    early_.insert(v.leaf);
+                else if (!isRegister(v.leaf) && !isInput(v.leaf))
+                    unsettled_[partName(v.leaf)];
+            }
+            const auto sources = foreignSources(capture.load, capture_[0]);
+            if (!sources)
+                unsettled_["logic that is not modelled"];
+            else
+                std::ranges::copy_if(*sources, std::inserter(others_read_, others_read_.end()),
+                                     [&](Bit x) { return !contains(word_, x) && !contains(readers, x); });
+        }
+    }
+    void addUnsettled(Bit leaf) { unsettled_[nameOf(leaf)].push_back(leaf); }
+
+    // What a register loads from its data input, with its own asynchronous controls inactive and its
+    // clock gate open.
+    Fn dataOf(Bit leaf) {
+        if (!hasLiveControl(leaf) && model_.clocking(leaf).latches.empty())
+            return loads_.at(leaf);
+        View view{leaf, clockOf(leaf)};
+        view.apart = true;
+        for (const Bit c : model_.clocking(leaf).controls)
+            if (!BitGraph::isConstant(c))
+                view.memo.emplace(c >> 1, Fn(c & 1));
+        return valueOf(model_.ungated(leaf), view);
+    }
+
+    // Whether a register loads `source`. Its own clock domain can select something else
+    // instead, for a synchronized reset or a clock enable.
+    bool copies(Fn load, Fn source) {
+        const Fn reads = reading(load, source);
+        return reads != False && (bdd_->both(reads, bdd_->differ(load, source)) == False ||
+                                  bdd_->both(reads, bdd_->differ(load, source ^ 1)) == False);
+    }
+    // When the result of `f` depends on `source`.
+    Fn reading(Fn f, Fn source) {
+        std::vector<bool> given(variables_.size());
+        for (const auto level : bdd_->support(source))
+            given[level] = true;
+        return bdd_->both(bdd_->exists(f, given), bdd_->exists(f ^ 1, given));
+    }
+
+    // Why a value that has passed `depth` flops since it left another clock is not settled where it
+    // is used, or nothing.
+    std::string usedEarly(Bit stage, int depth) {
+        for (; depth < query_.sync_stages; ++depth) {
+            const Fn output = currentOf(stage);
+            const auto level = bdd_->level(output);
+            const auto controls = [&](Bit other) { // without a clock edge in between
+                return std::ranges::any_of(model_.clocking(other).controls,
+                                           [&](Bit c) { return isLive(c) && contains(leavesOf(c), stage); });
+            };
+            const auto gates = [&](Bit other) { // through a latch that samples on its own
+                return std::ranges::any_of(model_.clocking(other).latches,
+                                           [&](const auto& x) { return contains(leavesOf(x.second), stage); });
+            };
+            std::vector<Bit> readers;
+            for (const Bit other : loaded_)
+                if (other != stage && (controls(other) || bdd_->support(loads_.at(other)).contains(level)))
+                    readers.push_back(other);
+            for (const auto& capture : captures_)
+                if (bdd_->support(capture.load).contains(level))
+                    readers.push_back(0);
+            if (readers.empty())
+                break;
+            if (readers.size() > 1 || readers[0] == 0 || isForeign(stage, readers[0]) || controls(readers[0]) ||
+                gates(readers[0]) || !copies(dataOf(readers[0]), output))
+                return bitName(stage) + " is used after " + std::to_string(depth) + " synchronizer stage" +
+                       (depth > 1 ? "s" : "") + ", fewer than the required " + std::to_string(query_.sync_stages) + ".";
+            // The value can also settle in the stage itself, after the next one has read something else.
+            const Fn keeps = reading(loads_.at(stage), output);
+            if (clockOf(stage) == clockOf(readers[0])
+                    ? bdd_->both(keeps, reading(loads_.at(readers[0]), output)) != False
+                    : keeps != False || !contains(leavesOf(clockOf(readers[0])), clockOf(stage) & ~Bit(1)))
+                return bitName(stage) + " can keep a value of another clock while " + bitName(readers[0]) +
+                       " reads it.";
+            stage = readers[0];
+        }
+        return "";
+    }
+
+    // The flops that a value has passed since it left another clock, or with `pins` an input pin, up
+    // to the required number. A register that reads a held word is settled as well.
+    int stagesOf(Bit leaf, bool pins) {
+        std::set<Bit> stage{leaf};
+        for (int depth = 1; depth < query_.sync_stages; ++depth) {
+            std::set<Bit> sources;
+            for (const Bit r : stage) {
+                if (!canTrack(r) || changesLate(r) || (pins && sampledPin(r)))
+                    return depth;
+                Word reads{model_.ungated(r)};
+                for (const auto& [latch, open] : model_.clocking(r).latches)
+                    reads.push_back(open);
+                for (const Bit read : reads) {
+                    const auto& from = sourcesOf(read);
+                    if (from.unknown)
+                        return depth;
+                    effort_.spend(from.registers.size());
+                    for (const Bit x : from.registers)
+                        if (!isForeign(x, r))
+                            sources.insert(x);
+                        else if (!isCovered(x, r))
+                            return depth;
+                }
+            }
+            stage = std::move(sources);
+        }
+        return query_.sync_stages;
+    }
+    bool isSettled(Bit leaf) {
+        const auto [it, added] = settled_.try_emplace(leaf, false);
+        if (added)
+            it->second = stagesOf(leaf, false) == query_.sync_stages;
+        return it->second;
+    }
+
+    // The registers that read another clock through logic rely on transfers of
+    // their own. All of them hold together: the first bad capture of any of them
+    // would be found before it can mislead the others. Returns one that does not hold.
+    const Transfer* notHeld(size_t first) {
+        for (size_t i = first; i < transfers_.size(); ++i)
+            if (const auto transfer = transfers_[i]; !isHeld(transfer))
+                return &transfers_[i];
+        return nullptr;
+    }
+    // Whether registers capture bits of another clock only while those are held.
+    bool captureHeld(const std::set<Bit>& word, const Word& readers) {
+        const auto first = transfers_.size();
+        transfers_.push_back({{word.begin(), word.end()}, readers});
+        return !notHeld(first);
+    }
+    std::string describe(const Transfer& transfer) {
+        const Bit reader = transfer.capture[0];
+        const auto& from = sourcesOf(model_.ungated(reader)).registers;
+        const auto at = std::ranges::find_if(transfer.payload, [&](Bit x) { return from.contains(x); });
+        const bool gate = at == transfer.payload.end();
+        if (const auto it = unsafe_.find(reader); !gate && it != unsafe_.end())
+            return it->second;
+        const Bit source = gate ? transfer.payload[0] : *at;
+        const bool late = canTrack(source) && clockOf(source) == clockOf(reader);
+        return (gate ? "The clock gate of " : "") + bitName(reader) + " reads " + bitName(source) +
+               (late ? ", which can change between two clock edges," : " of another clock") +
+               (gate ? " without a synchronizer." : " through logic, not through a synchronizer.");
+    }
+    bool isHeld(const Transfer& transfer) {
+        try {
+            const auto outcome = decide(transfer);
+            return outcome == Outcome::Held || outcome == Outcome::Unused;
+        } catch (const GiveUp&) {
+            return false;
+        }
+    }
+
+    // ── Trace ──
+
+    // Follows the registers that the search left out as well, so that the RTL can repeat the
+    // trace from its start values: in each step an input is 0 unless the step lists it.
+    void writeTrace(const std::vector<Fn>& rings, Fn from) {
+        trace_.clear();
+        doubt_.clear();
+        ticks_.clear();
+        joined_.clear();
+        changes_.clear();
+        needed_.clear();
+        auto state = pickState(bdd_->both(rings.back(), from));
+        auto others = startOfOthers(state);
+        // The steps read no pin that only sets or clears registers outside the state, but the trace lists it.
+        for (const Bit leaf : followed_)
+            for (const Bit control : model_.clocking(leaf).controls)
+                for (const Bit x : leavesOf(control))
+                    if (isLive(control) && isInput(x) && !isClock(x) && !isFixed(x)) {
+                        variable({Kind::Input, x});
+                        variable({Kind::Input, x, 0, true});
+                    }
+        state.resize(variables_.size(), None);
+        for (auto& step : steps_)
+            step.resize(variables_.size(), None);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (const auto& v = variables_[level]; v.kind == Kind::State && !startOf(v.leaf))
+                owed_[v.leaf] = {{v.leaf, state[level] == True, false}};
+        // An input is 0 before the first step as well, or 1 if 0 sets or clears a register.
+        std::vector<Fn> picked(variables_.size(), None), last;
+        keepPins(state, others, std::vector<Fn>(variables_.size(), True), picked);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (variables_[level].kind == Kind::Input)
+                picked[level] = picked[atEdge(level)];
+        auto pick = [&](Fn f) {
+            last = picked;
+            auto hidden = unlisted(state, others, others);
+            std::vector<Fn> alike(variables_.size(), None), guess = alike;
+            std::vector<bool> open(variables_.size());
+            for (uint32_t level = 0; level < variables_.size(); ++level) {
+                const auto& v = variables_[level];
+                if (v.kind == Kind::Register &&
+                    (v.after || !others.contains(v.leaf) || (owed_.contains(v.leaf) && !contains(payload_, v.leaf)))) {
+                    open[level] = true;
+                    guess[level] = std::exchange(hidden[level], None);
+                }
+                if (v.kind == Kind::Choice)
+                    alike[level] = hidden[level];
+                if (isState(v) || isFree(v))
+                    hidden[level] = None;
+            }
+            f = bdd_->compose(withoutLate(f, true), hidden);
+            // Rather a step that does not depend on a register whose value is not known.
+            const Fn sure = bdd_->forall(f, open), some = sure != False ? sure : bdd_->compose(f, guess);
+            if (some == False)
+                return false;
+            // Rather a step before which no input of an asynchronous control changes, and in which all
+            // registers read the same value of a signal.
+            Fn best = some;
+            auto kept = std::vector<Fn>(variables_.size(), None);
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (const auto& v = variables_[level]; v.kind == Kind::Input && v.after) {
+                    auto one = std::vector<Fn>(variables_.size(), None);
+                    const Fn value = one[atEdge(level)] = Fn(last[level] == True);
+                    if (const Fn better = bdd_->compose(best, one); better != False) {
+                        best = better;
+                        kept[atEdge(level)] = value;
+                    }
+                }
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (variables_[level].kind == Kind::Input)
+                    alike[level] = kept[pinOf(level)] != None ? kept[pinOf(level)] : bdd_->variable(pinOf(level));
+            if (const Fn same = bdd_->compose(best, alike); same != False)
+                best = same;
+            picked = pickValues(best);
+            for (const auto level : bdd_->support(bdd_->compose(some, picked)))
+                if (variables_[level].kind == Kind::Input && picked[pinOf(level)] == None)
+                    picked[pinOf(level)] = kept[pinOf(level)];
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (variables_[level].kind == Kind::Input && picked[pinOf(level)] == None)
+                    picked[pinOf(level)] = picked[level];
+            keepPins(state, others, last, picked);
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (variables_[level].kind == Kind::Input && picked[level] == None)
+                    picked[level] = picked[atEdge(level)];
+            for (const auto level : bdd_->support(bdd_->compose(f, picked)))
+                if (open[level] && (variables_[level].after || !others.contains(variables_[level].leaf)))
+                    picked[level] = guess[level];
+            return true;
+        };
+        for (size_t k = rings.size() - 1;; --k) {
+            while (k > 0 && bdd_->compose(rings[k - 1], state) == True)
+                --k;
+            if (k == 0)
+                break;
+            size_t c = 0;
+            while (!pick(stepInto(rings[k - 1], state, steps_[c])))
+                if (++c == steps_.size())
+                    throw GiveUp{NoTrace};
+            findMissed(steps_[c], others, state, picked);
+            checkReads(others, state, c, picked);
+            const auto next = follow(others, state, c, picked);
+            trace_.push_back(describeStep(clocks_[c], state, next, picked));
+            state = next;
+        }
+        if (!pick(bdd_->compose(must_, state)))
+            throw GiveUp{NoTrace};
+        findMissed({withoutLate(must_, true)}, others, state, picked);
+        checkReads(others, state, 1, picked);
+        needed_.merge(startsBehind(withoutLate(must_, true), valuesOf(state, picked, unlisted(state, others, others)),
+                                   picked, owed_));
+        if (readsApart())
+            findSplit(others, state, picked);
+        auto out = Parts(*this, to_, state, picked).text();
+        addPart(out, nameOf(captured_) + " captures " + bitName(payload_[0]) + ", which changed since the previous " +
+                         clockName(to_) + " edge");
+        trace_.push_back(clockName(to_) + " edge: " + out);
+    }
+
+    // The variable for the value of an input that a trace lists. A first stage on a pin has its own as well.
+    uint32_t pinOf(uint32_t level) const { return variables_[level].by ? atEdge(level) : level; }
+
+    // The same for the value after the edge, which an input keeps unless the step needs another.
+    uint32_t atEdge(uint32_t level) const {
+        const auto edge = levels_.find({Kind::Input, variables_[level].leaf});
+        return edge != levels_.end() ? edge->second : level;
+    }
+
+    using Values = std::unordered_map<Bit, bool>;
+
+    // A start value that neither a reset nor an initial value defines, or that a register settles to
+    // while the reset lasts. By register, the ones that its current value depends on.
+    struct Start {
+        Bit leaf;
+        bool value, settled;
+        auto operator<=>(const Start&) const = default;
+    };
+    using Owed = std::unordered_map<Bit, std::set<Start>>;
+
+    // The undefined start values that an outcome needs. `from` has the ones behind each value that it is
+    // computed from, and `decided` tells whether the others are enough while those in a set are open.
+    template <typename F> std::set<Start> startsFor(const std::map<uint32_t, std::set<Start>>& from, F&& decided) {
+        std::set<Start> out;
+        std::set<uint32_t> open;
+        for (const bool listed : {false, true}) // rather the ones that the trace needs already
+            for (const auto& [x, starts] : from)
+                if (std::ranges::includes(needed_, starts) == listed) {
+                    open.insert(x);
+                    if (!decided(open)) {
+                        open.erase(x);
+                        out.insert(starts.begin(), starts.end());
+                    }
+                }
+        return out;
+    }
+
+    // An input that a step does not need is 0, unless that sets or clears a register before the edge.
+    void keepPins(const std::vector<Fn>& state, const Values& others, const std::vector<Fn>& last,
+                  std::vector<Fn>& picked) {
+        Moment before(*this, state, others, picked, false);
+        for (const auto& [node, value] : before.values) {
+            const Bit leaf = node << 1;
+            if (!isRegister(leaf))
+                continue;
+            for (const Bit control : model_.clocking(leaf).controls) {
+                if (!isLive(control) || before.valueOf(control) != true || before.valueOf(model_.next(leaf)) == value)
+                    continue;
+                for (const Bit x : leavesOf(control)) {
+                    const auto edge = levels_.find({Kind::Input, x}), after = levels_.find({Kind::Input, x, 0, true});
+                    if (edge != levels_.end() && picked[edge->second] == None)
+                        picked[edge->second] = last[(after != levels_.end() ? after : edge)->second];
+                }
+            }
+        }
+    }
+
+    // The registers that the steps depend on and that are not in the state, with their values at the start.
+    Values startOfOthers(const std::vector<Fn>& state) {
+        Values out;
+        auto& all = followed_;
+        all.clear();
+        owed_.clear();
+        std::unordered_set<Bit> seen;
+        auto add = [&](Bit x) {
+            if (isRegister(x) && canTrack(x) && !levels_.contains({Kind::State, x}) && seen.insert(x).second)
+                all.push_back(x);
+        };
+        for (const auto& v : variables_)
+            if (v.kind == Kind::Register)
+                add(v.leaf);
+        try {
+            for (size_t i = 0; i < all.size(); ++i) {
+                auto reads = model_.clocking(all[i]).controls;
+                reads.push_back(model_.next(all[i]));
+                for (const Bit read : reads)
+                    for (const Bit x : std::vector<Bit>(leavesOf(read)))
+                        add(x);
+            }
+            Settled values;
+            if (!held_in_reset_.empty())
+                settle(all, held_in_reset_, values);
+            Moment begin(*this, state, {}, std::vector<Fn>(variables_.size(), None), false);
+            for (const Bit x : all) {
+                const auto it = values.known.find(x);
+                const bool settled = it != values.known.end();
+                out[x] = settled ? it->second : atPowerUp(x, true).value_or(false);
+                for (const auto& [control, held] : fixedControls(x))
+                    if (!settled && begin.valueOf(control) == true)
+                        out[x] = held;
+                if (held_in_reset_.empty() || !isReset(x))
+                    owed_[x] = {{x, out[x], settled}};
+            }
+        } catch (const GiveUp&) {
+            all.clear(); // too much work: none is followed
+            out.clear();
+            owed_.clear();
+        }
+        return out;
+    }
+
+    // The next state, with the values of the other registers after the step. One that
+    // depends on something unknown is no longer followed.
+    std::vector<Fn> follow(Values& others, const std::vector<Fn>& state, size_t c, std::vector<Fn>& picked) {
+        auto moved = others;
+        auto owed = owed_;
+        const auto owe = [&](Bit leaf, std::set<Start> starts) {
+            if (starts.empty())
+                owed.erase(leaf);
+            else
+                owed[leaf] = std::move(starts);
+        };
+        const auto set = [&](Bit leaf, std::optional<bool> value, std::set<Start> starts) {
+            if (value)
+                moved[leaf] = *value;
+            else
+                moved.erase(leaf);
+            owe(leaf, std::move(starts));
+        };
+        const auto oweTracked = [&] {
+            const auto all = valuesOf(state, picked, unlisted(state, others, moved));
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (const auto& v = variables_[level]; v.kind == Kind::State)
+                    owe(v.leaf, startsBehind(steps_[c][level], all, picked, owed));
+        };
+        const auto force = [&](Bit leaf, Moment& moment, const Owed& now) {
+            for (const Bit control : model_.clocking(leaf).controls) {
+                if (forced_off_.contains(control))
+                    continue;
+                const auto active = moment.valueOf(control);
+                auto starts = moment.startsOf(control, now);
+                if (active != false) {
+                    starts.merge(moment.startsOf(model_.next(leaf), now));
+                    set(leaf, active ? moment.valueOf(model_.next(leaf)) : active, std::move(starts));
+                } else if (!starts.empty()) {
+                    owed[leaf].merge(starts);
+                }
+            }
+        };
+        try {
+            Moment before(*this, state, others, picked, false);
+            for (const auto& [leaf, value] : before.overridden())
+                before.values[leaf >> 1] = value;
+            // Of these registers, the trace only names the payload as one that still reads an old value.
+            Moment own = before;
+            for (const auto& [reader, source, value] : missed_)
+                if (reader == payload_[0])
+                    own.values[source >> 1] = value;
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (const auto& v = variables_[level]; v.by == payload_[0] && !v.after && picked[level] != None)
+                    own.values[v.leaf >> 1] = picked[level] == True;
+            for (const Bit leaf : followed_)
+                if (clockOf(leaf) == clocks_[c]) {
+                    Moment& reads = leaf == payload_[0] ? own : before;
+                    set(leaf, reads.valueOf(model_.next(leaf)), reads.startsOf(model_.next(leaf), owed_));
+                } else if (changesWithPin(leaf))
+                    force(leaf, before, owed_);
+            oweTracked();
+            Moment after(*this, advance(state, steps_[c], picked, unlisted(state, others, moved)), moved, picked, true);
+            const auto now = owed;
+            for (const Bit leaf : followed_)
+                force(leaf, after, now);
+        } catch (const GiveUp&) {
+            moved.clear();
+        }
+        const auto rest = unlisted(state, others, moved);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (const auto& v = variables_[level];
+                v.kind == Kind::Register && v.after && moved.contains(v.leaf) && picked[level] == rest[level])
+                picked[level] = None; // it has that value anyway
+        const auto next = advance(state, steps_[c], picked, rest);
+        const auto all = valuesOf(state, picked, rest);
+        auto early = picked; // a first stage that samples the value after the edge shows that the input has it there
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (const auto& v = variables_[level]; v.kind == Kind::Input && v.by && picked[level] != None)
+                if (const auto it = levels_.find({Kind::Input, v.leaf, 0, true});
+                    it != levels_.end() && picked[it->second] == picked[level])
+                    early[pinOf(level)] = picked[level];
+        for (const Bit leaf : tracked_)
+            if (const auto it = levels_.find({Kind::State, leaf}); it != levels_.end()) {
+                const Fn now = next[it->second];
+                if (now != bdd_->compose(stateAt(leaf, clocks_[c]), all)) { // an input can do that up to the next step
+                    const bool later = changesWithPin(leaf) && !isHeldAt(leaf, now, next, moved, picked) &&
+                                       !isHeldAt(leaf, now, next, moved, early);
+                    changes_[leaf] = {ticks_.size() - !later, true};
+                } else if (now != state[it->second])
+                    changes_[leaf] = {ticks_.size() - 1, clockOf(leaf) != clocks_[c]};
+            }
+        // What the trace says about a register, it says about its value before the change as well.
+        for (uint32_t level = 0; level < next.size(); ++level)
+            if (const auto& v = variables_[level]; v.kind == Kind::State && next[level] != state[level])
+                if (const auto it = owed_.find(v.leaf); it != owed_.end())
+                    needed_.insert(it->second.begin(), it->second.end());
+        oweTracked();
+        // List what changes a register because it is 0, such as a clear pin that is active low, and the
+        // registers whose value is not known.
+        auto pins = all, open = all;
+        for (uint32_t level = 0; level < all.size(); ++level)
+            if (const auto& v = variables_[level]; v.kind == Kind::Input && picked[level] == None)
+                pins[level] = None;
+            else if (v.kind == Kind::Unknown ||
+                     (v.kind == Kind::Register && !(v.after ? moved : others).contains(v.leaf)))
+                open[level] = None;
+        for (uint32_t level = 0; level < next.size(); ++level) {
+            const auto& v = variables_[level];
+            if (v.kind != Kind::State && v.kind != Kind::Dirty)
+                continue;
+            for (const auto x : bdd_->support(bdd_->compose(steps_[c][level], open)))
+                if (variables_[x].kind == Kind::Unknown) // the next steps are for one of its values
+                    doubt_ = "The transfer depends on " + partName(variables_[x].leaf) + ".";
+                else if (v.kind == Kind::State)
+                    picked[x] = all[x];
+            if (next[level] == state[level])
+                continue;
+            needed_.merge(startsBehind(steps_[c][level], all, picked, owed));
+            if (v.kind == Kind::State)
+                for (const auto x : bdd_->support(bdd_->compose(steps_[c][level], pins))) {
+                    auto other = all;
+                    for (uint32_t y = 0; y < other.size(); ++y) // its value at the edge and the one after it
+                        if (pins[y] == None && variables_[y].leaf == variables_[x].leaf)
+                            other[y] = True;
+                    if (bdd_->compose(steps_[c][level], other) != next[level])
+                        picked[pinOf(x)] = False;
+                }
+        }
+        others = std::move(moved);
+        owed_ = std::move(owed);
+        return next;
+    }
+
+    // The undefined start values that a function of a step needs, given all values in the step and what
+    // the registers owe after it.
+    std::set<Start> startsBehind(Fn f, std::vector<Fn> all, const std::vector<Fn>& picked, const Owed& after) {
+        const auto known = all;
+        for (uint32_t level = 0; level < all.size(); ++level)
+            if (const auto& v = variables_[level];
+                (v.after ? after : owed_).contains(v.leaf) &&
+                (v.kind == Kind::State ||
+                 (picked[level] == None && (v.kind == Kind::Register || v.kind == Kind::Choice))))
+                all[level] = None;
+        f = bdd_->compose(f, all);
+        std::map<uint32_t, std::set<Start>> from;
+        for (const auto level : bdd_->support(f))
+            from[level] = (variables_[level].after ? after : owed_).at(variables_[level].leaf);
+        return startsFor(from, [&](const std::set<uint32_t>& open) {
+            auto values = known;
+            for (const auto level : open)
+                values[level] = None;
+            return bdd_->compose(f, values) <= True;
+        });
+    }
+    // Whether the inputs at the edge of a step hold a register at the value that it has after it.
+    bool isHeldAt(Bit leaf, Fn value, const std::vector<Fn>& next, const Values& others,
+                  const std::vector<Fn>& picked) {
+        Moment edge(*this, next, others, picked, false);
+        return edge.valueOf(model_.next(leaf)) == (value == True) &&
+               std::ranges::any_of(model_.clocking(leaf).controls,
+                                   [&](Bit x) { return isLive(x) && edge.valueOf(x) == true; });
+    }
+    bool changesWithPin(Bit leaf) {
+        return std::ranges::any_of(model_.clocking(leaf).controls, [&](Bit c) {
+            return isLive(c) && std::ranges::any_of(leavesOf(c), [&](Bit x) { return isInput(x) && !isFixed(x); });
+        });
+    }
+
+    // Whether a register reads the value that another one had before it changed.
+    bool readsOld(uint32_t level, const std::vector<Fn>& state, const std::vector<Fn>& picked, Bit clock) const {
+        const auto& v = variables_[level];
+        if (v.kind != Kind::Choice || picked[level] == None || state[levels_.at({Kind::Fresh, v.leaf, clock})] != True)
+            return false;
+        const auto now = overridden_.find(v.leaf);
+        return picked[level] != (now != overridden_.end() ? Fn(now->second) : state[levels_.at({Kind::State, v.leaf})]);
+    }
+
+    // The search remembers that a register has changed, but not when. The RTL only repeats a
+    // trace if every change that a register misses is close to its clock edge: no clock ticks twice
+    // in between, nor from there to other such changes, and what has set or cleared the other
+    // register without a clock still does.
+    // Nor can a first stage sample a pulse of a pin that leaves alone what the pin sets or clears.
+    // If not, solve() looks for a trace in which no register misses a change of the second kind.
+    void checkReads(const Values& others, const std::vector<Fn>& state, size_t c, const std::vector<Fn>& picked) {
+        ticks_.push_back(c);
+        for (uint32_t level = 0; level < variables_.size(); ++level) {
+            const auto& v = variables_[level];
+            if (v.kind == Kind::Input && v.by && picked[level] != None) {
+                const auto pin = pinOf(level);
+                const auto it = levels_.find({Kind::Input, v.leaf, 0, true});
+                if (picked[level] == picked[pin] || (it != levels_.end() && picked[level] == picked[it->second]))
+                    continue;
+                auto pulse = picked;
+                pulse[pin] = picked[level];
+                for (const auto& [leaf, value] : Moment(*this, state, others, pulse, false).overridden())
+                    doubt_ = "The result depends on a pulse of " + bitName(v.leaf) + " that " + bitName(v.by) +
+                             " samples and that " + bitName(leaf) + " misses.";
+            }
+            if (readsOld(level, state, picked, clocks_[c]))
+                checkRead(v.by, v.leaf, others, state, picked);
+        }
+    }
+    void checkRead(Bit reader, Bit leaf, const Values& others, const std::vector<Fn>& state,
+                   const std::vector<Fn>& picked) {
+        const auto change = changes_.find(leaf);
+        bool close = change != changes_.end();
+        // All reads whose steps overlap have to happen at about one time.
+        size_t first = close ? change->second.step : ticks_.size();
+        for (size_t i = first; i + 1 < ticks_.size(); ++i)
+            joined_.insert(i);
+        while (joined_.contains(first - 1))
+            --first;
+        std::set<size_t> seen;
+        for (size_t i = first; i < ticks_.size(); ++i)
+            close &= seen.insert(ticks_[i]).second;
+        if (close && change->second.forced) {
+            Moment now(*this, state, others, picked, false);
+            close = std::ranges::any_of(model_.clocking(leaf).controls,
+                                        [&](Bit x) { return isLive(x) && now.valueOf(x).value_or(true); });
+        }
+        if (!close)
+            doubt_ = "The result depends on how long " + bitName(reader) + " can read the old value of " +
+                     bitName(leaf) + ", which the search only approximates.";
+    }
+
+    // Whether the latch of a clock gate and the flop behind it both read the payload.
+    bool readsApart() const {
+        return std::ranges::any_of(variables_, [](const Variable& v) { return v.kind == Kind::Probe && v.by; });
+    }
+
+    // If the capture only depends on the payload when these two disagree, finds the one that still reads the
+    // old value.
+    void findSplit(const Values& others, const std::vector<Fn>& state, const std::vector<Fn>& picked) {
+        const auto all = valuesOf(state, picked, unlisted(state, others, others));
+        const auto capture =
+            std::ranges::find_if(captures_, [&](const Capture& x) { return bdd_->compose(x.when, all) == True; });
+        if (capture == captures_.end())
+            return;
+        const Bit bit = payload_[0];
+        const auto moved = overridden_.find(bit);
+        const Fn now = moved != overridden_.end() ? Fn(moved->second) : state[levels_.at({Kind::State, bit})];
+        // Whether the rest of the readers decides what the register loads, by the values of the other variables.
+        std::vector<Fn> old(variables_.size(), None);
+        const auto decides = [&] {
+            auto with = old, without = old;
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (variables_[level].kind == Kind::Probe && old[level] == None) {
+                    with[level] = now;
+                    without[level] = now ^ 1;
+                }
+            return bdd_->differ(bdd_->compose(capture->load, with), bdd_->compose(capture->load, without));
+        };
+        if (bdd_->compose(decides(), all) != True) {
+            auto given = all;
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (variables_[level].kind == Kind::Probe)
+                    given[level] = None;
+            const Fn load = bdd_->compose(capture->load, given);
+            const auto alike = std::vector<Fn>(variables_.size(), now);
+            const auto reads = pickValues(load ^ (bdd_->compose(load, alike) == True));
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (const auto& v = variables_[level]; v.kind == Kind::Probe && reads[level] == (now ^ 1)) {
+                    const Bit reader = v.by ? v.by : capture->reader;
+                    old[level] = reads[level];
+                    missed_.push_back({reader, bit, now == False});
+                    if (moved == overridden_.end())
+                        checkRead(reader, bit, others, state, picked);
+                }
+        }
+        needed_.merge(startsBehind(decides(), all, picked, owed_));
+    }
+
+    // Whether a register samples another value of an input than the input has shortly before the edge.
+    bool samplesApart(Bit leaf, const std::vector<Fn>& picked) const {
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (const auto& v = variables_[level];
+                v.kind == Kind::Input && v.by == leaf && picked[level] != None && picked[level] != picked[pinOf(level)])
+                return true;
+        return false;
+    }
+
+    // An input that sets or clears a register at the edge of a step does so just before the edge. Finds
+    // the registers that must read the old value there, for the outcomes in `step` to be what they are.
+    void findMissed(const std::vector<Fn>& step, const Values& others, const std::vector<Fn>& state,
+                    const std::vector<Fn>& picked) {
+        missed_.clear();
+        overridden_ = Moment(*this, state, others, picked, false).overridden();
+        for (const auto& [leaf, value] : overridden_) {
+            auto early = state;
+            auto left = others;
+            if (const auto at = levels_.find({Kind::State, leaf}); at != levels_.end())
+                early[at->second] = Fn(value);
+            else
+                left[leaf] = value;
+            const auto old = valuesOf(state, picked, unlisted(state, others, others));
+            const auto now = valuesOf(early, picked, unlisted(early, left, others));
+            auto old_at = old, now_at = now; // before what an input sets or clears after the edge
+            for (uint32_t level = 0; level < variables_.size(); ++level)
+                if (const auto& v = variables_[level]; v.kind == Kind::Input && v.after)
+                    old_at[level] = now_at[level] = old[atEdge(level)];
+            for (uint32_t level = 0; level < step.size(); ++level) {
+                const auto& v = variables_[level];
+                const bool last = step.size() == 1;
+                const Bit reader = last ? captured_ : v.kind == Kind::Dirty ? payload_[0] : v.leaf;
+                if (step[level] != None && (last || (v.kind != Kind::Fresh && reader != leaf)) &&
+                    (bdd_->compose(step[level], old) != bdd_->compose(step[level], now) ||
+                     bdd_->compose(step[level], old_at) != bdd_->compose(step[level], now_at)))
+                    missed_.push_back({reader, leaf, !value});
+                if (step[level] != None && !last && v.kind == Kind::State && reader == leaf &&
+                    samplesApart(leaf, picked) && bdd_->compose(step[level], old) != bdd_->compose(step[level], now))
+                    doubt_ = "The result depends on a pulse that " + bitName(leaf) + " misses.";
+            }
+        }
+    }
+
+    // What the design holds right before or after the edge of a step.
+    struct Moment {
+        Moment(Search& s, const std::vector<Fn>& state, const Values& others, const std::vector<Fn>& picked, bool after)
+            : search(s) {
+            for (const auto& [leaf, value] : others)
+                values[leaf >> 1] = value;
+            for (uint32_t level = 0; level < s.variables_.size(); ++level) {
+                const auto& v = s.variables_[level];
+                if (v.kind == Kind::State)
+                    values[v.leaf >> 1] = state[level] == True;
+                else if (v.kind == Kind::Input && s.pinOf(level) == level && picked[level] != None) {
+                    if (v.after && after)
+                        values[v.leaf >> 1] = picked[level] == True;
+                    else if (!v.after)
+                        values.try_emplace(v.leaf >> 1, picked[level] == True);
+                }
+            }
+            for (const auto& [input, value] : s.running_)
+                values[input >> 1] = value;
+        }
+        std::optional<bool> valueOf(Bit x) {
+            for (const Bit leaf : search.leavesOf(x))
+                if (search.isInput(leaf) && !search.isClock(leaf))
+                    values.try_emplace(leaf >> 1, false);
+            return search.constantOf(x, values, {});
+        }
+        // The registers that an active control gives another value than they have.
+        std::map<Bit, bool> overridden() {
+            std::map<Bit, bool> out;
+            for (const auto& [node, held] : Held(values)) {
+                if (!search.isRegister(node << 1))
+                    continue;
+                for (const Bit control : search.model_.clocking(node << 1).controls)
+                    if (search.isLive(control) && valueOf(control) == true)
+                        if (const auto value = valueOf(search.model_.next(node << 1)); value && *value != held)
+                            out[node << 1] = *value;
+            }
+            return out;
+        }
+        // The undefined start values that this value needs, given what the registers owe.
+        std::set<Start> startsOf(Bit x, const Owed& owed) {
+            std::map<uint32_t, std::set<Start>> from;
+            for (const Bit leaf : search.leavesOf(x))
+                if (const auto it = owed.find(leaf); it != owed.end())
+                    from[leaf] = it->second;
+            if (from.empty() || !valueOf(x))
+                return {};
+            return search.startsFor(from, [&](const std::set<uint32_t>& open) {
+                std::vector<Held::node_type> hidden;
+                for (const Bit leaf : open)
+                    hidden.push_back(values.extract(leaf >> 1));
+                const bool same = search.constantOf(x, values, {}).has_value();
+                for (auto& value : hidden)
+                    values.insert(std::move(value));
+                return same;
+            });
+        }
+        Search& search;
+        Held values;
+    };
+
+    // The values in a step of the variables that its description does not mention.
+    std::vector<Fn> unlisted(const std::vector<Fn>& state, const Values& before, const Values& after) const {
+        std::vector<Fn> out(variables_.size(), False);
+        for (uint32_t level = 0; level < out.size(); ++level) {
+            const auto& v = variables_[level];
+            const auto& others = v.after ? after : before;
+            if (v.kind == Kind::Choice)
+                out[level] = state[levels_.at({Kind::State, v.leaf})];
+            else if (const auto it = others.find(v.leaf); v.kind == Kind::Register && it != others.end())
+                out[level] = Fn(it->second);
+        }
+        return out;
+    }
+
+    // The order of ticks in a trace is only possible for clocks that run
+    // freely. That includes the clocks that do not tick in it.
+    void checkClocks() {
+        for (size_t i = 0; i < clocks_.size() && clocks_[i] != NoClock; ++i) {
+            const Bit user = userOf(clocks_[i]);
+            if (!isInput(clocks_[i]))
+                doubt_ = nameOf(payload_[0]) + " can change before the capture if the clock of " + nameOf(user) +
+                         " runs freely, but that clock is generated or gated inside the design.";
+            for (size_t j = 0; j < i; ++j)
+                if (clocks_[i] >> 1 == clocks_[j] >> 1 ||
+                    query_.synchronous(*model_.clocking(user).block, *model_.clocking(userOf(clocks_[j])).block))
+                    doubt_ = nameOf(payload_[0]) + " can change before the capture if " + clockName(clocks_[j]) +
+                             " and " + clockName(clocks_[i]) + " are unrelated, but they are not.";
+        }
+    }
+    // A register that runs on one of the clocks of the current round.
+    Bit userOf(Bit clock) {
+        for (const auto* word : {&word_, &capture_, &tracked_})
+            for (const Bit bit : *word)
+                if (clockOf(bit) == clock)
+                    return bit;
+        return capture_[0];
+    }
+
+    static void addPart(std::string& out, const std::string& part) { out += (out.empty() ? "" : ", ") + part; }
+
+    // The bits that a step reads and changes. Neighbours are written as one: "a[3:2]=01", "b[1:0] 01->10".
+    class Parts {
+    public:
+        Parts(const Search& search, Bit clock, const std::vector<Fn>& state, const std::vector<Fn>& picked)
+            : search_(search) {
+            for (uint32_t level = 0; level < search.variables_.size(); ++level) {
+                const auto v = search.variables_[level];
+                if (picked[level] == None)
+                    continue;
+                const auto pin = v.kind == Kind::Input ? search.atEdge(level) : level;
+                if (clock == NoClock) {
+                    if (v.after)
+                        add("", v.leaf, picked[level]);
+                    continue;
+                }
+                if (v.kind == Kind::Input && (level == pin || (picked[level] == True) != (picked[pin] == True)))
+                    add(v.after        ? "then "
+                        : level != pin ? search.bitName(v.by) + " samples "
+                                       : "",
+                        v.leaf, picked[level]);
+                if (search.readsOld(level, state, picked, clock))
+                    add(search.bitName(v.by) + " still reads ", v.leaf, picked[level]);
+                if (v.kind == Kind::Register && !contains(search.payload_, v.leaf)) // "changes" says that already
+                    add("if ", v.leaf, picked[level]);
+            }
+            for (const auto& [reader, source, value] : search.missed_)
+                add(search.bitName(reader) + " still reads ", source, Fn(value));
+        }
+
+        void add(const std::string& lead, Bit leaf, Fn after, Fn before = None) {
+            const auto name = search_.bitName(leaf);
+            const auto at = name.ends_with(']') ? name.rfind('[') : name.size();
+            bits_[{before != None ? 2 : lead == "then ", lead + name.substr(0, at)}][search_.g_.leafOf(leaf).bit] = {
+                name.substr(at), before, after};
+        }
+
+        std::string text() const {
+            std::string out;
+            for (const auto& [part, bits] : bits_)
+                for (auto it = bits.begin(); it != bits.end();) {
+                    auto select = it->second.select;
+                    std::string before, after;
+                    for (auto last = it; it != bits.end() && it->first + 1 >= last->first; last = it++) {
+                        if (it != last)
+                            select = select.substr(0, select.find_first_of(":]")) + ":" + it->second.select.substr(1);
+                        before += std::to_string(it->second.before);
+                        after += std::to_string(it->second.after);
+                    }
+                    addPart(out, part.second + select + (part.first == 2 ? " " + before + "->" + after : "=" + after));
+                }
+            return out;
+        }
+
+    private:
+        struct Value {
+            std::string select;
+            Fn before, after;
+        };
+        const Search& search_;
+        // At the edge, after it or a change, and by name: the bits from the left one to the right one.
+        std::map<std::pair<int, std::string>, std::map<uint32_t, Value, std::greater<>>> bits_;
+    };
+
+    std::string describeStep(Bit clock, const std::vector<Fn>& before, const std::vector<Fn>& after,
+                             const std::vector<Fn>& picked) {
+        Parts parts(*this, clock, before, picked);
+        for (uint32_t level = 0; level < variables_.size(); ++level)
+            if (const auto v = variables_[level]; v.kind == Kind::State && before[level] != after[level])
+                parts.add("", v.leaf, after[level], before[level]);
+        auto out = parts.text();
+        const auto dirty = levels_.at({Kind::Dirty});
+        if (after[dirty] == True && !isTracked(payload_[0]) && (before[dirty] != True || clock == to_))
+            addPart(out, bitName(payload_[0]) + " changes");
+        return (clock == NoClock ? "between edges" : clockName(clock) + " edge") + ": " +
+               (out.empty() ? "no change" : out);
+    }
+
+    BitModel& model_;
+    const BitGraph& g_;
+    const HoldQuery& query_;
+    Effort effort_;
+
+    // The transfer that is being decided, and the bits of it that the current search is about.
+    Word word_, capture_;
+    Word payload_, readers_;
+    Bit from_ = 0, to_ = 0;
+    std::map<Bit, Bit> same_clock_;     // by clock edge: the one that stands for it
+    std::vector<Bit> clock_users_;      // a register for each input clock that stands for itself
+    std::vector<Transfer> transfers_;   // the query itself, then the others that the proof relies on
+    std::set<Bit> others_read_;         // by the capture of the query, of other clocks
+    std::set<Bit> early_;               // read by it as well, after fewer stages than required
+    std::map<Bit, std::string> unsafe_; // why a flop that copies another clock is no synchronizer
+    bool nested_ = false;               // deciding one of the others
+    bool in_time_ = false;              // looking for a trace that does not need a late change to be missed
+
+    // The registers followed exactly, in the order they were added.
+    Word tracked_;
+    std::unordered_set<Bit> tracked_set_;
+    Word view_; // the registers that readResets() looks at
+
+    std::vector<uint32_t> cone_, place_, seen_;
+    uint32_t epoch_ = 0;
+    std::unordered_map<uint32_t, std::vector<Bit>> leaves_;
+    std::unordered_map<Bit, Sources> sources_;
+    std::unordered_map<Bit, std::optional<Word>> pins_;
+    std::unordered_map<const Word*, Bit> alike_;   // by what an Opaque leaf reads, the first such leaf
+    std::unordered_map<Bit, bool> late_, settled_; // changesLate() and isSettled() in the current round
+
+    // Resets, as functions of the leaves that the asynchronous controls read.
+    Bdd resets_{effort_, MaxNodes};
+    std::vector<Bit> reset_leaves_;
+    std::map<Bit, uint32_t> reset_levels_;
+    std::unordered_set<Bit> forced_off_;
+    std::map<Bit, bool> running_;     // resets, with their value while the design runs
+    std::unordered_set<Bit> by_name_; // of these, the synchronous ones
+    std::set<Bit> selects_;           // inputs that select a reset, and keep an unknown value
+    std::vector<Bit> other_controls_; // of registers that are read and not tracked, by a reset with a name
+    bool again_ = false;              // one has been added
+    Held held_in_reset_;
+    Settled starts_;
+    bool payload_settled_ = false;
+
+    // The functions of the current round.
+    std::optional<Bdd> bdd_;
+    std::vector<Variable> variables_; // by level
+    std::map<Variable, uint32_t> levels_;
+    std::unordered_map<Bit, std::unordered_map<uint32_t, Fn>> shared_;
+    std::unordered_map<Bit, Fn> loads_;
+    std::vector<Bit> loaded_;
+    std::optional<std::set<std::pair<Bit, Bit>>> logic_pins_; // with the clock of the logic, see passesLogic()
+    std::map<std::pair<Bit, Bit>, Fn> after_;
+    std::vector<Bit> clocks_;
+    std::vector<std::vector<Fn>> steps_; // by clock and level: the next value of a state variable
+    struct Capture {
+        Bit reader;
+        Fn load, when; // what it loads, and when that surely depends on the payload
+    };
+    std::vector<Capture> captures_;
+    Fn may_capture_ = False, must_capture_ = False, may_ = False, must_ = False;
+
+    // What the result is worded with.
+    Bit captured_ = 0, hidden_ = 0;
+    bool every_edge_ = false, no_condition_ = false, initial_values_ = false;
+    std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,
+        start_names_, trace_;
+    std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
+    std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
+    std::string unused_, doubt_;
+
+    // Of the trace that is being written: the registers that are followed although they are not tracked,
+    // the undefined start values that the registers now depend on and that the trace needs, the clock of
+    // each step, and when each register changed.
+    struct Change {
+        size_t step; // the first one that can be close to the change
+        bool forced; // without a clock edge
+    };
+    Word followed_;
+    Owed owed_;
+    std::set<Start> needed_;
+    std::vector<size_t> ticks_;
+    std::set<size_t> joined_; // steps that a read of an old value holds together with the next one
+    std::unordered_map<Bit, Change> changes_;
+    std::map<Bit, bool> overridden_;                 // by an input before the edge of this step, with the new values
+    std::vector<std::tuple<Bit, Bit, bool>> missed_; // of these: reader, register and old value
+};
+
+} // namespace
+
+HoldResult searchHold(BitModel& model, const HoldQuery& query) {
+    return Search(model, query).run();
+}
+
+} // namespace sv_cdccheck

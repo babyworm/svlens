@@ -3,6 +3,9 @@
 #include "sv-cdccheck/types.h"
 #include "slang/ast/Compilation.h"
 
+#include <set>
+#include <utility>
+
 namespace sv_cdccheck {
 
 /// Latch warning: always_latch detected (not a proper FF for CDC)
@@ -23,10 +26,16 @@ struct FFClassificationError {
 /// Flags always_latch as warnings (not classified as FFs).
 class FFClassifier {
 public:
+    using BlockVariables =
+        std::set<std::pair<const slang::ast::ProceduralBlockSymbol*, const slang::ast::ValueSymbol*>>;
     FFClassifier(slang::ast::Compilation& compilation,
                  ClockDatabase& clock_db);
 
     void analyze();
+    /// After crossing detection: recognize the receivers that are shift registers
+    /// although a loop, an assign or another scope hides that from analyze().
+    void proveShifts(const std::vector<CrossingReport>& crossings, const std::vector<FFEdge>& edges,
+                     const std::vector<OutputRoute>& outputs);
     struct ResetUse {
         size_t matches = 0;
         bool polarity_conflict = false;
@@ -44,6 +53,7 @@ private:
     std::vector<std::unique_ptr<FFNode>> ff_nodes_;
     std::vector<LatchWarning> latch_warnings_;
     std::vector<FFClassificationError> errors_;
+    BlockVariables temporaries_; ///< written before each use in their block and read nowhere else: no flops
 };
 
 } // namespace sv_cdccheck

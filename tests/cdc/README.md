@@ -93,6 +93,39 @@ and 198 retained cautions, including 144 unresolved paths monitored for
 changes. Replay an undeclared top_earlgrey JSON report with
 `python3 bench/opentitan/cdc_audit/test_spi_paths.py --report PATH`.
 
+## Payload hold
+
+`hold/` has transfers for the [payload hold check](../../docs/schema/cdc_report.md#payload-hold).
+[test_cdc_payload_hold.py](../test_cdc_payload_hold.py) (ctest
+`cdc_payload_hold`) reads the expected verdict from the module name:
+
+| Name | Transfer | Expected |
+|---|---|---|
+| `held_*` | the source keeps the payload | INFO `mux_sync`, or `none` if no capture reads the payload, `proven` |
+| `run_*` | the payload can change before a capture | `violated` with a trace |
+| `open_*` | the search cannot decide | CAUTION or VIOLATION, `unproven` |
+| `raw_*` | held, but under a condition: the capture reads an unsettled signal, the design starts from initial values, or a pin that is not known as a reset stays inactive | VIOLATION, `proven` |
+| `sgdc_*` | depends on the SGDC file in the test | one verdict for each file |
+| others | parameters, or several transfers | the test names each one |
+
+The labels were checked in RTL simulation with random inputs, clock ratios from
+1:12 to 12:1 and clocks that drift against each other. Other resets followed
+`rst_n`, apart from `srst` in `run_*`, and a scan or test mode pin kept one value:
+
+- In `held_*`, no payload changed close to its capture. `held_buffers` has two
+  payloads, and only the one that the capture does not select changed. In
+  `held_other_entry` and `held_own_entry` no capture reads the payload.
+- In `run_*`, the payload did change close to a capture. The exceptions need
+  something that such a simulation does not do by itself:
+  - Two flops read different values of one signal: `run_cleared_copies`,
+    `run_copies_differ`, `run_pin_twice`, `run_split_flags`, `run_split_state`,
+    `run_two_samplers` and `run_two_synchronizers`.
+  - A register is cleared at the edge that reads it: `run_closing_word` and
+    `run_mode_clear`.
+  - The capture is in the first edges after reset, which were not counted:
+    `run_early_pin`.
+- Every trace of `run_*` was repeated edge by edge, from several start states.
+
 ## Golden file keys
 
 Every `golden/<name>.json` holds:
@@ -142,7 +175,7 @@ anyway) on every rule.
 | `Ac_cdc01` | missing synchronizer behind logic (stays a VIOLATION; the recommendation adds Ac_cdc02) | `65_xor_comb_unsynced` (4 VIOL) | `66_xor_port_expr_sync` (synchronized: 2 CAUT Ac_cdc02) |
 | `Ac_cdc01` | missing synchronizer, the source read in a module function's body (directly, through a nested call or an always_comb, or called in a generate block that declares a signal of the same name) | `func_body_read` (6 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `neg_func_body_read` (formals, locals, a package variable, a same-domain bit and a calling generate block's same-named signal are no source; 2 INFO two_ff, one with a function as the second stage's input) |
 | `Ac_cdc01` | missing synchronizer, the flop written through a task's output argument (body read, input argument, always_comb, one bit of a net, an inout argument's incoming value) | `task_output_read` (4 VIOL; `test_cdc_cli_usage.sh` checks each source and its line); `task_inout_read` (a block temporary passed through an inout, an inout copied to an output: 2 VIOL; an inout the task overwrites with a constant: no crossing) | `task_output_read` `s1` (a task writing a 2-FF synchronizer's first stage: 1 INFO two_ff); `task_split_outputs` (each output takes only the input copied to it: 1 INFO two_ff, no crossing into the other output); `task_branch_outputs` (if, case, a module signal, a local, a shadowing generate block, expressions of one argument: 8 INFO two_ff and 1 CAUT Ac_cdc02, no crossing into an output the source does not reach; a module-signal guard, a loop-written output, an argument written in one branch, a module variable the task writes, a wider output, a second condition in an always_comb: 6 VIOL) |
-| `Ac_cdc01` | missing synchronizer, a function body's `q[k]` read with constant arguments (genvar, literal, through a nested call, part-select) | `func_index_arg` (58 VIOL: one bit per call; a run-time argument, an index the body changes, recursion read all of q) | `func_index_arg` (no call reads the bits it does not select; a flop named like the index argument is not read) |
+| `Ac_cdc01` | missing synchronizer, a function body's `q[k]` read with constant arguments (genvar, literal, through a nested call, part-select) | `func_index_arg` (47 VIOL: one bit per call; a run-time argument, an index the body changes, recursion read all of q, and the bits that never arrive are INFO) | `func_index_arg` (no call reads the bits it does not select; a flop named like the index argument is not read) |
 | `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection), `94_comb_before_sync_rule` (1 CAUT, rule pinned) | `28_neg_ac_cdc02_clean_path` (1 INFO); logic on a related-clock CAUTION with no synchronizer keeps `Ac_cdc01`: `93_related_clock_comb_logic` (1 CAUT, Ac_cdc08 hint kept) |
 | `Ac_cdc02` | a function that computes (`!a` in its body, `!x` of its argument) at a synchronizer input | `func_logic_sync` (2 CAUT) | `func_logic_sync` `s2_copy` (a function returning its argument between the stages) and `s1_local` (returning a local set to its argument): 2 INFO two_ff; `s2_mid` (logic between the stages: 1 VIOL) |
 | `Ac_cdc03` | reconvergence (separately synchronized signals from a common launch domain join downstream) | `102_ac_cdc03_same_launch_domain` (2 CAUT) | `101_neg_ac_cdc03_async_launch_domains` (asynchronous launch domains join in the receiving domain: 2 INFO, no coherence to lose); `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |

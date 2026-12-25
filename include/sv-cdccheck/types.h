@@ -14,6 +14,11 @@
 namespace slang {
 class SourceManager;
 }
+namespace slang::ast {
+class Expression;
+class ProceduralBlockSymbol;
+class ValueSymbol;
+} // namespace slang::ast
 
 namespace sv_cdccheck {
 
@@ -137,6 +142,23 @@ struct LoadGate {
     std::string partner;
 };
 
+// Packed offsets from the LSB, with exclusive upper bounds. Positional
+// slices pair corresponding bits. Other routes, and all control ones,
+// describe a dependency of the destination range on the source range.
+struct BitRoute {
+    int src_lo, src_hi, dst_lo, dst_hi;
+    bool control;
+    bool positional;
+    auto operator<=>(const BitRoute&) const = default;
+};
+
+// The bits [first, last) of a variable that an expression reads.
+struct BitsRead {
+    const slang::ast::ValueSymbol* variable;
+    int64_t first, last;
+    bool operator==(const BitsRead&) const = default;
+};
+
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
     ClockDomain* domain;
@@ -177,17 +199,28 @@ struct FFNode {
     // itself (a constant write or a plain hold is not a load).
     // load_condition_reads: declared paths of every signal read by the
     // if/case conditions around a load, or by the select of a `c ? a : q`
-    // hold on its right-hand side.
+    // hold on its right-hand side, with a constant index as in `top.s[1]`.
+    // async_guard is left out. A field has the path of its struct: see
+    // load_condition_bits for the flop that it is.
     // load_gates: per load, the terms that are true whenever it happens: the
     // condition of each if whose true branch holds the load, and the select
     // of a `c ? a : q` hold, split at `&&` / `&` (LoadGate). An else branch,
     // a case item, `||` or `!` gives none. Empty when the FF has no load.
     std::vector<std::string> load_condition_reads;
+    std::vector<BitsRead> load_condition_bits;
     std::vector<std::vector<LoadGate>> load_gates;
     // Declaring-scope path of the sequential timing event clock, when the
     // AST exposes one. SVA generation uses this instead of a bare domain name.
     std::string clock_path;
     std::string declared_path; // AST variable path for emitted signal references
+    // The variable that this flop is a part of, the always block that writes it, and what the
+    // writes assign to. The paths above do not identify them: scopes can repeat a name, and
+    // mem[addr][7:0] is called mem[7:0]. Null for a library cell.
+    const slang::ast::ValueSymbol* variable = nullptr;
+    const slang::ast::ProceduralBlockSymbol* block = nullptr;
+    std::vector<const slang::ast::Expression*> targets;
+    FFNode* same_path = nullptr; // the next flop with this hier_path, set by ConnectivityBuilder
+    bool temporary = false;      // its block writes it before each use: no flop unless something else reads it
     // True when, on every pass through its always block (outside the branch
     // its asynchronous reset runs), every bit of the flop is written and the
     // last write to each bit either copies it unchanged (a whole value or one
@@ -239,6 +272,37 @@ struct FFNode {
     // A structural self-shift can have taps or an enable. Only a full
     // chain qualifies for the extended stage count in shift_stages.
     bool self_shift = false;
+    // How many bits up (or down, if negative) each value of a self_shift moves
+    // from one stage to the next. 0 if that is not the same for all stages.
+    int shift_step = 0;
+    // The bits of a self_shift from its first stage to its last, if each stage is one bit.
+    std::vector<int> shift_order;
+    // FFClassifier::proveShifts() found the shift, so an index in its writes
+    // is a loop variable and not an address. If it takes the crossing itself,
+    // nothing else reads its first stage. Behind a capture flop its first bit
+    // is a later stage, which others may read.
+    bool proven_shift = false;
+    // An enabled shift of which nothing, its enable included, reads an element
+    // but the one shifted out last. The enable is not of another clock. It counts
+    // two stages, as does one that hands its last element on in the same clock
+    // (`s = {s[0], d}; q <= s[1];`).
+    bool enabled_shift = false;
+    // The bits [first, second) read where no edge shows it: by the flop's own
+    // conditions, such as an enable, or by an event, such as a clock pin.
+    std::vector<std::pair<int, int>> other_reads;
+    // The data that the flop takes from itself, which no edge shows either. Positional only if unchanged.
+    std::vector<BitRoute> own_routes;
+    // From what its own enable, clear or select reads to the bits that it controls.
+    std::vector<BitRoute> own_controls;
+    // The bits [first, second) that take data from no known flop, which no edge shows: from an input port, or from a
+    // signal without a known driver, such as the output of a module without a body.
+    std::vector<std::pair<int, int>> outside_data;
+    size_t own_inputs = 0; // how many of fanin_signals name the flop itself
+    // The signals behind the variables of fanin_signals that the block writes first.
+    std::vector<std::string> stored_inputs;
+    bool overlaps = false; // another flop of its block is a part of it, or it is a part of that one
+    // The bits [first, second) of its variable that this flop is, if it is not all of it. Bit 0 is the first of them.
+    std::vector<std::pair<int64_t, int64_t>> parts;
     // The declared path of the counter whose gray code this flop holds:
     // outside its asynchronous reset branch (which loads a constant), every
     // write loads a proven one-bit code of b, where b is that counter or a
@@ -249,7 +313,8 @@ struct FFNode {
     // proven by evaluating it on every input of the flop's width (at most
     // 12 bits). Empty otherwise. The flop is gray-coded only when that
     // counter is a unit_counter flop of its own domain (SyncVerifier
-    // checks). An always_comb driver is not followed.
+    // checks). An always_comb driver is not followed: SyncVerifier proves such
+    // RTL on a model of its logic (countBehind()).
     std::string gray_counter;
     // For a conversion proven by evaluation: the code of 0. The flop
     // matches its counter only when the counter resets to 0 and this flop
@@ -279,6 +344,7 @@ struct FFNode {
     struct ResetStage {
         bool asserted_value;
         std::string input; // empty for the constant-load first stage
+        std::string lane;  // the path of a flop that is an element of a variable and has no declared_path
     };
     std::optional<ResetStage> reset_stage;
     // Uses missing from the data fanout, including a gated clock or reset.
@@ -357,16 +423,6 @@ enum class SyncType {
     return val != 0 && (val & (val - 1)) == 0;
 }
 
-// Packed offsets from the LSB, with exclusive upper bounds. Positional
-// slices pair corresponding bits. Other routes describe a dependency
-// of the destination range on the source range.
-struct BitRoute {
-    int src_lo, src_hi, dst_lo, dst_hi;
-    bool control;
-    bool positional;
-    bool operator==(const BitRoute&) const = default;
-};
-
 // A final combinational fan-in of a top-level output, without a
 // fictitious sampling clock or capture register.
 struct OutputRoute {
@@ -391,6 +447,8 @@ struct FFEdge {
     bool bit_mapping_missing = false; // bit tracing ran but could not identify a captured lane
     // A runtime address selects the receiving storage.
     bool indexed_write = false;
+    // A runtime index picks the value read, from this source or another one.
+    bool indexed_read = false;
     // Independent of has_comb_logic. Never use an inverter as an identity
     // for reset, protocol qualification or stage-equality assertions.
     enum class ScalarPath { Unknown, Wire, Inverter };
@@ -471,6 +529,14 @@ struct DeclarationRecord {
     ViolationCategory original_category = ViolationCategory::Violation;
 };
 
+// Whether the source holds a payload captured under a synchronized enable.
+struct HoldCheck {
+    enum class Status { Unproven, Violated, Proven } status = Status::Unproven;
+    std::string reason;                   // what stopped the search, or how the payload changes
+    std::vector<std::string> assumptions; // conditions the verdict depends on
+    std::vector<std::string> trace;       // shortest clock-edge sequence to a changed capture
+};
+
 struct CrossingReport {
     std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
@@ -521,6 +587,7 @@ struct CrossingReport {
         std::optional<int> copies = std::nullopt;
     };
     std::vector<LaneEvidence> lane_evidence;
+    std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched
 };
 
 // ─── Clock Database: owns all clock-related objects ───

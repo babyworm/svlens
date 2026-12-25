@@ -299,13 +299,45 @@ if grep -qE '^(error|warning):|^svlens: ' "$WORK/err"; then
 fi
 echo "PASS: slang errors carry the svlens mode prefix"
 
+# --- a constant that slang evaluates in reverse is named once in every mode ---
+cat > keyed.sv <<'SV'
+package keyed_pkg;
+  localparam logic [3:0] KEYED = '{0: 1'b1, default: 1'b0};
+endpackage
+module unused; localparam logic [3:0] UNUSED = '{0: 1'b1, default: 1'b0}; endmodule
+module part(input logic [3:0] d, output logic q);
+  localparam logic [1:0] LOCAL = '{0: 1'b1, 1: 1'b0};
+  function automatic logic [3:0] first(logic b); return '{0: b, default: 1'b0}; endfunction
+  function automatic logic [3:0] run_time(logic b); return '{0: b, default: 1'b0}; endfunction
+  localparam logic [3:0] CALLED = first(1'b1);
+  localparam logic [0:3] ASCENDING = '{0: 1'b1, default: 1'b0};
+  localparam logic [3:0] ORDERED = '{1'b0, 1'b0, 1'b0, 1'b1};
+  logic [3:0] keyed;
+  assign keyed = '{0: d[1], default: d[0]};
+  assign q = keyed_pkg::KEYED[0] ? d[0] : ASCENDING[0] & ORDERED[0] & keyed[2] & LOCAL[0] & CALLED[0] & |run_time(d[2]);
+endmodule
+module keyed_top(input logic [3:0] d, output logic [1:0] q);
+  part u_part [1:0] (.d(d), .q(q));
+endmodule
+SV
+for mode in conn cdc metrics; do
+    run "$mode" "$WORK/out_keyed_$mode" keyed.sv --top keyed_top
+    expect_ok "$mode keyed constant"
+    for line in 2 6 7; do
+        grep -q "^svlens $mode: warning: keyed.sv:$line: slang reads this constant in reverse" "$WORK/err" ||
+            fail "$mode keyed constant: no warning for line $line"
+    done
+    [ "$(wc -l < "$WORK/err")" -eq 3 ] || fail "$mode keyed constant: expected three stderr lines"
+done
+echo "PASS: constants that slang evaluates in reverse are named"
+
 # Check mode leaves root selection to slang and runs post-elaboration analysis.
 cat > roots.sv <<'SV'
 module root1; int x; endmodule
 module root2; initial $display(root1.x); endmodule
 SV
 echo roots.sv > roots.f
-[ "$("$SVLENS" check --version)" = "svlens check 0.5.3" ] || fail "check version"
+[ "$("$SVLENS" check --version)" = "svlens check 0.5.4" ] || fail "check version"
 "$SVLENS" check -F roots.f 2>"$WORK/err" || fail "check should infer both roots"
 "$SVLENS" check --top root2 roots.sv 2>"$WORK/err"
 [ "$?" -eq 1 ] || fail "check should honor explicit root selection"

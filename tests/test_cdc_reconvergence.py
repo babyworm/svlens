@@ -1,6 +1,8 @@
 """Check post-synchronizer bit paths and pre-synchronizer logic via the CDC CLI."""
+import itertools
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 class Reconvergence(unittest.TestCase):
     def run_cdc(self, body, *args, extended=True, extra="", sgdc=""):
         rtl = extra + """
-module top(input logic clk_a, clk_b, clk_c, rst_n, d, e, sel, output logic q, r);
+module top(input logic clk_a, clk_b, clk_c, rst_n, d, e, sel, inout wire io, output logic q, r);
 """ + body + """
 endmodule
 """
@@ -25,7 +27,7 @@ endmodule
             if sgdc:
                 Path(tmp, "clocks.sgdc").write_text(sgdc)
                 cmd += ["--sgdc", "clocks.sgdc"]
-            proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True)
+            proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True, timeout=30)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
             self.assertEqual(proc.returncode,
@@ -47,6 +49,19 @@ always_ff @(posedge clk_b) begin
   r <= b2;
 end
 {sink}
+"""
+
+    @staticmethod
+    def held(answer):
+        """A source that keeps src from its request until the answer has come and gone."""
+        return f"""
+logic src, valid=0, v1=0, v2=0, v3=0, back=0, a1=0, a2=0, a3=0;
+always_ff @(posedge clk_b) back<={answer};
+always_ff @(posedge clk_a) begin
+    a1<=back; a2<=a1; a3<=a2;
+    if(a3) valid<=0;
+    else if(e && !valid) begin valid<=1; src<=d; end
+end
 """
 
     shared = """clock -name clk_a -domain A -period 11 -tag A
@@ -405,10 +420,13 @@ always_ff @(posedge clk_b) m<=s;
 always_ff @(posedge clk_c) q<=m;
 """
         gate = """
-logic s,m,n,t;
-always_ff @(posedge clk_a) begin s<=d; t<=e; end
+logic s=0,m=0,n=0,t,back=0,a1=0,a2=0;
+always_ff @(posedge clk_a) begin
+    a1<=back; a2<=a1;
+    if(a2) s<=0; else if(e && !s) begin s<=1; t<=d; end
+end
 always_ff @(posedge clk_b) begin m<=s; n<=m; end
-always_ff @(posedge clk_c) if(n) q<=t;
+always_ff @(posedge clk_c) begin back<=n; if(n) q<=t; end
 """
         for text, edge in ((self.shared, "posedge"), (self.separate, "posedge"),
                            (self.shared.replace("10 -tag C", "15 -tag C"), "posedge"),
@@ -484,9 +502,8 @@ end
         for depth, qualifier, settled in ((2, "w1", False), (2, "mixed", False),
                                           (2, "w2", True), (2, "tick", True),
                                           (3, "w2", False), (3, "w3", True)):
-            case = f"""
-logic src, valid, v1, v2, v3, w1, w2, w3, tick, mixed;
-always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+            case = self.held(f"v{depth}") + f"""
+logic w1, w2, w3, tick, mixed;
 always_ff @(posedge clk_b) begin
     v1<=valid; v2<=v1; v3<=v2;
     w1<=sel; w2<=w1; w3<=w2;
@@ -513,11 +530,12 @@ endmodule
                              ("wire x; combine u({other,tick},x);", True),
                              ("wire [1:0] bus = {sel, tick}; wire x = bus[0];", True),
                              ("wire [1:0] bus = {sel, tick}; wire x = bus[1];", False),
-                             ("wire x = sel ? tick : other;", False)):
-            case = f"""
-logic src, valid, v1, v2, tick, other, mixed;
+                             ("wire x = sel ? tick : other;", False),
+                             ("wire c = 1'b0; wire x = tick | c;", True), ("wire x = 1'b1;", True),
+                             ("wire c; wire x = tick | c;", False)):
+            case = self.held("v2") + f"""
+logic tick, other, mixed;
 {driver}
-always_ff @(posedge clk_a) begin src<=d; valid<=e; end
 always_ff @(posedge clk_b) begin
     v1<=valid; v2<=v1;
     tick<=~tick; other<=~other;
@@ -532,12 +550,27 @@ end
                     self.assertEqual((row["category"], row["sync_type"]),
                                      ("INFO", "mux_sync") if safe else ("VIOLATION", "none"))
 
+    def test_mux_qualifier_that_feeds_itself(self):
+        """A toggle is settled whatever holds its next value, unless something else gets into it."""
+        for step, settled in (("tick <= ~tick;", True), ("t = ~tick; tick <= t;", True), ("tick <= w;", True),
+                              ("t = tick ? 1'b0 : 1'b1; tick <= t;", True), ("t = tick ^ sel; tick <= t;", False),
+                              ("t = tick ^ y; tick <= t;", False), ("tick <= tick ^ y;", False)):
+            for extended in (False, True):
+                with self.subTest(step=step, extended=extended):
+                    rows = self.run_cdc(self.held("v2") + f"""
+logic tick, t, y;
+wire w = ~tick;
+macro u(y);
+always @(posedge clk_b) begin v1<=valid; v2<=v1; {step} if(v2 && tick) q<=src; end
+""", extended=extended, extra="module macro(output logic y); endmodule\n")
+                    row, = (c for c in rows if c["dest"] == "top.q")
+                    self.assertEqual((row["category"], row["sync_type"]),
+                                     ("INFO", "mux_sync") if settled else ("VIOLATION", "none"))
+
     def test_mux_enable_respects_counted_stages(self):
         for tail, enough in (("v3<=v2;", True), ("if(sel) v3<=v2;", False),
                              ("v3<=v2; r<=v2;", False)):
-            case = f"""
-logic src, valid, v1, v2, v3;
-always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+            case = self.held("v3") + f"""
 always_ff @(posedge clk_b) begin
     v1<=valid; v2<=v1;
     {tail}
@@ -547,7 +580,7 @@ end
             for extended in (False, True):
                 with self.subTest(tail=tail, extended=extended):
                     rows = self.run_cdc(case, "--sync-stages", "3", extended=extended)
-                    valid, = (c for c in rows if c["dest"] == "top.v1")
+                    valid, = (c for c in rows if c["dest"] == "top.v1" and c["rule"] != "Ac_cdc12")
                     self.assertEqual(valid["sync_stages"], 3 if enough else 2)
                     row, = (c for c in rows if c["dest"] == "top.q")
                     self.assertEqual((row["category"], row["sync_type"]),
@@ -570,6 +603,280 @@ end
                     kinds = {c["source"]: c["sync_type"] for c in rows}
                     self.assertEqual(kinds, {"top.src": "none", "top.valid": "none"} if control == "v1" else
                                      {"top.src": "mux_sync", "top.valid": "two_ff"})
+
+    def test_enable_from_a_stage_of_a_shift_register(self):
+        """A stage is the same enable whether it is a register or a bit of one."""
+        def capture(shift, condition, *args):
+            """The payload row, where S0, S1, S2 stand for the stages and `shift` is (declaration, statement, names)."""
+            declared, statement, names = shift
+
+            def named(text):
+                return re.sub(r"\bS([0-2])\b", lambda stage: names[int(stage[1])], text)
+            taps = " ".join(f"{tap}<={value};" for tap, value in (("t", "S2"), ("u", "S1"), ("v", "{v[0],S1}"))
+                            if re.search(rf"\b{tap}\b", condition))
+            body = declared + self.held(named("S2")) + named(f"""
+logic tick, far, t, u;
+logic [1:0] v, bus, b0, b1;
+logic [2:0] pin;
+logic pin1, pin2;
+always_ff @(posedge clk_a) begin far<=sel; bus<={{d,sel}}; end
+always_ff @(posedge clk_b) begin
+    {statement}
+    tick<=~tick; b0<=bus; b1<=b0; pin<={{pin[1:0],sel}}; pin1<=pin[0]; pin2<=pin1; {taps}
+    if({condition}) q<=src;
+end
+""")
+            row, = (c for c in self.run_cdc(body, *args) if (c["source"], c["dest"]) == ("top.src", "top.q"))
+            if row["sync_type"] == "mux_sync" and condition == "S1":
+                self.assertIn(f"synchronized enable top.{names[1]}.", row["recommendation"])
+            return row["category"], row["rule"], row["sync_type"], row["hold_check"]["status"]
+
+        def flops(enable=""):
+            return "logic s0=0, s1=0, s2=0;", enable + "begin s0<=valid; s1<=s0; s2<=s1; end", ["s0", "s1", "s2"]
+        up, down = ["s[0]", "s[1]", "s[2]"], ["s[2]", "s[1]", "s[0]"]
+        shifts = {
+            "up": ("logic [2:0] s=0;", "s<={s[1:0],valid};", up),
+            "down": ("logic [2:0] s=0;", "s<={valid,s[2:1]};", down),
+            "ascending": ("logic [0:2] s=0;", "s<={valid,s[0:1]};", up),
+            "bits": ("logic [2:0] s=0;", "begin s[0]<=valid; s[1]<=s[0]; s[2]<=s[1]; end", up),
+            "loop": ("logic [2:0] s=0;", "for(int i=0;i<3;i++) s[i]<=i==0 ? valid : s[i-1];", up),
+            "array": ("logic s [3]='{default:0};", "s<='{valid,s[0],s[1]};", up),
+            "next": ("logic [2:0] s=0, n;", "begin n={s[1:0],valid}; s<=n; end", up),
+            "part": ("logic [4:0] s=0;", "begin s[1]<=valid; s[2]<=s[1]; s[3]<=s[2]; end", ["s[1]", "s[2]", "s[3]"]),
+        }
+        for stages, conditions in (("2", {
+                "S1": True, "S2": True, "S1 && S2 && tick": True, "S1 != S2": True, "S2 ^ S1": True, "S1 && !S2": True,
+                "S2 != t": True, "t ^ S2": True, "S1 ^ u": True,
+                "S0": False, "S0 ^ S1": False, "S2 != S0": False, "S1 && S0": False, "S2 ^ u": False, "S1 != t": False,
+                "S1 || tick": False, "!S1": False}),
+                ("3", {"S2": True, "t": True, "t ^ S2": True, "S2 && pin[2]": True,
+                       "S1": False, "S1 != S2": False, "S1 && S2": False, "S2 && pin[1]": False, "S2 && pin1": False})):
+            for condition, accepted in conditions.items():
+                expected = capture(flops(), condition, "--sync-stages", stages)
+                self.assertEqual(expected[2] == "mux_sync", accepted, condition)
+                for form, shift in shifts.items():
+                    if form == "part" and stages == "3":
+                        continue  # a flop that is a part of a vector is no third stage
+                    with self.subTest(form=form, condition=condition, stages=stages):
+                        self.assertEqual(capture(shift, condition, "--sync-stages", stages), expected)
+        # An enable from the other clock, or from the first stage, can stop any stage at any time.
+        for enable, accepted in (("if(tick) ", {"S1", "t"}), ("if(!S2) ", {"S1", "t"}),
+                                 ("if(far) ", {"t"}), ("if(valid) ", set()), ("if(!S0) ", set())):
+            for condition in ("S1", "t"):
+                expected = capture(flops(enable), condition)
+                self.assertEqual(expected[2] == "mux_sync", condition in accepted, enable + condition)
+                with self.subTest(enable=enable, condition=condition):
+                    declared, statement, names = shifts["up"]
+                    self.assertEqual(capture((declared, enable + statement, names), condition), expected)
+        declared, statement, names = shifts["up"]
+        self.assertEqual(capture((declared, "if(far) s<={s[1:0],valid&far};", names), "S1")[2], "none")
+        # The same holds if that is the data of the register, too.
+        for statement, accepted in (("w<={w[0],far};", True), ("if(tick) w<={w[0],far};", True),
+                                    ("if(far) w<={w[0],far};", False), ("if(!far) w<=0; else w<={w[0],far};", False)):
+            with self.subTest(statement=statement):
+                own = "logic [2:0] s=0; logic [1:0] w;", "s<={s[1:0],valid}; " + statement, names
+                self.assertEqual(capture(own, "S1 && w[1]")[2] == "mux_sync", accepted)
+        # A toggle handshake compares with the last value that it took.
+        for declared, statement, names in (flops(), shifts["up"], shifts["loop"]):
+            with self.subTest(statement=statement):
+                toggle = declared + "logic seen=0;", statement + " if(S2!=seen) seen<=S2;", names
+                self.assertEqual(capture(toggle, "S2 != seen")[2], "mux_sync")
+                # The raw request must not decide when another term of the condition loads.
+                for load, accepted in (("if(S1) g<=tick;", True), ("if(valid) g<=tick;", False),
+                                       ("if(!valid) g<=0; else g<=tick;", False), ("g<=valid ? tick : g;", False)):
+                    guarded = declared + "logic g;", f"{statement} {load}", names
+                    self.assertEqual(capture(guarded, "S1 && g")[2] == "mux_sync", accepted, load)
+        last = "logic [3:0] s=0; wire [1:0] w={d,sel}; logic [2:0][1:0] m; logic x;", "s<={s[2:0],valid};", ["s[0]", "s[1]", "s[3]"]
+        words = last[0], last[1] + " if(tick) m<={m[1:0],w}; x<=m[1][0];", last[2]
+        for shift, condition, accepted in ((last, "S2", True), (last, "S2 && pin2", False), (words, "S2 && x", False)):
+            self.assertEqual(capture(shift, condition, "--sync-stages", "4")[2] == "mux_sync", accepted, condition)
+        # `x` is behind three stages of one pin and two of another. The nearer one counts, whichever comes first.
+        paths = "a<={a[1:0],sel};", "c0<=d; c1<=c0;"
+        for order in (paths, paths[::-1]):
+            five = ("logic [4:0] s=0; logic [2:0] a; logic c0, c1; logic [1:0] x, y, z;",
+                    "s<={s[3:0],valid}; " + " ".join(order) + " x<={c1,a[2]}; y<=x; z<=y;", ["s[0]", "s[1]", "s[4]"])
+            for condition, accepted in (("S2 && z[0]", True), ("S2 && y[0]", False)):
+                with self.subTest(order=order, condition=condition):
+                    self.assertEqual(capture(five, condition, "--sync-stages", "5")[2] == "mux_sync", accepted)
+        # Only a stage and the one right after it show an edge. A bit of any other register is no stage.
+        four = "logic [3:0] s=0;", "s<={s[2:0],valid};", up
+        words = "logic [3:0] s=0;", "s<={s[1:0],valid,tick};", up
+        part = "logic [4:0] s=0;", "s[3:1]<={s[2:1],valid};", ["s[1]", "s[2]", "s[3]"]
+        declared, statement, names = flops()
+        beside = declared + "logic [1:0] w;", f"{statement} w<={{tick,s1}};", names
+        twice = declared + "logic [1:0] w;", f"{statement} w<={{s1,s1}};", names
+        for shift, condition, accepted in (
+                (beside, "S1 != w", False), (twice, "S1 != w", True),
+                (four, "S1 ^ S2", True), (four, "S1 ^ s[3]", False),
+                (shifts["up"], "S1 ^ v[0]", True), (shifts["up"], "v[1] ^ v[0]", True),
+                (shifts["up"], "S1 ^ v[1]", False), (shifts["up"], "v != v[1]", False),
+                (words, "s[2]", False), (words, "s[3]", False), (shifts["up"], "b1[0]", False),
+                (part, "S1", False), (part, "t", True)):
+            with self.subTest(shift=shift[1], condition=condition):
+                self.assertEqual(capture(shift, condition)[2] == "mux_sync", accepted)
+
+    def test_enable_beside_the_request_in_one_register(self):
+        """A register can hold other signals next to the request. Only a copy of the request is an enable."""
+        cells = """
+module chain #(parameter W=1)(input logic clk, input logic [W-1:0] d, output logic [W-1:0] q);
+    logic [W-1:0] ff [2];
+    always_ff @(posedge clk) begin ff[0]<=d; for(int i=1;i<2;i++) ff[i]<=ff[i-1]; end
+    assign q=ff[1];
+endmodule
+module lanes #(parameter W=1)(input logic clk, input logic [W-1:0] d, output logic [W-1:0] q);
+    logic [W-1:0] m;
+    always_ff @(posedge clk) for(int i=0;i<W;i++) begin m[i]<=d[i]; q[i]<=m[i]; end
+endmodule
+"""
+        for statement, enables in (
+                ("s0<=valid; s1<=s0; w<={tick,s1};", {"w[0]": True, "w[1]": False, "w": False}),
+                ("s0<=valid; s1<=s0; w<={tick,s1}; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("w<={tick,valid}; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("w<={tick,valid}; v<={w[0],w[1]};", {"v[0]": False, "v[1]": True, "v": False}),
+                ("w[0]<=valid; w[1]<=tick; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("w<={tick,valid}; v<=swap(w);", {"v[0]": False}),
+                ("w<={far,valid}; v<=w;", {"v[0]": True, "v[1]": True, "v": False}),
+                ("p<={p[3:0],tick,valid};", {"p[4]": True, "p[5]": False}),
+                ("p<={tick,valid,p[5:2]};", {"p[0]": True, "p[1]": False}),
+                ("if(!t) p<={p[3:0],tick,valid};", {"p[4]": True, "p[5]": False}),
+                ("a<='{{tick,valid},a[0],a[1]};", {"a[2][0]": True, "a[2][1]": False}),
+                ("m<={m[1:0],{tick,valid}};", {"m[2][0]": True, "m[2][1]": False}),
+                ("m[0]<={tick,valid}; for(int i=1;i<3;i++) m[i]<=m[i-1];", {"m[2][0]": True, "m[2][1]": False}),
+                ("for(int i=0;i<3;i++) m[i]<=i==0 ? {valid,tick} : m[i-1];", {"m[2][1]": True, "m[2][0]": False}),
+                ("if(!t) for(int i=0;i<3;i++) m[i]<=i==0 ? both : m[i-1];", {"m[2][0]": True, "m[2][1]": False}),
+                ("n[0]<={n[0][1:0],valid}; n[1]<={n[1][1:0],tick};", {"n[0][2]": True, "n[1][2]": False}),
+                # A net or a port joins the signals. A register that reads it has one input by name.
+                ("w<=both; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("s0<=valid; s1<=s0; w<=late;", {"w[0]": True, "w[1]": False, "w": False}),
+                ("s0<=valid; s1<=s0; for(int i=0;i<2;i++) w[i]<=late[i];", {"w[0]": True, "w[1]": False, "w": False}),
+                ("for(int i=0;i<2;i++) w[i]<=both[i]; v<={w[0],w[1]};", {"v[0]": False, "v[1]": True}),
+                ("if(t) begin w<=0; v<=0; end else for(int i=0;i<2;i++) begin w[i]<=both[i]; v[i]<=w[i]; end",
+                 {"v[0]": True, "v[1]": False}),
+                ("w<=both; if(tick) v<='1; else for(int i=0;i<2;i++) v[i]<=w[i];", {"v[0]": True, "v[1]": False}),
+                # Every bit is a copy of the request.
+                ("s0<=valid; s1<=s0; w<={s1,s1};", {"w[0]": True, "w": True}),
+                # A function of the request in the first stage. Ac_cdc02 tells about it.
+                ("w<=same; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("for(int i=0;i<2;i++) w[i]<=same[i]; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("w<=some; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                ("for(int i=0;i<2;i++) w[i]<=some[i]; v<=w;", {"v[0]": True, "v[1]": False, "v": False}),
+                # The bit model does not know this function. A register that holds nothing else needs no answer.
+                ("s0<=one; s1<=s0;", {"s1": True}),
+                ("v<={v[0],one};", {"v[1]": True}),
+                ("w<={tick,one}; v<=w;", {"v[0]": False, "v[1]": False}),
+                # A loop that copies the field of an unpacked struct is not followed.
+                ("u<='{x:{tick,valid},y:tick}; for(int i=0;i<2;i++) v[i]<=u.x[i];", {"v[0]": False, "v[1]": False}),
+                ("", {"words[0]": True, "words[1]": False, "words": False, "bits[0]": True, "bits[1]": False})):
+            for enable, accepted in enables.items():
+                condition = "t" if "[" in enable else enable
+                rows = self.run_cdc("logic t;" + self.held("t") + f"""
+logic s0, s1, tick, far;
+logic [1:0] w, v;
+logic [5:0] p;
+logic [1:0] a [3];
+logic [2:0][1:0] m;
+logic [1:0][2:0] n;
+typedef struct {{logic [1:0] x; logic y;}} pair;
+pair u;
+logic [1:0] st;
+wire [1:0] both={{tick,valid}}, late={{tick,s1}}, same={{tick,valid==tick}}, some={{tick,|st}}, words, bits;
+wire one=$onehot(valid);
+chain #(2) by_word(clk_b,{{sel,valid}},words);
+lanes #(2) by_bit(clk_b,{{sel,valid}},bits);
+function automatic logic [1:0] swap(logic [1:0] x); return {{x[0],x[1]}}; endfunction
+always_ff @(posedge clk_a) begin far<=sel; st<={{far,valid}}; end
+always_ff @(posedge clk_b) begin
+    tick<=~tick; {statement} t<={enable};
+    if({condition}) q<=src;
+end
+""", extra=cells)
+                row, = (c for c in rows if (c["source"], c["dest"]) == ("top.src", "top.q"))
+                with self.subTest(statement=statement, enable=enable):
+                    self.assertEqual(row["sync_type"] == "mux_sync", accepted, row)
+
+    def test_condition_reads_a_part_of_a_register(self):
+        """The reset of a whole struct makes a flop that is always stable. That says nothing of the fields."""
+        for reset in ("st<='0;", "st.pin<=0; st.v[0]<=0;", ""):
+            for load, stages, accepted in (
+                    ("if(s1 && st.pin) q<=src;", "2", False), ("if(s1 && !st.pin) q<=src;", "2", False),
+                    ("if(s1 && st[4]) q<=src;", "2", False), ("if(s1 && st!=0) q<=src;", "2", False),
+                    ("if(s1 && st.v[0]) q<=src;", "2", False), ("q<=s1 && st.pin ? src : q;", "2", False),
+                    ("if(st.req) q<=src;", "3", False), ("if(s2 && st.req) q<=src;", "3", False),
+                    # The condition can be deeper, or in a function.
+                    ("q<=s1 ? (st.pin ? src : q) : q;", "2", False), ("q<=s1 ? (pin ? src : q) : q;", "2", False),
+                    ("if(s1 && open()) q<=src;", "2", False), ("if(s1 && ready()) q<=src;", "2", False),
+                    ("if(s1 && lone.pin) q<=src;", "2", False),
+                    ("if(s1 && st.busy) q<=src;", "2", True), ("if(s1 && st[2]) q<=src;", "2", True),
+                    ("if(st.req) q<=src;", "2", True), ("if(s2 && st.busy) q<=src;", "3", True),
+                    ("q<=s1 ? (st.busy ? src : q) : q;", "2", True), ("if(s1 && idle()) q<=src;", "2", True)):
+                if accepted and not reset.startswith("st<="):
+                    continue  # no flop has the name of the struct
+                second = "s0" if stages == "2" else "tick"  # else st.req alone is behind s0
+                rows = self.run_cdc("logic s0, s1, s2, tick, pin;" + self.held("s2") + f"""
+typedef struct packed {{logic pin, req, busy; logic [1:0] v;}} state;
+state st;
+struct packed {{logic pin;}} lone;
+always_ff @(posedge clk_b or negedge rst_n) if(!rst_n) lone<='0; else lone.pin<=sel;
+function automatic logic open(); return st.pin; endfunction
+function automatic logic ready(); return pin; endfunction
+function automatic logic idle(); return st.busy; endfunction
+always_ff @(posedge clk_b or negedge rst_n)
+    if(!rst_n) begin {reset} end
+    else begin st.pin<=sel; st.req<=s0; st.busy<=tick; st.v[0]<=sel; st.v[1]<=tick; end
+always_ff @(posedge clk_b) begin
+    tick<=~tick; pin<=sel; s0<=valid; s1<={second}; s2<=st.req; {load}
+end
+""", "--sync-stages", stages)
+                row, = (c for c in rows if (c["source"], c["dest"]) == ("top.src", "top.q"))
+                with self.subTest(reset=reset, load=load, stages=stages):
+                    self.assertEqual(row["sync_type"] == "mux_sync", accepted, row)
+
+    def test_reset_of_a_whole_struct(self):
+        """`st<='0` makes a flop of all of st. What a field loads is in a flop of its own all the same."""
+        first = ("top.x", "top.st.a", "INFO", "Ac_cdc01")
+        joined = [("top.s1", "top.a1", "CAUTION", "Ac_cdc03"), ("top.s2", "top.b1", "CAUTION", "Ac_cdc03")]
+        apart = [("top.s1", "top.a1", "INFO", "Ac_cdc01"), ("top.s2", "top.b1", "INFO", "Ac_cdc01")]
+        for loads, clock, use, expected in (
+                ("st.a<=a2; st.b<=b2;", "clk_b", "q<=st.a & st.b;", joined),
+                ("st.a<=a2; st.b<=b2;", "clk_b", "q<=^st;", joined),
+                ("st.a<=a2; st.b<=b2;", "clk_b", "q<=st.a; keep<=st.b;", apart),
+                ("st.a<=x; st.b<=st.a;", "clk_b", "q<=st.b;", [*apart, first]),
+                ("st.a<=d; st.b<=e;", "clk_a", "q<=st.a;", [*apart, ("top.st.a", "top.q", "VIOLATION", "Ac_cdc01")]),
+                # Only the reset writes st.b.
+                ("st.a<=d;", "clk_a", "q<=st.b;", [*apart, ("top.st", "top.q", "VIOLATION", "Ac_cdc01")])):
+            for fields in ("logic a, b;", "logic [2:0] c; logic a, b;"):
+                for reset in ("st<='0;", "begin st.a<=0; st.b<=0; end"):
+                    if "st.b" not in loads and reset.startswith("begin"):
+                        continue
+                    rows = self.run_cdc(self.pair(f"""
+struct packed {{{fields}}} st;
+logic x, keep;
+always_ff @(posedge clk_a) x<=sel;
+always_ff @(posedge {clock} or negedge rst_n) if(!rst_n) {reset} else begin {loads} end
+always_ff @(posedge clk_b) begin {use} end
+"""), extended=False)
+                    with self.subTest(loads=loads, use=use, fields=fields, reset=reset):
+                        self.assertEqual(sorted((c["source"], c["dest"], c["category"], c["rule"]) for c in rows
+                                                if c["rule"] != "Ac_cdc12"), sorted(expected))
+
+    def test_registers_of_two_blocks_with_one_path(self):
+        """The crossings cannot tell them apart. A raw capture among them is no settled signal all the same."""
+        for statement, term, accepted in (
+                ("logic t; t<=far;", "t", False),
+                ("logic t; if(far) t<=v1;", "t", False),
+                ("logic [1:0] t; t<={t[0],far};", "t[0]", False),
+                ("logic [1:0] t; t<={t[0],far};", "t[1]", True),
+                ("logic [1:0] t; if(far) t<={t[0],v1};", "t[1]", False)):
+            rows = self.run_cdc(self.held("v2") + f"""
+logic far;
+always_ff @(posedge clk_a) far<=sel;
+always_ff @(posedge clk_b) begin v1<=valid; v2<=v1; end
+always_ff @(posedge clk_b) begin : one logic t; t<=v2; r<=t; end
+always_ff @(posedge clk_b) begin : two {statement} if(v2 && {term}) q<=src; end
+""")
+            row, = (c for c in rows if (c["source"], c["dest"]) == ("top.src", "top.q"))
+            with self.subTest(statement=statement, term=term):
+                self.assertEqual(row["sync_type"] == "mux_sync", accepted, row)
 
     def test_sgdc_pairwise_exception_cannot_be_bridged(self):
         text = self.separate + "clock -name sel -domain D -period 10 -tag X\n"
@@ -666,14 +973,14 @@ always_ff @(posedge clk_b) begin m<=EXPR; p<=m; q<=p; end
                                          else ("VIOLATION", "Ac_cdc01", "none"))
 
     def test_indexed_pattern_routes_in_declaration_order(self):
-        for packed in ("[3:0]", "[0:3]", "[7:4]", "[4:7]"):
-            low = min(int(packed[1]), int(packed[3]))
+        for bus, low in (("wire [3:0] bus", 0), ("wire [0:3] bus", 0), ("wire [7:4] bus", 4), ("wire [4:7] bus", 4),
+                         ("wire bus [3:0]", 0), ("wire bus [4:7]", 4), ("byte bus", 0)):
             for extended in (False, True):
-                with self.subTest(packed=packed, extended=extended):
+                with self.subTest(bus=bus, extended=extended):
                     rows = self.run_cdc(f"""
 logic a,b;
 always_ff @(posedge clk_a) begin a<=d; b<=e; end
-wire {packed} bus;
+{bus};
 assign bus='{{default:b, {low}:a}};
 always_ff @(posedge clk_b) begin q<=bus[{low}]; r<=bus[{low+3}]; end
 """, extended=extended)
@@ -718,23 +1025,24 @@ assign other={c,f};
 assign bus=EXPR;
 always_ff @(posedge clk_b) q<=bus.FIELD;
 """
-        for expr, field, expected in (
-            ("choose ? p : g", "low", {"choose", "b", "f"}),
-            ("choose ? p : g", "high", {"choose", "a", "c"}),
-            ("choose ? g : p", "low", {"choose", "b", "f"}),
-            ("{a,choose} ? p : g", "low", {"choose", "a", "b", "f"}),
-            # Preserve conservative reads for other layouts and expressions.
-            ("choose ? p : other", "low", {"choose", "a", "b", "c", "f"}),
-            ("choose ? {b,a} : g", "low", {"choose", "a", "b", "c", "f"}),
-            ("choose ? (p+g) : 2'b0", "high", {"choose", "a", "b", "c", "f"}),
-            ("choose ? $signed(b) : 2'sd0", "high", {"choose", "b"}),
+        for expr, field, expected, others in (
+            ("choose ? p : g", "low", {"choose", "b", "f"}, {}),
+            ("choose ? p : g", "high", {"choose", "a", "c"}, {}),
+            ("choose ? g : p", "low", {"choose", "b", "f"}, {}),
+            ("{a,choose} ? p : g", "low", {"choose", "a", "b", "f"}, {}),
+            # Preserve conservative reads for other layouts and expressions. No bit of the others is read.
+            ("choose ? p : other", "low", {"choose", "b", "f"}, {"a", "c"}),
+            ("choose ? {b,a} : g", "low", {"choose", "a", "f"}, {"b", "c"}),
+            ("choose ? (p+g) : 2'b0", "high", {"choose", "a", "b", "c", "f"}, {}),
+            ("choose ? $signed(b) : 2'sd0", "high", {"choose", "b"}, {}),
         ):
             for extended in (False, True):
                 with self.subTest(expr=expr, field=field, extended=extended):
                     rtl = body.replace("EXPR", expr).replace("FIELD", field)
                     rows = self.run_cdc(rtl, extended=extended)
                     self.assertCountEqual([(r["source"], r["category"]) for r in rows],
-                                          [("top." + s, "VIOLATION") for s in expected])
+                                          [("top." + s, "VIOLATION") for s in expected] +
+                                          [("top." + s, "INFO") for s in others])
 
         # The mux is still logic before a chain, and its select is still asynchronous.
         chain = body.replace("EXPR", "choose ? p : g").replace("FIELD", "low")
@@ -1098,12 +1406,2356 @@ assign q = {tap};
                         elif tap == f'm[{bits[2]}]':
                             self.assertEqual(row['sync_stages'], 3)
 
+    def test_vector_that_shifts_whole_words(self):
+        """A flat vector that moves on by a word has a stage in each word, as an array or registers have."""
+        two, three, bad = ("CAUTION", "Ac_cdc04", 2), ("CAUTION", "Ac_cdc04", 3), ("VIOLATION", "Ac_cdc01", None)
+        for store, write, read, expected in (
+            ("[7:0]", "s <= {s[3:0], a};", "s[7:4]", two),
+            ("[7:0]", "s <= {s, a};", "s[7 -: 4]", two),
+            ("[7:0]", "s <= s << 4 | a;", "s[4 +: 4]", ("CAUTION", "Ac_cdc02", 2)),
+            ("[7:0]", "s <= {a, s[7:4]};", "s[3:0]", two),
+            ("[0:7]", "s <= {s[4:7], a};", "s[0:3]", two),
+            ("[8:1]", "s <= {s[4:1], a};", "s[8:5]", two),
+            ("[7:0]", "for (int i = 0; i < 8; i++) s[i] <= i < 4 ? a[i] : s[i-4];", "s[7:4]", two),
+            ("[7:0]", "if (!rst_n) s <= 0; else s <= {s[3:0], a};", "s[7:4]", two),
+            ("[7:0]", "if (sel) s <= {s[3:0], a};", "s[7:4]", two),
+            ("[11:0]", "s <= {s[7:0], a};", "s[11:8]", three),
+            ("[11:0]", "s <= {s[7:0], a};", "s[7:4]", two),
+            # Something takes a bit of the first word.
+            ("[7:0]", "s <= {s[3:0], a};", "s", bad),
+            ("[7:0]", "s <= {s[3:0], a};", "s[4:1]", bad),
+            ("[7:0]", "s <= {a, s[7:4]};", "s[4:1]", bad),
+            ("[8:1]", "s <= {s[4:1], a};", "s[8:5] ^ s[4]", bad),
+            ("[7:0]", "s <= {s[3:0], a};", "s[7:4] ^ s[3]", bad),
+            ("[7:0]", "s <= {s[3:0], a};", "s[{sel, 2'b00} +: 4]", bad),
+            ("[7:0]", "if (s[0]) s <= {s[3:0], a};", "s[7:4]", bad),
+            ("[7:0]", "s <= {s[3:0], a}; r3 <= s[2];", "{s[7:5], r3}", ("VIOLATION", "Ac_cdc05", 2)),
+            # The words do not move on as they are.
+            ("[7:0]", "s <= {s[3:0] + 4'd1, a};", "s[7:4]", bad),
+            ("[7:0]", "s <= {s[3:0] ^ s[7:4], a};", "s[7:4]", bad),
+            ("[7:0]", "s <= {s[0], s[3:1], a};", "s[7:4]", bad),
+            ("[6:0]", "s <= {s[2:0], a};", "s[6:4]", bad),
+        ):
+            with self.subTest(store=store, write=write, read=read):
+                row, = self.run_cdc(f"""
+logic [3:0] a, w;
+logic {store} s;
+logic r3;
+always_ff @(posedge clk_a) a <= {{d, e, sel, d & e}};
+always_ff @(posedge clk_b) begin {write} end
+assign w = {read};
+assign {{q, r}} = w[1:0];
+""", extended=False)
+                self.assertEqual((row["category"], row["rule"], row.get("sync_stages")), expected)
+
+    def test_next_value_with_a_name_of_its_own(self):
+        """`p_d` and `p` are one synchronizer, as long as nothing else takes what its first stage holds."""
+        two, three, words = ("INFO", "Ac_cdc01", 2), ("INFO", "Ac_cdc01", 3), ("CAUTION", "Ac_cdc04", 2)
+        mux, bad, early = ("CAUTION", "Ac_cdc02", 2), ("VIOLATION", "Ac_cdc01", None), ("VIOLATION", "Ac_cdc05", 2)
+        pair, shift = "logic [1:0]", "assign p_d = {p[0], a};"
+        reader = "module top_reader(output logic y); assign y = top.p_d[1]; endmodule\n"
+        for store, value, read, expected in (
+            (pair, shift, "assign q = p[1];", two),
+            (pair, "always_comb p_d = {a, p[1]};", "assign q = p[0];", two),
+            (pair, "always_comb begin p_d = p; if (sel) p_d = {p[0], a}; end", "assign q = p[1];", mux),
+            ("logic [2:0]", "assign p_d = {p[1:0], a};", "assign q = p[2];", three),
+            ("logic [2:0]", "assign p_d = {p[1:0], a};", "assign q = p[2] ^ p[1];", two),
+            (pair, "always_comb for (int i = 0; i < 2; i++) p_d[i] = i == 0 ? a : p[i-1];", "assign q = p[1];", mux),
+            ("struct packed {logic last, first;}", "assign p_d = '{last: p.first, first: a};", "assign q = p.last;", two),
+            ("logic [7:0]", "assign p_d = {p[3:0], w};", "assign q = ^p[7:4];", words),
+            ("logic [1:0][3:0]", "assign p_d = {p[0], w};", "assign q = ^p[1];", words),
+            # Something takes the first stage.
+            (pair, shift, "assign q = p[0];", bad),
+            (pair, shift, "assign q = p[1]; assign r = p_d[1];", bad),
+            (pair, shift, "assign q = p[1]; always_ff @(posedge clk_b) r <= p_d[1];", early),
+            (pair, shift, "assign q = p[1]; always_ff @(posedge clk_b) if (p_d[1]) r <= d;", bad),
+            (pair, shift, "assign q = p[1]; always_ff @(posedge p_d[1]) r <= d;", bad),
+            (pair, shift, "assign q = p[1]; top_reader u(r);", bad),
+            (pair, "always_comb begin p_d = p; if (p[0]) p_d = {p[0], a}; end", "assign q = p[1];", bad),
+            ("logic [7:0]", "assign p_d = {p[3:0], w};", "assign q = ^p_d[7:4];", bad),
+            # The stages do not move on as they are.
+            (pair, "assign p_d = {p[0] & sel, a};", "assign q = p[1];", bad),
+            (pair, "assign p_d = {a, a};", "assign q = p[1];", bad),
+            ("logic [2:0]", "assign p_d = {p[0], p[0], a};", "assign q = p[2] ^ p[1];", bad),
+        ):
+            with self.subTest(store=store, value=value, read=read):
+                row, = self.run_cdc(f"""
+logic a;
+logic [3:0] w;
+{store} p, p_d;
+always_ff @(posedge clk_a) begin a <= d; w <= {{d, e, sel, d & e}}; end
+{value}
+always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) p <= '0; else p <= p_d;
+{read}
+""", extended=False, extra=reader)
+                self.assertEqual((row["category"], row["rule"], row.get("sync_stages")), expected)
+
+    def test_shift_register_behind_the_first_flop(self):
+        """FPGA libraries write a synchronizer as one flop and a shift register of the other stages."""
+        two, three, four = (("INFO", "Ac_cdc01", stages) for stages in (2, 3, 4))
+        bad, early = ("VIOLATION", "Ac_cdc01", None), ("VIOLATION", "Ac_cdc05", 3)
+        for store, write, read, expected in (
+            ("[1:0] s", "s <= {s[0], m};", "s[1]", three),
+            ("[2:0] s", "s <= {s[1:0], m};", "s[2]", four),
+            ("[1:0] s", "s <= {m, s[1]};", "s[0]", three),
+            ("[1:0] s", "if (!rst_n) s <= 0; else s <= {s[0], m};", "s[1]", three),
+            ("s [2]", "s[0] <= m; s[1] <= s[0];", "s[1]", three),
+            ("s [2]", "s[0] <= m; for (int i = 1; i < 2; i++) s[i] <= s[i-1];", "s[1]", three),
+            ("s [2]", "for (int i = 0; i < 2; i++) s[i] <= i == 0 ? m : s[i-1];", "s[1]", three),
+            ("[1:0] s, s_d; assign s_d = {s[0], m}", "s <= s_d;", "s[1]", three),
+            # Its first element is the second stage, which anything can read.
+            ("[1:0] s", "s <= {s[0], m};", "s[0] & ~s[1]", two),
+            ("s [2]", "s[0] <= m; s[1] <= s[0];", "s[0] & ~s[1]", two),
+            ("[1:0] s", "s <= {s[0] ^ s[1], m};", "s[1]", two),
+            # Something else takes the first flop, or the shift register takes something else.
+            ("[1:0] s", "s <= {s[0], m};", "s[1] & m", early),
+            ("s [2]", "for (int i = 0; i < 2; i++) s[i] <= i == 0 ? m : s[i-1];", "s[1] & m", early),
+            ("[3:0] s", "s <= {s[1:0], m, m};", "s[3] ^ s[2]", early),
+            ("[1:0] s", "s <= {s[0], m & sel};", "s[1]", bad),
+            ("[1:0] s", "if (sel) s <= {s[0], m}; else s <= {s[0], sel};", "s[1]", bad),
+        ):
+            with self.subTest(store=store, write=write, read=read):
+                row, = self.run_cdc(f"""
+logic a, m;
+logic {store};
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) m <= a;
+always_ff @(posedge clk_b) begin {write} end
+assign q = {read};
+""", extended=False)
+                self.assertEqual((row["category"], row["rule"], row.get("sync_stages")), expected)
+
+    def test_second_stage_that_is_a_word_of_first_flops(self):
+        """Each bit of `s <= {n, m}` copies a flop of its own, as if a wire held the word."""
+        fine, early = ("INFO", "Ac_cdc01", 2), ("VIOLATION", "Ac_cdc05", 2)
+        bad, meet = ("VIOLATION", "Ac_cdc01", None), ("CAUTION", "Ac_cdc03", 2)
+        for store, write, sink, *expected in (
+            ("[1:0] s", "s <= {n, m};", "s", fine, fine),
+            ("[1:0] s", "if (!rst_n) s <= 0; else s <= {n, m};", "s", fine, fine),
+            ("[1:0] s", "s[0] <= m; s[1] <= n;", "s", fine, fine),
+            ("s [2]", "s[0] <= m; s[1] <= n;", "{s[1], s[0]}", fine, fine),
+            ("[2:0] s", "s <= {s[0], n, m};", "s[2:1]", fine, fine),
+            # The two signals meet in the next logic, in the register itself, or in its enable.
+            ("[1:0] s", "s <= {n, m};", "&s", meet, meet),
+            ("[2:0] s", "s <= {s[1] & s[0], n, m};", "s[2]", meet, meet),
+            ("[1:0] s", "if (!s[0]) s <= {n, m};", "s[1]", meet, meet),
+            # Something else takes a first flop, or a bit takes more than one of them.
+            ("[1:0] s", "s <= {n, m};", "{s[1], m}", early, fine),
+            ("[2:0] s", "s <= {n, m, m};", "{s[2], s[1] ^ s[0]}", early, fine),
+            ("[1:0] s", "s <= {n, m ^ n};", "s", bad, bad),
+            ("[1:0] s", "s <= sel ? {n, m} : {m, n};", "s", bad, bad),
+            ("[1:0] s", "if (sel) s <= {n, m}; else s <= {m, n};", "s", bad, bad),
+        ):
+            with self.subTest(store=store, write=write, sink=sink):
+                rows = self.run_cdc(f"""
+logic a, b, m, n;
+logic {store};
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin m <= a; n <= b; {write} end
+assign {{q, r}} = {sink};
+""", extended=False)
+                self.assertEqual([(c["category"], c["rule"], c.get("sync_stages")) for c in rows], expected)
+
+    def test_flops_that_each_take_a_part_of_one_value(self):
+        """`{n, m} <= f;` is `n <= f[1]; m <= f[0];`."""
+        fine, early = ("INFO", "Ac_cdc01", 2), ("VIOLATION", "Ac_cdc05", 2)
+        bad, meet = ("VIOLATION", "Ac_cdc01", None), ("CAUTION", "Ac_cdc03", 2)
+        for body, sink, *expected in (
+            ("{n, m} <= f;", "{n, m}", fine, fine),
+            ("if (!rst_n) {n, m} <= 0; else {n, m} <= f;", "{n, m}", fine, fine),
+            ("{s[0], s[1]} <= f;", "s", fine, fine),
+            ("{s, n} <= {1'b0, f};", "{s[0], n}", fine, fine),
+            ("{n, m} <= {f[0], f};", "{n, m}", fine, fine), # one bit too wide
+            ("logic x, y; {x, y} = f; n <= x; m <= y;", "{n, m}", fine, fine),
+            ("{s[0], {n, m}} <= {sel, f};", "{n, m}", fine, fine),
+            ("{n, m, f} <= {f, b, a};", "{n, m}", fine, fine),
+            ("{{n, m}, f[1], f[0]} <= {f, {b, a}};", "{n, m}", fine, fine),
+            # The two signals meet behind the flops.
+            ("{n, m} <= f;", "n & m", meet, meet),
+            ("{n, m, f} <= {f, b, a};", "n & m", meet, meet),
+            ("{n, m} <= f; s <= {n, n | m};", "s", meet, meet),
+            # Something else takes a bit of the first stage, or a flop takes both.
+            ("{n, m} <= f; s[0] <= f[0];", "{n, m}", early, fine),
+            ("{s[0], n, m} <= {f[0], f};", "{n, m}", early, fine),
+            ("{n, m, f} <= {f[0], f[0], b, a};", "{n, m}", early, ("VIOLATION", "Ac_cdc01", None)),
+            ("{n, m} <= f ^ {f[0], f[1]};", "{n, m}", bad, bad),
+            ("{n, m} <= sel ? f : {f[0], f[1]};", "{n, m}", bad, bad),
+        ):
+            with self.subTest(body=body, sink=sink):
+                first = "" if "b, a" in body else "f <= {b, a};"
+                rows = self.run_cdc(f"""
+logic a, b, m, n;
+logic [1:0] f, s;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin {body} {first} end
+assign {{q, r}} = {sink};
+""", extended=False)
+                self.assertEqual([(c["category"], c["rule"], c.get("sync_stages")) for c in
+                                  sorted(rows, key=lambda c: c["source"])], expected)
+
+    def test_compound_assignment_reads_its_target(self):
+        """`s <<= 1;` is `s = s << 1;`: it moves the stages, and it reads the first one."""
+        fine, early = ("INFO", "Ac_cdc01", 2), ("VIOLATION", "Ac_cdc05", 2)
+        for body, sink, other, expected in (
+            ("s <<= 1; s[0] = a;", "s[1]", "sel", fine),
+            ("s >>= 1; s[1] = a;", "s[0]", "sel", fine),
+            ("if (!rst_n) s = 0; else begin s <<= 1; s[0] = a; end", "s[1]", "sel", fine),
+            ("for (int i = 0; i < 1; i++) s <<= 1; s[0] = a;", "s[1]", "sel", fine),
+            ("w <<= 1; w[0] = a;", "w[2]", "sel", ("INFO", "Ac_cdc01", 3)),
+            ("logic [1:0] t; t = f; t >>= 1; n <= t[1]; f <= {a, 1'b0};", "n", "f[1]", fine),
+            # Another flop takes the first stage as well.
+            ("s <<= 1; s[0] = a;", "s[1]", "s[0]", early),
+            ("s >>= 1; s[1] = a;", "s[0]", "s[1]", early),
+            ("for (int i = 0; i < 1; i++) s <<= 1; s[0] = a;", "s[1]", "s[0]", early),
+            ("if (sel) s <<= 1; s[0] = a;", "s[1]", "s[0]", early),
+            ("w <<= 1; w[0] = a;", "w[2]", "w[0]", early),
+            ("logic [1:0] t; t = f; t >>= 1; n <= t[0]; f <= {a, 1'b0};", "n", "f[1]", early),
+            ("logic [1:0] t; t = f; t += 1; s <= t; f <= {a, 1'b0}; n <= f[1];", "n", "s[1]", early),
+            ("f <= {a, 1'b0}; n <= v[0];", "n", "f[1]", early), # v is f >> 1
+            # The block writes each bit of w before it reads them, so w is no flop.
+            ("w[2:1] = 0; w[0] = a; w[0] ^= sel; {s, n} <= w; f[0] <= n;", "f[0]", "sel", ("CAUTION", "Ac_cdc02", 2)),
+        ):
+            with self.subTest(body=body, other=other):
+                rows = self.run_cdc(f"""
+logic a, n;
+logic [1:0] f, s, v;
+logic [2:0] w;
+always_ff @(posedge clk_a) a <= d;
+always_comb begin v = f; v >>= 1; end
+always_ff @(posedge clk_b) begin {body} end
+always_ff @(posedge clk_b) r <= {other};
+assign q = {sink};
+""", extended=False)
+                self.assertEqual([(c["category"], c["rule"], c.get("sync_stages")) for c in rows], [expected])
+
+    def test_signals_that_share_a_register_and_do_not_meet(self):
+        """A bit reaches the others only if a condition or the data of the register itself reads it."""
+        for write, use, rule in (
+            ("s <= {n, m};", "always_ff @(posedge clk_b or negedge s[0]) if (!s[0]) q <= 0; else q <= d;", "Ac_cdc01"),
+            ("s <= {n, m};", "always_ff @(posedge s[0]) q <= d;", "Ac_cdc01"),
+            ("s[1] <= n; if (!s[0]) s[0] <= m;", "assign q = s[0];", "Ac_cdc01"),
+            ("s[1] <= n; s[0] <= m ^ s[0];", "assign q = s[0];", "Ac_cdc01"),
+            ("s[0] <= m; if (!s[0]) s[1] <= n;", "assign q = s[0];", "Ac_cdc03"),
+            ("s[0] <= m; s[1] <= n ^ s[0];", "assign q = s[0];", "Ac_cdc03"),
+        ):
+            with self.subTest(write=write, use=use):
+                rows = self.run_cdc(f"""
+logic a, b, m, n;
+logic [1:0] f, s;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin f <= {{b, a}}; m <= f[0]; n <= f[1]; {write} end
+{use}
+assign r = s[1];
+""", extended=False)
+                self.assertEqual([(c["rule"], c["sync_stages"]) for c in rows], [(rule, 2)] * 2)
+
+    def test_signals_that_meet_behind_shift_registers(self):
+        """The later stages of a synchronizer and a delay line after it are followed as flops are."""
+        for store, write, one, two in (
+            ("m, n, [1:0] s, t", "m <= a; s <= {s[0], m}; n <= b; t <= {t[0], n};", "s[1]", "t[1]"),
+            ("m, n, [1:0] s, t", "m <= a; s <= {s[0], m}; n <= b; t <= {t[0], n};", "s[0]", "t[1]"),
+            ("[1:0] s, t", "if (sel) begin s <= {s[0], a}; t <= {t[0], b}; end", "s[1]", "t[1]"),
+            ("[2:0] s, t", "s <= {s[1:0], a}; t <= {t[1:0], b};", "s[1] & ~s[2]", "t[1] & ~t[2]"),
+            ("[1:0] s, t", "if (sel) begin s <<= 1; s[0] = a; t = t << 1; t[0] = b; end", "s[1]", "t[1]"),
+            ("[2:0] s, t", "s >>= 1; s[2] = a; t = t >>> 1; t[2] = b;", "s[1] & ~s[0]", "t[1] & ~t[0]"),
+            ("[1:0] s, t, u, v", "s <= {s[0], a}; u <= {u[0], s[1]}; t <= {t[0], b}; v <= {v[0], t[1]};",
+             "u[1]", "v[1]"),
+        ):
+            for sink, expected in ((f"q = {one} & {two}", ("CAUTION", "Ac_cdc03")),
+                                   (f"{{q, r}} = {{{one}, {two}}}", ("INFO", "Ac_cdc01"))):
+                with self.subTest(store=store, write=write, sink=sink):
+                    flops = "".join(f"logic {name};\n" for name in store.replace(", [", ";[").split(";"))
+                    rows = self.run_cdc(f"""
+logic a, b;
+{flops}
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin {write} end
+assign {sink};
+""", extended=False)
+                    self.assertEqual([(c["category"], c["rule"]) for c in rows], [expected] * 2)
+                    self.assertNotIn("Incomplete", rows[0]["rationale"] + rows[1]["rationale"])
+
+    def test_second_stage_inside_a_word_must_only_copy(self):
+        for store, safe in (
+            ("wire [2:0] n = {a[1], v[0], a[0]}; always_ff @(posedge clk_b) v <= n;", True),
+            ("wire [2:0] n = {a[1], k ? v[0] : d, a[0]}; always_ff @(posedge clk_b) v <= n;", False),
+            ("wire [2:0] n = {a[1], sel ? v[0] : k, a[0]}; always_ff @(posedge clk_b) v <= n;", False),
+            ("always_ff @(posedge clk_b) begin v[2] <= a[1]; v[0] <= a[0]; if(k) v[1] <= v[0]; else v[1] <= d; end", False),
+            ("always_ff @(posedge clk_b) begin logic t; t = v[0]; if(k) t = d; v <= {a[1], t, a[0]}; end", False),
+        ):
+            with self.subTest(store=store):
+                row, = self.run_cdc(f"""
+logic [1:0] a;
+logic [2:0] v;
+logic k;
+always_ff @(posedge clk_a) a <= {{e, d}};
+always_ff @(posedge clk_b) begin k <= !k; q <= v[2]; end
+assign r = v[1];
+{store}
+""", extended=False)
+                self.assertEqual(row["category"], "CAUTION" if safe else "VIOLATION")
+
+    def test_third_stage_must_take_the_synchronized_bit(self):
+        for expr, stages in (("s", 3), ("s >> 1", 2), ("{s[1], s[1]}", 2), ("{s[0], s[0]}", 2)):
+            with self.subTest(expr=expr):
+                row, = self.run_cdc(f"""
+logic a, w;
+logic [1:0] s, y;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin
+    logic [1:0] t;
+    w <= a;
+    s <= {{1'b0, w}};
+    t = {expr};
+    y <= t;
+end
+assign {{q, r}} = y;
+""", "--sync-stages", "3", extended=False)
+                self.assertEqual((row["category"], row["sync_stages"]), ("INFO" if stages == 3 else "VIOLATION", stages))
+
+    def test_each_lane_of_a_first_stage_has_its_chain(self):
+        """--sync-stages needs the shortest chain behind a wide first stage, wherever it is written."""
+        two, three, shift = "p <= m[1];", "n <= m[0]; q <= n;", "s <= {s[0], m[0]};"
+        for chains, stages in ((three + two, 2), (two + three, 2), (shift + two, 2), (two + shift, 2),
+                               (three + two + "r <= p;", 3), (shift + two + "r <= p;", 3)):
+            with self.subTest(chains=chains):
+                row, = self.run_cdc(f"""
+logic n, p;
+logic [1:0] a, m, s;
+always_ff @(posedge clk_a) a <= {{e, d}};
+always_ff @(posedge clk_b) begin m <= a; {chains} end
+""", "--sync-stages", "3", extended=False)
+                self.assertEqual((row["category"], row["rule"], row["sync_stages"]),
+                                 ("CAUTION" if stages == 3 else "VIOLATION", "Ac_cdc04", stages))
+
+    def test_loop_synchronizers_that_meet_again(self):
+        for stages in ("[2:0] {0}", "{0} [3]", "{0} [2:0]"):
+            for sink, row in (("m[2] & n[2]", ("Ac_cdc03", 3)), ("m[2]", ("Ac_cdc01", 4))):
+                with self.subTest(stages=stages, sink=sink):
+                    rows = self.run_cdc(f"""
+logic s, t;
+logic {stages.format("m")};
+logic {stages.format("n")};
+always_ff @(posedge clk_a) begin s <= d; t <= e; end
+always_ff @(posedge clk_b) begin
+    for (int i = 0; i < 3; i++) begin m[i] <= i == 0 ? s : m[i-1]; n[i] <= i == 0 ? t : n[i-1]; end
+    q <= {sink};
+    r <= n[2];
+end
+""")
+                    self.assertEqual([(c["rule"], c["sync_stages"]) for c in rows], [row] * 2)
+        # An enabled shift is followed from bit to bit, which a loop does not tell.
+        rows = self.run_cdc("""
+logic s, t;
+logic [2:0] m, n;
+always_ff @(posedge clk_a) begin s <= d; t <= e; end
+always_ff @(posedge clk_b) if (sel) begin
+    for (int i = 1; i < 3; i++) begin m[i] <= m[i-1]; n[i] <= n[i-1]; end
+    m[0] <= s; n[0] <= t;
+end
+assign q = m[2] & n[2];
+""")
+        self.assertEqual(["Incomplete reconvergence analysis" in c["rationale"] for c in rows], [True] * 2)
+
+    def test_blocking_writes_act_within_the_block(self):
+        """A statement that runs later reads the new value. One that runs earlier reads the flop."""
+        stage, direct = [("t", "INFO", "two_ff")], [("q", "VIOLATION", "none")]
+        for block, expected in (
+            ("q <= t; t = a;", stage),
+            ("{q, t} = {t, a};", stage),
+            ("{t, q} = {a, t};", stage),
+            ("{t, q} = {a, t & e};", [("t", "VIOLATION", "none")]),
+            ("if (e) t = 0; {t, q} = {a, t & e};", [("t", "VIOLATION", "none")]),
+            ("{t, u} = {a, t}; q <= u;", stage),
+            ("t = a; q <= t;", direct),
+            ("if (!rst_n) begin t = 0; q <= 0; end else begin q <= t; t = a; end", stage),
+            ("case (e) 1'b0: t = 0; default: begin q <= t; t = a; end endcase", stage),
+            ("if (e) t = a; q <= t;", direct + [("t", "VIOLATION", "none")]),
+            # A condition is read before its branch runs.
+            ("if (t) begin t = 0; q <= ~q; end t = a;", [("t", "VIOLATION", "none")]),
+            ("t = a; if (t) begin t = 0; q <= ~q; end", direct),
+            ("n = 0; n[e] = a; q <= n[sel];", direct),
+            ("automatic logic x = a; q <= x;", direct),
+            ("automatic logic x = t; t = a; q <= x;", stage),
+            ("q <= t; get(a, t);", stage),
+            ("get(a, t); q <= t;", direct),
+            ("pass(t, q); t = a;", stage),
+            ("t = 0; if (a) t++; q <= t;", direct),
+            ("if (a) --q;", direct),
+            ("t = 0; repeat (2) t = t ^ a; q <= t;", direct),
+            ("t = a; for (int i = 0; i < 2; i++) begin q <= u; u = t; end", direct + [("u", "VIOLATION", "none")]),
+            # The only pass of a loop finds what the last clock edge left.
+            ("for (int i = 0; i < 1; i++) begin q <= t; t = a; end", stage),
+            ("for (i = 3; i > 2; i--) begin q <= t; t = a; end", stage),
+            ("foreach (one[i]) begin q <= t; t = a; end", stage),
+            ("for (int i = 0; i < 1; i++) begin q <= t; t = a; if (e) i--; end", direct + [("t", "VIOLATION", "none")]),
+            ("for (int i = 0; i < 2; i++) for (int j = 0; j < 1; j++) begin q <= t; t = a; end",
+             direct + [("t", "VIOLATION", "none")]),
+            # A branch that sets all of a variable before it reads it needs no flop for it.
+            ("if (!rst_n) q <= 0; else begin if (e) t = a; else t = ~a; q <= t; end", direct),
+            ("if (!rst_n) q <= 0; else begin if (e) t = a; q <= t; end", direct + [("t", "VIOLATION", "none")]),
+            ("if (sel) begin if (e) t = a; else t = 0; q <= t; end else q <= 0;", direct),
+            ("if (sel) begin if (e) t = a; else t = 0; q <= t; end else q <= t;", direct + [("t", "VIOLATION", "none")]),
+            ("if (e) begin n[1:0] = w[1:0]; n[3:2] = w[3:2]; m <= n; end", [("m", "VIOLATION", "none")]),
+            ("case (e) 0: t = a; 1: t = ~a; endcase q <= t;", direct),
+            ("case ({e, sel}) 0: t = a; 1: t = ~a; 3: t = 0; 2: t = 1; endcase q <= t;", direct),
+            ("case ({e, sel}) 0: t = a; 1: t = ~a; 3: t = 0; 4: t = 1; endcase q <= t;",
+             direct + [("t", "VIOLATION", "none")]),
+            ("case (mode) A: t = a; B, C: t = ~a; D: t = 0; endcase q <= t;", direct),
+            ("case (mode) A: t = a; B, C: t = ~a; endcase q <= t;", direct + [("t", "VIOLATION", "none")]),
+            ("casez ({e, sel}) 2'b1?: t = a; 2'b01: t = ~a; 2'b00: t = 0; endcase q <= t;", direct),
+            ("casez ({e, sel}) 2'b1?: t = a; 2'b01: t = ~a; endcase q <= t;", direct + [("t", "VIOLATION", "none")]),
+            ("unique case (1'b1) e: t = a; sel: t = ~a; endcase q <= t;", direct),
+            ("unique0 case (1'b1) e: t = a; sel: t = ~a; endcase q <= t;", direct + [("t", "VIOLATION", "none")]),
+            ("unique case (1'b1) e: t = a; sel: t = ~a; default: ; endcase q <= t;",
+             direct + [("t", "VIOLATION", "none")]),
+            # What limits a loop or leaves a block decides what the block writes.
+            ("for (int i = 0; i < (a ? 2 : 1); i++) q <= ~q;", direct),
+            ("t = 0; for (int i = 0; i < 2; i++) begin if (a) break; t = ~t; end q <= t;", direct),
+            ("t = 0; for (int i = 0; i < 2; i++) begin if (a) continue; t = ~t; end q <= t;", direct),
+            ("begin : part if (a) disable part; q <= ~q; end", direct),
+            ("forever begin q <= a; break; end", direct),
+            # Each pass has its own lane.
+            ("for (int i = 0; i < 4; i++) begin m[i] <= n[i]; n[i] = w[i]; end", [("n", "CAUTION", "two_ff")]),
+            ("for (int i = 0; i < 4; i++) begin n[i] = w[i]; m[i] <= n[i]; end", [("m", "VIOLATION", "none")]),
+        ):
+            for extended in (False, True):
+                with self.subTest(block=block, extended=extended):
+                    rows = self.run_cdc(f"""
+logic a, t, u;
+logic one [1];
+int i;
+enum logic [1:0] {{A, B, C, D}} mode;
+logic [3:0] w, n, m;
+task automatic get(input logic i, output logic o); o = i; endtask
+task automatic pass(inout logic v, output logic o); o = v; v = 0; endtask
+always_ff @(posedge clk_a) begin a <= d; w <= {{w[2:0], d}}; end
+always @(posedge clk_b) begin {block} end
+assign r = ^m;
+""", extended=extended)
+                    self.assertEqual([(c["dest"].removeprefix("top."), c["category"], c["sync_type"]) for c in rows
+                                      if not c["recommendation"].startswith("No bit of")], expected)
+
+    def test_clock_behind_a_variable_of_the_block(self):
+        """A register samples the clock that its block first stores in a variable."""
+        for block, extended in itertools.product((
+            "t = clk_a; q <= t;", "t = clk_a; u = t & e; q <= u;", "automatic logic v; v = clk_a; q <= v;",
+        ), (False, True)):
+            with self.subTest(block=block, extended=extended):
+                row, = self.run_cdc(f"logic t, u; always_ff @(posedge clk_b) begin {block} end", extended=extended)
+                self.assertEqual((row["source"], row["dest"], row["category"], row["rule"]),
+                                 ("top.clk_a", "top.q", "CAUTION", "Ac_cdc09"))
+
+    def test_stages_read_where_they_are_written(self):
+        """The block that shifts can also use a stage: in the same assignment, or after a blocking one."""
+        for block, stages in (
+            ("{q, s} <= {s[0] & e, s[0], a};", 0),
+            ("{q, s} <= {s[1] & e, s[0], a};", 2),
+            ("{q, s} <= {s, a};", 3),
+            ("{q, m[1]} <= {m[0] & e, m[0]}; m[0] <= a;", 0),
+            ("s = {s[0], a}; q <= s[1] & e;", 0),
+            ("q <= s[1] & e; s = {s[0], a};", 2),
+            # One register that takes the new value of the last stage is that stage. Two are not.
+            ("s = {s[0], a}; q <= s[1];", 2),
+            ("s = {s[0], a}; q <= s[1]; r <= s[1];", 0),
+            ("s = {s[0], a}; x = s[1]; q <= x;", 2),
+            ("s = {s[0], a}; x = s[1]; q <= x; r <= x;", 0),
+            ("t = {t[1:0], a}; q <= t[2] & e;", 2),
+            ("s = {s[0], a}; if (s[1]) q <= ~q;", 0),
+            ("s = {s[0], a}; x = s[1]; q <= x & e;", 0),
+            ("m[1] = m[0]; m[0] = a; q <= m[1] & e;", 0),
+            ("q <= m[1] & e; m[1] = m[0]; m[0] = a;", 2),
+            ("for (int i = 2; i > 0; i--) n[i] = n[i-1]; n[0] = a; q <= n[2] & e;", 2),
+        ):
+            for extended in (False, True):
+                with self.subTest(block=block, extended=extended):
+                    rows = self.run_cdc(f"""
+logic a, x;
+logic [1:0] s;
+logic [2:0] t;
+logic m [2], n [3];
+always_ff @(posedge clk_a) a <= d;
+always @(posedge clk_b) begin {block} end
+""", extended=extended)
+                    row, = (c for c in rows if not c["recommendation"].startswith("No bit of"))
+                    self.assertEqual(row["category"], "INFO" if stages else "VIOLATION")
+                    if stages:
+                        self.assertEqual(row["sync_stages"], stages)
+
+    def test_stages_read_through_ports_and_paths(self):
+        """A port expression or a path from outside reads the stages that it names, and no others."""
+        for store, shift in (("logic [2:0] s", "s <= {s[1:0], a}"),
+                             ("logic s [3]", "for (int i = 0; i < 3; i++) s[i] <= i == 0 ? a : s[i-1]")):
+            for (port, sink, stages), source, header in itertools.product((
+                ("s[2]", "w", 3), ("s[1]", "w", 2), ("{s[2], s[1]}", "w", 2), ("s[0]", "w", 0),
+                ("{s[1], s[0]}", "w", 0), ("s[2]", "u.s[2]", 3), ("s[2]", "u.s[1]", 2), ("s[2]", "u.s[{e, sel}]", 0),
+            ), ("a", "b[0]"), (
+                "(input logic clk_b, a, output logic y, output .w(PORT)); STORE;",
+                "(clk_b, a, y, .w(PORT)); input logic clk_b, a; output logic y; output STORE;",
+            )):
+                with self.subTest(store=store, port=port, sink=sink, source=source, header=header):
+                    row, = self.run_cdc(f"""
+logic a, b [2];
+logic [1:0] w;
+always_ff @(posedge clk_a) {source} <= d;
+chain u (.clk_b, .a({source}), .y(r), .w(w));
+assign q = ^{sink};
+""", extra=f"""
+module chain {header.replace("PORT", port).replace("STORE", store)}
+  always_ff @(posedge clk_b) {shift};
+  assign y = s[2];
+endmodule
+""")
+                    self.assertEqual(row["category"], "INFO" if stages else "VIOLATION")
+                    if stages:
+                        self.assertEqual(row["sync_stages"], stages)
+        # Behind a capture flop, too, an early stage on a port ends the count.
+        row, = self.run_cdc("""
+logic a, m;
+logic [2:0] s;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) m <= a;
+line u (clk_b, m, s);
+assign {q, r} = {s[2], s[0]};
+""", extra="""
+module line(input logic clk, d, output logic [2:0] s); always_ff @(posedge clk) s <= {s[1:0], d}; endmodule
+""")
+        self.assertEqual((row["dest"], row["sync_stages"]), ("top.m", 2))
+
+    def test_logic_inside_other_expressions(self):
+        """Logic counts wherever an expression hides it. What only passes a value on is none."""
+        for value, logic in (
+            ("P ? {3{v == 3'b110}} : 3'b0", True),
+            ("P ? 3'(v == 3'b110) : 3'b0", True),
+            ("!P ? 3'b0 : P ? v + 1'b1 : 3'b0", True),
+            ("3'(v + 1)", True),
+            ("$unsigned(v ^ 3'b1)", True),
+            ("$countones(v)", True),
+            ("{v[2], v[2] ^ v[1], v[0]}", True),
+            ("{^v, v}[3:1]", True),
+            ("'{v[2], ~v[1], v[0]}", True),
+            ("parity(v)", True),
+            ("pass(~v)", True),
+            ("P ? v : 3'b0", False),
+            ("3'(v)", False),
+            ("$unsigned({v[2:1], v[0]})", False),
+            ("{1'b0, v}[2:0]", False),
+            ("pass(v)", False),
+        ):
+            for first, second in ((value.replace("v", "a"), "s"), ("a", value.replace("v", "s"))):
+                with self.subTest(first=first, second=second):
+                    row, = self.run_cdc(f"""
+parameter bit P = 1;
+function automatic logic [2:0] parity(input logic [2:0] i); return P ? {{3{{^i}}}} : i; endfunction
+function automatic logic [2:0] pass(input logic [2:0] i); return P ? i : 3'b0; endfunction
+logic [2:0] a, s, t;
+always_ff @(posedge clk_a) a <= {{a[1:0], d}};
+always_ff @(posedge clk_b) begin s <= {first}; t <= {second}; end
+""", extended=False)
+                    self.assertEqual((row["category"], row["rule"]),
+                                     ("CAUTION", "Ac_cdc04") if not logic else
+                                     ("CAUTION", "Ac_cdc02") if second == "s" else ("VIOLATION", "Ac_cdc01"))
+
+    def test_inverter_in_any_notation(self):
+        """One inverter may follow the first stage. Before it, it is logic."""
+        for value in ("~v", "!v", "1'(~v)", "{~v}", "{N{~v}}", "$unsigned(~v)"):
+            for first, second in ((value.replace("v", "a"), "s"), ("a", value.replace("v", "s"))):
+                with self.subTest(first=first, second=second):
+                    row, = self.run_cdc(f"""
+parameter N = 1;
+logic a, s;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin s <= {first}; q <= {second}; end
+""", extended=False)
+                    self.assertEqual((row["category"], row["rule"], row["sync_stages"]),
+                                     ("CAUTION", "Ac_cdc02", 2) if second == "s" else ("INFO", "Ac_cdc01", 2))
+
+    def test_inverter_after_a_register_of_a_generate_block(self):
+        """Where the registers are declared and written changes nothing. More logic or a second driver does."""
+        ff = "always @(posedge clk_b)"
+        for body in ("logic s, t; if (1) begin : g FIRST SECOND end assign q = t;",
+                     "logic s, t; for (genvar i = 0; i < 1; i++) begin : g FIRST SECOND end assign q = t;",
+                     "if (1) begin : g logic s, t; FIRST SECOND assign q = t; end",
+                     "logic s, t; if (1) begin : g FIRST end SECOND assign q = t;",
+                     "logic s, t; FIRST if (1) begin : g SECOND end assign q = t;",
+                     "logic s, t; if (1) begin : g FIRST end if (1) begin : h SECOND end assign q = t;"):
+            for value, driver, clean in (("~s", "", True), ("1'(~s)", "", True), ("~s & e", "", False),
+                                         ("~(~s)", "", False), ("~s", f"{ff} s <= e;", False)):
+                rtl = body.replace("FIRST", f"{ff} s <= a; {driver}").replace("SECOND", f"{ff} t <= {value};")
+                for extended in (False, True):
+                    with self.subTest(rtl=rtl, extended=extended):
+                        rows = self.run_cdc(f"logic a; always_ff @(posedge clk_a) a <= d; {rtl}", extended=extended)
+                        self.assertEqual({(r["category"], r["rule"]) for r in rows
+                                          if r["source"] == "top.a" and r["dest"].endswith(".s")},
+                                         {("INFO" if clean else "VIOLATION", "Ac_cdc01")})
+
+    def test_inverted_input_of_a_shift_register(self):
+        for store, shift in (("logic [1:0] s", "s <= {s[0], ~a};"),
+                             ("logic [1:0] s", "for (int i = 0; i < 2; i++) s[i] <= i == 0 ? ~a : s[i-1];"),
+                             ("logic s [2]", "s[0] <= ~a; s[1] <= s[0];")):
+            with self.subTest(store=store, shift=shift):
+                row, = self.run_cdc(f"""
+logic a;
+{store};
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin {shift} end
+assign q = s[1];
+""", extended=False)
+                self.assertEqual((row["category"], row["rule"], row["sync_stages"]), ("CAUTION", "Ac_cdc02", 2))
+
+    def test_second_stage_takes_each_bit_from_one_flop(self):
+        """A flop that picks one of several first stages is no second stage for any of them."""
+        lanes = "for (genvar g = 0; g < 4; g++) begin : u always_ff @(posedge clk_b) s[g] <= a[g]; end"
+        for store, copy, stages in (
+            ("logic [3:0] s, y", "y <= s;", 2),
+            ("logic [3:0] s, y", "y <= {s[0], s[3:1]};", 2),
+            ("logic [3:0] s, y", "for (int i = 0; i < 4; i++) y[i] <= s[i];", 2),
+            ("logic [3:0] s, y", "foreach (y[i]) y[i] <= s[i];", 2),
+            ("logic [3:0] s, y", "automatic logic [3:0] t; for (int i = 0; i < 4; i++) t[i] = s[i]; y <= t;", 2),
+            ("logic s [4], y [4]", "y <= s;", 2),
+            ("logic [3:0] s; logic y", "y <= s[fixed];", 2),
+            ("logic [3:0] s; logic y", "y <= s[pick];", 0),
+            ("logic [3:0] s; logic y", "automatic logic [1:0] i = pick; y <= s[i];", 0),
+            ("logic [3:0] s; logic y", "automatic logic t = s[pick]; y <= t;", 0),
+            ("logic [3:0] s; logic [1:0] y", "y <= s[2*pick[0] +: 2];", 0),
+            ("logic [3:0] s; logic y", "case (pick) 0: y <= s[0]; 1: y <= s[1]; 2: y <= s[2]; 3: y <= s[3]; endcase", 0),
+            ("logic [3:0] s; logic y", "y <= s[0]; for (int i = 1; i < 4; i++) if (pick == i) y <= s[i];", 0),
+        ):
+            with self.subTest(store=store, copy=copy):
+                rows = self.run_cdc(f"""
+logic [3:0] a;
+logic [1:0] pick, fixed;
+assign fixed = 2;
+{store};
+always_ff @(posedge clk_a) a <= {{a[2:0], d}};
+always_ff @(posedge clk_b) pick <= {{pick[0], e}};
+{lanes}
+always_ff @(posedge clk_b) begin {copy} end
+""", extended=False)
+                rows = [c for c in rows if c["source"] == "top.a"]
+                self.assertEqual(len(rows), 4)
+                self.assertEqual({(c["category"], c["rule"]) for c in rows},
+                                 {("CAUTION", "Ac_cdc04") if stages else ("VIOLATION", "Ac_cdc01")})
+
+    def test_word_picked_through_a_temporary(self):
+        """Every word that an index can pick crosses, also when a variable holds the choice."""
+        for copy in ("q <= s[pick][0];", "automatic logic [1:0] t = s[pick]; q <= t[0];", "t = s[pick]; q <= t[0];",
+                     "t = s[pick]; t = {t[0], t[1]}; q <= t[1];"):
+            with self.subTest(copy=copy):
+                rows = self.run_cdc(f"""
+logic [1:0][1:0] s;
+logic [1:0] t;
+logic pick;
+always_ff @(posedge clk_b) pick <= e;
+for (genvar g = 0; g < 2; g++) begin : u always_ff @(posedge clk_a) s[g] <= {{s[g][0], d}}; end
+always_ff @(posedge clk_b) begin {copy} end
+""", extended=False)
+                self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows],
+                                 [("top.u[0].s", "top.q", "VIOLATION"), ("top.u[1].s", "top.q", "VIOLATION")])
+
+    def test_array_of_gates_or_instances_keeps_its_lanes(self):
+        launch = ("logic [1:0] x; always_ff @(posedge clk_a) x[0] <= d; always_ff @(posedge clk_b) x[1] <= e; "
+                  "logic s; always_ff @(posedge clk_b) s <= sel; wire [1:0] y; ")
+        extra = """
+module both(input logic i, j, output logic y); assign y = i & j; endmodule
+module part(input .i(v), .j(j), output logic y); logic v, j; assign y = v & j; endmodule
+"""
+        for array in ("buf g[1:0](y, x);", "not g[0:1](y, x);", "and g[1:0](y, x, s);", "bufif1 g[4:3](y, x, s);",
+                      "both u[1:0](x, s, y);", "part u[1:0](x, s, y);"):
+            for bit, crosses in ((0, True), (1, False)):
+                with self.subTest(array=array, bit=bit):
+                    rows = self.run_cdc(f"{launch} {array} always_ff @(posedge clk_b) q <= y[{bit}];", extra=extra)
+                    self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows if c["category"] != "INFO"],
+                                     [("top.x[0]", "top.q", "VIOLATION")] * crosses)
+        row, = self.run_cdc("logic [3:0] a, m, s; wire [3:0] b; always_ff @(posedge clk_a) a <= {a[2:0], d}; "
+                            "buf g[3:0](b, a); always_ff @(posedge clk_b) begin m <= b; s <= m; end", extended=False)
+        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
+        # slang gives the last of these gates the bits of another one. No crossing may get lost.
+        for bit in range(6):
+            with self.subTest(bit=bit):
+                row, = self.run_cdc(f"logic [5:0] x; wire [5:0] y; always_ff @(posedge clk_a) x[{bit}] <= d; "
+                                    f"buf g[1:0][2:0](y, x); always_ff @(posedge clk_b) q <= y[{bit}];")
+                self.assertEqual((row["source"], row["dest"], row["category"]), (f"top.x[{bit}]", "top.q", "VIOLATION"))
+
+    def test_register_that_is_a_part_of_a_variable(self):
+        """Its bits are its own, wherever it starts in the variable and however many writes fill it."""
+        ok, unsafe, early = ("INFO", "Ac_cdc01"), ("VIOLATION", "Ac_cdc01"), ("VIOLATION", "Ac_cdc05")
+        launch = "logic a, b, c, s; always_ff @(posedge clk_a) begin a <= d; b <= e; end always_ff @(posedge clk_b) c <= e;"
+        used = "always_ff @(posedge clk_b) q <= LOW; always_ff @(posedge clk_b) if (HIGH) r <= ~r;"
+        designs = (("REG <= {b, a};", used, {"top.a": ok, "top.b": unsafe}),
+                   ("begin LOW <= a; HIGH <= b; end", used, {"top.a": ok, "top.b": unsafe}),
+                   ("begin HIGH <= a; LOW <= b; end", used, {"top.a": unsafe, "top.b": ok}),
+                   ("REG <= {c, a};", "always_ff @(posedge clk_b) q <= LOW; "
+                    "always_ff @(posedge clk_b or posedge HIGH) if (HIGH) r <= 1'b0; else r <= d;", {"top.a": ok}),
+                   ("begin s <= a; REG <= {s, s}; end", "assign {q, r} = {HIGH, LOW};", {"top.a": early}))
+        for declaration, reg, low, high in (("logic [1:0] m;", "m", "m[0]", "m[1]"),
+                                            ("struct packed {logic x; logic [1:0] m; logic y;} h;", "h.m", "h.m[0]", "h.m[1]"),
+                                            ("struct packed {logic [1:0] m; logic y;} h[1:0];", "h[1].m", "h[1].m[0]", "h[1].m[1]"),
+                                            ("logic [3:0] h;", "h[2:1]", "h[1]", "h[2]"),
+                                            ("logic [0:3] h;", "h[1:2]", "h[2]", "h[1]"),
+                                            ("logic [3:0] h;", "{h[3], h[1]}", "h[1]", "h[3]")):
+            for write, reads, expected in designs:
+                for block in ("always_ff @(posedge clk_b) %s", "if (1) begin : g always_ff @(posedge clk_b) %s end"):
+                    with self.subTest(reg=reg, write=write, block=block):
+                        body = f"{launch} {declaration} {block % write} {reads}"
+                        for name, value in (("REG", reg), ("LOW", low), ("HIGH", high)):
+                            body = body.replace(name, value)
+                        self.assertEqual({c["source"]: (c["category"], c["rule"]) for c in self.run_cdc(body)}, expected)
+        for write in ("begin m[1:0] <= a[1:0]; m[3:2] <= a[3:2]; n <= m; end",
+                      "begin m[3] <= a[3]; m[2:0] <= a[2:0]; n <= m; end"):
+            with self.subTest(write=write):
+                row, = self.run_cdc("logic [3:0] a, m, n; always_ff @(posedge clk_a) a <= {a[2:0], d}; "
+                                    f"if (1) begin : g always_ff @(posedge clk_b) {write} end", extended=False)
+                self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
+
+    def test_logic_in_a_variable_of_the_block(self):
+        """A mux in a variable is logic before the first stage, as it is on a net, but only for the bits it feeds."""
+        plain, logic = ("INFO", "Ac_cdc01"), ("CAUTION", "Ac_cdc02")
+        for steps, expected in (
+            ("t = s ? a : b; m <= t;", {"a": logic, "b": logic}),
+            ("t = choose(s, a, b); m <= t;", {"a": logic, "b": logic}),
+            ("t = s ? a : 1'b0; m <= t;", {"a": logic}),
+            ("v = {b, a}; t = v[s]; m <= t;", {"a": logic, "b": logic}),
+            ("t = same(a); m <= t;", {"a": plain}),
+            ("v = {s ? a : 1'b0, b}; m <= v[1];", {"a": logic}),
+            ("v = {s ? a : 1'b0, b}; m <= v[0];", {"b": plain}),
+            ("v = {a, a & b}; m <= v[1];", {"a": plain}),
+            ("v = {a, a & b}; m <= v[0];", {"a": logic, "b": logic}),
+            ("v = '{a, a & b}; w = {v[0], v[1]}; m <= w[0];", {"a": plain}),
+            ("v = {<<{a, s}}; m <= v[1];", {"a": plain}),
+            ("v = {<<{a & b, s}}; m <= v[1];", {"a": logic, "b": logic}),
+        ):
+            for extended in (False, True):
+                with self.subTest(steps=steps, extended=extended):
+                    rows = self.run_cdc(f"""
+logic a, b, s, m, t;
+logic [1:0] v, w;
+function automatic logic choose(input logic x, y, z); return x ? y : z; endfunction
+function automatic logic same(input logic x); return x; endfunction
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) s <= sel;
+always_ff @(posedge clk_b) begin {steps} q <= m; end
+""", extended=extended)
+                    self.assertEqual({c["source"].removeprefix("top."): (c["category"], c["rule"]) for c in rows},
+                                     expected)
+
+    def test_clear_in_a_variable_of_the_block(self):
+        """A branch that stores a constant clears a variable as it clears a flop, so a stage can copy the variable."""
+        copy, mixed, tapped = ("INFO", "Ac_cdc01"), ("VIOLATION", "Ac_cdc01"), ("VIOLATION", "Ac_cdc05")
+        for steps, expected in (
+            ("t = m; if (!rst_n) t = 0; q <= t;", copy),
+            ("if (!rst_n) t = 0; else t = m; q <= t;", copy),
+            ("u = m; if (!rst_n) u = 0; t = u; q <= t;", copy),
+            ("case (k) 1'b0: t = m; default: t = 1; endcase q <= t;", copy),
+            ("if (k) begin if (j) t = m; else t = 0; end else t = 1; q <= t;", copy),
+            # A path that stores nothing makes a second flop of the variable.
+            ("if (k) begin if (j) t = m; end else t = 1; q <= t;", tapped),
+            ("case (k) 1'b0: t = m; endcase q <= t;", tapped),
+            ("t = m; if (k) t = j; q <= t;", mixed),
+            ("t = m; if (k) t = j ? 1'b0 : 1'b1; q <= t;", mixed),
+            ("t = m; if (m) t = 0; q <= t;", mixed),
+            ("t = m; if (!rst_n) t = 0; t ^= k; q <= t;", mixed),
+        ):
+            with self.subTest(steps=steps):
+                row, = self.run_cdc(f"""
+logic a, m, t, u, k, j;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin k <= !k; j <= k; m <= a; end
+always_ff @(posedge clk_b) begin {steps} end
+""", extended=False)
+                self.assertEqual((row["dest"], row["category"], row["rule"]), ("top.m", *expected))
+
+    def test_first_stage_that_holds_its_value(self):
+        """Its enable can be a mux of a net or a variable. No logic may feed the value back."""
+        holds, fed_back = ("CAUTION", "Ac_cdc02"), ("VIOLATION", "Ac_cdc05")
+        for steps, expected in (
+            ("n = k ? a : m;", holds), ("n = m; if (k) n = a;", holds), ("if (k) n = a; else n = m;", holds),
+            ("n = m; if (k) n = a; if (j) n = m;", holds),
+            ("n = k ? a : !m;", fed_back), ("n = k ? a : m ^ j;", fed_back), ("n = m ? a : j;", fed_back),
+            ("n = !m; if (k) n = a;", fed_back), ("n = m; if (m) n = a;", fed_back),
+            ("n = m; if (k) n = a & m;", fed_back),
+        ):
+            for body in (f"always_comb begin {steps} end always_ff @(posedge clk_b) m <= n;",
+                         f"always_ff @(posedge clk_b) begin {steps} m <= n; end"):
+                with self.subTest(body=body):
+                    row, = self.run_cdc(f"""
+logic a, m, n, k, j;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin k <= !k; j <= k; q <= m; end
+{body}
+""", extended=False)
+                    self.assertEqual((row["dest"], row["category"], row["rule"], row["sync_stages"]),
+                                     ("top.m", *expected, 2))
+
+    def test_variable_filled_in_parts(self):
+        """Writes to different parts of a variable copy what they store. The variable is no stage."""
+        fills = (
+            ("for (int i = 0; i < 4; i++) t[i] = v[i];", True),
+            ("for (int i = 0; i < 4; i++) t[3 - i] = v[i];", True),
+            ("foreach (t[i]) t[i] = v[3 - i];", True),
+            ("t[1:0] = v[1:0]; t[3:2] = v[3:2];", True),
+            ("t[1:0] = v[1:0]; for (int i = 2; i < 4; i++) t[i] = v[i];", False), # a loop has no known part
+            ("for (int i = 0; i < 4; i++) t[i] = v[i] ^ v[3 - i];", False),
+            ("t = 0; t[pick] = v[0];", False),
+        )
+        for fill, copies in fills:
+            for declare in ("automatic logic [3:0] t, w;", ""):
+                for reset, second in (("", False), ("", True), ("if (!rst_n) begin s <= 0; y <= 0; end else", True)):
+                    for first in (True, False):
+                        steps = "s <= t; y <= s;" if first else "s <= a; y <= t;"
+                        if second:
+                            steps = "w = t; " + steps.replace("<= t", "<= w")
+                        with self.subTest(fill=fill, declare=declare, reset=reset, first=first, second=second):
+                            rows = self.run_cdc(f"""
+logic [3:0] a, s, y{"" if declare else ", t, w"};
+logic [1:0] pick;
+always_ff @(posedge clk_a) a <= {{a[2:0], d}};
+always_ff @(posedge clk_b) pick <= {{pick[0], e}};
+always_ff @(posedge clk_b{" or negedge rst_n" if reset else ""}) {reset} begin
+  {declare} {fill.replace("v", "a" if first else "s")} {steps}
+end
+""", extended=False)
+                            row, = [c for c in rows if c["source"] == "top.a"]
+                            self.assertEqual((row["dest"], row["category"], row["rule"]),
+                                             ("top.s", "CAUTION", "Ac_cdc04") if copies else
+                                             ("top.s", "CAUTION", "Ac_cdc02") if first else
+                                             ("top.s", "VIOLATION", "Ac_cdc01"))
+
+    def test_loop_copy_read_in_parts(self):
+        """`t[i] = s[i]` keeps each element in its place, so different parts of `t` read different bits of `s`."""
+        copy = "for (int i = 0; i < 4; i++) t[i] = s[i];"
+        halves = "y[1:0] <= t[1:0]; y[3:2] <= t[3:2];"
+        for shape, fill, read, expected in (
+            ("[3:0]", copy, halves, ("CAUTION", "Ac_cdc04")),
+            ("[3:0]", "foreach (t[i]) t[i] = s[i];", halves, ("CAUTION", "Ac_cdc04")),
+            ("[3:0]", "for (int i = 0; i < 4; i++) begin w[i] = s[i]; t[i] = w[i]; end", halves,
+             ("CAUTION", "Ac_cdc04")),
+            ("[3:0][1:0]", copy, halves, ("CAUTION", "Ac_cdc04")),
+            ("[3:0][1:0]", "foreach (t[i, j]) t[i][j] = s[i][j];", halves, ("CAUTION", "Ac_cdc04")),
+            ("[3:0]", copy, "y[1:0] <= t[1:0]; y[3:2] <= t[1:0];", ("VIOLATION", "Ac_cdc05")),
+            ("[3:0]", copy, "y <= t; w <= t;", ("VIOLATION", "Ac_cdc05")),
+        ):
+            with self.subTest(shape=shape, fill=fill, read=read):
+                rows = self.run_cdc(f"""
+logic {shape} a, s, y, w; assign q = ^y, r = ^w;
+always_ff @(posedge clk_a) a <= {{a, d}};
+always_ff @(posedge clk_b) begin
+  automatic logic {shape} t{", w" if "w[i]" in fill else ""}; {fill} s <= a; {read}
+end
+""", extended=False)
+                row, = [c for c in rows if c["source"] == "top.a"]
+                self.assertEqual((row["dest"], row["category"], row["rule"]), ("top.s", *expected))
+
+    def test_increment_is_a_write(self):
+        for count in ("cnt++;", "cnt += 1;", "cnt = cnt + 1;", "if (d) --cnt;"):
+            with self.subTest(count=count):
+                rows = self.run_cdc(f"""
+logic [1:0] cnt;
+always_ff @(posedge clk_a) {count}
+always_ff @(posedge clk_b) q <= cnt[0];
+""", extended=False)
+                self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows if c["rule"] == "Ac_cdc01"],
+                                 [("top.cnt", "top.q", "VIOLATION")])
+
+    def test_long_block_keeps_its_crossings(self):
+        """Past some length the order of the statements no longer counts."""
+        steps = "".join(f"if (w[{i}]) t = t ^ v[{i}];\n" for i in range(300))
+        for block in (steps, f"for (int i = 0; i < 2; i++) begin {steps} end"):
+            rows = self.run_cdc(f"""
+logic [299:0] w, v;
+logic t;
+always_ff @(posedge clk_a) begin w <= {{w[298:0], d}}; v <= {{v[298:0], e}}; end
+always @(posedge clk_b) begin t = 0; {block} q <= t; end
+""", extended=False)
+            self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows],
+                             [("top.v", "top.q", "VIOLATION"), ("top.w", "top.q", "VIOLATION")])
+
+    def test_level_sensitive_block_shares_a_register(self):
+        """A plain always block can write what a flop writes. The flop still crosses."""
+        loop = "for (int i = 0; i < 4; i++) m[i] <= 0;"
+        for store, write, read, clears in (
+            ("m", "m", "m", ("m <= 0;",)),
+            ("m [4]", "m[0]", "m[0]", ("m[0] <= 0;", loop)),
+            ("m [4]", "m[{e, d}]", "m[0]", ("m[0] <= 0;", loop)),
+            ("m [4]", "m[{e, d}]", "m[{e, d}]", ("m[0] <= 0;", loop)),
+        ):
+            for clear in clears:
+                with self.subTest(write=write, read=read, clear=clear):
+                    rows = self.run_cdc(f"""
+logic {store};
+always @(posedge clk_a) if (e) {write} <= d;
+always @(sel) if (sel) {clear}
+always_ff @(posedge clk_b) q <= {read};
+""", extended=False)
+                    self.assertEqual([(c["dest"], c["category"], c["sync_type"]) for c in rows],
+                                     [("top.q", "VIOLATION", "none")])
+
+    def test_blocks_name_their_registers_alike(self):
+        """The register that a name means depends on the block that reads it."""
+        launch = "logic a, b; if (1) begin : g always_ff @(posedge clk_a) begin a <= d; b <= e; end end\n"
+        other = "always_ff @(posedge clk_a) begin logic a; a <= sel; r <= a; end\n"
+        chain = "always_ff @(posedge clk_b) begin logic [2:0] s; s <= {s[1:0], a}; q <= s[2]; end\n"
+        gate = "always_ff @(posedge clk_b) begin logic s; s <= b; r <= s & sel; end\n"
+        both = {(f"top.g.{source}", "top.s", "VIOLATION", "none") for source in "ab"}
+        for body, expected in (
+            (launch + other + "always_ff @(posedge clk_b) q <= a;", {("top.g.a", "top.q", "VIOLATION", "none")}),
+            (launch + chain, {("top.g.a", "top.s", "INFO", "n_ff")}),
+            (launch + gate, {("top.g.b", "top.s", "VIOLATION", "none")}),
+            # The report cannot tell the two registers apart, so it matches no synchronizer.
+            (launch + chain + gate, both), (launch + gate + chain, both),
+        ):
+            for extended in (False, True):
+                with self.subTest(body=body, extended=extended):
+                    rows = self.run_cdc(body, extended=extended)
+                    self.assertEqual({(c["source"], c["dest"], c["category"], c["sync_type"]) for c in rows}, expected)
+
+    def test_masked_write_that_never_takes_the_word(self):
+        """The loop over a write mask does not hide that the write enable excludes a source."""
+        for enable, expected in (("0", []), ("1", [("top.w", "VIOLATION")])):
+            with self.subTest(enable=enable):
+                rows = self.run_cdc(f"""
+logic [3:0] m [2], w, b, data;
+logic mode, we;
+always_ff @(posedge clk_a) w <= {{w[2:0], d}};
+always_ff @(posedge clk_b) begin b <= {{b[2:0], e}}; mode <= sel; end
+always_comb begin
+    we = 0; data = 0;
+    if (mode) begin we = 1; data = b; end
+    else begin we = {enable}; data = w; end
+end
+always @(posedge clk_b)
+    if (we) for (int i = 0; i < 2; i++) if (b[i]) m[sel][i*2 +: 2] <= data[i*2 +: 2];
+always_ff @(posedge clk_b) q <= ^m[e];
+""")
+                self.assertEqual([(c["source"], c["category"]) for c in rows], expected)
+
+    def test_two_lanes_of_a_shift_register_copy_one_bit(self):
+        """Two chains for one source bit merit a review, also when one register holds the chains."""
+        for store, write, read in (
+            ("logic [1:0] s0, s1;", "s0 <= {lanes}; s1 <= s0;", "s1"),
+            ("logic [1:0] s [2];", "s[0] <= {lanes}; s[1] <= s[0];", "s[1]"),
+            ("logic [1:0][1:0] s;", "s <= {{s[0], {lanes}}};", "s[1]"),
+            ("logic [3:0] s;", "s <= {{s[1:0], {lanes}}};", "s[3:2]"),
+            ("logic [1:0] s [2];", "s[0] <= {{s[0][0], {one}}}; s[1] <= {{s[1][0], {two}}};", "{s[1][1], s[0][1]}"),
+            ("logic [1:0] s0, s1;", "if (sel) begin s0 <= {lanes}; s1 <= s0; end", "s1"),
+            ("logic [1:0][1:0] s;", "if (sel) s <= {{s[0], {lanes}}};", "s[1]"),
+            ("logic [3:0] s;", "if (sel) s <= {{s[1:0], {lanes}}};", "s[3:2]"),
+            ("logic [1:0] s [3];", "s[0] <= {lanes}; s[1] <= s[0]; s[2] <= s[1];", "s[2] ^ s[1]"),
+            ("logic [5:0] s;", "s <= {{s[3:0], {lanes}}};", "s[5:4] ^ s[3:2]"),
+        ):
+            for one, two, expected in (("a[0]", "a[0]", "Ac_cdc03"), ("a[0]", "a[1]", "Ac_cdc04")):
+                with self.subTest(write=write, two=two):
+                    rows = self.run_cdc(f"""
+logic [1:0] a;
+{store}
+always_ff @(posedge clk_a) a <= {{d, e}};
+always_ff @(posedge clk_b) begin {write.format(lanes=f"{{{two}, {one}}}", one=one, two=two)} end
+assign {{q, r}} = {read};
+""")
+                    self.assertEqual([(c["category"], c["rule"]) for c in rows], [("CAUTION", expected)])
+
+    def test_two_signals_in_one_shift_register(self):
+        """Two signals meet where logic takes both, and not because one register synchronizes them."""
+        for store, write, read in (
+            ("logic [1:0] s0, s1;", "s0 <= {b, a}; s1 <= s0;", "s1"),
+            ("logic [1:0] s [2];", "s[0] <= {b, a}; s[1] <= s[0];", "s[1]"),
+            ("logic [1:0] s [3];", "s[0] <= {b, a}; for (int i = 1; i < 3; i++) s[i] <= s[i-1];", "s[2]"),
+            ("logic [1:0][1:0] s;", "s <= {s[0], b, a};", "s[1]"),
+            ("logic [1:0][1:0] s;", "s[0] <= {s[0][0], a}; s[1] <= {s[1][0], b};", "{s[1][1], s[0][1]}"),
+            ("logic [3:0] s;", "s <= {s[1:0], b, a};", "s[3:2]"),
+            ("logic [5:0] s;", "s <= {b, a, s[5:2]};", "s[1:0]"),
+            ("logic [0:5] s;", "s <= {s[2:5], b, a};", "s[0:1]"),
+            ("logic [0:2] s, u;", "s <= {s[1:2], a}; u <= {u[1:2], b};", "{u[0], s[0]}"),
+            ("logic [3:0] s; wire [1:0] in = {b, a};", "{t, s} <= {s, in};", "t"),
+            ("logic [3:0] s, s_d; assign s_d = {s[1:0], b, a};", "s <= s_d;", "s[3:2]"),
+        ):
+            for sink, expected in (("{r, q} = t", ("INFO", "Ac_cdc01")), ("q = t[1] & t[0]", ("CAUTION", "Ac_cdc03"))):
+                with self.subTest(store=store, write=write, sink=sink):
+                    rows = self.run_cdc(f"""
+logic a, b;
+logic [1:0] t;
+{store}
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin {write} end
+{"" if read == "t" else f"assign t = {read};"}
+assign {sink};
+""", extended=False)
+                    self.assertEqual([(c["category"], c["rule"]) for c in rows], [expected] * 2)
+        for store, write, read in (
+            ("[2:0] s [2]", "s[0] <= {c, b, a}; s[1] <= s[0];", "s[1]"),
+            ("[1:0][2:0] s", "s <= {s[0], c, b, a};", "s[1]"),
+            ("[5:0] s", "s <= {s[2:0], c, b, a};", "s[5:3]"),
+        ):
+            with self.subTest(store=store, write=write):
+                rows = self.run_cdc(f"""
+logic a, b, c;
+logic {store};
+wire [2:0] t = {read};
+always_ff @(posedge clk_a) begin a <= d; b <= e; c <= sel; end
+always_ff @(posedge clk_b) begin {write} end
+assign {{q, r}} = {{t[2], t[1] & t[0]}};
+""", extended=False)
+                self.assertEqual({c["source"]: (c["category"], c["rule"]) for c in rows},
+                                 {"top.a": ("CAUTION", "Ac_cdc03"), "top.b": ("CAUTION", "Ac_cdc03"),
+                                  "top.c": ("INFO", "Ac_cdc01")})
+        lane = "for (genvar i = 0; i < 2; i++) begin : g always_ff @(posedge clk_b) begin {} end end"
+        word = "always_ff @(posedge clk_b) begin {} end"
+        for store, form, write, read in (
+            ("[1:0] s [2]", lane, "s[0][i] <= in[i]; s[1][i] <= s[0][i];", "s[1]"),
+            ("[1:0][1:0] s", lane, "s[0][i] <= in[i]; s[1][i] <= s[0][i];", "s[1]"),
+            ("[3:0] s", lane, "s[i] <= in[i]; s[i+2] <= s[i];", "s[3:2]"),
+            ("[1:0][1:0] s", lane, "s[i] <= {s[i][0], in[i]};", "{s[1][1], s[0][1]}"),
+            ("[3:0] s", word, "for (int i = 0; i < 4; i++) s[i] <= i < 2 ? in[i] : s[i-2];", "s[3:2]"),
+            # The two stages move by different distances.
+            ("[5:0] s", word, "s[1:0] <= in; s[5:4] <= s[1:0]; s[3:2] <= s[5:4];", "s[3:2]"),
+        ):
+            with self.subTest(store=store, write=write):
+                rows = self.run_cdc(f"""
+logic a, b;
+wire [1:0] in = {{b, a}};
+logic {store};
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+{form.format(write)}
+wire [1:0] t = {read};
+assign q = t[1] & t[0];
+""", extended=False)
+                self.assertEqual([(c["category"], c["rule"]) for c in rows], [("CAUTION", "Ac_cdc03")] * 2)
+        # This loop hides which lanes a bit takes: here two of them, while one is read.
+        rows = self.run_cdc("""
+logic a, b;
+wire [2:0] in = {b, a, a};
+logic [5:0] s;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) for (int i = 0; i < 6; i++) s[i] <= i < 3 ? in[i] : s[i-3];
+assign q = s[3];
+""", extended=False)
+        self.assertEqual([(c["category"], c["rule"]) for c in rows], [("CAUTION", "Ac_cdc03")] * 2)
+
+    def test_first_stage_of_several_registers(self):
+        """Registers with bits of their own in the first stage are as clean as behind a wire."""
+        for first, expected in (
+            ("s <= {a, b};", ("INFO", 2)),
+            ("s[1] <= a; s[0] <= b;", ("INFO", 2)),
+            ("if (sel) s <= {a, b};", ("INFO", 2)),
+            ("s <= {a & b, b};", ("VIOLATION", None)),
+            ("if (r) s <= {a, b}; else s <= {b, a};", ("VIOLATION", None)),
+            ("s <= {a, b}; if (b) s[1] <= 1;", ("VIOLATION", None)),
+        ):
+            with self.subTest(first=first):
+                rows = self.run_cdc(f"""
+logic a, b;
+logic [1:0] s, t;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin {first} t <= s; r <= sel; end
+assign q = t[0];
+""", extended=False)
+                self.assertEqual({(c["category"], c.get("sync_stages")) for c in rows if c["dest"] == "top.s"},
+                                 {expected})
+
+    def second(self, stage, extra=""):
+        """The verdicts on a and b, which f and g capture. `stage` is what follows, down to s."""
+        rows = self.run_cdc(f"""
+logic a, b, f, g, k;
+logic [1:0] s, x;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+always_ff @(posedge clk_b) begin f <= a; g <= b; k <= sel; end
+wire [1:0] w = {{g, f}};
+{stage}
+assign {{q, r}} = s;
+""", extended=False, extra=extra)
+        verdicts = {c["source"].removeprefix("top."): c["category"] for c in rows}
+        return verdicts["a"], verdicts["b"]
+
+    def test_second_stage_that_can_take_an_input(self):
+        """A mux between a first stage and a value from outside is no stage, whichever names the two have."""
+        good, bad = ("INFO", "INFO"), ("VIOLATION", "VIOLATION")
+        pick = "always_ff @(posedge clk_b) if (sel) s <= {}; else s <= w;"
+        net = "wire [3:0] n = {{{}, w}}; always_ff @(posedge clk_b) if (sel) s <= n[3:2]; else s <= n[1:0];"
+        extra = """
+package p; logic [1:0] v; endpackage
+module black(output logic [1:0] z); endmodule
+module load(input logic clk, sel, input logic [1:0] i, w, output logic [1:0] o);
+always_ff @(posedge clk) if (sel) o <= i; else o <= w; endmodule
+"""
+        for stage, expected in (
+            ("always_ff @(posedge clk_b) begin s <= w; if (sel) s[0] <= d; end", bad),
+            ("load u(clk_b, sel, {e, d}, w, s);", bad),
+            # Nobody knows when a value without a driver, or with one that svlens does not follow, changes.
+            *((form.format(value), bad) for form in (pick, net) for value in ("{e, d}", "x", "p::v")),
+            ("black u(x); " + pick.format("x"), bad),
+            ("logic [1:0] y = 0; task ld; y <= {e, d}; endtask always_ff @(posedge clk_b) ld(); " + pick.format("y"), bad),
+            ("assign io = sel ? 1'b0 : 1'bz; " + net.format("{io, io}"), bad),
+            # The input can also select what a mux loads.
+            *((form.format("e ? 2'b01 : 2'b10"), bad) for form in (pick, net)),
+            ("always_ff @(posedge clk_b) s <= e ? w : 2'b00;", bad),
+            # Each lane has a flop of its own.
+            ("always_ff @(posedge clk_b) s[1] <= g; always_ff @(posedge clk_b) if (sel) s[0] <= d; else s[0] <= f;",
+             ("VIOLATION", "INFO")),
+            ("wire [1:0] n = {d, f}; always_ff @(posedge clk_b) s[1] <= g; "
+             "always_ff @(posedge clk_b) if (sel) s[0] <= n[1]; else s[0] <= n[0];", ("VIOLATION", "INFO")),
+            # A constant is safe, and so is an input in a bit of its own.
+            ("always_ff @(posedge clk_b) s <= w;", good),
+            (pick.format("2'b10"), good),
+            ("always_ff @(posedge clk_b) if (!sel) s <= w; else if (e) s <= 2'b01; else s <= 2'b10;", good),
+            ("assign x = 2'b10; " + pick.format("x"), good),
+            ("supply0 z; " + pick.format("{z, z}"), good),
+            ("supply1 z; " + net.format("{z, z}"), good),
+            ("logic [3:0] y; always_ff @(posedge clk_b) y <= {e, d, w}; assign s = y[1:0];", good),
+            ("logic [2:0] y; always_ff @(posedge clk_b) y <= {w, d}; assign s = y[2:1];", good),
+        ):
+            with self.subTest(stage=stage):
+                self.assertEqual(self.second(stage, extra=extra), expected)
+
+    def test_stage_written_through_two_targets(self):
+        """Two targets with a bit in common are one flop. With data for both, it is a mux and no stage."""
+        good, bad = ("INFO", "INFO"), ("VIOLATION", "VIOLATION")
+        for stage, expected in (
+            ("logic [2:0] y; always_ff @(posedge clk_b) y[0] <= k; assign s = y[2:1]; "
+             "always_ff @(posedge clk_b) begin y[2:1] <= w; if (sel) y[1] <= k; end", bad),
+            ("logic [1:0][1:0] y; assign s = y[0]; "
+             "always_ff @(posedge clk_b) begin y[1:0] <= {k, k, w}; if (sel) y[0][0] <= k; end", bad),
+            ("logic [3:0] y; assign s = y[1:0]; "
+             "always_ff @(posedge clk_b) begin y[1:0] <= w; if (sel) y[1] <= 1'b0; end", good),
+            ("logic [3:0] y; assign s = y[1:0]; "
+             "always_ff @(posedge clk_b) begin y[1:0] <= w; y[3:2] <= {k, k}; end", good),
+            # The name has a bracket, but no index.
+            ("logic [1:0] \\[y ; assign s = \\[y ; always_ff @(posedge clk_b) \\[y <= w;", good),
+        ):
+            with self.subTest(stage=stage):
+                self.assertEqual(self.second(stage), expected)
+        loop = ("struct packed {logic v, u;} [2:0] m; assign q = m[2].v; always_ff @(posedge clk_b) "
+                "begin m[0].v <= a; for (int i = 1; i < 3; i++) m[i].v <= m[i-1].v; ")
+        for first, category in (  # the capture itself, a chain in one vector and one in a loop
+            ("struct packed {logic v;} m; always_ff @(posedge clk_b) "
+             "begin if (sel) m <= a; else m.v <= d; q <= m; end", "VIOLATION"),
+            ("logic [2:0] m; always_ff @(posedge clk_b) m[0] <= a; assign q = m[2]; "
+             "always_ff @(posedge clk_b) begin m[2:1] <= m[1:0]; if (sel) m[1] <= k; end", "VIOLATION"),
+            (loop + "end", "INFO"),
+            (loop + "if (sel) m[1].v <= 1'b0; end", "INFO"),
+            (loop + "if (sel) m[1].v <= k; end", "VIOLATION"),
+        ):
+            with self.subTest(first=first):
+                rows = self.run_cdc(f"""
+logic a, k;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) k <= sel;
+{first}
+""", extended=False)
+                self.assertEqual([(c["source"], c["category"]) for c in rows], [("top.a", category)])
+
+    def test_lanes_of_a_word_in_registers_of_their_own(self):
+        """One of the registers behind a captured word can take another value as well."""
+        good, bad = ("CAUTION", "Ac_cdc04"), ("VIOLATION", "Ac_cdc05")
+        loop = ("struct packed {{logic v, u;}} [1:0] t; assign {{z, y}} = {{t[1].v, t[0].v}}; always_ff @(posedge clk_b) "
+                "begin for (int i = 0; i < 2; i++) begin t[i].v <= m[i]; t[i].u <= k; end {} end")
+        rows = ("logic t [2]; assign {{z, y}} = {{t[1], t[0]}}; "
+                "always_ff @(posedge clk_b) begin t[0] <= m[0]; t[1] <= {}; end")
+        bits = ("logic [1:0] t, l; assign {{z, y}} = t; always_ff @(posedge clk_b) l <= {{k, k}}; "
+                "always_ff @(posedge clk_b) for (int i = 0; i < 2; i++) begin t[i] <= m[i]; {} end")
+        for second, expected in (
+            ("always_ff @(posedge clk_b) {z, y} <= m;", good),
+            ("always_ff @(posedge clk_b) begin {z, y} <= m; if (sel) z <= 1'b0; end", good),
+            (loop.format(""), good),
+            (loop.format("if (sel) t[0].v <= 1'b0;"), good),
+            (loop.format("if (sel) t[0].v <= k;"), ("VIOLATION", "Ac_cdc01")),
+            (bits.format(""), good),
+            (bits.format("if (sel) t[i] <= l[i];"), ("VIOLATION", "Ac_cdc01")),
+            (rows.format("m[1]"), good),
+            (rows.format("{<<{m[1] ^ k}}"), ("VIOLATION", "Ac_cdc01")),
+            ("always_ff @(posedge clk_b) begin {z, y} <= m; if (sel) z <= d; end", bad),
+            ("always_ff @(posedge clk_b) begin {z, y} <= m; if (sel) z <= k; end", bad),
+            ("always_ff @(posedge clk_b) y <= m[0]; always_ff @(posedge clk_b) if (sel) z <= d; else z <= m[1];", bad),
+            ("wire [1:0] n = {d, m[1]}; always_ff @(posedge clk_b) y <= m[0]; "
+             "always_ff @(posedge clk_b) if (sel) z <= n[1]; else z <= n[0];", bad),
+        ):
+            with self.subTest(second=second):
+                rows = self.run_cdc(f"""
+logic [1:0] v, m;
+logic k, y, z;
+always_ff @(posedge clk_a) v <= {{e, d}};
+always_ff @(posedge clk_b) begin k <= sel; m <= v; end
+{second}
+assign {{q, r}} = {{z, y}};
+""", extended=False)
+                self.assertEqual([(c["source"], c["category"], c["rule"]) for c in rows], [("top.v", *expected)])
+
+    def test_reset_of_a_slice(self):
+        """`s[1:0] <= '0` makes a flop of the slice. What a bit of it loads is in a flop of its own all the same."""
+        good, tapped = ("INFO", "Ac_cdc01", 2), ("VIOLATION", "Ac_cdc05", 2)
+        for edge in ("", " or negedge rst_n"):
+            for store, reset, load, use, expected in (
+                ("logic [2:0] s", "s[1:0] <= '0;", "s[0] <= a; s[1] <= s[0];", "s[1]", good),
+                ("logic [2:0] s", "s[1:0] <= '1;", "s[0] <= a; s[1] <= s[0];", "s[1]", good),
+                ("logic [2:0] s", "s[1:0] <= '0;", "if (sel) begin s[0] <= a; s[1] <= s[0]; end", "s[1]", good),
+                ("logic [3:0] s", "s[1:0] <= '0;", "s[0] <= a; s[2:1] <= s[1:0];", "s[2]", good),
+                ("logic [3:0] s", "s[2:0] <= '0;", "s[0] <= a; s[1] <= s[0];", "s[1]", good),
+                ("logic [2:0] s", "s[1:0] <= '0;", "s[0] <= a; s[1] <= s[0];", "^s[1:0]", tapped),
+            ):
+                with self.subTest(edge=edge, reset=reset, load=load, use=use):
+                    rows = self.run_cdc(f"""
+logic a;
+{store};
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b{edge}) if (!rst_n) begin {reset} end else begin {load} end
+assign q = {use};
+""", extended=False)
+                    self.assertEqual([(c["source"], c["dest"], c["category"], c["rule"], c.get("sync_stages"))
+                                      for c in rows], [("top.a", "top.s[0]", *expected)])
+        # The slice is no source of its own either.
+        rows = self.run_cdc("""
+logic [2:0] s;
+always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) s[1:0] <= '0; else begin s[0] <= d; s[1] <= e; end
+always_ff @(posedge clk_b) {q, r} <= s[1:0];
+""", extended=False)
+        self.assertEqual({(c["source"], c["dest"], c["category"]) for c in rows},
+                         {("top.s[0]", "top.r", "VIOLATION"), ("top.s[1]", "top.q", "VIOLATION")})
+
+    unpacked = """package p;
+typedef struct {logic valid, data;} ch_t;
+typedef struct {logic [3:0] w; logic v; logic [1:0] r [2];} all_t;
+typedef union {logic [7:0] b; logic [3:0] n;} un_t;
+endpackage
+module take(input logic clk, input p::ch_t i, output logic y); always_ff @(posedge clk) y <= i.data; endmodule
+module give(input logic clk, clk2, d, e, output p::ch_t o);
+always_ff @(posedge clk) o.valid <= d; always_ff @(posedge clk2) o.data <= e; endmodule
+"""
+
+    def test_entries_of_an_array_have_paths_of_their_own(self):
+        """A register in an array of arrays or of structs is known by all of its indices."""
+        for store, first, other, second in (
+            ("logic s [2][2];", "s[0][1]", "s[0][0]", "s[1][1]"),
+            ("p::ch_t ch [2];", "ch[0].valid", "ch[0].data", "ch[1].valid"),
+            ("p::ch_t v [3][2];", "v[2][0].valid", "v[2][0].data", "v[1][0].valid"),
+            ("p::all_t t [2];", "t[0].w", "t[0].v", "t[1].w"),
+        ):
+            for clock, expected in (("clk_a", [(f"top.{first}", "top.q", "VIOLATION")]), ("clk_b", [])):
+                for order in (1, -1):
+                    with self.subTest(store=store, clock=clock, order=order):
+                        blocks = (f"always_ff @(posedge {clock}) begin {first} <= {{4{{d}}}}; {other} <= {{4{{e}}}}; end",
+                                  f"always_ff @(posedge clk_b) {second} <= {{4{{sel}}}};")
+                        rows = self.run_cdc(f"""
+{store}
+{chr(10).join(blocks[::order])}
+always_ff @(posedge clk_b) q <= {first};
+assign r = {second};
+""", extended=False, extra=self.unpacked)
+                        self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows], expected)
+
+    def test_unpacked_values_keep_their_parts_apart(self):
+        """A pattern, a copy or a port puts each part of an unpacked value where the reader finds it."""
+        for value, read in (
+            ("p::ch_t x; assign x = '{HIT, MISS};", "x.valid"),
+            ("p::ch_t x; assign x = '{data: HIT, valid: MISS};", "x.data"),
+            ("p::ch_t x [2]; assign x = '{'{MISS, MISS}, '{HIT, MISS}};", "x[1].valid"),
+            ("p::all_t x; assign x = '{w: {MISS, MISS, HIT, MISS}, v: MISS, r: '{{MISS, MISS}, {MISS, MISS}}};", "x.w[1]"),
+            ("p::all_t x; assign x = '{w: {4{MISS}}, v: MISS, r: '{{MISS, HIT}, {MISS, MISS}}};", "x.r[0][0]"),
+            ("p::all_t x; assign x.w = {4{MISS}}, x.v = MISS, x.r[0] = {2{MISS}}, x.r[1] = {HIT, MISS};", "x.r[1][1]"),
+            ("logic s [2][2], x [0:1][1:0]; assign s[0] = '{MISS, MISS}, s[1] = '{HIT, MISS}, x = s;", "x[1][1]"),
+        ):
+            for hit, miss in ("ac", "ca"):
+                with self.subTest(value=value, hit=hit):
+                    rows = self.run_cdc(f"""
+logic a, c;
+{value.replace("HIT", hit).replace("MISS", miss)}
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin c <= e; q <= {read}; end
+""", extended=False, extra=self.unpacked)
+                    self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows],
+                                     [("top.a", "top.q", "VIOLATION")] if hit == "a" else [])
+        for ports, source, dest in (
+            ("p::ch_t x; assign x = '{c, a}; take u(clk_b, x, q);", "a", "u.y"),
+            ("take u(clk_b, p::ch_t'{c, a}, q);", "a", "u.y"),
+            ("take u(clk_b, p::ch_t'{a, c}, q);", "", ""),
+            ("p::ch_t x [2]; give g0(clk_a, clk_b, d, e, x[0]); give g1(clk_b, clk_a, d, e, x[1]); "
+             "always_ff @(posedge clk_b) q <= x[1].data;", "g1.o.data", "q"),
+            ("p::ch_t x [2]; give g0(clk_a, clk_b, d, e, x[0]); give g1(clk_b, clk_a, d, e, x[1]); "
+             "always_ff @(posedge clk_b) q <= x[1].valid;", "", ""),
+            # The members of a union share their bits.
+            ("p::un_t x; assign x.n = {4{a}}; always_ff @(posedge clk_b) q <= x.b[0];", "a", "q"),
+        ):
+            with self.subTest(ports=ports):
+                rows = self.run_cdc(f"""
+logic a, c;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) c <= e;
+{ports}
+""", extended=False, extra=self.unpacked)
+                self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows],
+                                 [(f"top.{source}", f"top.{dest}", "VIOLATION")] if source else [])
+
+    def test_synchronizer_in_an_unpacked_register(self):
+        """The stages can be fields or entries of an unpacked value, which is as wide as all of its parts."""
+        fields = "typedef struct {logic m, s;} sy_t; sy_t"
+        for body, expected in (
+            (f"{fields} x; BLOCK begin x.m <= a; x.s <= x.m; end assign q = x.s;", {("x.m", "INFO", "Ac_cdc01", 2)}),
+            (f"{fields} x; BLOCK begin x.m <= a; x.s <= x.m & e; end assign q = x.s;",
+             {("x.m", "VIOLATION", "Ac_cdc01", None)}),
+            (f"{fields} x [2]; BLOCK begin x[0].m <= a; x[0].s <= x[0].m; end "
+             "BLOCK begin x[1].m <= b; x[1].s <= x[1].m; end assign q = x[0].s, r = x[1].s;",
+             {("x[0].m", "INFO", "Ac_cdc01", 2), ("x[1].m", "INFO", "Ac_cdc01", 2)}),
+            ("logic x [2][2]; BLOCK begin x[0][0] <= a; x[0][1] <= x[0][0]; x[1][0] <= b; x[1][1] <= x[1][0] & e; end "
+             "assign q = x[0][1], r = x[1][1];",
+             {("x[0][0]", "INFO", "Ac_cdc01", 2), ("x[1][0]", "VIOLATION", "Ac_cdc01", None)}),
+            ("p::ch_t w, x, y; always_ff @(posedge clk_a) w <= '{d, e}; BLOCK begin x <= w; y <= x; end "
+             "assign q = y.valid, r = y.data;", {("x", "CAUTION", "Ac_cdc04", 2)}),
+            ("logic x; p::ch_t y; BLOCK begin x <= a; y <= '{x, x}; end assign q = y.valid, r = y.data;",
+             {("x", "VIOLATION", "Ac_cdc05", 2)}),
+            ("logic x, y [2]; BLOCK begin x <= a; y <= '{x, x}; end assign q = y[0], r = y[1];",
+             {("x", "VIOLATION", "Ac_cdc05", 2)}),
+        ):
+            with self.subTest(body=body):
+                rows = self.run_cdc("logic a, b; always_ff @(posedge clk_a) begin a <= d; b <= e; end\n" +
+                                    body.replace("BLOCK", "always_ff @(posedge clk_b)"), extended=False,
+                                    extra=self.unpacked)
+                self.assertEqual({(c["dest"].removeprefix("top."), c["category"], c["rule"], c.get("sync_stages"))
+                                  for c in rows}, expected)
+
+    def test_two_blocks_write_one_array(self):
+        """Each reader meets the clock of the block that writes its entry, also when loops write the entries."""
+        steps = "begin m[{0}] <= {2}; m[{1}] <= m[{0}]; end"
+        reset = "if (!rst_n) for (int i = {0}; i <= {1}; i++) m[i] <= 0; else "
+        loop = "for (int i = {0}; i <= {1}; i++) m[i] <= {2};"
+        for store in ("logic m [4];", "logic [3:0] m;"):
+            for one, two in ((reset + steps, reset + steps), (reset + steps, steps), (steps, reset + steps),
+                             (loop, loop), (reset + "m[0] <= {2};", loop)):
+                for on_b, on_a in ((3, 0), (0, 0), (3, 3)):
+                    with self.subTest(store=store, one=one, two=two, on_b=on_b, on_a=on_a):
+                        rows = self.run_cdc(f"""
+{store}
+always_ff @(posedge clk_a) {one.format(0, 1, "d")}
+always_ff @(posedge clk_b) {two.format(2, 3, "e")}
+always_ff @(posedge clk_b) q <= m[{on_b}];
+always_ff @(posedge clk_a) r <= m[{on_a}];
+""", extended=False)
+                        self.assertEqual({(c["dest"], c["category"]) for c in rows if c["category"] != "INFO"},
+                                         {("top.q", "VIOLATION")} if on_b == 0 else
+                                         {("top.r", "VIOLATION")} if on_a == 3 else set())
+
+    def test_reset_of_a_part_belongs_to_the_block_that_loads_it(self):
+        """Each block clears its part of a payload as a slice, and loads it in a loop."""
+        part = ("always_ff @(posedge clk_a) if (!rst_n) w[{0}:{1}] <= 0; "
+                "else if (load) for (int i = {1}; i <= {0}; i++) w[i] <= {2};\n")
+        rows = self.run_cdc("""
+logic req, a1, a2, r1, r2, ack;
+logic [3:0] w, x;
+wire load = d && req == a2;
+always_ff @(posedge clk_a) if (!rst_n) {req, a1, a2} <= 0; else begin a1 <= ack; a2 <= a1; if (load) req <= ~req; end
+always_ff @(posedge clk_b) if (!rst_n) {r1, r2, ack} <= 0; else begin r1 <= req; r2 <= r1; ack <= r2; end
+always_ff @(posedge clk_b) if (r2 != ack) x <= w;
+assign q = ^x;
+""" + part.format(1, 0, "e") + part.format(3, 2, "sel"), extended=False)
+        self.assertEqual({(c["source"], c["category"], c["hold_check"]["status"]) for c in rows if c["dest"] == "top.x"},
+                         {("top.w[*]#1", "INFO", "proven"), ("top.w[*]#2", "INFO", "proven")})
+
+    def test_register_written_in_a_generate_block(self):
+        """A generate block around the writer of a register does not change what the register is."""
+        ff_a, ff_b = "always_ff @(posedge clk_a) ", "always_ff @(posedge clk_b) "
+        clear = "always_ff @(posedge clk_b or negedge {0}) if (!{0}) q <= 0; else q <= d;"
+        code = "always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) {n, g} <= 0; else begin n <= m; g <= m ^ (m >> 1); end"
+        for declarations, writers, expected in (
+            ("logic [1:0] a, s0, s1; assign q = ^s1;", [ff_a + "a <= {d, e};", ff_b + "begin s0 <= a; s1 <= s0; end"],
+             [("s0", "CAUTION", "Ac_cdc04", "two_ff", 2)]),
+            ("logic a; logic [2:0] s; assign q = s[2];", [ff_a + "a <= d;", ff_b + "s <= {s[1:0], a};"],
+             [("s", "INFO", "Ac_cdc01", "three_ff", 3)]),
+            ("logic [2:0] n, m, g, s0, s1; assign m = n + 3'(d); assign q = ^s1;",
+             [code, ff_b + "begin s0 <= g; s1 <= s0; end"], [("s0", "INFO", "Ac_cdc01", "two_ff", 2)]),
+            # The words of one register, each by itself or by an index.
+            ("logic [1:0] a; logic [3:0] s; assign {q, r} = s[3:2];",
+             [ff_a + "a <= {d, e};", ff_b + "begin s[1:0] <= {a[0], a[1]}; s[3:2] <= s[1:0]; end"],
+             [("s", "CAUTION", "Ac_cdc04", "two_ff", 2)]),
+            ("logic a, b; logic [3:0] s; assign {q, r} = s[3:2];",
+             [ff_a + "begin a <= d; b <= e; end", ff_b + "begin s[1:0] <= {b, a}; s[3:2] <= s[1:0]; end"],
+             [("s", "INFO", "Ac_cdc01", "two_ff", 2)] * 2),
+            ("logic a, b; logic [1:0][1:0] s; assign q = &s[1];",
+             [ff_a + "begin a <= d; b <= e; end", ff_b + "for (int i = 0; i < 2; i++) s[i] <= i == 0 ? {b, a} : s[i-1];"],
+             [("s", "CAUTION", "Ac_cdc03", "two_ff", 2)] * 2),
+            ("logic a [2]; if (1) begin : h always_ff @(posedge clk_a) begin a[0] <= d; a[1] <= e; end end "
+             "logic [1:0] s; assign q = s[1];", [ff_b + "for (int i = 0; i < 2; i++) s[i] <= i == 0 ? a[0] : s[i-1];"],
+             [("s", "CAUTION", "Ac_cdc04", "two_ff", 2)]), # single bits are no words of a memory
+            ("logic [1:0][1:0] a, s0, s1; assign {q, r} = {^s1, s0[1][0]};",
+             [ff_a + "a <= {4{d}};", ff_b + "begin for (int i = 0; i < 2; i++) s0[i] <= a[i]; s1 <= s0; end"],
+             [("s0", "VIOLATION", "Ac_cdc05", "two_ff", 2)]),
+            ("logic c;", [ff_a + "c <= e;", clear.format("c")], [("q", "VIOLATION", "Ac_cdc06", "none", None)]),
+            ("logic c0, c1;", ["always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) {c1, c0} <= 0; "
+                               "else begin c0 <= 1; c1 <= c0; end", clear.format("c1")], []),
+            ("logic c;", [ff_a + "c <= e;", "always_ff @(posedge c) q <= d;"],
+             [("q", "CAUTION", "Ac_cdc10", "none", None)]),
+        ):
+            for wrapped in ([], [0], [1], [0, 1]):
+                with self.subTest(expected=expected, writers=writers, wrapped=wrapped):
+                    blocks = [f"if (1) begin : g{i} {writer} end" if i in wrapped else writer
+                              for i, writer in enumerate(writers)]
+                    rows = self.run_cdc("\n".join([declarations, *blocks]), extended=False)
+                    self.assertEqual([(c["dest"].rsplit(".", 1)[-1], c["category"], c["rule"], c["sync_type"],
+                                       c.get("sync_stages")) for c in rows], expected)
+
+    def test_clock_logic_in_generate_blocks(self):
+        """Logic in a clock path counts wherever it is written, but not a wire that shares the name of a clock."""
+        cells = """
+module child(input logic c, d, e, output logic q);
+  logic gated; assign gated = c & e;
+  always_ff @(posedge gated) q <= d;
+endmodule
+module mux(input logic a, b, s, output logic y); assign y = s ? b : a; endmodule
+module other(input logic c, d, e, output logic q, r);
+  logic clk_b; assign clk_b = d & e; assign r = clk_b;
+  always_ff @(posedge c) q <= d;
+endmodule
+module flop(input logic c, d, output logic q); always_ff @(posedge c) q <= d; endmodule
+"""
+        ff, logic, block = "always_ff @(posedge c) q <= d;", "assign c = clk_a & e;", "if (1) begin : g {} end"
+        mux = f"logic c; {block.format('mux u(.a(clk_a), .b(clk_b), .s(e), .y(c));')} {ff}"
+        for body, unsafe, *args in (
+            (f"logic c; {logic} {ff}", ["top.q"]),
+            (f"logic c; {logic} {block.format(ff)}", ["top.g.q"]),
+            (f"logic c; {logic} {block.format('flop u(.*);')}", ["top.g.u.q"]),
+            (f"logic c; {logic} {block.format('if (1) begin : h flop u(.*); end')}", ["top.g.h.u.q"]),
+            (f"logic c; {block.format(logic)} {ff}", ["top.q"]),
+            (block.format(f"logic c; {logic} {ff}"), ["top.g.q"]),
+            (block.format(f"wire c = clk_a & e; {ff}"), ["top.g.q"]),
+            (block.format("child u(.c(clk_a), .*);"), ["top.g.u.q"]),
+            (block.format("logic c; assign c = clk_a; " + ff), []),
+            (mux, ["top.q"]),
+            (mux, [], "--glitch-free-mux-cell", "mux"),
+            ("other u(.c(clk_a), .*);", []),
+        ):
+            for extended in (False, True):
+                with self.subTest(body=body, args=args, extended=extended):
+                    rows = self.run_cdc(body, *args, extended=extended, extra=cells)
+                    self.assertEqual([c["dest"] for c in rows if c["rule"] == "Ac_cdc05"], unsafe)
+
+    def test_clock_that_hides_another_of_its_name(self):
+        """An instance in a generate block takes the signal that the block declares, not one of the same name outside."""
+        flop = "module flop(input logic c, d, output logic q); always_ff @(posedge c) q <= d; endmodule"
+        for declare, pin in (("logic {0}; assign {0} = {1};", "{0}"), ("wire {0} = {1};", "{0}"),
+                             ("wire {0} [1]; assign {0}[0] = {1};", "{0}[0]"),
+                             ("wire [1:0] {0}; assign {0}[1] = {1};", "{0}[1]")):
+            for name, clock, crosses in (("clk_a", "clk_b", True), ("clk_a", "sel", True), ("clk_b", "clk_a", False)):
+                with self.subTest(declare=declare, name=name, clock=clock):
+                    rows = self.run_cdc(f"""logic a; always_ff @(posedge clk_a) a <= d;
+if (1) begin : g {declare.format(name, clock)} flop u(.c({pin.format(name)}), .d(a), .q); end""", extra=flop)
+                    self.assertEqual([(c["source"], c["dest"], c["category"]) for c in rows],
+                                     [("top.a", "top.g.u.q", "VIOLATION")] if crosses else [])
+
+    def test_clock_logic_on_a_part_of_a_net(self):
+        """An element or a field of a net counts as a wire of its own would, and says nothing about the rest."""
+        mux = "module mux(input logic a, b, s, output logic y); assign y = s ? b : a; endmodule"
+        packed = "typedef struct packed {{logic a, b;}} pair_t; pair_t c"
+        for logic, clock, other in (
+            ("wire [1:0] c; assign c[0] = {}; assign c[1] = clk_b;", "c[0]", "c[1]"),
+            ("wire c [2]; assign c[0] = {}; assign c[1] = clk_b;", "c[0]", "c[1]"),
+            ("wire [1:0][1:0] c; assign c[1][0] = {}; assign c[1][1] = clk_b;", "c[1][0]", "c[1][1]"),
+            (packed + "; assign c.a = {}; assign c.b = clk_b;", "c.a", "c.b"),
+            (packed + " [2]; assign c[1].a = {}; assign c[1].b = clk_b;", "c[1].a", "c[1].b"),
+            ("wire [2:0] c; assign c[2:1] = {{2{{{}}}}} & 2'b11; assign c[0] = clk_b;", "c[1]", "c[0]"),
+            ("wire [1:0] c; assign c = {{clk_b, 1'b1}} & {{1'b1, {}}};", "c[0]", "c[1]"),
+            ("wire [1:0] c = {{clk_b, 1'b1}} & {{1'b1, {}}};", "c[0]", "c[1]"),
+            ("wire i, j; assign {{i, j}} = {{{}, clk_b}};", "i", "j"),
+            ("wire [1:0] c; assign {{c[1], c[0]}} = {{clk_b, {}}};", "c[0]", "c[1]"),
+            ("wire i, j; assign {{i, j}} = {{1'b1, clk_b}} & {{{}, 1'b1}};", "i", "j"),
+            ("wire [1:0] c; assign c = {{clk_b, {}}};", "c[0]", "c[1]"),
+            ("wire [1:0] c = {{clk_b, {}}};", "c[0]", "c[1]"),
+            ("wire c [2]; assign c = '{{{}, clk_b}};", "c[0]", "c[1]"),
+            ("wire i, j; assign i = {}; assign j = clk_b;", "i", "j"),
+        ):
+            for driver, unsafe in (("clk_a & e", True), ("clk_a & h", False), ("sel ? clk_a : clk_b", True),
+                                   ("w[sel]", True), ("w[one]", False)):
+                body = f"""logic h; always_latch if (!clk_a) h = e;
+wire [1:0] w = {{clk_a, clk_b}}; wire one; assign one = 1'b1;
+{logic.format(driver)}
+always_ff @(posedge {clock}) q <= d;
+always_ff @(posedge {other}) r <= d;"""
+                for extended in (False, True):
+                    with self.subTest(logic=logic, driver=driver, extended=extended):
+                        rows = [c for c in self.run_cdc(body, extended=extended) if c["rule"] == "Ac_cdc05"]
+                        self.assertEqual([(c["source"], c["dest"]) for c in rows],
+                                         [("top." + clock, "top.q")] if unsafe else [])
+        lanes = """logic [1:0] h; wire [1:0] c; wire k [2];
+for (genvar i = 0; i < 2; i++) begin : g
+  always_ff @(posedge clk_a) h[i] <= i ? e : sel;
+  assign c[i] = clk_a & h[i];
+  mux u(.a(clk_a), .b(clk_b), .s(e), .y(k[i]));
+  logic s, t; always_ff @(posedge c[i]) s <= d; always_ff @(posedge k[i]) t <= d;
+end"""
+        for extended in (False, True):
+            with self.subTest(extended=extended):
+                rows = self.run_cdc(lanes, extended=extended, extra=mux)
+                self.assertEqual([(c["source"], c["dest"]) for c in rows if c["rule"] == "Ac_cdc05"],
+                                 [("top.c[0]", "top.g[0].s"), ("top.k[0]", "top.g[0].t"),
+                                  ("top.c[1]", "top.g[1].s"), ("top.k[1]", "top.g[1].t")])
+
+    def test_clock_logic_in_combinational_blocks(self):
+        """An `if` or a `case` in a block selects between clocks as `?:` in an assign does."""
+        for body, unsafe in (
+            ("c = clk_a;", False),
+            ("c = clk_a & e;", True),
+            ("c = clk_a & h;", False),
+            ("c = sel ? clk_a : clk_b;", True),
+            ("begin c = 1'b0; if (e) c = clk_a; end", True),
+            ("begin c = 1'b0; if (h) c = clk_a; end", False),
+            ("if (sel) c = clk_a; else c = clk_b;", True),
+            ("if (sel) begin c = clk_a; i = d; end else begin c = clk_b; i = e; end", True),
+            ("case (sel) 1'b0: c = clk_a; default: c = clk_b; endcase", True),
+            ("case (h) 1'b0: c = 1'b0; default: c = clk_a; endcase", False),
+            ("if (ON) c = clk_a; else c = clk_b;", False),
+            ("if (one) c = clk_a; else c = clk_b;", False),
+        ):
+            for block in ("always_comb", "always @*", "always @(clk_a, clk_b, d, e, h, sel, one)"):
+                rtl = f"""localparam bit ON = 1; wire one; assign one = 1'b1;
+logic h; always_latch if (!clk_a) h = e;
+logic c, i; {block} {body}
+always_ff @(posedge c) q <= d;"""
+                for extended in (False, True):
+                    with self.subTest(block=block, body=body, extended=extended):
+                        rows = [c for c in self.run_cdc(rtl, extended=extended) if c["rule"] == "Ac_cdc05"]
+                        self.assertEqual([(c["source"], c["dest"]) for c in rows],
+                                         [("top.c", "top.q")] if unsafe else [])
+        # A loop writes a gate for each lane. Only the enable of lane 1 comes from a latch.
+        for net, target, clock in (("logic [1:0] c;", "c[i]", "c[{}]"), ("logic c [2];", "c[i]", "c[{}]"),
+                                   ("logic [1:0][1:0] c;", "c[1][i]", "c[1][{}]"),
+                                   ("struct packed {logic a, b;} c [2];", "c[i].a", "c[{}].a"),
+                                   ("logic [1:0] c;", "c[i +: 1]", "c[{}]")):
+            for extended in (False, True):
+                with self.subTest(net=net, target=target, extended=extended):
+                    rows = self.run_cdc(f"""logic h; always_latch if (!clk_a) h = sel;
+wire [1:0] w; assign w = {{h, e}}; {net}
+always_comb for (int i = 0; i < 2; i++) {target} = clk_a & w[i];
+always_ff @(posedge {clock.format(0)}) q <= d; always_ff @(posedge {clock.format(1)}) r <= d;""", extended=extended)
+                    self.assertEqual([(c["source"], c["dest"]) for c in rows if c["rule"] == "Ac_cdc05"],
+                                     [("top." + clock.format(0), "top.q")])
+
+    def test_clock_logic_that_cannot_glitch(self):
+        """The default checks clear the same gates and inverters as the extended ones, whatever the wire is called."""
+        cells = """
+module invert(input logic c, d, output logic q);
+  wire CLOCK; assign CLOCK = ~c;
+  always_ff @(posedge CLOCK) q <= d;
+endmodule
+"""
+        ff = "always_ff @(posedge CLOCK) q <= d;"
+        for logic, safe in (
+            ("always_ff @(negedge clk_a) h <= e; assign CLOCK = clk_a & h;", True),
+            ("always_ff @(posedge clk_a) h <= e; assign CLOCK = clk_a & h;", False),
+            ("always_ff @(negedge clk_b) h <= e; assign CLOCK = clk_a & h;", False),
+            ("always_ff @(posedge clk_a) h <= e; assign CLOCK = clk_a | h;", True),
+            ("always_ff @(negedge clk_a) h <= e; assign CLOCK = clk_a | h;", False),
+            ("always_latch if (!clk_a) h = e; assign CLOCK = clk_a & h;", True),
+            ("always_latch if (clk_a) h = e; assign CLOCK = clk_a | h;", True),
+            ("always_latch if (clk_a) h = e; assign CLOCK = clk_a & h;", False),
+            ("assign h = ~clk_a; assign CLOCK = ~h;", True),
+            ("assign CLOCK = clk_a & 1'b1;", True),
+            ("assign CLOCK = clk_a & e;", False),
+            # The same gates in other words
+            ("always_latch if (!clk_a) h = e; assign CLOCK = clk_a && h;", True),
+            ("always_latch if (!clk_a) h = e; assign CLOCK = clk_a & ~h;", True),
+            ("always_latch if (!clk_a) h = e; assign CLOCK = ~(clk_a & h);", True),
+            ("always_latch if (clk_a) h = e; assign CLOCK = clk_a | ~h;", True),
+            ("always_latch if (!clk_a) w = {e, sel}; assign CLOCK = clk_a & w[1];", True),
+            ("always_latch if (clk_a) w = {e, sel}; assign CLOCK = clk_a & w[1];", False),
+            ("always_ff @(negedge clk_a) w <= {e, sel}; assign CLOCK = clk_a & w[0];", True),
+            ("always_ff @(posedge clk_a) w <= {e, sel}; assign CLOCK = clk_a & w[0];", False),
+            ("always_latch if (!clk_a) begin h = e; w = {e, sel}; end assign CLOCK = clk_a & h & (w[0] | w[1]);", True),
+            ("always_latch if (!clk_a) h = e; assign CLOCK = clk_a & (h | sel);", False),
+            ("always_latch if (!clk_a) if (e) h = 1; else h = 0; assign CLOCK = clk_a & h;", True),
+            ("assign i = ~clk_a; always_latch if (i) h = e; assign CLOCK = clk_a & h;", True),
+            ("always_latch if (clk_a != 1'b1) h = e; assign CLOCK = clk_a & h;", True),
+            ("always_latch case (clk_a) 1'b0: h = e; default: ; endcase assign CLOCK = clk_a & h;", True),
+            # A gate behind a gate, with a latch on the clock of either one
+            ("always_latch if (!clk_a) w = {e, sel}; assign i = clk_a & w[0]; assign CLOCK = i & w[1];", True),
+            ("always_latch if (!clk_a) h = e; assign i = clk_a & h; always_latch if (!i) w = {e, sel}; "
+             "assign CLOCK = i & w[1];", True),
+            ("always_latch if (!clk_a) h = e; assign i = clk_a & sel; assign CLOCK = i & h;", False),
+            # The enable is steady while the clock is high, but it changes with the rising edge
+            ("always_latch if (!clk_a) w = {e, sel}; assign CLOCK = clk_a & (clk_a ? w[0] : w[1]);", False),
+            ("always_latch if (!clk_a) h = e; assign CLOCK = clk_a ^ h;", False),
+            ("always_ff @(negedge clk_a) h <= e; always_ff @(negedge clk_b) i <= sel; "
+             "assign CLOCK = (clk_a & h) | (clk_b & i);", False),
+            # An asynchronous control moves the enable at any time, whatever its name is
+            ("always_ff @(negedge clk_a or negedge rst_n) if (!rst_n) h <= 0; else h <= e; "
+             "assign CLOCK = clk_a & h;", False),
+            ("always_ff @(negedge clk_a or posedge sel) if (sel) h <= 1; else h <= e; assign CLOCK = clk_a & h;", False),
+            ("always_latch if (sel) h = 0; else if (!clk_a) h = e; assign CLOCK = clk_a & h;", False),
+            # The enable is an element or a field that no plain name stands for
+            ("always_latch if (!clk_a) u[1] = e; assign CLOCK = clk_a & u[1];", True),
+            ("always_latch if (clk_a) u[1] = e; assign CLOCK = clk_a & u[1];", False),
+            ("always_ff @(negedge clk_a) u[1] <= e; assign CLOCK = clk_a & u[1];", True),
+            ("always_ff @(posedge clk_a) u[1] <= e; assign CLOCK = clk_a & u[1];", False),
+            ("always_latch if (!clk_a) t[1][0] = e; assign CLOCK = clk_a & t[1][0];", True),
+            ("always_ff @(negedge clk_a) t[1][0] <= e; assign CLOCK = clk_a & t[1][0];", True),
+            ("always_latch if (!clk_a) s[1].b = e; assign CLOCK = clk_a & s[1].b;", True),
+            ("always_ff @(negedge clk_a) s[1].b <= e; assign CLOCK = clk_a & s[1].b;", True),
+            ("always_ff @(negedge clk_a or negedge rst_n) if (!rst_n) s[1].b <= 0; else s[1].b <= e; "
+             "assign CLOCK = clk_a & s[1].b;", False),
+            ("always_latch if (!clk_a) u[1] = e; assign CLOCK = clk_a & u[0];", False),
+            # Logic with constants
+            ("assign CLOCK = clk_a ^ INV;", True),
+            ("assign CLOCK = clk_a == 1'b1;", True),
+            ("assign CLOCK = clk_a && 1'b1;", True),
+            ("assign CLOCK = ~(clk_a & 1'b1);", True),
+            ("assign CLOCK = |clk_a;", True),
+        ):
+            for name, extended in itertools.product(("clk_g", "gated"), (False, True)):
+                with self.subTest(logic=logic, name=name, extended=extended):
+                    body = ("parameter INV = 1'b1; logic h, i, u [2]; logic [1:0] w; logic [1:0][1:0] t; "
+                            f"struct packed {{logic a, b;}} s [2]; wire CLOCK; {logic} {ff}")
+                    rows = self.run_cdc(body.replace("CLOCK", name), extended=extended)
+                    self.assertEqual([c["rule"] for c in rows], [] if safe else ["Ac_cdc05"])
+        for name in ("clk_g", "gated"):
+            with self.subTest(cell=name):
+                rows = self.run_cdc("invert u(.c(clk_a), .*);", extended=False, extra=cells.replace("CLOCK", name))
+                self.assertEqual(rows, [])
+        # A clock that never moves is a finding. The extended checks have a rule of their own for it.
+        for extended, rules in ((False, ["Ac_cdc05"]), (True, [])):
+            with self.subTest(constant=True, extended=extended):
+                rows = self.run_cdc("wire g = clk_a & 1'b0; always_ff @(posedge g) q <= d;", extended=extended)
+                self.assertEqual([c["rule"] for c in rows], rules)
+
+    def test_safe_clock_logic_does_not_change_a_payload(self):
+        """In the extended checks neither, which review the clock after the transfer."""
+        for gate in ("clk_b & l", "clk_b && l", "~(~clk_b | ~l)"):
+            for extended in (False, True):
+                with self.subTest(gate=gate, extended=extended):
+                    rows = self.run_cdc(f"""
+logic en, l, g, req, pay, a1, a2, r1, r2, r3;
+always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) en <= 0; else en <= sel;
+always_latch if (!clk_b) l = en;
+assign g = {gate};
+always_ff @(posedge clk_a or negedge rst_n)
+  if (!rst_n) begin req <= 0; pay <= 0; a1 <= 0; a2 <= 0; end
+  else begin a1 <= r3; a2 <= a1; if (e && req == a2) begin req <= ~req; pay <= d; end end
+always_ff @(posedge g or negedge rst_n)
+  if (!rst_n) begin r1 <= 0; r2 <= 0; r3 <= 0; q <= 0; end
+  else begin r1 <= req; r2 <= r1; r3 <= r2; if (r2 ^ r3) q <= pay; end""", extended=extended)
+                    self.assertEqual([(c["source"], c["category"], c["sync_type"]) for c in rows if c["dest"] == "top.q"],
+                                     [("top.pay", "INFO", "mux_sync")])
+
+    def test_clock_event_with_an_expression(self):
+        """Clock logic in the event itself hides no flop. It gives the rows of the same logic on a wire."""
+        def rows(event, logic="", extended=False, reset=False):
+            head = f"always_ff @({event}" + (" or negedge rst_n) if (!rst_n) {0} <= 0; else" if reset else ")") + " {0} <= {1};"
+            found = self.run_cdc(f"""
+parameter P = 1'b0;
+logic a, b, h, z;
+function automatic logic same(logic x); return x; endfunction
+{logic}
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) b <= d;
+{head.format("q", "a")}
+{head.format("r", "b")}
+always_ff @(posedge clk_b) z <= r;
+""", extended=extended)
+            return sorted((c["source"] if c["relationship"] != "not_applicable" else "clock", c["dest"], c["rule"],
+                           c["category"], c["hold_check"]["status"] if "hold_check" in c else "") for c in found)
+
+        latch = "always_latch if (!clk_b) h = e;"
+        for event, logic, same in (
+            ("posedge ~clk_b", "", "negedge clk_b"),
+            ("negedge !clk_b", "", "posedge clk_b"),
+            ("posedge 1'(clk_b)", "", "posedge clk_b"),
+            ("posedge ~(!clk_b)", "", "posedge clk_b"),
+            ("posedge (1'b1 ? clk_b : clk_a)", "", "posedge clk_b"),
+            ("posedge (clk_b & e)", "wire g; assign g = clk_b & e;", "posedge g"),
+            ("negedge (clk_b | e)", "wire g; assign g = clk_b | e;", "negedge g"),
+            ("posedge (clk_b & h)", latch + "wire g; assign g = clk_b & h;", "posedge g"),
+            ("posedge (e ? clk_a : clk_b)", "wire g; assign g = e ? clk_a : clk_b;", "posedge g"),
+            # Logic with constants, and a clocking block, only name the clock in another way.
+            ("posedge (clk_b ^ 1'b1)", "", "negedge clk_b"),
+            ("negedge (clk_b ^ P)", "", "negedge clk_b"),
+            ("posedge {{clk_b}}", "", "posedge clk_b"),
+            ("posedge |clk_b", "", "posedge clk_b"),
+            ("posedge (clk_b == 1'b1)", "", "posedge clk_b"),
+            ("posedge (0:clk_b:0)", "", "posedge clk_b"),
+            ("posedge same(clk_b)", "", "posedge clk_b"),
+            ("posedge ~(v[1] ^ 1'b1)", "wire [1:0] v; assign v = {clk_b, clk_a};", "posedge v[1]"),
+            ("cb", "clocking cb @(posedge clk_b); endclocking", "posedge clk_b"),
+            ("cb", "clocking cb @(negedge clk_b); endclocking", "negedge clk_b"),
+            ("posedge (clk_b ^ e)", "wire g; assign g = clk_b ^ e;", "posedge g"),
+            ("posedge |v", "wire [1:0] v; assign v = {clk_b, clk_a}; wire g; assign g = |v;", "posedge g"),
+        ):
+            for extended in (False, True):
+                for reset in (False, True):
+                    with self.subTest(event=event, extended=extended, reset=reset):
+                        found = rows(event, logic, extended, reset)
+                        self.assertIn(("top.a", "top.q", "Ac_cdc01", "VIOLATION"), [r[:4] for r in found])
+                        wanted = rows(same, logic, extended, reset)
+                        if event == "cb":  # comes after the updates of its edge, so the hold check does not follow it
+                            found, wanted = [r[:4] for r in found], [r[:4] for r in wanted]
+                        self.assertEqual(found, wanted)
+        # All passes have to agree on what a plain always with a clocking block is, or its synchronizer fails.
+        for body in ("always @(cb) begin h <= a; q <= h; end", "always @(cb) h <= a; always @(cb) q <= h;"):
+            with self.subTest(body=body):
+                found = self.run_cdc("clocking cb @(posedge clk_b); endclocking logic a, h; "
+                                     f"always_ff @(posedge clk_a) a <= d; {body}")
+                self.assertNotIn("VIOLATION", [c["category"] for c in found])
+
+    def test_clock_among_asynchronous_controls(self):
+        """The clock of a block is the event that no `if` in it tests, whatever the names and the order."""
+        two = "always_ff @({}) if ({}) q <= 0; else q <= a;"
+        gate = [("top.(clk_b&e)", "top.q", "Ac_cdc05")]
+        for block, wanted in (
+            (two.format("posedge sel or posedge e", "sel"), []),
+            (two.format("posedge sel or negedge e", "sel"), []),
+            (two.format("negedge sel or negedge e", "~sel"), []),
+            (two.format("negedge rst_n or negedge e", "!rst_n"), []),
+            (two.format("posedge (sel | d) or posedge e", "sel | d"), []),
+            (two.format("posedge (sel | d) or posedge e", "sel || d"), []),
+            ("always_ff @(posedge sel or posedge e) if (!sel) q <= a; else q <= 0;", []),
+            ("always_ff @(posedge sel or posedge d or posedge e) if (sel) q <= 0; else if (d) q <= 1; else q <= a;", []),
+            ("always_ff @(posedge (sel | d) or posedge e) begin if (sel | d) q <= 0; else q <= a; r <= q; end", []),
+            (two.format("negedge rst_n or posedge (clk_b & e)", "!rst_n").replace("<= a", "<= d"), gate),
+            (two.format("posedge sel or posedge (clk_b & e)", "sel").replace("<= a", "<= d"), gate),
+            (two.format("posedge (sel | d) or posedge (clk_b & e)", "sel | d").replace("<= a", "<= d"), gate),
+        ):
+            launch = f"logic a; always_ff @({'negedge' if 'negedge e' in block else 'posedge'} e) a <= d; "
+            for extended in (False, True):
+                with self.subTest(block=block, extended=extended):
+                    self.assertEqual([(c["source"], c["dest"], c["rule"])
+                                      for c in self.run_cdc(launch + block, extended=extended)], wanted)
+
+    def test_enabled_load_beside_an_asynchronous_control(self):
+        """A control without a reset name is one too if it only sets the register to a constant."""
+        def rows(event, control, value="'0"):
+            return [(c["source"], c["dest"], c["rule"], c["category"], c["sync_type"]) for c in self.run_cdc(f"""
+logic g, m, s; logic [3:0] w, x; assign q = ^x;
+always_ff @(posedge clk_a) begin g <= e; if (!g) w <= {{4{{d}}}}; end
+always_ff @(posedge clk_b or {event}) if ({control}) begin m <= 0; s <= 0; end else begin m <= g; s <= m; end
+always_ff @(posedge clk_b or {event}) if ({control}) x <= {value}; else if (s) x <= w;""")]
+
+        named = rows("negedge rst_n", "!rst_n")
+        self.assertIn(("top.w", "top.x", "Ac_cdc15", "CAUTION", "mux_sync"), named)
+        for event, control in (("negedge sel", "!sel"), ("negedge sel", "sel == 1'b0"), ("posedge sel", "sel"),
+                               ("posedge ~sel", "~sel")):
+            with self.subTest(event=event, control=control):
+                self.assertEqual(rows(event, control), named)
+        self.assertIn(("top.w", "top.x", "Ac_cdc01", "VIOLATION", "none"), rows("posedge sel", "sel", "{4{e}}"))
+
+    def test_first_stage_has_one_reader(self):
+        """A pulse detector, the enable of the stage or other logic on it uses a bit that may not have settled."""
+        for chain, use, safe in (
+            ("x <= a; y <= x; z <= y;", "x ^ y", False),
+            ("x <= a; y <= x; z <= y;", "x != z", False),
+            ("x <= a; y <= x; z <= y;", "y ^ z", True),
+            ("s <= {s[2:0], a};", "s[0] & e", False),
+            ("s <= {s[2:0], a};", "s[0] ^ s[1]", False),
+            ("s <= {s[2:0], a};", "^s", False),
+            ("s <= {s[2:0], a};", "s[1] ^ s[2]", True),
+            ("s <= {s[2:0], a};", "s[1] & ~s[2] | s[3]", True),
+            ("if (e) s <= {s[2:0], a};", "s[0]", False),
+            ("if (s[0] ^ e) s <= 0; else s <= {s[2:0], a};", "s[3]", False),
+            ("if (s[3] & e) s <= 0; else s <= {s[2:0], a};", "s[3]", True),
+            ("if (!x | e) x <= a; y <= x; z <= y;", "z", False),
+            ("if (z & e) x <= 0; else x <= a; y <= x; z <= y;", "z", True),
+            ("foreach (s[i]) s[i] <= i == 0 ? a : s[i-1];", "s[0] & e", False),
+            ("foreach (s[i]) s[i] <= i == 0 ? a : s[i-1];", "s[1] & s[3]", True),
+        ):
+            with self.subTest(chain=chain, use=use):
+                rows = self.run_cdc(f"""
+logic a, x, y, z;
+logic [3:0] s;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin {chain} q <= {use}; end
+""", extended=False)
+                self.assertEqual({c["category"] == "VIOLATION" for c in rows if c["rule"] != "Ac_cdc12"}, {not safe})
+
+    def test_index_in_the_condition_of_a_stage(self):
+        """The index picks the enable or the clear, not the value: the flop still copies the stage before it."""
+        plain = "always_ff @(posedge clk_b) s <= a; always_ff @(posedge clk_b) "
+        for stages in (
+            plain + "if (%s) z <= s;",
+            plain + "if (%s) z <= 0; else z <= s;",
+            plain + "case (%s) 1'b1: z <= s; default: z <= 0; endcase",
+            plain + "begin automatic logic x; x = s; if (%s) z <= x; end",
+            "always_ff @(posedge clk_b) if (%s) {z, s} <= {s, a};",
+            "always_ff @(posedge clk_b) begin z <= s; if (%s) s <= a; end",
+        ):
+            for condition in ("v[i]", "!v[sel]", "m[i][1]", "m[i] == v", "v[i +: 2] == 1"):
+                with self.subTest(stages=stages, condition=condition):
+                    row, = self.run_cdc(f"""
+logic a, s, z;
+logic [1:0] i;
+logic [3:0] v, m[4];
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin i <= {{i[0], e}}; v <= {{v[2:0], sel}}; m[i] <= v; end
+{stages % condition}
+assign q = z;
+""", extended=False)
+                    self.assertEqual((row["category"], row["sync_type"], row["sync_stages"]), ("INFO", "two_ff", 2))
+
+    def test_register_that_samples_a_stage(self):
+        """A status register copies the stage as the delay flop does. The verdict must not depend on which one is first."""
+        level, toggle = "a <= d;", "if (d) begin a <= ~a; pay <= e; end"
+        flop = "always_ff @(posedge clk_b) "
+        held = ("CAUTION", "Ac_cdc15", "mux_sync")
+        for launch, use, expected in (
+            (level, "assign q = r2 ^ r3;", ("CAUTION", "Ac_cdc14", "two_ff")),
+            (level, flop + "q <= r2 ^ r3;", ("CAUTION", "Ac_cdc14", "two_ff")),
+            (toggle, flop + "q <= r2 ^ r3;", ("INFO", "Ac_cdc01", "pulse_sync")),
+            (toggle, flop + "q <= r3 ^ r4;", ("INFO", "Ac_cdc01", "pulse_sync")),
+            (toggle, flop + "if (r2 != r3) q <= pay;", held),
+            (toggle, flop + "if (r4 ^ r3) q <= pay;", held),
+            (toggle, flop + "if (r3) q <= pay;", held),
+        ):
+            source = "top.pay" if "pay;" in use else "top.a"
+            for sampler in ("seen <= r2;", "if (sel) seen <= r2;", "if (v[i]) seen <= r2;"):
+                for copies in (sampler + " r3 <= r2;", "r3 <= r2; " + sampler):
+                    with self.subTest(use=use, copies=copies):
+                        rows = self.run_cdc(f"""
+logic a, pay, r1, r2, r3, r4, seen;
+logic [1:0] i;
+logic [3:0] v;
+always_ff @(posedge clk_a) {launch}
+always_ff @(posedge clk_b) begin i <= {{i[0], sel}}; v <= {{v[2:0], sel}}; end
+always_ff @(posedge clk_b) begin r1 <= a; r2 <= r1; {copies} r4 <= r3; end
+{use}
+assign r = seen;
+""", extended=False)
+                        self.assertEqual([(c["category"], c["rule"], c["sync_type"]) for c in rows
+                                          if c["source"] == source], [expected])
+
+    def test_first_stage_that_a_word_copies(self):
+        """Two bits of the second stage that take in the same bit of the first one can settle differently."""
+        for load, twice in (
+            ("for (int i = 0; i < 4; i++) t[i] = s[0];", True),
+            ("foreach (t[i]) t[i] = s[0];", True),
+            ("for (int i = 0; i < 4; i++) t[3 - i] = s[1];", True),
+            ("for (int i = 0; i < 4; i++) t[i] = i < 2 ? s[0] : 1'b0;", True),
+            ("for (int i = 0; i < 4; i++) t[i] = i == 0 ? s[0] : z[i - 1];", False),
+            ("for (int i = 0; i < 4; i++) t[i] = s[i / 2];", True),
+            ("for (int i = 0; i < 4; i++) t[i] = s[3 - i];", False),
+            ("t = copy(s[0]);", True),
+            ("spread(s[0], t);", None), # svlens does not follow a task
+            ("t = turn(s);", False),
+            ("t = 4'(s[0]);", False),
+        ):
+            with self.subTest(load=load):
+                row, = self.run_cdc(f"""
+function automatic logic [3:0] copy(input logic x); return {{4{{x}}}}; endfunction
+function automatic logic [3:0] turn(input logic [3:0] x); return {{x[0], x[3:1]}}; endfunction
+task automatic spread(input logic x, output logic [3:0] y); y = {{4{{x}}}}; endtask
+logic [3:0] a, s, t, z;
+always_ff @(posedge clk_a) a <= {{a, d}};
+always_ff @(posedge clk_b) s <= a;
+always_ff @(posedge clk_b) begin {load} z <= t; end
+assign q = ^z;
+""", extended=False)
+                self.assertEqual((row["category"], row["rule"]),
+                                 ("VIOLATION", "Ac_cdc05") if twice else ("CAUTION", "Ac_cdc04"))
+                self.assertEqual("could not tell" in row["recommendation"], twice is None)
+
+    def test_copies_of_what_does_not_cross(self):
+        """A bit that the first stage takes from its own domain has settled, and may be read twice."""
+        for first in ("s[3:2] <= b; s[1:0] <= a;", "s <= {b, a};"):
+            for read, twice in (("i < 2 ? i : 2", False), ("i < 2 ? i : 0", True)):
+                with self.subTest(first=first, read=read):
+                    row, = self.run_cdc(f"""
+logic [1:0] a, b;
+logic [3:0] s, t, z;
+always_ff @(posedge clk_a) a <= {{a[0], d}};
+always_ff @(posedge clk_b) begin b <= z[1:0]; {first} end
+always_ff @(posedge clk_b) begin for (int i = 0; i < 4; i++) t[i] = s[{read}]; z <= t; end
+assign q = ^z;
+""", extended=False)
+                    self.assertEqual((row["category"], row["rule"]),
+                                     ("VIOLATION", "Ac_cdc05") if twice else ("CAUTION", "Ac_cdc04"))
+
+    def test_second_stage_behind_logic_without_a_model(self):
+        """What svlens cannot follow matters only if it can depend on the first stage."""
+        clear = "always_ff @(posedge clk_b) if (%s) z <= '0; else for (int i = 0; i < 4; i++) z[i] <= s[%s];"
+        unknown = "wire w; vendor_cell u(.i(%s), .o(w));"
+        note = "could not tell"
+        for logic, second, result in (
+            ("wire w; and g(w, rst_n, e);", clear % ("!w", "i"), "CAUTION"),
+            ("wire w; and g(w, rst_n, e);", clear.replace("clk_b)", "clk_b or negedge w)") % ("!w", "i"), "CAUTION"),
+            (unknown % "e", clear % ("w", "i"), "CAUTION"),
+            (unknown % "z[0]", clear % ("w", "i"), "CAUTION"),
+            ("", clear % ("io", "i"), "CAUTION"),
+            ("wire w;", clear % ("w", "i"), "CAUTION"),
+            ("", clear % ("$countones({d, e, sel}) == 2", "i"), "CAUTION"),
+            ("wire w = e ? w : d;", clear % ("w", "i"), "CAUTION"),
+            ("wire w; and g(w, rst_n, e);", clear % ("!w", "0"), "VIOLATION"),
+            (unknown % "s[1]", clear % ("w", "i"), "VIOLATION"),
+            (unknown % "s[1]" + " wire v; buf g(v, w);", clear % ("v", "i"), "VIOLATION"),
+            ("wire x; vendor_cell u(.i(e), .o(x)); vendor_pads all(.*); wire w;", clear % ("w", "i"), note),
+            ("logic [3:0] t;", "always_ff @(posedge clk_b) begin t = {<<{s}}; if (e) z <= t; end", note),
+            ("logic [1:0] m[8192];", "always_ff @(posedge clk_b) begin for (int i = 0; i < 4; i++) z[i] <= s[i]; "
+             "if (e) for (int i = 0; i < 8192; i++) m[i] <= 0; end", note),
+        ):
+            with self.subTest(logic=logic, second=second):
+                row, = self.run_cdc(f"""
+logic [3:0] a, s, z;
+always_ff @(posedge clk_a) a <= {{a, d}};
+always_ff @(posedge clk_b) s <= a;
+{logic}
+{second}
+assign q = ^z;
+""", "--ignore-unknown-modules", extended=False)
+                self.assertEqual(row["category"], "VIOLATION" if result == "VIOLATION" else "CAUTION")
+                self.assertEqual(note in row["recommendation"], result == note)
+
+    def test_loop_that_starts_with_a_concatenation(self):
+        for start in ("{x, y} = {d, e}, i = 0", "{x, i} = 0", "{<<{x, y}} = {d, e}, i = 0"):
+            with self.subTest(start=start):
+                row, = self.run_cdc(f"""
+logic a, s, x, y;
+int i;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) {{q, s}} <= {{s, a}};
+always_comb for ({start}; i < 1; i++) r = x;
+""", extended=False)
+                self.assertEqual(row["category"], "INFO")
+
+    def test_undecided_copy_of_one_bit_is_a_caution(self):
+        row, = self.run_cdc("""
+task automatic place(input logic x, output logic [3:0] y); y = {2'b0, x, 1'b0}; endtask
+logic a, s;
+logic [3:0] t, z;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) s <= a;
+always_ff @(posedge clk_b) begin place(s, t); z <= t; end
+assign q = ^z;
+""", extended=False)
+        self.assertEqual((row["category"], row["rule"], row["sync_type"]), ("CAUTION", "Ac_cdc05", "two_ff"))
+        self.assertIn("could not tell", row["recommendation"])
+
+    def test_undecided_copy_beside_another_domain(self):
+        rows = self.run_cdc("""
+task automatic place(input logic x, output logic [3:0] y); y = {2'b0, x, 1'b0}; endtask
+logic a, s, m;
+logic [3:0] t, z;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) s <= a;
+always_ff @(posedge clk_b) begin place(s, t); z <= t; end
+always_ff @(posedge clk_c) begin m <= a; r <= m; end
+assign q = ^z;
+""", extended=False)
+        text = {row["dest"]: row["recommendation"] for row in rows}
+        for dest, check in (("top.s", "Check that top.z reads no bit of the first stage more than once; "
+                                      "svlens could not tell. "), ("top.m", "")):
+            self.assertIn(f"independently. {check}This branch has a local chain.", text[dest])
+
+    def test_undecided_second_stage_of_a_recognized_source(self):
+        """What svlens recognizes about a source says nothing about the flops that load the first stage."""
+        ring, wrap = "ptr <= {ptr[2:0], ~ptr[3]};", "if (ptr == depth) ptr <= 0; else ptr <= ptr + 1;"
+        for count, second, rules in (
+            (ring, "z2 <= s2;", {"s": "Ac_cdc05", "s2": "Ac_cdc01"}),
+            (ring, "spread(s2, t2); z2 <= t2;", {"s": "Ac_cdc05", "s2": "Ac_cdc05"}),
+            (wrap, "", {"s": "Ac_cdc07"}),
+        ):
+            with self.subTest(count=count, second=second):
+                rows = self.run_cdc(f"""
+task automatic spread(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
+logic [3:0] ptr, s, t, z, s2, t2, z2;
+wire [3:0] depth = {{sel, 3'd1}};
+always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) ptr <= 0; else {count}
+always_ff @(posedge clk_b) begin s <= ptr; spread(s, t); z <= t; end
+{"always_ff @(posedge clk_b) begin s2 <= ptr; " + second + " end" if second else ""}
+assign q = ^z, r = ^z2;
+""", extended=False)
+                self.assertEqual({row["dest"].removeprefix("top."): row["rule"] for row in rows}, rules)
+                for row in rows:
+                    undecided = row["rule"] != "Ac_cdc01"
+                    self.assertEqual(row["category"], "CAUTION" if undecided else "INFO")
+                    self.assertEqual("could not tell" in row["recommendation"], undecided)
+                    self.assertEqual("wrap" in row["recommendation"], row["rule"] == "Ac_cdc07")
+
+        flops = """
+module prim_flop #(parameter bit Spread = 0)(input logic clk, input logic [3:0] d, output logic [3:0] q);
+  task automatic spread(input logic [3:0] x, output logic [3:0] y); y = {4{x[0]}}; endtask
+  logic [3:0] t;
+  if (Spread) always_ff @(posedge clk) begin spread(d, t); q <= t; end else always_ff @(posedge clk) q <= d;
+endmodule
+module prim_flop_2sync #(parameter bit Spread = 0)(input logic clk, input logic [3:0] d, output logic [3:0] q);
+  logic [3:0] s;
+  prim_flop first(.clk, .d, .q(s));
+  prim_flop #(Spread) second(.clk, .d(s), .q);
+endmodule
+module prim_lc_sync #(parameter bit Spread = 0)(input logic clk, input logic [3:0] d, output logic [3:0] q);
+  prim_flop_2sync #(Spread) sync(.clk, .d, .q);
+endmodule
+module prim_lc_sender(input logic clk, input logic [3:0] d, output logic [3:0] q);
+  prim_flop flop(.clk, .d, .q);
+endmodule
+"""
+        for spread in (0, 1):
+            row, = self.run_cdc(f"""
+logic [3:0] a, z;
+prim_lc_sender sender(.clk(clk_a), .d({{4{{d}}}}), .q(a));
+prim_lc_sync #({spread}) receiver(.clk(clk_b), .d(a), .q(z));
+assign q = z == 4'b1010;
+""", extended=False, extra=flops)
+            self.assertEqual((row["category"], row["sync_type"]), ("CAUTION" if spread else "INFO", "multirail"))
+            self.assertEqual("could not tell" in row["recommendation"], bool(spread))
+
+    def test_wide_second_stage_behind_wide_logic(self):
+        """The logic of a clear that all the bits share is not searched again for each of them."""
+        row, = self.run_cdc("""
+logic [511:0] a, s, z, c, k;
+always_ff @(posedge clk_a) a <= {a, d};
+always_ff @(posedge clk_b) begin s <= a; c <= {c, d}; k <= {k, e}; end
+always_ff @(posedge clk_b) if (c != k) z <= '0; else for (int i = 0; i < 512; i++) z[i] <= s[i];
+assign q = ^z;
+""", extended=False)
+        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
+        self.assertNotIn("could not tell", row["recommendation"])
+
+    def test_first_stage_on_an_output_beyond_the_limits(self):
+        """An output that depends on more than its trace follows can show a first stage, too."""
+        sources = """
+wire [4999:0] w;
+assign q = ^w;
+for (genvar i = 0; i < 4999; i++) begin : g
+    logic x;
+    always_ff @(posedge clk_b) x <= e;
+    assign w[i] = x;
+end
+if (1) begin : last assign w[4999] = %s; end
+"""
+        signals = """
+wire [255:0] n[32][13];
+wire [31:0] w;
+for (genvar k = 0; k < 32; k++) begin : g
+    logic [255:0] x;
+    always_ff @(posedge clk_b) x <= {x, e};
+    assign n[k][0] = x, w[k] = ^n[k][12];
+    for (genvar i = 0; i < 12; i++)
+        for (genvar j = 0; j < 256; j++) assign n[k][i + 1][j] = n[k][i][j];
+end
+assign q = ^w, r = %s;
+"""
+        # A branch that is never taken names the first stage before or after the rest.
+        dead = [sources.replace("^w;", q) for q in ("(1'b0 ? s[0] : s[1]) ^ ^w;", "^w ^ (1'b0 ? s[0] : s[1]);")]
+        for design, shown, first in ((sources, "m", "m"), (sources, "z", ""), (sources, "s[0]", "s"),
+                                     (dead[0], "s[0]", "s"), (dead[1], "s[0]", "s"), (dead[0], "z", ""),
+                                     (sources, "s[1]", ""), (sources, "1'b0 ? s[0] : s[1]", ""),
+                                     (signals, "m ^ s[0]", "ms"), (signals, "1'b0 ? s[0] : s[1]", "")):
+            with self.subTest(design=design, shown=shown):
+                rows = self.run_cdc("""
+logic a, b, m, z;
+logic [1:0] s;
+always_ff @(posedge clk_a) begin a <= d; b <= sel; end
+always_ff @(posedge clk_b) begin m <= a; z <= m; s <= {s[0], b}; end
+""" + design % shown, extended=False)
+                self.assertEqual({c["dest"]: c["category"] for c in rows if c["rule"] != "Ac_cdc12"},
+                                 {f"top.{stage}": "VIOLATION" if stage in first else "INFO" for stage in "ms"})
+
+    def test_first_stage_clocks_and_drives_no_gate(self):
+        """An event, a gate or an inout port reads the stage too, although none is a flop that takes it as data."""
+        for read in ("always_ff @(posedge X) r <= d;", "always_ff @(posedge clk_b iff X) r <= d;",
+                     "always_ff @(posedge clk_b iff e or posedge X) if (X) r <= 0; else r <= d;",
+                     "logic h; always_latch if (!clk_b) h = X; always_ff @(posedge (clk_b & h)) r <= d;",
+                     "wire w; nand g(w, X, e); assign r = w;", "assign io = X;", "assign io = e ? X : 1'bz;"):
+            for chain, first, last in (("x <= a; y <= x; z <= y; q <= z;", "x", "z"),
+                                       ("s <= {s[2:0], a}; q <= s[3];", "s[0]", "s[3]")):
+                for bit in (first, last):
+                    with self.subTest(read=read, bit=bit):
+                        rows = self.run_cdc(f"""
+logic a, x, y, z;
+logic [3:0] s;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin {chain} end
+{read.replace("X", bit)}
+""", extended=False)
+                        self.assertEqual([(c["category"], c["rule"]) for c in rows if c["source"] == "top.a"],
+                                         [("INFO", "Ac_cdc01") if bit == last else ("VIOLATION", "Ac_cdc05")])
+
+    def test_crossing_between_modules_named_like_flop_cells(self):
+        body = "always_ff @(posedge clk) q <= d;"
+        for name, inside in (("flop", body), ("my_dff", body), ("dffr", body), ("FDRE", body),
+                             ("sdff_x1", "if (1) begin : g " + body + " end"), ("dff_wrapper", "inner u(.*);")):
+            with self.subTest(name=name):
+                rows = self.run_cdc(f"logic a; {name} u_s(clk_a, d, a); {name} u_d(clk_b, a, q);", extra=f"""
+module inner(input logic clk, d, output logic q); {body} endmodule
+module {name}(input logic clk, d, output logic q); {inside} endmodule
+""")
+                self.assertEqual([(c["category"], c["rule"], c["source"].split(".")[1], c["dest"].split(".")[1])
+                                  for c in rows], [("VIOLATION", "Ac_cdc01", "u_s", "u_d")])
+
+    def test_second_of_three_stages_has_one_reader(self):
+        for read in ("always_ff @(posedge y) r <= d;", "assign io = y;", "always_ff @(posedge clk_b) r <= y & d;", ""):
+            with self.subTest(read=read):
+                rows = self.run_cdc(f"""
+logic a, x, y;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin x <= a; y <= x; q <= y; end
+{read}
+""", "--sync-stages", "3", extended=False)
+                self.assertEqual([(c["category"], c["sync_stages"]) for c in rows if c["source"] == "top.a"],
+                                 [("VIOLATION", 2) if read else ("INFO", 3)])
+
+    def test_every_captured_bit_goes_through_two_flops(self):
+        """The bits of one register can be flops of different stages, or hold, or be written under two names."""
+        one = ("VIOLATION", "Ac_cdc01", "none", None)
+        tapped = ("VIOLATION", "Ac_cdc05", "two_ff", 2)
+        two = ("INFO", "Ac_cdc01", "two_ff", 2)
+        for write, use, expected in (
+            ("s <= {a, s[0]};", "assign q = s[1];", one),
+            ("s[1] <= a; s[0] <= s[0];", "assign q = s[1];", one),
+            ("s <= {s[0], a}; s[1] <= a;", "assign q = s[1];", one),
+            ("s <= {s[1], a}; q <= s[0];", "", two),
+            ("s <= {a, s[0]}; q <= s[1];", "assign r = s[0];", two),
+            ("s[0] <= a; s[1] <= s[1]; q <= s[0];", "assign r = s[1];", two),
+            ("p <= {p.meta, a}; p.sync <= p.meta;", "assign q = p.sync;", two),
+            ("b <= e; p <= {b, a}; if (d) p.sync <= p.meta;", "assign q = p.sync;", one),
+            ("m <= a; p <= {d, e}; if (d) p.sync <= m;", "assign q = p.sync;", one),
+            ("s <= {a, a}; q <= s[1]; if (s[0]) r <= d;", "", tapped),
+            ("s <= {a, a}; q <= s[1]; r <= s[0] & d;", "", tapped),
+            ("s <= n; r <= s[0];", "assign n = {s[0], a}; assign q = s[1];", tapped),
+            ("n = {s[0], a}; s <= n; r <= s[0];", "assign q = s[1];", tapped),
+            ("b <= e; s <= {b, a}; q <= s[sel];", "", one),
+            ("b <= e; s <= {b, a}; if (d) q <= s[1]; else q <= s[0];", "", one),
+            ("m <= n[sel]; q <= m;", "assign n = {b, a};", ("CAUTION", "Ac_cdc02", "two_ff", 2)),
+        ):
+            with self.subTest(write=write, use=use):
+                row, = (c for c in self.run_cdc(f"""
+typedef struct packed {{logic sync, meta;}} pair_t;
+logic a, b, m;
+logic [1:0] s, n;
+pair_t p;
+always_ff @(posedge clk_a) a <= d;
+always_ff @(posedge clk_b) begin {write} end
+{use}
+""", extended=False) if c["source"] == "top.a")
+                self.assertEqual((row["category"], row["rule"], row["sync_type"], row.get("sync_stages")), expected)
+
+    def test_first_stages_of_a_gray_pointer_have_one_reader(self):
+        for read, broken in (("assign r = ^t;", 4), ("always_ff @(posedge clk_b) if (t[0]) r <= d;", 1), ("", 0)):
+            with self.subTest(read=read):
+                rows = self.run_cdc(f"""
+logic [3:0] n, g, t, s;
+wire [3:0] next = n + d;
+always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) {{n, g}} <= 0; else {{n, g}} <= {{next, next ^ (next >> 1)}};
+for (genvar i = 0; i < 4; ++i) sync u(clk_b, g[i], s[i], t[i]);
+assign q = ^s;
+{read}
+""", extended=False, extra="""
+module sync(input logic clk, d, output logic q, tap);
+always_ff @(posedge clk) {q, tap} <= {tap, d};
+endmodule
+""")
+                self.assertEqual([c["sync_type"] for c in rows], ["gray_code"] * 4)
+                self.assertEqual([(c["category"], c["rule"]) for c in rows].count(("VIOLATION", "Ac_cdc05")), broken)
+                self.assertEqual(sum(c["category"] == "INFO" for c in rows), 4 - broken)
+
+    def test_assignment_inside_an_expression(self):
+        for body, readers in (("q <= (t = a);", "qt"), ("if ((t = a)) q <= d; r <= t;", "qr"),
+                              ("case ((t = a)) 1: q <= d; default: q <= e; endcase r <= t;", "qr"),
+                              ("q <= d & !(t = a); r <= t;", "qr"), ("t = d; q <= (t ^= a);", "q")):
+            with self.subTest(body=body):
+                rows = self.run_cdc(f"""
+logic a, t;
+always_ff @(posedge clk_a) a <= d;
+always @(posedge clk_b) begin {body} end
+""", extended=False)
+                self.assertEqual([(c["dest"], c["category"]) for c in rows],
+                                 [(f"top.{reader}", "VIOLATION") for reader in readers])
+
+    def test_targets_in_a_stream_or_a_pattern(self):
+        """They are written as in a concatenation, but a stream can give each of them any bit."""
+        extra = """
+typedef struct packed {logic a, b;} pair_t;
+typedef logic row_t [2];
+module put(input logic clk, input pair_t d, output pair_t o); always_ff @(posedge clk) o <= d; endmodule
+"""
+        common = "logic x, y; pair_t v; row_t u; assign u = '{v.a, v.b}; always_ff @(posedge clk_a) v <= {d, e}; "
+        reads = "always_ff @(posedge clk_b) begin q <= x; r <= y; end"
+        launched, captured = (("x", "q"), ("y", "r")), (("v", "x"), ("v", "y"))
+        through = (("v", "q"), ("v", "r"))
+        for target, value in (("{x, y}", "v"), ("pair_t'{x, y}", "v"), ("row_t'{x, y}", "u"), ("{<<{x, y}}", "v"),
+                              ("{>>{x, y}}", "v"), ("{<<2{x, y}}", "u")):
+            for body, rows in (
+                    (f"always_ff @(posedge clk_a) {target} <= {value}; {reads}", launched),
+                    (f"always_ff @(posedge clk_b) {target} <= {value}; assign {{q, r}} = {{x, y}};", captured),
+                    (f"assign {target} = {value}; {reads}", through),
+                    (f"always_comb {target} = {value}; {reads}", through),
+                    (f"always @(posedge clk_b) begin {target} = {value}; q <= x; r <= y; end", through),
+                    (f"put p(clk_a, v, {target if value == 'v' else '{x, y}'}); {reads}", (("p.o", "q"), ("p.o", "r")))):
+                with self.subTest(body=body):
+                    self.assertEqual([(c["source"], c["dest"], c["category"], c["rule"])
+                                      for c in self.run_cdc(common + body, extra=extra, extended=False)],
+                                     [(f"top.{source}", f"top.{dest}", "VIOLATION", "Ac_cdc01") for source, dest in rows])
+        rows = self.run_cdc("logic a, b, x, y; always_ff @(posedge clk_a) begin a <= d; b <= e; end "
+                            "always_ff @(posedge clk_b) {<<{x, y}} <= {a, b}; assign {q, r} = {x, y};", extended=False)
+        self.assertEqual({(c["source"], c["dest"]) for c in rows},
+                         set(itertools.product(("top.a", "top.b"), ("top.x", "top.y"))))
+        # Both stages of a synchronizer are written at once.
+        for target, value in (("{x, y}", "{y, v.a}"), ("{x, y}", "pair_t'{b: v.a, a: y}"),
+                              ("pair_t'{x, y}", "{y, v.a}"), ("pair_t'{x, y}", "'{b: v.a, a: y}"),
+                              ("row_t'{x, y}", "'{y, v.a}"), ("row_t'{x, y}", "'{1: v.a, 0: y}")):
+            with self.subTest(target=target, value=value):
+                row, = self.run_cdc(f"{common} always_ff @(posedge clk_b) {target} <= {value}; assign q = x;", extra=extra)
+                self.assertEqual((row["source"], row["dest"], row["category"], row["sync_stages"]),
+                                 ("top.v", "top.y", "INFO", 2))
+
+    def test_names_with_dots(self):
+        """The names of a flattened netlist, such as `\\tx.req `, are no paths."""
+        extra = """
+typedef struct packed {logic lo, hi;} pair_t;
+module sync(input logic clk, d, output logic q); logic m; always_ff @(posedge clk) begin m <= d; q <= m; end endmodule
+"""
+        def rows(body):
+            return [(c["source"], c["dest"], c["category"], c["sync_type"]) for c in self.run_cdc(body, extra=extra)]
+
+        def dotted(text, form):
+            return re.sub(r"\b([rt]x)_(\w+)", form, text)
+
+        launch = "always_ff @(posedge clk_a) tx_req <= d; "
+        for body, source, dest, *kind in (
+                (f"logic tx_req; {launch} always_ff @(posedge clk_b) q <= tx_req;", "tx_req", "q", "VIOLATION", "none"),
+                (f"logic tx_req; {launch} always_ff @(posedge clk_b) if (tx_req) q <= e;",
+                 "tx_req", "q", "VIOLATION", "none"),
+                (f"logic tx_req; wire rx_net = tx_req; {launch} always_ff @(posedge clk_b) q <= rx_net;",
+                 "tx_req", "q", "VIOLATION", "none"),
+                ("logic req; wire rx_net = req; always_ff @(posedge clk_a) req <= d; "
+                 "always_ff @(posedge clk_b) q <= rx_net;", "req", "q", "VIOLATION", "none"),
+                (f"logic tx_req, rx_meta; {launch} always_ff @(posedge clk_b) begin rx_meta <= tx_req; q <= rx_meta; end",
+                 "tx_req", "rx_meta", "INFO", "two_ff"),
+                (f"logic tx_req; {launch} sync u(clk_b, tx_req, q);", "tx_req", "u.m", "INFO", "two_ff"),
+                ("logic [1:0] tx_bus; always_ff @(posedge clk_a) tx_bus[0] <= d; always_ff @(posedge clk_b) "
+                 "begin tx_bus[1] <= e; q <= tx_bus[0]; r <= tx_bus[1]; end", "tx_bus[0]", "q", "VIOLATION", "none"),
+                ("pair_t tx_pair; always_ff @(posedge clk_a) tx_pair <= {d, e}; "
+                 "always_ff @(posedge clk_b) q <= tx_pair.lo;", "tx_pair", "q", "VIOLATION", "none"),
+                (f"if (1) begin : g logic tx_req; {launch} always_ff @(posedge clk_b) q <= tx_req; end",
+                 "g.tx_req", "g.q", "VIOLATION", "none")):
+            with self.subTest(body=body):
+                self.assertEqual(rows(body), [(f"top.{source}", f"top.{dest}", *kind)])
+                self.assertEqual(rows(dotted(body, r"\\\1.\2 ")),
+                                 [(*(dotted(f"top.{end}", r"\1.\2") for end in (source, dest)), *kind)])
+
+    def test_two_signals_with_one_name(self):
+        """A field of `s` and an escaped `\\s.lo `, or a signal and one that the block declares after the read."""
+        field = """
+typedef struct packed {logic lo, hi;} pair_t; pair_t s; logic \\s.lo ;
+always_ff @(posedge CLOCK) s <= {d, e}; always_ff @(posedge OTHER) \\s.lo <= e;
+always_ff @(posedge clk_b) begin q <= s.lo; r <= \\s.lo ; end"""
+        later = """
+logic s; always_ff @(posedge CLOCK) s <= d;
+if (1) begin : g always_ff @(posedge clk_b) q <= s; logic s; always_ff @(posedge OTHER) s <= e; end"""
+        for body, clock, other, *wanted in ((field, "clk_a", "clk_b", ("top.s", "top.q")),
+                                            (field, "clk_b", "clk_a", ("top.s.lo", "top.r")),
+                                            (later, "clk_a", "clk_b", ("top.s", "top.g.q")),
+                                            (later, "clk_b", "clk_a")):
+            with self.subTest(body=body, clock=clock):
+                rows = self.run_cdc(body.replace("CLOCK", clock).replace("OTHER", other))
+                self.assertEqual([(c["source"], c["dest"]) for c in rows], wanted)
+
+    def test_nested_module_reads_the_module_around_it(self):
+        """The rows are those of a nested module that takes the signal through a port."""
+        launch = "logic a; always_ff @(posedge clk_a) a <= d; "
+        for body, inner, instance, *wanted in (
+                (launch, "always_ff @(posedge clk) o <= a;", "", ("a", "i.o", "VIOLATION", "none")),
+                (launch, "wire w = ~a; always_ff @(posedge clk) if (w) o <= 1'b1;", "",
+                 ("a", "i.o", "VIOLATION", "none")),
+                (launch, "always_ff @(posedge clk) o <= a;", "g", ("a", "g.i.o", "VIOLATION", "none")),
+                (launch.replace("clk_a", "clk_b"), "always_ff @(posedge clk) o <= a;", ""),
+                ("logic s, a; always_ff @(posedge clk_a) s <= d; always_ff @(posedge clk_b) a <= s; ",
+                 "always_ff @(posedge clk) o <= a;", "", ("s", "a", "INFO", "two_ff")),
+                ("logic s, a, b; always_ff @(posedge clk_a) s <= d; always_ff @(posedge clk_b) begin a <= s; b <= a; end "
+                 "assign r = b; ", "always_ff @(posedge clk) if (a) o <= 1'b1;", "", ("s", "a", "VIOLATION", "two_ff"))):
+            for port, pin in ((", input logic a", ".a(a), "), ("", "")):
+                with self.subTest(body=body, inner=inner, instance=instance, port=port):
+                    call = f"inner i({pin}.clk(clk_b), .o(q));"
+                    rows = self.run_cdc(f"{body}module inner(input logic clk{port}, output logic o); {inner} endmodule\n"
+                                        + (f"if (1) begin : {instance} {call} end" if instance else call))
+                    self.assertEqual([(c["source"], c["dest"], c["category"], c["sync_type"]) for c in rows],
+                                     [(f"top.{source}", f"top.{dest}", *kind) for source, dest, *kind in wanted])
+        # Each instance reads the signal of the instance around it.
+        outer = f"""
+module outer(input logic clk_a, clk_b, d, output logic q);
+  {launch} module inner(input logic clk, output logic o); always_ff @(posedge clk) o <= a; endmodule
+  inner i(clk_b, q);
+endmodule
+"""
+        rows = self.run_cdc("outer x(clk_b, clk_b, d, q); outer y(clk_a, clk_b, e, r);", extra=outer)
+        self.assertEqual([(c["source"], c["dest"]) for c in rows], [("top.y.a", "top.y.i.o")])
+
+    def test_payload_that_selects_in_a_variable_of_the_block(self):
+        """The select of `?:` is data of the capture, in a variable as in a wire. An if or an index is not."""
+        qualified = """
+logic [7:0] a, m, y; logic va, v1, v2; assign q = ^y;
+always_ff @(posedge clk_a) begin if (e) a <= {8{d}}; va <= e; end
+always_ff @(posedge clk_b) begin v1 <= va; v2 <= v1; m <= {m, v2}; end
+"""
+        mux, step = "a[0] ? 8'h1 : 8'h0", "{t[6:0], 1'b0} ^ ((t[7] ^ a[0]) ? 8'h7 : 8'h0)"
+        load = "always_ff @(posedge clk_b) if (v2) begin {} end"
+        for capture, data in ((load.format(f"y <= {mux};"), True),
+                              (f"wire [7:0] t = {mux};" + load.format("y <= t;"), True),
+                              ("logic [7:0] t;" + load.format(f"t = {mux}; y <= t;"), True),
+                              ("logic [7:0] t;" + load.format(f"t = y; t = {step}; t = {step}; y <= t;"), True),
+                              (load.format("y <= 0; if (a[0]) y <= 1;"), False),
+                              ("logic [7:0] t;" + load.format("t = 0; if (a[0]) t = 1; y <= t;"), False),
+                              ("logic [7:0] t;" + load.format("t = 0; if (a[0]) t = 1; t = ~t; y <= t;"), False),
+                              ("logic t;" + load.format("t = m[a[2:0]]; y <= t;"), False)):
+            for extended in (False, True):
+                with self.subTest(capture=capture, extended=extended):
+                    rows = self.run_cdc(qualified + capture, extended=extended)
+                    row, = (r for r in rows if (r["source"], r["dest"]) == ("top.a", "top.y"))
+                    self.assertEqual((row["category"], row["rule"], row["sync_type"]),
+                                     ("CAUTION", "Ac_cdc15", "mux_sync") if data else
+                                     ("VIOLATION", "Ac_cdc01", "none"))
+
+    def test_long_chain_of_blocking_steps(self):
+        """A block with hundreds of steps on one variable, such as an unrolled CRC, takes a second."""
+        steps = "\n".join(f"c = {{c[30:0], 1'b0}} ^ ((c[31] ^ a[{i}]) ? 32'h04C11DB7 : 32'h0);" for i in range(512))
+        rows = self.run_cdc(f"""
+logic [511:0] a; logic [31:0] c, y; logic va, v1, v2; assign q = ^y;
+always_ff @(posedge clk_a) begin if (e) a <= {{512{{d}}}}; va <= e; end
+always_ff @(posedge clk_b) begin v1 <= va; v2 <= v1; end
+always_ff @(posedge clk_b) if (v2) begin c = y; {steps} y <= c; end
+""", extended=False)
+        self.assertEqual([(r["source"], r["dest"], r["category"], r["rule"]) for r in rows],
+                         [("top.va", "top.v1", "INFO", "Ac_cdc01"), ("top.a", "top.y", "CAUTION", "Ac_cdc15")])
+
+    def test_many_routes_between_two_registers(self):
+        """Each of 1200 bits depends on all bits before it: 720,600 routes from one register to the other."""
+        steps = "\n".join(f"t = t ^ a[{i}]; y[{i}] <= t;" for i in range(1200))
+        row, = self.run_cdc(f"""
+logic [1199:0] a, y; logic t; assign q = ^y;
+always_ff @(posedge clk_a) a <= {{a, d}};
+always_ff @(posedge clk_b) begin t = 0; {steps} end
+""", extended=False)
+        self.assertEqual((row["source"], row["dest"], row["category"], row["rule"]),
+                         ("top.a", "top.y", "VIOLATION", "Ac_cdc01"))
+
+    def test_path_names_what_the_source_passes(self):
+        """Not all that the statement reads, or the report grows with the square of the sources of a flop."""
+        rows = self.run_cdc("""
+logic a, b, c, x, t, y, z; assign q = y, r = z;
+always_ff @(posedge clk_a) begin a <= d; b <= e; c <= sel; end
+always_ff @(posedge clk_b) x <= d;
+wire w = a & b;
+always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) y <= 0; else if (c) y <= a ^ w ^ x;
+always_ff @(posedge clk_b) begin t = w ^ x; z <= t ^ c; end
+""")
+        self.assertEqual({(r["source"], r["dest"]): r["path"] for r in rows},
+                         {("top.a", "top.y"): ["a", "w"], ("top.b", "top.y"): ["w"], ("top.c", "top.y"): ["c"],
+                          ("top.a", "top.z"): ["w"], ("top.b", "top.z"): ["w"], ("top.c", "top.z"): ["c"]})
+
+    def test_with_clause_of_an_array_method(self):
+        """The clause reads `a`. Its iterator is no signal, even if a register has the same name."""
+        head = ("logic v [4]; always_ff @(posedge clk_b) v <= '{d, e, d, e}; "
+                "logic a, x; always_ff @(posedge clk_a) begin a <= d; x <= e; end ")
+        for body, *wanted in (
+                ("always_ff @(posedge clk_b) q <= v.or() with (item & a);", ("a", "q", "VIOLATION", "none")),
+                ("always_ff @(posedge clk_b) q <= v.or(x) with (x & a);", ("a", "q", "VIOLATION", "none")),
+                ("always_ff @(posedge clk_b) if (v.and() with (item | a)) q <= e;", ("a", "q", "VIOLATION", "none")),
+                ("logic t; always_comb t = v.xor() with (a ? item : 1'b0); always_ff @(posedge clk_b) q <= t;",
+                 ("a", "q", "VIOLATION", "none")),
+                ("function automatic logic any(); return v.or() with (item & a); endfunction "
+                 "always_ff @(posedge clk_b) q <= any();", ("a", "q", "VIOLATION", "none")),
+                ("logic m, s; always_ff @(posedge clk_b) begin m <= a; s <= m; q <= s; r <= v.or() with (item & m); end",
+                 ("a", "m", "VIOLATION", "three_ff")),
+                ("always_ff @(posedge clk_b) q <= v.or() with (item);",)):
+            with self.subTest(body=body):
+                self.assertEqual([(c["source"], c["dest"], c["category"], c["sync_type"]) for c in self.run_cdc(head + body)],
+                                 [(f"top.{source}", f"top.{dest}", *kind) for source, dest, *kind in wanted])
+
     def test_packed_struct_shift_must_link_each_stage(self):
         for shift, tap, expected in (
                 ('{m.mid, m.head, s}', 'head', ('VIOLATION', 'Ac_cdc05', 'two_ff')),
                 ('{m.mid, m.head, s}', 'tail', ('INFO', 'Ac_cdc01', 'three_ff')),
                 ('{s, m.tail, m.mid}', 'head', ('INFO', 'Ac_cdc01', 'three_ff')),
-                ('{m.head, m.mid, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none')),
+                ('{m.head, m.mid, s}', 'tail', ('INFO', 'Ac_cdc01', 'two_ff')), # as [2:0] m does: s, head, tail
+                ('{m.tail, m.mid, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none')),
                 ('{m.mid, m.head ^ e, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none'))):
             for extended in (False, True):
                 with self.subTest(shift=shift, tap=tap, extended=extended):
@@ -1116,6 +3768,24 @@ always_ff @(posedge clk_b) m <= {shift};
 assign q = m.{tap};
 """, extended=extended)
                     self.assertEqual((row['category'], row['rule'], row['sync_type']), expected)
+
+    def test_packed_struct_shift_in_any_assignment(self):
+        for write in ("v <= {%s};", "v = {%s};"):
+            for fields, kind in (("l, f", "two_ff"), ("l, m, f", "three_ff"), ("l, m, n, f", "n_ff")):
+                names = [f"v.{f}" for f in fields.split(", ")]
+                for value, use, *expected in ((names[1:] + ["s"], "v.l", "INFO", kind),
+                                              (names[1:] + ["s ^ e"], "v.l", "VIOLATION", "none"),
+                                              (names[:-1] + ["s"], "v.l", "VIOLATION", "none")):
+                    with self.subTest(write=write, value=value):
+                        row, = self.run_cdc(f"""
+typedef struct packed {{logic {fields};}} pipe_t;
+logic s;
+pipe_t v;
+always_ff @(posedge clk_a) s <= d;
+always @(posedge clk_b) {write % ", ".join(value)}
+assign q = {use};
+""", extended=False)
+                        self.assertEqual([row["category"], row["sync_type"]], expected)
 
     def test_memory_read_preserves_the_captured_lane(self):
         for source in ("logic [3:0] mem [2];", "logic [1:0][3:0] mem;"):

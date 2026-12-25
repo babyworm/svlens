@@ -1,0 +1,51 @@
+#pragma once
+
+// Decides whether a payload register can change too close to the clock edge at
+// which another clock domain captures it.
+//
+// Every clock may tick at any time, whatever its period. A capture is bad when
+// the payload changed after the previous edge of the capturing clock. A register
+// that samples another clock's register whose last edge changed it gets the old
+// or the new value, separately for each reader, which covers simultaneous edges
+// and metastability.
+
+#include "bit_model.h"
+#include "sv-cdccheck/types.h"
+
+#include <functional>
+
+namespace sv_cdccheck {
+
+/// The steps of one search, a few seconds at most. All the crossings of OpenTitan and
+/// PULP that a search can decide need fewer.
+constexpr size_t MaxHoldEffort = size_t(1) << 24;
+
+struct HoldQuery {
+    Word payload; // the launching flop
+    Word capture; // the capturing flop
+    int sync_stages = 2;
+    size_t effort = MaxHoldEffort; // steps before giving up
+    /// Whether a bit of a top-level input is named or declared as a reset that is active at this level.
+    std::function<bool(const slang::ast::ValueSymbol&, uint32_t, bool)> is_reset;
+    /// Whether it is named as a test pin, which is inactive while the design works.
+    std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_test;
+    /// Whether it is a clock.
+    std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_clock;
+    using Block = slang::ast::ProceduralBlockSymbol;
+    /// Whether two always blocks run on clocks that are timed against each other.
+    std::function<bool(const Block&, const Block&)> synchronous;
+    /// Whether the clocks of two always blocks are declared to tick together.
+    std::function<bool(const Block&, const Block&)> same_clock;
+};
+
+struct HoldResult {
+    HoldCheck check;
+    bool every_edge = false;   // the payload changes at each edge of its clock, whatever the inputs do
+    bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
+    std::string caveat;        // Proven: why the capture can still be unsafe
+};
+
+/// Throws BitGraph::TooLarge when the design outgrows the model.
+HoldResult searchHold(BitModel& model, const HoldQuery& query);
+
+} // namespace sv_cdccheck

@@ -1,5 +1,6 @@
 #include "clock_rules.h"
 #include "PackedOperands.h"
+#include "bit_model.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 
@@ -36,6 +37,161 @@ struct Driver {
     const Expression* alternate = nullptr;
 };
 
+// Ac_cdc05 also covers early fan-out from a synchronizer. A folded
+// gate can clear a clock diagnosis without clearing that data path.
+bool isClockRecord(const CrossingReport& r) {
+    return r.rule == "Ac_cdc05" && r.relationship == "not_applicable";
+}
+
+// Proves from the logic of a clock, however it is written, that it cannot glitch: it is one signal, or an AND of
+// such a clock and an enable that only changes while that clock is 0. In the model, constants are folded, and an OR
+// is an AND of the inverted signals.
+class GateProof {
+public:
+    struct Result {
+        Bit source = BitGraph::False;    // the signal that the clock follows
+        std::vector<Bit> enables;        // the flops and latches that open its gates
+        std::unordered_set<Bit> latches; // the leaves that stand for what these latches hold
+    };
+
+    explicit GateProof(Compilation& compilation) : model(compilation) {}
+
+    // Null if the clock of the block can glitch.
+    const Result* prove(const ProceduralBlockSymbol& block) {
+        const auto& clock = model.clocking(block);
+        if (clock.problem)
+            return nullptr;
+        const auto [it, added] = results.try_emplace(clock.edge);
+        if (added) {
+            steps = 0;
+            result = {};
+            if (isClean(clock.edge) && steps <= MaxSteps)
+                it->second = std::move(result);
+        }
+        if (!it->second)
+            return nullptr;
+        // The model has already moved the edge in front of some gates. Other blocks have the same edge behind others.
+        result = *it->second;
+        for (const auto& latch : clock.latches)
+            result.enables.push_back(latch.second);
+        return &result;
+    }
+
+    // The names of these flops, and of the registers and inputs that the latches read.
+    std::set<std::string> enablesOf(const Result& of) const {
+        std::set<std::string> names;
+        auto seen = of.latches;
+        seen.insert(of.source & ~Bit(1));
+        for (auto stack = of.enables; !stack.empty();) {
+            const Bit x = stack.back() & ~Bit(1);
+            stack.pop_back();
+            if (!seen.insert(x).second)
+                continue;
+            if (const auto n = model.graph.node(x); !BitGraph::isLeaf(n))
+                stack.insert(stack.end(), {n.a, n.b, n.c});
+            else if (auto name = nameOf(x); !name.empty())
+                names.insert(std::move(name));
+        }
+        return names;
+    }
+
+    std::string nameOf(Bit leaf) const {
+        const auto& l = model.graph.leafOf(leaf);
+        return l.symbol ? l.symbol->getHierarchicalPath() + BitModel::selectOf(*l.symbol, l.bit) : std::string{};
+    }
+
+private:
+    using Kind = BitGraph::Kind;
+    using Known = std::unordered_map<Bit, Bit>; // the values of nodes while a clock is 1
+
+    static constexpr int MaxSteps = 1 << 13; // for one clock, which also limits the recursion
+
+    BitModel model;
+    std::unordered_map<Bit, std::optional<Result>> results;
+    Result result;
+    int steps = 0;
+
+    bool isClean(Bit clock) {
+        const auto n = model.graph.node(clock);
+        if (n.kind == Kind::And)
+            return ++steps <= MaxSteps && (isGate(n.a, n.b) || isGate(n.b, n.a));
+        result.source = clock;
+        if (n.kind != Kind::Opaque)
+            return n.kind == Kind::Input || n.kind == Kind::Register;
+        const std::string_view what = model.graph.leafOf(clock).what;
+        return what == BitModel::Undriven || what == BitModel::BlackBox;
+    }
+
+    bool isGate(Bit clock, Bit enable) {
+        const auto before = result.enables.size();
+        if (isClean(clock)) {
+            Known high;
+            assume(clock, high);
+            if (isSteady(enable, high))
+                return true;
+        }
+        result.enables.resize(before);
+        return false;
+    }
+
+    // Notes what follows from `x` being 1. Both inputs of an AND are 1 then.
+    void assume(Bit x, Known& known) {
+        const auto n = model.graph.node(x);
+        if (known.emplace(x & ~Bit(1), ~x & 1).second && n.kind == Kind::And && !(x & 1)) {
+            assume(n.a, known);
+            assume(n.b, known);
+        }
+    }
+
+    // The value of `x` while the clock is 1.
+    Bit under(Bit x, Known& known) {
+        auto& g = model.graph;
+        const Bit node = x & ~Bit(1);
+        auto it = known.find(node);
+        if (it == known.end()) {
+            Bit value = node;
+            const auto n = ++steps > MaxSteps ? BitGraph::Node{Kind::Pending} : g.node(node);
+            if (n.kind == Kind::And)
+                value = g.both(under(n.a, known), under(n.b, known));
+            else if (n.kind == Kind::Xor)
+                value = g.differ(under(n.a, known), under(n.b, known));
+            else if (n.kind == Kind::Mux) {
+                const Bit select = under(n.a, known);
+                value = BitGraph::isConstant(select) ? under(select ? n.b : n.c, known)
+                                                     : g.choose(select, under(n.b, known), under(n.c, known));
+            }
+            it = known.emplace(node, value).first;
+        }
+        return it->second ^ (x & 1);
+    }
+
+    // Whether `x` is made of latches that hold while the clock is 1, and of flops that only load when it falls.
+    bool isSteady(Bit x, Known& high) {
+        const auto& g = model.graph;
+        x &= ~Bit(1);
+        const auto n = g.node(x);
+        if (++steps > MaxSteps)
+            return false;
+        if (n.kind == Kind::Register) {
+            const auto& clock = model.clocking(x);
+            result.enables.push_back(x);
+            return !clock.problem && clock.controls.empty() && under(clock.edge, high) == BitGraph::False;
+        }
+        const Bit now = under(x, high), held = now & ~Bit(1);
+        if (g.node(held).kind == Kind::Opaque && g.leafOf(held).symbol) {
+            const auto word = model.value(*g.leafOf(held).symbol);
+            const Bit latch = word.empty() ? held : word[g.leafOf(held).bit];
+            if (latch != held && under(latch, high) == held && (x == held || x == (latch ^ (now & 1)))) {
+                result.enables.push_back(latch);
+                result.latches.insert(held);
+                return true;
+            }
+        }
+        return !BitGraph::isLeaf(n) && isSteady(n.a, high) && isSteady(n.b, high) &&
+               (n.kind != Kind::Mux || isSteady(n.c, high));
+    }
+};
+
 struct ClockRules {
     ClockRules(Compilation& comp, const ClockDatabase& db, const std::unordered_set<std::string>& safe, int stages,
                bool mux, std::vector<CrossingReport>& reports)
@@ -56,7 +212,9 @@ struct ClockRules {
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> inputs;
     std::set<std::pair<std::string, std::string>> emitted;
-    std::unordered_set<std::string> visited;
+    std::unordered_set<std::string> visited, proven;
+    std::optional<GateProof> proof;
+    int models = 0;
 
     void add(const std::string& name, Driver d) {
         if (name.empty())
@@ -109,10 +267,15 @@ struct ClockRules {
                     if (!conn || !conn->getExpression())
                         continue;
                     const auto* port = conn->port.as_if<PortSymbol>();
-                    if (!port || !port->internalSymbol || !port->getType().isIntegral() ||
+                    if (!port || !port->getType().isIntegral() ||
                         (!checkClockMux && port->getType().getBitWidth() != 1))
                         continue;
-                    const auto inside = port->internalSymbol->getHierarchicalPath();
+                    const auto* part = port->getInternalExpr(); // of a port such as .ck(clocks[1])
+                    if (!part && !port->internalSymbol)
+                        continue;
+                    const auto inside = part ? clockPath(*part) : port->internalSymbol->getHierarchicalPath();
+                    if (inside.empty())
+                        continue;
                     if (port->direction == ArgumentDirection::In)
                         write(inside, *conn->getExpression());
                     if (port->direction == ArgumentDirection::Out)
@@ -137,22 +300,26 @@ struct ClockRules {
             [&](auto&, const ProceduralBlockSymbol& block) {
                 const auto* body = &block.getBody();
                 const Expression* latch = nullptr;
-                if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
-                    block.procedureKind == ProceduralBlockKind::Always) {
-                    if (const auto* timed = body->as_if<TimedStatement>())
-                        if (const auto* a = soleUnconditionalAssignment(timed->stmt);
-                            a && !a->timingControl && !a->isCompound() && a->left().type->getBitWidth() == 1)
-                            data.emplace(clockPath(a->left()), &a->right());
-                    return;
-                }
-                if (block.procedureKind == ProceduralBlockKind::AlwaysLatch) {
-                    while (const auto* b = body->as_if<BlockStatement>())
-                        body = &b->body;
-                    const auto* test = body->as_if<ConditionalStatement>();
-                    if (!test || test->ifFalse || test->conditions.size() != 1 || test->conditions.front().pattern)
-                        return;
+                if (const auto* test = latchTest(block)) {
                     latch = test->conditions.front().expr;
                     body = &test->ifTrue;
+                } else if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
+                           block.procedureKind == ProceduralBlockKind::Always) {
+                    const auto* timed = body->as_if<TimedStatement>();
+                    if (!timed)
+                        return;
+                    auto events = makeVisitor([&](auto&, const SignalEventControl& event) {
+                        bool inverted = false;
+                        const auto& clock = eventSignal(clockEvent(event).expr, inverted);
+                        const auto name = eventLogic(clock, *block.getParentScope());
+                        if (!drivers.contains(name))
+                            write(name, clock);
+                    });
+                    timed->timing.visit(events);
+                    if (const auto* a = soleUnconditionalAssignment(timed->stmt);
+                        a && !a->timingControl && !a->isCompound() && a->left().type->getBitWidth() == 1)
+                        data.emplace(clockPath(a->left()), &a->right());
+                    return;
                 } else if (block.procedureKind == ProceduralBlockKind::AlwaysComb) {
                     while (const auto* b = body->as_if<BlockStatement>())
                         body = &b->body;
@@ -422,11 +589,14 @@ struct ClockRules {
                 for (const auto& route : edge->bit_routes) {
                     int lane = *bit;
                     int count = depth;
-                    if (ff->self_shift && !route.control && route.dst_hi == route.dst_lo + 1) {
+                    if (ff->shift_step && !route.control && route.dst_hi == route.dst_lo + 1) {
                         // A tap sees only the stages between the serial
                         // input and its bit, in either shift direction.
+                        const int moves = (lane - route.dst_lo) / ff->shift_step;
+                        if (lane != route.dst_lo + moves * ff->shift_step)
+                            continue; // another input reaches it
                         lane = route.dst_lo;
-                        count = stages + 1 + std::abs(*bit - lane);
+                        count = stages + 1 + moves;
                     }
                     if (lane < route.dst_lo || lane >= route.dst_hi || count >= requiredStages)
                         continue;
@@ -474,6 +644,12 @@ struct ClockRules {
         r.recommendation =
             "Check the enable and test mode constraints. Synchronize asynchronous controls before gating.";
         reports.push_back(std::move(r));
+    }
+
+    // A control that the flop does not wait for its clock with, whatever the name of its pin is.
+    static bool hasAsyncControl(const FFNode& ff) {
+        const auto* timed = ff.block ? ff.block->getBody().as_if<TimedStatement>() : nullptr;
+        return timed ? timed->timing.kind != TimingControlKind::SignalEvent : ff.reset != nullptr;
     }
 
     // Only known two-state levels can disable paths. Unknowns, undriven wires
@@ -660,7 +836,8 @@ struct ClockRules {
                 }
                 const auto ff = flops.find(net);
                 if (ff != flops.end() && ff->second->domain && resolve(ff->second->clock_path) == clk) {
-                    if (ff->second->domain->edge == (isAnd ? Edge::Negedge : Edge::Posedge) && !ff->second->reset) {
+                    if (ff->second->domain->edge == (isAnd ? Edge::Negedge : Edge::Posedge) &&
+                        !hasAsyncControl(*ff->second)) {
                         StageCounts seen;
                         Path path{name};
                         enable(net, {ff->second->domain}, path, 0, seen);
@@ -718,21 +895,40 @@ struct ClockRules {
         return ret;
     }
 
+    // Whether the logic shows that a clock which inspect() has doubts about cannot glitch.
+    bool isProven(const FFNode& f, const std::string& name) {
+        constexpr int MaxModels = 16;
+        if (!f.block || models > MaxModels)
+            return false;
+        try {
+            if (!proof) {
+                ++models;
+                proof.emplace(root.as<RootSymbol>().getCompilation());
+            }
+            const auto* result = proof->prove(*f.block);
+            if (result && requiredStages && proven.insert(name).second) {
+                StageCounts seen;
+                Path path{name};
+                for (const auto& signal : proof->enablesOf(*result))
+                    enable(signal, {domain(proof->nameOf(result->source))}, path, 0, seen);
+            }
+            return result;
+        } catch (const std::exception&) { // the model is too large, which proves nothing
+            proof.reset();
+            return false;
+        }
+    }
+
     void trace(const std::string& clock) {
         if (clocks.try_emplace(clock).second)
             clocks.at(clock) = inspect(clock);
     }
 
     void review(const std::vector<std::unique_ptr<FFNode>>& nodes) {
-        // Ac_cdc05 also covers early fan-out from a synchronizer. A folded
-        // gate can clear a clock diagnosis without clearing that data path.
-        auto clockFinding = [](const CrossingReport& r) {
-            return r.rule == "Ac_cdc05" && r.relationship == "not_applicable";
-        };
         std::unordered_map<std::string, size_t> existing;
         std::unordered_set<std::string> suppressed;
         for (size_t i = 0; i < reports.size(); i++) {
-            if (clockFinding(reports[i]))
+            if (isClockRecord(reports[i]))
                 existing.emplace(reports[i].dest_signal, i);
             if (reports[i].sync_type == SyncType::SyncCell)
                 syncCells.insert(reports[i].dest_signal);
@@ -790,7 +986,8 @@ struct ClockRules {
             if (!checkClockMux)
                 continue;
             const auto& ev = clocks.at(name);
-            if (ev.safe || (folded && ev.reason.empty())) {
+            const bool doubtful = prior != existing.end() || !ev.reason.empty();
+            if (ev.safe || (folded && ev.reason.empty()) || (doubtful && isProven(f, name))) {
                 clear();
                 continue;
             }
@@ -818,7 +1015,7 @@ struct ClockRules {
                 r.rationale += " Multiple muxes use the same inputs.";
             r.path = ev.path;
         }
-        std::erase_if(reports, [&](const auto& r) { return clockFinding(r) && suppressed.contains(r.dest_signal); });
+        std::erase_if(reports, [&](const auto& r) { return isClockRecord(r) && suppressed.contains(r.dest_signal); });
     }
 };
 } // namespace
@@ -872,5 +1069,21 @@ void appendClockRules(Compilation& compilation, const ClockDatabase& db,
     for (const auto& e : edges)
         checks.inputs[e.dest].push_back(&e);
     checks.review(nodes);
+}
+
+void dropSafeClockRecords(Compilation& compilation, const ClockDatabase& db,
+                          const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,
+                          std::vector<CrossingReport>& reports, const std::unordered_set<std::string>& safeMuxCells) {
+    std::vector<CrossingReport> reviewed;
+    std::ranges::copy_if(reports, std::back_inserter(reviewed), isClockRecord);
+    if (reviewed.empty())
+        return;
+    appendClockRules(compilation, db, nodes, edges, 0, reviewed, safeMuxCells, true);
+    // A constant clock cannot glitch either, but only the extended checks have a record of its own for it.
+    std::unordered_set<std::string> unsafe;
+    for (const auto& r : reviewed)
+        if (isClockRecord(r) || r.rule == "Clock_constant")
+            unsafe.insert(r.dest_signal);
+    std::erase_if(reports, [&](const auto& r) { return isClockRecord(r) && !unsafe.contains(r.dest_signal); });
 }
 } // namespace sv_cdccheck

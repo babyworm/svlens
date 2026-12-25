@@ -8,7 +8,8 @@ module dual_port_ram(input logic clk_a, clk_b, input logic [1:0] addr_a, addr_b,
         qa <= mem[addr_a];
     end
     always @(posedge clk_b) begin
-        mem[addr_b] <= data;
+        if (&data) mem[0] <= '0; // the clear belongs to this port, although the address may name another entry
+        else mem[addr_b] <= data;
         qb <= mem[addr_b];
     end
 endmodule

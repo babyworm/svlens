@@ -51,11 +51,11 @@ public:
     /// (typically a typo that leaves the declared clock without members).
     std::vector<SdcDiagnostic> checkSdcTargets() const;
 
-    /// Walk continuous assigns in every instance and mark any clock
-    /// source whose origin signal is driven by a combinational mux /
-    /// conditional / boolean expression as `is_unsafe_comb_clock`,
-    /// unless the LHS is driven by an instance whose definition name
-    /// is in safe_mux_cells_.
+    /// Walk the assigns and the combinational blocks of every instance
+    /// and mark any clock source whose origin signal, or the net that it
+    /// is a part of, is driven by a combinational mux / conditional /
+    /// boolean expression as `is_unsafe_comb_clock`, unless the LHS is
+    /// driven by an instance whose definition name is in safe_mux_cells_.
     void detectUnsafeCombClocks();
 
     // ── Helpers (public for testability) ──

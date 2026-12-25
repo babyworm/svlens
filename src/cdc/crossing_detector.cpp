@@ -443,8 +443,9 @@ void CrossingDetector::analyze() {
             std::string controls;
             const auto* reset = clock_db_.declaredReset(*edge.dest);
             for (const auto& signal : report.capture_conditions) {
-                if (ClockTreeAnalyzer::isResetName(signal) ||
-                    (reset && signal == leafSignalName(edge.dest->async_guard.path)))
+                const auto leaf = leafSignalName(signal); // an interface signal has its full path
+                if (ClockTreeAnalyzer::isResetName(leaf) ||
+                    (reset && leaf == leafSignalName(edge.dest->async_guard.path)))
                     continue;
                 if (!controls.empty())
                     controls += ", ";

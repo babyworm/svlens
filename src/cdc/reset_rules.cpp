@@ -36,10 +36,11 @@ using namespace slang::ast;
 using Paths = std::vector<std::string>;
 
 std::string reference(const Expression& expr) {
-    if (expr.kind == ExpressionKind::NamedValue || expr.kind == ExpressionKind::HierarchicalValue) {
-        const auto& symbol = expr.as<ValueExpressionBase>().symbol;
-        if (symbol.kind != SymbolKind::Parameter && symbol.kind != SymbolKind::EnumValue)
-            return symbol.getHierarchicalPath();
+    if (const auto* inside = modportValue(expr))
+        return reference(*inside);
+    if (const auto* symbol = namedSignal(expr)) {
+        if (symbol->kind != SymbolKind::Parameter && symbol->kind != SymbolKind::EnumValue)
+            return symbol->getHierarchicalPath();
     } else if (const auto* field = expr.as_if<MemberAccessExpression>()) {
         auto base = reference(field->value());
         if (!base.empty())
@@ -82,6 +83,8 @@ std::optional<bool> constantBit(const Expression& expr) {
 // Translate a level through only transparent scalar operations. In particular,
 // a runtime mux cannot be collapsed to either of the resets feeding it.
 Level level(const Expression& expr, bool high) {
+    if (const auto* inside = modportValue(expr))
+        return level(*inside, high);
     if (const auto* conv = expr.as_if<ConversionExpression>()) {
         if (conv->operand().type->getBitWidth() == 1)
             return level(conv->operand(), high);
@@ -114,16 +117,21 @@ void reads(const Expression& expr, Paths& paths) {
         else
             self.visitDefault(input);
     };
-    auto visitor = makeVisitor([&](auto& self, const NamedValueExpression& e) { add(self, e); },
-                               [&](auto& self, const HierarchicalValueExpression& e) { add(self, e); },
-                               [&](auto& self, const MemberAccessExpression& e) { add(self, e); },
-                               [&](auto& self, const ElementSelectExpression& e) { add(self, e); },
-                               [&](auto& self, const ConditionalExpression& e) {
-                                   if (const auto* side = e.knownSide())
-                                       side->visit(self);
-                                   else
-                                       self.visitDefault(e);
-                               });
+    auto visitor = makeVisitor(
+        [&](auto& self, const ValueExpressionBase& e) {
+            if (const auto* inside = modportValue(e))
+                inside->visit(self);
+            else if (auto name = reference(e); !name.empty())
+                paths.push_back(std::move(name));
+        },
+        [&](auto& self, const MemberAccessExpression& e) { add(self, e); },
+        [&](auto& self, const ElementSelectExpression& e) { add(self, e); },
+        [&](auto& self, const ConditionalExpression& e) {
+            if (const auto* side = e.knownSide())
+                side->visit(self);
+            else
+                self.visitDefault(e);
+        });
     expr.visit(visitor);
 }
 
@@ -156,6 +164,7 @@ struct ResetGraph {
     std::vector<const ConditionalStatement*> conditionals;
     std::unordered_map<std::string, Driver> drivers;
     std::unordered_map<std::string, const FFNode*> flops;
+    std::unordered_map<const ProceduralBlockSymbol*, std::vector<const FFNode*>> parts; // of a variable each
     std::unordered_map<const FFNode*, Level> pins;
 
     void driver(const std::string& name, const Expression& value, const std::vector<const Expression*>& guards = {},
@@ -278,7 +287,7 @@ struct ResetGraph {
 
     // Split the outer guard only. A second use of the same signal inside
     // the functional branch is a genuine enable or data dependency.
-    void sequential(const TimedStatement& timed, const Scope& scope) {
+    void sequential(const TimedStatement& timed, const Scope& scope, DynamicWriters& dynamic) {
         const auto* body = &timed.stmt;
         while (const auto* block = body->as_if<BlockStatement>())
             body = &block->body;
@@ -307,14 +316,18 @@ struct ResetGraph {
             collectAssignments(*branch->ifFalse, writes);
 
         const SliceWriters writers(scope, writes);
-        const auto prefix = scope.asSymbol().getHierarchicalPath() + ".";
+        const auto path = scope.asSymbol().getHierarchicalPath();
         for (size_t i = 0; i < writes.size(); ++i) {
             const auto& write = writes[i];
             if (!write.target || !write.assignment)
                 continue;
-            const auto it = flops.find(prefix + write.lhs_name + writers.fixedSuffix(write.lhs_name, *write.target));
-            if (it == flops.end())
+            const auto name = write.lhs_name + writers.suffix(write.lhs_name, *write.target, dynamic);
+            const auto it = flops.find(registerPath(path, name, *write.target));
+            if (it == flops.end()) {
+                if (write.value && !write.assignment->isNonBlocking()) // stored for the rest of the block, as in a wire
+                    driver(reference(*write.target), *write.value, write.guards, write.target->type);
                 continue;
+            }
             const auto* ff = it->second;
             auto& use = uses[ff];
             use.test = test;
@@ -333,6 +346,18 @@ struct ResetGraph {
                     reads(*guard, use.controls);
             if (test.path.empty())
                 continue;
+            const bool plain = write.guards.empty() && write.value && !write.assignment->isCompound();
+            // `st <= '0` writes the flops of its fields as well.
+            const auto bits = writtenBits(*write.target);
+            if (const auto fields = parts.find(ff->block); bits && fields != parts.end())
+                for (const auto* part : fields->second)
+                    if (part != ff && part->variable == ff->variable && bits->first <= part->parts.front().first &&
+                        part->parts.back().second <= bits->second) {
+                        auto& side = uses[part].sides[i < split ? 1 : 0];
+                        ++side.writes;
+                        if (plain && constantBit(value) == false)
+                            side.constant = false;
+                    }
             auto& side = use.sides[i < split ? 1 : 0];
             if (ff->width > 1 && use.asyncHigh && (i < split) == (*use.asyncHigh == test.high) &&
                 (!side.writes || !use.resetBits.empty())) {
@@ -343,7 +368,7 @@ struct ResetGraph {
                     use.resetBits.clear();
             }
             ++side.writes;
-            if (write.guards.empty() && write.value && !write.assignment->isCompound()) {
+            if (plain) {
                 side.rhs = &value;
                 if (ff->width == 1) {
                     side.constant = constantBit(value);
@@ -369,15 +394,20 @@ struct ResetGraph {
     }
 
     void scope(const Scope& scope) {
+        DynamicWriters dynamic(scope);
         for (const auto& member : instanceMembers(scope)) {
             if (const auto* child = member.as_if<InstanceSymbol>()) {
                 for (const auto* connection : child->getPortConnections()) {
                     if (!connection || connection->port.kind != SymbolKind::Port)
                         continue;
                     const auto& port = connection->port.as<PortSymbol>();
-                    if (port.direction == ArgumentDirection::In && port.internalSymbol)
-                        if (auto* value = connection->getExpression())
-                            driver(port.internalSymbol->getHierarchicalPath(), *value, {}, &port.getType());
+                    if (port.direction != ArgumentDirection::In)
+                        continue;
+                    const auto* value = connectionOf(*child, *connection);
+                    if (const auto* part = port.getInternalExpr(); value && part)
+                        driver(reference(*part), *value, {}, &port.getType());
+                    else if (value && port.internalSymbol)
+                        driver(port.internalSymbol->getHierarchicalPath(), *value, {}, &port.getType());
                 }
                 this->scope(child->body);
             } else if (const auto* gen = member.as_if<GenerateBlockSymbol>()) {
@@ -400,7 +430,7 @@ struct ResetGraph {
                     if (!levelSensitive(timed->timing)) {
                         if (block->procedureKind == ProceduralBlockKind::AlwaysFF ||
                             block->procedureKind == ProceduralBlockKind::Always)
-                            sequential(*timed, scope);
+                            sequential(*timed, scope, dynamic);
                         continue;
                     }
                     body = &timed->stmt;
@@ -436,6 +466,8 @@ struct ResetGraph {
             flops[node->hier_path] = node.get();
             if (!node->declared_path.empty())
                 flops[node->declared_path] = node.get();
+            if (node->variable && !node->parts.empty())
+                parts[node->block].push_back(node.get());
         }
         for (auto* top : compilation.getRoot().topInstances)
             if (top)
@@ -837,9 +869,9 @@ bool fixedXorPair(const ResetGraph& graph, const FFNode& first, const FFNode& se
     if (!op || op->op != BinaryOperator::BinaryXor)
         return false;
     auto matches = [&](const Expression& data, const Expression& mask) {
-        const auto* ref = data.as_if<NamedValueExpression>();
+        const auto* signal = namedSignal(data);
         const auto* bits = mask.getConstant();
-        return ref && graph.flop(ref->symbol.getHierarchicalPath()) == &first &&
+        return signal && graph.flop(signal->getHierarchicalPath()) == &first &&
                data.type->getBitWidth() == static_cast<unsigned>(first.width) && bits && bits->isInteger() &&
                !bits->hasUnknown() && bits->integer().getBitWidth() == static_cast<unsigned>(first.width);
     };

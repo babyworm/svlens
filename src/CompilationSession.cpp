@@ -3,6 +3,7 @@
 #include "CommonCli.h"
 #include "sv-cdccheck/filelist_parser.h"
 
+#include <slang/ast/ASTVisitor.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/diagnostics/CompilationDiags.h>
 #include <slang/diagnostics/DeclarationsDiags.h>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 
@@ -331,6 +333,37 @@ std::vector<std::string> requestedTops(const std::vector<std::string>& args) {
     return tops;
 }
 
+/// The constants that slang 10 gets wrong: it evaluates an assignment pattern with
+/// index keys in reverse when the range is descending.
+struct ReversedConstants : slang::ast::ASTVisitor<ReversedConstants, true, true> {
+    std::set<slang::SourceLocation> found;
+
+    void handle(const slang::ast::StructuredAssignmentPatternExpression& pattern) {
+        if (isConstant(pattern) && !pattern.indexSetters.empty() && pattern.type->hasFixedRange() &&
+            pattern.type->getFixedRange().isLittleEndian())
+            found.insert(pattern.sourceRange.start());
+        visitDefault(pattern);
+    }
+    // slang runs the body too if the call has a constant value.
+    void handle(const slang::ast::CallExpression& call) {
+        visitDefault(call);
+        const auto* callee = std::get_if<const slang::ast::SubroutineSymbol*>(&call.subroutine);
+        if (!callee || !isConstant(call) || !run_.insert(*callee).second)
+            return;
+        const bool outer = std::exchange(in_constant_, true);
+        (*callee)->getBody().visit(*this);
+        in_constant_ = outer;
+    }
+
+private:
+    bool isConstant(const slang::ast::Expression& expr) const {
+        const auto* value = expr.getConstant();
+        return in_constant_ || (value && *value);
+    }
+    std::set<const slang::ast::SubroutineSymbol*> run_;
+    bool in_constant_ = false;
+};
+
 } // namespace
 
 bool CompilationSession::fail(std::string_view message, std::string* errorMessage) {
@@ -537,6 +570,20 @@ bool CompilationSession::compile(const std::vector<std::string>& args, std::stri
         auto message = reportCompilationErrors(errors);
         compilation_.reset();
         return failWithHints(message, errorMessage);
+    }
+
+    // It has already chosen generate blocks and folded conditions and indices with them.
+    ReversedConstants reversed;
+    for (const auto* unit : compilation_->getRoot().compilationUnits)
+        unit->visit(reversed);
+    for (const auto* top : compilation_->getRoot().topInstances)
+        top->visit(reversed);
+    for (const auto& at : reversed.found) {
+        const auto& files = driver_->sourceManager;
+        emit(mode_ + ": warning: " + std::string(files.getFileName(at)) + ":" +
+             std::to_string(files.getLineNumber(at)) +
+             ": slang reads this constant in reverse (index keys, descending range); results can be wrong where the "
+             "design uses it, so list its elements in order without keys");
     }
 
     if (errorMessage)

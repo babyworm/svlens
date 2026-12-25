@@ -1,3 +1,5 @@
+#include "bit_model.h"
+#include "clock_rules.h"
 #include "instance_members.h"
 #include "constant_branch.h"
 #include "continuous_drivers.h"
@@ -37,6 +39,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -52,18 +55,20 @@ FFClassifier::FFClassifier(slang::ast::Compilation& compilation,
 
 // Information extracted from one SignalEventControl
 struct EventInfo {
+    const slang::ast::Expression* signal = nullptr;
     std::string signal_name;
     std::string signal_path;
+    bool by_path = false; // the event names it by a path, such as bus.clk
     bool is_posedge = false;
     bool is_negedge = false;
 };
 
-static std::string eventSignalPath(const slang::ast::Expression& expr) {
+std::string eventSignalPath(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
-    if (expr.kind == EK::NamedValue)
-        return expr.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath();
-    if (expr.kind == EK::HierarchicalValue)
-        return expr.as<slang::ast::HierarchicalValueExpression>().symbol.getHierarchicalPath();
+    if (const auto* inside = modportValue(expr))
+        return eventSignalPath(*inside);
+    if (const auto* signal = namedSignal(expr))
+        return signal->getHierarchicalPath();
     if (expr.kind == EK::MemberAccess) {
         const auto& member = expr.as<slang::ast::MemberAccessExpression>();
         const auto base = eventSignalPath(member.value());
@@ -111,28 +116,44 @@ static std::string dynamicWriterPath(const slang::ast::Expression& target) {
     return visible && !address.empty() ? base + "[" + address + "]" : std::string{};
 }
 
+// Whether `target` is a field of a struct or a part of one.
+static bool inField(const slang::ast::Expression& target) {
+    using EK = slang::ast::ExpressionKind;
+    const bool select = target.kind == EK::ElementSelect || target.kind == EK::RangeSelect;
+    return select ? inField(selectedBase(target)) : target.kind == EK::MemberAccess;
+}
+
 // Parse a single SignalEventControl into EventInfo
-static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
+static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& event, const slang::ast::Scope& scope) {
+    using slang::ast::EdgeKind;
     EventInfo info;
-    info.signal_name = extractSignalName(sec.expr);
-    info.signal_path = eventSignalPath(sec.expr);
-    info.is_posedge = (sec.edge == slang::ast::EdgeKind::PosEdge);
-    info.is_negedge = (sec.edge == slang::ast::EdgeKind::NegEdge);
+    bool inverted = false;
+    const auto& sec = clock_detail::clockEvent(event);
+    const auto& signal = clock_detail::eventSignal(sec.expr, inverted);
+    info.signal = &signal;
+    info.signal_path = eventSignalPath(signal);
+    info.by_path = namedByPath(signal) || clock_detail::isOutside(signal, scope);
+    info.signal_name =
+        info.by_path ? info.signal_path.substr(info.signal_path.rfind('.') + 1) : extractSignalName(signal);
+    if (info.signal_path.empty())
+        info.signal_path = clock_detail::eventLogic(signal, scope);
+    info.is_posedge = sec.edge == (inverted ? EdgeKind::NegEdge : EdgeKind::PosEdge);
+    info.is_negedge = sec.edge == (inverted ? EdgeKind::PosEdge : EdgeKind::NegEdge);
     return info;
 }
 
 // Extract all signal events from a TimingControl (handles both single event and event list)
-static std::vector<EventInfo> extractEvents(const slang::ast::TimingControl& timing) {
+static std::vector<EventInfo> extractEvents(const slang::ast::TimingControl& timing, const slang::ast::Scope& scope) {
     std::vector<EventInfo> events;
 
     if (timing.kind == slang::ast::TimingControlKind::SignalEvent) {
-        events.push_back(parseSignalEvent(timing.as<slang::ast::SignalEventControl>()));
+        events.push_back(parseSignalEvent(timing.as<slang::ast::SignalEventControl>(), scope));
     }
     else if (timing.kind == slang::ast::TimingControlKind::EventList) {
         auto& list = timing.as<slang::ast::EventListControl>();
         for (auto* ev : list.events) {
             if (ev && ev->kind == slang::ast::TimingControlKind::SignalEvent) {
-                events.push_back(parseSignalEvent(ev->as<slang::ast::SignalEventControl>()));
+                events.push_back(parseSignalEvent(ev->as<slang::ast::SignalEventControl>(), scope));
             }
         }
     }
@@ -146,11 +167,12 @@ struct SensitivityInfo {
     Edge clock_edge = Edge::Posedge;
     std::string reset_name;
     std::string reset_path;
+    bool reset_by_path = false; // EventInfo::by_path
     bool reset_is_async = false;
     ResetSignal::Polarity reset_polarity = ResetSignal::Polarity::ActiveLow;
 };
 
-static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
+static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events, const slang::ast::Statement& body,
                                       bool* multi_clock_error = nullptr) {
     SensitivityInfo info;
 
@@ -181,29 +203,41 @@ static SensitivityInfo classifyEvents(const std::vector<EventInfo>& events,
         else if (looks_like_reset && !looks_like_clock) {
             info.reset_name = ev.signal_name;
             info.reset_path = ev.signal_path;
+            info.reset_by_path = ev.by_path;
             info.reset_is_async = true; // in sensitivity list = async reset
             info.reset_polarity = ev.is_negedge ?
                 ResetSignal::Polarity::ActiveLow : ResetSignal::Polarity::ActiveHigh;
         }
     }
 
-    // Fallback: if no clock found by name, use the first posedge signal
-    if (info.clock_name.empty()) {
-        for (auto& ev : events) {
-            if (ev.is_posedge && !ClockTreeAnalyzer::isResetName(ev.signal_name)) {
-                info.clock_name = ev.signal_name;
-                info.clock_path = ev.signal_path;
-                info.clock_edge = Edge::Posedge;
-                break;
-            }
-        }
-    }
-
-    // Fallback: if still no clock, use first event
+    // Fallback: if no clock found by name, use the first event that is no reset, a posedge if there is one.
+    // An `if` that tests a reset without a reset name loads constants, and none tests the clock.
     if (info.clock_name.empty() && !events.empty()) {
-        info.clock_name = events[0].signal_name;
-        info.clock_path = events[0].signal_path;
-        info.clock_edge = events[0].is_posedge ? Edge::Posedge : Edge::Negedge;
+        std::vector<std::string> tested;
+        auto isConstant = [](const slang::ast::Statement* branch) {
+            std::vector<AssignInfo> writes;
+            if (branch)
+                collectAssignments(*branch, writes);
+            return branch && std::ranges::all_of(writes, [](const auto& write) { return write.rhs_signals.empty(); });
+        };
+        body.visit(slang::ast::makeVisitor([&](auto& self, const slang::ast::ConditionalStatement& branch) {
+            if (isConstant(&branch.ifTrue) || isConstant(branch.ifFalse))
+                for (const auto& condition : branch.conditions)
+                    std::ranges::move(clock_detail::expressionDependencies(*condition.expr),
+                                      std::back_inserter(tested));
+            self.visitDefault(branch);
+        }));
+        const auto& clock = *std::ranges::min_element(events, {}, [&](const EventInfo& ev) {
+            const auto reads = clock_detail::expressionDependencies(*ev.signal);
+            const bool reset =
+                ClockTreeAnalyzer::isResetName(ev.signal_name) || std::ranges::all_of(reads, [&](const auto& path) {
+                    return std::ranges::find(tested, path) != tested.end();
+                });
+            return 2 * reset + !ev.is_posedge;
+        });
+        info.clock_name = clock.signal_name;
+        info.clock_path = clock.signal_path;
+        info.clock_edge = clock.is_posedge ? Edge::Posedge : Edge::Negedge;
     }
 
     return info;
@@ -247,29 +281,30 @@ static BitIntervals subtractBits(const BitIntervals& bits, const BitIntervals& r
     return left;
 }
 
-static bool coversAllBits(const BitIntervals& bits, int64_t width) {
-    return std::any_of(bits.begin(), bits.end(),
-                       [width](const auto& interval) { return interval.first <= 0 && interval.second >= width; });
-}
-
 // The bits a write to `target` sets, when it writes the whole variable (any
 // width) or a constant part of it; empty for a dynamic index. `eval` holds
 // the variables of the loops around the write.
 static BitIntervals targetBits(const slang::ast::Expression& target, slang::ast::EvalContext& eval) {
-    if (target.kind == slang::ast::ExpressionKind::NamedValue ||
-        target.kind == slang::ast::ExpressionKind::MemberAccess)
+    if (namedSignal(target) || target.kind == slang::ast::ExpressionKind::MemberAccess)
         return {{0, kAllBits}};
     if (const auto span = constantBitSpan(target, &eval))
         return {{span->lsb, span->lsb + span->width}};
     return {};
 }
 
+// FFNode::load_condition_reads and load_condition_bits, of one write.
+struct ConditionReads {
+    std::vector<std::string> paths;
+    std::vector<BitsRead> bits;
+    void add(const slang::ast::Expression& condition);
+};
+
 // What controls a write: the signals its if/case conditions read, by name
 // (FFNode::capture_conditions) and by declared path, and the terms the
 // conditions whose true branch holds it imply (FFNode::load_gates).
 struct WriteControls {
     std::vector<std::string> guards;
-    std::vector<std::string> reads;
+    ConditionReads reads;
     std::vector<LoadGate> gates;
 };
 
@@ -279,11 +314,10 @@ struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
-    std::vector<std::string> condition_reads; // WriteControls::reads, plus a hold select
-    std::vector<LoadGate> gates;              // WriteControls::gates, plus a hold select's terms
-    bool hold = false;                        // `q <= q`: not a load
+    ConditionReads condition_reads; // WriteControls::reads, plus a hold select
+    std::vector<LoadGate> gates;    // WriteControls::gates, plus a hold select's terms
+    bool hold = false;              // `q <= q`: not a load
     std::string declared_path;
-    int lhs_width = 0;
 };
 
 static const slang::ast::Expression& withoutConversions(const slang::ast::Expression& expr) {
@@ -295,27 +329,50 @@ static const slang::ast::Expression& withoutConversions(const slang::ast::Expres
 
 // Declared paths of the run-time signals `expr` reads.
 static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std::string>& paths) {
-    auto add = [&paths](const slang::ast::ValueExpressionBase& named) {
+    auto add = [&paths](const slang::ast::ValueExpressionBase& named, const std::string& select) {
+        if (const auto* inside = modportValue(named))
+            return collectReadPaths(*inside, paths);
         const auto kind = named.symbol.kind;
         if (kind == slang::ast::SymbolKind::Parameter || kind == slang::ast::SymbolKind::TypeParameter ||
             kind == slang::ast::SymbolKind::EnumValue)
             return;
-        auto path = named.symbol.getHierarchicalPath();
+        auto path = canonicalSignal(named.symbol).getHierarchicalPath() + select;
         if (std::find(paths.begin(), paths.end(), path) == paths.end())
             paths.push_back(std::move(path));
     };
-    expr.visit(
-        slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& named) { add(named); },
-                                [&](auto&, const slang::ast::HierarchicalValueExpression& named) { add(named); }));
+    expr.visit(slang::ast::makeVisitor(
+        [&](auto& visitor, const slang::ast::ElementSelectExpression& select) {
+            const auto* named = select.value().as_if<slang::ast::ValueExpressionBase>();
+            if (const auto index = named ? selectedIndices(select, *named) : std::nullopt)
+                add(*named, "[" + std::to_string(index->left) + "]");
+            else
+                visitor.visitDefault(select);
+        },
+        [&](auto& visitor, const slang::ast::CallExpression& call) {
+            for (const auto& read : subroutineReads(call)) {
+                const FixedIndices fixed(read.fixed);
+                collectReadPaths(*read.expr, paths);
+            }
+            visitor.visitDefault(call);
+        },
+        [&](auto&, const slang::ast::ValueExpressionBase& named) { add(named, ""); }));
+}
+
+void ConditionReads::add(const slang::ast::Expression& condition) {
+    collectReadPaths(condition, paths);
+    for (const auto& read : bitsRead(condition))
+        if (std::ranges::find(bits, read) == bits.end())
+            bits.push_back(read);
 }
 
 // The terms a true condition implies (LoadGate): the condition itself when
-// it is a signal, each side of `&&` / `&`, and `a != b` / `a ^ b` of two
-// signals.
+// it is a signal or a bit of one, each side of `&&` / `&`, and `a != b` /
+// `a ^ b` of two such signals.
 static void collectLoadGates(const slang::ast::Expression& cond, std::vector<LoadGate>& gates) {
     using EK = slang::ast::ExpressionKind;
     const auto& e = withoutConversions(cond);
-    if (e.kind == EK::NamedValue || e.kind == EK::HierarchicalValue || e.kind == EK::MemberAccess) {
+    if (e.kind == EK::NamedValue || e.kind == EK::HierarchicalValue || e.kind == EK::MemberAccess ||
+        e.kind == EK::ElementSelect) {
         if (auto path = eventSignalPath(e); !path.empty())
             gates.push_back({std::move(path), {}});
         return;
@@ -341,6 +398,55 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     });
 }
 
+// Collect the assignments that an expression makes
+static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<FFAssignInfo>& assign_infos,
+                                const WriteControls& controls) {
+    for (const auto* made : assignmentsIn(expr)) {
+        // LHS shape handling (NamedValue / paired Concatenation
+        // / fallback broadcast) is shared with collectAssignments
+        // in ast_utils.cpp -- both consumers need positional
+        // bit-aware matching for the ZipCPU 2-FF concat idiom.
+        const auto& assignment = *made;
+        const auto& lhs = assignment.left();
+        const bool directMember = (lhs.kind == slang::ast::ExpressionKind::MemberAccess ||
+                                   lhs.kind == slang::ast::ExpressionKind::HierarchicalValue) &&
+                                  lhs.type && lhs.type->isFixedSize();
+        const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
+        // `q <= q` holds; `q <= c ? a : q` loads `a` only when `c` holds, and `a` can hold in the same way.
+        const auto* target = namedSignal(withoutConversions(lhs));
+        auto isTarget = [target](const slang::ast::Expression& expr) {
+            return target && namedSignal(withoutConversions(expr)) == target;
+        };
+        const auto* value = &withoutConversions(assignment.right());
+        const bool hold = isTarget(*value);
+        auto reads = controls.reads;
+        auto gates = controls.gates;
+        while (const auto* select = value->as_if<slang::ast::ConditionalExpression>()) {
+            const bool gate = isTarget(select->right());
+            if (select->conditions.size() != 1 || select->conditions[0].pattern || !(gate || isTarget(select->left())))
+                break;
+            const auto& condition = *select->conditions[0].expr;
+            reads.add(condition);
+            if (gate)
+                collectLoadGates(condition, gates);
+            value = &withoutConversions(gate ? select->left() : select->right());
+        }
+        splitAssignmentTargets(assignment, [&](std::string lhs_name, std::vector<std::string> rhs_signals,
+                                               const slang::ast::Expression& leaf, const slang::ast::Expression*) {
+            FFAssignInfo info;
+            info.target = &leaf;
+            info.lhs_name = std::move(lhs_name);
+            info.rhs_signals = std::move(rhs_signals);
+            info.guard_signals = controls.guards;
+            info.condition_reads = reads;
+            info.gates = gates;
+            info.hold = hold;
+            info.declared_path = memberPath;
+            assign_infos.push_back(std::move(info));
+        });
+    }
+}
+
 // Collect the assignments of a statement (the FF registers) with fanin info
 static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<FFAssignInfo>& assign_infos,
                                 const WriteControls& controls) {
@@ -348,55 +454,8 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
             auto& expr = exprStmt.expr;
-            if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-                // LHS shape handling (NamedValue / paired Concatenation
-                // / fallback broadcast) is shared with collectAssignments
-                // in ast_utils.cpp -- both consumers need positional
-                // bit-aware matching for the ZipCPU 2-FF concat idiom.
-                const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
-                const auto& lhs = assignment.left();
-                const bool directMember =
-                    lhs.kind == slang::ast::ExpressionKind::MemberAccess && lhs.type && lhs.type->isIntegral();
-                const std::string memberPath = directMember ? eventSignalPath(lhs) : std::string{};
-                const int memberWidth = directMember ? static_cast<int>(lhs.type->getBitWidth()) : 0;
-                // `q <= q` holds; `q <= c ? a : q` loads `a` only when `c` holds.
-                const auto& target = withoutConversions(lhs);
-                auto isTarget = [&target](const slang::ast::Expression& expr) {
-                    const auto& e = withoutConversions(expr);
-                    return target.kind == slang::ast::ExpressionKind::NamedValue &&
-                           e.kind == slang::ast::ExpressionKind::NamedValue &&
-                           &e.as<slang::ast::NamedValueExpression>().symbol ==
-                               &target.as<slang::ast::NamedValueExpression>().symbol;
-                };
-                const auto& rhs = withoutConversions(assignment.right());
-                const bool hold = isTarget(rhs);
-                auto reads = controls.reads;
-                auto gates = controls.gates;
-                if (rhs.kind == slang::ast::ExpressionKind::ConditionalOp) {
-                    const auto& select = rhs.as<slang::ast::ConditionalExpression>();
-                    if (select.conditions.size() == 1 && !select.conditions[0].pattern &&
-                        (isTarget(select.left()) || isTarget(select.right()))) {
-                        collectReadPaths(*select.conditions[0].expr, reads);
-                        if (isTarget(select.right()))
-                            collectLoadGates(*select.conditions[0].expr, gates);
-                    }
-                }
-                splitAssignmentTargets(assignment,
-                                       [&](std::string lhs_name, std::vector<std::string> rhs_signals,
-                                           const slang::ast::Expression& leaf, const slang::ast::Expression*) {
-                                           FFAssignInfo info;
-                                           info.target = &leaf;
-                                           info.lhs_name = std::move(lhs_name);
-                                           info.rhs_signals = std::move(rhs_signals);
-                                           info.guard_signals = controls.guards;
-                                           info.condition_reads = reads;
-                                           info.gates = gates;
-                                           info.hold = hold;
-                                           info.declared_path = memberPath;
-                                           info.lhs_width = memberWidth;
-                                           assign_infos.push_back(std::move(info));
-                                       });
-            } else if (expr.kind == slang::ast::ExpressionKind::Call) {
+            collectAssignedVars(expr, assign_infos, controls);
+            if (expr.kind == slang::ast::ExpressionKind::Call) {
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression&, std::string lhs_name,
                                      std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
@@ -412,7 +471,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                                      // The task body's own conditions on this output.
                                      for (const auto* guard : guards) {
                                          collectReferencedSignals(*guard, info.guard_signals);
-                                         collectReadPaths(*guard, info.condition_reads);
+                                         info.condition_reads.add(*guard);
                                      }
                                      assign_infos.push_back(std::move(info));
                                  });
@@ -445,8 +504,9 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
             }
             auto branch = controls;
             for (const auto& condition : cond.conditions) {
+                collectAssignedVars(*condition.expr, assign_infos, controls);
                 collectReferencedSignals(*condition.expr, branch.guards);
-                collectReadPaths(*condition.expr, branch.reads);
+                branch.reads.add(*condition.expr);
             }
             auto taken = branch;
             if (cond.conditions.size() == 1 && !cond.conditions[0].pattern)
@@ -458,14 +518,15 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         }
         case slang::ast::StatementKind::Case: {
             const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
+            collectAssignedVars(caseStmt.expr, assign_infos, controls);
             auto items = controls;
             collectReferencedSignals(caseStmt.expr, items.guards);
-            collectReadPaths(caseStmt.expr, items.reads);
+            items.reads.add(caseStmt.expr);
             for (const auto& item : caseStmt.items)
                 for (const auto* expr : item.expressions)
                     if (expr) {
                         collectReferencedSignals(*expr, items.guards);
-                        collectReadPaths(*expr, items.reads);
+                        items.reads.add(*expr);
                     }
             for (const auto& item : caseStmt.items)
                 collectAssignedVars(*item.stmt, assign_infos, items);
@@ -473,13 +534,10 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                 collectAssignedVars(*caseStmt.defaultCase, assign_infos, items);
             break;
         }
-        case slang::ast::StatementKind::ForLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForLoopStatement>().body, assign_infos, controls);
+        default:
+            if (const auto* body = loopBody(stmt))
+                collectAssignedVars(*body, assign_infos, controls);
             break;
-        case slang::ast::StatementKind::ForeachLoop:
-            collectAssignedVars(stmt.as<slang::ast::ForeachLoopStatement>().body, assign_infos, controls);
-            break;
-        default: break;
     }
 }
 
@@ -636,6 +694,10 @@ public:
             addRoot(assign.left());
         visitDefault(assign);
     }
+    void handle(const slang::ast::SimpleAssignmentPatternExpression& pattern) {
+        if (!pattern.isLValue) // else the assignment around it says how its elements are written
+            visitDefault(pattern);
+    }
     void handle(const slang::ast::UnaryExpression& unary) {
         using UO = slang::ast::UnaryOperator;
         if (unary.op == UO::Preincrement || unary.op == UO::Predecrement || unary.op == UO::Postincrement ||
@@ -650,7 +712,7 @@ private:
         switch (lhs.kind) {
         case EK::NamedValue:
         case EK::HierarchicalValue:
-            roots.push_back(lhs.as<slang::ast::ValueExpressionBase>().symbol.getHierarchicalPath());
+            roots.push_back(namedSignal(lhs)->getHierarchicalPath());
             break;
         case EK::ElementSelect:
             addRoot(lhs.as<slang::ast::ElementSelectExpression>().value());
@@ -664,12 +726,10 @@ private:
         case EK::Conversion:
             addRoot(lhs.as<slang::ast::ConversionExpression>().operand());
             break;
-        case EK::Concatenation:
-            for (const auto* operand : lhs.as<slang::ast::ConcatenationExpression>().operands())
-                if (operand)
-                    addRoot(*operand);
-            break;
         default:
+            for (const auto* part : targetList(lhs).parts)
+                if (part)
+                    addRoot(*part);
             break;
         }
     }
@@ -802,9 +862,9 @@ private:
             visitDefault(call);
             writing_ -= outputs;
         }
-        void handle(const slang::ast::NamedValueExpression& named) {
+        void handle(const slang::ast::ValueExpressionBase& named) {
             if (writing_)
-                written.insert(named.symbol.name);
+                written.insert(namedSignal(named)->name);
         }
         void handle(const slang::ast::ReturnStatement&) { any = true; }
         void handle(const slang::ast::DisableStatement&) { any = true; }
@@ -825,7 +885,7 @@ public:
     explicit OpaqueEffect(std::string_view root) : root_(root) {}
     bool found = false;
 
-    void handle(const slang::ast::NamedValueExpression& named) { found |= named.symbol.name == root_; }
+    void handle(const slang::ast::ValueExpressionBase& named) { found |= namedSignal(named)->name == root_; }
     void handle(const slang::ast::CallExpression& call) {
         found |= !call.isSystemCall();
         visitDefault(call);
@@ -851,10 +911,16 @@ private:
 // stateable()).
 class CaptureWalk {
 public:
-    CaptureWalk(const std::string& var, const AsyncReset* reset, const std::vector<std::string>& unstated,
-                StatementWrites& writes, const slang::ast::Symbol& block)
-        : var_(var), root_(var_.substr(0, var_.find('.'))), reset_(reset), unstated_(unstated), writes_(writes),
-          eval_(block) {
+    // `loaded` gets the bits of the variable, as writtenBits() counts them, that the flop loads on some pass.
+    CaptureWalk(const std::string& var, const slang::ast::Expression& target, bool whole, const AsyncReset* reset,
+                const std::vector<std::string>& unstated, StatementWrites& writes, const slang::ast::Symbol& block,
+                BitIntervals* loaded = nullptr)
+        : var_(var), root_(var_.substr(0, var_.find_first_of(".["))), member_(root_ != var_), whole_(whole),
+          reset_(reset), unstated_(unstated), writes_(writes), eval_(block), loaded_(loaded) {
+        if (const auto* signal = namedByPath(target) ? targetSignal(target) : nullptr) {
+            root_ = signal->name;
+            member_ = var_ != signal->getHierarchicalPath();
+        }
         eval_.pushEmptyFrame();
     }
 
@@ -881,9 +947,10 @@ private:
             return true;
         case SK::ExpressionStatement: {
             const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
-            if (expr.kind != slang::ast::ExpressionKind::Assignment)
+            const auto writes = assignmentsIn(expr);
+            if (writes.size() != 1 || expr.kind != slang::ast::ExpressionKind::Assignment)
                 return opaque(stmt);
-            assign(expr.as<slang::ast::AssignmentExpression>(), passes);
+            assign(*writes.front(), passes);
             return true;
         }
         case SK::Timed:
@@ -932,7 +999,16 @@ private:
                     assignMember(target, rhs ? *rhs : assignment.right(), assignment.isCompound(), passes);
                 return;
             }
-            const auto bits = targetBits(target, eval_);
+            if (loaded_ && !rhs_signals.empty()) {
+                std::vector<FixedIndex> fixed;
+                for (const auto* index : indicesOf(target))
+                    if (const auto value = index->eval(eval_); value.isInteger())
+                        fixed.emplace_back(index, value.integer().as<int32_t>().value_or(-1));
+                const FixedIndices scope(fixed);
+                if (const auto row = writtenBits(target))
+                    *loaded_ = uniteBits(std::move(*loaded_), {*row});
+            }
+            const auto bits = whole_ ? BitIntervals{{0, kAllBits}} : targetBits(target, eval_);
             if (bits.empty()) {
                 for (auto& pass : passes)
                     writeAnyBit(pass.bits);
@@ -942,7 +1018,7 @@ private:
             BitIntervals PassBits::* kind = &PassBits::computed;
             const bool readsItself = std::find(rhs_signals.begin(), rhs_signals.end(), var_) != rhs_signals.end();
             if (!assignment.isCompound() && !readsItself) {
-                if (rhs && copiesUnchanged(target, *rhs, &eval_))
+                if (rhs && (whole_ ? isPlainCopy(*rhs, &eval_) : copiesUnchanged(target, *rhs, &eval_)))
                     kind = &PassBits::copied;
                 else if ((rhs ? *rhs : assignment.right()).eval(eval_))
                     kind = &PassBits::constant;
@@ -960,7 +1036,7 @@ private:
     // member flop) may have changed any bit.
     void assignMember(const slang::ast::Expression& target, const slang::ast::Expression& value, bool compound,
                       std::vector<CapturePass>& passes) {
-        const auto bits = var_.find('.') == std::string::npos ? memberBits(target) : BitIntervals{};
+        const auto bits = member_ ? BitIntervals{} : memberBits(target);
         if (bits.empty()) {
             for (auto& pass : passes)
                 writeAnyBit(pass.bits);
@@ -977,6 +1053,7 @@ private:
         using EK = slang::ast::ExpressionKind;
         switch (target.kind) {
         case EK::NamedValue:
+        case EK::HierarchicalValue:
             if (!target.type || !target.type->isIntegral())
                 return {};
             return {{0, static_cast<int64_t>(target.type->getBitWidth())}};
@@ -1111,6 +1188,35 @@ private:
         return true;
     }
 
+    // Whether one item of a case always matches: a promise, or one for each value of a narrow selector.
+    bool isFull(const slang::ast::CaseStatement& stmt) {
+        using Check = slang::ast::UniquePriorityCheck;
+        using Condition = slang::ast::CaseStatementCondition;
+        if (!stmt.defaultCase && (stmt.check == Check::Unique || stmt.check == Check::Priority))
+            return true;
+        const auto& selector = *stmt.expr.unwrapImplicitConversions().type;
+        const auto& type = *stmt.expr.type;
+        const auto bits = selector.getBitWidth();
+        if (!selector.isIntegral() || !type.isIntegral() || bits > 8 || stmt.condition == Condition::Inside)
+            return false;
+        std::vector<slang::ConstantValue> values;
+        for (const auto& item : stmt.items)
+            for (const auto* expr : item.expressions)
+                if (auto value = expr->eval(eval_); value.isInteger())
+                    values.push_back(std::move(value));
+        auto matches = [&](const slang::SVInt& number, const slang::SVInt& item) {
+            return stmt.condition == Condition::Normal          ? exactlyEqual(number, item)
+                   : stmt.condition == Condition::WildcardJustZ ? caseZWildcardEqual(number, item)
+                                                                : caseXWildcardEqual(number, item);
+        };
+        for (uint64_t n = 0; n >> bits == 0; ++n) {
+            const auto number = slang::SVInt(bits, n, type.isSigned()).resize(type.getBitWidth());
+            if (std::ranges::none_of(values, [&](const auto& value) { return matches(number, value.integer()); }))
+                return false;
+        }
+        return true;
+    }
+
     // A case statement: each item that may change the flop, then the
     // default or, without one, the pass on which no item matches and nothing
     // is written. The items that cannot change the flop leave it as it is:
@@ -1120,7 +1226,7 @@ private:
             return !taken || walk(*taken, passes);
         const auto changing = writes_.changing(stmt, root_);
         const bool defaultChanges = stmt.defaultCase && writes_.mayChange(*stmt.defaultCase, root_);
-        const bool holds = changing.size() < stmt.items.size() || !defaultChanges;
+        const bool holds = changing.size() < stmt.items.size() || !(defaultChanges || isFull(stmt));
         std::vector<CapturePass> out;
         for (const auto& pass : passes) {
             std::vector<std::vector<CapturePass>> branches;
@@ -1237,11 +1343,14 @@ private:
     }
 
     const std::string& var_;
-    std::string root_;
+    std::string root_; // the name of its variable
+    bool member_;      // whether it is a member of that variable
+    bool whole_;       // whether each write by its name sets all of it
     const AsyncReset* reset_;
     const std::vector<std::string>& unstated_;
     StatementWrites& writes_;
     slang::ast::EvalContext eval_;
+    BitIntervals* loaded_;
     size_t steps_ = 0;
 };
 
@@ -1252,22 +1361,32 @@ struct CaptureShape {
     std::vector<std::vector<SignalLevel>> copy_conditions; // FFNode::copy_conditions; empty unless plain
 };
 
-static CaptureShape captureShape(const slang::ast::Statement& body, const std::string& var, int64_t width,
+static CaptureShape captureShape(const slang::ast::Statement& body, const std::string& var,
+                                 const slang::ast::Expression& target, int64_t width, bool whole,
                                  const AsyncReset* reset, const slang::ast::Symbol& block,
                                  const std::vector<std::string>& unstated, StatementWrites& writes) {
     CaptureShape shape;
-    const auto passes = CaptureWalk(var, reset, unstated, writes, block).run(body);
+    const auto passes = CaptureWalk(var, target, whole, reset, unstated, writes, block).run(body);
     if (!passes)
         return shape;
     shape.every_clock = shape.plain = true;
+    // A flop of `width` bits can lie anywhere in the variable that the block writes a part of.
+    BitIntervals all;
+    int64_t written = 0;
+    for (const auto& pass : *passes)
+        all = uniteBits(uniteBits(uniteBits(std::move(all), pass.bits.copied), pass.bits.constant), pass.bits.computed);
+    for (const auto& [low, high] : all)
+        written += high - low;
+    if (written != width)
+        all = {{0, width}};
     BitIntervals everCopied;
     bool everyEdge = false;
     for (const auto& pass : *passes) {
         const auto values = uniteBits(pass.bits.copied, pass.bits.constant);
-        shape.every_clock &= coversAllBits(uniteBits(values, pass.bits.computed), width);
-        shape.plain &= coversAllBits(values, width);
+        shape.every_clock &= subtractBits(all, uniteBits(values, pass.bits.computed)).empty();
+        shape.plain &= subtractBits(all, values).empty();
         everCopied = uniteBits(std::move(everCopied), pass.bits.copied);
-        if (!coversAllBits(pass.bits.copied, width))
+        if (!subtractBits(all, pass.bits.copied).empty())
             continue;
         // A pass that copies every bit: the levels that select it, when
         // every decision on the way can be stated.
@@ -1282,7 +1401,7 @@ static CaptureShape captureShape(const slang::ast::Statement& body, const std::s
         everyEdge |= levels.empty();
         shape.copy_conditions.push_back(std::move(levels));
     }
-    shape.plain &= coversAllBits(everCopied, width);
+    shape.plain &= subtractBits(all, everCopied).empty();
     if (!shape.plain)
         shape.copy_conditions.clear();
     else if (everyEdge)
@@ -1304,30 +1423,43 @@ struct RegisterReads {
 // connections of child instances count; the children's bodies do not.
 class ShiftRegisterReads : public slang::ast::ASTVisitor<ShiftRegisterReads, true, true> {
 public:
-    explicit ShiftRegisterReads(const slang::ast::ValueSymbol& reg) : reg_(reg) {}
+    using Blocks = std::map<const slang::ast::ProceduralBlockSymbol*, std::set<int64_t>>;
+    /// Skips the statements of the `modelled` blocks.
+    explicit ShiftRegisterReads(const slang::ast::ValueSymbol& reg, bool lanes = false,
+                                const Blocks* modelled = nullptr)
+        : reg_(reg), lanes_(lanes), modelled_(modelled) {}
 
     RegisterReads own;
     RegisterReads other;
-    bool shift_shaped = true; // every own write is a constant, a plain copy, or a concat of copies and slices
+    // The element that each element takes, or none for a value from elsewhere.
+    std::map<int64_t, std::optional<int64_t>> taken;
+    bool shift_shaped = true; // every own write is a constant or gives each element one such value
+    // A write acts at once, or sets other registers too. Then the syntax does not tell which stage a
+    // register takes: `s = {s[0], d}; q <= s[1];` copies the first one.
+    bool ordered = false;
 
+    void handle(const slang::ast::ProceduralBlockSymbol& block) {
+        using BK = slang::ast::ProceduralBlockKind;
+        if (modelled_ && modelled_->contains(&block)) {
+            if (const auto* timed = block.getBody().as_if<slang::ast::TimedStatement>())
+                timed->visitExprs(*this);
+            return;
+        }
+        const bool outer =
+            std::exchange(runs_once_, block.procedureKind == BK::Initial || block.procedureKind == BK::Final);
+        visitDefault(block);
+        runs_once_ = outer;
+    }
     void handle(const slang::ast::AssignmentExpression& assign) {
         if (!writes(assign.left())) {
             visitDefault(assign);
             return;
         }
+        ordered |= !runs_once_ && (!assign.isNonBlocking() || !writesOnly(assign.left()));
         const auto& rhs = assign.right().unwrapImplicitConversions();
         std::vector<std::string> signals;
         collectReferencedSignals(rhs, signals);
-        if (!signals.empty() && reg_.getType().isStruct()) {
-            shift_shaped &= isFieldShift(assign.left(), rhs);
-        } else if (!signals.empty() && !isShiftOperand(rhs)) {
-            if (rhs.kind != slang::ast::ExpressionKind::Concatenation) {
-                shift_shaped = false;
-            } else {
-                for (const auto* operand : rhs.as<slang::ast::ConcatenationExpression>().operands())
-                    shift_shaped &= operand && isShiftOperand(*operand);
-            }
-        }
+        shift_shaped &= signals.empty() || recordTaken(assign.left(), rhs);
         current_ = &own;
         rhs.visit(*this);
         current_ = &other;
@@ -1340,7 +1472,7 @@ public:
             visitDefault(member);
     }
     void handle(const slang::ast::ElementSelectExpression& select) {
-        if (!isRegister(select.value())) {
+        if (!holdsStages(select.value())) {
             visitDefault(select);
             return;
         }
@@ -1351,34 +1483,46 @@ public:
         else
             current_->whole = true;
         select.selector().visit(*this);
+        visitLane(select.value());
     }
     void handle(const slang::ast::RangeSelectExpression& select) {
-        if (!isRegister(select.value())) {
+        if (!holdsStages(select.value())) {
             visitDefault(select);
             return;
         }
-        const auto* left = select.left().getConstant();
-        const auto* right = select.right().getConstant();
-        const auto l = left && *left && left->isInteger() ? left->integer().as<int64_t>() : std::nullopt;
-        const auto r = right && *right && right->isInteger() ? right->integer().as<int64_t>() : std::nullopt;
-        if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple || !l || !r) {
+        visitLane(select.value());
+        const auto part = selectedIndices(select, select.value());
+        if (!part) {
             current_->whole = true;
             return;
         }
-        for (auto b = std::min(*l, *r); b <= std::max(*l, *r); ++b)
-            current_->bits.insert(b);
+        for (int64_t i = part->lower(); i <= part->upper(); ++i)
+            current_->bits.insert(i);
     }
-    void handle(const slang::ast::NamedValueExpression& named) {
-        if (&named.symbol == &reg_)
+    // The loop only takes the bounds of the array that it names.
+    void handle(const slang::ast::ForeachLoopStatement& loop) { loop.body.visit(*this); }
+    // An assertion is no hardware that takes a stage.
+    void handle(const slang::ast::ImmediateAssertionStatement&) {}
+    void handle(const slang::ast::ConcurrentAssertionStatement&) {}
+    void handle(const slang::ast::ValueExpressionBase& named) { // also by a path, as in g_sync.q or bus.q
+        if (const auto* value = modportValue(named))
+            value->visit(*this);
+        else if (isRegister(named))
             current_->whole = true;
     }
     void handle(const slang::ast::InstanceSymbol& inst) { inst.visitExprs(*this); }
     // A register that is itself a port is read outside this module, where
-    // this scan cannot see which bits are used.
+    // this scan cannot see which bits are used. A port expression names them.
     void handle(const slang::ast::PortSymbol& port) {
-        if (port.internalSymbol == &reg_)
+        if (const auto* parts = port.getInternalExpr())
+            parts->visit(*this);
+        else if (port.internalSymbol == &reg_)
             other.whole = true;
         visitDefault(port);
+    }
+    void handle(const slang::ast::MultiPortSymbol& port) {
+        for (const auto* part : port.ports)
+            part->visit(*this);
     }
     void handle(const slang::ast::GenerateBlockSymbol& block) {
         if (!block.isUninstantiated)
@@ -1386,44 +1530,80 @@ public:
     }
 
 private:
-    bool isRegister(const slang::ast::Expression& expr) const {
-        return expr.kind == slang::ast::ExpressionKind::NamedValue &&
-               &expr.as<slang::ast::NamedValueExpression>().symbol == &reg_;
+    bool isRegister(const slang::ast::Expression& expr) const { return namedSignal(expr) == &reg_; }
+    // Whether the elements of `expr` are the stages: the register, or one of its lanes.
+    bool holdsStages(const slang::ast::Expression& expr) const {
+        const auto* lane = expr.as_if<slang::ast::ElementSelectExpression>();
+        return lanes_ ? lane && isRegister(lane->value()) : isRegister(expr);
     }
-    // Counting distinct reads alone would accept a feedback loop in
-    // the middle of the struct. Require consecutive one-bit field copies.
-    bool isFieldShift(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs) const {
+    void visitLane(const slang::ast::Expression& stages) {
+        if (const auto* lane = stages.as_if<slang::ast::ElementSelectExpression>())
+            lane->selector().visit(*this);
+    }
+    // The elements that `expr` names, the least significant one first. None unless it is the register
+    // or a constant part of it.
+    std::vector<int64_t> elements(const slang::ast::Expression& expr) const {
         using namespace slang::ast;
-        const auto* concat = rhs.as_if<ConcatenationExpression>();
-        if (!isRegister(lhs) || !concat || concat->operands().size() != lhs.type->getBitWidth())
-            return false;
-        const auto parts = concat->operands();
-        bool left = true, right = true;
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const auto& part = *parts[parts.size() - i - 1];
-            if (!isPlainCopy(part) || part.type->getBitWidth() != 1)
-                return false;
-            const auto* member = part.as_if<MemberAccessExpression>();
-            if (member && isRegister(member->value()) && member->member.kind == SymbolKind::Field) {
-                const auto bit = member->member.as<FieldSymbol>().bitOffset;
-                left &= bit + 1 == i;
-                right &= bit == i + 1;
-            } else {
-                left &= i == 0;
-                right &= i + 1 == parts.size();
-            }
+        const auto& type = reg_.getType();
+        if (!type.isIntegral() || !type.hasFixedRange())
+            return {};
+        std::optional<slang::ConstantRange> part;
+        if (const auto* element = expr.as_if<ElementSelectExpression>(); element && isRegister(element->value())) {
+            part = selectedIndices(expr, element->value());
+        } else if (const auto* slice = expr.as_if<RangeSelectExpression>(); slice && isRegister(slice->value())) {
+            part = selectedIndices(expr, slice->value());
+        } else if (const auto* member = expr.as_if<MemberAccessExpression>();
+                   member && isRegister(member->value()) && member->member.kind == SymbolKind::Field) {
+            const auto low = static_cast<int32_t>(member->member.as<FieldSymbol>().bitOffset);
+            part.emplace(low + static_cast<int32_t>(member->type->getBitWidth()) - 1, low);
+        } else if (isRegister(expr)) {
+            part = type.getFixedRange();
         }
-        return left || right;
+        std::vector<int64_t> found;
+        if (part)
+            for (int64_t i = part->right; found.size() < part->width(); i += part->left < part->right ? -1 : 1)
+                found.push_back(i);
+        return found;
+    }
+    // False for logic, a run-time index, or an element that takes different values.
+    bool recordTaken(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs) {
+        const auto written = elements(lhs);
+        if (written.empty())
+            return false;
+        const size_t width = reg_.getType().getBitWidth() / reg_.getType().getFixedRange().width();
+        std::vector<const slang::ast::Expression*> parts{&rhs};
+        if (const auto* concat = rhs.as_if<slang::ast::ConcatenationExpression>())
+            parts.assign(concat->operands().rbegin(), concat->operands().rend());
+        size_t at = 0; // in bits
+        for (const auto* part : parts) {
+            if (!part || !isShiftOperand(*part))
+                return false;
+            const auto own = elements(withoutConversions(*part));
+            const size_t end = at + part->type->getBitWidth();
+            if (end > written.size() * width ||
+                (own.empty() ? targetSignal(*part) == &reg_ : at % width || end - at != own.size() * width))
+                return false;
+            for (size_t i = at / width; i * width < end; ++i) {
+                const auto from = own.empty() ? std::nullopt : std::optional(own[i - at / width]);
+                if (const auto [it, added] = taken.try_emplace(written[i], from); !added && it->second != from)
+                    return false;
+            }
+            at = end;
+        }
+        return at == written.size() * width;
     }
     bool writes(const slang::ast::Expression& lhs) const {
         using EK = slang::ast::ExpressionKind;
         switch (lhs.kind) {
         case EK::NamedValue:
+        case EK::HierarchicalValue:
             return isRegister(lhs);
         case EK::ElementSelect:
             return writes(lhs.as<slang::ast::ElementSelectExpression>().value());
         case EK::RangeSelect:
             return writes(lhs.as<slang::ast::RangeSelectExpression>().value());
+        case EK::MemberAccess:
+            return writes(lhs.as<slang::ast::MemberAccessExpression>().value());
         case EK::Concatenation: {
             const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
             return std::any_of(operands.begin(), operands.end(),
@@ -1432,6 +1612,12 @@ private:
         default:
             return false;
         }
+    }
+    bool writesOnly(const slang::ast::Expression& lhs) const {
+        const auto* parts = lhs.as_if<slang::ast::ConcatenationExpression>();
+        return parts
+                   ? std::ranges::all_of(parts->operands(), [&](const auto* part) { return part && writesOnly(*part); })
+                   : writes(lhs);
     }
     // A plain copy, or a constant slice of a plain value (`q[N-2:0]`).
     static bool isShiftOperand(const slang::ast::Expression& expr) {
@@ -1445,7 +1631,105 @@ private:
     }
 
     const slang::ast::ValueSymbol& reg_;
+    const bool lanes_; // each element of the register is a shift register
+    const Blocks* modelled_;
+    bool runs_once_ = false;
     RegisterReads* current_ = &other;
+};
+
+// How other instances than its own use a signal: by a path such as u_sync.q or bus.q.
+class PathUses : public slang::ast::ASTVisitor<PathUses, true, true> {
+public:
+    struct Use {
+        const slang::ast::InstanceBodySymbol* body;
+        const slang::ast::Expression* read; // the largest select around the path, or null for one that is written
+    };
+    std::unordered_map<const slang::ast::ValueSymbol*, std::vector<Use>> found;
+
+    void handle(const slang::ast::HierarchicalValueExpression& e) {
+        const auto* outer = std::exchange(select_, select_ ? select_ : &e);
+        add(e);
+        select_ = outer;
+    }
+    void handle(const slang::ast::ElementSelectExpression& e) { visitSelect(e); }
+    void handle(const slang::ast::RangeSelectExpression& e) { visitSelect(e); }
+    void handle(const slang::ast::MemberAccessExpression& e) { visitSelect(e); }
+    void handle(const slang::ast::AssignmentExpression& assign) {
+        const bool outer = std::exchange(written_, true);
+        assign.left().visit(*this);
+        written_ = outer;
+        assign.right().visit(*this);
+    }
+    void handle(const slang::ast::InstanceBodySymbol& body) {
+        const auto* outer = std::exchange(body_, &body);
+        visitDefault(body);
+        body_ = outer;
+    }
+
+private:
+    void add(const slang::ast::ValueExpressionBase& e) {
+        if (const auto* inside = modportValue(e)) {
+            inside->visit(
+                slang::ast::makeVisitor([&](auto&, const slang::ast::ValueExpressionBase& part) { add(part); }));
+            return;
+        }
+        const auto* symbol = namedSignal(e);
+        if (const auto* scope = symbol->getParentScope(); !scope || scope->getContainingInstance() != body_)
+            found[symbol].push_back({body_, written_ ? nullptr : select_});
+    }
+    void visitSelect(const auto& select) {
+        const auto* outer = std::exchange(select_, select_ ? select_ : &select);
+        visitDefault(select);
+        select_ = outer;
+    }
+
+    const slang::ast::InstanceBodySymbol* body_ = nullptr;
+    const slang::ast::Expression* select_ = nullptr;
+    bool written_ = false;
+};
+
+// The variables that something reads outside the always blocks for which they are temporaries.
+class OtherReads : public slang::ast::ASTVisitor<OtherReads, true, true> {
+public:
+    FFClassifier::BlockVariables temporaries;
+    std::unordered_set<const slang::ast::ValueSymbol*> found;
+
+    void handle(const slang::ast::ProceduralBlockSymbol& block) {
+        block_ = &block;
+        visitDefault(block);
+        block_ = nullptr;
+    }
+    void handle(const slang::ast::AssignmentExpression& assign) {
+        if (assign.isCompound() || !assign.left().as_if<slang::ast::ValueExpressionBase>())
+            assign.left().visit(*this);
+        assign.right().visit(*this);
+    }
+    void handle(const slang::ast::ValueExpressionBase& e) {
+        if (const auto* inside = modportValue(e)) {
+            inside->visit(*this);
+            return;
+        }
+        const auto* symbol = namedSignal(e);
+        if (!temporaries.contains({block_, symbol}))
+            found.insert(symbol);
+    }
+    void handle(const slang::ast::PortSymbol& port) {
+        if (const auto* inside = port.internalSymbol ? port.internalSymbol->as_if<slang::ast::ValueSymbol>() : nullptr)
+            found.insert(inside);
+        else if (const auto* parts = port.getInternalExpr())
+            parts->visit(*this);
+    }
+    void handle(const slang::ast::MultiPortSymbol& port) {
+        for (const auto* part : port.ports)
+            part->visit(*this);
+    }
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        if (!block.isUninstantiated)
+            visitDefault(block);
+    }
+
+private:
+    const slang::ast::ProceduralBlockSymbol* block_ = nullptr;
 };
 
 } // namespace
@@ -1465,28 +1749,36 @@ static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, con
         return;
     ShiftRegisterReads reads(reg);
     body->asSymbol().as<slang::ast::InstanceBodySymbol>().visit(reads);
+    if (reg.getParentScope()->getContainingInstance() != &body->asSymbol())
+        reads.other.whole = true; // of an interface or another module, which can read it too: see proveShifts()
     if (packedStages) {
         // The joint assignment already transfers the oldest word to
         // the tail. Any other read can expose an intermediate stage.
-        if (everyClock && reads.shift_shaped && !reads.other.whole && reads.other.bits.empty()) {
+        if (everyClock && !reads.other.whole && reads.other.bits.empty()) {
             ff.self_shift = true;
             ff.shift_stages = packedStages;
+            ff.shift_step = static_cast<int>(type.getBitWidth()) / packedStages;
         }
         return;
     }
     const auto range = type.getFixedRange();
-    if (range.width() < 2 || !reads.shift_shaped || reads.own.whole ||
-        reads.own.bits.size() + 1 != static_cast<size_t>(range.width()))
+    if (range.width() < 2 || !reads.shift_shaped || reads.ordered || reads.taken.size() != range.width())
         return;
-    std::optional<int64_t> tail;
-    int missing = 0;
-    for (int64_t element = range.lower(); element <= range.upper(); ++element) {
-        if (!reads.own.bits.contains(element)) {
-            tail = element;
-            ++missing;
-        }
+    // Each element takes the one beside it, all in one direction, and the first one a value from elsewhere.
+    auto shifts = [&](int64_t step) {
+        return std::ranges::all_of(reads.taken, [&](const auto& move) {
+            const int64_t from = move.first - step;
+            return move.second == (from < range.lower() || from > range.upper() ? std::nullopt : std::optional(from));
+        });
+    };
+    const bool up = shifts(1);
+    ff.self_shift = up || shifts(-1);
+    if (ff.self_shift) {
+        ff.shift_step = static_cast<int>(type.getBitWidth() / range.width()) * (up == range.isLittleEndian() ? 1 : -1);
+        for (int bit = 0; std::abs(ff.shift_step) == 1 && bit < static_cast<int>(range.width()); ++bit)
+            ff.shift_order.push_back(ff.shift_step > 0 ? bit : static_cast<int>(range.width()) - 1 - bit);
     }
-    ff.self_shift = missing == 1;
+    const int64_t tail = up ? range.upper() : range.lower();
     const bool tailOnly =
         std::all_of(reads.other.bits.begin(), reads.other.bits.end(), [&](int64_t element) { return element == tail; });
     if (ff.self_shift && everyClock && !reads.other.whole && tailOnly)
@@ -1532,9 +1824,8 @@ static std::optional<std::string> guardExprKey(const slang::ast::Expression& exp
     };
     switch (expr.kind) {
     case EK::NamedValue:
-        return "v:" + expr.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath();
     case EK::HierarchicalValue:
-        return "v:" + expr.as<slang::ast::HierarchicalValueExpression>().symbol.getHierarchicalPath();
+        return "v:" + namedSignal(expr)->getHierarchicalPath();
     case EK::IntegerLiteral:
     case EK::UnbasedUnsizedIntegerLiteral: {
         const auto* constant = expr.getConstant();
@@ -1783,7 +2074,7 @@ static void recordWriteEnable(FFNode& ff, const ResetSplitWrites& block, const s
         const auto& index = withoutConversions(target->as<ElementSelectExpression>().selector());
         const auto& base =
             index.kind == ExpressionKind::RangeSelect ? index.as<RangeSelectExpression>().value() : index;
-        if (base.kind == ExpressionKind::NamedValue)
+        if (namedSignal(base))
             ff.storage_index = eventSignalPath(base);
     }
     if ((ff.unit_counter || !ff.storage_index.empty()) &&
@@ -1816,10 +2107,10 @@ static int packedShiftDepth(const ResetSplitWrites& writes, const std::string& v
     return shift->stages;
 }
 
-// True when `write` sets all of `reg` at once.
+// True when `write` sets all of `reg` at once, not through a stream that can reorder the bits.
 static bool writesWholeRegister(const AssignInfo& write, const slang::ast::VariableSymbol& reg) {
-    return write.target && write.value && write.target->kind == slang::ast::ExpressionKind::NamedValue &&
-           &write.target->as<slang::ast::NamedValueExpression>().symbol == &reg;
+    return write.target && write.value && namedSignal(*write.target) == &reg &&
+           write.assignment->left().kind != slang::ast::ExpressionKind::Streaming;
 }
 
 // A concatenation writes adjacent output slices by construction. Its inputs
@@ -1838,10 +2129,10 @@ static void recordInputSlices(FFNode& ff, const slang::ast::Expression& rhs) {
         const auto* base = part->kind == ExpressionKind::RangeSelect     ? &part->as<RangeSelectExpression>().value()
                            : part->kind == ExpressionKind::ElementSelect ? &part->as<ElementSelectExpression>().value()
                                                                          : nullptr;
-        const auto* input = base ? base->as_if<NamedValueExpression>() : nullptr;
-        if (!input || !base->type->isSimpleBitVector() || (source && source != &input->symbol))
+        const auto* input = base ? namedSignal(*base) : nullptr;
+        if (!input || !base->type->isSimpleBitVector() || (source && source != input))
             return;
-        source = &input->symbol;
+        source = input;
         spans.emplace_back(span->lsb, span->lsb + span->width);
     }
     ff.slice_input = source->getHierarchicalPath();
@@ -1869,7 +2160,7 @@ static bool isTwistedRing(const ResetSplitWrites& writes, const std::string& var
         while (base->kind == EK::ElementSelect || base->kind == EK::RangeSelect)
             base = base->kind == EK::ElementSelect ? &base->as<slang::ast::ElementSelectExpression>().value()
                                                    : &base->as<slang::ast::RangeSelectExpression>().value();
-        if (base->kind != EK::NamedValue || &base->as<slang::ast::NamedValueExpression>().symbol != &reg)
+        if (namedSignal(*base) != &reg)
             return std::nullopt;
         return constantBitSpan(expr);
     };
@@ -1941,14 +2232,14 @@ ContinuousDrivers continuousDrivers(const slang::ast::InstanceBodySymbol& body) 
                     continue;
                 const auto& assign = expr.as<slang::ast::AssignmentExpression>();
                 const slang::ast::Expression* lhs = &withoutConversions(assign.left());
-                const bool whole = lhs->kind == EK::NamedValue;
+                const bool whole = namedSignal(*lhs) != nullptr;
                 while (lhs->kind == EK::ElementSelect || lhs->kind == EK::RangeSelect)
                     lhs = lhs->kind == EK::ElementSelect ? &lhs->as<slang::ast::ElementSelectExpression>().value()
                                                          : &lhs->as<slang::ast::RangeSelectExpression>().value();
-                if (lhs->kind != EK::NamedValue)
+                const auto* signal = namedSignal(*lhs);
+                if (!signal)
                     continue;
-                const auto [it, inserted] =
-                    drivers.emplace(&lhs->as<slang::ast::NamedValueExpression>().symbol, &assign.right());
+                const auto [it, inserted] = drivers.emplace(signal, &assign.right());
                 if (!inserted || !whole)
                     it->second = nullptr;
             }
@@ -1968,9 +2259,7 @@ const slang::ast::Expression* driverOf(const slang::ast::Symbol& symbol, const C
 }
 
 static const slang::ast::Symbol* namedSymbol(const slang::ast::Expression& expr) {
-    const auto& e = withoutConversions(expr);
-    return e.kind == slang::ast::ExpressionKind::NamedValue ? &e.as<slang::ast::NamedValueExpression>().symbol
-                                                            : nullptr;
+    return namedSignal(withoutConversions(expr));
 }
 
 // The symbol `x` of `x + step`, where step is 1 or a 0/1 value (a 1-bit
@@ -2094,18 +2383,15 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
             if (const auto* op = part->as_if<BinaryExpression>()) {
                 if (!bitwise(*op))
                     return {};
-                const auto* control = op->left().as_if<NamedValueExpression>();
-                slice = &op->right();
-                if (!control) {
-                    control = op->right().as_if<NamedValueExpression>();
-                    slice = &op->left();
-                }
-                if (!control || control->type->getBitWidth() != part->type->getBitWidth())
+                const bool first = namedSignal(op->left()) != nullptr;
+                const auto& control = first ? op->left() : op->right();
+                slice = first ? &op->right() : &op->left();
+                if (!namedSignal(control) || control.type->getBitWidth() != part->type->getBitWidth())
                     return {};
                 mark(offset, offset + part->type->getBitWidth());
             }
             const auto span = constantBitSpan(*slice);
-            const auto* input = slice->getSymbolReference();
+            const auto* input = targetSignal(*slice);
             if (!span || span->total != width || span->lsb != offset || span->width != part->type->getBitWidth() ||
                 !input || input->kind != SymbolKind::Variable || input == &reg || (source && source != input))
                 return {};
@@ -2123,10 +2409,10 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
     if (!op || !bitwise(*op))
         return {};
     for (bool swap : {false, true}) {
-        const auto* input = (swap ? op->right() : op->left()).as_if<NamedValueExpression>();
+        const auto* input = namedSignal(swap ? op->right() : op->left());
         const auto* mask = (swap ? op->left() : op->right()).as_if<ConcatenationExpression>();
-        if (!input || !mask || input->symbol.kind != SymbolKind::Variable || &input->symbol == &reg ||
-            !input->type->isSimpleBitVector() || input->type->getBitWidth() != width ||
+        if (!input || !mask || input->kind != SymbolKind::Variable || input == &reg ||
+            !input->getType().isSimpleBitVector() || input->getType().getBitWidth() != width ||
             mask->type->getBitWidth() != width)
             continue;
         int offset = 0;
@@ -2152,7 +2438,7 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
             }
             offset += size;
         }
-        result.input = input->symbol.getHierarchicalPath();
+        result.input = input->getHierarchicalPath();
         if (mixed() && std::ranges::find(unstated, result.input) == unstated.end())
             return result;
         return {};
@@ -2163,28 +2449,26 @@ static FFNode::MaskedCopy maskedCopyInput(const ResetSplitWrites& writes, const 
 // A reset release chain starts with a constant transition and continues
 // through unconditional copies. A gated clear or a blocking update can
 // let the second stage see an uncontrolled value on the release edge.
-static std::optional<FFNode::ResetStage> resetStage(const ResetSplitWrites& writes, const std::string& var,
-                                                    const slang::ast::VariableSymbol& reg, bool copy) {
+static std::optional<FFNode::ResetStage> resetStage(const ResetSplitWrites& writes, const std::string& var, bool copy) {
     const auto& asserted = writesOf(writes.resetOf, var);
     const auto& loads = writesOf(writes.runningOf, var);
-    auto direct = [&](const AssignInfo* write) {
+    auto direct = [](const AssignInfo* write) {
         return write->assignment && write->assignment->isNonBlocking() && !write->assignment->timingControl &&
-               !write->assignment->isCompound() && !write->in_loop && write->guards.empty() &&
-               writesWholeRegister(*write, reg);
+               !write->assignment->isCompound() && !write->in_loop && write->guards.empty() && write->value;
     };
     if (asserted.size() != 1 || !direct(asserted.front()) || loads.size() != 1 || !direct(loads.front()) ||
         updateGuard(writes, var) != "")
         return std::nullopt;
-    const auto reset = resetValueOf(writes, var, reg);
-    if (!reset)
+    slang::ast::EvalContext eval(*targetSignal(*loads.front()->target));
+    const auto reset = asserted.front()->value->eval(eval);
+    if (!reset.isInteger() || reset.integer().hasUnknown())
         return std::nullopt;
-    FFNode::ResetStage stage{*reset != 0, {}};
+    FFNode::ResetStage stage{reset.isTrue(), {}, {}};
     if (copy) {
         stage.input = eventSignalPath(*loads.front()->value);
         if (stage.input.empty())
             return std::nullopt;
     } else {
-        slang::ast::EvalContext eval(reg);
         const auto load = loads.front()->value->eval(eval);
         if (!load.isInteger() || load.integer().hasUnknown() || load.isTrue() == stage.asserted_value)
             return std::nullopt;
@@ -2194,23 +2478,25 @@ static std::optional<FFNode::ResetStage> resetStage(const ResetSplitWrites& writ
 
 // An unnamed second edge is not enough to infer a reset. Check its
 // asserted branch separately, leaving the classifier's data model intact.
-static std::optional<AsyncReset> asyncGuard(const slang::ast::TimingControl& timing, const std::string& clockPath) {
+static std::optional<AsyncReset> asyncGuard(const slang::ast::TimingControl& timing, const std::string& clockPath,
+                                            const slang::ast::Scope& scope) {
     using namespace slang::ast;
     const auto* list = timing.as_if<EventListControl>();
     if (!list || list->events.size() != 2 || clockPath.empty())
         return std::nullopt;
     std::optional<AsyncReset> guard;
     for (const auto* event : list->events) {
-        const auto* edge = event->as_if<SignalEventControl>();
+        const auto* control = event->as_if<SignalEventControl>();
+        const auto* edge = control ? &clock_detail::clockEvent(*control) : nullptr;
         if (!edge || edge->iffCondition || (edge->edge != EdgeKind::PosEdge && edge->edge != EdgeKind::NegEdge) ||
             !edge->expr.type->isScalar())
             return std::nullopt;
-        auto path = eventSignalPath(edge->expr);
-        if (path == clockPath)
+        auto info = parseSignalEvent(*edge, scope);
+        if (info.signal_path == clockPath)
             continue;
-        if (path.empty() || guard)
+        if (info.signal_path.empty() || guard)
             return std::nullopt;
-        guard = AsyncReset{std::move(path), edge->edge == EdgeKind::PosEdge};
+        guard = AsyncReset{std::move(info.signal_path), info.is_posedge};
     }
     return guard;
 }
@@ -2615,8 +2901,9 @@ struct PureEvaluator {
         case EK::IntegerLiteral:
         case EK::UnbasedUnsizedIntegerLiteral:
             return constantOf(expr);
-        case EK::NamedValue: {
-            const auto& symbol = expr.as<slang::ast::NamedValueExpression>().symbol;
+        case EK::NamedValue:
+        case EK::HierarchicalValue: {
+            const auto& symbol = *namedSignal(expr);
             if (const auto it = env.vars.find(&symbol); it != env.vars.end())
                 return it->second;
             if (symbol.kind == slang::ast::SymbolKind::Parameter || symbol.kind == slang::ast::SymbolKind::EnumValue)
@@ -3128,13 +3415,14 @@ static std::optional<GrayConversion> grayCounterOf(const ResetSplitWrites& write
                 return std::nullopt;
         } else {
             bool ambiguous = false;
-            conversion->visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
-                if (ref.symbol.kind == slang::ast::SymbolKind::Parameter ||
-                    ref.symbol.kind == slang::ast::SymbolKind::EnumValue)
+            conversion->visit(slang::ast::makeVisitor([&](auto&, const slang::ast::ValueExpressionBase& ref) {
+                const auto* signal = namedSignal(ref);
+                if (signal->kind == slang::ast::SymbolKind::Parameter ||
+                    signal->kind == slang::ast::SymbolKind::EnumValue)
                     return;
-                if (operand && operand != &ref.symbol)
+                if (operand && operand != signal)
                     ambiguous = true;
-                operand = &ref.symbol;
+                operand = signal;
                 if (!ref.type || static_cast<int>(ref.type->getBitWidth()) != regWidth)
                     ambiguous = true;
             }));
@@ -3218,6 +3506,19 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
     for (auto& sm : scope.members())
         if (sm.kind == slang::ast::SymbolKind::Variable)
             variables.emplace(sm.name, &sm.as<slang::ast::VariableSymbol>());
+    // The variable that a block writes as `name`, if that is all of it.
+    auto wholeVariable = [&](const std::string& name, const slang::ast::ValueSymbol* written,
+                             const slang::ast::Expression& target) -> const slang::ast::VariableSymbol* {
+        const bool by_path = namedByPath(target);
+        // A generate block names a part of a variable of its module like the whole variable.
+        const bool outer = written && !variables.contains(name) && slang::ast::ValueExpressionBase::isKind(target.kind);
+        if (written && (by_path || outer || isBlockLocal(*written)))
+            return name == (by_path ? written->getHierarchicalPath() : std::string(written->name))
+                       ? written->as_if<slang::ast::VariableSymbol>()
+                       : nullptr;
+        const auto var = variables.find(name);
+        return var == variables.end() ? nullptr : var->second;
+    };
 
     for (auto& member : instanceMembers(scope)) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
@@ -3249,12 +3550,14 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             if (!timing) continue;
 
             // Extract clock and reset from sensitivity list
-            auto events = extractEvents(*timing);
+            auto events = extractEvents(*timing, scope);
+            // shortcut: the other passes read a plain `always @(cb)` as combinational logic, so its flops are not
+            // checked. Let levelSensitive() look into the clocking block to check them.
             if (block.procedureKind == slang::ast::ProceduralBlockKind::Always &&
-                !hasSequentialEdgeEvent(events))
+                (levelSensitive(*timing) || !hasSequentialEdgeEvent(events)))
                 continue;
             bool multi_clock = false;
-            auto sens = classifyEvents(events, &multi_clock);
+            auto sens = classifyEvents(events, *inner_stmt, &multi_clock);
 
             // Two rising edges can put an unnamed reset before the clock.
             // A declaration with a non-reset branch must not reassign a clock.
@@ -3266,13 +3569,14 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     const auto pin = clock_db.sgdc_reset_pins.find(reset.signal_path);
                     if (pin == clock_db.sgdc_reset_pins.end() || clock_db.sgdc_reset_pins.contains(clock.signal_path))
                         continue;
-                    const auto guard = asyncGuard(*timing, clock.signal_path);
+                    const auto guard = asyncGuard(*timing, clock.signal_path, scope);
                     if (!guard || guard->asserted_level != pin->second.high)
                         continue;
                     const auto writes = splitAtReset(*inner_stmt, &*guard);
                     if (writes.reset.empty() || !std::ranges::all_of(writes.reset, [&](const AssignInfo& write) {
-                            const auto var = variables.find(write.lhs_name);
-                            return var != variables.end() && hasConstantReset(writes, write.lhs_name, *var->second);
+                            const auto* var =
+                                wholeVariable(write.lhs_name, writtenVariable(*write.target), *write.target);
+                            return var && hasConstantReset(writes, write.lhs_name, *var);
                         }))
                         continue;
                     sens = {};
@@ -3291,7 +3595,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 !ClockTreeAnalyzer::isClockName(sens.clock_name) && !clock_db.mux_events.contains(sens.clock_path)) {
                 const auto& candidate = events[events[0].signal_path == sens.clock_path ? 1 : 0];
                 if (clock_db.mux_events.contains(candidate.signal_path)) {
-                    const auto guard = asyncGuard(*timing, candidate.signal_path);
+                    const auto guard = asyncGuard(*timing, candidate.signal_path, scope);
                     auto* body = inner_stmt;
                     while (const auto* block = body->as_if<slang::ast::BlockStatement>())
                         body = &block->body;
@@ -3319,6 +3623,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ". FF may have ambiguous clocking."});
             }
 
+            // An event such as `posedge (clk & en)` computes a clock of its own, like an `assign` to a wire.
+            const bool computed = sens.clock_name.empty() && !sens.clock_path.empty();
+            if (computed)
+                sens.clock_name = sens.clock_path.substr(scope.asSymbol().getHierarchicalPath().size() + 1);
             if (sens.clock_name.empty()) continue;
 
             // The elaborated declaration already accounts for generate scopes.
@@ -3354,6 +3662,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 src->id = "auto_ff_" + path;
                 src->name = sens.clock_name;
                 src->origin_signal = path;
+                const auto gate = clock_db.gate_branches.find(path);
+                src->is_unsafe_comb_clock = computed && (gate == clock_db.gate_branches.end() || !gate->second.gated);
                 source = clock_db.addSource(std::move(src));
             }
             auto* domain = clock_db.findOrCreateDomain(source, sens.clock_edge);
@@ -3362,7 +3672,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             ResetSignal* reset_ptr = nullptr;
             if (!sens.reset_name.empty()) {
                 auto reset = std::make_unique<ResetSignal>();
-                reset->hier_path = inst_path + "." + sens.reset_name;
+                reset->hier_path = sens.reset_by_path ? sens.reset_path : inst_path + "." + sens.reset_name;
                 reset->declared_path = sens.reset_path;
                 reset->is_async = sens.reset_is_async;
                 reset->polarity = sens.reset_polarity;
@@ -3384,6 +3694,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             // clock, recognized as a reset or not (an unrecognized name such
             // as por_n is still an asynchronous control).
             std::vector<std::string> unstated;
+            BlockTemporaries temps;
             StatementWrites statementWrites;
             if (inner_stmt) {
                 collectAssignedVars(*inner_stmt, assign_infos, {});
@@ -3395,23 +3706,18 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         continue;
                     info.lhs_name += port + slice;
                     if (port.empty() || port.starts_with("[*]"))
-                        info.declared_path = inst_path + "." + info.lhs_name;
+                        info.declared_path = registerPath(inst_path, info.lhs_name, *info.target);
                     else {
                         info.declared_path = dynamicWriterPath(*info.target);
                         if (!info.declared_path.empty())
                             info.declared_path += slice;
                     }
-                    info.lhs_width = static_cast<int>(info.target->type->getBitWidth());
                 }
                 unstated = blockingWriteRoots(*inner_stmt);
                 if (!unstated.empty()) {
                     std::vector<AssignInfo> writes;
                     collectAssignments(*inner_stmt, writes);
-                    const auto temps = blockTemporaries(writes);
-                    std::erase_if(assign_infos, [&](const FFAssignInfo& info) {
-                        const auto* ref = info.target->as_if<slang::ast::NamedValueExpression>();
-                        return ref && std::find(temps.begin(), temps.end(), &ref->symbol) != temps.end();
-                    });
+                    temps = blockTemporaries(writes);
                 }
             }
             // The assignments to each variable, in order; the variables in
@@ -3423,6 +3729,44 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     assigned_vars.push_back(info.lhs_name);
                 infos.push_back(&info);
             }
+            // In `s <= {a, b}; if (c) s.x <= d;` two flops of this list are the same bits.
+            std::unordered_set<std::string_view> overlapping;
+            auto loads = [](const FFAssignInfo* info) { return !info->rhs_signals.empty(); };
+            for (const auto& [name, infos] : infos_by_var)
+                for (auto end = name.find('.'); end != name.npos; end = name.find('.', end + 1))
+                    if (const auto whole = infos_by_var.find(name.substr(0, end));
+                        whole != infos_by_var.end() && std::ranges::any_of(infos, loads) &&
+                        std::ranges::any_of(whole->second, loads))
+                        overlapping.insert({name, whole->first});
+            // So are `q[2:1]` and `q[1]`, or `r[0].f` and the `r[i].f` of a loop that gets to 0.
+            std::set<std::tuple<const slang::ast::ValueSymbol*, int64_t, int64_t, std::string_view>> slices;
+            std::vector<std::string_view> loops;
+            for (const auto& [name, infos] : infos_by_var)
+                for (const auto* info : infos)
+                    if (const auto bits = loads(info) ? writtenBits(*info->target) : std::nullopt) {
+                        if (uint64_t(bits->second - bits->first) == info->target->type->getSelectableWidth())
+                            slices.emplace(writtenVariable(*info->target), bits->first, bits->second, name);
+                        else if (loops.empty() || loops.back() != name)
+                            loops.push_back(name);
+                    }
+            for (const auto name : loops) {
+                const auto& target = *infos_by_var[name].front()->target;
+                const auto* variable = writtenVariable(target);
+                if (const auto other = slices.lower_bound({variable, std::numeric_limits<int64_t>::min(), 0, {}});
+                    other == slices.end() || std::get<0>(*other) != variable)
+                    continue;
+                BitIntervals rows;
+                if (!CaptureWalk(std::string(name), target, true, nullptr, unstated, statementWrites, block, &rows)
+                         .run(*inner_stmt))
+                    rows = {{0, kAllBits}};
+                for (const auto& [first, last] : rows)
+                    slices.emplace(variable, first, last, name);
+            }
+            for (auto a = slices.begin(); a != slices.end(); ++a)
+                for (auto b = std::next(a);
+                     b != slices.end() && std::get<0>(*b) == std::get<0>(*a) && std::get<1>(*b) < std::get<2>(*a); ++b)
+                    if (std::get<3>(*a) != std::get<3>(*b))
+                        overlapping.insert({std::get<3>(*a), std::get<3>(*b)});
             for (const auto& ev : events)
                 if (!ev.signal_path.empty() && ev.signal_path != sens.clock_path)
                     unstated.push_back(ev.signal_path);
@@ -3450,19 +3794,21 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->module_path = module_path;
                 ff->fanin_populated = true;
                 ff->location = block.location;
+                ff->block = &block;
                 ff_nodes.push_back(std::move(ff));
             } else {
                 std::optional<ResetSplitWrites> blockWrites; // split once per block, on first use
                 const bool checkGuard = !reset_ptr || clock_db.sgdc_reset_pins.contains(sens.reset_path);
                 const auto guard = checkGuard && !multi_clock && inner_stmt && events.size() == 2
-                                       ? asyncGuard(*timing, sens.clock_path)
+                                       ? asyncGuard(*timing, sens.clock_path, scope)
                                        : std::nullopt;
                 std::optional<ResetSplitWrites> guardWrites;
                 if (guard)
                     guardWrites = splitAtReset(*inner_stmt, &*guard);
                 for (auto& var_name : assigned_vars) {
                     auto ff = std::make_unique<FFNode>();
-                    ff->hier_path = inst_path + "." + var_name;
+                    const auto& target = *infos_by_var[var_name].front()->target;
+                    ff->hier_path = registerPath(inst_path, var_name, target);
                     ff->domain = domain;
                     ff->clock_path = sens.clock_path;
                     ff->reset = reset_ptr;
@@ -3470,22 +3816,30 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ff->ancestor_primitives = ancestors;
                     ff->module_path = module_path;
                     ff->location = block.location;
+                    ff->variable = writtenVariable(target);
+                    ff->block = &block;
+                    for (const auto* info : infos_by_var[var_name]) {
+                        ff->targets.push_back(info->target);
+                        if (writtenVariable(*info->target) != ff->variable)
+                            ff->variable = nullptr; // a local variable has the same name
+                    }
+                    ff->temporary = ff->variable && std::ranges::find(temps.known, ff->variable) != temps.known.end();
+                    ff->overlaps = overlapping.contains(var_name);
 
-                    // Look up the slang VariableSymbol for `var_name` in
-                    // the enclosing scope so we can record the bit width.
-                    // Width feeds the wide-bus-CDC rule (Ac_cdc04) in
-                    // sync_verifier.
-                    const slang::ast::VariableSymbol* varSymbol = nullptr;
-                    if (const auto var = variables.find(var_name); var != variables.end()) {
-                        varSymbol = var->second;
+                    // Record the bit width of the variable. Width feeds the
+                    // wide-bus-CDC rule (Ac_cdc04) in sync_verifier.
+                    const auto* varSymbol = wholeVariable(var_name, ff->variable, target);
+                    if (varSymbol) {
                         ff->location = varSymbol->location;
                         ff->declared_path = varSymbol->getHierarchicalPath();
                         auto& type = varSymbol->getType();
                         if (type.isIntegral()) {
                             ff->width = static_cast<int>(type.getBitWidth());
+                        } else if (type.isUnpackedStruct() && type.isFixedSize()) {
+                            ff->width = static_cast<int>(type.getSelectableWidth());
                         } else if (type.isUnpackedArray() && type.hasFixedRange() &&
-                                   type.getArrayElementType()->isIntegral()) {
-                            const auto bits = type.getBitstreamWidth();
+                                   type.getArrayElementType()->isFixedSize()) {
+                            const auto bits = type.getSelectableWidth();
                             if (bits <= std::numeric_limits<int>::max())
                                 ff->storage_bits = static_cast<int>(bits);
                             ff->storage_depth = static_cast<int>(type.getFixedRange().width());
@@ -3513,25 +3867,24 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         }
                     }
                     if (ff->declared_path.empty()) {
+                        int64_t width = 0;
+                        for (const auto* ai : var_infos)
+                            if (const auto bits = writtenBits(*ai->target))
+                                ff->parts = uniteBits(std::move(ff->parts), {*bits});
+                        for (const auto& [first, last] : ff->parts)
+                            width += last - first;
+                        if (ff->variable && !inField(target) &&
+                            static_cast<uint64_t>(width) == ff->variable->getType().getSelectableWidth())
+                            ff->parts.clear(); // a generate block writes all of it
+                        if (width <= std::numeric_limits<int>::max())
+                            ff->width = static_cast<int>(width);
                         for (const auto* ai : var_infos) {
-                            if (ai->lhs_width > 0) {
+                            if (ai->target->type->isFixedSize())
+                                ff->width =
+                                    std::max(ff->width, static_cast<int>(ai->target->type->getSelectableWidth()));
+                            // The reset of a memory port can clear other entries than the address names.
+                            if (ff->declared_path.empty())
                                 ff->declared_path = ai->declared_path;
-                                ff->width = ai->lhs_width;
-                                break;
-                            }
-                            // A generate block can write a scalar declared in its
-                            // module. Keep the writer label but use the real Q path.
-                            if (inst_path != module_path &&
-                                ai->target->kind == slang::ast::ExpressionKind::NamedValue &&
-                                ai->target->type->isIntegral() && ai->target->type->getBitWidth() == 1) {
-                                const auto& symbol = ai->target->as<slang::ast::NamedValueExpression>().symbol;
-                                const auto* owner = symbol.getParentScope();
-                                if (owner && owner->asSymbol().kind == slang::ast::SymbolKind::InstanceBody) {
-                                    ff->declared_path = symbol.getHierarchicalPath();
-                                    ff->location = symbol.location;
-                                    break;
-                                }
-                            }
                         }
                     }
 
@@ -3549,15 +3902,22 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->capture_conditions.push_back(guard);
                         }
                     }
-                    // FFNode::load_condition_reads and load_gates, over the loads.
+                    ff->own_inputs = std::ranges::count_if(ff->fanin_signals, [&](const auto& name) {
+                        return name == var_name || name.starts_with(var_name + ".");
+                    });
+                    // FFNode::load_condition_reads, load_condition_bits and load_gates, over the loads.
                     for (const auto* ai : var_infos) {
                         if (ai->rhs_signals.empty() || ai->hold)
                             continue;
                         ff->load_gates.push_back(ai->gates);
-                        for (const auto& path : ai->condition_reads)
-                            if (std::find(ff->load_condition_reads.begin(), ff->load_condition_reads.end(), path) ==
-                                ff->load_condition_reads.end())
+                        for (const auto& path : ai->condition_reads.paths)
+                            if (path != ff->async_guard.path &&
+                                std::find(ff->load_condition_reads.begin(), ff->load_condition_reads.end(), path) ==
+                                    ff->load_condition_reads.end())
                                 ff->load_condition_reads.push_back(path);
+                        for (const auto& read : ai->condition_reads.bits)
+                            if (std::ranges::find(ff->load_condition_bits, read) == ff->load_condition_bits.end())
+                                ff->load_condition_bits.push_back(read);
                     }
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
@@ -3567,20 +3927,32 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // because we didn't walk the body".
                     ff->fanin_populated = true;
 
+                    // The path of the flop if each write sets all of it. A generate block can write an element of a
+                    // variable of its module by the name of the variable.
+                    auto whole = eventSignalPath(target);
+                    if ((varSymbol && whole != ff->declared_path) ||
+                        std::ranges::any_of(ff->targets,
+                                            [&](const auto* part) { return eventSignalPath(*part) != whole; }))
+                        whole.clear();
+
                     // Synchronizer stage shape: every bit written every clock
                     // outside an asynchronous reset, the last write to each a
                     // copy or a constant, and every bit copied on some pass (a
                     // bit only ever set to a constant is a tie-off, not a
                     // stage): a plain copy (plain_capture), or a
                     // shift-register synchronizer with fanin {self, input}.
-                    const auto shape = inner_stmt ? captureShape(*inner_stmt, var_name, ff->width,
-                                                                 asyncReset      ? &*asyncReset
-                                                                 : declaredGuard ? &*guard
-                                                                                 : nullptr,
-                                                                 block, unstated, statementWrites)
-                                                  : CaptureShape{};
+                    auto shapeIn = [&](const slang::ast::Statement& body) {
+                        return captureShape(body, var_name, target, ff->width, !whole.empty(),
+                                            asyncReset      ? &*asyncReset
+                                            : declaredGuard ? &*guard
+                                                            : nullptr,
+                                            block, unstated, statementWrites);
+                    };
+                    const auto shape = inner_stmt ? shapeIn(*inner_stmt) : CaptureShape{};
                     ff->plain_capture = shape.plain;
                     ff->copy_conditions = shape.copy_conditions;
+                    if (const auto filled = temps.if_filled.find(ff->variable); filled != temps.if_filled.end())
+                        ff->temporary |= filled->second ? shapeIn(*filled->second).every_clock : shape.every_clock;
                     if (varSymbol && ff->width >= 2) {
                         const bool vectorShift =
                             ff->fanin_signals.size() == 2 &&
@@ -3600,12 +3972,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             classifyShift(*ff, *varSymbol, scope, shape.every_clock, packedStages);
                         }
                     }
-                    if (inner_stmt && varSymbol && ff->width == 1 && (ff->plain_capture || ff->fanin_signals.empty())) {
+                    if (inner_stmt && !whole.empty() && ff->width == 1 &&
+                        (ff->plain_capture || ff->fanin_signals.empty())) {
                         if (asyncReset && !blockWrites)
                             blockWrites = splitAtReset(*inner_stmt, &*asyncReset);
                         if (asyncReset || !ff->async_guard.path.empty())
-                            ff->reset_stage = resetStage(asyncReset ? *blockWrites : *guardWrites, var_name, *varSymbol,
-                                                         ff->plain_capture);
+                            ff->reset_stage =
+                                resetStage(asyncReset ? *blockWrites : *guardWrites, var_name, ff->plain_capture);
+                        if (ff->reset_stage && ff->declared_path.empty())
+                            ff->reset_stage->lane = whole;
                     }
                     // A twisted ring reads only itself, a gray conversion only its binary
                     // value or net, a counter itself and its step or its next-value net.
@@ -3709,7 +4084,13 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
             }
 
-            if (is_lib_ff) {
+            // RTL can have such a name as well. Only a module with nothing to visit is a cell.
+            const bool has_body = std::ranges::any_of(child_inst.body.members(), [](const slang::ast::Symbol& inner) {
+                using enum slang::ast::SymbolKind;
+                return inner.kind == ProceduralBlock || inner.kind == Instance || inner.kind == InstanceArray ||
+                       inner.kind == GenerateBlock || inner.kind == GenerateBlockArray;
+            });
+            if (is_lib_ff && !has_body) {
                 std::string child_path = inst_path + "." + instanceName(child_inst);
                 // Try to find clock domain from port connections
                 ClockDomain* domain = nullptr;
@@ -3796,6 +4177,420 @@ void FFClassifier::analyze() {
             continue;
         processInstance(*inst, "", std::string(inst->getDefinition().name), {}, clock_db_, ff_nodes_, latch_warnings_,
                         errors_);
+    }
+    OtherReads reads;
+    for (const auto& ff : ff_nodes_)
+        if (ff->temporary)
+            reads.temporaries.emplace(ff->block, ff->variable);
+    if (reads.temporaries.empty())
+        return;
+    for (const auto* inst : compilation_.getRoot().topInstances)
+        if (inst)
+            inst->visit(reads);
+    std::erase_if(reads.temporaries, [&](const auto& temporary) { return reads.found.contains(temporary.second); });
+    temporaries_ = std::move(reads.temporaries);
+    std::erase_if(ff_nodes_, [&](const auto& ff) { return temporaries_.contains({ff->block, ff->variable}); });
+}
+
+struct ShiftStages {
+    int64_t lowest = 0, word = 1; // how many bits of a flat vector move together, counted from the lowest index
+    std::vector<int64_t> order;   // from the first to the last
+    int step = 0;                 // see FFNode::shift_step
+    std::vector<int> bits;        // see FFNode::shift_order
+    bool enabled = false;         // a clock edge can move nothing
+    // As in `s = {s[0], d}; q <= s[1];`, where q stands in for the last of two stages.
+    bool passed_on = false;
+    ShiftRegisterReads::Blocks writtenBy;      // the stages each block writes
+    std::unordered_map<Bit, int64_t> elements; // the stage of each register bit
+
+    int64_t stageOf(int64_t element) const { return element - (element - lowest) % word; }
+};
+
+template <typename F> static bool anyLeaf(const BitGraph& g, Bit root, F&& matches) {
+    std::vector<Bit> stack{root};
+    std::unordered_set<Bit> seen;
+    while (!stack.empty()) {
+        const Bit x = stack.back() & ~Bit(1);
+        stack.pop_back();
+        if (!seen.insert(x).second)
+            continue;
+        if (const auto n = g.node(x); BitGraph::isLeaf(n)) {
+            if (matches(x))
+                return true;
+        } else if (n.kind != BitGraph::Kind::Constant) {
+            stack.insert(stack.end(), {n.a, n.b, n.c});
+        }
+    }
+    return false;
+}
+
+// The stages of `reg` when every clock moves each value on by one stage and the first one
+// copies or inverts an input or another register. A stage is an element of `reg`, or `word` of
+// them if it is a flat vector, or, with `lanes`, the same element of each of its elements.
+// One condition may set or clear all stages of a bit, and others may hold them, but none that
+// reads another clock or an earlier stage, which would reach the last stage at once. Empty for
+// any other register.
+static ShiftStages shiftStages(BitModel& model, const slang::ast::ValueSymbol& reg, bool lanes, uint32_t word) {
+    struct Place {
+        int64_t element;
+        uint32_t offset;
+    };
+    using Kind = BitGraph::Kind;
+    const auto& g = model.graph;
+    const auto value = model.value(reg);
+    ShiftStages result;
+    if (word > 1) {
+        result.lowest = reg.getType().getFixedRange().lower();
+        result.word = word;
+    }
+    std::map<int64_t, uint32_t> start; // the lowest bit of each stage
+    std::unordered_map<Bit, Place> stages;
+    std::map<uint32_t, std::vector<Bit>> chains; // the same bit of each stage
+    std::vector<Bit> outside;
+    const bool fields = reg.getType().isIntegral() && reg.getType().isStruct(); // each bit is a stage
+    for (uint32_t i = 0; i < value.size(); ++i) {
+        auto select = fields ? "[" + std::to_string(i) + "]" : BitModel::selectOf(reg, i);
+        if (lanes && select.starts_with('['))
+            select.erase(0, select.find('[', 1));
+        if (!select.starts_with('['))
+            return {};
+        const int64_t element = result.stageOf(std::stoll(select.substr(1)));
+        const auto offset = i - start.try_emplace(element, i).first->second;
+        if (g.node(value[i]).kind != Kind::Register || g.leafOf(value[i]).symbol != &reg)
+            outside.push_back(value[i]);
+        else if (const auto& clocking = model.clocking(value[i]); !clocking.problem) {
+            stages.emplace(value[i], Place{element, offset});
+            chains[offset].push_back(value[i]);
+            result.writtenBy[clocking.block].insert(element);
+        } else
+            return {};
+    }
+    // An element that nothing drives is unused. Any other unknown one can be a stage, or read one.
+    auto mayBeStage = [&](Bit leaf) {
+        return stages.contains(leaf) ||
+               (g.node(leaf).kind == Kind::Opaque && g.leafOf(leaf).what != std::string_view(BitModel::Undriven));
+    };
+    if (stages.empty() || std::ranges::any_of(outside, [&](Bit bit) { return anyLeaf(g, bit, mayBeStage); }))
+        return {};
+    auto sameClock = [&](Bit a, Bit b) {
+        const auto &x = model.clocking(a), &y = model.clocking(b);
+        return x.edge == y.edge && x.gate == y.gate;
+    };
+    struct Reads {
+        std::set<Bit> clocks; // of the registers, or 0 for what is not known
+        std::set<int64_t> elements;
+    };
+    std::map<Bit, Reads> reads;
+    auto isUnsafe = [&](Bit condition, const std::vector<Bit>& chain, int64_t last) {
+        const bool added = !reads.contains(condition);
+        auto& read = reads[condition];
+        if (added)
+            anyLeaf(g, condition, [&](Bit leaf) {
+                if (const auto stage = stages.find(leaf); stage != stages.end())
+                    read.elements.insert(stage->second.element);
+                if (const auto kind = g.node(leaf).kind; kind != Kind::Input)
+                    read.clocks.insert(kind == Kind::Register ? model.clocking(leaf).edge : BitGraph::False);
+                return false;
+            });
+        return std::ranges::any_of(read.elements, [&](int64_t element) { return element != last; }) ||
+               std::ranges::any_of(read.clocks, [&](Bit clock) {
+                   return std::ranges::any_of(chain, [&](Bit stage) { return model.clocking(stage).edge != clock; });
+               });
+    };
+    // What a bit takes while `gate` is true, which has to be a constant otherwise, and no enable holds it.
+    auto taken = [&](Bit bit, Bit gate, std::set<Bit>& enables) -> std::optional<Bit> {
+        Bit next = model.ungated(bit);
+        if (gate != BitGraph::True) {
+            const auto n = g.node(next);
+            if (n.kind != Kind::And || (n.a != gate && n.b != gate))
+                return std::nullopt;
+            next = (n.a == gate ? n.b : n.a) ^ (next & 1);
+        }
+        for (auto n = g.node(next); n.kind == Kind::Mux; n = g.node(next)) {
+            const Bit high = n.b ^ (next & 1), low = n.c ^ (next & 1);
+            if (high != bit && low != bit)
+                return std::nullopt;
+            next = high == bit ? low : high;
+            enables.insert(n.a);
+        }
+        return next;
+    };
+    auto orderUnder = [&](const std::vector<Bit>& chain, Bit gate) -> std::vector<int64_t> {
+        std::map<int64_t, std::optional<int64_t>> from; // the element that each element takes
+        std::set<Bit> enables;
+        for (const Bit bit : chain) {
+            const auto place = stages.at(bit);
+            const auto value = taken(bit, gate, enables);
+            if (!value)
+                return {};
+            std::optional<int64_t> source;
+            if (const auto it = stages.find(*value); it == stages.end()) {
+                if (const auto kind = g.node(*value).kind; kind != Kind::Register && kind != Kind::Input)
+                    return {};
+            } else if (it->second.offset == place.offset && sameClock(bit, *value)) {
+                source = it->second.element;
+            } else {
+                return {};
+            }
+            from.emplace(place.element, source);
+        }
+        std::vector<int64_t> order;
+        std::map<int64_t, int64_t> next;
+        for (const auto& [element, source] : from)
+            if (!source)
+                order.push_back(element);
+            else if (!next.emplace(*source, element).second)
+                return {};
+        if (order.size() != 1)
+            return {};
+        for (auto it = next.find(order[0]); it != next.end(); it = next.find(order.back()))
+            order.push_back(it->second);
+        auto unsafe = [&](Bit condition) { return isUnsafe(condition, chain, order.back()); };
+        if (unsafe(gate) || std::ranges::any_of(enables, unsafe))
+            return {};
+        result.enabled |= !enables.empty();
+        return order; // the others only keep or rotate values of their own
+    };
+    for (const auto& [offset, chain] : chains) {
+        std::vector<Bit> gates{BitGraph::True};
+        if (const auto& n = g.node(model.ungated(chain[0])); n.kind == Kind::And)
+            gates.insert(gates.end(), {n.a, n.b});
+        std::vector<int64_t> order;
+        for (const Bit gate : gates)
+            if (order.empty())
+                order = orderUnder(chain, gate);
+        if (order.empty() || (!result.order.empty() && order != result.order))
+            return {};
+        result.order = std::move(order);
+    }
+    for (const auto& [bit, place] : stages)
+        result.elements.emplace(bit, place.element);
+    for (size_t i = 1; i < result.order.size(); ++i) {
+        const int step = static_cast<int>(start[result.order[i]]) - static_cast<int>(start[result.order[i - 1]]);
+        result.step = i == 1 || step == result.step ? step : 0;
+    }
+    if (stages.size() == result.order.size())
+        for (const auto element : result.order)
+            result.bits.push_back(static_cast<int>(start[element]));
+    return result;
+}
+
+// Adds what the other registers of the blocks that write `reg` take from its stages. The model
+// knows the order of the statements there.
+static void addBlockReads(BitModel& model, const slang::ast::ValueSymbol& reg, ShiftStages& stages,
+                          const FFClassifier::BlockVariables& temporaries, RegisterReads& reads) {
+    using namespace slang::ast;
+    using Kind = BitGraph::Kind;
+    const auto& g = model.graph;
+    std::unordered_map<const ValueSymbol*, bool> targets; // whether they keep what the block writes
+    for (const auto& [block, written] : stages.writtenBy) {
+        std::vector<AssignInfo> writes;
+        collectAssignments(block->getBody(), writes);
+        for (const auto& write : writes) {
+            const auto* target = writtenVariable(*write.target);
+            targets[target] |= !temporaries.contains({block, target});
+        }
+    }
+    auto isUnknown = [&](Bit leaf) {
+        return g.node(leaf).kind == Kind::Opaque && g.leafOf(leaf).what != std::string_view(BitModel::Undriven);
+    };
+    std::unordered_set<Bit> followed;
+    std::function<void(Bit)> take = [&](Bit root) {
+        anyLeaf(g, root, [&](Bit leaf) {
+            if (const auto stage = stages.elements.find(leaf); stage != stages.elements.end()) {
+                reads.bits.insert(stage->second);
+            } else if (isUnknown(leaf) && followed.insert(leaf).second) {
+                const auto* symbol = g.leafOf(leaf).symbol;
+                if (const auto* inputs = model.reads(leaf))
+                    std::ranges::for_each(*inputs, take);
+                else // what drives a signal elsewhere is not in these blocks
+                    reads.whole |= !symbol || targets.contains(symbol);
+            }
+            return false;
+        });
+    };
+    std::map<Bit, int> takers; // the registers that take what the last of two stages takes
+    if (stages.order.size() == 2)
+        for (const auto& [bit, element] : stages.elements)
+            if (element == stages.order.back())
+                takers.emplace(model.ungated(bit), 0);
+    for (const auto& [target, kept] : targets) {
+        const auto* variable = target ? target->as_if<VariableSymbol>() : nullptr;
+        if (!kept || target == &reg || (variable && variable->lifetime == VariableLifetime::Automatic))
+            continue;
+        const auto word = target ? model.value(*target) : Word();
+        reads.whole |= word.empty() || std::ranges::any_of(word, isUnknown);
+        for (const Bit bit : word) {
+            if (g.node(bit).kind != Kind::Register)
+                continue;
+            if (const auto same = takers.find(model.ungated(bit)); same == takers.end())
+                take(model.ungated(bit));
+            else if (++same->second == 1)
+                stages.passed_on = true;
+            else
+                reads.bits.insert(stages.order.front());
+        }
+    }
+}
+
+void FFClassifier::proveShifts(const std::vector<CrossingReport>& crossings, const std::vector<FFEdge>& edges,
+                               const std::vector<OutputRoute>& outputs) {
+    std::unordered_set<std::string_view> memories;
+    for (const auto& ff : ff_nodes_) {
+        const auto* row = ff->variable ? ff->variable->getType().getArrayElementType() : nullptr;
+        if (ff->storage_depth > 1 && (!row || row->getSelectableWidth() > 1))
+            memories.insert(ff->hier_path);
+    }
+    std::unordered_map<std::string_view, bool> receivers; // whether they take more than the words of a memory
+    for (const auto& crossing : crossings)                // such a word is data, which no flops can synchronize
+        receivers[crossing.dest_signal] |= !memories.contains(crossing.source_signal);
+    auto moves = [](const FFNode& ff) { // whether one of its bits can take what another one holds
+        return std::ranges::any_of(ff.own_routes,
+                                   [](const BitRoute& own) { return !own.positional || own.src_lo != own.dst_lo; });
+    };
+    std::unordered_set<std::string_view> later; // behind a first flop, where they can hold the other stages
+    for (const auto& edge : edges)
+        if (edge.dest && !edge.has_comb_logic && moves(*edge.dest) && receivers.contains(edge.source->hier_path) &&
+            !receivers.contains(edge.dest->hier_path))
+            later.insert(edge.dest->hier_path);
+    for (const auto path : later)
+        receivers.emplace(path, true);
+    // A register that is split into slices has a node for each of them. One without inputs only resets.
+    std::map<std::pair<const slang::ast::ValueSymbol*, const slang::ast::ProceduralBlockSymbol*>, int> nodes;
+    for (const auto& ff : ff_nodes_)
+        nodes[{ff->variable, ff->block}] += !ff->fanin_signals.empty();
+    struct Layout { // how the stages lie in a register
+        bool lanes;
+        uint32_t word;
+    };
+    std::map<std::pair<const slang::ast::ValueSymbol*, uint32_t>, std::pair<ShiftStages, RegisterReads>> shifts;
+    std::optional<PathUses> outside;
+    auto pathsTo = [&](const slang::ast::ValueSymbol& reg) -> const std::vector<PathUses::Use>& {
+        if (!outside)
+            compilation_.getRoot().visit(outside.emplace());
+        return outside->found[&reg];
+    };
+    for (const auto& ff : ff_nodes_)
+        if (ff->shift_stages && ff->variable && !receivers.empty() && !pathsTo(*ff->variable).empty())
+            ff->shift_stages = 0; // the path can lead to any stage
+    std::unordered_map<const FFNode*, BitIntervals> reads;
+    auto readElsewhere = [&](const FFNode& ff) { // the bits that something else reads, as the graph shows it
+        if (reads.empty()) {
+            for (const auto& node : ff_nodes_)
+                reads[node.get()].assign(node->other_reads.begin(), node->other_reads.end());
+            for (const auto& edge : edges) {
+                for (const auto& route : edge.bit_routes)
+                    reads[edge.source].emplace_back(route.src_lo, route.src_hi);
+                if (edge.bit_routes.empty())
+                    reads[edge.source].emplace_back(0, edge.source->bitSpan());
+            }
+            for (const auto& output : outputs)
+                reads[output.source].emplace_back(output.bits.src_lo, output.bits.src_hi);
+        }
+        return uniteBits(reads[&ff], {});
+    };
+    // The simplest first, as the multipliers of a filter can use up the model.
+    std::vector<FFNode*> simplest;
+    for (const auto& ff : ff_nodes_)
+        simplest.push_back(ff.get());
+    std::ranges::stable_sort(simplest, {},
+                             [](const FFNode* ff) { return std::pair(ff->fanin_signals.size(), ff->bitSpan()); });
+    std::optional<BitModel> model;
+    for (auto* ff : simplest) {
+        const auto receiver = receivers.find(ff->hier_path);
+        if (!ff->variable || !ff->block || receiver == receivers.end() || !receiver->second || ff->shift_stages ||
+            nodes[{ff->variable, ff->block}] > 1)
+            continue;
+        const auto names = std::array{std::string(ff->variable->name), ff->variable->getHierarchicalPath()};
+        const bool direct = std::ranges::any_of(ff->fanin_signals, [&](const auto& input) {
+            return std::ranges::any_of(names, [&](const auto& name) {
+                return input == name || input.starts_with(name + "."); // or a field of it
+            });
+        });
+        // Its next value can have a name of its own, as in `s_d = {s[0], d}; s <= s_d;`.
+        // shortcut: only for a flop that is all of its variable, or its bits would have other places in it
+        BitIntervals taken;
+        if (!direct) {
+            if (!ff->parts.empty() || !moves(*ff))
+                continue;
+            taken = readElsewhere(*ff);
+            if (taken == BitIntervals{{0, ff->bitSpan()}} && !later.contains(ff->hier_path))
+                continue; // the first stage, too
+        }
+        const auto* owner = ff->variable->getParentScope()->getContainingInstance(); // can be an interface
+        if (!owner)
+            continue; // of a package, which any module can read
+        const auto* module = ff->block->getParentScope()->getContainingInstance();
+        auto visitBoth = [&](ShiftRegisterReads& reads) {
+            module->visit(reads);
+            if (owner != module)
+                owner->visit(reads);
+        };
+        try {
+            if (!model)
+                model.emplace(compilation_);
+            std::vector<Layout> layouts{{false, 1}, {true, 1}};
+            const auto& type = ff->variable->getType();
+            const uint32_t width = type.getBitWidth();
+            if (type.isIntegral() && !type.isStruct() && type.hasFixedRange() && type.getFixedRange().width() == width)
+                for (uint32_t word = 2; word <= width / 2; ++word)
+                    if (width % word == 0)
+                        layouts.push_back({false, word});
+            for (const auto layout : layouts) {
+                const auto [it, added] = shifts.try_emplace({ff->variable, layout.lanes ? 0 : layout.word});
+                auto& [stages, readers] = it->second;
+                const auto& order = stages.order;
+                if (added) {
+                    stages = shiftStages(*model, *ff->variable, layout.lanes, layout.word);
+                    if (order.size() > 1 && !direct) { // others can read that name, too, which the graph shows
+                        const auto bits = model->value(*ff->variable);
+                        for (const auto& [low, high] : taken)
+                            for (auto bit = low; bit < std::min<int64_t>(high, bits.size()); ++bit)
+                                if (const auto stage = stages.elements.find(bits[bit]); stage != stages.elements.end())
+                                    readers.bits.insert(stage->second);
+                    } else if (order.size() > 1) {
+                        ShiftRegisterReads all(*ff->variable, layout.lanes);
+                        ShiftRegisterReads others(*ff->variable, layout.lanes, &stages.writtenBy);
+                        visitBoth(all);
+                        if (all.ordered) {
+                            visitBoth(others);
+                            addBlockReads(*model, *ff->variable, stages, temporaries_, others.other);
+                        }
+                        auto& relevant = all.ordered ? others : all;
+                        for (const auto& use : pathsTo(*ff->variable)) {
+                            if (use.body == module)
+                                continue;
+                            if (use.read)
+                                use.read->visit(relevant);
+                            else
+                                relevant.other.whole = true;
+                        }
+                        readers.whole = relevant.other.whole;
+                        for (const auto bit : relevant.other.bits)
+                            readers.bits.insert(stages.stageOf(bit));
+                    }
+                }
+                const auto& written = stages.writtenBy[ff->block];
+                if (order.size() < 2 || !std::ranges::all_of(order, [&](int64_t i) { return written.contains(i); }))
+                    continue;
+                if (!later.contains(ff->hier_path) && (readers.whole || readers.bits.contains(order.front()) ||
+                                                       (stages.passed_on && !readers.bits.empty())))
+                    continue; // something can read the first stage
+                if (!ff->self_shift)
+                    ff->self_shift = ff->proven_shift = true;
+                const bool whole = ff->parts.empty(); // these count bits of the variable
+                ff->shift_step = whole ? stages.step : 0;
+                ff->shift_order = whole ? stages.bits : std::vector<int>{};
+                if (!readers.whole &&
+                    std::ranges::all_of(readers.bits, [&](int64_t stage) { return stage == order.back(); })) {
+                    ff->enabled_shift = stages.enabled || stages.passed_on;
+                    ff->shift_stages = ff->enabled_shift ? 0 : static_cast<int>(order.size());
+                }
+                break;
+            }
+        } catch (const BitGraph::TooLarge&) {
+            return;
+        }
     }
 }
 

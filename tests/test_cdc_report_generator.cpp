@@ -175,7 +175,7 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     };
 
     const auto json = readReport(true);
-    CHECK(json.find("\"version\": \"1.6\"") != std::string::npos);
+    CHECK(json.find("\"version\": \"1.7\"") != std::string::npos);
     // Summary and every crossing row are untouched by the folding.
     CHECK(json.find("\"violations\": 2") != std::string::npos);
     CHECK(json.find("\"cautions\": 4") != std::string::npos);

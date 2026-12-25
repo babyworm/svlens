@@ -1,0 +1,397 @@
+#include "bdd.h"
+#include "gray_proof.h"
+#include "hold_search.h"
+
+#include "sv-cdccheck/sync_verifier.h"
+
+#include "slang/ast/ASTContext.h"
+#include "slang/ast/Compilation.h"
+#include "slang/ast/Lookup.h"
+#include "slang/ast/symbols/BlockSymbols.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/ValueSymbol.h"
+#include "slang/ast/types/Type.h"
+#include "slang/diagnostics/Diagnostics.h"
+
+#include <algorithm>
+#include <map>
+#include <regex>
+
+namespace sv_cdccheck {
+namespace {
+
+using slang::ast::ValueSymbol;
+
+// The register bits of a flop: those of its variable that its writes reach and its always
+// block clocks. A bit that is not modelled stays, as this block may write it.
+Word registerBits(BitModel& model, const FFNode& ff) {
+    if (!ff.variable || !ff.block)
+        return {};
+    const auto word = model.value(*ff.variable);
+    std::vector<bool> written(word.size());
+    for (const auto* target : ff.targets) {
+        const auto bits = word.empty() ? std::vector<bool>() : model.written(*target);
+        if (bits.size() != word.size())
+            return {};
+        for (size_t i = 0; i < bits.size(); ++i)
+            written[i] = written[i] || bits[i];
+    }
+    Word out;
+    for (size_t i = 0; i < word.size(); ++i) {
+        const auto kind = model.graph.node(word[i]).kind;
+        if (written[i] && (kind == BitGraph::Kind::Opaque ||
+                           (kind == BitGraph::Kind::Register && model.clocking(word[i]).block == ff.block)))
+            out.push_back(word[i]);
+    }
+    return out;
+}
+
+std::string lowerCase(std::string name) {
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return name;
+}
+
+// Names such as test_en_i, testmode, scan_cg_en or dft_mode, but not latest.
+bool namedLikeTest(const std::string& name) {
+    static const std::regex test("(^|[^a-z])(test|scan|dft)");
+    return std::regex_search(lowerCase(name), test);
+}
+
+// Names such as rst_ni, aresetn, wrst_n, sys_rst2_b, nTRST or por, but not first, burst or port.
+// One that n or ni marks as active low is a reset at 0 only.
+bool namedLikeReset(std::string name, bool level) {
+    static const std::regex other("first|burst|worst|port"), reset("(reset|rst|por)([a-z]|ni)?([^a-z]|$)"),
+        low("(^|[^a-z]|reset|rst|por)ni?([^a-z]|$)");
+    name = std::regex_replace(lowerCase(name), other, "");
+    return std::regex_search(name, reset) && !(level && std::regex_search(name, low));
+}
+
+// The resets by the SGDC declarations, or else by the names of the inputs. A declaration can also
+// name what the input drives, such as the port of a child.
+ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const ClockDatabase* db) {
+    using namespace slang::ast;
+    // The asserted level by the width of the declaration, empty if two of one width differ.
+    using Declared = std::map<size_t, std::optional<bool>>;
+    std::map<std::pair<const ValueSymbol*, uint32_t>, Declared> declared;
+    std::map<std::string, bool> resets; // in an order that is the same everywhere
+    if (db)
+        resets.insert(db->sgdc_resets.begin(), db->sgdc_resets.end());
+    for (const auto& [path, high] : resets) {
+        slang::Diagnostics ignored;
+        LookupResult name;
+        Lookup::name(compilation.tryParseName(path, ignored), ASTContext(compilation.getRoot(), LookupLocation::max),
+                     LookupFlags::AllowUnnamedGenerate, name);
+        const auto* signal = name.found ? name.found->as_if<ValueSymbol>() : nullptr;
+        const auto word = signal ? model.value(*signal) : Word();
+        Word named; // the bits that the declaration means
+        for (uint32_t i = 0; i < word.size(); ++i)
+            if (const auto bit = signal->getHierarchicalPath() + BitModel::selectOf(*signal, i) + ".";
+                bit.starts_with(path + ".") || bit.starts_with(path + "["))
+                named.push_back(word[i]);
+        for (const Bit x : named) {
+            if (model.graph.node(x).kind != BitGraph::Kind::Input)
+                continue;
+            const auto& pin = model.graph.leafOf(x);
+            const bool level = high != bool(x & 1);
+            const auto [known, added] = declared[{pin.symbol, pin.bit}].try_emplace(named.size(), level);
+            if (!added && known->second != level)
+                known->second = std::nullopt;
+        }
+    }
+    return [declared](const ValueSymbol& input, uint32_t bit, bool level) {
+        if (const auto it = declared.find({&input, bit}); it != declared.end())
+            for (const auto& [width, high] : it->second) // that of a bit overrides that of its word
+                if (high)
+                    return *high == level;
+        return namedLikeReset(std::string(input.name) + BitModel::selectOf(input, bit), level);
+    };
+}
+
+// Shared by all the rows of a run: about ten seconds each of searching and of modelling at
+// worst. Half as many steps lose the proofs of PULP's Gray-code FIFOs.
+constexpr size_t TotalEffort = size_t(1) << 26;
+constexpr int MaxModels = 16;
+
+// The logic of the design. It grows with every question about it, so one that outgrows its limit is asked again on a new
+// model: an answer does not depend on the questions before it.
+struct Logic {
+    slang::ast::Compilation& compilation;
+    const ClockDatabase* clock_db;
+    std::optional<BitModel> model = std::nullopt;
+    ResetPins is_reset = nullptr;
+
+    // `models` counts those that the questions of one kind had made.
+    template <typename Question> auto ask(int& models, const Question& question) {
+        while (true) {
+            const bool fresh = !model;
+            try {
+                if (fresh) {
+                    if (++models > MaxModels)
+                        throw BitGraph::TooLarge();
+                    model.emplace(compilation);
+                    is_reset = resetPins(*model, compilation, clock_db);
+                }
+                return question(*model);
+            } catch (const std::exception&) { // too large, or a defect here, which must not cost the whole report
+                model.reset();
+                if (fresh)
+                    throw;
+            }
+        }
+    }
+};
+
+} // namespace
+
+// What analyze() asks about pointers and synchronizers.
+struct SyncVerifier::PointerLogic : Logic {
+    // For all the pointers, for the storage of all the FIFOs and for all the first stages: a few seconds each.
+    struct Budget {
+        size_t steps = size_t(1) << 27;
+        int models = 0;
+    } pointers, storage, stages;
+
+    // Asks within a part of the budget. Without an answer, that is the default of its type.
+    template <typename Question> auto prove(Budget& budget, const Question& question) {
+        const size_t limit = std::min(MaxGrayEffort, budget.steps);
+        Effort effort{limit, true};
+        decltype(question(*model, effort)) answer{};
+        try {
+            answer = ask(budget.models, [&](BitModel& bits) {
+                effort.left = limit;
+                return question(bits, effort);
+            });
+        } catch (const GiveUp&) {         // too many steps
+        } catch (const std::exception&) { // the logic behind these registers alone outgrows the model
+        }
+        budget.steps -= limit - effort.left;
+        return answer;
+    }
+};
+
+void SyncVerifier::modelPointers(slang::ast::Compilation* compilation) {
+    pointer_logic_.reset(compilation ? new PointerLogic{{*compilation, clock_db_}} : nullptr);
+}
+
+const ValueSymbol* SyncVerifier::countBehind(const FFNode& ff) {
+    const auto [it, added] = counts_.try_emplace(&ff);
+    if (added && pointer_logic_ && ff.width > 1)
+        it->second = pointer_logic_->prove(pointer_logic_->pointers, [&](BitModel& model, Effort& effort) {
+            const auto count = countOf(model, registerBits(model, ff), pointer_logic_->is_reset, effort);
+            return count.empty() ? nullptr : model.graph.leafOf(count[0]).symbol;
+        });
+    return it->second;
+}
+
+std::optional<bool> SyncVerifier::writesWhenFull(const FFNode& write_pointer, const FFNode& storage,
+                                                 const FFNode& read_pointer) {
+    if (!pointer_logic_)
+        return std::nullopt;
+    return pointer_logic_->prove(pointer_logic_->storage, [&](BitModel& model, Effort& effort) {
+        // The code of a pointer and the count behind it.
+        auto registersOf = [&](const FFNode& pointer) {
+            auto out = registerBits(model, pointer);
+            Word count;
+            if (const auto form = ff_by_declared_path_.find(pointer.gray_counter);
+                form != ff_by_declared_path_.end() && form->second)
+                count = registerBits(model, *form->second);
+            else if (const auto proof = counts_.find(&pointer); proof != counts_.end() && proof->second)
+                count = model.value(*proof->second);
+            for (const Bit x : count)
+                if (std::ranges::find(out, x) == out.end())
+                    out.push_back(x);
+            return out;
+        };
+        return sv_cdccheck::writesWhenFull(model, registersOf(write_pointer), registerBits(model, storage),
+                                           registersOf(read_pointer), effort);
+    });
+}
+
+std::optional<bool> SyncVerifier::readsTwice(const FFNode& first, const FFNode& second,
+                                             const std::function<bool(int)>& matters) {
+    if (!pointer_logic_)
+        return std::nullopt;
+    return pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) {
+        const auto stage = registerBits(model, first);
+        std::unordered_set<Bit> own;
+        for (size_t i = 0; i < stage.size(); ++i)
+            if (matters(int(i)))
+                own.insert(stage[i]);
+        return sv_cdccheck::readsTwice(model, stage, own, registerBits(model, second), effort);
+    });
+}
+
+std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNode& dest) {
+    // The model has the fields of an unpacked struct in the other order.
+    auto countsAlike = [](const FFNode& ff) {
+        const auto* type = ff.variable ? &ff.variable->getType() : nullptr;
+        while (type && type->isUnpackedArray())
+            type = type->getArrayElementType();
+        return type && type->isIntegral();
+    };
+    if (!pointer_logic_ || !countsAlike(source) || !countsAlike(dest))
+        return {};
+    return pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) {
+        std::vector<BitRoute> out;
+        const auto from = registerBits(model, source), to = registerBits(model, dest);
+        if (std::ssize(from) != source.bitSpan() || std::ssize(to) != dest.bitSpan())
+            return out;
+        const auto copies = copiesOf(model, from, to, effort);
+        for (int i = 0; i < std::ssize(copies); ++i) {
+            const int bit = copies[i];
+            if (bit == -1)
+                out.push_back({0, source.bitSpan(), i, i + 1, false, false});
+            else if (!out.empty() && out.back().src_hi == bit && out.back().dst_hi == i)
+                out.back() = {out.back().src_lo, bit + 1, out.back().dst_lo, i + 1, false, true};
+            else if (bit >= 0)
+                out.push_back({bit, bit + 1, i, i + 1, false, true});
+        }
+        return out;
+    });
+}
+
+void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
+    using Block = HoldQuery::Block;
+    Logic logic{compilation, clock_db_};
+    int models = 0;
+    std::unordered_map<const Block*, const FFNode*> nodes; // any flop of the block, for its clock
+    for (const auto& ff : ff_nodes_)
+        if (ff->block && ff->domain)
+            nodes.emplace(ff->block, ff.get());
+    auto nodeOf = [&](const Block& block) {
+        const auto it = nodes.find(&block);
+        return it == nodes.end() ? nullptr : it->second;
+    };
+    HoldQuery query;
+    query.sync_stages = required_stages_;
+    query.is_reset = [&](const ValueSymbol& input, uint32_t bit, bool level) {
+        return logic.is_reset(input, bit, level);
+    };
+    query.is_test = [](const ValueSymbol& input, uint32_t bit) {
+        return namedLikeTest(std::string(input.name) + BitModel::selectOf(input, bit));
+    };
+    query.is_clock = [&](const ValueSymbol& input, uint32_t bit) {
+        return clock_db_ && clock_db_->domainForSignal(input.getHierarchicalPath() + BitModel::selectOf(input, bit));
+    };
+    query.same_clock = [&](const Block& a, const Block& b) {
+        const auto *from = nodeOf(a), *to = nodeOf(b);
+        return clock_db_ && from && to && clock_db_->sameCaptureDomain(*from->domain, *to->domain);
+    };
+    query.synchronous = [&](const Block& a, const Block& b) {
+        const auto *from = nodeOf(a), *to = nodeOf(b);
+        return clock_db_ && from && to &&
+               (clock_db_->sameGateOrigin(*from, *to) || !clock_db_->isAsynchronous(from->domain, to->domain));
+    };
+    auto search = [&](const FFNode& source, const FFNode& dest) {
+        HoldResult result;
+        try {
+            return logic.ask(models, [&](BitModel& model) {
+                query.payload = registerBits(model, source);
+                query.capture = registerBits(model, dest);
+                for (const auto* ff : {&source, &dest})
+                    if ((ff == &source ? query.payload : query.capture).empty()) {
+                        result.check.reason = ff->hier_path + " cannot be modelled: it is too wide, or not a flop.";
+                        return result;
+                    }
+                return searchHold(model, query);
+            });
+        } catch (const BitGraph::TooLarge& e) {
+            result.check.reason = "The transfer cannot be searched: " + std::string(e.what()) + ".";
+        } catch (const std::exception& e) {
+            result.check.reason = "The search failed: " + std::string(e.what()) + ".";
+        }
+        return result;
+    };
+
+    // Rows that rest on the hold, and findings that a proof can clear: a capture without a
+    // synchronizer, one that is used right after it, and a bus that another flop copies.
+    std::vector<CrossingReport*> rows;
+    for (auto& row : crossings_) {
+        const bool unsafe = row.category == ViolationCategory::Violation &&
+                            (row.rule == "Ac_cdc05" || (row.rule == "Ac_cdc01" && row.sync_type == SyncType::None));
+        const bool copied =
+            row.category == ViolationCategory::Caution && row.rule == "Ac_cdc04" && isFlopChainSync(row.sync_type);
+        if (row.hold_check || ((unsafe || copied) && row.source_domain && row.dest_domain))
+            rows.push_back(&row);
+    }
+    // A count, not a time, so that a verdict never depends on the machine.
+    if (!rows.empty())
+        query.effort = std::min(MaxHoldEffort, TotalEffort / rows.size());
+
+    const auto settle = [&](CrossingReport& row, HoldCheck check) {
+        row.sync_type = SyncType::MuxSync;
+        row.sync_stages.reset();
+        row.rationale = "The destination loads the payload only under a condition that a synchronized request reaches, "
+                        "and a search of the states of both sides finds no change of the payload close to a capture.";
+        applyHoldCheck(row, std::move(check));
+    };
+    // Two blocks can write one register, and the path of an array inside a struct lacks its index. Once
+    // two flops of a variable share a path, a row can name another element than the one that crosses.
+    std::unordered_set<const ValueSymbol*> confused;
+    for (const auto& ff : ff_nodes_)
+        if (ff->variable && ambiguous_ff_paths_.contains(ff->hier_path))
+            confused.insert(ff->variable);
+    auto isNamed = [&](const std::string& path) {
+        const auto it = ff_by_path_.find(path);
+        return it != ff_by_path_.end() && !ambiguous_ff_paths_.contains(path) &&
+               !confused.contains(it->second->variable);
+    };
+    for (auto* const each : rows) {
+        auto& row = *each;
+        const bool claimed = row.hold_check.has_value();
+        const auto source = ff_by_path_.find(row.source_signal), dest = ff_by_path_.find(row.dest_signal);
+        const bool named = isNamed(row.source_signal) && isNamed(row.dest_signal);
+        if (!named && !claimed)
+            continue;
+        auto result = named ? search(*source->second, *dest->second)
+                            : HoldResult{{.reason = "Several always blocks drive one of the registers."}};
+        result.check.reason += result.caveat;
+        const auto status = result.check.status;
+        const auto reason = result.check.reason;
+        if (status == HoldCheck::Status::Proven && result.no_condition) {
+            row.sync_type = SyncType::None;
+            row.sync_stages.reset();
+            row.rationale = "The structural path does not tell all the bits of an array or word apart, and it follows "
+                            "logic that a constant blocks. A model of the single bits finds no path.";
+            row.recommendation = reason + " There is no crossing to synchronize.";
+            applyHoldCheck(row, std::move(result.check));
+            continue;
+        }
+        if (claimed) {
+            if (status == HoldCheck::Status::Proven) {
+                settle(row, std::move(result.check));
+                row.recommendation += (row.recommendation.ends_with('.') ? " " : ". ") + reason;
+                continue;
+            }
+            applyHoldCheck(row, std::move(result.check));
+            std::string text = "[Ac_cdc15] ";
+            const auto from = row.source_domain->source->period_ns, to = row.dest_domain->source->period_ns;
+            // An enable launched with the payload is acted on within this many receiving periods.
+            // 1.3 * 3 is a little more than 3.9.
+            if (result.every_edge && from && to && *from < *to * (required_stages_ + 1) * (1 - 1e-9)) {
+                row.category = ViolationCategory::Violation;
+                row.severity = Severity::High;
+                row.id = "VIOLATION-" + std::to_string(++violation_counter_);
+                text += "The payload changes at every edge of its clock, whatever the inputs do. ";
+            }
+            if (status == HoldCheck::Status::Unproven)
+                text += "Payload hold is not verified. " + reason;
+            else
+                text += reason + " Keep the payload unchanged until the synchronized acknowledge returns.";
+            row.recommendation = text + " " + row.recommendation;
+            continue;
+        }
+        if (result.no_condition)
+            continue;
+        if (status == HoldCheck::Status::Proven && result.caveat.empty()) {
+            settle(row, std::move(result.check));
+            const auto note = row.recommendation.find("[Ac_cdc11]");
+            row.recommendation = "MUX synchronizer proven: " + reason +
+                                 (note == std::string::npos ? "" : " " + row.recommendation.substr(note));
+            continue;
+        }
+        row.hold_check = std::move(result.check);
+    }
+}
+
+} // namespace sv_cdccheck

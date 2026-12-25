@@ -353,8 +353,9 @@ TEST_CASE("CDC FFClassifier: a packed shift feeds its tail with the oldest compl
         verifier.analyze();
         REQUIRE_FALSE(crossings.empty());
         if (!stages) {
+            // In five bits, one bit of a word passes two flops and the others three.
             for (const auto& crossing : crossings)
-                CHECK(crossing.category == ViolationCategory::Violation);
+                CHECK(crossing.category == (width == 5 ? ViolationCategory::Caution : ViolationCategory::Violation));
             return;
         }
         REQUIRE(crossings.size() == 1);

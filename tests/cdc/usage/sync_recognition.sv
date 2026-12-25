@@ -28,18 +28,19 @@ endmodule
 
 // Data captured under an enable synchronized from the data's own domain:
 // INFO mux_sync, and the enable crossing is not a reconvergence finding.
+// The source loads once, so the data is still there when the enable arrives.
 module en_capture_if (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
-    logic v_a, v_s1, v_s2;
+    logic v_a = 0, v_s1 = 0, v_s2 = 0;
     logic [7:0] data_a;
-    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_a) if (!v_a) begin v_a <= v_in; data_a <= d_in; end
     always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
     always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
 endmodule
 
 module en_capture_ternary (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
-    logic v_a, v_s1, v_s2;
+    logic v_a = 0, v_s1 = 0, v_s2 = 0;
     logic [7:0] data_a;
-    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_a) if (!v_a) begin v_a <= v_in; data_a <= d_in; end
     always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
     always_ff @(posedge clk_b) dout <= v_s2 ? data_a : dout;
 endmodule
@@ -129,9 +130,9 @@ endmodule
 
 // An edge-detected enable (v_s2 & ~v_s3) gates every load: INFO mux_sync.
 module en_pulse (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
-    logic v_a, v_s1, v_s2, v_s3;
+    logic v_a = 0, v_s1 = 0, v_s2 = 0, v_s3 = 0;
     logic [7:0] data_a;
-    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_a) if (!v_a) begin v_a <= v_in; data_a <= d_in; end
     always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
     always_ff @(posedge clk_b) if (v_s2 & ~v_s3) dout <= data_a;
 endmodule
@@ -167,9 +168,9 @@ endmodule
 
 // A generate block reading the module's synchronized v_s2: INFO mux_sync.
 module en_in_generate (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout);
-    logic v_a, v_s1, v_s2;
+    logic v_a = 0, v_s1 = 0, v_s2 = 0;
     logic [7:0] data_a;
-    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_a) if (!v_a) begin v_a <= v_in; data_a <= d_in; end
     always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; end
     if (1) begin : g
         always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
@@ -180,9 +181,9 @@ endmodule
 // --sync-stages 2, not for --sync-stages 3.
 module en_mid_stage (input logic clk_a, clk_b, v_in, input logic [7:0] d_in, output logic [7:0] dout,
                      output logic vo);
-    logic v_a, v_s1, v_s2, v_s3;
+    logic v_a = 0, v_s1 = 0, v_s2 = 0, v_s3 = 0;
     logic [7:0] data_a;
-    always_ff @(posedge clk_a) begin v_a <= v_in; data_a <= d_in; end
+    always_ff @(posedge clk_a) if (!v_a) begin v_a <= v_in; data_a <= d_in; end
     always_ff @(posedge clk_b) begin v_s1 <= v_a; v_s2 <= v_s1; v_s3 <= v_s2; end
     always_ff @(posedge clk_b) if (v_s2) dout <= data_a;
     assign vo = v_s3;

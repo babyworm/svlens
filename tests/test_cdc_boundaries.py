@@ -362,6 +362,12 @@ assign y=last;
                          [["top.first"]])
         for args in ({"same": True}, {"extended": False}, {"reset": False}):
             self.assertFalse([c for c in self.sgdc_rows(body, **args) if c["rule"] == "Reset_duplicate"])
+        # One bit that passes a shift register has one start.
+        single = body.replace("logic [1:0] origin, first, last;", "logic origin; logic [1:0] last;")
+        single = single.replace("first<=0; ", "").replace("first<=origin; last<=first;", "last<={last[0],origin};")
+        rows = self.sgdc_rows(single.replace("d[1:0]", "d[0]").replace("y=last", "y=last[1]"))
+        self.assertEqual([r["category"] for r in rows if r["dest"] == "top.last" and r["rule"] == "Ac_cdc01"], ["INFO"])
+        self.assertFalse([r for r in rows if r["rule"] == "Reset_duplicate"])
 
     def test_sgdc_independent_parallel_reset_waivers(self):
         rtl = """
@@ -504,15 +510,25 @@ always_ff @(posedge clk_b or negedge sel)
     else begin first<=g; last<=first; end
 assign y=last[1:0];
 """
-        rows = self.sgdc_rows(body)
-        self.assertCountEqual([(c["rule"], c["category"]) for c in rows
-                               if c["source"] == "top.g" and c["dest"] == "top.first"],
-                              [("Ac_cdc01", "INFO"), ("Bus_coherency", "CAUTION")])
+        for reset in (True, False): # any asynchronous control gives the count its start, declared or not
+            rows = self.sgdc_rows(body, reset=reset)
+            self.assertCountEqual([(c["rule"], c["category"]) for c in rows
+                                   if c["source"] == "top.g" and c["dest"] == "top.first"],
+                                  [("Ac_cdc01", "INFO"), ("Bus_coherency", "CAUTION")])
         self.assertFalse([c for c in self.sgdc_rows(body, extended=False) if c["rule"] == "Bus_coherency"])
+        for store, clear, shift, read in (("[2:0] s [2]", "'{0, 0}", "s[0]<=g; s[1]<=s[0]", "s[1]"),
+                                          ("[1:0][2:0] s", "0", "s<={s[0],g}", "s[1]"),
+                                          ("[5:0] s", "0", "s<={s[2:0],g}", "s[5:3]"),
+                                          ("[5:0] s", "0", "if (d[0]) s<={s[2:0],g}", "s[5:3]"),
+                                          ("[8:0] s", "0", "s<={s[5:0],g}", "s[8:6]^s[5:3]")):
+            with self.subTest(store=store):
+                rows = self.sgdc_rows(body.replace("first, last;", f"last;\nlogic {store};\nassign last={read};")
+                                      .replace("first<=0; last<=0;", f"s<={clear};").replace("first<=g; last<=first;", shift + ";"))
+                self.assertCountEqual([(c["rule"], c["category"]) for c in rows if c["source"] == "top.g"],
+                                      [("Ac_cdc01", "INFO"), ("Bus_coherency", "CAUTION")])
 
         for bad in (body.replace("g<=0;", "g<=1;"), body.replace("3'd1", "3'd2")):
             self.assertTrue([c for c in self.sgdc_rows(bad) if c["source"] == "top.g" and c["rule"] == "Ac_cdc04"])
-        self.assertFalse([c for c in self.sgdc_rows(body, reset=False) if c["rule"] == "Bus_coherency"])
 
     def test_sgdc_inverted_reset_retains_the_receiving_pin(self):
         rows = self.sgdc_rows("""
@@ -566,7 +582,8 @@ assign y={e,c};
                         body.replace("posedge clk_b", "posedge clk_b iff d[0]"),
                         body.replace("{e,c}", "{<<{e,b}}")):
             rows = self.sgdc_rows(invalid, reset=False)
-            self.assertTrue([r for r in rows if r["dest"] == "top.b" and r["rule"] == "Port_unsync"])
+            # c captures sel where b is assigned at once.
+            self.assertTrue([r for r in rows if r["dest"] in ("top.b", "top.c") and r["rule"] == "Port_unsync"])
 
     def test_sgdc_constant_capture_selects_only_the_running_copy(self):
         body = """
@@ -590,7 +607,8 @@ assign y={x,r};
         ):
             with self.subTest(load=load):
                 rows = self.sgdc_rows(body.replace("LOAD", load), reset=False)
-                self.assertEqual([(r["rule"], r["category"]) for r in rows if r["dest"] == "top.b"
+                # After a blocking assignment, b is no register: r captures sel.
+                self.assertEqual([(r["rule"], r["category"]) for r in rows if r["dest"] in ("top.b", "top.r")
                                   and r["source"] == "top.sel" and r["rule"] in ("Port_unsync", "Port_sync")],
                                  [("Port_sync", "INFO") if safe else ("Port_unsync", "VIOLATION")])
 
@@ -760,6 +778,40 @@ assign y={1'b0, ^n[2:1]};
                 self.assertEqual(match[0]["dest"], "top.y")
                 for name in ("top.rx[1]", "top.rx[2]", "join=top.y[0]"):
                     self.assertIn(name, match[0]["rationale"])
+        for store, write, read, lanes in (
+            ("logic [5:0] rx", "rx<={tx, rx[5:3]}", "rx[2:1]", ("top.rx[4]", "top.rx[5]")),
+            ("logic [0:5] rx", "rx<={rx[3:5], tx}", "rx[0:1]", ("top.rx[3]", "top.rx[4]")),
+            ("logic [1:0][2:0] rx", "rx<={rx[0], tx}", "rx[1][2:1]", ("top.rx[0][1]", "top.rx[0][2]")),
+            ("logic [2:0] rx [2]", "rx<='{tx, rx[0]}", "rx[1][2:1]", ("top.rx[0][1]", "top.rx[0][2]")),
+            ("logic [5:3] rx, n", "rx<=tx; n<=rx", "n[5:4]", ("top.rx[4]", "top.rx[5]")),
+            ("logic [1:0][2:0] rx; logic [2:0] n", "rx[1]<=tx; n<=rx[1]", "n[2:1]", ("top.rx[1][1]", "top.rx[1][2]")),
+            ("struct packed {logic [2:0] x, z;} rx; logic [2:0] n", "rx<={tx, tx}; n<=rx.x", "n[2:1]",
+             ("top.rx.x[1]", "top.rx.x[2]")),
+            ("struct {logic [2:0] x, z;} rx; logic [2:0] n", "rx<='{tx, tx}; n<=rx.x", "n[2:1]",
+             ("top.rx[4]", "top.rx[5]")), # counted from the end of z
+        ):
+            with self.subTest(store=store, write=write):
+                rows = self.sgdc_rows(f"""
+logic [2:0] tx;
+{store};
+always_ff @(posedge clk_a) tx<=d[2:0];
+always_ff @(posedge clk_b) begin {write}; end
+assign y={{3'b0, ^{read}}};
+""", reset=False)
+                [match] = [r for r in rows if r["rule"] == "Ac_cdc03"]
+                self.assertEqual((sorted(match["path"][:2]), match["path"][2]), (list(lanes), "top.y"))
+                for lane in lanes:
+                    self.assertIn(lane + " (", match["rationale"])
+        # A loop can put each bit in any place, so nothing names the lanes behind it.
+        rows = self.sgdc_rows("""
+logic [2:0] tx, rx, n, p;
+logic [1:0][2:0] s;
+always_ff @(posedge clk_a) tx<=d[2:0];
+always_ff @(posedge clk_b) begin rx<=tx; n<=rx; for (int i=0; i<3; i++) p[i]<=n[2-i]; s<={s[0], p}; end
+assign y={3'b0, ^s[1][2:1]};
+""", reset=False)
+        self.assertEqual([(r["category"], r["rule"]) for r in rows if r["rule"].startswith("Ac_")],
+                         [("CAUTION", "Ac_cdc04")])
 
     def test_sgdc_qualifier_cannot_protect_its_own_source_bits(self):
         body = """
@@ -769,13 +821,49 @@ always_ff @(posedge clk_a) begin req<=sel; payload<=d[2:0]; end
 wire grant = req & payload[0];
 always_ff @(posedge clk_b) begin s<=grant; t<=s; if (t) y<=payload[SLICE]; end
 """
-        for part, category in (("1:0", "VIOLATION"), ("2:1", "INFO")):
+        # The other bits are qualified, but nothing holds them.
+        for part, category, rule in (("1:0", "VIOLATION", "Ac_cdc01"), ("2:1", "CAUTION", "Ac_cdc15")):
             rows = self.sgdc_rows(body.replace("SLICE", part), reset=False)
             [data] = [r for r in rows if r["source"] == "top.payload" and r["dest"] == "top.y"]
-            self.assertEqual(data["category"], category)
+            self.assertEqual((data["category"], data["rule"]), (category, rule))
             self.assertEqual(data["sync_type"], "none" if part == "1:0" else "mux_sync")
             self.assertEqual([r["category"] for r in rows if r["rule"] == "Ac_cdc02"],
                              ["VIOLATION", "VIOLATION"])
+
+    def test_delayed_qualifier_uses_the_request_lane(self):
+        """Only bit 0 comes from the payload clock. Bit 1 is local or from a third clock."""
+        cell = """
+module sync_pair(input logic clk, input logic [1:0] din, output logic [1:0] dout);
+    logic [1:0] m;
+    always_ff @(posedge clk) begin m<=din; dout<=m; end
+endmodule
+"""
+        late = "s0<=req; s1<=s0; pair<=pair_d;"
+        for declarations, load in (
+                ("wire [1:0] pair_d={tick,s1};", late),
+                ("logic [1:0] pair_d; always_comb pair_d={tick,s1};", late),
+                ("sync_pair u(clk_b,{tick,req},pair);", ""),
+                ("sync_pair u(clk_b,{other,req},pair);", ""),
+                ("struct packed {logic busy, valid;} m_d, m; "
+                 "always_comb begin m_d=m; m_d.valid=req; m_d.busy=tick; end", "m<=m_d; pair<=m;")):
+            # Even a copy of req only qualifies the load. Nothing here holds the payload.
+            for lane, expected in ((0, ("CAUTION", "Ac_cdc15", "mux_sync")), (1, ("VIOLATION", "Ac_cdc01", "none"))):
+                shift = f"p<={{p[0],pair[{lane}]}};"
+                for step, enable in ((f"en<=pair[{lane}];", "en"), (shift, "p[1]"), (shift, "p[0] && !p[1]")):
+                    with self.subTest(declarations=declarations, lane=lane, enable=enable):
+                        rows = self.report(f"""
+logic req, other, tick, s0, s1, en;
+logic [1:0] data, pair, p;
+always_ff @(posedge clk_a) begin req<=d[2]; data<=d[1:0]; end
+always_ff @(posedge sel) other<=d[3];
+{declarations}
+always_ff @(posedge clk_b) begin
+    tick<=~tick; {load} {step}
+    if({enable}) y<=data;
+end
+""", extra=cell)["crossings"]
+                        [row] = [r for r in rows if r["source"] == "top.data" and r["dest"] == "top.y"]
+                        self.assertEqual((row["category"], row["rule"], row["sync_type"]), expected)
 
     def test_qualifier_overlap_reports_packed_offsets_only_for_exact_routes(self):
         body = """
@@ -858,6 +946,25 @@ assign y = {{sink, 1'b0}};
                     rows = self.sgdc_rows(body, reset=False)
                     actual = [(r["source"], r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"]
                     self.assertEqual(actual, [("top.g.q[1]", "top.sink", "VIOLATION")] if bit else [])
+
+    def test_element_of_instance_array_has_its_own_bits(self):
+        rows = self.report("""
+logic [1:0] a,b,first;
+logic [9:0] other,rest;
+logic [11:0] q;
+always_ff @(posedge clk_a) a<=d[1:0];
+always_ff @(posedge clk_b) other<={10{d[0]}};
+lane into[1:0][2:0](.clk(clk_b),.d({a,other}),.q(q));
+lane from[1:0][2:0](.clk(clk_a),.d({3{d}}),.q({first,rest}));
+always_ff @(posedge clk_b) b<=first;
+assign y=b^{^q,^rest};
+""", extra="""
+module lane(input logic clk, input logic [1:0] d, output logic [1:0] q);
+always_ff @(posedge clk) q<=d;
+endmodule
+""")["crossings"]
+        self.assertEqual({(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"},
+                         {("top.a", "top.into[1][2].q"), ("top.from[1][2].q", "top.b")})
 
     def test_output_port_extension(self):
         extra = """

@@ -14,6 +14,8 @@
 
 namespace slang::ast {
 class CallExpression;
+class InstanceSymbol;
+class PortConnection;
 class Symbol;
 class SubroutineSymbol;
 class ValueSymbol;
@@ -26,15 +28,42 @@ namespace sv_cdccheck {
 /// Extract signal name from a NamedValueExpression
 std::string extractSignalName(const slang::ast::Expression& expr);
 
+/// The signal of the interface that a modport port stands for, and any other symbol itself. A port
+/// that the modport defines by an expression also stays: see modportValue().
+const slang::ast::ValueSymbol& canonicalSignal(const slang::ast::ValueSymbol& symbol);
+
+/// What `expr` stands for in the interface if it names a modport port that has an expression, as in
+/// `.valid(pair[1])`, and null otherwise.
+const slang::ast::Expression* modportValue(const slang::ast::Expression& expr);
+
+/// The signal that `expr` is a name or a path of (canonicalSignal), null for any other expression.
+const slang::ast::ValueSymbol* namedSignal(const slang::ast::Expression& expr);
+
+/// What a port of `child` is connected to: PortConnection::getExpression(), but an element of an instance array has
+/// the bits that IEEE 1800-2017 23.3.3.5 gives it. slang gives it others if the array has dimensions of different
+/// sizes or the connection is a struct, and it also cuts the function arguments and pattern items in a connection.
+const slang::ast::Expression* connectionOf(const slang::ast::InstanceSymbol& child,
+                                           const slang::ast::PortConnection& conn);
+
+/// Whether a write target or a clock names its signal by a path, such as `bus.valid` or `u_sync.q`.
+/// The name of a target (AssignInfo::lhs_name) is then its full path.
+bool namedByPath(const slang::ast::Expression& expr);
+
+/// The signal that a write target names under its selects and members (canonicalSignal).
+const slang::ast::ValueSymbol* targetSignal(const slang::ast::Expression& target);
+
+/// The path of the register that a block in the scope at `path` writes as `name`.
+std::string registerPath(const std::string& path, const std::string& name, const slang::ast::Expression& target);
+
 /// The path segment of an instantiated generate block, spelled as slang's
 /// getHierarchicalPath() spells it: the label (`g_a`), a loop entry's label
 /// and index (`g_a[0]`), or the LRM's `genblk<n>` for an unlabeled block.
 std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 
-/// The arguments whose values a function call reads: all of them, or none
-/// for a system function that only asks about its argument's type or shape
-/// ($bits, $size, $left, ...).
-std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
+/// What a function call reads: its arguments and the expression of a `with`
+/// clause, or nothing for a system function that only asks about its
+/// argument's type or shape ($bits, $size, $left, ...).
+std::vector<const slang::ast::Expression*> callReads(const slang::ast::CallExpression& call);
 
 /// The variables a call's inout arguments pass in. slang wraps each such
 /// actual in an lvalue argument assignment, which reads nothing itself.
@@ -93,6 +122,13 @@ private:
 /// Raw elaboration order. Indexed array patterns use increasing numeric indices.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
 
+/// A write target that is a list of targets: a concatenation, an assignment pattern or a stream.
+struct TargetList {
+    std::vector<const slang::ast::Expression*> parts; ///< in source order, none for any other target
+    bool ordered = true;                              ///< each part takes the bits at its place, as in a concatenation
+};
+TargetList targetList(const slang::ast::Expression& target);
+
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
 /// Concatenation, ElementSelect, RangeSelect, Conversion, the arguments a
@@ -101,9 +137,17 @@ std::span<const slang::ast::Expression* const> positionalOperands(const slang::a
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
+/// A branch or a loop around a statement.
+struct BlockStep {
+    const slang::ast::Statement* statement;
+    const slang::ast::Statement* arm; ///< the branch that is taken, null for a loop
+    bool repeats = false;             ///< a loop that can have more than one pass
+    bool operator==(const BlockStep&) const = default;
+};
+
 /// Per-variable assignment info: LHS variable name + all RHS signal names
 struct AssignInfo {
-    std::string lhs_name;
+    std::string lhs_name; ///< a full path if namedByPath(*target)
     std::vector<std::string> rhs_signals;
     /// The LHS expression naming the target (the variable, member, bit or
     /// slice written) and the value written to it: the RHS, or its slice
@@ -112,21 +156,76 @@ struct AssignInfo {
     const slang::ast::Expression* value = nullptr;
     const slang::ast::AssignmentExpression* assignment = nullptr;
     std::vector<const slang::ast::Expression*> guards;
+    size_t body_guards = 0; // how many of them, the first ones, are conditions in a called task
+    std::vector<const slang::ast::Expression*> jumps; // those of the jumps (break, ...) that can skip the write
     // Only a true if-arm proves its predicate at the point of a write.
     std::vector<const slang::ast::Expression*> required;
     const slang::ast::Statement* outer_choice = nullptr;
     const slang::ast::Statement* outer_arm = nullptr;
-    bool in_loop = false;
+    bool in_loop = false;                             // one that repeats
+    const slang::ast::Statement* statement = nullptr; // reads all of its inputs before it writes
+    std::vector<BlockStep> path;                      // innermost first
 };
+
+/// Where an always block reads signals, and in which expressions.
+struct BlockRead {
+    const slang::ast::Statement* statement;
+    std::span<const BlockStep> path;
+    std::vector<const slang::ast::Expression*> expressions;
+};
+/// The value and the indices that a write reads, but not its conditions.
+BlockRead readBy(const AssignInfo& write);
+/// The conditions of the branch or loop at `write.path[step]`, which are read before anything in it
+/// runs.
+BlockRead conditionsOf(const AssignInfo& write, size_t step);
+
+/// What a read finds of an earlier write to the same variable: nothing, because it is in another
+/// branch or in the same statement, perhaps the value written, or nothing but that value.
+enum class Reach { None, Some, All };
+Reach reaches(const AssignInfo& write, const BlockRead& read);
+
+/// Whether `write` happens each time the block gets to `read`, and each pass of the loops around it
+/// takes a part of the variable that no other pass takes.
+bool fillsPart(const AssignInfo& write, const BlockRead& read);
+
+/// Whether a read can find what `write` stored in an earlier pass of a loop around both. It cannot
+/// if each pass writes its own element and the read takes the same one.
+bool reachesNextPass(const AssignInfo& write, const BlockRead& read);
+
+/// The variable that a write target is a part of: targetSignal(), or what that modport port names a
+/// part of.
+const slang::ast::ValueSymbol* writtenVariable(const slang::ast::Expression& target);
+
+/// The variables that count the passes of the loops around a write.
+std::vector<const slang::ast::ValueSymbol*> loopCounters(const AssignInfo& write);
+
+/// The body of a loop, null for any other statement.
+const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt);
+
+/// The assignments that `expr` makes, in the order in which it makes them: `t = a` before the rest of
+/// `q <= (t = a)`. The outputs of a call are not among them: see splitCallOutputs(). `s <<= 1` is one that
+/// slang has not made, `s = s << 1`. slang has none for `count++`: it gets one that reads the count.
+std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr);
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
 /// records which signals the RHS references. Follows blocks, if/else, case
-/// items (and default) and for/foreach loop bodies.
+/// items (and default) and loop bodies, and the initializers of automatic
+/// variables, which run each time. What limits a loop, or makes a jump skip
+/// the assignment, is one of its conditions.
 void collectAssignments(const slang::ast::Statement& stmt,
                         std::vector<AssignInfo>& assignments);
 
-/// Block-local variables written before use on every invocation.
-std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes);
+/// Whether an always block declares it. Its path can also be that of a register outside the block.
+bool isBlockLocal(const slang::ast::ValueSymbol& symbol);
+
+/// Variables that the block only uses as temporaries: each run writes them, with blocking
+/// assignments, before it reads them. They are registers if something else reads them.
+struct BlockTemporaries {
+    std::vector<const slang::ast::ValueSymbol*> known;
+    /// If each run of the branch with all of their uses, null for the block itself, writes all of their bits.
+    std::unordered_map<const slang::ast::ValueSymbol*, const slang::ast::Statement*> if_filled;
+};
+BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes);
 
 /// {tail, pipe} <= {pipe, input}, with two or more complete words in pipe.
 struct PackedShift {

@@ -5,6 +5,7 @@
 #include "cdc/bdd.h"
 #include "cdc/bit_model.h"
 #include "cdc/gray_proof.h"
+#include "cdc/hold_search.h"
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -221,6 +222,38 @@ bool readsOpaque(const BitGraph& g, Word word) {
 }
 
 } // namespace
+
+TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flop boundaries", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, d, input logic [127:0] flags, input logic [64:0] select);
+            logic payload, delayed;
+            logic [64:0] capture;
+            always_ff @(posedge a) begin
+                payload <= d;
+                delayed <= payload;
+            end
+            always_ff @(posedge b) capture <= select & {65{delayed ^ (^flags)}};
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["capture"]);
+    REQUIRE(query.capture.size() == 65);
+
+    // Enough for the first group, not the second. Never reuse a partial fanin as a proof.
+    query.effort = 450;
+    CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
+    // The two groups fit. Repeating the reduction for every bit would exceed this budget.
+    query.effort = 800;
+    const auto result = searchHold(model, query, inputs);
+    CHECK(result.no_condition);
+    CHECK(result.check.status == HoldCheck::Status::Proven);
+    CHECK(result.check.reason.starts_with("No bit of "));
+    query.effort = 450;
+    CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
+}
 
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;

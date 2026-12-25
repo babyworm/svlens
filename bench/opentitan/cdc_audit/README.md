@@ -26,12 +26,13 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The audit accepts six count profiles. Profiles with the same declared
+The audit accepts seven count profiles. Profiles with the same declared
 counts cannot be distinguished by count alone. Generate both inputs
 with the same binary.
 
 | Profile | VIOLATION | CAUTION | Declared VIOLATION | Declared CAUTION |
 | --- | ---: | ---: | ---: | ---: |
+| folded | 2,735 | 1,616 | 520 | 1,477 |
 | selects | 2,736 | 1,616 | 521 | 1,477 |
 | lanes | 2,854 | 1,614 | 521 | 1,477 |
 | current | 2,860 | 1,614 | 521 | 1,477 |
@@ -39,8 +40,17 @@ with the same binary.
 | before_filter | 3,108 | 1,615 | 540 | 1,477 |
 | original | 3,132 | 2,187 | 540 | 2,049 |
 
-The latest profile is `selects`. The historical name `current` is retained
+The latest profile is `folded`. The historical name `current` is retained
 for older reports.
+
+Walking shared logic once per group of capture bits resolves one previously
+unproven path in both runs. The generated `prim_flash.sv` ties `tdo_o` to
+zero (line 116). In `flash_phy.sv` (lines 242 and 279), ANDing this output
+with the synchronized debug enable keeps TDO at zero. No bit of
+`u_flash_eflash.u_lc_nvm_debug_en_sync` reaches
+`u_pinmux_aon.mio_out_retreg_q` through that path in this configuration.
+The report records INFO with no bit path. The 100 ranked pairs from
+`selects` remain unchanged. The new population has 877 distinct sources.
 
 `entropy_src.sv` line 95 selects the block or its stub with the constant `Stub`.
 The checker now follows only the chosen side of such a `? :`. This removed 94
@@ -148,8 +158,8 @@ that preserves endpoints. Use the pinned design and checker.
 
 ## Historical sample
 
-Of 2,736 unsuppressed VIOLATION rows from 878 sources, **9 of 100 sampled
-rows** were judged spurious in the functional RTL. The 95% Wilson interval
+In the `selects` profile with 2,736 unsuppressed VIOLATION rows from 878
+sources, **9 of 100 sampled rows** were judged spurious in the functional RTL. The 95% Wilson interval
 for the fraction labelled FP is 4.8–16.2%. The denominator is reported
 crossings. A conventional false-positive rate would need a population of
 known negative cases. The effect of human judgement is outside this interval.
@@ -203,8 +213,8 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 2,736 and 2,703 violations, or 521
-and 488 with declarations. These deltas measure an RTL change. The
+The original and modified runs give 2,735 and 2,702 violations, or 520
+and 487 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
 ```sh
@@ -225,10 +235,10 @@ DFT and reset. 2,215 violations and 139 cautions become INFO. The 83 matched
 sample violations include 65 REVIEW, 12 UNKNOWN and 6 FP rows. An assumption can
 therefore hide a useful review.
 
-All **521** residual violations are asynchronous Ac_cdc01 with no recognized
-synchronizer, from 228 sources. USB supplies 93, SPI device 82, system reset
+All **520** residual violations are asynchronous Ac_cdc01 with no recognized
+synchronizer, from 227 sources. USB supplies 93, SPI device 82, system reset
 83, pinmux 42, lifecycle 42 and SPI host 0 another 28. The largest destination
-is pinmux (123). Of 521, 496 have combinational hints, 240 mention conditional
+is pinmux (122). Of 520, 495 have combinational hints, 247 mention conditional
 wide capture and 168 involve independent destinations. Hints overlap.
 `residual.tsv` gives every pair, domain, IP and secondary hint.
 `summary.json` gives the full counts. `candidates.yaml.txt` groups existing

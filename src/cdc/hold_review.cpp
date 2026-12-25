@@ -119,6 +119,7 @@ struct Logic {
     const ClockDatabase* clock_db;
     std::optional<BitModel> model = std::nullopt;
     ResetPins is_reset = nullptr;
+    HoldInputs inputs{};
 
     // `models` counts those that the questions of one kind had made.
     template <typename Question> auto ask(int& models, const Question& question) {
@@ -134,6 +135,7 @@ struct Logic {
                 return question(*model);
             } catch (const std::exception&) { // too large, or a defect here, which must not cost the whole report
                 model.reset();
+                inputs = {};
                 if (fresh)
                     throw;
             }
@@ -293,7 +295,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
                         result.check.reason = ff->hier_path + " cannot be modelled: it is too wide, or not a flop.";
                         return result;
                     }
-                return searchHold(model, query);
+                return searchHold(model, query, logic.inputs);
             });
         } catch (const BitGraph::TooLarge& e) {
             result.check.reason = "The transfer cannot be searched: " + std::string(e.what()) + ".";

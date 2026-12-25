@@ -45,7 +45,19 @@ struct HoldResult {
     std::string caveat;        // Proven: why the capture can still be unsafe
 };
 
+// Scratch space for one bit model. For the last capture keep only the leaves and which
+// bits they reach. A different payload, clock or reset assumption needs its own proof.
+struct HoldInputs {
+    struct Group {
+        Word leaves;
+        std::vector<uint64_t> readers; // one mask per leaf, up to 64 capture bits
+    };
+    Word capture;
+    std::vector<Group> groups;
+    size_t steps = 0;
+};
+
 /// Throws BitGraph::TooLarge when the design outgrows the model.
-HoldResult searchHold(BitModel& model, const HoldQuery& query);
+HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
 } // namespace sv_cdccheck

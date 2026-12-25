@@ -950,6 +950,13 @@ covers that capture window. If a protocol also requires the sender to keep
 the data stable after capture until it receives an acknowledgement, check
 that requirement separately.
 
+The search walks backwards from up to 64 destination bits at a time. Within a
+group, it visits shared logic once and records which bits each source flop or
+unmodelled expression can reach. Wider words use additional groups. This
+summary selects the bits to examine. The hold proof still evaluates capture
+conditions, clock gates and resets. Exhausting the search budget leaves the
+result `unproven`.
+
 | `status` | Captured under a synchronized enable | Other conditional capture |
 |---|---|---|
 | `proven` | INFO `mux_sync`, `Ac_cdc01` | INFO `mux_sync`, `Ac_cdc01`; keeps its finding if `reason` adds a condition |

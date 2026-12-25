@@ -50,11 +50,12 @@ class PayloadHold(unittest.TestCase):
         return proc.returncode, rows
 
     @staticmethod
-    def task_capture(guard, task, call):
+    def task_capture(guard, task, call, width=8):
         return f"""
-module transfer(input logic clk_a, clk_b, rst_n, send, input logic [7:0] d, output logic [7:0] q);
+module transfer(input logic clk_a, clk_b, rst_n, send, input logic [7:0] d, output logic [{width-1}:0] q);
     logic req, ack, a1, a2, b1, b2;
-    logic [7:0] data_a, data_b;
+    logic [7:0] data_a;
+    logic [{width-1}:0] data_b;
     wire ready = req == a2;
     always_ff @(posedge clk_a)
         if (!rst_n) begin req <= 0; a1 <= 0; a2 <= 0; data_a <= 0; end
@@ -630,6 +631,37 @@ endmodule
                         f"create_clock -name clk_b -period {receiver} [get_ports clk_b]\n"
                         "set_clock_groups -asynchronous -group clk_a -group clk_b\n")
                 self.assertEqual((row["category"], row["rule"]), (category, "Ac_cdc15"))
+
+    def test_same_capture_distinct_payloads(self):
+        drivers = """
+    logic data_a_sel, data_a_masked, data_a_raw;
+    always_ff @(posedge clk_a) begin
+        data_a_sel <= d[1]; data_a_masked <= d[2]; data_a_raw <= d[3];
+    end
+"""
+        for opaque in (False, True):
+            for reverse in (False, True):
+                with self.subTest(opaque=opaque, reverse=reverse), tempfile.TemporaryDirectory() as tmp:
+                    extra = "wire v; xor g(v, data_a_raw, data_a_masked);" if opaque else ""
+                    low = "v" if opaque else "data_a_masked & 1'b0"
+                    # Separate the held word and the changing selector across the mask boundary.
+                    parts = ["data_a[5:0]", low, "57'b0", "data_a_sel ? d[0] : d[4]"]
+                    if reverse:
+                        parts.reverse()
+                    rtl = self.task_capture("send && ready", drivers + extra,
+                                            "data_b <= {" + ", ".join(parts) + "}", width=65)
+                    path = Path(tmp, "reuse.sv")
+                    path.write_text(rtl)
+                    code, rows = self.payload("transfer", rtl=[path])
+                    self.assertEqual(code, 4 if opaque else 1)
+                    expected = {"data_a": ("proven", "VIOLATION" if opaque else "INFO"),
+                                "data_a_sel": ("violated", "VIOLATION")}
+                    if opaque:
+                        expected.update(data_a_raw=("unproven", "VIOLATION"),
+                                        data_a_masked=("unproven", "VIOLATION"))
+                    self.assertCountEqual([(r["source"].split(".")[-1],
+                                            (r["hold_check"]["status"], r["category"])) for r in rows],
+                                          list(expected.items()))
 
     def test_capture_without_a_condition_is_not_judged(self):
         with tempfile.TemporaryDirectory() as tmp:

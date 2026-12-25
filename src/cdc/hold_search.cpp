@@ -3,14 +3,17 @@
 #include "bdd.h"
 
 #include "slang/ast/symbols/ValueSymbol.h"
+#include "slang/util/FlatMap.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <compare>
 #include <iterator>
 #include <map>
 #include <ranges>
 #include <set>
+#include <span>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -38,8 +41,9 @@ constexpr const char* NoTrace =
 
 class Search {
 public:
-    Search(BitModel& model, const HoldQuery& query)
-        : model_(model), g_(model.graph), query_(query), effort_{query.effort, query.effort < MaxHoldEffort} {}
+    Search(BitModel& model, const HoldQuery& query, HoldInputs& inputs)
+        : model_(model), g_(model.graph), query_(query), inputs_(inputs),
+          effort_{query.effort, query.effort < MaxHoldEffort} {}
 
     HoldResult run() {
         HoldResult out;
@@ -234,34 +238,38 @@ private:
     bool canTrack(Bit leaf) { return !problemOf(leaf); }
 
     // The nodes a function is built from, operands first. `place_` then has the position of each.
-    const std::vector<uint32_t>& coneOf(Bit root) {
-        seen_.resize(g_.size());
-        place_.resize(g_.size());
-        cone_.assign(1, root >> 1);
-        seen_[root >> 1] = ++epoch_;
-        for (size_t i = 0; i < cone_.size(); ++i) {
+    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots) {
+        place_.clear();
+        cone_.clear();
+        auto add = [&](Bit bit) {
+            if (place_.try_emplace(bit >> 1, 0).second)
+                cone_.push_back(bit >> 1);
+        };
+        for (const Bit x : roots)
+            add(x);
+        for (size_t i = 0; i < cone_.size() && cone_.size() <= effort_.left; ++i) {
             const auto& n = g_.node(cone_[i] << 1);
             if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
                 continue;
             for (const Bit x : {n.a, n.b, n.c})
-                if (seen_[x >> 1] != epoch_) {
-                    seen_[x >> 1] = epoch_;
-                    cone_.push_back(x >> 1);
-                }
+                add(x);
         }
         effort_.spend(cone_.size());
         std::ranges::sort(cone_);
         for (uint32_t i = 0; i < cone_.size(); ++i)
-            place_[cone_[i]] = i;
+            place_.at(cone_[i]) = i;
         return cone_;
     }
-    const std::vector<Bit>& leavesOf(Bit root) {
-        const auto [it, added] = leaves_.try_emplace(root >> 1);
-        if (added)
-            for (const auto n : coneOf(root))
-                if (BitGraph::isLeaf(g_.node(n << 1)))
-                    it->second.push_back(n << 1);
-        return it->second;
+    const std::vector<uint32_t>& coneOf(Bit root) { return coneOf({&root, 1}); }
+
+    const Word& leavesOf(Bit root) {
+        if (const auto it = leaves_.find(root >> 1); it != leaves_.end())
+            return it->second;
+        Word leaves;
+        for (const auto n : coneOf(root))
+            if (BitGraph::isLeaf(g_.node(n << 1)))
+                leaves.push_back(n << 1);
+        return leaves_.emplace(root >> 1, std::move(leaves)).first->second;
     }
 
     std::vector<Bit> registersOf(Bit root) {
@@ -319,7 +327,7 @@ private:
         const auto& cone = coneOf(root);
         std::vector<char> values(cone.size()); // 2: unknown
         auto get = [&](Bit x) {
-            const char v = values[place_[x >> 1]];
+            const char v = values[place_.at(x >> 1)];
             return v == 2 ? v : char(v ^ char(x & 1));
         };
         for (size_t i = 0; i < cone.size(); ++i) {
@@ -352,7 +360,7 @@ private:
     template <typename F> Fn functionOf(Bdd& bdd, Bit root, F&& leaf) {
         const auto& cone = coneOf(root);
         std::vector<Fn> values(cone.size());
-        auto get = [&](Bit x) { return values[place_[x >> 1]] ^ (x & 1); };
+        auto get = [&](Bit x) { return values[place_.at(x >> 1)] ^ (x & 1); };
         for (size_t i = 0; i < cone.size(); ++i) {
             const auto& n = g_.node(cone[i] << 1);
             if (BitGraph::isLeaf(n))
@@ -1234,6 +1242,46 @@ private:
         return out;
     }
 
+    // Walk shared logic once for a group of destination bits. Propagate the set of readers
+    // backwards, stopping at each flop, input or opaque expression. Only the masks survive.
+    void foldInputs(const Word& capture) {
+        if (inputs_.capture == capture) {
+            effort_.spend(inputs_.steps); // the result must not depend on query order
+            return;
+        }
+        inputs_ = {};
+        // A failed walk must not publish a partial summary.
+        std::vector<HoldInputs::Group> groups;
+        const size_t before = effort_.left;
+        for (size_t first = 0; first < capture.size(); first += 64) {
+            Word roots;
+            std::vector<uint64_t> readers;
+            for (size_t i = first; i < std::min(first + 64, capture.size()); ++i)
+                for (const Bit x : inputsOf(capture[i])) {
+                    roots.push_back(x);
+                    readers.push_back(uint64_t(1) << (i - first));
+                }
+            const auto& cone = coneOf(roots);
+            std::vector<uint64_t> reach(cone.size());
+            for (size_t i = 0; i < roots.size(); ++i)
+                reach[place_.at(roots[i] >> 1)] |= readers[i];
+            auto& group = groups.emplace_back();
+            for (size_t i = cone.size(); i-- > 0;) {
+                const auto& n = g_.node(cone[i] << 1);
+                if (BitGraph::isLeaf(n)) {
+                    if (n.kind == BitGraph::Kind::Input)
+                        continue; // a primary input cannot be the payload register
+                    group.leaves.push_back(cone[i] << 1);
+                    group.readers.push_back(reach[i]);
+                } else if (n.kind != BitGraph::Kind::Constant) {
+                    for (const Bit x : {n.a, n.b, n.c})
+                        reach[place_.at(x >> 1)] |= reach[i];
+                }
+            }
+        }
+        inputs_ = {capture, std::move(groups), before - effort_.left};
+    }
+
     // The registers of the query, and of the payload the bits that the capture can depend on.
     Transfer connected() {
         Transfer out;
@@ -1251,13 +1299,13 @@ private:
                 for (const Bit x : leavesOf(control))
                     if (mayRead(x, out.payload))
                         throw GiveUp{nameOf(x) + " reaches an asynchronous control of " + nameOf(bit) + "."};
-        for (const Bit bit : out.capture)
-            for (const Bit input : inputsOf(bit))
-                for (const Bit x : leavesOf(input))
-                    if (isRegister(x))
-                        read.insert(x);
-                    else if (!isInput(x) && !contains(opaque, x))
-                        opaque.push_back(x);
+        foldInputs(out.capture);
+        for (const auto& group : inputs_.groups)
+            for (const Bit x : group.leaves)
+                if (isRegister(x))
+                    read.insert(x);
+                else if (!contains(opaque, x))
+                    opaque.push_back(x);
         // Other logic without a model can read a payload bit that has none, too.
         const bool hidden = std::ranges::any_of(opaque, [&](Bit x) {
             return g_.leafOf(x).what != std::string_view(BitModel::Shared) && sourcesOf(x).unknown;
@@ -1565,14 +1613,25 @@ private:
     // The capturing registers that can depend on a part of the payload.
     Word readersOf(const Word& part) {
         const std::unordered_set<Bit> bits(part.begin(), part.end());
-        const auto reads = [&](Bit input) {
-            return std::ranges::any_of(leavesOf(input),
-                                       [&](Bit x) { return bits.contains(x) || (isOpaque(x) && mayRead(x, part)); });
-        };
+        const auto reads = [&](Bit x) { return bits.contains(x) || (isOpaque(x) && mayRead(x, part)); };
         Word out;
-        for (const Bit bit : capture_)
-            if (std::ranges::any_of(inputsOf(bit), reads))
-                out.push_back(bit);
+        if (capture_ == inputs_.capture) {
+            size_t first = 0;
+            for (const auto& group : inputs_.groups) {
+                uint64_t mask = 0;
+                for (size_t i = 0; i < group.leaves.size(); ++i)
+                    if (reads(group.leaves[i]))
+                        mask |= group.readers[i];
+                for (; mask; mask &= mask - 1)
+                    out.push_back(capture_[first + size_t(std::countr_zero(mask))]);
+                first += 64;
+            }
+        } else {
+            // A nested proof can ask about a different receiving register.
+            for (const Bit bit : capture_)
+                if (std::ranges::any_of(inputsOf(bit), [&](Bit x) { return std::ranges::any_of(leavesOf(x), reads); }))
+                    out.push_back(bit);
+        }
         return out;
     }
 
@@ -2826,6 +2885,7 @@ private:
     BitModel& model_;
     const BitGraph& g_;
     const HoldQuery& query_;
+    HoldInputs& inputs_;
     Effort effort_;
 
     // The transfer that is being decided, and the bits of it that the current search is about.
@@ -2846,8 +2906,8 @@ private:
     std::unordered_set<Bit> tracked_set_;
     Word view_; // the registers that readResets() looks at
 
-    std::vector<uint32_t> cone_, place_, seen_;
-    uint32_t epoch_ = 0;
+    std::vector<uint32_t> cone_;
+    slang::flat_hash_map<uint32_t, uint32_t> place_;
     std::unordered_map<uint32_t, std::vector<Bit>> leaves_;
     std::unordered_map<Bit, Sources> sources_;
     std::unordered_map<Bit, std::optional<Word>> pins_;
@@ -2914,8 +2974,8 @@ private:
 
 } // namespace
 
-HoldResult searchHold(BitModel& model, const HoldQuery& query) {
-    return Search(model, query).run();
+HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
+    return Search(model, query, inputs).run();
 }
 
 } // namespace sv_cdccheck

@@ -141,6 +141,9 @@ public:
     /// type has no fixed layout or it is too wide.
     Word value(const slang::ast::ValueSymbol& symbol);
 
+    /// Resolve an expression through its RTL drivers. Unsupported expressions give no result.
+    Word value(const slang::ast::Expression& expr);
+
     /// The bits of its variable that a write to `target` can reach: an index that varies
     /// selects any element.
     std::vector<bool> written(const slang::ast::Expression& target);

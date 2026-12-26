@@ -354,10 +354,10 @@ void CrossingDetector::analyze() {
             auto src = paths.find(edge.source->clock_path);
             auto dst = paths.find(edge.dest->clock_path);
             if (src != paths.end() && dst != paths.end() && src->second.root == dst->second.root &&
-                (!src->second.selector.empty() || !dst->second.selector.empty()) &&
+                (src->second.live() || dst->second.live()) &&
                 !clock_db_.isSdcDeclaredRelationship(report.source_domain, report.dest_domain)) {
                 report.dynamic_phase = std::make_shared<CrossingReport::DynamicPhase>(
-                    src->second.root, !src->second.selector.empty(), !dst->second.selector.empty());
+                    src->second.root, src->second.live(), dst->second.live());
             }
             if (edge.dest->width > 1) {
                 report.recommendation =

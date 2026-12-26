@@ -2501,6 +2501,14 @@ std::optional<bool> BitModel::initial(Bit leaf) {
     return start == None ? std::nullopt : std::optional(start == BitGraph::True);
 }
 
+Word BitModel::value(const Expression& expr) {
+    try {
+        return impl_->settle(impl_->eval(expr, nullptr));
+    } catch (const Impl::Unsupported&) {
+        return {};
+    }
+}
+
 Word BitModel::value(const ValueSymbol& symbol) {
     return impl_->settle(impl_->value(symbol));
 }

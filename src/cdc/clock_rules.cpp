@@ -225,6 +225,13 @@ struct ClockRules {
     std::unordered_set<std::string> visited, proven;
     std::optional<GateProof> proof;
     int models = 0;
+    std::optional<BitModel> modeModel;
+
+    BitModel& modeLogic() {
+        if (!modeModel)
+            modeModel.emplace(root.as<RootSymbol>().getCompilation());
+        return *modeModel;
+    }
 
     void add(const std::string& name, Driver d) {
         if (name.empty())
@@ -538,7 +545,7 @@ struct ClockRules {
         if (diagnostics.empty() &&
             std::ranges::any_of(sdc.case_analysis, [](const auto& c) { return c.target_kind != "ports"; })) {
             try {
-                BitModel model(root.as<RootSymbol>().getCompilation());
+                auto& model = modeLogic();
                 Bit mode = BitGraph::True;
                 for (const auto& [name, c] : requested) {
                     const auto word = model.value(*matched.at(name));
@@ -550,6 +557,7 @@ struct ClockRules {
                                            "set_case_analysis levels conflict with one another or their RTL drivers"});
             } catch (const BitGraph::TooLarge&) {
                 // The exact scalar checks above still apply.
+                modeModel.reset();
             }
         }
         if (!diagnostics.empty()) {
@@ -1432,8 +1440,8 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         trace(name);
 
     // Follow both arms without adding either to the transparent aliases.
-    // Cache each wire once, including failures and cycles. Two dynamic
-    // arms must refer to the same inner mux to prove complementarity.
+    // Keep only the root and the Boolean polarity of each event.
+    // The mode graph is discarded when clock collection finishes.
     using Phase = ClockDatabase::PhasePath;
     std::unordered_map<std::string, Phase> memo;
     auto phase = [&](auto&& self, const std::string& name, unsigned depth) -> Phase {
@@ -1454,7 +1462,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
             bool inverted = false;
             const auto path = input.alias.empty() ? checks.phaseSource(input, inverted) : input.alias;
             auto leg = self(self, path, depth + 1);
-            leg.inverted ^= inverted;
+            leg.polarity ^= inverted;
             return leg;
         };
         if (!d.select) {
@@ -1468,9 +1476,14 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         if (high.root.empty())
             return {};
         auto low = follow({"", d.alternate});
-        if (high.root != low.root || high.selector != low.selector || high.inverted == low.inverted)
+        if (high.root != low.root || high.polarity != BitGraph::invert(low.polarity))
             return {};
-        // A clock used as the selector can itself be another edge source.
+        // Check intermediate clock pins before bit-level driver expansion.
+        auto unsafe = [&](const std::string& pin) {
+            return pin == name || pin == low.root || ambiguous.contains(pin) || aliases.ambiguous.contains(pin) ||
+                   clockPins.contains(pin) || events.contains(pin) || plainEvents.contains(pin) ||
+                   checks.complexOutputs.contains(pin);
+        };
         auto controls = expressionDependencies(*d.select);
         if (controls.empty())
             return {};
@@ -1480,9 +1493,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
             controls.pop_back();
             if (!visited.insert(pin).second)
                 continue;
-            if (visited.size() > 128 || pin == name || pin == low.root || ambiguous.contains(pin) ||
-                aliases.ambiguous.contains(pin) || clockPins.contains(pin) || events.contains(pin) ||
-                plainEvents.contains(pin) || checks.complexOutputs.contains(pin))
+            if (visited.size() > 128 || unsafe(pin))
                 return {};
             const auto control = checks.clockDriver(pin);
             if (!control.alias.empty())
@@ -1493,15 +1504,53 @@ clock_detail::ClockAliases clock_detail::clockAliases(
             } else if (checks.driver(pin))
                 return {};
         }
-        return result = {low.root, name};
+        // A slice or a function can hide a second clock. Follow the selected
+        // bit to inputs and registers, stopping at unknown or cyclic logic.
+        auto& model = checks.modeLogic();
+        auto bits = model.value(*d.select);
+        if (bits.size() != 1)
+            return {};
+        auto& graph = model.graph;
+        const Bit select = bits.front();
+        std::unordered_set<Bit> seenBits;
+        while (!bits.empty()) {
+            const Bit bit = bits.back() & ~Bit(1);
+            bits.pop_back();
+            if (!bit || !seenBits.insert(bit).second)
+                continue;
+            if (seenBits.size() > 1024)
+                return {};
+            const auto& n = graph.node(bit);
+            if (!BitGraph::isLeaf(n)) {
+                bits.insert(bits.end(), {n.a, n.b, n.c});
+                continue;
+            }
+            const auto& leaf = graph.leafOf(bit);
+            if (!leaf.symbol || (n.kind != BitGraph::Kind::Input && n.kind != BitGraph::Kind::Register))
+                return {};
+            const auto path = leaf.symbol->getHierarchicalPath();
+            if (unsafe(path) || unsafe(path + BitModel::selectOf(*leaf.symbol, leaf.bit)))
+                return {};
+        }
+        // Two selections by the same bit cancel, even through aliases.
+        Bit polarity = graph.differ(low.polarity, select);
+        if (graph.alwaysTrue(polarity))
+            polarity = BitGraph::True;
+        else if (graph.alwaysTrue(BitGraph::invert(polarity)))
+            polarity = BitGraph::False;
+        return result = {low.root, polarity};
     };
     db.phase_paths.clear();
-    for (const auto* group : {&events, &plainEvents}) {
-        for (const auto& event : *group) {
-            auto path = phase(phase, event, 0);
-            if (!path.root.empty())
-                db.phase_paths.emplace(event, std::move(path));
+    try {
+        for (const auto* group : {&events, &plainEvents}) {
+            for (const auto& event : *group) {
+                auto path = phase(phase, event, 0);
+                if (!path.root.empty())
+                    db.phase_paths.emplace(event, std::move(path));
+            }
         }
+    } catch (const BitGraph::TooLarge&) {
+        db.phase_paths.clear();
     }
     return aliases;
 }

@@ -637,8 +637,10 @@ struct ClockDatabase {
     std::unordered_set<std::string> mux_events;
     // Reporting evidence only. A live selector must never join domains.
     struct PhasePath {
-        std::string root, selector;
-        bool inverted = false;
+        std::string root;
+        // Interned polarity within one clock analysis. Bit 0 flips the phase.
+        uint32_t polarity = 0;
+        bool live() const { return polarity > 1; }
     };
     std::unordered_map<std::string, PhasePath> phase_paths;
     // A generated pin to its declared master, only for unit copies

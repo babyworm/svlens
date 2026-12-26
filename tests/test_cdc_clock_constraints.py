@@ -1088,6 +1088,35 @@ endmodule"""
                         self.assertTrue(data['dynamic_phase']['dest_select'])
                         self.assertFalse(data['dynamic_phase']['source_select'])
 
+    def test_only_live_data_can_select_a_dynamic_phase(self):
+        rtl = """module top(input logic clk_a, clk_b, s, t, d, output logic q);
+ DRIVER
+ wire y = sel ? ~stage : stage;
+ logic p;
+ always_ff @(posedge clk_a) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        sdc = 'create_clock -name B -period 10 [get_ports clk_b]'
+        for driver, valid in (
+            ('wire sel = s ^ t;', True),
+            ('logic sel; always_ff @(posedge clk_b) sel <= s;', True),
+            ('wire [1:0] bus = t ? {clk_b,s} : {s,s}; wire sel = bus[0];', True),
+            ('wire [1:0] bus = t ? {clk_b,s} : {s,s}; wire sel = bus[1];', False),
+            ('function automatic logic f(input logic a); return clk_b ^ a; endfunction wire sel = f(s);', False),
+            ('wire sel; assign sel = ~sel;', False),
+            ('wire sel;', False),
+            ('wire sel = s && !s;', False),
+            ('wire sel = s; wire stage = s ? ~clk_a : clk_a;', False),
+            ('wire sel = ~s; wire stage = s ? ~clk_a : clk_a;', False),
+        ):
+            with self.subTest(driver=driver):
+                if 'wire stage' not in driver:
+                    driver += ' wire stage = clk_a;'
+                out = self.run_case(rtl.replace('DRIVER', driver), sdc)
+                data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual((data['relationship'], data['category']), ('asynchronous', 'VIOLATION'))
+                self.assertEqual('dynamic_phase' in data, valid)
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

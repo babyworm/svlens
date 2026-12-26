@@ -27,6 +27,7 @@ namespace {
 constexpr size_t MaxNodes = size_t(1) << 20;     // of the decision diagram, for one payload bit
 constexpr size_t MaxWordNodes = size_t(1) << 16; // for several bits at once
 constexpr size_t MaxMaskNodes = size_t(1) << 12; // to check mutually exclusive paths before a temporal search
+constexpr size_t MaxGuardSteps = size_t(1) << 16; // for the single-edge check after an inconclusive search
 constexpr size_t MaxGarbage = size_t(1) << 13;   // before the intermediate results are dropped
 constexpr size_t MinDelay = 16;                  // shorter runs cost less to refine directly
 constexpr size_t MaxDelayCone = 1024;            // bound speculative register expansion before checking the encoding
@@ -113,7 +114,7 @@ public:
             !result.direct_copy &&
             (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity")) {
             Search probe(model, query, inputs);
-            probe.effort_.left = std::min<size_t>(1 << 17, query.effort * 4);
+            probe.effort_.left = std::min(MaxGuardSteps, query.effort * 3);
             try {
                 if (probe.wideMasked()) {
                     result = {};
@@ -1919,6 +1920,57 @@ private:
         return inputs_.guards;
     }
 
+    // Keep one dependency bit per visited signal for this sender.
+    // Only a complete walk can establish independence for every branch.
+    // A hit establishes possible dependence for the root alone.
+    bool guardReads(Bit root, const std::unordered_set<Bit>& payload, slang::flat_hash_map<Bit, bool>& known) {
+        // All bits of a word can share one read list, including nested words.
+        const auto representative = [&](Bit x) {
+            x &= ~Bit(1);
+            return isOpaque(x) ? alike_.try_emplace(model_.reads(x), x).first->second & ~Bit(1) : x;
+        };
+        root = representative(root);
+        if (const auto it = known.find(root); it != known.end())
+            return it->second;
+        Word todo;
+        const auto add = [&](Bit x) {
+            x = representative(x);
+            // A back edge can reuse the provisional false inside this
+            // walk. Stop testing as soon as any branch reaches a source.
+            if (const auto [it, added] = known.try_emplace(x, false); !added)
+                return it->second;
+            effort_.spend(1);
+            todo.push_back(x);
+            return false;
+        };
+        add(root);
+        size_t i = 0;
+        for (; i < todo.size(); ++i) {
+            const Bit x = todo[i];
+            const auto n = g_.node(x);
+            if (n.kind == BitGraph::Kind::Register) {
+                if (payload.contains(x))
+                    break;
+            } else if (n.kind == BitGraph::Kind::Opaque) {
+                const auto* reads = model_.reads(x);
+                if (!reads)
+                    break;
+                effort_.spend(reads->size());
+                if (std::ranges::any_of(*reads, add))
+                    break;
+            } else if (n.kind == BitGraph::Kind::Pending)
+                break;
+            else if (!BitGraph::isLeaf(n) && n.kind != BitGraph::Kind::Constant && (add(n.a) || add(n.b) || add(n.c)))
+                break;
+        }
+        if (i == todo.size())
+            return false;
+        for (const Bit x : todo)
+            known.erase(x);
+        known.emplace(root, true);
+        return true;
+    }
+
     bool wideMasked() {
         if (query_.capture.empty() || query_.payload.empty() ||
             !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
@@ -1942,6 +1994,7 @@ private:
 
         const auto& cone = guardCone(roots);
         const auto& nodes = cone.nodes;
+        slang::flat_hash_map<Bit, bool> known;
         const std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
         struct Values {
             Guard zero, one, reads;
@@ -1976,7 +2029,7 @@ private:
             else if (BitGraph::isLeaf(n)) {
                 if (n.kind == BitGraph::Kind::Pending)
                     return false;
-                if (payload.contains(n.a) || (n.kind == BitGraph::Kind::Opaque && mayRead(n.a, query_.payload)))
+                if (payload.contains(n.a) || (n.kind == BitGraph::Kind::Opaque && guardReads(n.a, payload, known)))
                     values[i].reads = any;
             } else {
                 const auto a = get(n.a), b = get(n.b);

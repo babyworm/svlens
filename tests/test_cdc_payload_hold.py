@@ -1496,6 +1496,33 @@ endmodule
                 self.assertEqual(states["transfer.third"], "proven")
                 self.assertEqual(states["transfer." + active], "violated")
 
+    def test_wide_guard_keeps_opaque_dependencies_for_each_sender(self):
+        design = """
+module transfer(input logic a, b, d, e, next_phase, rst_n, enable,
+                input logic [2047:0] x, y, output logic [63:0] data_b);
+    logic first, second, phase;
+    always_ff @(posedge a) begin first <= d; second <= e; end
+    always_ff @(posedge b or negedge rst_n)
+        if (!rst_n) phase <= 0; else phase <= next_phase;
+    wire [63:0] shared = {x[62:0], second} ** y[31:0];
+    wire [63:0] hidden = (shared ^ x[127:64]) ** x[31:0];
+    wire live = (x < y) ^ first;
+    wire [63:0] masked = phase ? hidden : {64{live}};
+    always_ff @(posedge b RESET)
+        if (CLEAR) data_b <= '0;
+        else if (enable && phase) data_b <= masked;
+endmodule
+"""
+        for reset in (True, False):
+            with self.subTest(reset=reset), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                src = design.replace("RESET", "or negedge rst_n" if reset else "")
+                path.write_text(src.replace("CLEAR", "!rst_n" if reset else "1'b0"))
+                _, rows = self.crossings("transfer", rtl=[path])
+                states = {r["source"]: r["hold_check"]["status"] for r in rows if r["dest"] == "transfer.data_b"}
+                self.assertNotEqual(states["transfer.second"], "proven")
+                self.assertEqual(states["transfer.first"] == "proven", reset)
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

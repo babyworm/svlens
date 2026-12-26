@@ -1046,8 +1046,9 @@ The search walks backwards from up to 64 destination bits at a time. Within a
 group, it visits shared logic once and records which bits each source flop or
 unmodelled expression can reach. Wider words use additional groups. This
 summary selects the bits to examine. The hold proof still evaluates capture
-conditions, clock gates and resets. Exhausting the search budget leaves the
-result `unproven`.
+conditions, clock gates and resets. Exhausting the temporal search budget
+leaves the hold unresolved. A separate structural check below can still
+exclude a path at one edge.
 
 The search can represent a long chain of copies by the position of a change in
 flight. The first sampler, the output and any taps stay visible. A change of
@@ -1083,8 +1084,9 @@ hold together. For example, `valid = active ? data : other` followed by
 `valid && !active` cannot pass `data` when `active` is receiver state.
 Only registers with the same clock edge and asynchronous controls as the
 receiver can supply a shared guard. Inputs and foreign registers may differ
-between uses remaining after bit-model simplification. An opaque expression with no possible payload dependency
-can take either value at every use. In such cones the checker can retain
+between uses remaining after bit-model simplification. An opaque expression
+with no possible payload dependency can take either value at every use.
+In such cones the checker can retain
 only guards seen with both polarities and let the other values vary.
 A proof requires all destination bits to block the payload
 and checks the clock, gate enables and asynchronous controls separately.
@@ -1092,9 +1094,15 @@ This rules out a direct dependency at one edge in the bit model. It makes
 no timing guarantee and does not rule out effects through later registers.
 If this bounded check is inconclusive the hold search continues.
 
-For a structural finding still undecided without a step limit or after
-exhausting the connectivity budget, a separate bounded check can handle a
-wide cone. It tracks conditions necessary for each node to be zero, be one
+A structural finding that remains undecided can receive a separate check
+for wide cones when `step_limit` is absent or names the connectivity phase.
+The check gets three times the per-crossing step allowance, capped at
+65,536 steps. Reusing a receiver walk incurs the same step charge. Only
+the receiver structure is shared across senders. The checker recomputes
+the support of opaque expressions for each sender and treats unknown
+dependencies as possible payload reads.
+
+It tracks conditions necessary for each node to be zero, be one
 or carry the payload. Only conditions shared by all alternatives survive a
 merge. Up to 64 receiver-clock register bits with matching gates may act as
 guards. Each must have the receiver's asynchronous controls or none of its

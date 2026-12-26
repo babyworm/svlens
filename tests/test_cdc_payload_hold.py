@@ -484,6 +484,63 @@ endmodule
                         ack = r2
             self.assertEqual(violations, [len(fan["trace"])] if mode == "split" else [], mode)
 
+    def test_short_reset_before_split(self):
+        # The two samplers agree in all three witnesses. If warm_b
+        # contributes to ready, the reset edge order selects the failure.
+        original = (HOLD / "short_reset.sv").read_text()
+        for ready, first in (("warm", "clk_a"), ("warm || warm_b", "clk_a"), ("warm || !warm_b", "clk_b")):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "reset.sv")
+                rtl.write_text(original.replace("ready <= warm;", f"ready <= {ready};"))
+                _, (row,) = self.payload("short_reset", "--strict", rtl=[rtl])
+                self.assertEqual((row["rule"], row["category"]), ("Ac_cdc15", "CAUTION"))
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "conditional", hold)
+                self.assertNotIn("fanout_check", hold)
+                boot = hold["initial_state_reachability"]
+                self.assertEqual(boot["reset_inputs"], ["rst_n=0"])
+                self.assertEqual(boot["reset_edges"], [first, "clk_b" if first == "clk_a" else "clk_a"])
+                self.assertIn("warm=0", boot["power_up"])
+                self.assertIn("warm=1", boot["release_state"])
+                self.assertIn("ready=0", boot["release_state"])
+                trace = hold["trace"]
+                self.assertEqual([line.split()[0] for line in trace], ["clk_" + c for c in "abbaaab"])
+                self.assertIn("aux=1", trace[-2])
+                self.assertIn("data_b 0->1 (capture)", trace[-1])
+
+    def test_short_reset_free_power_up(self):
+        # Only an initial one on warm can permit the auxiliary write.
+        base = (HOLD / "short_reset.sv").read_text().replace("warm <= 1;", "warm <= 0;")
+        base = base.replace("ready <= warm;", "ready <= !warm;")
+        for free in (True, False):
+            with self.subTest(free=free), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "reset.sv")
+                rtl.write_text(base.replace("warm = 0", "warm") if free else base)
+                _, (row,) = self.payload("short_reset", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "conditional" if free else "unproven")
+                if free:
+                    boot = hold["initial_state_reachability"]
+                    self.assertIn("warm=1", boot["power_up"])
+                    self.assertIn("warm=0", boot["release_state"])
+                else:
+                    self.assertIn("fanout_check", hold)
+
+    def test_short_reset_ignores_direct_load(self):
+        # Only the bit that loads on every edge has the extra write.
+        text = (HOLD / "short_reset.sv").read_text().replace("logic data_b", "logic [1:0] data_b")
+        text = text.replace("data_a, seen;", "seen; logic [1:0] data_a;")
+        text = text.replace("!ready) data_a <= d;", "!ready) data_a[1] <= d;")
+        text = text.replace("data_a <= d;", "data_a <= {d, d};")
+        text = text.replace("data_b <= data_a;", "data_b[0] <= data_a[0]; data_b[1] <= data_a[1];")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "direct.sv")
+            rtl.write_text(text)
+            _, (row,) = self.payload("short_reset", rtl=[rtl])
+            hold = row["hold_check"]
+            self.assertEqual(hold["status"], "unproven")
+            self.assertIn("data_b[0]", hold["fanout_check"]["trace"][-1])
+
     def test_fanout_retries_rejected_control(self):
         # At the first possible capture both-old also fails. A different
         # input or one extra receiving edge can isolate the split.

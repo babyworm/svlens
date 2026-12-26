@@ -1285,7 +1285,12 @@ can have any value, but it is no latch. Assertions are ignored.
 
 This phase runs automatically when the hold search leaves a transfer
 `unproven` because of an unknown start value. A longer-reset proof still
-takes priority. A `conditional` result preserves the structural finding.
+takes priority. If early use of a synchronizer prevents a proof after
+reset settles, the checker also compares the reset release states below.
+When they differ, it checks for an ordinary digital failure on guarded
+receivers across the word before trying a hypothetical split. A witness
+uses `initial_state_reachability` and the main trace. A `conditional`
+result preserves the structural finding.
 Check whether the reported power-up bits, reset duration, clock order and
 first transfer are possible in the product before classifying it as a defect.
 

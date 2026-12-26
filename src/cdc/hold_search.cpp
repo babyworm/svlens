@@ -90,7 +90,8 @@ public:
             if (!delays || !search.tried_delay_) {
                 if (remaining)
                     gate = search.openGate();
-                if (!gate && remaining && (search.start_dependent_ || search.fanout_) && search.canReplayStartup()) {
+                if (!gate && remaining && (search.start_dependent_ || search.early_reset_ || search.fanout_) &&
+                    search.canReplayStartup()) {
                     search.effort_.left = remaining;
                     search.reviewWitnesses(result.check);
                 }
@@ -2211,14 +2212,15 @@ private:
                 if (nested_ && part.size() == 1)
                     throw;
                 if (!nested_ && (part.size() == 1 || independent || (known && sameStartupControls(*known)))) {
-                    if (parts.empty() && !blocked)
-                        throw;
-                    if (!blocked)
+                    if (!blocked) {
+                        early_reset_ = !held_in_reset_.empty();
+                        if (parts.empty())
+                            throw;
                         blocked.emplace(e, fanout_, running_, held_in_reset_, selects_, same_clock_,
                                         clock_users_.size());
-                    else if (blocked->branch && fanout_ && blocked->branch != fanout_ && blocked->running == running_ &&
-                             blocked->reset == held_in_reset_ && blocked->selects == selects_ &&
-                             blocked->clocks == same_clock_)
+                    } else if (blocked->branch && fanout_ && blocked->branch != fanout_ &&
+                               blocked->running == running_ && blocked->reset == held_in_reset_ &&
+                               blocked->selects == selects_ && blocked->clocks == same_clock_)
                         // A packed word can contain independent handshakes.
                         // Only reuse the first context when its assumptions match.
                         lane_fanouts_.push_back({part, *fanout_, e.reason});
@@ -2288,6 +2290,7 @@ private:
     struct Startup {
         static constexpr size_t FanoutMonitors = 5; // valid, previous data, launch, pending, used
         Search& search;
+        const Fanout* split_pair;
         Bdd bdd;
         Word regs, pins;
         std::map<Bit, uint32_t> levels;
@@ -2298,12 +2301,13 @@ private:
         std::vector<bool> inputs;
         Fn bad = False;
 
-        Startup(Search& s, Bit tx, Bit rx)
-            : search(s), bdd(s.effort_, MaxWordNodes), regs{tx, rx}, levels{{tx, 0}, {rx, 1}}, clocks{s.from_, s.to_} {}
+        Startup(Search& s, Bit tx, Bit rx, const Fanout* pair)
+            : search(s), split_pair(pair), bdd(s.effort_, MaxWordNodes), regs{tx, rx}, levels{{tx, 0}, {rx, 1}},
+              clocks{s.from_, s.to_} {}
 
         bool collect() {
             auto& s = search;
-            const size_t monitorBits = s.fanout_ ? FanoutMonitors : 2;
+            const size_t monitorBits = split_pair ? FanoutMonitors : 2;
             if (s.query_.synchronous(*s.model_.clocking(regs[0]).block, *s.model_.clocking(regs[1]).block))
                 return false;
             for (size_t i = 0; i < regs.size(); ++i) {
@@ -2355,7 +2359,7 @@ private:
                 if (!init && !s.model_.freeAtPowerUp(ff))
                     return false;
                 // A fanout experiment isolates a single split from power-up uncertainty.
-                power.push_back(init ? Fn(*init) : s.fanout_ ? False : bdd.variable(i));
+                power.push_back(init ? Fn(*init) : split_pair ? False : bdd.variable(i));
                 const auto load = [&](bool boot) {
                     return s.functionOf(bdd, next, [&](Bit x) -> Fn {
                         if (const auto it = s.running_.find(x); it != s.running_.end())
@@ -2382,9 +2386,13 @@ private:
             steps[0].insert(steps[0].end(), {valid, prev});
             steps[1].insert(steps[1].end(), {True, tx});
             const Fn copy = bdd.both(bdd.compose(steps[1][1], {False}) ^ 1, bdd.compose(steps[1][1], {True}));
+            // A direct reader can share the word with the guarded transfer.
+            // Its normal updates are not evidence of a failed hold.
+            if (s.early_reset_ && !split_pair && copy == True)
+                return false;
             observable = bdd.both(bdd.both(valid, bdd.differ(prev, tx)), bdd.both(copy, bdd.differ(rx, tx)));
             bad = observable;
-            return bad != False && (!s.fanout_ || addFanout(*s.fanout_));
+            return bad != False && (!split_pair || addFanout(*split_pair));
         }
 
         bool addFanout(const Fanout& branch) {
@@ -2461,7 +2469,7 @@ private:
             // Each reader may invert its input. Complement its normal
             // update to sample the previous stage value in control one.
             if (split)
-                for (const Bit reader : search.fanout_->samplers)
+                for (const Bit reader : split_pair->samplers)
                     controls[1][levels.at(reader)] ^= 1;
             return true;
         }
@@ -2517,7 +2525,7 @@ private:
                     std::array next{evaluate(steps[edge], copies[0]), evaluate(normal, copies[1]),
                                     evaluate(normal, copies[2])};
                     if (edge >= 2)
-                        for (const Bit reader : search.fanout_->samplers)
+                        for (const Bit reader : split_pair->samplers)
                             next[2][levels.at(reader)] ^= 1;
                     // One assignment represents all inputs yielding the same
                     // successor triple. Only the experiment tracks the split.
@@ -2569,7 +2577,7 @@ private:
             HoldCheck check;
             std::shared_ptr<HoldCheck::FanoutCheck> fan;
             std::array<std::vector<Fn>, 2> controls;
-            if (s.fanout_) {
+            if (split_pair) {
                 fan = std::make_shared<HoldCheck::FanoutCheck>();
                 controls.fill(state);
             }
@@ -2613,7 +2621,7 @@ private:
                 auto next = evaluate(steps[j], values);
                 const size_t clock = j == 0 ? 0 : 1;
                 if (fan) {
-                    const auto& branch = *s.fanout_;
+                    const auto& branch = *split_pair;
                     if (j >= 2) {
                         if (fan->split_edge || !next.back())
                             return false;
@@ -2654,6 +2662,8 @@ private:
             check.status = HoldCheck::Status::Conditional;
             check.reason = "With the reported startup conditions, " + s.bitName(regs[0]) + " changes after the last " +
                            s.clockName(clocks[1]) + " edge before " + s.bitName(regs[1]) + " captures it.";
+            if (s.early_reset_)
+                check.reason += " This trace uses ordinary digital sampling. " + out.reason;
             check.initial_state_reachability = std::move(evidence);
             out = std::move(check);
             return true;
@@ -2689,8 +2699,12 @@ private:
                         if (std::ranges::find(boots, boot.state, &Release::state) == boots.end())
                             boots.push_back(std::move(boot));
                     }
+            // Early use blocked the proof after checking a settled reset.
+            // Only a different release can add startup evidence here.
+            if (search.early_reset_ && !split_pair && boots.size() == 1)
+                return false;
             std::optional<Lane> lane;
-            if (search.fanout_ && search.word_.size() > 1 && bdd.size() <= MaxGarbage) {
+            if (split_pair && search.word_.size() > 1 && bdd.size() <= MaxGarbage) {
                 search.effort_.spend(bdd.size());
                 lane.emplace();
                 lane->target = bad;
@@ -2716,7 +2730,7 @@ private:
                         // This release failed a control. A different reset
                         // order or duration may still isolate the split.
                         lane.reset();
-                        if (search.fanout_) {
+                        if (split_pair) {
                             const auto& edges = boot->edges;
                             rejected.push_back({regs[0], regs[1], edges.size() / 2,
                                                 size_t(!edges.empty() && edges.front() == clocks[1]), alternate});
@@ -2754,12 +2768,11 @@ private:
         std::optional<Startup> probe;
         std::optional<Startup::Lane> unreachable;
         std::vector<Startup::Rejected> rejected;
-        const auto first = fanout_;
+        const Fanout* first = nullptr;
         bool limited = false;
         const auto tryLane = [&](Bit tx, Bit rx, const LaneFanout* lane, const Startup::Rejected* again = nullptr) {
             effort_.spend(1);
-            fanout_ = lane ? std::optional(lane->branch) : first;
-            probe.emplace(*this, tx, rx);
+            probe.emplace(*this, tx, rx, lane ? &lane->branch : first);
             try {
                 const bool found = again ? probe->collect() && probe->build() &&
                                                probe->retry(check, probe->release(again->pairs, again->first))
@@ -2785,8 +2798,17 @@ private:
             return false;
         };
         try {
-            if (scan(first ? word_ : dependent_bits_, nullptr))
+            // Look for an ordinary startup failure across the whole word
+            // before introducing a hypothetical split on any lane.
+            if (early_reset_ && scan(word_, nullptr))
                 return;
+            if (start_dependent_ && scan(dependent_bits_, nullptr))
+                return;
+            if (fanout_) {
+                first = &*fanout_;
+                if (scan(word_, nullptr))
+                    return;
+            }
             for (const auto& lane : lane_fanouts_)
                 if (scan(lane.bits, &lane))
                     return;
@@ -2798,10 +2820,10 @@ private:
                 throw GiveUp{TooManyStates};
         } catch (const GiveUp& e) {
             check.reason +=
-                (fanout_ ? " Fanout Sensitivity stopped. " : " Initial State Reachability stopped. ") + e.reason;
+                (first ? " Fanout Sensitivity stopped. " : " Initial State Reachability stopped. ") + e.reason;
             if (e.requested)
                 check.step_limit = std::make_shared<HoldCheck::StepLimit>(
-                    fanout_ ? "fanout_sensitivity" : "initial_state_reachability", query_.effort,
+                    first ? "fanout_sensitivity" : "initial_state_reachability", query_.effort,
                     query_.effort - effort_.left, e.requested, probe ? probe->regs.size() : 0);
         }
     }
@@ -4391,6 +4413,7 @@ private:
     Word dependent_bits_;
     std::optional<Fanout> fanout_;
     std::vector<LaneFanout> lane_fanouts_;
+    bool early_reset_ = false;
     bool start_dependent_ = false;
     bool follow_reset_ = false;
     std::unordered_map<Bit, Convergence> converged_;

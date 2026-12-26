@@ -212,18 +212,23 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     });
     const hold = crossing.hold_check;
     const limit = hold?.step_limit;
-    const reach = hold?.initial_state_reachability;
+    const fan = hold?.fanout_check;
+    const reach = fan?.startup ?? hold?.initial_state_reachability;
     $('detail-hold').textContent = hold
       ? ['Payload hold ' + hold.status + '.', hold.reason,
          ...(limit ? ['Stopped during ' + limit.phase + ' after ' + limit.spent + ' of ' + limit.budget +
            ' steps. The next operation needed ' + limit.requested + ' more. Tracked register bits: ' +
            limit.tracked_bits + '.'] : []),
-         ...(reach ? ['Initial State Reachability · Power-up: ' + (reach.power_up.join(', ') || 'none'),
+         ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
+           ', assume ' + fan.delayed_sampler + '=' + Number(fan.old_value) + ' and ' + fan.other_sampler +
+           '=' + Number(!fan.old_value) + ' at edge ' + fan.split_edge + '.',
+           'This hold failure disappears when both samplers take the old value or both take the new value.'] : []),
+         ...(reach ? [(fan ? '' : 'Initial State Reachability · ') + 'Power-up: ' + (reach.power_up.join(', ') || 'none'),
            '· Reset inputs: ' + (reach.reset_inputs.join(', ') || 'none'),
            '· Reset edges: ' + (reach.reset_edges.join(', ') || 'none'),
            '· Release state: ' + (reach.release_state.join(', ') || 'none') + '.'] : []),
-         ...hold.assumptions.map(condition => 'Assumed: ' + condition)].join(' ') : '';
-    $('detail-hold-trace').replaceChildren(...(hold?.trace || []).map(step => {
+         ...(fan?.assumptions ?? hold.assumptions).map(condition => 'Assumed: ' + condition)].join(' ') : '';
+    $('detail-hold-trace').replaceChildren(...(fan?.trace ?? hold?.trace ?? []).map(step => {
       const item = document.createElement('li');
       item.textContent = step;
       return item;

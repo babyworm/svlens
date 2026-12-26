@@ -140,6 +140,14 @@ TEST_CASE("CDC ReportGenerator: json output contains summary and crossing ids", 
     CHECK(content.find("\"capture_conditions\": [\"en_i\"]") != std::string::npos);
 }
 
+static std::string readHoldReport(const fs::path& path) {
+    std::ifstream file(path);
+    REQUIRE(file.good());
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    fs::remove(path);
+    return content;
+}
+
 TEST_CASE("CDC ReportGenerator: conditional hold includes the initial state and reset sequence",
           "[cdc][report][hold]") {
     auto result = makeCdcResult();
@@ -156,17 +164,12 @@ TEST_CASE("CDC ReportGenerator: conditional hold includes the initial state and 
     hold.initial_state_reachability = reach;
     ReportGenerator generator(result);
     auto path = fs::temp_directory_path() / ("svlens_cdc_hold_" + std::to_string(getpid()));
-    auto readReport = [&] {
-        std::ifstream file(path);
-        REQUIRE(file.good());
-        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        fs::remove(path);
-        return content;
-    };
+    auto readReport = [&] { return readHoldReport(path); };
 
     REQUIRE(generator.generateJSON(path));
     const auto json = readReport();
     CHECK(json.find(R"("hold_check": {"status": "conditional")") != std::string::npos);
+    CHECK(json.find("fanout_check") == std::string::npos);
     CHECK(json.find(R"("assumptions": ["rst_n held low"])") != std::string::npos);
     CHECK(json.find(R"("trace": ["launch data", "capture changed data"])") != std::string::npos);
     CHECK(json.find(R"("initial_state_reachability": {"power_up": ["top.q=1"], "reset_inputs": ["top.en=0"], )"
@@ -199,6 +202,68 @@ TEST_CASE("CDC ReportGenerator: conditional hold includes the initial state and 
     hold.initial_state_reachability.reset();
     REQUIRE(generator.generateJSON(path));
     CHECK(readReport().find("initial_state_reachability") == std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: fanout sensitivity keeps hold unproven and isolates the experiment",
+          "[cdc][report][hold]") {
+    auto result = makeCdcResult();
+    auto& hold = result.crossings.front().hold_check.emplace();
+    hold.reason = "Early synchronizer fanout.";
+    auto fan = std::make_shared<HoldCheck::FanoutCheck>();
+    fan->source = "tx.req";
+    fan->stage = "rx.r1";
+    fan->delayed_sampler = "rx.r2";
+    fan->other_sampler = "rx.ack";
+    fan->split_edge = 3;
+    fan->old_value = true;
+    fan->startup = {{"rx.r1=0"}, {"rst_n=0"}, {"src", "dst"}, {"rx.r1=0"}};
+    fan->assumptions = {"One delayed sample."};
+    fan->trace = {"launch request", "sample request", "split samples", "launch data", "capture changed data"};
+    hold.fanout_check = fan;
+    ReportGenerator generator(result);
+    auto path = fs::temp_directory_path() / ("svlens_cdc_fanout_" + std::to_string(getpid()));
+
+    REQUIRE(generator.generateJSON(path));
+    const auto json = readHoldReport(path);
+    CHECK(json.find(R"("hold_check": {"status": "unproven", "reason": "Early synchronizer fanout.", )"
+                    R"("assumptions": [], "trace": [], "fanout_check": {)") != std::string::npos);
+    CHECK(json.find(R"("source": "tx.req", "stage": "rx.r1", "delayed_sampler": "rx.r2", "other_sampler": "rx.ack", )"
+                    R"("split_edge": 3, "old_value": true)") != std::string::npos);
+    CHECK(json.find(R"("startup": {"power_up": ["rx.r1=0"], "reset_inputs": ["rst_n=0"], )"
+                    R"("reset_edges": ["src", "dst"], "release_state": ["rx.r1=0"]})") != std::string::npos);
+    CHECK(json.find(R"("assumptions": ["One delayed sample."], "trace": ["launch request")") != std::string::npos);
+    CHECK(json.find("initial_state_reachability") == std::string::npos);
+
+    REQUIRE(generator.generateHTML(path));
+    const auto html = readHoldReport(path);
+    CHECK(html.find("Fanout Sensitivity") != std::string::npos);
+    CHECK(html.find("hold?.fanout_check") != std::string::npos);
+    CHECK(html.find("fan?.trace") != std::string::npos);
+
+    REQUIRE(generator.generateMarkdown(path));
+    const auto md = readHoldReport(path);
+    REQUIRE(generator.generateSVA(path));
+    const auto sva = readHoldReport(path);
+    for (const auto* report : {&md, &sva}) {
+        CHECK(report->find("unproven. Early synchronizer fanout.") != std::string::npos);
+        CHECK(report->find("Fanout Sensitivity") != std::string::npos);
+        CHECK(report->find("tx.req") != std::string::npos);
+        CHECK(report->find("rx.r1") != std::string::npos);
+        CHECK(report->find("edge 3") != std::string::npos);
+        CHECK(report->find("rx.r2=1") != std::string::npos);
+        CHECK(report->find("rx.ack=0") != std::string::npos);
+        CHECK(report->find("both samplers") != std::string::npos);
+        CHECK(report->find("Reset edges: src, dst") != std::string::npos);
+        CHECK(report->find("Assumed: One delayed sample.") != std::string::npos);
+        CHECK(report->find("5. capture changed data") != std::string::npos);
+        CHECK(report->find("Counterexample:") == std::string::npos);
+    }
+
+    fan->old_value = false;
+    REQUIRE(generator.generateJSON(path));
+    CHECK(readHoldReport(path).find(R"("old_value": false)") != std::string::npos);
+    REQUIRE(generator.generateMarkdown(path));
+    CHECK(readHoldReport(path).find("rx.r2=0") != std::string::npos);
 }
 
 TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without dropping any",

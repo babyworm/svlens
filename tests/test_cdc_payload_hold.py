@@ -400,9 +400,81 @@ endmodule
                 self.assertIn("r1 is used after 1 synchronizer stage", hold["reason"])
                 copies = " and ".join(sorted([name, "r2"]))
                 self.assertIn(f"{copies} sample r1 on the same clock edge", hold["reason"])
+                self.assertIn("fanout_check", hold)
+                fan = hold["fanout_check"]
+                self.assertEqual((fan["source"], fan["stage"]), ("req_a", "r1"))
+                self.assertEqual((fan["delayed_sampler"], fan["other_sampler"]), ("r2", name))
+                self.assertIs(fan["old_value"], True)
+                self.assertEqual(fan["startup"]["reset_inputs"], ["rst_n=0"])
+                self.assertTrue(all(v.endswith("=0") for v in fan["startup"]["power_up"]))
+                edges = [step.split()[0] for step in fan["trace"]]
+                split = fan["split_edge"] - 1
+                self.assertEqual(edges[split], "clk_b")
+                previous = max(i for i in range(split) if edges[i] == "clk_b")
+                self.assertGreater(previous, 0)
+                self.assertEqual(edges[previous - 1], "clk_a")
+                self.assertIn("data_b[0] 0->1 (capture)", fan["trace"][-1])
+                self.check_split_replay(fan)
 
         _, (row,) = self.payload("open_one_stage")
+        self.assertNotIn("fanout_check", row["hold_check"])
         self.assertNotIn("on the same clock edge", row["hold_check"]["reason"])
+
+    def check_split_replay(self, fan):
+        # Replay the low bit of held_4phase with ack_b connected to r1.
+        for mode in ("split", "both new", "both old"):
+            req = a1 = a2 = data = r1 = r2 = ack = received = False
+            previous = None
+            violations = []
+            for edge, line in enumerate(fan["trace"], 1):
+                if line.startswith("clk_a "):
+                    if not req and not a2 and "send=1" in line:
+                        req, data = True, "d[0]=1" in line
+                    elif a2:
+                        req = False
+                    a1, a2 = ack, a1
+                    continue
+                if r2:
+                    if previous is not None and previous != data and received != data:
+                        violations.append(edge)
+                    received = data
+                previous = data
+                r1, r2, ack = req, r1, r1
+                if edge == fan["split_edge"]:
+                    self.assertNotEqual(r2, fan["old_value"])
+                    if mode != "both new":
+                        r2 = fan["old_value"]
+                    if mode == "both old":
+                        ack = r2
+            self.assertEqual(violations, [len(fan["trace"])] if mode == "split" else [], mode)
+
+    def test_fanout_pipeline(self):
+        # The backward search must keep replay roots while discarding temporary nodes.
+        _, (row,) = self.payload("split_pipeline", rtl=[HOLD / "fanout.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "unproven")
+        self.assertIn("fanout_check", hold, hold["reason"])
+        fan = hold["fanout_check"]
+        self.assertEqual((fan["source"], fan["stage"]), ("req[2]", "r1"))
+        self.assertEqual((fan["split_edge"], len(fan["trace"])), (13, 19))
+
+    def test_fanout_sensitivity_depends_on_capture(self):
+        # Delaying a falling sample can extend a level. It cannot create
+        # another rising edge when the previous level is remembered.
+        original = RTL[0].read_text().split("endmodule", 1)[0] + "endmodule"
+        text = original.replace("ack_b <= r2;", "ack_b <= r1; r3 <= r2; r4 <= r3;")
+        text = text.replace("r1, r2,", "r1, r2, r3, r4,").replace("r1 <= 1'b0;", "r1 <= 0; r3 <= 0; r4 <= 0;")
+        for enable, sensitive in (("r2 && !r3", False), ("r3 && !r4", True)):
+            with self.subTest(enable=enable), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "edge.sv")
+                rtl.write_text(text.replace("if (r2)", f"if ({enable})"))
+                _, (row,) = self.payload("held_4phase", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertIn("sample r1 on the same clock edge", hold["reason"])
+                self.assertEqual("fanout_check" in hold, sensitive)
+                if sensitive:
+                    self.assertIs(hold["fanout_check"]["old_value"], False)
 
     def test_undecided_payload_is_not_clean(self):
         reasons = {

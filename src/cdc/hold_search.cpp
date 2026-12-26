@@ -88,9 +88,9 @@ public:
             if (!delays || !search.tried_delay_) {
                 if (remaining)
                     gate = search.openGate();
-                if (!gate && remaining && search.start_dependent_ && search.canReplayStartup()) {
+                if (!gate && remaining && (search.start_dependent_ || search.fanout_) && search.canReplayStartup()) {
                     search.effort_.left = remaining;
-                    search.reviewInitialState(result.check);
+                    search.reviewWitnesses(result.check);
                 }
                 break;
             }
@@ -2040,6 +2040,20 @@ private:
         return out;
     }
 
+    // Keep the predecessor sets for replay, dropping intermediate nodes
+    // from each batch of compositions without moving earlier roots.
+    struct RingStorage {
+        size_t checkpoint, first;
+
+        void trim(Bdd& bdd, std::vector<Fn>& rings) {
+            if (bdd.size() > checkpoint + MaxGarbage) {
+                bdd.rewind(checkpoint, std::span(rings).subspan(first));
+                checkpoint = bdd.size();
+                first = rings.size();
+            }
+        }
+    };
+
     // Collects in `rings` the states that reach `target` in at most 0, 1, 2, ...
     // clock edges, until one of them is a start state. With `must` they do so
     // whatever the hidden parts of the design hold.
@@ -2048,9 +2062,7 @@ private:
         std::vector<std::vector<std::vector<bool>>> gone;
         for (const auto& step : steps_)
             gone.push_back(droppable(step, must));
-        // A long delay creates many small batches of temporary nodes. Bound
-        // their cumulative growth even if no single edge reaches the limit.
-        size_t checkpoint = bdd_->size(), first = rings.size();
+        RingStorage storage{bdd_->size(), rings.size()};
         while (bdd_->both(rings.back(), from) == False) {
             if (rings.size() >= limit) {
                 if (limit == MaxRings)
@@ -2064,11 +2076,7 @@ private:
             if (next == rings.back())
                 return false;
             rings.push_back(next);
-            if (bdd_->size() > checkpoint + MaxGarbage) {
-                bdd_->rewind(checkpoint, std::span(rings).subspan(first));
-                checkpoint = bdd_->size();
-                first = rings.size();
-            }
+            storage.trim(*bdd_, rings);
         }
         return true;
     }
@@ -2202,16 +2210,22 @@ private:
         return start ? Outcome::StartDependent : used ? Outcome::Held : Outcome::Unused;
     }
 
-    // Initial State Reachability. Rebuild the entire two-clock cone for
-    // one lane. A symbolic start in the main search may include abstract
-    // samples or a change before the first edge. Neither is replayable.
+    struct Fanout {
+        Bit source, stage;
+        std::array<Bit, 2> samplers;
+    };
+
+    // Both follow-up checks rebuild the entire two-clock cone for one
+    // lane. The main search may use abstract samples or a change before
+    // the first edge. Neither is replayable.
     struct Startup {
         Search& search;
         Bdd bdd;
         Word regs, pins;
         std::map<Bit, uint32_t> levels;
         std::array<Bit, 2> clocks;
-        std::array<std::vector<Fn>, 2> steps;
+        std::vector<std::vector<Fn>> steps{2}; // A, B, then optional B with one sampler delayed
+        Fn observable = False;
         std::vector<Fn> power, asserted, reset;
         std::vector<bool> inputs;
         Fn bad = False;
@@ -2221,6 +2235,7 @@ private:
 
         bool collect() {
             auto& s = search;
+            const size_t monitorBits = s.fanout_ ? 5 : 2;
             if (s.query_.synchronous(*s.model_.clocking(regs[0]).block, *s.model_.clocking(regs[1]).block))
                 return false;
             for (size_t i = 0; i < regs.size(); ++i) {
@@ -2238,7 +2253,7 @@ private:
                 for (const Bit x : leaves) {
                     if (levels.contains(x) || s.running_.contains(x))
                         continue;
-                    if (levels.size() + 2 >= MaxVariables)
+                    if (levels.size() + monitorBits >= MaxVariables)
                         return false;
                     if (s.isRegister(x)) {
                         if (regs.size() >= MaxTracked)
@@ -2255,7 +2270,7 @@ private:
                         return false;
                 }
             }
-            const auto states = regs.size() + 2;
+            const auto states = regs.size() + monitorBits;
             inputs.resize(states + pins.size(), false);
             for (size_t i = 0; i < pins.size(); ++i) {
                 levels[pins[i]] = uint32_t(states + i);
@@ -2271,7 +2286,8 @@ private:
                 const auto init = s.model_.initial(ff);
                 if (!init && !s.model_.freeAtPowerUp(ff))
                     return false;
-                power.push_back(init ? Fn(*init) : bdd.variable(i));
+                // A fanout experiment isolates a single split from power-up uncertainty.
+                power.push_back(init ? Fn(*init) : s.fanout_ ? False : bdd.variable(i));
                 const auto load = [&](bool boot) {
                     return s.functionOf(bdd, next, [&](Bit x) -> Fn {
                         if (const auto it = s.running_.find(x); it != s.running_.end())
@@ -2298,8 +2314,41 @@ private:
             steps[0].insert(steps[0].end(), {valid, prev});
             steps[1].insert(steps[1].end(), {True, tx});
             const Fn copy = bdd.both(bdd.compose(steps[1][1], {False}) ^ 1, bdd.compose(steps[1][1], {True}));
-            bad = bdd.both(bdd.both(valid, bdd.differ(prev, tx)), bdd.both(copy, bdd.differ(rx, tx)));
-            return bad != False;
+            observable = bdd.both(bdd.both(valid, bdd.differ(prev, tx)), bdd.both(copy, bdd.differ(rx, tx)));
+            bad = observable;
+            return bad != False && (!s.fanout_ || addFanout(*s.fanout_));
+        }
+
+        bool addFanout(const Fanout& branch) {
+            const auto reg = [&](Bit x) { return levels.contains(x) && levels.at(x) < regs.size(); };
+            if (!reg(branch.source) || !reg(branch.stage) || !std::ranges::all_of(branch.samplers, reg))
+                return false;
+            const auto source = levels.at(branch.source), stage = levels.at(branch.stage);
+            const Fn request = bdd.variable(source), sample = bdd.variable(stage);
+            if (steps[1][stage] != request || steps[1][source] != request || steps[0][stage] != sample)
+                return false;
+            for (const Bit reader : branch.samplers)
+                if (steps[1][levels.at(reader)] != sample)
+                    return false;
+
+            // A changed request must reach the first stage on the very
+            // next edge. Only the following B may split, and another
+            // change of request before then cancels the opportunity.
+            const auto base = uint32_t(steps[0].size());
+            const Fn launched = bdd.variable(base), pending = bdd.variable(base + 1), used = bdd.variable(base + 2);
+            const Fn changed = bdd.differ(request, steps[0][source]);
+            const Fn launch = bdd.both(changed, bdd.differ(request, sample) ^ 1);
+            steps[0].insert(steps[0].end(), {launch, bdd.both(pending, changed ^ 1), used});
+            steps[1].insert(steps[1].end(), {False, launched, used});
+            const Fn split = bdd.both(pending, used ^ 1);
+            for (const Bit reader : branch.samplers) {
+                auto next = steps[1];
+                next[levels.at(reader)] = bdd.differ(sample, split);
+                next.back() = bdd.either(used, split);
+                steps.push_back(std::move(next));
+            }
+            bad = bdd.both(observable, used);
+            return true;
         }
 
         struct Release {
@@ -2318,7 +2367,7 @@ private:
                         next[i] = bdd.compose(reset[i], out.state);
                 out.state.swap(next);
             }
-            out.state.insert(out.state.end(), {False, False});
+            out.state.resize(steps.front().size(), False);
             return out;
         }
 
@@ -2328,6 +2377,23 @@ private:
             for (const Fn f : functions)
                 out.push_back(bdd.compose(f, values));
             return out;
+        }
+
+        // Each control uses the same pins and clocks as the sensitivity
+        // trace. A changed capture in either one cannot isolate the split.
+        bool controlsHold(std::array<std::vector<Fn>, 2>& controls, std::vector<Fn>& values, size_t clock, bool split,
+                          bool old) {
+            for (auto& control : controls) {
+                std::ranges::copy(control, values.begin());
+                if (clock == 1 && bdd.compose(observable, values) != False)
+                    return false;
+                control = evaluate(steps[clock], values);
+            }
+            // Control zero keeps both normal samples. Force both old in control one.
+            if (split)
+                for (const Bit reader : search.fanout_->samplers)
+                    controls[1][levels.at(reader)] = old;
+            return true;
         }
 
         bool replay(HoldCheck& out, const Release& boot, Fn possible, const std::vector<Fn>& rings) {
@@ -2346,12 +2412,19 @@ private:
             for (const Bit edge : boot.edges)
                 evidence->reset_edges.push_back(s.clockName(edge));
             HoldCheck check;
+            std::shared_ptr<HoldCheck::FanoutCheck> fan;
+            std::array<std::vector<Fn>, 2> controls;
+            if (s.fanout_) {
+                fan = std::make_shared<HoldCheck::FanoutCheck>();
+                controls.fill(state);
+            }
             for (const auto& [pin, level] : s.running_) {
                 if (!boot.edges.empty())
                     evidence->reset_inputs.push_back(assign(pin, s.held_in_reset_.at(pin >> 1)));
                 check.assumptions.push_back(assign(pin, level) + " during operation.");
             }
             check.assumptions.push_back("Independent clock edges. Other inputs are zero unless listed on an edge.");
+            const auto checkpoint = bdd.size();
             for (size_t k = rings.size(); k-- > 0;) {
                 // Choose one predecessor transition and apply all updates
                 // simultaneously. The last step must be the bad capture.
@@ -2378,12 +2451,43 @@ private:
                         pinsOn += (pinsOn.empty() ? "" : ", ") + assign(pins[i - state.size()], True);
                 }
                 auto next = evaluate(steps[j], values);
+                const size_t clock = j == 0 ? 0 : 1;
+                if (fan) {
+                    const auto& branch = *s.fanout_;
+                    if (j >= 2) {
+                        if (fan->split_edge || !next.back())
+                            return false;
+                        fan->split_edge = check.trace.size() + 1;
+                        fan->source = s.bitName(branch.source);
+                        fan->stage = s.bitName(branch.stage);
+                        fan->delayed_sampler = s.bitName(branch.samplers[j - 2]);
+                        fan->other_sampler = s.bitName(branch.samplers[3 - j]);
+                        fan->old_value = !state[levels.at(branch.stage)];
+                    }
+                    if (!controlsHold(controls, values, clock, j >= 2, fan->old_value))
+                        return false;
+                }
                 const auto change = [&](size_t i) {
                     return s.bitName(regs[i]) + " " + std::to_string(state[i]) + "->" + std::to_string(next[i]);
                 };
-                check.trace.push_back(s.clockName(clocks[j]) + " edge: inputs " + (pinsOn.empty() ? "none" : pinsOn) +
-                                      "; " + change(0) + ", " + change(1) + (k ? "" : " (capture)"));
+                check.trace.push_back(s.clockName(clocks[clock]) + " edge: inputs " +
+                                      (pinsOn.empty() ? "none" : pinsOn) + "; " + change(0) + ", " + change(1) +
+                                      (k ? "" : " (capture)"));
                 state.swap(next);
+                // Replay carries only concrete bits across edges.
+                if (bdd.size() > checkpoint + MaxGarbage)
+                    bdd.rewind(checkpoint, {});
+            }
+            if (fan) {
+                if (!fan->split_edge)
+                    return false;
+                fan->startup = std::move(*evidence);
+                fan->assumptions = std::move(check.assumptions);
+                fan->assumptions.push_back(
+                    "One sampler takes the previous value for one edge after a request transition.");
+                fan->trace = std::move(check.trace);
+                out.fanout_check = std::move(fan);
+                return true;
             }
             check.status = HoldCheck::Status::Conditional;
             check.reason = "With the reported startup conditions, " + s.bitName(regs[0]) + " changes after the last " +
@@ -2401,22 +2505,36 @@ private:
                 boots.push_back(release(0, 0));
             else
                 for (const size_t pairs : {8, 1})
-                    for (size_t first = 0; first < 2; ++first)
-                        boots.push_back(release(pairs, first));
+                    for (size_t first = 0; first < 2; ++first) {
+                        auto boot = release(pairs, first);
+                        if (std::ranges::find(boots, boot.state, &Release::state) == boots.end())
+                            boots.push_back(std::move(boot));
+                    }
             // Grow the set of states that can reach a bad capture in k
             // edges. Only a hit composed with an actual release is evidence.
             std::vector<Fn> rings{bdd.exists(bad, inputs)};
+            RingStorage storage{bdd.size(), rings.size()};
             while (rings.size() <= MaxRings) {
                 const Fn here = rings.back();
-                for (const auto& boot : boots)
-                    if (const Fn possible = bdd.compose(here, boot.state); possible != False)
-                        return replay(out, boot, possible, rings);
+                for (auto boot = boots.begin(); boot != boots.end();) {
+                    if (const Fn possible = bdd.compose(here, boot->state); possible != False) {
+                        if (replay(out, *boot, possible, rings))
+                            return true;
+                        // This release failed a control. A different reset
+                        // order or duration may still isolate the split.
+                        boot = boots.erase(boot);
+                    } else
+                        ++boot;
+                }
+                if (boots.empty())
+                    break;
                 Fn more = here;
                 for (const auto& step : steps)
                     more = bdd.either(more, bdd.exists(bdd.compose(here, step), inputs));
                 if (more == here)
                     break;
                 rings.push_back(more);
+                storage.trim(bdd, rings);
             }
             return false;
         }
@@ -2427,25 +2545,36 @@ private:
                !running_.contains(from_ & ~Bit(1)) && !running_.contains(to_ & ~Bit(1));
     }
 
-    void reviewInitialState(HoldCheck& check) {
+    void reviewWitnesses(HoldCheck& check) {
         bdd_.reset();
         std::optional<Startup> probe;
+        bool limited = false;
         try {
-            for (const Bit tx : dependent_bits_) {
+            for (const Bit tx : fanout_ ? word_ : dependent_bits_) {
                 effort_.spend(capture_.size());
                 for (const Bit rx : readersOf({tx})) {
                     effort_.spend(1);
                     probe.emplace(*this, tx, rx);
-                    if (probe->find(check))
-                        return;
+                    try {
+                        if (probe->find(check))
+                            return;
+                    } catch (const GiveUp& e) {
+                        // Only the node limit is local to this lane.
+                        if (e.requested || e.reason != TooManyStates)
+                            throw;
+                        limited = true;
+                    }
                 }
             }
+            if (limited)
+                throw GiveUp{TooManyStates};
         } catch (const GiveUp& e) {
-            check.reason += " Initial State Reachability stopped. " + e.reason;
+            check.reason +=
+                (fanout_ ? " Fanout Sensitivity stopped. " : " Initial State Reachability stopped. ") + e.reason;
             if (e.requested)
-                check.step_limit = std::make_shared<HoldCheck::StepLimit>("initial_state_reachability", query_.effort,
-                                                                          query_.effort - effort_.left, e.requested,
-                                                                          probe ? probe->regs.size() : 0);
+                check.step_limit = std::make_shared<HoldCheck::StepLimit>(
+                    fanout_ ? "fanout_sensitivity" : "initial_state_reachability", query_.effort,
+                    query_.effort - effort_.left, e.requested, probe ? probe->regs.size() : 0);
         }
     }
 
@@ -2669,6 +2798,7 @@ private:
     }
 
     Outcome solve(const Word& payload, bool used) {
+        fanout_.reset();
         payload_ = payload;
         in_time_ = false;
         bool zero = false;
@@ -3021,7 +3151,7 @@ private:
             bool own = false;
             const Fn source = sources.size() == 1 ? leafValue(sources.front(), view, own) : None;
             if (source != None && copies(load, source)) {
-                const auto early = usedEarly(reader, 1);
+                const auto early = usedEarly(reader, 1, load == source && latches.empty() ? sources.front() : 0);
                 if (early.empty())
                     continue;
                 if (load >> 1 == source >> 1) {
@@ -3122,7 +3252,7 @@ private:
 
     // Why a value that has passed `depth` flops since it left another clock is not settled where it
     // is used, or nothing.
-    std::string usedEarly(Bit stage, int depth) {
+    std::string usedEarly(Bit stage, int depth, Bit source = 0) {
         for (; depth < query_.sync_stages; ++depth) {
             const Fn output = currentOf(stage);
             const auto level = bdd_->level(output);
@@ -3154,6 +3284,9 @@ private:
                 for (const Bit reader : readers)
                     if (reader && loads_.at(reader) == output && clockOf(reader) == clockOf(stage))
                         samplers.push_back(bitName(reader));
+                if (source && depth == 1 && !nested_ && readers.size() == 2 && samplers.size() == 2 &&
+                    clockOf(stage) == to_ && clockOf(source) == from_)
+                    fanout_ = Fanout{source, stage, {readers[0], readers[1]}};
                 if (samplers.size() > 1) {
                     std::ranges::sort(samplers);
                     reason += " " + list(samplers, 4) + " sample " + bitName(stage) +
@@ -4011,6 +4144,7 @@ private:
     Held held_in_reset_;
     Settled starts_;
     Word dependent_bits_;
+    std::optional<Fanout> fanout_;
     bool start_dependent_ = false;
     bool follow_reset_ = false;
     std::unordered_map<Bit, Convergence> converged_;

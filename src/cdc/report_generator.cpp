@@ -336,8 +336,17 @@ static const char* holdStatusToString(HoldCheck::Status status) {
 
 static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const char* prefix, const char* indent,
                               const auto& escape) {
-    if (const auto& reach = hold.initial_state_reachability) {
+    const auto& fan = hold.fanout_check;
+    if (fan) {
+        out << prefix << "Fanout Sensitivity\n"
+            << prefix << "For the transition from " << escape(fan->source) << " through " << escape(fan->stage)
+            << ", assume " << escape(fan->delayed_sampler) << "=" << int(fan->old_value) << " and "
+            << escape(fan->other_sampler) << "=" << int(!fan->old_value) << " at edge " << fan->split_edge << ".\n"
+            << prefix
+            << "This hold failure disappears when both samplers take the old value or both take the new value.\n";
+    } else if (hold.initial_state_reachability)
         out << prefix << "Initial State Reachability\n";
+    if (const auto* reach = fan ? &fan->startup : hold.initial_state_reachability.get()) {
         const auto values = [&](const char* label, const std::vector<std::string>& items) {
             out << prefix << label << ": ";
             if (items.empty())
@@ -351,13 +360,16 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
         values("Reset edges", reach->reset_edges);
         values("Release state", reach->release_state);
     }
-    for (const auto& condition : hold.assumptions)
+    for (const auto& condition : fan ? fan->assumptions : hold.assumptions)
         out << prefix << "Assumed: " << escape(condition) << "\n";
-    if (!hold.trace.empty())
-        out << prefix
-            << (hold.status == HoldCheck::Status::Conditional ? "Conditional counterexample:\n" : "Counterexample:\n");
-    for (size_t i = 0; i < hold.trace.size(); ++i)
-        out << indent << i + 1 << ". " << escape(hold.trace[i]) << "\n";
+    const auto& trace = fan ? fan->trace : hold.trace;
+    if (!trace.empty()) {
+        const auto* label =
+            hold.status == HoldCheck::Status::Conditional ? "Conditional counterexample" : "Counterexample";
+        out << prefix << (fan ? "Sensitivity trace" : label) << ":\n";
+    }
+    for (size_t i = 0; i < trace.size(); ++i)
+        out << indent << i + 1 << ". " << escape(trace[i]) << "\n";
 }
 
 static const char* syncTypeToString(SyncType st) {
@@ -1622,12 +1634,25 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << jsonEscape(hold.reason) << "\"";
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
-            if (const auto& reach = hold.initial_state_reachability) {
-                out << ", \"initial_state_reachability\": {";
-                list("power_up", reach->power_up, true);
-                list("reset_inputs", reach->reset_inputs);
-                list("reset_edges", reach->reset_edges);
-                list("release_state", reach->release_state);
+            const auto startup = [&](const char* key, const HoldCheck::InitialStateReachability& reach) {
+                out << ", \"" << key << "\": {";
+                list("power_up", reach.power_up, true);
+                list("reset_inputs", reach.reset_inputs);
+                list("reset_edges", reach.reset_edges);
+                list("release_state", reach.release_state);
+                out << "}";
+            };
+            if (hold.initial_state_reachability)
+                startup("initial_state_reachability", *hold.initial_state_reachability);
+            if (const auto& fan = hold.fanout_check) {
+                out << ", \"fanout_check\": {\"source\": \"" << jsonEscape(fan->source) << "\", \"stage\": \""
+                    << jsonEscape(fan->stage) << "\", \"delayed_sampler\": \"" << jsonEscape(fan->delayed_sampler)
+                    << "\", \"other_sampler\": \"" << jsonEscape(fan->other_sampler)
+                    << "\", \"split_edge\": " << fan->split_edge
+                    << ", \"old_value\": " << (fan->old_value ? "true" : "false");
+                startup("startup", fan->startup);
+                list("assumptions", fan->assumptions);
+                list("trace", fan->trace);
                 out << "}";
             }
             if (const auto& limit = hold.step_limit)
@@ -2153,7 +2178,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         if (c.hold_check) {
             out << "// Hold      : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
                 << "\n";
-            if (c.hold_check->initial_state_reachability)
+            if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check)
                 writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);
         }
         if (c.waiver)

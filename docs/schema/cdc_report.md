@@ -607,6 +607,13 @@ has the path of that port: `top.bus.tx.valid`.
     `reset_edges` lists clock edges in order, including repetitions. A
     falling edge has the suffix ` falling`. Without reset both reset arrays
     are empty and the two states coincide.
+  * `fanout_check` -- optional [Fanout Sensitivity](#fanout-sensitivity)
+    evidence on an `unproven` result. Strings `source` and `stage` identify
+    the request and first synchronizer flop. At `split_edge` (one-based
+    index in this object's `trace`, excluding reset), `delayed_sampler`
+    takes the Boolean `old_value` and `other_sampler` takes its complement.
+    Both sampler names are strings. `startup` has the four arrays described
+    above. `assumptions` and `trace` are string arrays local to the experiment.
   * `step_limit` is present when the next operation would exceed a hold
     search's work budget. `budget` counts steps allocated to this crossing,
     `spent` counts charged steps before the refused operation, and
@@ -621,6 +628,7 @@ has the path of that port: `top.bus.tx.valid`.
     `capture`, `transition`, `reachability`, `refinement`, `witness` and
     `review` for follow-up transfer checks. `initial_state_reachability`
     covers the additional search for a startup-dependent failure.
+    `fanout_sensitivity` covers the single-edge disagreement experiment.
   * `trace` -- for `violated` and `conditional`, the clock edges leading to
     a changed capture (see [Reading a trace](#reading-a-trace)). The trace
     starts at release for `conditional`. It is empty for other statuses.
@@ -1101,7 +1109,9 @@ What a verdict means:
   clock edge, `reason` names up to four of them. For example, `ack_b` and
   `r2` can sample `r1` in parallel and resolve differently even if only
   `r2` enables the capture. This explains the open hold check without
-  adding a second finding for the fanout.
+  adding a second finding for the fanout. For a pair of first-stage
+  readers, [Fanout Sensitivity](#fanout-sensitivity) can also show how
+  one disagreement affects the payload.
 - Asynchronous resets are active before the start and inactive after it. A pin
   is such a reset if it is named like one or if an SGDC file declares it, its
   field or its bit, or a net or child port that has its value or the inverse. The
@@ -1299,6 +1309,35 @@ retry. Each lane can use up to 96 register bits, 65,536 BDD nodes and
 Other reset lengths, simultaneous edges, metastability and physical timing
 are outside this check.
 
+#### Fanout Sensitivity
+
+When an early synchronizer stage leaves a payload hold `unproven`, this
+phase looks for two registers that directly copy the first stage on the
+receiving clock. The first stage must directly copy a sending register.
+The experiment uses the two independent clocks, reset sequences, per-lane
+limits and changed-capture test from [Initial State Reachability](#initial-state-reachability).
+It keeps declared initial values and sets free power-up bits to zero.
+
+1. The request changes on a sending edge A. The very next edge must be
+   a receiving edge B that changes the first stage to the new value.
+2. On the next B edge, one sampler takes the previous first-stage value
+   and the other takes the new value. Either sampler can be delayed. A
+   request change between these two B edges cancels this opportunity.
+   All other edges use the ordinary digital register updates.
+3. For a changed capture after this single disagreement, the checker
+   replays the same startup, inputs and edges twice. Both samplers take
+   the new value in one replay and the old value in the other. If either
+   replay shows a changed capture on the same lane anywhere in the trace,
+   the checker discards the candidate.
+
+The checker reports a surviving trace in `hold_check.fanout_check`.
+The main `trace` stays empty. The experiment leaves the hold status, rule
+and severity unchanged. It tests the consequence of a hypothetical sample
+difference. It cannot establish physical metastability or its probability.
+The search shares the crossing's step budget and tests one shortest
+candidate per distinct release state and payload-bit/receiver pair.
+Missing evidence leaves the question open.
+
 #### Reading a trace
 Each entry is one edge of one clock: the inputs that it needs, then the
 registers that it changes, as far as the verdict depends on them. For example:
@@ -1343,7 +1382,8 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
 - `1.8` adds the `conditional` hold status, its `initial_state_reachability`
   evidence and a step-limit phase with the same name. Readers that only
   support three statuses should map `conditional` to `unproven`. Severity
-  and exit thresholds are unchanged.
+  and exit thresholds are unchanged. Newer builds also emit optional
+  `fanout_check` evidence and the `fanout_sensitivity` step-limit phase.
 - `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
   payload captured under a synchronized enable was always INFO `mux_sync`
   before. It is now an `Ac_cdc15` CAUTION unless the hold is proven, and a

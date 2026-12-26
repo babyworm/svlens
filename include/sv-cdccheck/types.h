@@ -548,6 +548,15 @@ struct HoldCheck {
         std::vector<std::string> power_up, reset_inputs, reset_edges, release_state;
     };
     std::shared_ptr<const InitialStateReachability> initial_state_reachability;
+    // A hypothetical split sample leaves the ordinary hold verdict open.
+    struct FanoutCheck {
+        std::string source, stage, delayed_sampler, other_sampler;
+        size_t split_edge = 0; // one-based position in the operating trace
+        bool old_value = false;
+        InitialStateReachability startup;
+        std::vector<std::string> assumptions, trace;
+    };
+    std::shared_ptr<const FanoutCheck> fanout_check;
 };
 
 struct PhaseControl {

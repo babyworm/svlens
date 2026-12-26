@@ -9,12 +9,17 @@ import unittest
 from pathlib import Path
 
 from extract import HERE, extract, render
-from replay import load_results
+from replay import load_results, vectors
 
 RTL = HERE.parent / ".ot-src"
 
 
 class WitnessTest(unittest.TestCase):
+    def test_reject_missing_or_repeated_length(self):
+        for text in ("", "# COUNTEREXAMPLE LENGTH: 2\n" * 2):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                vectors(text)
+
     def test_refuse_partial_runs(self):
         with tempfile.TemporaryDirectory() as d:
             file = Path(d) / "formal.csv"

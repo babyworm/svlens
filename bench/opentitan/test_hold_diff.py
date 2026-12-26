@@ -7,7 +7,7 @@ from hold_diff import compare, index
 
 
 def crossing(source, status, **extra):
-    row = dict(
+    row: dict = dict(
         source=source,
         dest="out",
         rule="Ac_cdc01",

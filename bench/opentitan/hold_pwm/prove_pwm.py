@@ -146,13 +146,12 @@ def prove(root, out):
     for block in re.findall(
         r"prim_subreg #\(.*?\n  \);", src["pwm_reg_top"], re.DOTALL
     ):
-        width = int(re.search(r"\.DW\s*\((\d+)\)", block)[1])
-        name = re.search(r"\) (u_\w+) \(", block)[1]
-        field = re.search(r"\.q\s*\(reg2hw\.(\S+)\.q\s*\)", block)[1]
+        (width,) = map(int, re.findall(r"\.DW\s*\((\d+)\)", block))
+        (name,) = re.findall(r"\) (u_\w+) \(", block)
+        (field,) = re.findall(r"\.q\s*\(reg2hw\.(\S+)\.q\s*\)", block)
         mapping[field] = name, width
-        we, wd = (
-            re.search(rf"\.{port}\s*\((\w+)\)", block)[1] for port in ("we", "wd")
-        )
+        (we,) = re.findall(r"\.we\s*\((\w+)\)", block)
+        (wd,) = re.findall(r"\.wd\s*\((\w+)\)", block)
         bindings[name] = we, wd, width
         ports.extend([f"input {we}", f"input [{width - 1}:0] {wd}"])
         cells.append(re.sub(r"\.qs\s*\(\w+\)", ".qs()", block))

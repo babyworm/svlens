@@ -26,7 +26,7 @@ def instrument(design, dest, bit, query):
     ports, body = dut.split(");", 1)
     _, outputs = ports.split("output logic ", 1)
     outputs = ("logic " + outputs.replace("output logic ", "logic ")).replace(",", ";")
-    pin = re.search(rf"{dest} <= (\w+_i|main_pd_ni);", body)[1]
+    (pin,) = re.findall(rf"{dest} <= (\w+_i|main_pd_ni);", body)
     index = f"[{bit}]" if f"{pin}[" in body else ""
     # The challenge additionally requires a real change of the receiving
     # flop. The proof has no such exemption. The cover rules out vacuity.
@@ -96,6 +96,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--rtl", type=Path, default=HERE.parent / ".ot-src")
     args = parser.parse_args()
+    (args.out / "formal.csv").unlink(missing_ok=True)
     endpoints, design = extract(args.rtl)
     result = []
     for name, dest, bit in endpoints:

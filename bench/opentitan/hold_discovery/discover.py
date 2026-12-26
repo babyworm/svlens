@@ -24,8 +24,8 @@ def enumerate_paths(ot=OT):
     rows = []
     for match in instances:
         stem, bank, ports = match.groups()
-        index = int(re.search(r"\.q\s*\(reg2hw\.cmd_filter\[(\d+)\]\.q\)", ports)[1])
-        lane = int(re.search(rf"assign {stem}_wd = reg_wdata\[(\d+)\];", rtl)[1])
+        (index,) = map(int, re.findall(r"\.q\s*\(reg2hw\.cmd_filter\[(\d+)\]\.q\)", ports))
+        (lane,) = map(int, re.findall(rf"assign {stem}_wd = reg_wdata\[(\d+)\];", rtl))
         prefix, bit = divmod(index, 2)
         if (int(bank), lane) != divmod(index, 32):
             raise ValueError(f"Unexpected word layout at {stem}")

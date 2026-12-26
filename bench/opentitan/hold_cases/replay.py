@@ -15,7 +15,10 @@ def load_results(path):
 
 
 def vectors(text):
-    length = int(re.search(r"# COUNTEREXAMPLE LENGTH: (\d+)", text)[1])
+    (length_text,) = re.findall(r"^# COUNTEREXAMPLE LENGTH: (\d+)$", text, re.MULTILINE)
+    length = int(length_text)
+    if length < 2:
+        raise ValueError("Expected reset followed by a capture")
     pins = {
         (pin, int(frame)): int(value)
         for pin, frame, value in re.findall(r"^(\w+(?:\[\d+\])?)@(\d+)=([01])$", text, re.MULTILINE)

@@ -2166,22 +2166,39 @@ struct BitModel::Impl {
         }
     }
 
-    // Constants, as in a loop index, and unsigned division by a power of two.
     Word divide(const Word& a, const Word& b, bool isSigned, bool rest) {
-        const auto by = integer(b, isSigned);
-        if (!by || *by <= 0 || a.size() != b.size())
+        // A fixed one anywhere in the divisor excludes division by zero.
+        // Otherwise keep the expression opaque, even if only some inputs fail.
+        if (a.size() != b.size() || std::ranges::find(b, True) == b.end())
             return {};
-        if (const auto value = integer(a, isSigned))
-            return number(rest ? *value % *by : *value / *by, a.size());
-        if (isSigned || !std::has_single_bit(uint64_t(*by)))
+        if (const auto by = integer(b, isSigned); by && *by > 0) {
+            if (const auto value = integer(a, isSigned))
+                return number(rest ? *value % *by : *value / *by, a.size());
+            if (!isSigned && std::has_single_bit(uint64_t(*by))) {
+                const auto shift = std::ptrdiff_t(std::countr_zero(uint64_t(*by)));
+                return resize(rest ? Word(a.begin(), a.begin() + shift) : Word(a.begin() + shift, a.end()), a.size(),
+                              false);
+            }
+        }
+
+        // Restoring division costs quadratically many gates. Work on unsigned
+        // magnitudes so negative quotients round toward zero at the RTL width.
+        if (a.size() > 32)
             return {};
-        Word out = a;
-        const auto shift = size_t(std::countr_zero(uint64_t(*by)));
-        if (rest)
-            std::fill(out.begin() + std::ptrdiff_t(shift), out.end(), False);
-        else
-            out = resize(Word(a.begin() + std::ptrdiff_t(shift), a.end()), a.size(), false);
-        return out;
+        auto negateIf = [&](Bit sign, const Word& value) {
+            return sign == False ? value : choose(sign, add(invert(value), Word(a.size(), False), True), value);
+        };
+        const Bit lhsSign = isSigned ? a.back() : False, rhsSign = isSigned ? b.back() : False;
+        const auto dividend = negateIf(lhsSign, a), divisor = negateIf(rhsSign, b);
+        const auto complement = invert(divisor);
+        Word quotient(a.size()), remainder(a.size(), False);
+        for (size_t i = a.size(); i-- > 0;) {
+            std::move_backward(remainder.begin(), remainder.end() - 1, remainder.end());
+            remainder[0] = dividend[i];
+            quotient[i] = BitGraph::invert(less(remainder, divisor, false));
+            remainder = choose(quotient[i], add(remainder, complement, True), remainder);
+        }
+        return rest ? negateIf(lhsSign, remainder) : negateIf(g.differ(lhsSign, rhsSign), quotient);
     }
 
     // ── Registers ──

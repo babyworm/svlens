@@ -345,6 +345,41 @@ TEST_CASE("Payload hold: only a control that blocks every data path can clear a 
     CHECK(check("reset_by_payload").reason.find("asynchronous control") != std::string::npos);
 }
 
+TEST_CASE("BitModel: division truncates toward zero and preserves the dividend sign on remainder", "[cdc][bit_model]") {
+    const std::string code = R"(
+        module top(input logic [4:0] a, b, input logic signed [4:0] s, t);
+            logic [4:0] q, r, q3, r3;
+            logic signed [4:0] sq, sr, neg, twice, half, overflow;
+            assign q = a / (b | 5'd1);
+            assign r = a % (b | 5'd1);
+            assign q3 = a / 5'd3;
+            assign r3 = a % 5'd3;
+            assign sq = s / (t | 5'sd1);
+            assign sr = s % (t | 5'sd1);
+            assign neg = s % -5'sd3;
+            assign twice = s / -5'sd2;
+            assign half = s / 5'sd2;
+            assign overflow = s / -5'sd1;
+        endmodule
+    )";
+    CHECK(compare(code, 142, 256) == 10 * 5 * 256);
+
+    const Design design(R"(
+        module top(input logic [4:0] a, b, input logic [32:0] wide);
+            logic [4:0] q, r;
+            logic [32:0] by2, by3;
+            assign q = a / b;
+            assign r = a % b;
+            assign by2 = wide / 33'd2;
+            assign by3 = wide / 33'd3;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    for (const auto* name : {"q", "r", "by3"})
+        CHECK(readsOpaque(model.graph, model.value(design[name])));
+    CHECK_FALSE(readsOpaque(model.graph, model.value(design["by2"])));
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

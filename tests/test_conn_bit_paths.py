@@ -437,6 +437,22 @@ def power_of_two_division_cases():
     trace_paths("assign o=i / i[0];", ("0123",) * 4, conservative=True)
 
 
+def division_cases():
+    def signed(x):
+        return x if x < 8 else x - 16
+
+    for expr, value in (("i / 4'd3", lambda i: i // 3),
+                        ("i % 4'd3", lambda i: i % 3),
+                        ("$signed(i) / 4'sd2", lambda i: int(signed(i) / 2)),
+                        ("$signed(i) % 4'sd4", lambda i: signed(i) - 4 * int(signed(i) / 4)),
+                        ("i / {2'b0,i[1],1'b1}", lambda i: i // ((i & 2) | 1)),
+                        ("i % {2'b0,i[1],1'b1}", lambda i: i % ((i & 2) | 1))):
+        lanes = [[bit for bit in range(4)
+                  if any((value(x) ^ value(x ^ (1 << bit))) & (1 << out) for x in range(16))]
+                 for out in range(4)]
+        trace_paths(f"assign o={expr};", lanes, computed=True)
+
+
 def shift_cases():
     for amount in range(6):
         left = "".join(str(bit - amount) if bit >= amount else "-" for bit in range(4))
@@ -740,6 +756,7 @@ if __name__ == "__main__":
     shift_cases()
     computed_cast_cases()
     power_of_two_division_cases()
+    division_cases()
     mask_cases()
     inverted_cases()
     replication_cases()

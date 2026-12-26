@@ -418,6 +418,16 @@ def mask_cases():
         binary_lanes(expr, "----")
 
 
+def computed_cast_cases():
+    # A size cast can discard a lane or replicate its sign bit.
+    trace_paths("assign o=4'(i >> 1);", "123.", computed=True)
+    trace_paths("assign o=2'(i ^ (i >> 2));", ("02", "13", ".", "."), computed=True)
+    trace_paths("assign o=2'($signed(i) >>> 1);", "1222", computed=True)
+    trace_paths("assign o=6'($signed(i[2:0])) >>> 1;", "1222", computed=True)
+    trace_paths("assign o=7'($unsigned(i[0:2] ^ i[1:3]));", ("01", "12", "23", "."),
+                inputs="[0:3]", computed=True)
+
+
 def shift_cases():
     for amount in range(6):
         left = "".join(str(bit - amount) if bit >= amount else "-" for bit in range(4))
@@ -719,6 +729,7 @@ if __name__ == "__main__":
     extension_inputs()
     widened_cases()
     shift_cases()
+    computed_cast_cases()
     mask_cases()
     inverted_cases()
     replication_cases()

@@ -1641,8 +1641,14 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         const auto* element = raw.as_if<slang::ast::ElementSelectExpression>();
         const bool dynamic =
             (range && !isConstantOnly(&range->left())) || (element && !isConstantOnly(&element->selector()));
+        // Inspect through casts to choose the evaluator, but pass it the
+        // original expression so intermediate truncations remain visible.
+        const auto* operation = &raw;
+        while (const auto* cast = operation->as_if<slang::ast::ConversionExpression>())
+            operation = &cast->operand();
         if (sourceSide && !approximate &&
-            (dynamic || raw.kind == EK::BinaryOp || raw.kind == EK::ConditionalOp || raw.kind == EK::UnaryOp)) {
+            (dynamic || operation->kind == EK::BinaryOp || operation->kind == EK::ConditionalOp ||
+             operation->kind == EK::UnaryOp || (raw.kind == EK::Conversion && operation->kind == EK::Call))) {
             if (&expr != &rhs && !surrounding)
                 surrounding = expressionReads(rhs);
             if (const auto dependencies = bitSupport(expr, nullptr, surrounding ? &*surrounding : nullptr)) {

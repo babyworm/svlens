@@ -73,7 +73,9 @@ struct Cone {
         }
         case EK::Conversion: {
             const auto& conv = e.as<ConversionExpression>();
-            return conv.isImplicit() && visit(conv.operand());
+            // Both types pass the integral check. BitModel applies the cast's
+            // own signedness and width before any outer conversion.
+            return (!wiring || conv.isImplicit()) && visit(conv.operand());
         }
         case EK::SimpleAssignmentPattern:
         case EK::StructuredAssignmentPattern:

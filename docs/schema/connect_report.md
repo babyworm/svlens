@@ -232,7 +232,10 @@ earlier entry already waived it. Each has the fields of
 
   The extractor builds Boolean functions for bounded combinations of
   bitwise and reduction operators, shifts, comparisons, arithmetic,
-  indexed reads and conditional expressions. It can follow a private wire
+  indexed reads and conditional expressions. Integral casts within these
+  expressions preserve intermediate truncation and sign extension. For
+  example, assigning `2'($signed(i) >>> 1)` to four bits repeats the
+  sign bit of the two-bit result. It can follow a private wire
   when all its uses outside a single continuous driver are accounted for.
   A plain input binding can expose constants and repeated actual lanes.
   For example, a mux selector cannot change a lane shared by both arms.

@@ -1,0 +1,62 @@
+# Timer input and the flash program register
+
+Both 64-bit mask_q registers are insensitive to changes of the timer
+interrupt at a single receiving edge, given common pre-edge register
+values. Earlier changes can affect those values. This experiment does
+not establish a multicycle hold or a physical timing property.
+
+Prepare the [pinned Earlgrey checkout and filelist](../README.md) at
+ed044fc9760bdf9fc075d0015ba1db07fa075355. Run from the repository
+root with Yosys and Slang on PATH (tested with Yosys 0.72+34).
+
+```sh
+python3 -B bench/opentitan/hold_flash/flash.py build/earlgrey-flash
+python3 -B bench/opentitan/hold_flash/test_flash.py
+```
+
+## Extract the endpoints
+
+The script checks [reviewed sources](sources.sha256), elaborates the
+whole SoC and finds the timer interrupt FF and every program mask FF
+in the flash banks. It restores the generate scope from prim_intr_hw.sv
+lines 39–47 to use the RTL hierarchy. No detector report enters the
+extraction. This is a targeted sample of two pairs.
+
+At each bank, trace backwards from the live data input to require a
+structural timer candidate. This conservative check need not sensitize
+the upstream path. Cut the live word and the counter advance request.
+Keep the actual logic driving mask_q and the one-bit phase counter cnt.
+Every other FF output is a shared arbitrary pre-edge value. The timer
+must be absent from this remaining cone and from the receiver clock
+and asynchronous load cones, including latch inputs. Check the reset
+values, polarities and common clock and reset nets of cnt and mask_q.
+Distinct timer and receiver clock nets do not establish clock periods
+or asynchronous timing.
+
+## Compare both phases
+
+[The miter](miter.sv) compares two copies of each extracted bank. Both
+live words and advance requests vary independently, covering arbitrary
+effects of the timer at these cuts. Check both values of cnt separately
+so synthesis can drop the unused data cone before SAT solving.
+
+* At cnt=0 the receiver D equals its previous Q even if live data changes.
+* At cnt=1 a write uses a completed word independent of current live
+  data. The counter can advance differently after the edge.
+
+The SAT query also compares the D inputs and phase updates with the
+[reduced transfer](phase.sv). The receiver load condition comes from
+flash_phy_prog.sv lines 220–230. The counter and ready signal come
+from prim_gf_mult.sv lines 83–130. The fixture uses arbitrary live words
+for the two source values and a shared completed result at cnt=1.
+
+The script requires both phase difference queries to be unsatisfiable.
+It also requires two witnesses per bank. At cnt=0 the EARLY=1 control
+bypasses the ready condition in the reduced RTL, allowing all 64 bits
+to differ. At cnt=1 the actual bank must admit a load changing all
+64 bits relative to the previous word. These witnesses concern free
+pre-edge states. Reachability from reset and changes caused by
+asynchronous reset between observations are outside the experiment.
+
+See labels.csv, bank*_phase*.log and the WaveJSON models in the output
+directory. The generated full-chip netlist is local evidence.

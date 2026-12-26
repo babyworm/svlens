@@ -915,6 +915,47 @@ endmodule"""
                                               if r['rule'] == 'Ac_cdc05'],
                                              [('top.q', 'VIOLATION')] if live else [])
 
+    def test_primitive_parity_clock(self):
+        rtl = """module top(input logic clk_a, sel, mode, d, en, output logic q);
+ wire y;
+ OP u(y, clk_a, sel, mode);
+ logic held;
+ always_latch if (!y) held <= en;
+ wire g = y & held;
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge EVENT) q <= src;
+endmodule"""
+        for op in ('xor', 'xnor'):
+            for event in ('y', 'g'):
+                for extended in (False, True):
+                    for sel in (None, 0, 1):
+                        with self.subTest(op=op, event=event, extended=extended, sel=sel):
+                            design = rtl.replace('OP', op).replace('EVENT', event)
+                            sdc = 'set_case_analysis 0 [get_ports mode]'
+                            if sel is not None:
+                                sdc += f'\nset_case_analysis {sel} [get_ports sel]'
+                            out = self.run_case(design, sdc, extended=extended)
+                            self.assertEqual([r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05'],
+                                             ['top.q'] if sel is None else [])
+                            if event == 'y' and sel is not None:
+                                negative = bool(sel) != (op == 'xnor')
+                                self.assertEqual(self.data(out), [('same_source', 'CAUTION')] if negative else [])
+
+    def test_primitive_output_cannot_hide_an_impossible_mode(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, other, d, output logic q);
+ DRIVER
+ wire n = ctrl ? clk_b : clk_a;
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge n) q <= src;
+endmodule"""
+        for driver in ("wire ctrl; buf b(ctrl, 1'b1);", 'wire ctrl = sel; buf b(ctrl, other);'):
+            with self.subTest(driver=driver):
+                out = self.run_case(rtl.replace('DRIVER', driver), 'set_case_analysis 0 [get_nets ctrl]')
+                self.assertFalse(out.get('clock_case_analysis'))
+                self.assertIn(('asynchronous', 'VIOLATION'), self.data(out))
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

@@ -1,6 +1,7 @@
 #include "clock_rules.h"
 #include "PackedOperands.h"
 #include "bit_model.h"
+#include "instance_members.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 
@@ -41,6 +42,8 @@ struct Driver {
     const Expression* latch = nullptr;
     const Expression* select = nullptr;
     const Expression* alternate = nullptr;
+    const PrimitiveInstanceSymbol* parity = nullptr;
+    bool inverted = false;
 };
 
 // Ac_cdc05 also covers early fan-out from a synchronizer. A folded
@@ -314,6 +317,21 @@ struct ClockRules {
                 }
                 self.visitDefault(inst);
             },
+            [&](auto&, const PrimitiveInstanceSymbol& gate) {
+                const auto pins = gate.getPortConnections();
+                for (const auto* pin : primitiveOutputs(gate)) {
+                    if (!pin)
+                        continue;
+                    const auto name = clockPath(*pin);
+                    if (isParityGate(gate))
+                        add(name, {.parity = &gate});
+                    else if (gate.primitiveType.primitiveKind == PrimitiveSymbol::NOutput &&
+                             gate.primitiveType.name == "buf" && pins.back())
+                        write(name, *pins.back());
+                    else
+                        add(name, {});
+                }
+            },
             [&](auto&, const ContinuousAssignSymbol& assign) {
                 if (const auto* a = assign.getAssignment().as_if<AssignmentExpression>())
                     write(clockPath(a->left()), a->right());
@@ -503,6 +521,34 @@ struct ClockRules {
         // A constant mode can reach a mux or gate through parent pins.
         // Resolve those only after the complete alias graph is available.
         for (auto& [name, d] : drivers) {
+            if (d.parity) {
+                const auto pins = d.parity->getPortConnections();
+                bool invert = d.parity->primitiveType.name == "xnor";
+                const Expression* input = nullptr;
+                bool live = false;
+                for (const auto* pin : pins.subspan(1)) {
+                    if (!pin || !oneBit(*pin)) {
+                        live = true;
+                        break;
+                    }
+                    if (auto bit = level(*pin))
+                        invert ^= *bit;
+                    else if (input) {
+                        live = true;
+                        break;
+                    } else
+                        input = pin;
+                }
+                if (!live) {
+                    d.parity = nullptr;
+                    d.value = input;
+                    d.inverted = invert;
+                    if (input && !invert)
+                        d.alias = clockPath(*input);
+                    simplified.insert(name);
+                }
+                continue;
+            }
             if (d.value && d.value->type->getBitWidth() != 1)
                 continue;
             if (d.select) {
@@ -918,6 +964,7 @@ struct ClockRules {
     std::string phaseSource(const Driver& d, bool& inverted) {
         if (!d.value || d.latch || d.select)
             return {};
+        inverted ^= d.inverted;
         const auto* e = oneBit(*d.value);
         while (e) {
             if (const auto* mux = e->as_if<ConditionalExpression>();
@@ -1010,6 +1057,11 @@ struct ClockRules {
         Evidence ret;
         const auto initial = clockDriver(name);
         const auto* d = &initial;
+        if (d->parity) {
+            ret.reason = "XOR/XNOR primitive with unresolved clock inputs.";
+            ret.path = {name};
+            return ret;
+        }
         if (complexOutputs.contains(name)) {
             ret.reason = "Procedural logic on the clock path.";
             ret.path = {name};

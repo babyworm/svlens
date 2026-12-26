@@ -36,6 +36,11 @@ inline auto primitiveOutputs(const slang::ast::PrimitiveInstanceSymbol& gate) {
     return pins.first(gate.primitiveType.primitiveKind == GK::NOutput ? pins.size() - 1 : 1);
 }
 
+inline bool isParityGate(const slang::ast::PrimitiveInstanceSymbol& gate) {
+    const auto& type = gate.primitiveType;
+    return type.primitiveKind == slang::ast::PrimitiveSymbol::NInput && (type.name == "xor" || type.name == "xnor");
+}
+
 inline std::string instanceName(const slang::ast::InstanceSymbol& inst) {
     if (inst.arrayPath.empty())
         return std::string(inst.name);

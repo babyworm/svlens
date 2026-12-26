@@ -274,6 +274,11 @@ void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, C
             const auto* value = net->getInitializer();
             if (value && clock_names.contains(std::string(net->name)) && isCombDriverExpr(*value, inst))
                 markPath(net->getHierarchicalPath());
+        } else if (const auto* gate = member.as_if<slang::ast::PrimitiveInstanceSymbol>();
+                   gate && isParityGate(*gate)) {
+            for (const auto* pin : primitiveOutputs(*gate))
+                if (pin)
+                    markPath(clock_detail::clockPath(*pin));
         } else if (const auto* continuous = member.as_if<slang::ast::ContinuousAssignSymbol>()) {
             // `assign <clock_lhs> = <comb_rhs>;`
             const auto* assign = continuous->getAssignment().as_if<slang::ast::AssignmentExpression>();
@@ -1488,9 +1493,16 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 recordDriver(lhs, *expr.left().type, expr.right(), path);
                 recordResetInversion(expr, path);
             } else if (member.kind == slang::ast::SymbolKind::PrimitiveInstance) {
-                for (const auto* pin : primitiveOutputs(member.as<slang::ast::PrimitiveInstanceSymbol>()))
-                    if (pin)
+                const auto& gate = member.as<slang::ast::PrimitiveInstanceSymbol>();
+                for (const auto* pin : primitiveOutputs(gate)) {
+                    if (!pin)
+                        continue;
+                    const auto output = clockPath(*pin, path);
+                    if (isParityGate(gate) && !output.empty())
+                        branches.driver(output, {});
+                    else
                         opaque(*pin, path);
+                }
             } else if (member.kind == slang::ast::SymbolKind::Net) {
                 const auto& net = member.as<slang::ast::NetSymbol>();
                 if (const auto* value = net.getInitializer()) {

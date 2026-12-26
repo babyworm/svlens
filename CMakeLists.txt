@@ -241,6 +241,7 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/gray_proof.cpp
     src/cdc/hold_review.cpp
     src/cdc/hold_search.cpp
+    src/cdc/hold_waveform.cpp
     src/cdc/reconvergence.cpp
     src/cdc/reset_rules.cpp
     src/cdc/report_generator.cpp

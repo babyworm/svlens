@@ -598,6 +598,8 @@ bool prepareCdcOutputs(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << error << "\n";
         return false;
     }
+    if (!opts.holdVcdDir.empty() && !ensureDirectory(opts.holdVcdDir, "--hold-vcd directory"))
+        return false;
     if (!opts.dumpGraphFile.empty() &&
         !ensureDirectory(fs::path(opts.dumpGraphFile).parent_path(), "--dump-graph directory"))
         return false;
@@ -789,7 +791,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setRequiredStages(opts.syncStages);
     verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze(&compilation);
-    verifier.reviewPayloadHold(compilation);
+    verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty());
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration
     // must not make a crossing disappear from the connectivity graph.
@@ -980,6 +982,11 @@ bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult
         return false;
     };
 
+    if (!opts.holdVcdDir.empty()) {
+        const auto failed = sv_cdccheck::ReportGenerator(result).generateHoldVcd(opts.holdVcdDir);
+        if (!failed.empty())
+            return writeFailed(failed);
+    }
     bool svaWritten = false;
     if (!opts.svaOutputFile.empty()) {
         sv_cdccheck::ReportGenerator svaReport(result);
@@ -1079,6 +1086,8 @@ void printCdcSummary(const CdcCliOptions& opts,
     std::cout << "  WAIVED:     " << result.waived_count() << "\n";
     if (cautionsNotGating)
         std::cout << "  WARNING:    " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
+    if (!opts.holdVcdDir.empty())
+        std::cout << "  Hold waveforms: " << (fs::path(opts.holdVcdDir) / "hold-index.md").string() << "\n";
     std::cout << "\n  Reports written to: " << opts.outputDir << "/\n";
 }
 

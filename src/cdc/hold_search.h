@@ -38,6 +38,7 @@ struct HoldQuery {
     std::function<bool(const Block&, const Block&)> same_clock;
     /// Whether the declared timing permits a gate to pass every edge of its source.
     std::function<bool(const Block&, const Block&)> may_open_gate;
+    bool collect_waveform = false;
     bool classify_direct = false; // only for structural findings without a claimed hold
 };
 

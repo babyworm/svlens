@@ -28,7 +28,7 @@ public:
 
     /// After analyze(), search whether the source holds each payload that is
     /// captured under a condition, and grade those rows by the result.
-    void reviewPayloadHold(slang::ast::Compilation& compilation);
+    void reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms = false);
 
     /// After analyze(), attach review hints without granting FIFO recognition.
     void reviewFifoProtocols(slang::ast::Compilation& compilation);

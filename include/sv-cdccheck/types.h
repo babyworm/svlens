@@ -539,6 +539,7 @@ struct HoldCheck {
     std::string reason;                   // what stopped the search, or how the payload changes
     std::vector<std::string> assumptions; // conditions the verdict depends on
     std::vector<std::string> trace;       // shortest clock-edge sequence to a changed capture
+    std::shared_ptr<struct HoldWaveform> waveform; // only for requested violation traces
     struct StepLimit {
         const char* phase;
         size_t budget, spent, requested, tracked_bits;

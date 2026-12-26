@@ -216,6 +216,9 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const reach = fan?.startup ?? hold?.initial_state_reachability;
     $('detail-hold').textContent = hold
       ? ['Payload hold ' + hold.status + '.', hold.reason,
+         ...(hold.vcd ? ['VCD ' + hold.vcd + ' · ' +
+           (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
+           'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
          ...(limit ? ['Stopped during ' + limit.phase + ' after ' + limit.spent + ' of ' + limit.budget +
            ' steps. The next operation needed ' + limit.requested + ' more. Tracked register bits: ' +
            limit.tracked_bits + '.'] : []),

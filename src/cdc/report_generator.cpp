@@ -1,7 +1,9 @@
 #include "sv-cdccheck/report_generator.h"
 #include "CommonCli.h"
 #include "cdc_html_template.h"
+#include "hold_waveform.h"
 #include "port_input_groups.h"
+#include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/text/SourceManager.h>
 #include <fstream>
 #include <algorithm>
@@ -362,6 +364,12 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
     }
     for (const auto& condition : fan ? fan->assumptions : hold.assumptions)
         out << prefix << "Assumed: " << escape(condition) << "\n";
+    if (const auto& wave = hold.waveform; wave && !wave->file.empty()) {
+        out << prefix << "VCD: " << escape(wave->file) << " (";
+        if (wave->change_step)
+            out << "source change at step " << wave->change_step << ", ";
+        out << "capture at step " << wave->steps.size() << ", 10 ticks per step)\n";
+    }
     const auto& trace = fan ? fan->trace : hold.trace;
     if (!trace.empty()) {
         const auto* label =
@@ -1135,6 +1143,69 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     return finishWrite(out);
 }
 
+std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::path& dir) const {
+    const auto manifest = dir / "hold-index.md";
+    std::ofstream list(manifest);
+    if (!list.is_open())
+        return manifest;
+    list << "# Violated payload holds\n\n"
+            "Open a waveform and locate late_change and hold_violation. "
+            "Step N occurs at tick 10 × N. Timing is illustrative.\n\n";
+    std::optional<ReportIndex> index;
+    const auto location = [&](const std::string& signal) -> std::string {
+        if (!index)
+            index.emplace(result_, false);
+        const auto match = index->find(signal);
+        const auto* ff = match.first;
+        const auto* manager = result_.sourceManager;
+        if (!ff || !manager)
+            return {};
+        const auto where = [&](slang::SourceLocation loc) -> std::string {
+            if (!loc.valid())
+                return {};
+            const std::string name(manager->getFileName(loc));
+            return name.empty() ? "" : commoncli::reportPath(name) + ":" + std::to_string(manager->getLineNumber(loc));
+        };
+        auto text = where(ff->location);
+        if (ff == match.last && ff->block) {
+            const auto driver = where(ff->block->location);
+            if (!driver.empty() && driver != text)
+                text += " (driver " + driver + ")";
+        }
+        return text;
+    };
+    for (size_t i = 0; i < result_.crossings.size(); ++i) {
+        const auto& row = result_.crossings[i];
+        const auto& hold = row.hold_check;
+        if (!hold || hold->status != HoldCheck::Status::Violated)
+            continue;
+        const auto name = "hold-" + std::to_string(i + 1) + ".vcd";
+        const auto path = dir / name;
+        const auto& wave = hold->waveform;
+        if (!wave || hold->trace.empty() || hold->trace.size() != wave->steps.size())
+            return path;
+        std::ofstream out(path);
+        if (!out.is_open())
+            return path;
+        const auto source = location(row.source_signal), dest = location(row.dest_signal);
+        wave->write(out, row, source, dest);
+        out.close();
+        if (!out)
+            return path;
+        wave->file = path.string();
+        list << "## [" << name << "](" << name << ") · " << row.id << " · " << row.rule << "\n\n";
+        if (wave->change_step)
+            list << "The source changed at step " << wave->change_step << ". ";
+        list << "The receiver captured at step " << wave->steps.size() << ".\n\n"
+             << "    Source       " << row.source_signal << "  " << source << "\n"
+             << "    Destination  " << row.dest_signal << "  " << dest << "\n\n";
+    }
+    if (!index)
+        list << "No violated payload holds in this run.\n";
+    list.close();
+    return list ? std::filesystem::path{} : manifest;
+}
+
 bool ReportGenerator::generateJSON(const std::filesystem::path& output_path) const {
     std::ofstream out(output_path);
     if (!out.is_open())
@@ -1638,6 +1709,12 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << jsonEscape(hold.reason) << "\"";
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
+            if (const auto& wave = hold.waveform; wave && !wave->file.empty()) {
+                out << ", \"vcd\": \"" << jsonEscape(wave->file) << "\"";
+                if (wave->change_step)
+                    out << ", \"vcd_change_step\": " << wave->change_step;
+                out << ", \"vcd_capture_step\": " << wave->steps.size();
+            }
             const auto startup = [&](const char* key, const HoldCheck::InitialStateReachability& reach) {
                 out << ", \"" << key << "\": {";
                 list("power_up", reach.power_up, true);

@@ -23,6 +23,9 @@ public:
     /// Unsynchronized crossings are drawn as red "CDC" edges; synchronized and
     /// waived crossings get their own styles (see the legend in the file).
     bool generateDOT(const std::filesystem::path& output_path) const;
+    /// Write requested violation traces before linking them from the reports.
+    /// Returns the first failed path or an empty path on success.
+    [[nodiscard]] std::filesystem::path generateHoldVcd(const std::filesystem::path& dir) const;
     bool generateSDC(const std::filesystem::path& output_path) const;
     /// One entry per VIOLATION (and per CAUTION when includeCautions, i.e.
     /// --strict). Entries carry an empty reason, which the waiver loader

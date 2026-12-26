@@ -1,6 +1,7 @@
 #include "hold_search.h"
 
 #include "bdd.h"
+#include "hold_waveform.h"
 
 #include "slang/ast/symbols/ValueSymbol.h"
 #include "slang/util/FlatMap.h"
@@ -150,6 +151,7 @@ private:
                 out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock + " edge before " +
                                    nameOf(transfer.capture) + " captures it.";
                 out.check.trace = trace_;
+                out.check.waveform = std::move(waveform_);
                 out.every_edge = every_edge_;
             } else {
                 if (outcome == Outcome::StartDependent) {
@@ -3752,6 +3754,31 @@ private:
         for (uint32_t level = 0; level < variables_.size(); ++level)
             if (variables_[level].kind == Kind::Input)
                 picked[level] = picked[atEdge(level)];
+        std::vector<std::pair<size_t, size_t>> pin_levels;
+        if (query_.collect_waveform) {
+            waveform_ = std::make_shared<HoldWaveform>();
+            waveform_->registers.push_back(bitName(payload_[0]));
+            waveform_->initial = waveState(state, others, true);
+            for (const auto& v : variables_) {
+                if (v.kind != Kind::Input || v.by)
+                    continue;
+                const auto pin = levels_.find({Kind::Input, v.leaf});
+                if (v.after && pin != levels_.end())
+                    continue;
+                const auto after = levels_.find({Kind::Input, v.leaf, 0, true});
+                waveform_->pins.push_back(bitName(v.leaf));
+                pin_levels.emplace_back(pin == levels_.end() ? None : pin->second,
+                                        after == levels_.end() ? None : after->second);
+            }
+        }
+        const auto record = [&](Bit clock, bool changed, std::string values) {
+            auto& step = waveform_->steps.emplace_back(clock == from_, clock == to_, changed, std::move(values));
+            for (const auto& [pin, after] : pin_levels) {
+                const Fn value = pin == None ? None : picked[pin];
+                step.inputs += waveValue(value);
+                step.after += waveValue(after == None || picked[after] == None ? value : picked[after]);
+            }
+        };
         auto pick = [&](Fn f) {
             last = picked;
             auto hidden = unlisted(state, others, others);
@@ -3827,6 +3854,20 @@ private:
             findMissed(steps_[c], others, state, picked);
             checkReads(others, state, c, picked);
             const auto next = follow(others, state, c, picked);
+            if (waveform_) {
+                const auto clock = clocks_[c];
+                auto& wave = *waveform_;
+                const auto& previous = wave.steps.empty() ? wave.initial : wave.steps.back().state;
+                auto values = waveState(next, others, false);
+                const auto dirty = levels_.at({Kind::Dirty});
+                const bool changed = (values[0] != 'x' && previous[0] != 'x' && values[0] != previous[0]) ||
+                                     (next[dirty] == True && (state[dirty] != True || clock == to_));
+                if (clock == to_)
+                    wave.change_step = 0;
+                if (changed && !wave.change_step)
+                    wave.change_step = trace_.size() + 1;
+                record(clock, changed, std::move(values));
+            }
             trace_.push_back(describeStep(clocks_[c], state, next, picked));
             state = next;
         }
@@ -3841,6 +3882,8 @@ private:
         auto out = Parts(*this, to_, state, picked).text();
         addPart(out, nameOf(captured_) + " captures " + bitName(payload_[0]) + ", which changed since the previous " +
                          clockName(to_) + " edge");
+        if (waveform_)
+            record(to_, false, {});
         trace_.push_back(clockName(to_) + " edge: " + out);
     }
 
@@ -3854,6 +3897,30 @@ private:
     }
 
     using Values = std::unordered_map<Bit, bool>;
+
+    // Observe the chosen witness without spending any additional BDD effort.
+    // A folded register can disappear from others when its next value is unknown.
+    static char waveValue(Fn value) { return value == False ? '0' : value == True ? '1' : 'x'; }
+
+    std::string waveState(const std::vector<Fn>& state, const Values& others, bool initial) const {
+        std::string values(1, 'x');
+        const Bit bit = payload_[0];
+        if (const auto it = others.find(bit); it != others.end())
+            values[0] = waveValue(it->second);
+        for (uint32_t level = 0; level < variables_.size(); ++level) {
+            const auto& v = variables_[level];
+            if (v.kind != Kind::State)
+                continue;
+            if (v.leaf == bit) {
+                values[0] = waveValue(state[level]);
+                continue;
+            }
+            if (initial)
+                waveform_->registers.push_back(bitName(v.leaf));
+            values += waveValue(state[level]);
+        }
+        return values;
+    }
 
     // A start value that neither a reset nor an initial value defines, or that a register settles to
     // while the reset lasts. By register, the ones that its current value depends on.
@@ -4512,6 +4579,7 @@ private:
     Fn delay_domain_ = True;
 
     // What the result is worded with.
+    std::shared_ptr<HoldWaveform> waveform_;
     Bit captured_ = 0, hidden_ = 0;
     bool every_edge_ = false, no_condition_ = false, initial_values_ = false;
     std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,

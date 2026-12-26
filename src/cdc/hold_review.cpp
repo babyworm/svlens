@@ -252,7 +252,7 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
     });
 }
 
-void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
+void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
     int models = 0;
@@ -265,6 +265,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
         return it == nodes.end() ? nullptr : it->second;
     };
     HoldQuery query;
+    query.collect_waveform = collectWaveforms;
     query.sync_stages = required_stages_;
     query.is_reset = [&](const ValueSymbol& input, uint32_t bit, bool level) {
         return logic.is_reset(input, bit, level);

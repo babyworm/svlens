@@ -640,6 +640,11 @@ has the path of that port: `top.bus.tx.valid`.
   * `trace` -- for `violated` and `conditional`, the clock edges leading to
     a changed capture (see [Reading a trace](#reading-a-trace)). The trace
     starts at release for `conditional`. It is empty for other statuses.
+  * With `--hold-vcd <dir>`, a `violated` check also has `vcd` (the path as
+    written, relative to the working directory if the option was relative)
+    and `vcd_capture_step` (the last entry in `trace`, numbered from 1).
+    `vcd_change_step` identifies the first confirmed source change in that
+    capture window when known. See [Hold waveforms](#hold-waveforms).
 - `fifo_structure` -- nullable object; present when the crossing
   belongs to a recognized async-FIFO structure: one storage memory
   plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
@@ -1423,6 +1428,37 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
   once, as the circuit does. A simulator waits for the next event of the block,
   so it can differ there. Before the first entry, a register has the value of its
   reset even if its other control is active.
+
+#### Hold waveforms
+
+```sh
+svlens cdc --top top design.sv --hold-vcd waves
+svlens all --top top design.sv --cdc-hold-vcd waves
+```
+
+Open `waves/hold-index.md` for the current run. It links each waveform to
+the source and destination names, RTL locations and the driving blocks
+when uniquely identified. In a reused directory older files may remain.
+The number in `hold-N.vcd` is the one-based position in the JSON
+`crossings` array. The option works with every report format and selects
+`hold_check.status == "violated"` regardless of severity. Conditional
+witnesses and unproven checks are excluded. The default writes no waves.
+
+The VCD shows a logical counterexample. The time unit is for display.
+Step N occurs at tick 10 × N. In the example above, `late_change` marks
+step 4 at tick 40 and `hold_violation` marks step 5 at tick 50.
+
+* `source_edge` and `dest_edge` are event pulses. A step can also represent
+  another clock or an asynchronous change between edges. VCD comments
+  give the exact sequence, assumptions and any reader-specific samples.
+* `source_changed` marks each identified payload change. `late_change`
+  selects the first one in the failing window. `capture` and
+  `hold_violation` mark the final receiving event.
+* `state` shows the payload bit and tracked state. `inputs` shows shared
+  pin values selected by the solver. Inputs appear two ticks before the
+  event. Changes marked `then` take effect at the event after sampling.
+  Unavailable values are X, including the state after the final capture.
+  No simulation of the receiver output or physical timing is implied.
 
 ## Versions
 - `1.8` adds the `conditional` hold status, its `initial_state_reachability`

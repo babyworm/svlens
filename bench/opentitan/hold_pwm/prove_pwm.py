@@ -32,10 +32,10 @@ def lanes():
         )
 
 
-def run(out):
-    with (out / "check.log").open("w") as log:
+def run(out, name="check"):
+    with (out / f"{name}.log").open("w") as log:
         subprocess.run(
-            ["yosys", "-Q", "-m", "slang", "-s", "check.ys"],
+            ["yosys", "-Q", "-m", "slang", "-s", f"{name}.ys"],
             cwd=out,
             check=True,
             stdout=log,
@@ -44,9 +44,75 @@ def run(out):
         )
 
 
+def schedule(out, rows, bindings):
+    # Select the target only at the single launch edge. All other register
+    # write enables are low. The data input toggles only that target bit.
+    ports = [
+        ".clk_i",
+        ".rst_ni",
+        ".clk_core_i",
+        ".rst_core_ni(rst_ni)",
+        ".mismatch()",
+        ".changed()",
+        ".full()",
+    ]
+    for name, (we, wd, width) in bindings.items():
+        positions = [
+            i for i, row in enumerate(rows) if row[0] == PWM + "u_reg." + name + ".q"
+        ]
+        if not positions:
+            ports.extend([f".{we}(1'b0)", f".{wd}('0)"])
+            continue
+        lo = positions[0]
+        if positions != list(range(lo, lo + width)):
+            raise ValueError(f"Unexpected bit order for {name}")
+        bits = f"selector[{lo} +: {width}]"
+        ports.extend([f".{we}(write_i && |{bits})", f".{wd}(u.{name}.q ^ {bits})"])
+    (out / "schedule.sv").write_text(f"""module schedule(
+    input clk_i, clk_core_i, rst_ni, write_i, input [9:0] target, output ok);
+    wire [535:0] selector = 536'd1 << (target < 536 ? target : 0);
+    dut u({",".join(ports)});
+    logic [535:0] previous, expected;
+    always_ff @(posedge clk_core_i) previous <= u.captured;
+    always_ff @(posedge clk_i) expected <= write_i ? selector : 0;
+    assign ok = (previous ^ u.captured) == expected &&
+                u.captured == u.launched && (|expected) == write_i;
+endmodule
+""")
+    # Sample after reset, issue one optional write, then sample again.
+    settings = "-seq 7 -prove-skip 6 -set-def-inputs"
+    for step in range(1, 8):
+        for pin, level in (
+            ("rst_ni", step > 1),
+            ("clk_core_i", step in (3, 7)),
+            ("clk_i", step == 5),
+        ):
+            settings += f" -set-at {step} {pin} {int(level)}"
+    (out / "schedule.ys").write_text(f"""read_slang --top schedule dut.sv schedule.sv
+prep -top schedule -flatten
+clk2fflogic
+opt_clean
+check -assert
+sat -verify -prove ok 1 -set write_i 1 {settings}
+sat -verify -prove ok 1 -set write_i 0 {settings}
+""")
+    run(out, "schedule")
+    if (out / "schedule.log").read_text().count(
+        "SAT proof finished - no model found: SUCCESS!"
+    ) != 2:
+        raise ValueError("Missing write or hold control")
+    with (out / "schedule.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(
+            ["source", "source_bit", "dest", "dest_bit", "late_write", "no_write"]
+        )
+        writer.writerows([*row[:4], "changed", "held"] for row in rows)
+
+
 def prove(root, out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "bits.csv").unlink(missing_ok=True)
+    (out / "schedule.csv").unlink(missing_ok=True)
     src = {}
     for line in (HERE / "sources.sha256").read_text().splitlines():
         digest, name = line.split()
@@ -76,7 +142,7 @@ def prove(root, out):
         "output mismatch, changed, full",
     ]
     cells = ["pwm_reg_pkg::pwm_reg2hw_t reg2hw;"]
-    mapping = {}
+    mapping, bindings = {}, {}
     for block in re.findall(
         r"prim_subreg #\(.*?\n  \);", src["pwm_reg_top"], re.DOTALL
     ):
@@ -84,10 +150,11 @@ def prove(root, out):
         name = re.search(r"\) (u_\w+) \(", block)[1]
         field = re.search(r"\.q\s*\(reg2hw\.(\S+)\.q\s*\)", block)[1]
         mapping[field] = name, width
-        ports.append("input " + re.search(r"\.we\s*\((\w+)\)", block)[1])
-        ports.append(
-            f"input [{width - 1}:0] " + re.search(r"\.wd\s*\((\w+)\)", block)[1]
+        we, wd = (
+            re.search(rf"\.{port}\s*\((\w+)\)", block)[1] for port in ("we", "wd")
         )
+        bindings[name] = we, wd, width
+        ports.extend([f"input {we}", f"input [{width - 1}:0] {wd}"])
         cells.append(re.sub(r"\.qs\s*\(\w+\)", ".qs()", block))
     if len(mapping) != 58:
         raise ValueError("Unexpected PWM field count")
@@ -137,6 +204,7 @@ sat -seq 2 -set rst_ni 1 -set rst_core_ni 1 -set-def-inputs -set-init-def -set-a
     run(out)
     if "SAT solving finished - model found:" not in (out / "check.log").read_text():
         raise ValueError("Missing all-bits-changing capture witness")
+    schedule(out, rows, bindings)
     with (out / "bits.csv").open("w") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["source", "source_bit", "dest", "dest_bit", "capture"])

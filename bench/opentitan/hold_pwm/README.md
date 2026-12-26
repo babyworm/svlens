@@ -40,3 +40,19 @@ A second query requires a witness where all 536 receiver bits change from
 zero to one together. The regression substitutes the slower second-stage
 tap on the common bank and requires a counterexample. See `check.ys`,
 `dut.sv` and `check.log` in the output directory.
+
+## Late write and no-write control
+
+The same command generates schedule.csv for two bounded experiments.
+Both start from reset. Core edges occur at steps 3 and 7, with one register
+clock edge at step 5. A symbolic index selects any of the 536 mapped bits.
+In the write experiment only its field accepts a write. The data toggles
+that one bit. SAT must prove that the second core sample differs from
+the first on exactly the selected bit, and matches the source. In the
+control experiment no register accepts a write and all sampled values
+must agree. Disabling one field's write must break the first experiment.
+
+A late change is therefore possible at each field's accepted-write
+interface. The controller, software and bus logic may restrict writes on
+the chip. These bounded labels do not establish a chip-level violation,
+a universal hold invariant or the frequency of late changes.

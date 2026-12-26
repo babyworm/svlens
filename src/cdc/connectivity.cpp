@@ -1312,8 +1312,8 @@ struct Origin {
     bool control = false;
     bool repeated = false;
     bool inactive = false;
-    std::string_view operation;
     bool logic = false, guard = false; // as in Projection
+    std::string_view operation;
 };
 
 // Keep the regular graph intact while resolving bit routes. Removing a
@@ -2766,6 +2766,9 @@ private:
                 done.feed.incomplete |= looped;
                 if (done.pending.size() > 1)
                     coalesce(done.feed);
+                // Projection can reserve a full cone for just one surviving lane.
+                // Completed entries never append routes again.
+                done.feed.origins.shrink_to_fit();
                 entry.feed = std::move(done.feed);
                 entry.done = true;
                 acceptRoutes(into, entry.feed, stack);

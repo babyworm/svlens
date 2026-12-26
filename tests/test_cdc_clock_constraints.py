@@ -791,6 +791,36 @@ endmodule"""
         ok = self.run_case(rtl, both.replace('0 [get_nets u/idle]', '1 [get_nets u/idle]'))
         self.assertEqual(ok['clock_case_analysis'], {'top.u.phase': 0, 'top.u.idle': 1})
 
+    def test_inverted_clock_root_through_gate(self):
+        rtl = """module prim_clock_gating(input logic clk_i, en_i, output logic clk_o);
+ logic held;
+ always_latch if (!clk_i) held <= en_i;
+ assign clk_o = held & clk_i;
+endmodule
+module top(input logic clk_a, clk_b, en, d, sel, output logic q);
+ wire n = ~clk_a;
+ wire x = sel ? n : clk_b;
+ wire g;
+ prim_clock_gating u(x, en, g);
+ logic src;
+ always_ff @(posedge LAUNCH) src <= d;
+ always_ff @(posedge g) q <= src;
+endmodule"""
+        mode = 'set_case_analysis 1 [get_ports sel]'
+        for launch, sdc, common in (
+            ('n', mode, True), ('clk_a', mode, True), ('clk_b', mode, False),
+            ('n', '', False), ('n', 'set_case_analysis 0 [get_ports sel]', False),
+            ('clk_a', mode + '\ncreate_clock -name G -period 20 [get_pins u/clk_i]', False),
+            ('clk_a', mode + '\ncreate_clock -name G -period 20 [get_pins g]', False),
+        ):
+            with self.subTest(launch=launch, sdc=sdc):
+                out = self.run_case(rtl.replace('LAUNCH', launch), sdc, extra=('--ignore-gated',))
+                expected = ('divided', 'CAUTION') if common else ('asynchronous', 'VIOLATION')
+                self.assertEqual(self.data(out), [expected])
+                if 'get_pins g]' in sdc:
+                    self.assertEqual(next(r['dest_root_domain'] for r in out['crossings']
+                                          if r['rule'] == 'Ac_cdc01'), 'G')
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

@@ -1262,6 +1262,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
                                                       const std::unordered_set<std::string>& safeMuxCells,
                                                       const std::unordered_set<std::string>& events,
                                                       const std::unordered_set<std::string>& plainEvents,
+                                                      const std::unordered_map<std::string, std::string>& gates,
                                                       const SdcConstraints* sdc,
                                                       std::vector<SdcDiagnostic>& diagnostics) {
     std::vector<CrossingReport> unused;
@@ -1288,6 +1289,11 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
             db.mux_events.insert(event);
         auto name = event;
         while (!name.empty() && seen.insert(name).second) {
+            // Continue to the gate input without aliasing its output.
+            if (auto gate = gates.find(name); gate != gates.end()) {
+                name = gate->second;
+                continue;
+            }
             auto source = checks.aliasOf(name);
             if (!source.empty())
                 aliases.direct.emplace(name, source);

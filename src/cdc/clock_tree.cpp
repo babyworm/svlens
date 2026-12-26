@@ -1095,7 +1095,8 @@ struct GatePaths {
             lowLatches[held] = clock;
     }
 
-    void resolve(std::unordered_set<std::string>& events, ClockDatabase& db) {
+    std::unordered_map<std::string, std::string> linkGates() {
+        std::unordered_map<std::string, std::string> inputs;
         for (const auto& gate : gates) {
             auto matches = [&](const auto& held, const auto& clock) {
                 const auto it = lowLatches.find(held);
@@ -1109,10 +1110,13 @@ struct GatePaths {
                 driver(gate.output, {});
                 continue;
             }
-            // The mux checker sees the driver, even when only a child
-            // port appears in an event control.
-            events.insert(gate.output);
+            if (!ambiguousRoutes.contains(gate.output))
+                inputs.emplace(gate.output, parents.at(gate.output).origin);
         }
+        return inputs;
+    }
+
+    void resolve(std::unordered_set<std::string>& events, ClockDatabase& db) {
         for (const auto& event : events) {
             std::unordered_set<std::string> seen;
             Branch branch{event, false};
@@ -1564,9 +1568,11 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
 
     // Expand only packed lanes that feed event controls. Keep these edges
     // separate from whole-signal aliases used by reset analysis.
+    const auto gateInputs = branches.linkGates();
     case_diagnostics_.clear();
-    const auto clockDrivers = clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks,
-                                                         plainEvents, sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
+    const auto clockDrivers =
+        clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents, gateInputs,
+                                   sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
     for (const auto& [output, input] : clockDrivers.direct) {
         if (auto parent = branches.parents.find(output); parent != branches.parents.end()) {
             if (parent->second.origin == input)
@@ -1740,17 +1746,25 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     // Follow the phase only to a scalar input or explicit primary clock.
     // Keep these paths out of direct aliases, which also propagate resets.
     std::map<std::string, std::pair<std::string, bool>> phases;
+    std::unordered_set<std::string> gatedPhases;
     auto tracePhase = [&](const std::string& event) {
         if (candidates.contains(event))
             return;
         std::unordered_set<std::string> seen;
         auto path = event;
-        bool inverted = false, changed = false;
+        bool inverted = false, changed = false, gated = false;
         while (!branches.ambiguousRoutes.contains(path) && seen.insert(path).second) {
             if (scalarInputs.contains(path) || declared.contains(path)) {
                 if (changed && candidates.contains(path) && candidates.at(path).size() == 1 &&
-                    (*candidates.at(path).begin())->type != ClockSource::Type::Generated)
-                    phases.emplace(event, std::pair{path, inverted});
+                    (*candidates.at(path).begin())->type != ClockSource::Type::Generated) {
+                    // Only the root crosses a gate. Its input may never be
+                    // sampled directly and must not create a clock domain.
+                    if (gated) {
+                        root_edges[path].push_back(event);
+                        gatedPhases.insert(event);
+                    } else
+                        phases.emplace(event, std::pair{path, inverted});
+                }
                 return;
             }
             if (branches.origins.contains(path))
@@ -1759,6 +1773,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 path = inv->second;
                 inverted = !inverted;
                 changed = true;
+            } else if (auto gate = gateInputs.find(path); gate != gateInputs.end()) {
+                path = gate->second;
+                gated = true;
             } else if (auto alias = clockDrivers.direct.find(path); alias != clockDrivers.direct.end())
                 path = alias->second;
             else
@@ -1781,7 +1798,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         auto path = event;
         while (!candidates.contains(path) && seen.insert(path).second) {
             auto it = branches.parents.find(path);
-            if (it == branches.parents.end() || it->second.origin.empty() || outputNets.contains(path)) {
+            if (it == branches.parents.end() || it->second.origin.empty() || it->second.gated ||
+                outputNets.contains(path)) {
                 ++consumers[path];
                 return;
             }
@@ -1793,8 +1811,12 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     for (const auto& event : plainEvents)
         if (!usedClocks.contains(event))
             sharedOrigin(event);
+    // A gated phase needs its own clock before relationship inference,
+    // even for a single use of a wire whose name does not resemble a clock.
+    for (const auto& event : gatedPhases)
+        consumers.try_emplace(event);
     for (const auto& [path, count] : consumers) {
-        if (count < 2)
+        if (count < 2 && !gatedPhases.contains(path))
             continue;
         auto source = std::make_unique<ClockSource>();
         source->id = "auto_port_" + path;
@@ -1856,7 +1878,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         if (it == root_edges.end())
             continue;
         for (const auto& next : it->second) {
-            if (roots[next].insert(source).second)
+            // An explicit clock starts a new root here. Generated clocks
+            // already seed their own resolved master above.
+            if (!declared.contains(next) && roots[next].insert(source).second)
                 pending.emplace_back(next, source);
         }
     }
@@ -1865,6 +1889,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             clock_db_.root_by_path[path] = *sources.begin();
     }
     usedClocks.merge(plainEvents);
+    for (const auto& [output, input] : gateInputs)
+        usedClocks.insert(output);
     branches.resolve(usedClocks, clock_db_);
     clock_db_.ambiguous_reset_routes = std::move(branches.ambiguousRoutes);
     // Preserve the normal event walk's stop at every generated clock.
@@ -2037,6 +2063,13 @@ void ClockTreeAnalyzer::propagateInstance(
             }
 
             if (parent_clock_net) {
+                // A primary clock declared on a receiving wire must not
+                // acquire the driver's upstream root through its output pin.
+                const auto* pinPort = port.as_if<slang::ast::PortSymbol>();
+                if (pinPort && pinPort->direction == slang::ast::ArgumentDirection::Out &&
+                    parent_clock_net->source->type == ClockSource::Type::Primary &&
+                    parent_clock_net->source->declaration != ClockSource::Declaration::Inferred)
+                    continue;
                 auto net = std::make_unique<ClockNet>();
                 net->hier_path = inst_path + "." + port_name;
                 net->source = parent_clock_net->source; // Same source!

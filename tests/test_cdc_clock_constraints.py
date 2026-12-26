@@ -1,10 +1,10 @@
 """Check constraints against the FFs and clocks actually used by the elaboration."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BIN = Path(sys.argv.pop(1)).resolve()
 TWO = """module top(input logic clk_a, aclk, d, output logic q);
@@ -30,7 +30,7 @@ class ClockConstraints(unittest.TestCase):
                     prefix + 'format', 'json', prefix + ('sgdc' if sgdc else 'sdc'), 'constraints', *extra]
             if extended:
                 args.append(prefix + 'extended-checks')
-            proc = subprocess.run(args, text=True, capture_output=True, cwd=tmp)
+            proc = subprocess.run(args, text=True, capture_output=True, cwd=tmp, check=False)
             if invalid:
                 self.assertEqual(proc.returncode, 255, proc.stderr)
                 self.assertIn('sgdc', proc.stderr.lower())
@@ -65,8 +65,8 @@ class ClockConstraints(unittest.TestCase):
                     self.assertEqual((b['period_ns'], b['master'], b['flops']), (20, 'A', 1))
 
     def test_no_invented_master_or_period(self):
-        for opts in (dict(source='[get_ports A]'), dict(source='[get_clocks clk_fast]'),
-                     dict(ratio='-divide_by 0'), dict(ratio='-edges {1 3 5}')):
+        for opts in ({'source': '[get_ports A]'}, {'source': '[get_clocks clk_fast]'},
+                     {'ratio': '-divide_by 0'}, {'ratio': '-edges {1 3 5}'}):
             with self.subTest(opts=opts):
                 result = self.divider(**opts)
                 b, = [c for c in result['structural']['clocks'] if c['source'] == 'B']
@@ -665,8 +665,8 @@ endmodule"""
             'logic y; always_comb if (sel) begin if (en) y=clk_a; else y=clk_b; end else y=clk_b;',
             "wire y = logic'(sel ? clk_a : clk_b);",
             'wire y = bus[sel+:1];',
-            'function automatic logic pick(input logic s,a,b); return s?a:b; endfunction '
-            'wire y = pick(sel,clk_a,clk_b);',
+            ('function automatic logic pick(input logic s,a,b); return s?a:b; endfunction '
+             'wire y = pick(sel,clk_a,clk_b);'),
         ):
             for clock in ('y', 'g'):
                 for extended in (False, True):
@@ -1019,7 +1019,7 @@ endmodule"""
                 out = self.run_case(rtl, mode)
                 row, = (r for r in out['crossings'] if r['source'] == 'top.u.p' and r['dest'] == 'top.u.q')
                 phase = row['dynamic_phase']
-                expected = [dict(signal=f'top.cfg[{i}]', kind='register', clock_root='top.config_clk')
+                expected = [{'signal': f'top.cfg[{i}]', 'kind': 'register', 'clock_root': 'top.config_clk'}
                             for i in indices]
                 self.assertEqual(phase['source_controls'], expected)
                 self.assertEqual(phase['dest_controls'], expected)
@@ -1046,8 +1046,8 @@ endmodule"""
                 phase = row['dynamic_phase']
                 self.assertEqual(phase['source_select'], bool(source))
                 self.assertEqual(phase.get('source_controls', []),
-                                 [dict(signal='top.' + x, kind='input') for x in source])
-                self.assertEqual(phase['dest_controls'], [dict(signal='top.s', kind='input')])
+                                 [{'signal': 'top.' + x, 'kind': 'input'} for x in source])
+                self.assertEqual(phase['dest_controls'], [{'signal': 'top.s', 'kind': 'input'}])
 
     def test_dynamic_phase_requires_complementary_routes_to_one_input(self):
         rtl = """module top(input logic ref_i, alt, sel, mode, en, d, output logic q);
@@ -1206,6 +1206,34 @@ endmodule"""
                     self.assertEqual(data['dynamic_phase']['steady_edges'],
                                      expected if edge == 'posedge' else flip[expected])
 
+    def test_all_two_input_phase_functions_in_one_design(self):
+        # Use disjoint encodings of each nonconstant truth table. The XOR
+        # of the two masks gives the expected relationship in all four modes.
+        lines = ['module top(input logic clk_a, a, b, d);']
+        masks = range(1, 15)
+        for m in masks:
+            terms = [('a' if i & 2 else '~a') + ' & ' + ('b' if i & 1 else '~b')
+                     for i in range(4) if m & (1 << i)]
+            bits = [f"1'b{(m >> i) & 1}" for i in range(4)]
+            mux = f'a ? (b ? {bits[3]} : {bits[2]}) : (b ? {bits[1]} : {bits[0]})'
+            lines.extend([f"wire x{m} = ({' | '.join(terms)}) ? ~clk_a : clk_a;",
+                          f'wire y{m} = ({mux}) ? ~clk_a : clk_a;',
+                          f'logic p{m}; always_ff @(posedge x{m}) p{m} <= d;'])
+        expected = {}
+        for m in masks:
+            for n in masks:
+                for edge, flip in (('posedge', 0), ('negedge', 15)):
+                    q = f'q_{m}_{n}_{edge}'
+                    lines.append(f'logic {q}; always_ff @({edge} y{n}) {q} <= p{m};')
+                    delta = m ^ n ^ flip
+                    expected[f'top.{q}'] = {0: 'same_edge', 15: 'opposite_edge'}.get(delta, 'unresolved')
+        out = self.run_case('\n'.join([*lines, 'endmodule']), '', extended=False)
+        rows = [r for r in out['crossings'] if r['rule'] == 'Ac_cdc01']
+        self.assertEqual(len(rows), len(expected))
+        for row in rows:
+            self.assertEqual(row['category'], 'VIOLATION')
+            self.assertEqual(row['dynamic_phase']['steady_edges'], expected.pop(row['dest']), row['dest'])
+
     def test_phase_reconvergence_requires_a_common_root_on_every_arm(self):
         rtl = """module top(input logic clk_a, clk_b, s, t, en, d, output logic q);
  wire left = s ? ~clk_a : clk_a;
@@ -1232,10 +1260,11 @@ endmodule"""
                 self.assertEqual('dynamic_phase' in data, expected)
                 if expected:
                     names = ['en', 's'] if expr == 'en ? left : clk_a' else ['en', 's', 't']
-                    controls = [dict(signal='top.' + n, kind='input') for n in names]
-                    self.assertEqual(data['dynamic_phase'], dict(root='top.clk_a', source_select=False,
-                                                                 dest_select=True, steady_edges='unresolved',
-                                                                 dest_controls=controls))
+                    controls = [{'signal': 'top.' + n, 'kind': 'input'} for n in names]
+                    self.assertEqual(data['dynamic_phase'], {
+                        'root': 'top.clk_a', 'source_select': False, 'dest_select': True,
+                        'steady_edges': 'unresolved', 'dest_controls': controls,
+                    })
 
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);

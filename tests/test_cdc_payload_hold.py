@@ -534,6 +534,53 @@ endmodule
                     self.assertEqual((hint["category"], "hold_check" in hint), ("INFO", False))
                     self.assertEqual([c["rule"] for c in report].count("Ac_cdc15"), count)
 
+    def test_counter_enabled_ack_during_reset(self):
+        for step, guard, expected in (
+                ("2'd1", "send && ready", "proven"),
+                ("2'd3", "send && ready", "proven"),
+                ("2'd0", "send && ready", "unproven"),
+                ("2'd2", "send && ready", "unproven"),
+                ("send", "send && ready", "unproven"),
+                ("rst_n ? 2'd1 : 2'd0", "send && ready", "unproven"),
+                ("2'd1", "send", "violated")):
+            with self.subTest(step=step, guard=guard), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "scheduled.sv")
+                path.write_text(f"""
+module transfer(input logic clk_a, clk_b, rst_n, send, d, output logic data_b);
+    logic req, ack, a1, a2, b1, b2, data_a;
+    logic [1:0] count;
+    wire ready = req == a2;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin req <= 0; a1 <= 0; a2 <= 0; data_a <= 0; end
+        else begin
+            a1 <= ack; a2 <= a1;
+            if (send && ready) req <= ~req;
+            if ({guard}) data_a <= d;
+        end
+    always_ff @(posedge clk_b) begin
+        b1 <= req; b2 <= b1;
+        count <= count + ({step});
+        if (b2 != ack && count == 2'd3) begin
+            ack <= b2;
+            data_b <= data_a;
+        end
+    end
+endmodule
+""")
+                _, (row,) = self.payload("transfer", rtl=[path])
+                check = row["hold_check"]
+                self.assertEqual(check["status"], expected, check)
+                if expected == "proven":
+                    self.assertIn("The reset covers at least 6 clk_b edges.", check["assumptions"])
+                    self.assertIn("at least 6 clk_b edges", row["recommendation"])
+                    # A delayed return must not borrow the bound on the first register.
+                    rtl = path.read_text().replace("logic req, ack,", "logic req, seen, ack,")
+                    rtl = rtl.replace("b2 != ack", "b2 != seen").replace("ack <= b2;", "seen <= b2;")
+                    path.write_text(rtl.replace("b1 <= req;", "ack <= seen; b1 <= req;"))
+                    _, (row,) = self.payload("transfer", rtl=[path])
+                    self.assertEqual(row["hold_check"]["status"], "proven")
+                    self.assertIn("The reset covers at least 7 clk_b edges.", row["hold_check"]["assumptions"])
+
     def test_proof_without_a_reset_says_so(self):
         # Such a proof does not clear a violation. The structure alone makes the held ones a mux_sync.
         for top, category in (("held_initial", "INFO"), ("held_power_on", "INFO"), ("raw_initial", "VIOLATION")):

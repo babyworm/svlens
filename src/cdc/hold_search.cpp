@@ -62,6 +62,22 @@ public:
             if (result.check.status != HoldCheck::Status::Unproven)
                 return result;
             remaining = search.effort_.left;
+            if (search.start_dependent_ && remaining) {
+                // Keep the initial diagnostic unless a longer reset proves the hold.
+                Search retry(model, query, inputs);
+                retry.effort_.left = remaining;
+                retry.allow_delay_ = delays;
+                retry.follow_reset_ = true;
+                auto proof = retry.run();
+                if (proof.check.status == HoldCheck::Status::Proven && !retry.reset_edges_.empty()) {
+                    // Short reports can omit the assumptions list.
+                    for (const auto& [edge, ticks] : retry.reset_edges_)
+                        proof.check.reason +=
+                            " This proof requires reset to cover " + retry.duration(edge, ticks) + ".";
+                    return proof;
+                }
+                remaining = retry.effort_.left;
+            }
             if (!search.tried_delay_) {
                 if (remaining)
                     gate = search.openGate();
@@ -110,10 +126,12 @@ private:
                 out.check.trace = trace_;
                 out.every_edge = every_edge_;
             } else {
-                if (outcome == Outcome::StartDependent)
+                if (outcome == Outcome::StartDependent) {
+                    start_dependent_ = !held_in_reset_.empty();
                     throw GiveUp{"The result depends on the start value of " + list(start_names_, 4) +
                                  (held_in_reset_.empty() ? ", which no reset or initial value defines."
                                                          : ", which the reset does not define.")};
+                }
                 if (outcome == Outcome::Unused)
                     throw GiveUp{unused_ + inactivePins("search")};
                 if (const auto* other = notHeld(1))
@@ -917,10 +935,55 @@ private:
         return model_.initial(leaf);
     }
 
+    struct Convergence {
+        bool value;
+        size_t ticks;
+    };
+    // Start every flop free except those forced asynchronously. In a closed
+    // group a constant after N edges holds on every later edge as well.
+    std::optional<Convergence> afterResetEdges(Bit leaf, const Held& forced) {
+        const Bit edge = model_.clocking(leaf).edge;
+        if (!isInput(edge) || held_in_reset_.contains(edge >> 1))
+            return {};
+        Bdd bdd(effort_, MaxGateNodes);
+        Word state{leaf};
+        std::vector<Fn> next;
+        for (size_t i = 0; i < state.size(); ++i) {
+            const Bit bit = state[i];
+            if (!isRegister(bit) || !canTrack(bit))
+                return {};
+            const auto& clock = model_.clocking(bit);
+            if (clock.edge != edge || clock.gate != BitGraph::True || !clock.controls.empty() ||
+                clock.runs != BitGraph::True)
+                return {};
+            next.push_back(functionOf(bdd, model_.ungated(bit), [&](Bit x) {
+                if (auto it = forced.find(x >> 1); it != forced.end())
+                    return Fn(it->second);
+                const auto at = size_t(std::ranges::find(state, x) - state.begin());
+                if (at >= MaxGateReads)
+                    throw GiveUp{TooManyStates};
+                if (at == state.size())
+                    state.push_back(x);
+                return bdd.variable(uint32_t(at));
+            }));
+        }
+        Fn value = bdd.variable(0);
+        for (size_t ticks = 1; ticks <= MaxGateSteps; ++ticks) {
+            value = bdd.compose(value, next);
+            if (value == False || value == True)
+                return Convergence{value == True, ticks};
+            if (value == bdd.variable(0))
+                break;
+        }
+        return {};
+    }
+
     std::optional<bool> startOf(Bit leaf) {
         // Without any reset the design starts at power-up, before anything settles.
         if (held_in_reset_.empty())
             return atPowerUp(leaf);
+        if (const auto it = converged_.find(leaf); it != converged_.end())
+            return it->second.value;
         const auto it = starts_.known.find(leaf);
         return it != starts_.known.end() ? std::optional(it->second) : std::nullopt;
     }
@@ -947,6 +1010,10 @@ private:
                 addName(kept_, bitName(v.leaf));
             if (v.kind != Kind::State || !startOf(v.leaf))
                 continue;
+            if (const auto it = converged_.find(v.leaf); it != converged_.end()) {
+                auto& ticks = reset_edges_[model_.clocking(v.leaf).edge];
+                ticks = std::max(ticks, it->second.ticks);
+            }
             if (held_in_reset_.empty())
                 initial_values_ = true;
             else if (!isReset(v.leaf))
@@ -977,6 +1044,9 @@ private:
                         : ", which are named or declared as resets at the other level, stay inactive.");
         return out;
     }
+    std::string duration(Bit edge, size_t ticks) const {
+        return "at least " + std::to_string(ticks) + " " + clockName(edge) + (ticks == 1 ? " edge" : " edges");
+    }
     std::vector<std::string> assumptions() const {
         std::vector<std::string> out;
         if (resets_off_.size() == 1)
@@ -990,6 +1060,8 @@ private:
         if (!settling_.empty())
             out.push_back("The reset lasts until " + list(settling_, 4) + " settle" +
                           (settling_.size() == 1 ? "s" : "") + ".");
+        for (const auto& [edge, ticks] : reset_edges_)
+            out.push_back("The reset covers " + duration(edge, ticks) + ".");
         if (initial_values_)
             out.push_back("The registers start at their declared initial values.");
         if (!kept_.empty())
@@ -1509,7 +1581,20 @@ private:
 
     // Build the capture predicate before expanding the logic at the sender.
     void build() {
+        converged_.clear();
         readResets();
+        if (follow_reset_ && !held_in_reset_.empty()) {
+            Held forced = held_in_reset_;
+            for (const auto& [bit, value] : starts_.known)
+                if (isReset(bit))
+                    forced[bit >> 1] = value;
+            // Keep timed facts out of settle(). Otherwise a downstream
+            // register can inherit its predecessor's bound one edge early.
+            for (const Bit bit : tracked_)
+                if (isRegister(bit) && !starts_.known.contains(bit))
+                    if (const auto value = afterResetEdges(bit, forced))
+                        converged_.emplace(bit, *value);
+        }
         bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
         delay_domain_ = True;
         variables_.clear();
@@ -3331,6 +3416,10 @@ private:
     bool again_ = false;              // one has been added
     Held held_in_reset_;
     Settled starts_;
+    bool start_dependent_ = false;
+    bool follow_reset_ = false;
+    std::unordered_map<Bit, Convergence> converged_;
+    std::map<Bit, size_t> reset_edges_;
 
     // The functions of the current round.
     std::optional<Bdd> bdd_;

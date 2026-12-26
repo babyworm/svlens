@@ -1072,6 +1072,15 @@ What a verdict means:
   keep its clock gate closed. It is undefined as well if the gate needs a pin that
   selects a reset, or a pin that also decides when that clock runs. A divider
   without a reset has to toggle within 1,024 edges of its own clock.
+- When a hold depends on an unknown start value, the checker can retry
+  with a longer reset. It follows up to 32 register bits on the same
+  ungated input edge for up to 1,024 edges. Only pins held during reset
+  and registers forced by active asynchronous controls start fixed.
+  The counter phase remains free. For example, a two-stage request
+  pipeline and an acknowledgement enabled every fourth tick can require
+  six receiving edges. The report states the required reset length in
+  the proof and its assumptions. Check the actual reset sequence before
+  relying on the proof. A shorter reset can admit a counterexample.
 - If `assumptions` names the payload as such a register, the reset also has to
   cover an edge of the receiving clock after the payload settles.
 - A proof holds for every start value of a register that no reset defines. A

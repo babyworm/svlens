@@ -72,3 +72,34 @@ witnesses fail the experiment. The labels exclude simultaneous clock edges,
 physical timing, metastability, independent reset sequences and the legality
 of a write stream under any particular firmware or bus implementation.
 They cannot certify the corresponding full-chip transfers.
+
+## Check the original register bus
+
+After preparing the Earlgrey filelist, run the following commands from
+the repository root with Yosys and the Slang plugin on PATH.
+
+```sh
+python3 -B bench/opentitan/hold_cases/bus.py build/earlgrey-pwr-bus
+python3 -B bench/opentitan/hold_cases/test_bus.py
+```
+
+[bus.sv](bus.sv) instantiates the original pwrmgr IP and its TL-UL
+integrity generator. Both domains reset together. Other peripheral
+responses are held at zero. The monitor requires three accepted
+PutFullData writes and three AccessAck responses without errors. It
+also checks the busy bit on the late write, the load pulse, and both
+the old and new data on each side.
+
+The first write sets CONTROL to 0x80 so the sender matches the receiver
+reset state. A sync request is accepted at step 11. The three slow edges
+are at steps 15, 17 and 23. For each of WAKEUP_EN, RESET_EN and CONTROL,
+write the changed field group at step 7 or step 19. The former schedule
+holds at capture. The latter changes every selected bit between the last
+two slow edges. Both schedules must cause an actual change at the receiver.
+Changing a write address to a read-only register must invalidate the check.
+
+The six bounded SAT results in bus.log support 12 FF-pair observations
+in bus.csv. These are IP-level schedules with independent edge ordering.
+The harness leaves the original register permissions and busy logic in
+place. It does not establish reachability through the SoC interconnect,
+firmware, boot sequence or a particular clock ratio.

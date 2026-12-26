@@ -131,6 +131,10 @@ public:
     /// definition. Registers whose block has a problem count too. Empty when other signals can decide as well.
     std::optional<Word> sources(const Word& leaves);
 
+    /// All signals named by the drivers of a latch's stored value.
+    /// Empty if the leaf is not a latch or its dependencies are incomplete.
+    std::optional<Word> latchSources(Bit leaf);
+
     /// Whether an `initial` block that waits writes the signal of a register bit, which then can change at any time.
     bool startsLate(Bit leaf);
 

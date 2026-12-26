@@ -1551,13 +1551,39 @@ private:
         return result;
     }
 
+    // A mux can hide a latched clock gate from openGates(). For a
+    // no-path proof we need every possible source of the latch, without
+    // assuming which branch is active or when the latch opens.
+    bool clockMayRead(Bit root) {
+        if (!sourcesOf(root).unknown)
+            return mayRead(root, query_.payload);
+        std::unordered_set<Bit> seen;
+        Word todo{root};
+        while (!todo.empty()) {
+            const Bit signal = todo.back();
+            todo.pop_back();
+            for (const Bit x : leavesOf(signal)) {
+                if (contains(query_.payload, x))
+                    return true;
+                if (isInput(x) || isRegister(x) || !seen.insert(x).second)
+                    continue;
+                const auto inputs = model_.latchSources(x);
+                if (!inputs)
+                    return true;
+                effort_.spend(inputs->size());
+                todo.insert(todo.end(), inputs->begin(), inputs->end());
+            }
+        }
+        return false;
+    }
+
     bool isUnread(const Transfer& transfer) {
         return !transfer.capture.empty() && (transfer.payload.empty() || masked(transfer)) &&
                std::ranges::none_of(transfer.capture, [&](Bit x) {
                    const auto& clock = model_.clocking(x);
-                   return !canTrack(x) || mayRead(clock.edge, query_.payload) ||
+                   return !canTrack(x) || clockMayRead(clock.edge) ||
                           std::ranges::any_of(clock.latches,
-                                              [&](const auto& gate) { return mayRead(gate.second, query_.payload); });
+                                              [&](const auto& gate) { return clockMayRead(gate.second); });
                });
     }
 

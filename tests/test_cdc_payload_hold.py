@@ -939,6 +939,37 @@ endmodule
                                             (r["hold_check"]["status"], r["category"])) for r in rows],
                                           list(expected.items()))
 
+    def test_unused_payload_must_not_drive_a_clock_mux_gate(self):
+        design = """
+module transfer(input logic clk_a, clk_b, scan_clk, scan, en, input logic [2:0] d,
+                input logic [7:0] live, output logic data_b);
+    logic [2:0] data_a;
+    always_ff @(posedge clk_a) data_a <= d;
+    logic first, gate;
+    always_latch if (!scan_clk) first = ENABLE;
+    wire mid = scan_clk & first;
+    always_latch if (!mid) gate = SECOND;
+    wire receive_clk = scan ? (mid & gate) : clk_b;
+    wire [7:0] mask = MASK;
+    always_ff @(posedge receive_clk) data_b <= mask[data_a];
+endmodule"""
+        for enable, second, mask, unused in (
+            ("en", "en", "'0", True),
+            ("data_a[0]", "en", "'0", False),
+            ("en", "data_a[1]", "'0", False),
+            ("en", "en", "live", False),
+        ):
+            with self.subTest(enable=enable, second=second, mask=mask), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("ENABLE", enable).replace("SECOND", second).replace("MASK", mask))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b"
+                        and r["rule"] == "Ac_cdc01")
+                self.assertEqual(row["category"], "INFO" if unused else "VIOLATION")
+                if unused:
+                    self.assertEqual(row["hold_check"]["status"], "proven")
+                    self.assertTrue(row["hold_check"]["reason"].startswith("No bit of "))
+
     def test_capture_without_a_condition_is_not_judged(self):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([BINARY, "cdc", "--top", "plain_unnamed_reset", *RTL, "--format", "json", "-o", tmp, "-q"],

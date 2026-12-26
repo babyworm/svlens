@@ -2490,6 +2490,14 @@ std::optional<Word> BitModel::sources(const Word& leaves) {
     return impl_->sources(leaves);
 }
 
+std::optional<Word> BitModel::latchSources(Bit leaf) {
+    const auto& l = graph.leafOf(leaf);
+    const auto it = impl_->holds.find(l.symbol);
+    if (it == impl_->holds.end() || it->second[l.bit] != leaf)
+        return std::nullopt;
+    return impl_->sources({leaf});
+}
+
 bool BitModel::startsLate(Bit leaf) {
     return impl_->late.contains(graph.leafOf(leaf).symbol);
 }

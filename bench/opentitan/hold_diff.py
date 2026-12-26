@@ -15,6 +15,8 @@ def index(rows):
     for row in rows:
         key = row["source"], row["dest"]
         kind = hold_result(row)
+        if kind == "no_check" and row.get("direct_capture"):
+            kind = "direct"
         # Other rules may report the same pair without evaluating the transfer.
         if kind == "no_check":
             found.setdefault(key, ("no_check", "", "", ""))

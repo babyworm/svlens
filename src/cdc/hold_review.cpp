@@ -353,6 +353,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
     for (auto* const each : rows) {
         auto& row = *each;
         const bool claimed = row.hold_check.has_value();
+        query.classify_direct = !claimed;
         const auto source = ff_by_path_.find(row.source_signal), dest = ff_by_path_.find(row.dest_signal);
         const bool named = isNamed(row.source_signal) && isNamed(row.dest_signal);
         if (!named && !claimed)
@@ -404,6 +405,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
             row.recommendation = text + " " + row.recommendation;
             continue;
         }
+        row.direct_capture = result.direct_copy;
         if (result.no_condition)
             continue;
         if (status == HoldCheck::Status::Proven && result.caveat.empty()) {

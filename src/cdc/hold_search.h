@@ -38,6 +38,7 @@ struct HoldQuery {
     std::function<bool(const Block&, const Block&)> same_clock;
     /// Whether the declared timing permits a gate to pass every edge of its source.
     std::function<bool(const Block&, const Block&)> may_open_gate;
+    bool classify_direct = false; // only for structural findings without a claimed hold
 };
 
 struct HoldResult {
@@ -45,6 +46,7 @@ struct HoldResult {
     bool every_edge = false;   // the payload changes at each edge of its clock, whatever the inputs do
     bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
     std::string caveat;        // Proven: why the capture can still be unsafe
+    bool direct_copy = false;
     bool masked = false;       // incompatible conditions block every path at this edge
 };
 

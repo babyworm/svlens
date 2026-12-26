@@ -64,3 +64,10 @@ class HoldDiff(unittest.TestCase):
         last = [crossing("a", "proven"), crossing("a", "unproven")]
         self.assertEqual(next(compare(index(first), index(last)))["after"], "ambiguous")
         self.assertEqual(list(compare(index([crossing("a", None)]), index([]))), [])
+
+    def test_copy_stays_visible_without_counting_as_a_proof(self):
+        old = index([crossing("irq", "unproven")])
+        new = index([crossing("irq", None, direct_capture=True)])
+        self.assertEqual(next(compare(old, new))["after"], "direct")
+        gated = index([crossing("irq", "unproven", direct_capture=True)])
+        self.assertEqual(next(compare(old, gated))["after"], "unproven")

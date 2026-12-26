@@ -587,6 +587,11 @@ has the path of that port: `top.bus.tx.valid`.
   multiple writers and more complex pipelines. A guard hint means the
   checker could not establish the expected condition in the supported
   form. A missing hint carries no safety guarantee.
+- optional `direct_capture` -- true when all receiving bits that read a
+  source copy one of its bits on each passing clock edge with asynchronous
+  controls inactive. The original CDC finding remains. This describes the
+  data input only. It establishes neither safe clock gating nor payload
+  stability. Clock gates remain load enables and retain their `hold_check`.
 - optional `hold_check` -- whether the source keeps a payload unchanged while
   the other domain captures it; see [Payload hold](#payload-hold). Present on
   every `mux_sync` crossing, but not on the `Ac_cdc12` hint that repeats one.

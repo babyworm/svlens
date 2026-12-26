@@ -703,6 +703,61 @@ endmodule
                         self.assertEqual(len(hold["trace"]), 2)
                         self.assertIn(f"captures data_a[{bit}]", hold["trace"][-1])
 
+    def test_direct_bus_checks_each_reader_and_respects_gates(self):
+        _, (row,) = self.payload("run_own_gate")
+        self.assertEqual(row["hold_check"]["status"], "violated")
+        rtl = """
+module bus_copy(input logic a, b, reset_n, en, input logic [15:0] d, output logic [15:0] data_b);
+    logic [15:0] data_a;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge b or negedge reset_n)
+        if (!reset_n) data_b <= '0;
+        else begin
+            data_b[14:0] <= data_a[14:0];
+            LAST
+        end
+endmodule
+"""
+        for guard in ("", "if (en) "):
+            with self.subTest(guard=guard), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "bus.sv")
+                path.write_text(rtl.replace("LAST", guard + "data_b[15] <= data_a[15];"))
+                _, rows = self.crossings("bus_copy", rtl=[path])
+                row, = (r for r in rows if r["dest"] == "bus_copy.data_b" and r["source"] == "bus_copy.data_a")
+                self.assertEqual(row.get("direct_capture", False), not guard, row)
+
+    def test_direct_capture_requires_all_readers_to_copy(self):
+        # A PLIC-style receiver clocks the entire interrupt vector. A
+        # second, enabled use of one lane still needs the temporal search.
+        source = """
+module gateway(input logic a, b, ra_n, rb_n, gate, d, en,
+               output logic [129:0] data_b);
+    logic data_a;
+    always_ff @(posedge a or negedge ra_n)
+        if (!ra_n) data_a <= 0;
+        else data_a <= d;
+    wire reset_n = rb_n && gate;
+    always_ff @(posedge b or negedge reset_n)
+        if (!reset_n) data_b <= '0;
+        else begin
+            data_b[128:0] <= {data_a, 128'd0};
+            SECOND
+        end
+endmodule
+"""
+        for second, direct in (("data_b[129] <= data_a;", True),
+                               ("if (en) data_b[129] <= data_a;", False),
+                               ("data_b[129] <= data_a & en;", False)):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "gateway.sv")
+                rtl.write_text(source.replace("SECOND", second))
+                _, rows = self.crossings("gateway", rtl=[rtl])
+                row, = (r for r in rows if r["dest"] == "gateway.data_b" and r["source"] == "gateway.data_a")
+                self.assertEqual(row.get("direct_capture", False), direct, row)
+                if direct:
+                    self.assertNotIn("hold_check", row)
+                    self.assertEqual(row["category"], "VIOLATION")
+
     def test_direct_and_conditional_readers_of_one_bit(self):
         text = """
 module shared(input logic clk_a, clk_b, send, aux, d, output logic [1:0] data_b = 0);

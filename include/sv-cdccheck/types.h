@@ -627,6 +627,7 @@ struct CrossingReport {
         std::optional<int> copies = std::nullopt;
     };
     std::vector<LaneEvidence> lane_evidence;
+    bool direct_capture = false;         // all readers copy the source on passing edges outside reset
     std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched
 };
 

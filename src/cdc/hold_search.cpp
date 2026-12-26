@@ -65,7 +65,7 @@ public:
             search.allow_delay_ = delays;
             search.effort_.left = remaining;
             result = search.run();
-            if (result.check.status != HoldCheck::Status::Unproven)
+            if ((result.direct_copy && result.no_condition) || result.check.status != HoldCheck::Status::Unproven)
                 return result;
             remaining = search.effort_.left;
             if (search.start_dependent_ && !search.held_in_reset_.empty() && remaining) {
@@ -116,6 +116,18 @@ private:
         HoldResult out;
         try {
             const Transfer transfer = connected();
+            if (query_.classify_direct && directCopy(transfer)) {
+                out.direct_copy = true;
+                // A clock gate is a load enable, even on a plain D input.
+                if (std::ranges::all_of(transfer.capture, [&](Bit bit) {
+                        const auto& clock = model_.clocking(bit);
+                        return isInput(clock.edge) && clock.latches.empty() && clock.gate == BitGraph::True &&
+                               clock.runs == BitGraph::True;
+                    })) {
+                    out.no_condition = true;
+                    return out;
+                }
+            }
             if (isUnread(transfer)) {
                 out.no_condition = true;
                 out.masked = !transfer.payload.empty();
@@ -1847,6 +1859,32 @@ private:
             }
         }
         return false;
+    }
+
+    // Every possible reader must be a copy. Opaque dependencies can
+    // conceal an enabled reader, so leave those for the full search.
+    bool directCopy(const Transfer& transfer) {
+        if (transfer.payload.empty() || transfer.payload.size() != query_.payload.size())
+            return false;
+        for (const auto& group : inputs_.groups)
+            if (std::ranges::any_of(group.leaves, [&](Bit x) { return !isRegister(x); }))
+                return false;
+        capture_ = transfer.capture;
+        const auto readers = readersOf(transfer.payload);
+        const std::unordered_set<Bit> sources(transfer.payload.begin(), transfer.payload.end());
+        return !readers.empty() && std::ranges::all_of(readers, [&](Bit bit) {
+            if (!canTrack(bit))
+                return false;
+            const auto& clock = model_.clocking(bit);
+            const Bit data = model_.ungated(bit);
+            if (sources.contains(data))
+                return true;
+            const auto& node = g_.node(data);
+            if (clock.controls.size() != 1 || (data & 1) || node.kind != BitGraph::Kind::And)
+                return false;
+            const Bit normal = clock.controls.front() ^ 1;
+            return (node.a == normal && sources.contains(node.b)) || (node.b == normal && sources.contains(node.a));
+        });
     }
 
     bool isUnread(const Transfer& transfer) {

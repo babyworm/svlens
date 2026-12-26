@@ -1021,6 +1021,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << syncTypeToString(c.sync_type) << " (recognized)";
             out << "\n";
         }
+        if (c.direct_capture)
+            out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
         if (c.hold_check) {
             out << "- Payload Hold: " << holdStatusToString(c.hold_check->status) << ". "
                 << mdEscape(c.hold_check->reason) << "\n";
@@ -1628,6 +1630,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         };
         if (!c.fifo_review.empty())
             list("fifo_review", c.fifo_review);
+        if (c.direct_capture)
+            out << ", \"direct_capture\": true";
         if (c.hold_check) {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""

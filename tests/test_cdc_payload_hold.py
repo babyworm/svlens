@@ -508,6 +508,25 @@ endmodule
                 self.assertIn("aux=1", trace[-2])
                 self.assertIn("data_b 0->1 (capture)", trace[-1])
 
+    def test_intermediate_reset_lengths(self):
+        # One zero moves through the write guard. Checking only one
+        # and eight pairs misses the sole vulnerable release.
+        original = (HOLD / "short_reset.sv").read_text()
+        for pairs in range(2, 8):
+            with self.subTest(pairs=pairs), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "window.sv")
+                text = original.replace("logic warm = 0,", f"logic [{pairs-1}:0] warm = 0; logic")
+                text = text.replace("warm <= 1;", f"warm <= {{warm[{pairs-2}:0], 1'b1}};")
+                rtl.write_text(text.replace("ready <= warm;", f"ready <= warm[{pairs-1}] || !warm[{pairs-2}];"))
+                _, (row,) = self.payload("short_reset", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "conditional", hold)
+                self.assertNotIn("fanout_check", hold)
+                boot = hold["initial_state_reachability"]
+                self.assertEqual(boot["reset_edges"], ["clk_a", "clk_b"] * pairs)
+                self.assertIn("ready=0", boot["release_state"])
+                self.assertEqual(len(hold["trace"]), 7)
+
     def test_short_reset_free_power_up(self):
         # Only an initial one on warm can permit the auxiliary write.
         base = (HOLD / "short_reset.sv").read_text().replace("warm <= 1;", "warm <= 0;")

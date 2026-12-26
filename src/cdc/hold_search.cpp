@@ -2431,21 +2431,30 @@ private:
 
         struct Release {
             std::vector<Fn> state;
-            Word edges;
+            size_t pairs, first;
         };
-        Release release(size_t pairs, size_t first) {
-            Release out{asserted, {}};
-            for (size_t tick = 0; tick < pairs * 2; ++tick) {
-                search.effort_.spend(regs.size());
-                const Bit edge = clocks[(tick + first) % 2];
-                out.edges.push_back(edge);
-                auto next = out.state;
-                for (size_t i = 0; i < regs.size(); ++i)
-                    if (search.model_.clocking(regs[i]).edge == edge)
-                        next[i] = bdd.compose(reset[i], out.state);
-                out.state.swap(next);
-            }
+        Release release(size_t pairs, size_t first, std::vector<Release>* shorter = nullptr) {
+            Release out{asserted, pairs, first};
             out.state.resize(steps.front().size(), False);
+            for (size_t pair = 1; pair <= pairs; ++pair) {
+                bool changed = false;
+                for (const auto edge : {clocks[first], clocks[1 - first]}) {
+                    search.effort_.spend(regs.size());
+                    auto next = out.state;
+                    for (size_t i = 0; i < regs.size(); ++i)
+                        if (search.model_.clocking(regs[i]).edge == edge) {
+                            next[i] = bdd.compose(reset[i], out.state);
+                            changed |= next[i] != out.state[i];
+                        }
+                    out.state.swap(next);
+                }
+                // Both clocks ran with fixed pins. An unchanged pair
+                // leaves every longer repetition in this same state.
+                if (!changed)
+                    break;
+                if (shorter && pair < pairs)
+                    shorter->push_back({out.state, pair, first});
+            }
             return out;
         }
 
@@ -2572,8 +2581,8 @@ private:
                 evidence->power_up.push_back(assign(regs[i], initial[i]));
                 evidence->release_state.push_back(assign(regs[i], state[i]));
             }
-            for (const Bit edge : boot.edges)
-                evidence->reset_edges.push_back(s.clockName(edge));
+            for (size_t tick = 0; tick < 2 * boot.pairs; ++tick)
+                evidence->reset_edges.push_back(s.clockName(clocks[(boot.first + tick) % 2]));
             HoldCheck check;
             std::shared_ptr<HoldCheck::FanoutCheck> fan;
             std::array<std::vector<Fn>, 2> controls;
@@ -2582,7 +2591,7 @@ private:
                 controls.fill(state);
             }
             for (const auto& [pin, level] : s.running_) {
-                if (!boot.edges.empty())
+                if (boot.pairs)
                     evidence->reset_inputs.push_back(assign(pin, s.held_in_reset_.at(pin >> 1)));
                 check.assumptions.push_back(assign(pin, level) + " during operation.");
             }
@@ -2692,13 +2701,20 @@ private:
             std::vector<Release> boots;
             if (search.held_in_reset_.empty())
                 boots.push_back(release(0, 0));
-            else
-                for (const size_t pairs : {8, 1})
-                    for (size_t first = 0; first < 2; ++first) {
-                        auto boot = release(pairs, first);
-                        if (std::ranges::find(boots, boot.state, &Release::state) == boots.end())
-                            boots.push_back(std::move(boot));
-                    }
+            else {
+                const auto keep = [&](Release boot) {
+                    if (std::ranges::find(boots, boot.state, &Release::state) == boots.end())
+                        boots.push_back(std::move(boot));
+                };
+                // Preserve the preferred eight-pair trace and reuse the
+                // intermediate states computed on the way to it.
+                std::vector<Release> shorter;
+                for (size_t first = 0; first < 2; ++first)
+                    keep(release(8, first, &shorter));
+                std::ranges::stable_sort(shorter, {}, &Release::pairs);
+                for (auto& boot : shorter)
+                    keep(std::move(boot));
+            }
             // Early use blocked the proof after checking a settled reset.
             // Only a different release can add startup evidence here.
             if (search.early_reset_ && !split_pair && boots.size() == 1)
@@ -2730,11 +2746,8 @@ private:
                         // This release failed a control. A different reset
                         // order or duration may still isolate the split.
                         lane.reset();
-                        if (split_pair) {
-                            const auto& edges = boot->edges;
-                            rejected.push_back({regs[0], regs[1], edges.size() / 2,
-                                                size_t(!edges.empty() && edges.front() == clocks[1]), alternate});
-                        }
+                        if (split_pair)
+                            rejected.push_back({regs[0], regs[1], boot->pairs, boot->first, alternate});
                         boot = boots.erase(boot);
                     } else
                         ++boot;

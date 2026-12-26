@@ -1302,7 +1302,11 @@ A nonconstant initializer, a delayed assignment, or a two-state variable
 without a known start can prevent replay.
 
 For two independent, ungated input clocks A (sender) and B (receiver), the
-checker tries reset sequences AB and BA, each once and repeated eight times.
+checker tries one through eight repetitions of AB and of BA during reset.
+It keeps each distinct release state once. When several schedules produce
+the same state, the report prefers eight pairs, then the shortest remaining
+schedule, with AB first on a tie. The reset inputs stay fixed, so once a
+whole pair leaves the state unchanged, further repetitions can be skipped.
 It applies direct asynchronous controls before the first edge. Each edge
 updates all clocked registers together using their previous values. Pins
 outside the reset assignments are zero during reset. With no reset, operation

@@ -872,6 +872,16 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     CHECK(sva.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
     CHECK(sva.find("top.sync3.q3 == $past(top.sync3.q2)") != std::string::npos);
 
+    destDomain->edge = Edge::Negedge;
+    REQUIRE(generator.generateSVA(svaPath));
+    std::ifstream fallingFile(svaPath);
+    const std::string falling((std::istreambuf_iterator<char>(fallingFile)), std::istreambuf_iterator<char>());
+    fs::remove(svaPath);
+    CHECK(falling.find("@(negedge top.u_b.clk_i) !$stable(top.u_a.q_data)") != std::string::npos);
+    CHECK(falling.find("@(negedge top.sync2.clk_i)") != std::string::npos);
+    CHECK(falling.find("@(negedge top.sync3.clk_i)") != std::string::npos);
+    destDomain->edge = Edge::Posedge;
+
     auto jsonPath = fs::temp_directory_path() / "svlens_sync_assertions.json";
     generator.generateJSON(jsonPath);
     std::ifstream jsonFile(jsonPath);

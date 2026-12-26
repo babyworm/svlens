@@ -684,7 +684,9 @@ handshake instances get no hold assertion. JSON links the generated
 CAUTION crossing without changing its classification.
 
 Generated SVA expressions use AST-declared signal/reset paths and scoped FF
-clock paths. The standalone assertion module should be compiled alongside the
+clock paths. Toggle covers and flop-chain assertions sample the destination
+clock on its active edge, including falling edges.
+The standalone assertion module should be compiled alongside the
 design top; successful elaboration does not establish simulation reachability
 or prove CDC safety.
 

@@ -2050,11 +2050,12 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             const auto* destFF = index.unique(c.dest_signal);
             const auto* sourceFF = index.find(c.source_signal).last;
             const auto& sourcePath = sourceFF ? svaSignalPath(*sourceFF) : c.source_signal;
-            if (destFF && destFF->domain == c.dest_domain && !destFF->declared_path.empty() &&
+            if (destFF && c.dest_domain && destFF->domain == c.dest_domain && !destFF->declared_path.empty() &&
                 (!sourceFF || !sourceFF->declared_path.empty()) && svaExpressionSafe(sourcePath, src_expr) &&
                 svaExpressionSafe(destFF->clock_path, dst_clk_expr)) {
                 out << "property cdc_" << id_safe << "_src_toggle;\n";
-                out << "    @(posedge " << dst_clk_expr << ") " << "!$stable(" << src_expr << ");\n";
+                out << "    @(" << edgeName(c.dest_domain->edge) << " " << dst_clk_expr << ") !$stable(" << src_expr
+                    << ");\n";
                 out << "endproperty\n";
                 out << "cdc_" << id_safe << "_cover_toggle: cover property (cdc_"
                     << id_safe << "_src_toggle);\n";
@@ -2076,7 +2077,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                         << " cannot be stated as a plain transfer (an enable, logic on the data, a condition "
                            "svlens cannot state, a width change, fan-out or an unnamed path).\n";
                 out << "property p_" << stageAssertion->label << ";\n";
-                out << "    @(posedge " << stageAssertion->clock << ")";
+                out << "    @(" << edgeName(c.dest_domain->edge) << " " << stageAssertion->clock << ")";
                 if (!stageAssertion->disable_condition.empty())
                     out << " disable iff (" << stageAssertion->disable_condition << ")";
                 out << "\n        " << (stageAssertion->antecedent.empty() ? "1'b1" : stageAssertion->antecedent)

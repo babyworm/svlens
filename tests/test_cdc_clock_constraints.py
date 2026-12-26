@@ -183,6 +183,78 @@ endmodule"""
                      '-name pin -value 0 -value 1', '-name pin -value 0\nreset -name top.pin -value 1'):
             self.run_case(TWO, SGDC + 'reset ' + decl, sgdc=True, invalid=True)
 
+    def test_sgdc_quasi_static_downgrades_async_without_claiming_proof(self):
+        rtl = """module regbank(input logic clk_a, d, output logic val_a, val_b);
+always_ff @(posedge clk_a) begin val_a <= d; val_b <= ~d; end
+endmodule
+module top(input logic clk_a, aclk, d, output logic qa, qb);
+  logic val_a, val_b;
+  regbank u_reg(clk_a, d, val_a, val_b);
+  always_ff @(posedge aclk) begin qa <= val_a; qb <= val_b; end
+endmodule"""
+        clocks = "current_design top\nclock -name clk_a -domain A -period 10\nclock -name aclk -domain B -period 13\n"
+        base = self.run_case(rtl, clocks, sgdc=True, extended=False)
+        self.assertEqual(self.data(base), [('asynchronous', 'VIOLATION'), ('asynchronous', 'VIOLATION')])
+
+        for decl in (
+            'quasi_static -name top.u_reg.val_a\nquasi_static -name u_reg/val_b\n',
+            'quasi_static -name "u_reg/val_*"\n',
+            'quasi_static -name {u_reg.val_a "top.u_reg.val_b"}\n',
+            'quasi_static -name *.u_reg.*\n',
+        ):
+            with self.subTest(decl=decl):
+                out = self.run_case(rtl, clocks + decl, sgdc=True, extended=False)
+                self.assertEqual(self.data(out), [('asynchronous', 'INFO'), ('asynchronous', 'INFO')])
+                self.assertEqual(out['unused_declarations'], [])
+                ac01 = [c for c in out['crossings'] if c['rule'] == 'Ac_cdc01']
+                self.assertEqual(len(ac01), 2)
+                for row in ac01:
+                    self.assertEqual(row['declaration']['kind'], 'quasi-static')
+                    self.assertTrue(row['declaration']['id'].startswith('SGDC-QUASI-STATIC-'))
+                    self.assertIn('not on structural evidence', row['rationale'])
+                    self.assertNotEqual((row.get('hold_check') or {}).get('status'), 'proven')
+
+        # Unused quasi_static is reported in unused_declarations and warns with --sgdc.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'top.sv').write_text(rtl)
+            Path(tmp, 'constraints.sgdc').write_text(
+                clocks + 'quasi_static -name u_reg.val_a\nquasi_static -name u_reg.absent_q\n')
+            proc = subprocess.run(
+                [BIN, 'cdc', '--top', 'top', 'top.sv', '-o', 'out', '--format', 'json', '--sgdc', 'constraints.sgdc'],
+                text=True, capture_output=True, cwd=tmp, check=False)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("--sgdc 'constraints.sgdc':5: quasi_static 'top.u_reg.absent_q'", proc.stderr)
+            doc = json.loads(Path(tmp, 'out/cdc_report.json').read_text())
+            self.assertEqual([u['signal'] for u in doc['unused_declarations']], ['top.u_reg.absent_q'])
+
+        # Invalid quasi_static syntax exits 255.
+        for bad in ('quasi_static', 'quasi_static -name', 'quasi_static -name {}',
+                    'quasi_static -name [get_nets a]', 'quasi_static -name u_reg.val_a -value 0',
+                    'quasi_static -name top.u_reg.val_a\nquasi_static -name u_reg/val_a'):
+            with self.subTest(bad=bad):
+                self.run_case(rtl, clocks + bad + '\n', sgdc=True, extended=False, invalid=True)
+
+        # Coexistence with --declare YAML: YAML applies first, SGDC covers the rest.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'top.sv').write_text(rtl)
+            Path(tmp, 'constraints.sgdc').write_text(clocks + 'quasi_static -name u_reg.val_b\n')
+            Path(tmp, 'decl.yaml').write_text(
+                'declarations:\n'
+                '  - id: DECL-A\n'
+                '    kind: quasi-static\n'
+                '    signal: "top.u_reg.val_a"\n'
+                '    reason: "configured once at init"\n')
+            proc = subprocess.run(
+                [BIN, 'cdc', '--top', 'top', 'top.sv', '-o', 'out', '--format', 'json',
+                 '--sgdc', 'constraints.sgdc', '--declare', 'decl.yaml'],
+                text=True, capture_output=True, cwd=tmp, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            doc = json.loads(Path(tmp, 'out/cdc_report.json').read_text())
+            by_src = {c['source']: c for c in doc['crossings'] if c['rule'] == 'Ac_cdc01'}
+            self.assertEqual(by_src['top.u_reg.val_a']['declaration']['id'], 'DECL-A')
+            self.assertEqual(by_src['top.u_reg.val_b']['declaration']['id'], 'SGDC-QUASI-STATIC-4')
+            self.assertEqual(doc['unused_declarations'], [])
+
     def test_indexed_clock_exceptions_apply_to_exact_lanes(self):
         rtl = TWO.replace('clk_a, aclk, d', '[1:0] clk, input logic d').replace(
             'logic s;', 'logic s; wire clk_a=clk[0], aclk=clk[1];')

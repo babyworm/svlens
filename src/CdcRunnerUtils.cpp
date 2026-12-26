@@ -578,6 +578,33 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdcche
                   << "\n";
         return false;
     }
+    if (inputs.sdc && !inputs.sdc->quasi_statics.empty()) {
+        std::unordered_set<std::string> usedIds;
+        for (const auto& d : inputs.declarations.getDeclarations())
+            usedIds.insert(d.id);
+        std::unordered_map<size_t, size_t> perLine;
+        for (const auto& qs : inputs.sdc->quasi_statics)
+            ++perLine[qs.line];
+        std::unordered_map<size_t, size_t> seenLine;
+        const std::string fileLabel = fs::path(opts.sdcFile).filename().string();
+        for (const auto& qs : inputs.sdc->quasi_statics) {
+            const size_t ordinal = ++seenLine[qs.line];
+            std::string baseId = "SGDC-QUASI-STATIC-" + std::to_string(qs.line);
+            if (perLine[qs.line] > 1)
+                baseId += "-" + std::to_string(ordinal);
+            std::string id = baseId;
+            for (size_t suffix = 2; !usedIds.insert(id).second; ++suffix)
+                id = baseId + "-" + std::to_string(suffix);
+            sv_cdccheck::DeclarationEntry entry;
+            entry.id = std::move(id);
+            entry.kind = "quasi-static";
+            entry.signal = qs.signal;
+            entry.reason = "Declared quasi_static in SGDC (" + fileLabel + ":" + std::to_string(qs.line) + ")";
+            entry.source_file = opts.sdcFile;
+            entry.source_line = qs.line;
+            inputs.declarations.addDeclaration(std::move(entry));
+        }
+    }
     return true;
 }
 
@@ -866,7 +893,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         std::cout << "  Waivers loaded: " << waivers.size() << "\n";
     const auto& declarations = inputs.declarations.getDeclarations();
     const auto& phases = inputs.declarations.getClockPhases();
-    if (opts.verbose && !opts.declareFile.empty())
+    if (opts.verbose && (!opts.declareFile.empty() || !declarations.empty() || !phases.empty()))
         std::cout << "  Declarations loaded: " << declarations.size() + phases.size() << "\n";
     applyClockPhases(phases, opts.declareFile, clockDb, crossings, result.unused_clock_phases);
     std::vector<bool> waiverUsed(waivers.size(), false);
@@ -954,9 +981,16 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         const auto& d = declarations[i];
         result.unused_declarations.push_back(
             sv_cdccheck::DeclarationRecord{d.id, d.kind, d.signal, d.crossing, d.pattern, d.reason, d.owner, d.date});
-        std::cerr << "svlens cdc: warning: --declare '" << opts.declareFile << "': declaration " << d.id
-                  << " matched no eligible asynchronous VIOLATION/CAUTION crossing; remove it or update its "
-                     "signal/crossing/pattern\n";
+        if (!d.source_file.empty()) {
+            std::cerr << "svlens cdc: warning: --sgdc '" << d.source_file << "':" << d.source_line
+                      << ": quasi_static '" << d.signal << "' (" << d.id
+                      << ") matched no eligible asynchronous VIOLATION/CAUTION crossing; remove it or update its "
+                         "-name pattern\n";
+        } else {
+            std::cerr << "svlens cdc: warning: --declare '" << opts.declareFile << "': declaration " << d.id
+                      << " matched no eligible asynchronous VIOLATION/CAUTION crossing; remove it or update its "
+                         "signal/crossing/pattern\n";
+        }
     }
 
     if (opts.ignoreGated) {

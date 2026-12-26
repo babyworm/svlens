@@ -15,6 +15,7 @@ clock -name top.clk -period 8 -edge {0 4} -tag C1
 clock -name top.a -period 16 -edge {0 8} -tag C2
 sg_clock_group -asynchronous -group1 {C1} -group2 {C2}
 reset -name top.b -value 0
+quasi_static -name top.u0.*
 """
 
 

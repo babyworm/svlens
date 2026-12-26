@@ -174,13 +174,15 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
 
     // Only an explicit domain can group distinct physical clocks. Never
     // turn a partially parsed clock declaration into a CDC exemption.
-    std::unordered_set<std::string> targets, tags, names;
+    std::unordered_set<std::string> targets, tags, names, quasiStatics;
     std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
     };
     static const std::regex literal(R"([a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*(\.[a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*)*)");
+    static const std::regex globPattern(
+        R"([a-zA-Z_*?][a-zA-Z_0-9$*?]*(\[[0-9*?]+\])*(\.[a-zA-Z_*?][a-zA-Z_0-9$*?]*(\[[0-9*?]+\])*)*)");
     for (const auto& [line, cmd] : splitCommands(text.str())) {
         const auto words = tokenize(cmd);
         if (words.empty())
@@ -254,6 +256,54 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 break;
             }
             result.resets.push_back({top + "." + name, *high, line});
+            continue;
+        }
+        if (words[0] == "quasi_static") {
+            if (words.size() != 3 || words[1] != "-name") {
+                fail("expected quasi_static -name <signal or {signals}>");
+                break;
+            }
+            const auto value = unquote(words[2]);
+            if (value.empty() || value.starts_with('[')) {
+                fail("expected quasi_static -name <signal or {signals}>");
+                break;
+            }
+            std::vector<std::string> items;
+            if (value.front() == '{' || value.back() == '}') {
+                if (value.size() < 2 || value.front() != '{' || value.back() != '}') {
+                    fail("invalid quasi_static -name list");
+                    break;
+                }
+                const auto inner = value.substr(1, value.size() - 2);
+                if (inner.find_first_of("{}") != std::string::npos) {
+                    fail("invalid quasi_static -name list");
+                    break;
+                }
+                items = tokenize(inner);
+            } else {
+                items.push_back(value);
+            }
+            if (items.empty()) {
+                fail("quasi_static -name requires at least one signal");
+                break;
+            }
+            for (auto& raw : items) {
+                auto signal = unquote(raw);
+                std::replace(signal.begin(), signal.end(), '/', '.');
+                if (signal.empty() || signal.starts_with('[') || !std::regex_match(signal, globPattern)) {
+                    fail("invalid quasi_static -name " + raw);
+                    break;
+                }
+                if (!signal.starts_with(top + ".") && !signal.starts_with('*') && !signal.starts_with('?'))
+                    signal = top + "." + signal;
+                if (!quasiStatics.insert(signal).second) {
+                    fail("duplicate quasi_static -name " + signal);
+                    break;
+                }
+                result.quasi_statics.push_back({std::move(signal), line});
+            }
+            if (!result.error.empty())
+                break;
             continue;
         }
         if (mode == SgdcMode::Connectivity && (words[0] == "require_path" || words[0] == "illegal_path")) {

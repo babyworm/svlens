@@ -344,6 +344,64 @@ TEST_CASE("CDC SdcParser: SGDC reset levels refer to scoped signals", "[cdc][sdc
     CHECK(sdc.resets[1].high);
 }
 
+TEST_CASE("CDC SdcParser: SGDC quasi_static normalizes paths, globs, and brace lists", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "quasi_static -name top.u_cfg.mode_q\n"
+                             "quasi_static -name \"u_reg/u_ctrl/*\"\n"
+                             "quasi_static -name {u_a.q \"u_b/gen[0].r\" *.u_bank.*}\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.quasi_statics.size() == 5);
+    CHECK(sdc.quasi_statics[0].signal == "top.u_cfg.mode_q");
+    CHECK(sdc.quasi_statics[0].line == 3);
+    CHECK(sdc.quasi_statics[1].signal == "top.u_reg.u_ctrl.*");
+    CHECK(sdc.quasi_statics[1].line == 4);
+    CHECK(sdc.quasi_statics[2].signal == "top.u_a.q");
+    CHECK(sdc.quasi_statics[2].line == 5);
+    CHECK(sdc.quasi_statics[3].signal == "top.u_b.gen[0].r");
+    CHECK(sdc.quasi_statics[3].line == 5);
+    CHECK(sdc.quasi_statics[4].signal == "*.u_bank.*");
+    CHECK(sdc.quasi_statics[4].line == 5);
+}
+
+TEST_CASE("CDC SdcParser: SGDC quasi_static rejects invalid or duplicate entries", "[cdc][sdc][sgdc]") {
+    const std::vector<std::string> badCases = {
+        "quasi_static\n",
+        "quasi_static -name\n",
+        "quasi_static -name a -value 0\n",
+        "quasi_static -name {}\n",
+        "quasi_static -name [get_nets a]\n",
+        "quasi_static -name top..a\n",
+        "quasi_static -name .a\n",
+        "quasi_static -name a.\n",
+        "quasi_static -name {a {b}}\n",
+        "quasi_static -name top.u_a.q\nquasi_static -name u_a/q\n",
+    };
+    for (const auto& body : badCases) {
+        auto path = writeTempSdc("clock -name clk_a\n" + body);
+        const auto sdc = SdcParser::parseSgdc(path, "top");
+        fs::remove(path);
+        INFO("SGDC body: " << body);
+        CHECK_FALSE(sdc.error.empty());
+    }
+}
+
+TEST_CASE("CDC SdcParser: SGDC quasi_static is accepted in connectivity mode", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "quasi_static -name top.u_cfg.*\n"
+                             "require_path -from top.u0.o -to top.r0.i\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top", SdcParser::SgdcMode::Connectivity);
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    REQUIRE(sdc.quasi_statics.size() == 1);
+    CHECK(sdc.quasi_statics[0].signal == "top.u_cfg.*");
+    REQUIRE(sdc.paths.size() == 1);
+}
+
 TEST_CASE("CDC SdcParser: comments and empty file are tolerated", "[cdc][sdc]") {
     auto path = writeTempSdc("# comment only\n\n");
     auto sdc = SdcParser::parse(path);

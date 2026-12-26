@@ -656,8 +656,8 @@ svlens all --top top --conn-sgdc paths.sgdc --cdc-sgdc paths.sgdc --cdc-extended
 ```
 
 Use the same file name for both options to share the parsed constraints.
-Standalone `conn` accepts clock, group and reset declarations alongside
-the paths and needs no clock. The CDC stage still requires a clock.
+Standalone `conn` accepts clock, group, reset and `quasi_static` declarations
+alongside the paths and needs no clock. The CDC stage still requires a clock.
 Passing a file only to the CDC stage does not check its paths.
 
 Each path runs from a whole instance output to a whole instance input.
@@ -1038,6 +1038,8 @@ clock -name u_cpu/clk_i -domain CORE -period 10 -edge {0 5} -tag CPU
 clock -name clk_io -domain IO -period 10 -tag IO_CLK
 reset -name soc_top.por_n -value 0
 sg_clock_group -asynchronous -group1 {A CPU} -group2 IO_CLK
+quasi_static -name soc_top.u_cfg.mode_q
+quasi_static -name {u_reg/u_ctrl/* u_otp/hw_cfg_*}
 ```
 
 Only `clock -name` is required. Paths can start at the top or be relative,
@@ -1077,8 +1079,19 @@ The declaration cannot establish safe release, clock phase or data stability.
 With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)
 can add violations even without `--strict`.
 
+An optional `quasi_static -name <signal or {signals}>` declares one or more
+source signals (or `*`/`?` glob patterns, with dots or slashes and optional
+top-relative paths) as quasi-static. Each entry is applied as a `quasi-static`
+signal declaration (ID `SGDC-QUASI-STATIC-<line>`, or `-<index>` for brace
+lists): matching eligible asynchronous VIOLATION or CAUTION crossings downgrade
+to INFO with a `declaration` record resting on designer intent rather than
+structural or payload-hold proof. Non-eligible findings (such as same-domain,
+reset or clock-mux rules) are not hidden, and unmatched patterns warn on stderr
+and appear in `unused_declarations`.
+
 There is no Tcl evaluation. Other commands produce warnings. No clock,
-duplicate targets, wildcards and unsupported clock or reset options cause exit 255.
+duplicate targets, wildcards in clock or reset names, and unsupported clock,
+reset or `quasi_static` options cause exit 255.
 Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
 
 #### Waivers

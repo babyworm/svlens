@@ -22,7 +22,9 @@ struct DeclarationEntry {
     std::string pattern;  // glob matched against either endpoint
     std::string reason;   // required, non-empty
     std::string owner;
-    std::string date; // e.g., "2026-01-15"
+    std::string date;        // e.g., "2026-01-15"
+    std::string source_file; // optional SGDC source path for unused warnings
+    size_t source_line = 0;  // optional 1-based SGDC line
 };
 
 /// A directed divided-clock edge offset. This is never a signal selector.
@@ -75,6 +77,9 @@ public:
     /// order. The first one is the declaration that applies; the rest are
     /// shadowed by it.
     std::vector<size_t> findDeclarationIndices(const std::string& source_signal, const std::string& dest_signal) const;
+
+    /// Append an extra signal declaration (for example from SGDC quasi_static).
+    void addDeclaration(DeclarationEntry entry) { declarations_.push_back(std::move(entry)); }
 
     const std::vector<DeclarationEntry>& getDeclarations() const { return declarations_; }
     const std::vector<ClockPhase>& getClockPhases() const { return clock_phases_; }

@@ -656,9 +656,10 @@ svlens all --top top --conn-sgdc paths.sgdc --cdc-sgdc paths.sgdc --cdc-extended
 ```
 
 Use the same file name for both options to share the parsed constraints.
-Standalone `conn` accepts clock, group, reset and `quasi_static` declarations
-alongside the paths and needs no clock. The CDC stage still requires a clock.
-Passing a file only to the CDC stage does not check its paths.
+Standalone `conn` accepts clock, group, reset, `set_case_analysis` and
+`quasi_static` declarations alongside the paths and needs no clock. The CDC
+stage still requires a clock. Passing a file only to the CDC stage does not
+check its paths.
 
 Each path runs from a whole instance output to a whole instance input.
 Use absolute dotted names starting at the elaborated top. The checker
@@ -1036,8 +1037,10 @@ current_design soc_top
 clock -name soc_top.clk_a -domain CORE -period 10 -edge {0 5} -tag A
 clock -name u_cpu/clk_i -domain CORE -period 10 -edge {0 5} -tag CPU
 clock -name clk_io -domain IO -period 10 -tag IO_CLK
-reset -name soc_top.por_n -value 0
+reset -name soc_top.por_n -value 0 -async
+reset -name u_rstmgr/rst_sys_n -value 0 -sync
 sg_clock_group -asynchronous -group1 {A CPU} -group2 IO_CLK
+set_case_analysis -name u_clkmgr/u_main_cg/en_o -value 1
 quasi_static -name soc_top.u_cfg.mode_q
 quasi_static -name {u_reg/u_ctrl/* u_otp/hw_cfg_*}
 ```
@@ -1062,22 +1065,29 @@ over a shared domain for pairs across the groups. A chain through a
 third clock cannot override that exception. Each side accepts one
 tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
 
-An optional `reset -name <signal> -value 0|1` states the asserted level.
-The same path syntax applies. A matching asynchronous edge and an
-unconditional constant assignment on assertion are required for each
-bound register. Direct aliases preserve polarity and a one-bit inverter
-reverses it. An unmatched target or conflicting polarity emits a warning.
-A synchronous reset has no such edge and is unmatched too, as is one of several
-asynchronous controls of a register. The
-[payload hold check](schema/cdc_report.md#payload-hold) still uses the declaration
-and assumes that the reset stays inactive during a transfer. So does the proof
-that a pointer is Gray-coded, where a reset can change several bits at once. For
-both, the name can also be that of a net or child port, if it has the value of a
-top input or the inverse.
+An optional `reset -name <signal> -value 0|1 [-async|-sync]` states the asserted
+level and optional reset style (default `-async`). The same path syntax applies.
+For asynchronous resets, a matching asynchronous edge and an unconditional
+constant assignment on assertion are required for each structurally bound
+register. Direct aliases preserve polarity and a one-bit inverter reverses it.
+An unmatched target or conflicting polarity emits a warning (skipped for
+explicit `-sync` resets, which have no asynchronous edge guard). The
+[payload hold check](schema/cdc_report.md#payload-hold) uses both top-level and
+internal SGDC reset declarations (including `-sync` resets) as explicit
+assumptions — active during reset, inactive after start — and records every used
+internal reset in `hold_check.assumptions`. The proof that a pointer is
+Gray-coded also uses top-level or aliased reset declarations.
 Use `--verbose` to inspect the number of matched flops per declaration.
 The declaration cannot establish safe release, clock phase or data stability.
 With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)
 can add violations even without `--strict`.
+
+An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
+port, internal net, or indexed/struct bit to a constant operating-mode level
+(for example, opening a root clock gate enable after reset). Active entries
+appear in `clock_case_analysis` and in `hold_check.assumptions` for any hold
+verdict decided under the mode assumption. Unresolved targets warn on stderr and
+report `Setup_port` with `--extended-checks`.
 
 An optional `quasi_static -name <signal or {signals}>` declares one or more
 source signals (or `*`/`?` glob patterns, with dots or slashes and optional
@@ -1085,13 +1095,18 @@ top-relative paths) as quasi-static. Each entry is applied as a `quasi-static`
 signal declaration (ID `SGDC-QUASI-STATIC-<line>`, or `-<index>` for brace
 lists): matching eligible asynchronous VIOLATION or CAUTION crossings downgrade
 to INFO with a `declaration` record resting on designer intent rather than
-structural or payload-hold proof. Non-eligible findings (such as same-domain,
-reset or clock-mux rules) are not hidden, and unmatched patterns warn on stderr
-and appear in `unused_declarations`.
+structural or payload-hold proof. When another crossing's payload-hold proof
+depends on an auxiliary transfer from a declared `quasi_static` register, that
+auxiliary dependency is satisfied under the explicit assumption recorded in
+`hold_check.assumptions` (a declared `quasi_static` crossing itself is never
+claimed `proven`). Non-eligible findings (such as same-domain, reset or
+clock-mux rules) are not hidden, and unmatched patterns warn on stderr and
+appear in `unused_declarations`.
 
 There is no Tcl evaluation. Other commands produce warnings. No clock,
-duplicate targets, wildcards in clock or reset names, and unsupported clock,
-reset or `quasi_static` options cause exit 255.
+duplicate targets, wildcards in clock, reset or `set_case_analysis` names, and
+unsupported clock, reset, `set_case_analysis` or `quasi_static` options cause
+exit 255.
 Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
 
 #### Waivers

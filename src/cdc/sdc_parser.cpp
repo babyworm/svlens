@@ -174,7 +174,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
 
     // Only an explicit domain can group distinct physical clocks. Never
     // turn a partially parsed clock declaration into a CDC exemption.
-    std::unordered_set<std::string> targets, tags, names, quasiStatics;
+    std::unordered_set<std::string> targets, tags, names, quasiStatics, caseTargets;
     std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
     auto unquote = [](const std::string& word) {
@@ -232,6 +232,50 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         if (words[0] == "reset") {
             std::string name;
             std::optional<bool> high;
+            std::optional<bool> synchronous;
+            bool ok = true;
+            for (size_t i = 1; i < words.size();) {
+                if ((words[i] == "-async" || words[i] == "-sync") && !synchronous) {
+                    synchronous = words[i] == "-sync";
+                    ++i;
+                    continue;
+                }
+                if (i + 1 >= words.size()) {
+                    ok = false;
+                    break;
+                }
+                auto value = unquote(words[i + 1]);
+                if (words[i] == "-name" && name.empty()) {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal)) {
+                        ok = false;
+                        break;
+                    }
+                    name = std::move(value);
+                } else if (words[i] == "-value" && !high && (value == "0" || value == "1")) {
+                    high = value == "1";
+                } else {
+                    ok = false;
+                    break;
+                }
+                i += 2;
+            }
+            if (!ok || name.empty() || !high) {
+                fail("expected reset -name <literal signal> -value 0|1 [-async|-sync]");
+                break;
+            }
+            if (!targets.insert(name).second) {
+                fail("duplicate clock or reset -name " + name);
+                break;
+            }
+            result.resets.push_back({top + "." + name, *high, line, synchronous.value_or(false)});
+            continue;
+        }
+        if (words[0] == "set_case_analysis") {
+            std::string name;
+            std::optional<bool> high;
             for (size_t i = 1; i + 1 < words.size(); i += 2) {
                 auto value = unquote(words[i + 1]);
                 if (words[i] == "-name" && name.empty()) {
@@ -248,14 +292,14 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 }
             }
             if (words.size() != 5 || name.empty() || !high) {
-                fail("expected reset -name <literal signal> -value 0|1");
+                fail("expected set_case_analysis -name <literal signal> -value 0|1");
                 break;
             }
-            if (!targets.insert(name).second) {
-                fail("duplicate clock or reset -name " + name);
+            if (!caseTargets.insert(name).second) {
+                fail("duplicate set_case_analysis -name " + name);
                 break;
             }
-            result.resets.push_back({top + "." + name, *high, line});
+            result.sgdc_case_analysis.push_back({top + "." + name, *high, line});
             continue;
         }
         if (words[0] == "quasi_static") {

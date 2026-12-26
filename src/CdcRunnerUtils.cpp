@@ -18,6 +18,8 @@
 #include "sv-cdccheck/clock_yaml_parser.h"
 #include "sv-cdccheck/declaration.h"
 
+#include <slang/ast/ASTContext.h>
+#include <slang/ast/Lookup.h>
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/ast/symbols/InstanceSymbols.h>
@@ -25,6 +27,7 @@
 #include <slang/ast/symbols/PortSymbols.h>
 #include <slang/ast/types/Type.h>
 #include <slang/ast/Expression.h>
+#include <slang/diagnostics/Diagnostics.h>
 
 #include <algorithm>
 #include <cctype>
@@ -827,9 +830,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         for (const auto& reset : inputs.sdc->resets) {
             const auto& use = uses[reset.path];
             if (opts.verbose)
-                std::cout << "  SGDC reset " << reset.path << " -value " << reset.high << ": " << use.matches
-                          << " matched FFs\n";
-            if (use.matches && !use.polarity_conflict)
+                std::cout << "  SGDC reset " << reset.path << " -value " << reset.high
+                          << (reset.synchronous ? " -sync" : "") << ": " << use.matches << " matched FFs\n";
+            if (reset.synchronous || (use.matches && !use.polarity_conflict))
                 continue;
             const auto label = "reset '" + reset.path + "'";
             if (std::ranges::any_of(unresolvedTargets, [&](const auto& d) { return d.message.starts_with(label); }))
@@ -840,6 +843,42 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                                             "use it, if a top input or its inverse drives it");
             unresolvedTargets.push_back({reset.line, message});
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << reset.line << ": " << message << "\n";
+        }
+    }
+    if (inputs.sdc && !inputs.sdc->sgdc_case_analysis.empty()) {
+        for (const auto& ca : inputs.sdc->sgdc_case_analysis) {
+            auto lookupSym = [&](const std::string& candidate) -> const slang::ast::ValueSymbol* {
+                slang::Diagnostics ignored;
+                slang::ast::LookupResult found;
+                slang::ast::Lookup::name(compilation.tryParseName(candidate, ignored),
+                                         slang::ast::ASTContext(compilation.getRoot(), slang::ast::LookupLocation::max),
+                                         slang::ast::LookupFlags::AllowUnnamedGenerate, found);
+                if (!found.found)
+                    return nullptr;
+                if (const auto* val = found.found->as_if<slang::ast::ValueSymbol>())
+                    return val;
+                if (const auto* port = found.found->as_if<slang::ast::PortSymbol>())
+                    return port->internalSymbol ? port->internalSymbol->as_if<slang::ast::ValueSymbol>() : nullptr;
+                return nullptr;
+            };
+            const slang::ast::ValueSymbol* sym = lookupSym(ca.path);
+            bool exactScalar = sym && sym->getHierarchicalPath() == ca.path && sym->getType().isIntegral() &&
+                               sym->getType().getBitWidth() == 1;
+            if (!exactScalar) {
+                for (std::string prefix = ca.path; !sym;) {
+                    const auto pos = prefix.find_last_of(".[");
+                    if (pos == std::string::npos || pos == 0)
+                        break;
+                    prefix.resize(pos);
+                    sym = lookupSym(prefix);
+                }
+            }
+            if (!sym) {
+                const auto message =
+                    "set_case_analysis '" + ca.path + "': target signal not found in elaborated design";
+                unresolvedTargets.push_back({ca.line, message});
+                std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << ca.line << ": " << message << "\n";
+            }
         }
     }
     if (opts.extendedChecks) {

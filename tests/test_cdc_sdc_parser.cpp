@@ -331,17 +331,67 @@ TEST_CASE("CDC SdcParser: SGDC reset levels refer to scoped signals", "[cdc][sdc
     auto path = writeTempSdc("current_design top\n"
                              "clock -name top.clk_a -domain A -period 10 -edge {0 5}\n"
                              "reset -name top.por_n -value 0\n"
-                             "reset -value 1 -name \"u_b/clear\"\n");
+                             "reset -value 1 -name \"u_b/clear\" -async\n"
+                             "reset -sync -name u_c/srst_n -value 0\n");
     const auto sdc = SdcParser::parseSgdc(path, "top");
     fs::remove(path);
     REQUIRE(sdc.error.empty());
     CHECK(sdc.warnings.empty());
-    REQUIRE(sdc.resets.size() == 2);
+    REQUIRE(sdc.resets.size() == 3);
     CHECK(sdc.resets[0].path == "top.por_n");
     CHECK_FALSE(sdc.resets[0].high);
+    CHECK_FALSE(sdc.resets[0].synchronous);
     CHECK(sdc.resets[0].line == 3);
     CHECK(sdc.resets[1].path == "top.u_b.clear");
     CHECK(sdc.resets[1].high);
+    CHECK_FALSE(sdc.resets[1].synchronous);
+    CHECK(sdc.resets[2].path == "top.u_c.srst_n");
+    CHECK_FALSE(sdc.resets[2].high);
+    CHECK(sdc.resets[2].synchronous);
+}
+
+TEST_CASE("CDC SdcParser: SGDC reset rejects conflicting sync/async flags", "[cdc][sdc][sgdc]") {
+    for (const std::string& bad : {
+             "reset -name por_n -value 0 -sync -async\n",
+             "reset -name por_n -value 0 -sync -sync\n",
+             "reset -name por_n -value 0 -unknown\n",
+         }) {
+        auto path = writeTempSdc("clock -name clk_a\n" + bad);
+        const auto sdc = SdcParser::parseSgdc(path, "top");
+        fs::remove(path);
+        INFO("SGDC reset: " << bad);
+        CHECK_FALSE(sdc.error.empty());
+    }
+}
+
+TEST_CASE("CDC SdcParser: SGDC set_case_analysis parses and validates targets", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "set_case_analysis -name top.u_cg.en_o -value 1\n"
+                             "set_case_analysis -value 0 -name \"u_sub/mode[0]\"\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.sgdc_case_analysis.size() == 2);
+    CHECK(sdc.sgdc_case_analysis[0].path == "top.u_cg.en_o");
+    CHECK(sdc.sgdc_case_analysis[0].high);
+    CHECK(sdc.sgdc_case_analysis[0].line == 3);
+    CHECK(sdc.sgdc_case_analysis[1].path == "top.u_sub.mode[0]");
+    CHECK_FALSE(sdc.sgdc_case_analysis[1].high);
+
+    for (const std::string& bad : {
+             "set_case_analysis -name u_cg.en_o\n",
+             "set_case_analysis -name u_cg.en_o -value 2\n",
+             "set_case_analysis -name u_cg.* -value 1\n",
+             "set_case_analysis -name top.u_cg.en_o -value 1\nset_case_analysis -name u_cg/en_o -value 0\n",
+         }) {
+        auto badPath = writeTempSdc("clock -name clk_a\n" + bad);
+        const auto badSdc = SdcParser::parseSgdc(badPath, "top");
+        fs::remove(badPath);
+        INFO("SGDC set_case_analysis: " << bad);
+        CHECK_FALSE(badSdc.error.empty());
+    }
 }
 
 TEST_CASE("CDC SdcParser: SGDC quasi_static normalizes paths, globs, and brace lists", "[cdc][sdc][sgdc]") {
@@ -389,14 +439,20 @@ TEST_CASE("CDC SdcParser: SGDC quasi_static rejects invalid or duplicate entries
     }
 }
 
-TEST_CASE("CDC SdcParser: SGDC quasi_static is accepted in connectivity mode", "[cdc][sdc][sgdc]") {
+TEST_CASE("CDC SdcParser: SGDC quasi_static and set_case_analysis are accepted in connectivity mode", "[cdc][sdc][sgdc]") {
     auto path = writeTempSdc("current_design top\n"
                              "clock -name top.clk_a -domain A -period 10\n"
+                             "reset -name top.rst_n -value 0 -sync\n"
+                             "set_case_analysis -name top.u_cg.en_o -value 1\n"
                              "quasi_static -name top.u_cfg.*\n"
                              "require_path -from top.u0.o -to top.r0.i\n");
     const auto sdc = SdcParser::parseSgdc(path, "top", SdcParser::SgdcMode::Connectivity);
     fs::remove(path);
     REQUIRE(sdc.error.empty());
+    REQUIRE(sdc.resets.size() == 1);
+    CHECK(sdc.resets[0].synchronous);
+    REQUIRE(sdc.sgdc_case_analysis.size() == 1);
+    CHECK(sdc.sgdc_case_analysis[0].path == "top.u_cg.en_o");
     REQUIRE(sdc.quasi_statics.size() == 1);
     CHECK(sdc.quasi_statics[0].signal == "top.u_cfg.*");
     REQUIRE(sdc.paths.size() == 1);

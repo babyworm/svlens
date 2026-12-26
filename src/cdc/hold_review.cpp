@@ -3,12 +3,14 @@
 #include "hold_search.h"
 
 #include "sv-cdccheck/sync_verifier.h"
+#include "sv-cdccheck/waiver.h"
 
 #include "slang/ast/ASTContext.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/Lookup.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/ValueSymbol.h"
 #include "slang/ast/types/Type.h"
 #include "slang/diagnostics/Diagnostics.h"
@@ -66,9 +68,74 @@ bool namedLikeReset(std::string name, bool level) {
     return std::regex_search(name, reset) && !(level && std::regex_search(name, low));
 }
 
+// Look up the ValueSymbol and exact bit(s) named by a hierarchical SGDC path,
+// including struct fields (a.b.field) and indexed elements (a.b[0]).
+struct ResolvedSignal {
+    const ValueSymbol* symbol = nullptr;
+    Word bits;
+    bool whole_scalar = false;
+};
+
+const ValueSymbol* lookupValueSymbol(slang::ast::Compilation& compilation, const std::string& candidate) {
+    using namespace slang::ast;
+    slang::Diagnostics ignored;
+    LookupResult name;
+    Lookup::name(compilation.tryParseName(candidate, ignored), ASTContext(compilation.getRoot(), LookupLocation::max),
+                 LookupFlags::AllowUnnamedGenerate, name);
+    if (!name.found)
+        return nullptr;
+    if (const auto* val = name.found->as_if<ValueSymbol>())
+        return val;
+    if (const auto* port = name.found->as_if<PortSymbol>())
+        return port->internalSymbol ? port->internalSymbol->as_if<ValueSymbol>() : nullptr;
+    return nullptr;
+}
+
+ResolvedSignal resolveSignalBits(BitModel& model, slang::ast::Compilation& compilation, const std::string& path) {
+    const ValueSymbol* signal = lookupValueSymbol(compilation, path);
+    for (std::string prefix = path; !signal;) {
+        const auto pos = prefix.find_last_of(".[");
+        if (pos == std::string::npos || pos == 0)
+            break;
+        prefix.resize(pos);
+        signal = lookupValueSymbol(compilation, prefix);
+    }
+    if (!signal)
+        return {};
+    const auto word = model.value(*signal);
+    Word named;
+    for (uint32_t i = 0; i < word.size(); ++i) {
+        const auto bitPath = signal->getHierarchicalPath() + BitModel::selectOf(*signal, i);
+        if (bitPath == path || bitPath.starts_with(path + ".") || bitPath.starts_with(path + "["))
+            named.push_back(word[i]);
+    }
+    const bool wholeScalar = word.size() == 1 && named.size() == 1 && signal->getHierarchicalPath() == path;
+    return {signal, std::move(named), wholeScalar};
+}
+
+// Resolve 1-bit scalar SGDC set_case_analysis targets directly to ValueSymbols
+// so BitModel simplifies clock gates and muxes before hold search runs.
+void collectScalarCaseLevels(slang::ast::Compilation& compilation, const ClockDatabase* db,
+                             BitModel::ScalarLevels& scalarLevels, std::vector<std::string>& modelCaseNames) {
+    if (!db || db->sgdc_case_analysis.empty())
+        return;
+    for (const auto& [path, high] : db->sgdc_case_analysis) {
+        const auto* signal = lookupValueSymbol(compilation, path);
+        if (!signal || signal->getHierarchicalPath() != path)
+            continue;
+        if (!signal->getType().isIntegral() || signal->getType().getBitWidth() != 1)
+            continue;
+        scalarLevels.emplace(signal, high);
+        modelCaseNames.push_back(path + " to " + (high ? "1" : "0"));
+    }
+}
+
 // The resets by the SGDC declarations, or else by the names of the inputs. A declaration can also
 // name what the input drives, such as the port of a child.
-ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const ClockDatabase* db) {
+ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const ClockDatabase* db,
+                    std::vector<HoldQuery::DeclaredReset>* internalResets = nullptr,
+                    std::vector<HoldQuery::CaseAssumption>* extraCases = nullptr,
+                    const BitModel::ScalarLevels* scalarLevels = nullptr) {
     using namespace slang::ast;
     // The asserted level by the width of the declaration, empty if two of one width differ.
     using Declared = std::map<size_t, std::optional<bool>>;
@@ -77,25 +144,29 @@ ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const
     if (db)
         resets.insert(db->sgdc_resets.begin(), db->sgdc_resets.end());
     for (const auto& [path, high] : resets) {
-        slang::Diagnostics ignored;
-        LookupResult name;
-        Lookup::name(compilation.tryParseName(path, ignored), ASTContext(compilation.getRoot(), LookupLocation::max),
-                     LookupFlags::AllowUnnamedGenerate, name);
-        const auto* signal = name.found ? name.found->as_if<ValueSymbol>() : nullptr;
-        const auto word = signal ? model.value(*signal) : Word();
-        Word named; // the bits that the declaration means
-        for (uint32_t i = 0; i < word.size(); ++i)
-            if (const auto bit = signal->getHierarchicalPath() + BitModel::selectOf(*signal, i) + ".";
-                bit.starts_with(path + ".") || bit.starts_with(path + "["))
-                named.push_back(word[i]);
-        for (const Bit x : named) {
-            if (model.graph.node(x).kind != BitGraph::Kind::Input)
+        const auto resolved = resolveSignalBits(model, compilation, path);
+        const bool synchronous =
+            db && db->sgdc_reset_sync.contains(path) ? db->sgdc_reset_sync.at(path) : false;
+        for (const Bit x : resolved.bits) {
+            if (model.graph.node(x).kind == BitGraph::Kind::Input) {
+                const auto& pin = model.graph.leafOf(x);
+                const bool level = high != bool(x & 1);
+                const auto [known, added] = declared[{pin.symbol, pin.bit}].try_emplace(resolved.bits.size(), level);
+                if (!added && known->second != level)
+                    known->second = std::nullopt;
+            } else if (internalResets && !BitGraph::isConstant(x)) {
+                internalResets->push_back({x, high, synchronous, path});
+            }
+        }
+    }
+    if (db && extraCases) {
+        for (const auto& [path, high] : db->sgdc_case_analysis) {
+            const auto resolved = resolveSignalBits(model, compilation, path);
+            if (!resolved.symbol || (scalarLevels && resolved.whole_scalar && scalarLevels->contains(resolved.symbol)))
                 continue;
-            const auto& pin = model.graph.leafOf(x);
-            const bool level = high != bool(x & 1);
-            const auto [known, added] = declared[{pin.symbol, pin.bit}].try_emplace(named.size(), level);
-            if (!added && known->second != level)
-                known->second = std::nullopt;
+            for (const Bit x : resolved.bits)
+                if (!BitGraph::isConstant(x))
+                    extraCases->push_back({x, high, path});
         }
     }
     return [declared](const ValueSymbol& input, uint32_t bit, bool level) {
@@ -117,8 +188,12 @@ constexpr int MaxModels = 16;
 struct Logic {
     slang::ast::Compilation& compilation;
     const ClockDatabase* clock_db;
+    BitModel::ScalarLevels scalar_levels{};
+    std::vector<std::string> model_case_names{};
     std::optional<BitModel> model = std::nullopt;
     ResetPins is_reset = nullptr;
+    std::vector<HoldQuery::DeclaredReset> declared_resets{};
+    std::vector<HoldQuery::CaseAssumption> case_assumptions{};
     HoldInputs inputs{};
 
     // `models` counts those that the questions of one kind had made.
@@ -129,13 +204,21 @@ struct Logic {
                 if (fresh) {
                     if (++models > MaxModels)
                         throw BitGraph::TooLarge();
-                    model.emplace(compilation);
-                    is_reset = resetPins(*model, compilation, clock_db);
+                    if (scalar_levels.empty())
+                        model.emplace(compilation);
+                    else
+                        model.emplace(compilation, scalar_levels);
+                    declared_resets.clear();
+                    case_assumptions.clear();
+                    is_reset = resetPins(*model, compilation, clock_db, &declared_resets, &case_assumptions,
+                                         &scalar_levels);
                 }
                 return question(*model);
             } catch (const std::exception&) { // too large, or a defect here, which must not cost the whole report
                 model.reset();
                 inputs = {};
+                declared_resets.clear();
+                case_assumptions.clear();
                 if (fresh)
                     throw;
             }
@@ -255,6 +338,7 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
 void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
+    collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels, logic.model_case_names);
     int models = 0;
     std::unordered_map<const Block*, const FFNode*> nodes; // any flop of the block, for its clock
     for (const auto& ff : ff_nodes_)
@@ -297,12 +381,23 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return clock_db_ && from && to &&
                (clock_db_->sameGateOrigin(*from, *to) || !clock_db_->isAsynchronous(from->domain, to->domain));
     };
+    if (clock_db_ && !clock_db_->sgdc_quasi_statics.empty()) {
+        query.is_quasi_static = [patterns = clock_db_->sgdc_quasi_statics](const ValueSymbol& sym, uint32_t) {
+            const auto path = sym.getHierarchicalPath();
+            return std::ranges::any_of(patterns, [&](const std::string& p) {
+                return WaiverManager::matchPattern(p, path);
+            });
+        };
+    }
+    query.model_case_names = logic.model_case_names;
     auto search = [&](const FFNode& source, const FFNode& dest) {
         HoldResult result;
         try {
             return logic.ask(models, [&](BitModel& model) {
                 query.payload = registerBits(model, source);
                 query.capture = registerBits(model, dest);
+                query.declared_resets = logic.declared_resets;
+                query.case_assumptions = logic.case_assumptions;
                 for (const auto* ff : {&source, &dest})
                     if ((ff == &source ? query.payload : query.capture).empty()) {
                         result.check.reason = ff->hier_path + " cannot be modelled: it is too wide, or not a flop.";

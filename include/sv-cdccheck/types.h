@@ -647,7 +647,10 @@ struct ClockDatabase {
     // Explicit active levels and their unambiguous direct or inverted aliases.
     // A declaration alone is not evidence of reset use or safe release.
     std::unordered_map<std::string, bool> sgdc_resets;
+    std::unordered_map<std::string, bool> sgdc_reset_sync;
     std::unordered_map<std::string, SignalLevel> sgdc_reset_pins;
+    std::map<std::string, bool> sgdc_case_analysis;
+    std::vector<std::string> sgdc_quasi_statics;
     const SignalLevel* declaredReset(const FFNode& ff) const {
         const auto it = sgdc_reset_pins.find(ff.async_guard.path);
         return it != sgdc_reset_pins.end() && it->second.high == ff.async_guard.high ? &it->second : nullptr;

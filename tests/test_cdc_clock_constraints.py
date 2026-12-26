@@ -255,6 +255,135 @@ endmodule"""
             self.assertEqual(by_src['top.u_reg.val_b']['declaration']['id'], 'SGDC-QUASI-STATIC-4')
             self.assertEqual(doc['unused_declarations'], [])
 
+    def test_sgdc_internal_reset_and_case_analysis_enable_hold_proof_with_assumptions(self):
+        # A handshake transfer whose reset comes from an internal reset controller
+        # and whose receiver clock passes through a latched clock gate enabled by
+        # a power-up FSM. Declaring the internal reset and post-reset clock gate
+        # enable in SGDC lets hold_search prove mux_sync and record the assumptions.
+        rtl = """
+module icg(input logic clk_i, en_i, output logic clk_o);
+  logic en_latch;
+  always_latch if (!clk_i) en_latch <= en_i;
+  assign clk_o = clk_i & en_latch;
+endmodule
+module top(input logic clk_a, clk_b, boot_i, send, d, output logic data_b);
+  logic [15:0] pwr_cnt;
+  logic int_rst_n, cg_en;
+  always_ff @(posedge clk_a) begin
+    pwr_cnt <= pwr_cnt + 16'd1;
+    int_rst_n <= boot_i & (pwr_cnt == 16'hffff);
+    cg_en <= (pwr_cnt == 16'hffff);
+  end
+  logic clk_b_gated;
+  icg u_cg(.clk_i(clk_b), .en_i(cg_en), .clk_o(clk_b_gated));
+
+  logic req, ack, a1, a2, b1, b2, data_a;
+  wire ready = req == a2;
+  always_ff @(posedge clk_a or negedge int_rst_n)
+    if (!int_rst_n) begin req <= 0; data_a <= 0; a1 <= 0; a2 <= 0; end
+    else begin
+      a1 <= ack; a2 <= a1;
+      if (send && ready) begin req <= ~req; data_a <= d; end
+    end
+  always_ff @(posedge clk_b_gated or negedge int_rst_n)
+    if (!int_rst_n) begin ack <= 0; data_b <= 0; b1 <= 0; b2 <= 0; end
+    else begin
+      b1 <= req; b2 <= b1; ack <= b2;
+      if (b2 != ack) data_b <= data_a;
+    end
+endmodule"""
+        base_sgdc = "current_design top\nclock -name clk_a -domain A -period 10\nclock -name clk_b -domain B -period 13\n"
+        # Without SGDC reset/case assumptions, the power-up counter blocks hold proof.
+        base = self.run_case(rtl, base_sgdc, sgdc=True, extended=False)
+        row_base, = [c for c in base['crossings'] if c['source'] == 'top.data_a' and c['dest'] == 'top.data_b']
+        self.assertEqual(row_base['hold_check']['status'], 'unproven')
+
+        # With SGDC internal reset + set_case_analysis on the clock gate enable,
+        # hold_search proves the handshake and records both assumptions explicitly.
+        full_sgdc = (base_sgdc
+                     + "reset -name top.int_rst_n -value 0 -async\n"
+                     + "set_case_analysis -name u_cg/en_i -value 1\n")
+        proved = self.run_case(rtl, full_sgdc, sgdc=True, extended=False)
+        row, = [c for c in proved['crossings'] if c['source'] == 'top.data_a' and c['dest'] == 'top.data_b']
+        self.assertEqual((row['category'], row['sync_type'], row['hold_check']['status']),
+                         ('INFO', 'mux_sync', 'proven'))
+        assumptions = "\n".join(row['hold_check']['assumptions'])
+        self.assertIn('SGDC reset top.int_rst_n', assumptions)
+        self.assertIn('SGDC set_case_analysis fixes top.u_cg.en_i to 1', assumptions)
+        self.assertEqual(proved['clock_case_analysis'], {'top.u_cg.en_i': 1})
+
+        # Also check synchronous internal reset (-sync): no async-guard warning.
+        sync_rtl = rtl.replace('or negedge int_rst_n', '')
+        sync_sgdc = (base_sgdc
+                     + "reset -name top.int_rst_n -value 0 -sync\n"
+                     + "set_case_analysis -name u_cg/en_i -value 1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'top.sv').write_text(sync_rtl)
+            Path(tmp, 'c.sgdc').write_text(sync_sgdc)
+            proc = subprocess.run(
+                [BIN, 'cdc', '--top', 'top', 'top.sv', '-o', 'out', '--format', 'json', '--sgdc', 'c.sgdc'],
+                text=True, capture_output=True, cwd=tmp, check=False)
+            self.assertNotIn('no matching asynchronous reset guard', proc.stderr)
+            doc = json.loads(Path(tmp, 'out/cdc_report.json').read_text())
+            srow, = [c for c in doc['crossings'] if c['source'] == 'top.data_a' and c['dest'] == 'top.data_b']
+            self.assertEqual((srow['category'], srow['sync_type'], srow['hold_check']['status']),
+                             ('INFO', 'mux_sync', 'proven'))
+            self.assertIn('SGDC synchronous reset top.int_rst_n', "\n".join(srow['hold_check']['assumptions']))
+
+        # Unresolved set_case_analysis warns and adds Setup_port under --extended-checks.
+        bad_ca = self.run_case(rtl, base_sgdc + "set_case_analysis -name u_cg.missing_en -value 1\n",
+                               sgdc=True, extended=True)
+        self.assertTrue(any(c['rule'] == 'Setup_port' and 'missing_en' in c['rationale']
+                            for c in bad_ca['crossings']))
+
+    def test_sgdc_quasi_static_resolves_auxiliary_dependency_without_self_proof(self):
+        # Handshake payload_a -> data_b is protected, but the sender FSM also
+        # reads an unsynchronized CSR (u_reg.en_mask_q) from domain B. Declaring
+        # u_reg.* quasi_static clears the auxiliary dependency for payload_a -> data_b
+        # (with explicit assumption) while never claiming proven for u_reg.en_mask_q itself.
+        rtl = """
+module csr(input logic clk_b, rst_n, we, wdata, output logic en_mask_q);
+  always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) en_mask_q <= 0;
+    else if (we) en_mask_q <= wdata;
+endmodule
+module top(input logic clk_a, clk_b, rst_n, we, wdata, trig, d, output logic data_b);
+  logic en_mask_q;
+  csr u_reg(clk_b, rst_n, we, wdata, en_mask_q);
+  logic req, ack, a1, a2, b1, b2, payload_a;
+  wire ready = req == a2;
+  always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin req <= 0; payload_a <= 0; a1 <= 0; a2 <= 0; end
+    else begin
+      a1 <= ack; a2 <= a1;
+      if (trig && en_mask_q && ready) begin req <= ~req; payload_a <= d; end
+    end
+  always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) begin ack <= 0; data_b <= 0; b1 <= 0; b2 <= 0; end
+    else begin
+      b1 <= req; b2 <= b1; ack <= b2;
+      if (b2 != ack) data_b <= payload_a;
+    end
+endmodule"""
+        clocks = ("current_design top\nclock -name clk_a -domain A -period 10\n"
+                  "clock -name clk_b -domain B -period 13\nreset -name rst_n -value 0 -async\n")
+        without = self.run_case(rtl, clocks, sgdc=True, extended=False)
+        p_without, = [c for c in without['crossings'] if c['source'] == 'top.payload_a' and c['dest'] == 'top.data_b']
+        self.assertEqual(p_without['hold_check']['status'], 'unproven')
+
+        with_qs = self.run_case(rtl, clocks + "quasi_static -name u_reg.*\n", sgdc=True, extended=False)
+        p_with, = [c for c in with_qs['crossings'] if c['source'] == 'top.payload_a' and c['dest'] == 'top.data_b']
+        self.assertEqual((p_with['category'], p_with['sync_type'], p_with['hold_check']['status']),
+                         ('INFO', 'mux_sync', 'proven'))
+        self.assertIn('SGDC quasi_static u_reg.en_mask_q', "\n".join(p_with['hold_check']['assumptions']))
+        # The CSR crossing itself must downgrade via declaration, never via hold_check: proven.
+        csr_rows = [c for c in with_qs['crossings'] if c['source'] == 'top.u_reg.en_mask_q' and c['rule'] == 'Ac_cdc01']
+        self.assertTrue(csr_rows)
+        for crow in csr_rows:
+            self.assertEqual(crow['category'], 'INFO')
+            self.assertEqual(crow['declaration']['kind'], 'quasi-static')
+            self.assertNotEqual((crow.get('hold_check') or {}).get('status'), 'proven')
+
     def test_indexed_clock_exceptions_apply_to_exact_lanes(self):
         rtl = TWO.replace('clk_a, aclk, d', '[1:0] clk, input logic d').replace(
             'logic s;', 'logic s; wire clk_a=clk[0], aclk=clk[1];')

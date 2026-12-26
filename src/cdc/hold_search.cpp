@@ -54,7 +54,42 @@ class Search {
 public:
     Search(BitModel& model, const HoldQuery& query, HoldInputs& inputs)
         : model_(model), g_(model.graph), query_(query), inputs_(inputs),
-          effort_{query.effort, query.effort < MaxHoldEffort} {}
+          effort_{query.effort, query.effort < MaxHoldEffort} {
+        auto isEndpoint = [&](Bit bit) {
+            const Bit base = bit & ~Bit(1);
+            return contains(query_.payload, base) || contains(query_.capture, base);
+        };
+        for (size_t i = 0; i < query_.declared_resets.size(); ++i) {
+            const auto& r = query_.declared_resets[i];
+            if (BitGraph::isConstant(r.bit) || isInput(r.bit) || isEndpoint(r.bit))
+                continue;
+            const uint32_t node = r.bit >> 1;
+            const bool activeVal = r.active_high != bool(r.bit & 1);
+            if (!internal_reset_active_.contains(node)) {
+                internal_reset_active_.emplace(node, activeVal);
+                internal_reset_inactive_.emplace(node, !activeVal);
+                internal_reset_index_.emplace(node, i);
+            }
+        }
+        std::unordered_set<uint32_t> conflictedCases;
+        for (size_t i = 0; i < query_.case_assumptions.size(); ++i) {
+            const auto& c = query_.case_assumptions[i];
+            if (BitGraph::isConstant(c.bit) || isEndpoint(c.bit))
+                continue;
+            const uint32_t node = c.bit >> 1;
+            const bool val = c.high != bool(c.bit & 1);
+            const auto [it, added] = case_nodes_.try_emplace(node, val);
+            if (added) {
+                case_node_index_.emplace(node, i);
+            } else if (it->second != val) {
+                conflictedCases.insert(node);
+            }
+        }
+        for (const uint32_t node : conflictedCases) {
+            case_nodes_.erase(node);
+            case_node_index_.erase(node);
+        }
+    }
 
     // Rebuild the register, clock and reset assumptions on a retry. All
     // attempts draw on the same work budget.
@@ -437,8 +472,30 @@ private:
     const Word& leavesOf(Bit root) { return faninOf(root).leaves; }
 
     std::vector<Bit> registersOf(Bit root) {
-        auto out = leavesOf(root);
-        std::erase_if(out, [&](Bit x) { return !isRegister(x); });
+        if (internal_reset_inactive_.empty() && case_nodes_.empty()) {
+            auto out = leavesOf(root);
+            std::erase_if(out, [&](Bit x) { return !isRegister(x); });
+            return out;
+        }
+        std::vector<Bit> out;
+        std::vector<uint32_t> todo{root >> 1};
+        std::unordered_set<uint32_t> seen{root >> 1};
+        for (size_t i = 0; i < todo.size(); ++i) {
+            const uint32_t node = todo[i];
+            effort_.spend(1);
+            if (internal_reset_inactive_.contains(node) || case_nodes_.contains(node))
+                continue;
+            const auto& n = g_.node(node << 1);
+            if (n.kind == BitGraph::Kind::Register) {
+                out.push_back(node << 1);
+                continue;
+            }
+            if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                continue;
+            for (const Bit x : {n.a, n.b, n.c})
+                if (seen.insert(x >> 1).second)
+                    todo.push_back(x >> 1);
+        }
         return out;
     }
 
@@ -993,6 +1050,9 @@ private:
         forced_off_.clear();
         running_.clear();
         by_name_.clear();
+        running_nodes_ = case_nodes_;
+        used_internal_resets_.clear();
+        used_case_nodes_.clear();
         const auto selected = std::exchange(selects_, {});
         late_.clear();
         settled_.clear();
@@ -1006,11 +1066,56 @@ private:
         std::ranges::copy_if(other_controls_, std::back_inserter(controls),
                              [&](Bit control) { return !contains(controls, control); });
 
+        Held held = case_nodes_;
+        Held combinedActive = case_nodes_, combinedInactive = case_nodes_;
+        for (const auto& [node, val] : internal_reset_active_)
+            combinedActive.try_emplace(node, val);
+        for (const auto& [node, val] : internal_reset_inactive_)
+            combinedInactive.try_emplace(node, val);
+
+        auto recordAssumedInCone = [&](Bit root) {
+            if (internal_reset_inactive_.empty() && case_nodes_.empty())
+                return;
+            std::vector<uint32_t> todo{root >> 1};
+            std::unordered_set<uint32_t> seen{root >> 1};
+            for (size_t i = 0; i < todo.size(); ++i) {
+                const uint32_t node = todo[i];
+                effort_.spend(1);
+                bool cut = false;
+                if (const auto it = internal_reset_index_.find(node); it != internal_reset_index_.end()) {
+                    used_internal_resets_.insert(it->second);
+                    held[node] = internal_reset_active_.at(node);
+                    running_nodes_[node] = internal_reset_inactive_.at(node);
+                    cut = true;
+                }
+                if (const auto it = case_node_index_.find(node); it != case_node_index_.end()) {
+                    used_case_nodes_.insert(it->second);
+                    cut = true;
+                }
+                if (cut)
+                    continue;
+                const auto& n = g_.node(node << 1);
+                if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                    continue;
+                for (const Bit x : {n.a, n.b, n.c})
+                    if (seen.insert(x >> 1).second)
+                        todo.push_back(x >> 1);
+            }
+        };
+
         // By input: whether it can assert a control when it is low, and when it is high.
         std::map<Bit, std::array<bool, 2>> asserts;
-        std::vector<Fn> functions;
+        std::vector<Fn> functions(controls.size(), None);
         for (size_t i = 0; i < controls.size(); ++i) {
-            const Fn f = functions.emplace_back(resetFunction(controls[i]));
+            if ((!internal_reset_inactive_.empty() || !case_nodes_.empty()) &&
+                constantOf(controls[i], combinedInactive, {}) == false) {
+                forced_off_.insert(controls[i]);
+                if (constantOf(controls[i], combinedActive, {}) == true)
+                    held[controls[i] >> 1] = !(controls[i] & 1);
+                recordAssumedInCone(controls[i]);
+                continue;
+            }
+            const Fn f = functions[i] = resetFunction(controls[i]);
             for (const auto level : resets_.support(f)) {
                 const Bit leaf = reset_leaves_[level];
                 if (!isInput(leaf) || (i >= own && (!isNamed(leaf) || asserts.contains(leaf))))
@@ -1031,7 +1136,6 @@ private:
         }
         // While the design is in reset, all of its resets are active, and so are the controls that
         // they assert. A pin that blocks resets keeps one level for good.
-        Held held;
         auto add = [&](const std::vector<Bit>& pins, bool block = false) {
             for (const Bit x : pins) {
                 running_[x] = asserts[x][block];
@@ -1044,6 +1148,8 @@ private:
                 on.push_back(it != running_.end() ? Fn(held.at(leaf >> 1)) : None);
             }
             for (size_t i = 0; i < controls.size(); ++i) {
+                if (functions[i] == None)
+                    continue;
                 if (resets_.compose(functions[i], idle) == False)
                     forced_off_.insert(controls[i]);
                 if (resets_.compose(functions[i], on) == True)
@@ -1107,14 +1213,23 @@ private:
                     by_name_.insert(x);
                 }
         }
+        if (!internal_reset_inactive_.empty() || !case_nodes_.empty()) {
+            for (const auto* word : {&payload_, &capture_, &view_})
+                for (const Bit bit : *word) {
+                    recordAssumedInCone(model_.ungated(bit));
+                    recordAssumedInCone(model_.clocking(bit).gate);
+                }
+        }
         if (open_gate_) {
             const Bit pin = open_gate_->pin;
             if (isFixed(pin) || isClock(pin) || asserts.contains(pin))
                 throw GiveUp{NoTrace, true};
             running_[pin] = held[pin >> 1] = true;
         }
-        if (std::ranges::all_of(running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; }))
-            held.clear(); // only test pins, which define no start
+        const bool hasInputReset = !std::ranges::all_of(
+            running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; });
+        if (!hasInputReset && used_internal_resets_.empty())
+            held.clear(); // only test pins or mode assumptions, which define no reset phase
         if (held != held_in_reset_ || selects_ != selected) {
             held_in_reset_ = std::move(held);
             starts_ = {};
@@ -1302,6 +1417,19 @@ private:
             if (const auto& names = chosen_[i]; !names.empty())
                 out.push_back(list(names) + (i < 2 ? " start" : " stay") + (names.size() == 1 ? "s" : "") + " at " +
                               std::to_string(i % 2) + ".");
+        for (const size_t idx : used_internal_resets_) {
+            const auto& r = query_.declared_resets[idx];
+            out.push_back(std::string("SGDC ") + (r.synchronous ? "synchronous " : "") + "reset " + r.name +
+                          " is active during reset and stays inactive after the start.");
+        }
+        for (const auto& name : query_.model_case_names)
+            out.push_back("SGDC set_case_analysis fixes " + name + ".");
+        for (const size_t idx : used_case_nodes_) {
+            const auto& c = query_.case_assumptions[idx];
+            out.push_back("SGDC set_case_analysis fixes " + c.name + " to " + (c.high ? "1" : "0") + ".");
+        }
+        for (const auto& name : quasi_static_assumed_)
+            out.push_back("SGDC quasi_static " + name + " is assumed not to change during transfers.");
         return out;
     }
 
@@ -1394,7 +1522,11 @@ private:
             const auto n = g_.node(x);
             bool own = false;
             Fn out = False;
-            if (BitGraph::isLeaf(n)) {
+            if (const auto it = running_nodes_.find(x >> 1); it != running_nodes_.end()) {
+                out = Fn(it->second);
+                if (const auto ci = case_node_index_.find(x >> 1); ci != case_node_index_.end())
+                    used_case_nodes_.insert(ci->second);
+            } else if (BitGraph::isLeaf(n)) {
                 out = leafValue(x & ~Bit(1), view, own);
             } else if (n.kind != BitGraph::Kind::Constant) {
                 const auto height = stack.size();
@@ -4433,6 +4565,16 @@ private:
     bool allHeld(size_t first, HoldCheck* report = nullptr) {
         for (size_t i = first; i < transfers_.size(); ++i) {
             const auto transfer = transfers_[i]; // decide can append more transfers
+            if (i > 0 && query_.is_quasi_static && !transfer.payload.empty() &&
+                std::ranges::all_of(transfer.payload, [&](Bit bit) {
+                    if (!isRegister(bit))
+                        return false;
+                    const auto& leaf = g_.leafOf(bit);
+                    return leaf.symbol && query_.is_quasi_static(*leaf.symbol, leaf.bit);
+                })) {
+                addName(quasi_static_assumed_, nameOf(transfer.payload));
+                continue;
+            }
             bool changed = false;
             try {
                 const auto outcome = decide(transfer);
@@ -5308,6 +5450,15 @@ private:
     std::vector<Bit> other_controls_; // of registers that are read and not tracked, by a reset with a name
     bool again_ = false;              // one has been added
     Held held_in_reset_;
+    Held internal_reset_active_;
+    Held internal_reset_inactive_;
+    std::unordered_map<uint32_t, size_t> internal_reset_index_;
+    Held case_nodes_;
+    std::unordered_map<uint32_t, size_t> case_node_index_;
+    Held running_nodes_;
+    std::set<size_t> used_internal_resets_;
+    std::set<size_t> used_case_nodes_;
+    std::vector<std::string> quasi_static_assumed_;
     Settled starts_;
     Word dependent_bits_;
     std::optional<Fanout> fanout_;

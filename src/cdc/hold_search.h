@@ -38,6 +38,24 @@ struct HoldQuery {
     std::function<bool(const Block&, const Block&)> same_clock;
     /// Whether the declared timing permits a gate to pass every edge of its source.
     std::function<bool(const Block&, const Block&)> may_open_gate;
+    /// SGDC-declared internal reset bits (active during reset, inactive while running).
+    struct DeclaredReset {
+        Bit bit = 0;
+        bool active_high = false;
+        bool synchronous = false;
+        std::string name;
+    };
+    /// SGDC set_case_analysis bits not already bound at scalar ValueSymbol granularity in BitModel.
+    struct CaseAssumption {
+        Bit bit = 0;
+        bool high = false;
+        std::string name;
+    };
+    std::vector<DeclaredReset> declared_resets;
+    std::vector<CaseAssumption> case_assumptions;
+    std::vector<std::string> model_case_names;
+    /// Whether a register bit is declared quasi_static in SGDC (used only for auxiliary dependencies).
+    std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_quasi_static;
     bool collect_waveform = false;
     bool classify_direct = false; // only for structural findings without a claimed hold
 };

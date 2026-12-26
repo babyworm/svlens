@@ -1973,7 +1973,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         std::vector<std::string> pending;
         for (const auto& reset : sdc_->resets) {
             clock_db_.sgdc_resets.emplace(reset.path, reset.high);
-            if (!clock_db_.ambiguous_reset_routes.contains(reset.path)) {
+            clock_db_.sgdc_reset_sync.emplace(reset.path, reset.synchronous);
+            if (!reset.synchronous && !clock_db_.ambiguous_reset_routes.contains(reset.path)) {
                 clock_db_.sgdc_reset_pins.emplace(reset.path, SignalLevel{reset.path, reset.high});
                 pending.push_back(reset.path);
             }
@@ -1997,6 +1998,14 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             follow(clock_db_.directed_aliases, false);
             follow(clock_db_.reset_inversions, true);
         }
+    }
+    if (sdc_) {
+        for (const auto& c : sdc_->sgdc_case_analysis) {
+            clock_db_.sgdc_case_analysis.emplace(c.path, c.high);
+            clock_db_.clock_case_analysis.emplace(c.path, c.high);
+        }
+        for (const auto& qs : sdc_->quasi_statics)
+            clock_db_.sgdc_quasi_statics.push_back(qs.signal);
     }
 }
 

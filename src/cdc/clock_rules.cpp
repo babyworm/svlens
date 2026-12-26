@@ -1448,6 +1448,9 @@ clock_detail::ClockAliases clock_detail::clockAliases(
     db.clock_case_analysis.clear();
     if (sdc && !sdc->case_analysis.empty())
         checks.bindMode(db, *sdc, diagnostics);
+    if (sdc)
+        for (const auto& c : sdc->sgdc_case_analysis)
+            db.clock_case_analysis.emplace(c.path, c.high);
     checks.fold();
     for (const auto& name : checks.simplified) {
         const auto* driver = checks.driver(name);

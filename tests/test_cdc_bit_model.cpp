@@ -431,6 +431,60 @@ TEST_CASE("Payload hold: equivalent split searches leave room for a different up
     CHECK(check.fanout_check->trace.back().find("payload[15]") != std::string::npos);
 }
 
+TEST_CASE("Payload hold: repeated startup searches leave room for a distinct release", "[cdc][bit_model]") {
+    // Only bit 15 needs two sender reset edges to block the extra write.
+    const Design design(R"(
+        module top(input logic clk_a, clk_b, rst_n, send, aux, input logic [15:0] d, output logic [15:0] data_b);
+            logic req_a, r1, r2, ack_b, a1, a2, seen;
+            logic [15:0] data_a, warm = 16'h7fff, ready = 0;
+            logic warm_b = 0, ready_b = 0;
+
+            always_ff @(posedge clk_a) begin
+                warm <= '1;
+                if (!rst_n) ready <= warm;
+            end
+            always_ff @(posedge clk_b) begin
+                warm_b <= 1;
+                if (!rst_n) ready_b <= warm_b;
+            end
+            always_ff @(posedge clk_a or negedge rst_n)
+                if (!rst_n) {a2, a1, req_a, data_a} <= '0;
+                else begin
+                    {a2, a1} <= {a1, ack_b};
+                    if (!req_a && !a2 && send) begin
+                        req_a <= 1;
+                        data_a <= d;
+                    end else if (a2) req_a <= 0;
+                    for (int i = 0; i < 16; ++i)
+                        if (aux && a2 && !ready[i]) data_a[i] <= d[i];
+                end
+            always_ff @(posedge clk_b or negedge rst_n)
+                if (!rst_n) {seen, r2, ack_b, r1, data_b} <= '0;
+                else begin
+                    {seen, r2, ack_b, r1} <= {r2, r1, r1, req_a};
+                    if (r2 && (!seen || !ready_b)) data_b <= data_a;
+                end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["data_a"]);
+    query.capture = model.value(design["data_b"]);
+    query.is_reset = [](const ValueSymbol& pin, uint32_t, bool high) { return pin.name == "rst_n" && !high; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    query.effort = 1u << 19;
+    const auto check = searchHold(model, query, inputs).check;
+    INFO(check.reason);
+    CHECK_FALSE(check.step_limit);
+    REQUIRE(check.status == HoldCheck::Status::Conditional);
+    REQUIRE(check.initial_state_reachability);
+    CHECK(check.initial_state_reachability->reset_edges.size() == 2);
+    REQUIRE(check.trace.size() == 7);
+    CHECK(check.trace.back().find("data_a[15]") != std::string::npos);
+}
+
 TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, clear, en, input logic [511:0] data);

@@ -2679,8 +2679,8 @@ private:
         }
 
         // Local BDD ids alone cannot identify a lane across two searches.
-        // Compare their complete definitions as well as the four transition
-        // vectors, bad capture and release states. Pin names may differ.
+        // Compare their complete definitions, transition vectors (two for
+        // ordinary sampling, four for a split), bad capture and release states.
         struct Lane {
             std::vector<std::array<Fn, 3>> nodes;
             std::vector<std::vector<Fn>> transitions, starts;
@@ -2720,7 +2720,7 @@ private:
             if (search.early_reset_ && !split_pair && boots.size() == 1)
                 return false;
             std::optional<Lane> lane;
-            if (split_pair && search.word_.size() > 1 && bdd.size() <= MaxGarbage) {
+            if ((split_pair || search.early_reset_) && search.word_.size() > 1 && bdd.size() <= MaxGarbage) {
                 search.effort_.spend(bdd.size());
                 lane.emplace();
                 lane->target = bad;

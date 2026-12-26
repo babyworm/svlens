@@ -332,7 +332,9 @@ TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit
     CHECK(direct.check.reason.find("at every b edge") != std::string::npos);
 
     query.capture = model.value(design["conditional"]);
-    query.effort = 15000;
+    // No other logic reuses the parity inputs. A second walk to
+    // order their BDD levels would exhaust this budget.
+    query.effort = 12500;
     const auto conditional = searchHold(model, query, inputs);
     CHECK_FALSE(conditional.no_condition);
     CHECK(conditional.check.status == HoldCheck::Status::Violated);
@@ -476,6 +478,8 @@ TEST_CASE("Payload hold: parity must not separate the bits of a wide decoder", "
         check("(^addr) && (addr == mask)", guarded);
         // Here the reduction already pairs the words bit by bit.
         check("(^(addr & mask)) && (addr == 16'd36)", guarded);
+        check("(^(addr ^ mask)) && (addr == 16'd36) && (&(addr | mask))", guarded);
+        check("(^(addr ^ mask)) && (addr == 16'd36) && (&(addr | (mask & {16{aux[0]}})))", guarded);
         // Ordering aux must not split the address from a registered mask.
         check("(&(addr[7:0] | mask_q)) && ((^aux) && (&(aux | allow))) && (^addr[7:0])", guarded);
         check("(&(addr[7:0] | (mask_q & {8{valid_q}}))) && ((^aux) && (&(aux | allow))) && (^addr[7:0])", guarded);

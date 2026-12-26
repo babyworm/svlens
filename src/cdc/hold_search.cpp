@@ -361,15 +361,30 @@ private:
     const std::vector<uint32_t>& coneOf(std::span<const Bit> roots) { return coneOf(roots, effort_); }
     const std::vector<uint32_t>& coneOf(Bit root) { return coneOf({&root, 1}); }
 
-    const Word& leavesOf(Bit root) {
+    struct Fanin {
+        Word leaves;
+        bool orderInputs = false;
+    };
+    const Fanin& faninOf(Bit root) {
         if (const auto it = leaves_.find(root >> 1); it != leaves_.end())
             return it->second;
-        Word leaves;
-        for (const auto n : coneOf(root))
-            if (BitGraph::isLeaf(g_.node(n << 1)))
-                leaves.push_back(n << 1);
-        return leaves_.emplace(root >> 1, std::move(leaves)).first->second;
+        Fanin fanin;
+        // A tree needs one more leaf per binary gate, two per mux.
+        // With no repeated operand a parity check cannot also feed a decoder.
+        size_t terms = 1, xors = 0;
+        for (const auto id : coneOf(root)) {
+            const auto& n = g_.node(id << 1);
+            if (BitGraph::isLeaf(n))
+                fanin.leaves.push_back(id << 1);
+            else if (n.kind != BitGraph::Kind::Constant) {
+                terms += n.kind == BitGraph::Kind::Mux ? 2 : 1;
+                xors += n.kind == BitGraph::Kind::Xor;
+            }
+        }
+        fanin.orderInputs = fanin.leaves.size() >= 16 && xors >= 2 && terms > fanin.leaves.size();
+        return leaves_.emplace(root >> 1, std::move(fanin)).first->second;
     }
+    const Word& leavesOf(Bit root) { return faninOf(root).leaves; }
 
     std::vector<Bit> registersOf(Bit root) {
         auto out = leavesOf(root);
@@ -1356,7 +1371,7 @@ private:
     // bus at once can separate the pairs of a comparison. Prefer the
     // order of their uses outside the reduction.
     void orderInputs(Bit root, View& view) {
-        if (isInput(root) || leavesOf(root).size() < 16)
+        if (isInput(root) || !faninOf(root).orderInputs)
             return;
         const auto& shared = shared_[view.clock];
         std::unordered_set<Bit> seen[2];
@@ -1395,8 +1410,18 @@ private:
             // Logic inside a reduction like ^(a & b) can also pair words.
             if (parity && n.kind != BitGraph::Kind::Xor)
                 return;
-            const bool reduction = n.kind == BitGraph::Kind::Xor && (g_.node(n.a).kind == BitGraph::Kind::Xor ||
-                                                                     g_.node(n.b).kind == BitGraph::Kind::Xor);
+            bool reduction = false;
+            if (n.kind == BitGraph::Kind::Xor) {
+                const auto& a = g_.node(n.a);
+                const auto& b = g_.node(n.b);
+                const bool left = a.kind == n.kind, right = b.kind == n.kind;
+                // A reduction of pairwise XORs, ^(a ^ b), can already
+                // interleave two buses before either is decoded.
+                auto pair = [&](const auto& x) { return isInput(x.a) && isInput(x.b); };
+                if (left && right && (pair(a) || pair(b)))
+                    return;
+                reduction = left || right;
+            }
             for (Bit operand : {n.c, n.b, n.a})
                 todo.emplace_back(operand, parity || reduction);
         }
@@ -3668,7 +3693,7 @@ private:
 
     std::vector<uint32_t> cone_;
     slang::flat_hash_map<uint32_t, uint32_t> place_;
-    std::unordered_map<uint32_t, std::vector<Bit>> leaves_;
+    std::unordered_map<uint32_t, Fanin> leaves_;
     std::unordered_map<Bit, Sources> sources_;
     std::unordered_map<Bit, std::optional<Word>> pins_;
     std::unordered_map<const Word*, Bit> alike_;   // by what an Opaque leaf reads, the first such leaf

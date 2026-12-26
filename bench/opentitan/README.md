@@ -386,3 +386,26 @@ Additional checks isolate one edge in [USB](hold_usb/README.md),
 They cover specific data routes and leave later state, clocks and
 asynchronous reset effects separate. Each case directory documents its
 input hashes, assumptions, controls and reproduction steps.
+
+### Replay unresolved holds in the containing IP
+
+With the same filelist, run each supported IP once and keep the complete
+population, including crossings between IPs, in `ip.csv`.
+
+```bash
+python3 -B bench/opentitan/hold_ip.py after/cdc_report.json \
+    --binary build/svlens --output build/earlgrey-hold/ip
+```
+
+The replay requires both hierarchical names and RTL driver locations to
+match. Use the same working directory for both runs. It uses module defaults,
+free input ports and no SoC declarations or timing constraints. An explicit
+top-level parameter assignment is flagged as `overrides_unchecked`.
+Local results leave the SoC verdict unchanged. Check any witness against
+the parent connections and discharge reset and clock assumptions before
+applying a proof to the full chip.
+
+For pwrmgr, [accepted bus writes](hold_cases/README.md#check-the-original-register-bus)
+exercise both sides of the request. The [power-up cause proof](hold_cause/README.md)
+checks both bits of a separate return path under arbitrary clock ordering.
+These focused checks are separate from the endpoint sample above.

@@ -350,6 +350,15 @@ void CrossingDetector::analyze() {
             report.category = ViolationCategory::Violation;
             report.id = "VIOLATION-" + std::to_string(++violation_counter_);
             report.rule = "Ac_cdc01";
+            const auto& paths = clock_db_.phase_paths;
+            auto src = paths.find(edge.source->clock_path);
+            auto dst = paths.find(edge.dest->clock_path);
+            if (src != paths.end() && dst != paths.end() && src->second.root == dst->second.root &&
+                (!src->second.selector.empty() || !dst->second.selector.empty()) &&
+                !clock_db_.isSdcDeclaredRelationship(report.source_domain, report.dest_domain)) {
+                report.dynamic_phase = std::make_shared<CrossingReport::DynamicPhase>(
+                    src->second.root, !src->second.selector.empty(), !dst->second.selector.empty());
+            }
             if (edge.dest->width > 1) {
                 report.recommendation =
                     "[Ac_cdc01] Review the clock relationship and use a coherent multi-bit CDC scheme "

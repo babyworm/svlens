@@ -43,7 +43,9 @@ ClockAliases clockAliases(slang::ast::Compilation& compilation, ClockDatabase& d
                           const std::unordered_set<std::string>& safeMuxCells,
                           const std::unordered_set<std::string>& events,
                           const std::unordered_set<std::string>& plainEvents,
-                          const std::unordered_map<std::string, std::string>& gates, const SdcConstraints* sdc,
+                          const std::unordered_map<std::string, std::string>& gates,
+                          const std::unordered_set<std::string>& clockPins,
+                          const std::unordered_set<std::string>& ambiguous, const SdcConstraints* sdc,
                           std::vector<SdcDiagnostic>& diagnostics);
 std::string clockPath(const slang::ast::Expression& expr, const std::string& scope = {});
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope = {});

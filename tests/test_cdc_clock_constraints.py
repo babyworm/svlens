@@ -990,6 +990,74 @@ endmodule"""
                 self.assertFalse(out.get('clock_case_analysis'))
                 self.assertIn(('asynchronous', 'VIOLATION'), self.data(out))
 
+    def test_dynamic_phase_is_evidence_only(self):
+        for combined, extended in ((False, False), (False, True), (True, True)):
+            for mode in ('', 'set_case_analysis 0 [get_ports a]'):
+                with self.subTest(combined=combined, extended=extended, mode=mode):
+                    out = self.run_case(self.SPI, mode, combined=combined, extended=extended)
+                    data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                    self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                    self.assertEqual(data['severity'], 'high')
+                    self.assertCountEqual([r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05'],
+                                          ['top.u.p', 'top.u.q'])
+                    self.assertEqual(out['summary']['violations'], 3)
+                    self.assertIn('dynamic_phase', data.get('timing_review', []))
+                    self.assertEqual(data['dynamic_phase']['root'], 'top.clk_a')
+                    self.assertTrue(data['dynamic_phase']['source_select'])
+                    self.assertTrue(data['dynamic_phase']['dest_select'])
+                    self.assertIn('phase selection', data['rationale'])
+                    self.assertTrue(all('dynamic_phase' not in r for r in out['crossings'] if r != data))
+
+    def test_dynamic_phase_requires_complementary_routes_to_one_input(self):
+        rtl = """module top(input logic ref_i, alt, sel, mode, en, d, output logic q);
+ wire neg = ~ref_i;
+ wire mix = mode ? ~ref_i : ref_i;
+ wire y = EXPR;
+ logic p;
+ always_ff @(posedge ref_i) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        for expr, common in (
+            ('sel ? neg : ref_i', True),
+            ('sel ? mix : ~mix', True),
+            ('sel ? ref_i : ~alt', False),
+            ('sel ? ~alt : alt', False),
+            ('sel ? (ref_i & en) : ~ref_i', False),
+            ('sel ? ref_i : ref_i', False),
+            ('ref_i ^ alt', False),
+        ):
+            with self.subTest(expr=expr):
+                out = self.run_case(rtl.replace('EXPR', expr), '', extra=('--ignore-gated',))
+                data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                self.assertEqual('dynamic_phase' in data, common)
+                if common:
+                    self.assertEqual(data['dynamic_phase']['root'], 'top.ref_i')
+                    self.assertFalse(data['dynamic_phase']['source_select'])
+                    self.assertTrue(data['dynamic_phase']['dest_select'])
+        for mode in ('set_case_analysis 1 [get_ports sel]', 'create_clock -period 10 -name Y [get_pins y]'):
+            out = self.run_case(rtl.replace('EXPR', 'sel ? neg : ref_i'), mode)
+            self.assertFalse(any('dynamic_phase' in r for r in out['crossings']))
+
+    def test_phase_selector_must_be_separate_from_clock_inputs(self):
+        rtl = """module top(input logic clk_a, clk_b, input logic [3:0] mode, input logic d, output logic q);
+ wire ref_n = ~clk_a;
+ wire select = TEST;
+ wire y = select ? clk_a : ref_n;
+ logic p;
+ always_ff @(posedge ref_n) p <= d;
+ always_ff @(negedge y) q <= p;
+endmodule"""
+        sdc = 'create_clock -name B -period 20 [get_ports clk_b]'
+        for expr, valid in (('mode == 4\'b1010', True), ('mode[0]', True), ('clk_a', False),
+                            ('~clk_b', False), ('mode[0] & clk_b', False), ('mode[0] ^ clk_a', False)):
+            with self.subTest(expr=expr):
+                out = self.run_case(rtl.replace('TEST', expr), sdc)
+                data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual('dynamic_phase' in data, valid)
+                if valid:
+                    self.assertEqual(data['dynamic_phase']['root'], 'top.clk_a')
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

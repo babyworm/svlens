@@ -510,10 +510,21 @@ has the path of that port: `top.bus.tx.valid`.
   (`posedge` or `negedge`) on a crossing with `timing_review`. For an
   opaque primitive they describe the port clock domains. They cannot
   establish internal sampling behavior.
+- `dynamic_phase` is optional evidence on an unsynchronized `Ac_cdc01`
+  VIOLATION. Both clock paths reach the same scalar input or declared
+  primary clock, and a live mux selects between opposite polarities.
+  `root` is the elaborated input path. The booleans `source_select` and
+  `dest_select` identify which paths contain phase selection. The local
+  domain edges do not imply a fixed sampling edge at that root.
+  The checker retains `relationship: asynchronous` and all CDC checks.
+  The evidence does not prove that both modes are reachable or that
+  switching is glitch-free. It does not assert a generated clock.
 - `clock_phase` is present only on a matching divided CAUTION, including
   one subsequently waived. See [phase fields](#clock_phase-and-unused_clock_phases).
 - `timing_review` is an optional list of checks for STA review. The
   following codes have no effect on severity, classification or gating.
+  * `dynamic_phase` calls for checking extra sampling edges while
+    switching modes and data stability on the receiving edge.
   * `phase_missing` or `phase_declared` records whether a divided CAUTION
     has a unique phase match. Verify both waveforms and the enable alignment.
   * `mcp_ambiguous` means the multicycle exception cannot be resolved.

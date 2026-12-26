@@ -1588,9 +1588,14 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     // separate from whole-signal aliases used by reset analysis.
     const auto gateInputs = branches.linkGates();
     case_diagnostics_.clear();
+    std::unordered_set<std::string> clockPins;
+    for (const auto* top : root.topInstances)
+        for (const auto& source : clock_db_.sources)
+            if (top && !source->origin_signal.empty())
+                clockPins.insert(scopedClockPath(source->origin_signal, std::string(top->name)));
     const auto clockDrivers =
         clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents, gateInputs,
-                                   sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
+                                   clockPins, branches.ambiguousRoutes, sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
     branches.ambiguousRoutes.insert(clockDrivers.ambiguous.begin(), clockDrivers.ambiguous.end());
     for (const auto& [output, input] : clockDrivers.direct) {
         if (auto parent = branches.parents.find(output); parent != branches.parents.end()) {
@@ -1763,6 +1768,16 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     };
     propagate();
 
+    // A mux can expose both polarities of one input. Keep that evidence
+    // out of the root graph and reject generated or ambiguous boundaries.
+    std::erase_if(clock_db_.phase_paths, [&](const auto& item) {
+        const auto& path = item.second.root;
+        if (declared.contains(path))
+            return !candidates.contains(path) || candidates.at(path).size() != 1 ||
+                   (*candidates.at(path).begin())->type != ClockSource::Type::Primary;
+        return !scalarInputs.contains(path) || (branches.origins.contains(item.first) && item.first != path);
+    });
+
     // Follow the phase only to a scalar input or explicit primary clock.
     // Keep these paths out of direct aliases, which also propagate resets.
     std::map<std::string, std::pair<std::string, bool>> phases;
@@ -1864,6 +1879,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     for (const auto& [event, phase] : phases) {
         if (candidates.contains(event))
             continue;
+        // The FF classifier records the effective input path after
+        // normalizing a static inversion.
+        clock_db_.phase_paths.try_emplace(phase.first, ClockDatabase::PhasePath{phase.first});
         auto net = std::make_unique<ClockNet>();
         net->hier_path = event;
         net->phase_origin = clock_db_.net_by_path.at(phase.first);

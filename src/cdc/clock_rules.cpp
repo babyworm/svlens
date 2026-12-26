@@ -1378,13 +1378,12 @@ struct ClockRules {
 };
 } // namespace
 
-clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, ClockDatabase& db,
-                                                      const std::unordered_set<std::string>& safeMuxCells,
-                                                      const std::unordered_set<std::string>& events,
-                                                      const std::unordered_set<std::string>& plainEvents,
-                                                      const std::unordered_map<std::string, std::string>& gates,
-                                                      const SdcConstraints* sdc,
-                                                      std::vector<SdcDiagnostic>& diagnostics) {
+clock_detail::ClockAliases clock_detail::clockAliases(
+    Compilation& compilation, ClockDatabase& db, const std::unordered_set<std::string>& safeMuxCells,
+    const std::unordered_set<std::string>& events, const std::unordered_set<std::string>& plainEvents,
+    const std::unordered_map<std::string, std::string>& gates, const std::unordered_set<std::string>& clockPins,
+    const std::unordered_set<std::string>& ambiguous, const SdcConstraints* sdc,
+    std::vector<SdcDiagnostic>& diagnostics) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
     ClockAliases aliases;
@@ -1431,6 +1430,75 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
         trace(name);
     for (const auto& name : plainEvents)
         trace(name);
+
+    // Follow both arms without adding either to the transparent aliases.
+    // Cache each wire once, including failures and cycles. Two dynamic
+    // arms must refer to the same inner mux to prove complementarity.
+    using Phase = ClockDatabase::PhasePath;
+    std::unordered_map<std::string, Phase> memo;
+    auto phase = [&](auto&& self, const std::string& name, unsigned depth) -> Phase {
+        if (name.empty() || depth >= 128 || ambiguous.contains(name) || aliases.ambiguous.contains(name))
+            return {};
+        if (clockPins.contains(name))
+            return {name};
+        auto [it, fresh] = memo.try_emplace(name);
+        if (!fresh)
+            return it->second;
+        auto& result = it->second;
+        const auto d = checks.clockDriver(name);
+        auto follow = [&](const Driver& input) {
+            bool inverted = false;
+            const auto path = input.alias.empty() ? checks.phaseSource(input, inverted) : input.alias;
+            auto leg = self(self, path, depth + 1);
+            leg.inverted ^= inverted;
+            return leg;
+        };
+        if (!d.select) {
+            if (!d.value && d.alias.empty())
+                return result = {name};
+            return result = follow(d);
+        }
+        if (d.latch || !d.alternate)
+            return {};
+        auto high = follow({"", d.value});
+        if (high.root.empty())
+            return {};
+        auto low = follow({"", d.alternate});
+        if (high.root != low.root || high.selector != low.selector || high.inverted == low.inverted)
+            return {};
+        // A clock used as the selector can itself be another edge source.
+        auto controls = expressionDependencies(*d.select);
+        if (controls.empty())
+            return {};
+        std::unordered_set<std::string> visited;
+        while (!controls.empty()) {
+            auto pin = std::move(controls.back());
+            controls.pop_back();
+            if (!visited.insert(pin).second)
+                continue;
+            if (visited.size() > 128 || pin == name || pin == low.root || ambiguous.contains(pin) ||
+                aliases.ambiguous.contains(pin) || clockPins.contains(pin) || events.contains(pin) ||
+                plainEvents.contains(pin) || checks.complexOutputs.contains(pin))
+                return {};
+            const auto control = checks.clockDriver(pin);
+            if (!control.alias.empty())
+                controls.push_back(control.alias);
+            else if (control.value && !control.latch) {
+                for (auto& input : checks.dependencies(control))
+                    controls.push_back(std::move(input));
+            } else if (checks.driver(pin))
+                return {};
+        }
+        return result = {low.root, name};
+    };
+    db.phase_paths.clear();
+    for (const auto* group : {&events, &plainEvents}) {
+        for (const auto& event : *group) {
+            auto path = phase(phase, event, 0);
+            if (!path.root.empty())
+                db.phase_paths.emplace(event, std::move(path));
+        }
+    }
     return aliases;
 }
 

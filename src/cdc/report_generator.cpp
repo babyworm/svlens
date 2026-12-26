@@ -714,8 +714,26 @@ const char* mcpReference(std::optional<bool> start) {
 
 // Describe what STA needs to resolve. Even a fully specified exception
 // supplies neither measured delays nor a proof of capture enable behavior.
+const CrossingReport::DynamicPhase* dynamicPhase(const CrossingReport& c) {
+    if (c.rule != "Ac_cdc01" || c.sync_type != SyncType::None || c.relationship != "asynchronous" ||
+        c.category != ViolationCategory::Violation || c.sync_stages || c.fifo_structure || c.fifo_transfer_contract ||
+        c.reqack_data_contract || !c.lane_evidence.empty())
+        return nullptr;
+    return c.dynamic_phase.get();
+}
+
+std::string phaseReason(const CrossingReport& c) {
+    const auto* phase = dynamicPhase(c);
+    if (!phase)
+        return {};
+    return " Both clocks trace to " + phase->root +
+           " through live phase selection. Check extra sampling edges during mode changes and data stability at capture.";
+}
+
 std::vector<std::string_view> timingReview(const CrossingReport& c, const ClockDatabase& db) {
     std::vector<std::string_view> review;
+    if (dynamicPhase(c))
+        review.push_back("dynamic_phase");
     if (db.isDividedCaution(c))
         review.push_back(c.clock_phase ? "phase_declared" : "phase_missing");
     if (c.sdc_multicycle_ambiguous)
@@ -954,7 +972,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (!nested)
             out << "- Relationship: " << mdEscape(relationshipFor(c)) << "\n";
         if (!c.rationale.empty())
-            out << "- Rationale: " << mdEscape(c.rationale) << "\n";
+            out << "- Rationale: " << mdEscape(c.rationale) << mdEscape(phaseReason(c)) << "\n";
         if (c.timing_basis_ns.has_value())
             out << "- Timing Basis: " << c.timing_basis_ns.value() << " ns\n";
         if (c.sdc_false_path)
@@ -1447,7 +1465,12 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         // Recommendation
         out << ", \"recommendation\": \"" << jsonEscape(c.recommendation) << "\"";
         out << ", \"relationship\": \"" << jsonEscape(relationshipFor(c)) << "\"";
-        out << ", \"rationale\": \"" << jsonEscape(c.rationale) << "\"";
+        out << ", \"rationale\": \"" << jsonEscape(c.rationale) << jsonEscape(phaseReason(c)) << "\"";
+        if (const auto* phase = dynamicPhase(c)) {
+            out << ", \"dynamic_phase\": {\"root\": \"" << jsonEscape(phase->root)
+                << "\", \"source_select\": " << (phase->source_select ? "true" : "false")
+                << ", \"dest_select\": " << (phase->dest_select ? "true" : "false") << "}";
+        }
         if (c.waiver) {
             const auto& w = *c.waiver;
             out << ", \"waiver\": {\"id\": \"" << jsonEscape(w.id) << "\", \"source\": \""

@@ -958,6 +958,12 @@ locally. It does not constrain other loads of its parent wire. Run without
 these commands too, since a fixed mode cannot establish safe switching,
 reset behavior or payload stability.
 
+When both clocks trace to one input and a live selector can change its
+polarity, an unsynchronized `Ac_cdc01` violation can include
+[`dynamic_phase` evidence](schema/cdc_report.md). Check for extra
+sampling edges at mode changes. The asynchronous CDC checks still apply.
+This evidence is independent of the `Ac_cdc05` clock mux check.
+
 **SDC** (`--sdc`): `create_clock`, `create_generated_clock`,
 `set_clock_groups`, `set_case_analysis`, `set_false_path`, `set_max_delay` and
 `set_multicycle_path` are read. Other

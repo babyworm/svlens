@@ -583,6 +583,11 @@ struct CrossingReport {
     std::optional<bool> sdc_multicycle_setup_start;
     std::optional<bool> sdc_multicycle_hold_start;
     std::shared_ptr<const ClockPhase> clock_phase;
+    struct DynamicPhase {
+        std::string root;
+        bool source_select, dest_select;
+    };
+    std::shared_ptr<const DynamicPhase> dynamic_phase;
     // A partial structural witness never changes this crossing's verdict.
     struct LaneEvidence {
         int source_lo, dest_lo, width; // ordinal offsets from the packed LSB
@@ -630,6 +635,12 @@ struct ClockDatabase {
     std::unordered_map<std::string, std::string> event_drivers;
     // Event paths reaching a live mux through transparent aliases.
     std::unordered_set<std::string> mux_events;
+    // Reporting evidence only. A live selector must never join domains.
+    struct PhasePath {
+        std::string root, selector;
+        bool inverted = false;
+    };
+    std::unordered_map<std::string, PhasePath> phase_paths;
     // A generated pin to its declared master, only for unit copies
     // independently traced through RTL aliases and low-latched gates.
     std::unordered_map<std::string, GateBranch> verified_gate_masters;

@@ -236,9 +236,11 @@ earlier entry already waived it. Each has the fields of
   expressions preserve intermediate truncation and sign extension. For
   example, assigning `2'($signed(i) >>> 1)` to four bits repeats the
   sign bit of the two-bit result. Division and remainder support signed
-  and unsigned operands up to 32 bits after sizing when at least one
-  divisor bit is fixed at one. For example, `x / (y | 1)` excludes zero.
-  If zero remains possible, the extractor falls back to ordinary traversal.
+  and unsigned operands up to 32 bits after sizing when the divisor
+  is provably nonzero. This includes a fixed one bit in `x / (y | 1)`
+  and a guard in `x / (y ? y : 1)`. The extractor checks the divisor
+  using the same input aliases as the result. If the proof fails, it
+  falls back to ordinary traversal.
   Unsigned powers of two can use shifts and masks at larger widths.
   The extractor can follow a private wire
   when all its uses outside a single continuous driver are accounted for.

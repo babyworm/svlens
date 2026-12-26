@@ -406,6 +406,7 @@ struct BitModel::Impl {
     Context context;
 
     const Bindings* bindings;
+    Word* requiredTrue = nullptr;
 
     Impl(Compilation& compilation, BitGraph& graph, const Bindings* bindings = nullptr)
         : g(graph), constants(ASTContext(compilation.getRoot(), LookupLocation::max)), bindings(bindings) {
@@ -2167,10 +2168,19 @@ struct BitModel::Impl {
     }
 
     Word divide(const Word& a, const Word& b, bool isSigned, bool rest) {
-        // A fixed one anywhere in the divisor excludes division by zero.
-        // Otherwise keep the expression opaque, even if only some inputs fail.
-        if (a.size() != b.size() || std::ranges::find(b, True) == b.end())
+        // Even without a fixed one, correlated bits can exclude zero (e.g. x ? x : 1).
+        // Never introduce a quotient if any input can cause division by zero.
+        if (a.size() != b.size())
             return {};
+        if (std::ranges::find(b, True) == b.end()) {
+            if (b.size() > 32)
+                return {};
+            const auto nonzero = any(b);
+            if (requiredTrue)
+                requiredTrue->push_back(nonzero);
+            else if (!g.alwaysTrue(nonzero))
+                return {};
+        }
         if (const auto by = integer(b, isSigned); by && *by > 0) {
             if (const auto value = integer(a, isSigned))
                 return number(rest ? *value % *by : *value / *by, a.size());
@@ -2417,8 +2427,9 @@ BitModel::BitModel(Compilation& compilation) : impl_(std::make_unique<Impl>(comp
 BitModel::~BitModel() = default;
 
 Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expression& expr, const Bindings& bindings,
-                          const Statement* body) {
+                          const Statement* body, Word* requiredTrue) {
     Impl model(compilation, graph, &bindings);
+    model.requiredTrue = requiredTrue;
     const auto before = graph.size();
     try {
         Word value;

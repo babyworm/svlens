@@ -1133,9 +1133,12 @@ model or that is too large to search:
   the absence of a violation.
 - an `always` block that waits for an `event`, an `always_ff` without a clock
   edge, and a register that an `initial` block writes after a delay
-- a division or remainder with no divisor bit fixed at one. Signed and
-  unsigned division use up to 32 bits after sizing. Constant folding and
-  unsigned shifts or masks for powers of two can also work at larger widths.
+- a division or remainder whose divisor may be zero. The model checks for
+  a fixed one bit, then tries a bounded Boolean proof for correlated bits
+  such as `x ? x : 1`. If the proof runs out of work the result stays opaque.
+  Signed and unsigned division use up to 32 bits after sizing. Constant
+  folding and unsigned shifts or masks for powers of two can also work at
+  larger widths.
 - a power of anything but 2, wide products of two signals, streaming
   concatenations, and system functions such as `$onehot` and `$countones`
 - an `always` block that is very large once its loops are unrolled, such as one

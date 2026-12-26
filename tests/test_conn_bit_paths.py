@@ -446,11 +446,16 @@ def division_cases():
                         ("$signed(i) / 4'sd2", lambda i: int(signed(i) / 2)),
                         ("$signed(i) % 4'sd4", lambda i: signed(i) - 4 * int(signed(i) / 4)),
                         ("i / {2'b0,i[1],1'b1}", lambda i: i // ((i & 2) | 1)),
-                        ("i % {2'b0,i[1],1'b1}", lambda i: i % ((i & 2) | 1))):
+                        ("i % {2'b0,i[1],1'b1}", lambda i: i % ((i & 2) | 1)),
+                        ("i / (i[0] ? 4'd2 : 4'd1)", lambda i: i // (1 + (i & 1))),
+                        ("i % {2'b0,~i[0],i[0]}", lambda i: i % (2 - (i & 1))),
+                        ("i / (i == 0 ? 4'd1 : i)", lambda i: int(i != 0))):
         lanes = [[bit for bit in range(4)
                   if any((value(x) ^ value(x ^ (1 << bit))) & (1 << out) for x in range(16))]
                  for out in range(4)]
         trace_paths(f"assign o={expr};", lanes, computed=True)
+    for op in ("/", "%"):
+        trace_paths(f"assign o=i {op} (i == 1 ? 4'd1 : i);", ("0123",) * 4, conservative=True)
 
 
 def shift_cases():

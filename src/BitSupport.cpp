@@ -262,13 +262,15 @@ ConnectionExtractor::bitSupport(const Expression& expr, const BlockInputs* block
                     bindings.emplace(ref, word);
             }
         }
+        Word requiredTrue;
         for (const auto& [pin, e] : std::views::reverse(drivers)) {
-            auto value = BitModel::expression(compilation_, g, *e, bindings);
+            auto value = BitModel::expression(compilation_, g, *e, bindings, nullptr, &requiredTrue);
             if (value.size() != pin.ref->type->getBitWidth())
                 return std::nullopt;
             pin.bind(bindings, value);
         }
-        const auto outputs = BitModel::expression(compilation_, g, expr, bindings, block ? &block->body : nullptr);
+        const auto outputs =
+            BitModel::expression(compilation_, g, expr, bindings, block ? &block->body : nullptr, &requiredTrue);
         supportWork_ += g.size();
         if (outputs.empty() || outputs.size() != expr.type->getBitWidth() || g.size() > 32768)
             return std::nullopt;
@@ -303,6 +305,11 @@ ConnectionExtractor::bitSupport(const Expression& expr, const BlockInputs* block
             }
             return f ^ (bit & 1);
         };
+        // Data and guard reads of a lane have separate nodes but one value.
+        // Even a constant output is unreliable if a divisor can be zero.
+        for (const auto bit : requiredTrue)
+            if (lower(lower, bit, 0) != True)
+                return std::nullopt;
         std::vector<Influence> result;
         std::vector<uint32_t> seen(g.size(), 0);
         std::vector<size_t> emitted(g.size(), 0);

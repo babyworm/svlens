@@ -727,6 +727,19 @@ std::optional<bool> isWrittenWhileWaiting(BitModel& model, const Word& pointer, 
 
 } // namespace
 
+bool BitGraph::alwaysTrue(Bit bit) const {
+    if (isConstant(bit) || isLeaf(node(bit)))
+        return bit == True;
+    try {
+        Effort effort{1024, false};
+        Functions logic(*this, {.roots = {bit}, .whole = true}, effort);
+        logic.run();
+        return logic.of(bit) == True;
+    } catch (const GiveUp&) {
+        return false;
+    }
+}
+
 Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effort& effort) {
     const auto& g = model.graph;
     // Whether a bit is a register that the clock and the asynchronous controls of the code load.

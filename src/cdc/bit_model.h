@@ -58,6 +58,8 @@ public:
     Bit differ(Bit a, Bit b);
     Bit choose(Bit condition, Bit yes, Bit no);
     Bit leaf(Kind kind, Leaf leaf);
+    /// Prove a Boolean identity over independent leaves, within a small work limit.
+    bool alwaysTrue(Bit bit) const;
 
     const Node& node(Bit x) const { return nodes_[x >> 1]; }
     const Leaf& leafOf(Bit x) const { return leaves_[node(x).a]; }
@@ -87,9 +89,12 @@ public:
     // With a validated blocking body, expr names its sole result variable.
     // This never resolves through a driver or indexes the surrounding design.
     // Unbound signals, unsupported expressions and unknown values give no result.
+    // If supplied, the caller must prove every bit appended to requiredTrue
+    // using the alias relations of the input bindings before using the result.
     using Bindings = std::unordered_map<const slang::ast::Expression*, Word>;
     static Word expression(slang::ast::Compilation& compilation, BitGraph& graph, const slang::ast::Expression& expr,
-                           const Bindings& bindings, const slang::ast::Statement* body = nullptr);
+                           const Bindings& bindings, const slang::ast::Statement* body = nullptr,
+                           Word* requiredTrue = nullptr);
 
     /// What an Opaque leaf says about a bit that nothing drives, or an unknown module, and about one
     /// that only clocked blocks drive, but several of them. No logic leads to the last kind.

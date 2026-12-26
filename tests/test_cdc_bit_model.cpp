@@ -380,6 +380,31 @@ TEST_CASE("BitModel: division truncates toward zero and preserves the dividend s
     CHECK_FALSE(readsOpaque(model.graph, model.value(design["by2"])));
 }
 
+TEST_CASE("BitModel: correlated divisor bits can rule out zero", "[cdc][bit_model]") {
+    const std::string code = R"(
+        module top(input logic [4:0] a, b, input logic signed [4:0] s, t);
+            logic [4:0] q, r;
+            logic signed [4:0] sq, sr;
+            assign q = a / (b == 0 ? 5'd1 : b);
+            assign r = a % (b[1] ? 5'd9 : 5'd6);
+            assign sq = s / (t == 0 ? -5'sd2 : t);
+            assign sr = s % (t[0] ? -5'sd2 : 5'sd1);
+        endmodule
+    )";
+    CHECK(compare(code, 61, 256) == 4 * 5 * 256);
+
+    const Design design(R"(
+        module top(input logic [4:0] a, b);
+            logic [4:0] q, r;
+            assign q = a / (b == 1 ? 5'd1 : b);
+            assign r = a % (b[0] ? 5'd0 : 5'd2);
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    for (const auto* name : {"q", "r"})
+        CHECK(readsOpaque(model.graph, model.value(design[name])));
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

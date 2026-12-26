@@ -229,6 +229,8 @@ TEST_CASE("CDC ReportGenerator: fanout sensitivity keeps hold unproven and isola
                     R"("assumptions": [], "trace": [], "fanout_check": {)") != std::string::npos);
     CHECK(json.find(R"("source": "tx.req", "stage": "rx.r1", "delayed_sampler": "rx.r2", "other_sampler": "rx.ack", )"
                     R"("split_edge": 3, "old_value": true)") != std::string::npos);
+    CHECK(json.find("\"delayed_value\"") == std::string::npos);
+    CHECK(json.find("\"other_value\"") == std::string::npos);
     CHECK(json.find(R"("startup": {"power_up": ["rx.r1=0"], "reset_inputs": ["rst_n=0"], )"
                     R"("reset_edges": ["src", "dst"], "release_state": ["rx.r1=0"]})") != std::string::npos);
     CHECK(json.find(R"("assumptions": ["One delayed sample."], "trace": ["launch request")") != std::string::npos);
@@ -264,6 +266,15 @@ TEST_CASE("CDC ReportGenerator: fanout sensitivity keeps hold unproven and isola
     CHECK(readHoldReport(path).find(R"("old_value": false)") != std::string::npos);
     REQUIRE(generator.generateMarkdown(path));
     CHECK(readHoldReport(path).find("rx.r2=0") != std::string::npos);
+
+    // One reader inverts, so the stored bits can agree despite the split.
+    fan->delayed_value = true;
+    fan->other_value = true;
+    REQUIRE(generator.generateJSON(path));
+    CHECK(readHoldReport(path).find(R"("old_value": false, "delayed_value": true, "other_value": true)") !=
+          std::string::npos);
+    REQUIRE(generator.generateMarkdown(path));
+    CHECK(readHoldReport(path).find("rx.r2=1 and rx.ack=1") != std::string::npos);
 }
 
 TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without dropping any",

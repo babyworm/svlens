@@ -340,8 +340,8 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
     if (fan) {
         out << prefix << "Fanout Sensitivity\n"
             << prefix << "For the transition from " << escape(fan->source) << " through " << escape(fan->stage)
-            << ", assume " << escape(fan->delayed_sampler) << "=" << int(fan->delayed_value) << " and "
-            << escape(fan->other_sampler) << "=" << int(fan->other_value) << " at edge " << fan->split_edge << ".\n"
+            << ", assume " << escape(fan->delayed_sampler) << "=" << int(fan->delayedValue()) << " and "
+            << escape(fan->other_sampler) << "=" << int(fan->otherValue()) << " at edge " << fan->split_edge << ".\n"
             << prefix
             << "This hold failure disappears when both samplers take the old value or both take the new value.\n";
     } else if (hold.initial_state_reachability)
@@ -1650,9 +1650,9 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     << "\", \"other_sampler\": \"" << jsonEscape(fan->other_sampler)
                     << "\", \"split_edge\": " << fan->split_edge
                     << ", \"old_value\": " << (fan->old_value ? "true" : "false");
-                if (fan->delayed_value != fan->old_value || fan->other_value == fan->old_value)
-                    out << ", \"delayed_value\": " << (fan->delayed_value ? "true" : "false")
-                        << ", \"other_value\": " << (fan->other_value ? "true" : "false");
+                if (fan->delayedValue() != fan->old_value || fan->otherValue() == fan->old_value)
+                    out << ", \"delayed_value\": " << (fan->delayedValue() ? "true" : "false")
+                        << ", \"other_value\": " << (fan->otherValue() ? "true" : "false");
                 startup("startup", fan->startup);
                 list("assumptions", fan->assumptions);
                 list("trace", fan->trace);

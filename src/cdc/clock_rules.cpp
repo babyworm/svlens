@@ -226,11 +226,36 @@ struct ClockRules {
     std::optional<GateProof> proof;
     int models = 0;
     std::optional<BitModel> modeModel;
+    BitModel::ScalarLevels modeLevels;
 
     BitModel& modeLogic() {
         if (!modeModel)
-            modeModel.emplace(root.as<RootSymbol>().getCompilation());
+            modeModel.emplace(root.as<RootSymbol>().getCompilation(), modeLevels);
         return *modeModel;
+    }
+
+    PhaseControls phaseControls(Bit polarity) {
+        auto& model = modeLogic();
+        const auto& graph = model.graph;
+        const auto support = graph.support(polarity);
+        if (!support || support->empty() || support->size() > 32)
+            return {};
+        auto name = [&](Bit x) {
+            const auto& leaf = graph.leafOf(x);
+            return leaf.symbol->getHierarchicalPath() + BitModel::selectOf(*leaf.symbol, leaf.bit);
+        };
+        auto controls = std::make_shared<std::vector<PhaseControl>>();
+        for (const auto bit : *support) {
+            const bool reg = graph.node(bit).kind == BitGraph::Kind::Register;
+            auto& control = controls->emplace_back(name(bit), reg, std::string{});
+            if (reg) {
+                const auto& clock = model.clocking(bit);
+                if (!clock.problem && graph.node(clock.edge).kind == BitGraph::Kind::Input)
+                    control.clock_root = name(clock.edge);
+            }
+        }
+        std::ranges::sort(*controls, {}, &PhaseControl::signal);
+        return controls;
     }
 
     void add(const std::string& name, Driver d) {
@@ -564,6 +589,12 @@ struct ClockRules {
             clocks.clock_case_analysis.clear();
             for (auto& d : diagnostics)
                 d.message += ". Clock mode assumptions ignored.";
+        } else if (!requested.empty()) {
+            // Contradictions above must be checked against the original RTL.
+            // Evaluate live phase controls under the accepted mode only.
+            modeModel.reset();
+            for (const auto& [name, c] : requested)
+                modeLevels.emplace(matched.at(name), c->high);
         }
         levels.clear();
     }
@@ -1443,7 +1474,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         trace(name);
 
     // Follow both arms without adding either to the transparent aliases.
-    // Keep only the root and the Boolean polarity of each event.
+    // Keep the root, polarity and shared control evidence of each event.
     // The mode graph is discarded when clock collection finishes.
     using Phase = ClockDatabase::PhasePath;
     auto combine = [&](const std::string& name, const Expression& selector, const Phase& high,
@@ -1567,6 +1598,22 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         }
     } catch (const BitGraph::TooLarge&) {
         db.phase_paths.clear();
+    }
+    // Complementary clocks share a support set. Resolve each set once,
+    // after tracing all events, so extra evidence cannot invalidate a path.
+    std::unordered_map<Bit, PhaseControls> controls;
+    for (auto& [event, path] : db.phase_paths) {
+        if (!path.live())
+            continue;
+        auto [it, fresh] = controls.try_emplace(path.polarity >> 1);
+        if (fresh) {
+            try {
+                it->second = checks.phaseControls(path.polarity);
+            } catch (const BitGraph::TooLarge&) {
+                break;
+            }
+        }
+        path.controls = it->second;
     }
     return aliases;
 }

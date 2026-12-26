@@ -363,7 +363,8 @@ void CrossingDetector::analyze() {
                 if (delta <= 1)
                     opposite = (report.source_domain->edge != report.dest_domain->edge) != bool(delta);
                 report.dynamic_phase = std::make_shared<CrossingReport::DynamicPhase>(
-                    src->second.root, src->second.live(), dst->second.live(), opposite);
+                    src->second.root, src->second.live(), dst->second.live(), opposite, src->second.controls,
+                    dst->second.controls);
             }
             if (edge.dest->width > 1) {
                 report.recommendation =

@@ -546,6 +546,13 @@ struct HoldCheck {
     std::shared_ptr<const StepLimit> step_limit;
 };
 
+struct PhaseControl {
+    std::string signal;
+    bool is_register;
+    std::string clock_root; // only for a register with a traceable input clock
+};
+using PhaseControls = std::shared_ptr<const std::vector<PhaseControl>>;
+
 struct CrossingReport {
     std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
@@ -592,6 +599,7 @@ struct CrossingReport {
         std::string root;
         bool source_select, dest_select;
         std::optional<bool> opposite_edges; // nominal root edges with stable phase controls
+        PhaseControls source_controls, dest_controls;
     };
     std::shared_ptr<const DynamicPhase> dynamic_phase;
     // A partial structural witness never changes this crossing's verdict.
@@ -646,6 +654,7 @@ struct ClockDatabase {
         std::string root;
         // Interned polarity within one clock analysis. Bit 0 flips the phase.
         uint32_t polarity = 0;
+        PhaseControls controls;
         bool live() const { return polarity > 1; }
     };
     std::unordered_map<std::string, PhasePath> phase_paths;

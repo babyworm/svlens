@@ -727,6 +727,25 @@ std::string phaseReason(const CrossingReport& c) {
     if (!phase)
         return {};
     std::string reason = " Both clocks trace to " + phase->root + " through live phase selection.";
+    auto describe = [&](const char* side, const PhaseControls& controls) {
+        if (!controls)
+            return;
+        reason += side;
+        for (const auto& control : *controls) {
+            if (&control != &controls->front())
+                reason += ", ";
+            reason += control.signal;
+            if (!control.clock_root.empty())
+                reason += " (clocked from " + control.clock_root + ")";
+        }
+        reason += ".";
+    };
+    if (phase->source_controls == phase->dest_controls)
+        describe(" Both phases depend on ", phase->source_controls);
+    else {
+        describe(" Launch phase depends on ", phase->source_controls);
+        describe(" Capture phase depends on ", phase->dest_controls);
+    }
     if (phase->opposite_edges)
         reason += *phase->opposite_edges ? " With stable controls the nominal root edges are opposite."
                                          : " With stable controls the nominal root edges match.";
@@ -1482,7 +1501,25 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << (!phase->opposite_edges   ? "unresolved"
                     : *phase->opposite_edges ? "opposite_edge"
                                              : "same_edge")
-                << "\"}";
+                << "\"";
+            auto writeControls = [&](const char* key, const PhaseControls& controls) {
+                if (!controls)
+                    return;
+                out << ", \"" << key << "\": [";
+                for (const auto& control : *controls) {
+                    if (&control != &controls->front())
+                        out << ", ";
+                    out << "{\"signal\": \"" << jsonEscape(control.signal) << "\", \"kind\": \""
+                        << (control.is_register ? "register" : "input") << "\"";
+                    if (!control.clock_root.empty())
+                        out << ", \"clock_root\": \"" << jsonEscape(control.clock_root) << "\"";
+                    out << "}";
+                }
+                out << "]";
+            };
+            writeControls("source_controls", phase->source_controls);
+            writeControls("dest_controls", phase->dest_controls);
+            out << "}";
         }
         if (c.waiver) {
             const auto& w = *c.waiver;

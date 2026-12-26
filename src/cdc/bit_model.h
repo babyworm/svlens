@@ -60,6 +60,8 @@ public:
     Bit leaf(Kind kind, Leaf leaf);
     /// Prove a Boolean identity over independent leaves, within a small work limit.
     bool alwaysTrue(Bit bit) const;
+    /// Independent leaves that can change this bit. No answer if the proof exceeds its budget.
+    std::optional<Word> support(Bit bit) const;
 
     const Node& node(Bit x) const { return nodes_[x >> 1]; }
     const Leaf& leafOf(Bit x) const { return leaves_[node(x).a]; }
@@ -79,6 +81,8 @@ private:
 class BitModel {
 public:
     explicit BitModel(slang::ast::Compilation& compilation);
+    using ScalarLevels = std::unordered_map<const slang::ast::ValueSymbol*, bool>;
+    BitModel(slang::ast::Compilation& compilation, const ScalarLevels& levels);
     ~BitModel();
     BitModel(const BitModel&) = delete;
     BitModel& operator=(const BitModel&) = delete;

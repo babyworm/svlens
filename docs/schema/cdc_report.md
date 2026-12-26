@@ -522,6 +522,15 @@ has the path of that port: `top.bus.tx.valid`.
   and inversions on both paths. Matching polarity expressions, up to
   inversion, yield `same_edge` or `opposite_edge`. Otherwise the value
   is `unresolved`, which includes mode-dependent relationships.
+  Optional `source_controls` and `dest_controls` list the bits that can
+  change each clock's polarity in the selected mode. Each entry has a
+  hierarchical `signal` and a `kind` of `input` or `register`. A register
+  also has `clock_root` when its active edge traces to a single input bit.
+  The Boolean check treats input and register values as independent.
+  Fixed pins apply locally. Cancelled terms and gate enables that only
+  stop the clock are excluded. A list is omitted for a fixed phase,
+  more than 32 control bits or an inconclusive dependency check.
+  Missing lists do not establish stability.
   Unknown selector drivers or a second clock in the select logic
   can prevent evidence from being emitted.
   The checker retains `relationship: asynchronous` and all CDC checks.

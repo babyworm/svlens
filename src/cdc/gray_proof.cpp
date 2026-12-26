@@ -727,6 +727,20 @@ std::optional<bool> isWrittenWhileWaiting(BitModel& model, const Word& pointer, 
 
 } // namespace
 
+std::optional<Word> BitGraph::support(Bit bit) const {
+    try {
+        Effort effort{4096, false};
+        Functions logic(*this, {.roots = {bit}, .whole = true}, effort);
+        logic.run();
+        Word leaves;
+        for (const auto& [level, leaf] : logic.signalsOf(logic.of(bit)))
+            leaves.push_back(leaf);
+        return leaves;
+    } catch (const GiveUp&) {
+        return std::nullopt;
+    }
+}
+
 bool BitGraph::alwaysTrue(Bit bit) const {
     if (isConstant(bit) || isLeaf(node(bit)))
         return bit == True;

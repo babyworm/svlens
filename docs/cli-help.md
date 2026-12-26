@@ -961,8 +961,10 @@ reset behavior or payload stability.
 When both clocks trace to one input and a live selector can change its
 polarity, an unsynchronized `Ac_cdc01` violation can include
 [`dynamic_phase` evidence](schema/cdc_report.md). Its `steady_edges`
-field compares nominal sampling edges with stable controls. Check for
-extra sampling edges at mode changes. The asynchronous CDC checks still apply.
+field compares nominal sampling edges with stable controls. Use
+`source_controls` and `dest_controls` when present to find which input
+or configuration register can change each phase. Check for extra
+sampling edges at mode changes. The asynchronous CDC checks still apply.
 This evidence is independent of the `Ac_cdc05` clock mux check.
 
 **SDC** (`--sdc`): `create_clock`, `create_generated_clock`,

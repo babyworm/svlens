@@ -2417,6 +2417,14 @@ struct BitModel::Impl {
 
 BitModel::BitModel(Compilation& compilation) : impl_(std::make_unique<Impl>(compilation, graph)) {}
 
+BitModel::BitModel(Compilation& compilation, const ScalarLevels& levels) : BitModel(compilation) {
+    // Bind a constrained pin before following its driver. Other consumers
+    // of the same driver must still observe the unconstrained signal.
+    for (const auto& [symbol, high] : levels)
+        if (flatWidth(symbol->getType()) == 1)
+            impl_->values[&canonicalSignal(*symbol)] = {Impl::Value::Done, {Bit(high)}};
+}
+
 BitModel::~BitModel() = default;
 
 Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expression& expr, const Bindings& bindings,

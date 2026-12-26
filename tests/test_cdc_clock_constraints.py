@@ -1008,6 +1008,47 @@ endmodule"""
                     self.assertIn('phase selection', data['rationale'])
                     self.assertTrue(all('dynamic_phase' not in r for r in out['crossings'] if r != data))
 
+    def test_phase_controls_follow_registers_through_aliases_and_mode_pins(self):
+        rtl = self.SPI.replace('spi u(clk_a, a, b, d, q);', """
+  logic [1:0] cfg;
+  always_ff @(posedge config_clk) cfg <= {a, b};
+  spi u(clk_a, cfg[1], cfg[0], d, q);""").replace('logic clk_a, a', 'logic clk_a, config_clk, a')
+        for mode, indices in (('', [0, 1]), ('set_case_analysis 0 [get_nets u/idle]', [1]),
+                              ('set_case_analysis 1 [get_pins u/a]', [0])):
+            with self.subTest(mode=mode):
+                out = self.run_case(rtl, mode)
+                row, = (r for r in out['crossings'] if r['source'] == 'top.u.p' and r['dest'] == 'top.u.q')
+                phase = row['dynamic_phase']
+                expected = [dict(signal=f'top.cfg[{i}]', kind='register', clock_root='top.config_clk')
+                            for i in indices]
+                self.assertEqual(phase['source_controls'], expected)
+                self.assertEqual(phase['dest_controls'], expected)
+                self.assertIn(expected[0]['signal'], row['rationale'])
+                self.assertEqual((row['category'], phase['steady_edges']), ('VIOLATION', 'opposite_edge'))
+
+    def test_phase_controls_exclude_cancelled_bits_and_respect_local_pin_scope(self):
+        rtl = """module branch(input logic clk, s, t, output logic y);
+ wire sel = (s & t) | (s & ~t);
+ assign y = sel ? ~clk : clk;
+endmodule
+module top(input logic clk_a, s, t, en, d, output logic q);
+ wire x, y;
+ branch u(clk_a, s ^ en, t, x);
+ branch v(clk_a, s, en, y);
+ logic p;
+ always_ff @(posedge x) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        for mode, source in (('', ['en', 's']), ('set_case_analysis 0 [get_pins u/s]', [])):
+            with self.subTest(mode=mode):
+                out = self.run_case(rtl, mode)
+                row, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                phase = row['dynamic_phase']
+                self.assertEqual(phase['source_select'], bool(source))
+                self.assertEqual(phase.get('source_controls', []),
+                                 [dict(signal='top.' + x, kind='input') for x in source])
+                self.assertEqual(phase['dest_controls'], [dict(signal='top.s', kind='input')])
+
     def test_dynamic_phase_requires_complementary_routes_to_one_input(self):
         rtl = """module top(input logic ref_i, alt, sel, mode, en, d, output logic q);
  wire neg = ~ref_i;
@@ -1166,8 +1207,11 @@ endmodule"""
                 data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
                 self.assertEqual('dynamic_phase' in data, expected)
                 if expected:
+                    names = ['en', 's'] if expr == 'en ? left : clk_a' else ['en', 's', 't']
+                    controls = [dict(signal='top.' + n, kind='input') for n in names]
                     self.assertEqual(data['dynamic_phase'], dict(root='top.clk_a', source_select=False,
-                                                                 dest_select=True, steady_edges='unresolved'))
+                                                                 dest_select=True, steady_edges='unresolved',
+                                                                 dest_controls=controls))
 
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);

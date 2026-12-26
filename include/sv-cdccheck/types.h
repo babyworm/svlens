@@ -545,6 +545,11 @@ struct HoldCheck {
         size_t budget, spent, requested, tracked_bits;
     };
     std::shared_ptr<const StepLimit> step_limit;
+    // A possible change in a prerequisite transfer leaves the payload unproven.
+    struct DependencyCheck {
+        std::string source, source_select, dest, dest_select;
+    };
+    std::shared_ptr<const DependencyCheck> dependency_check;
     struct InitialStateReachability {
         std::vector<std::string> power_up, reset_inputs, reset_edges, release_state;
     };

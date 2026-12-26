@@ -806,6 +806,25 @@ endmodule
                 if sensitive:
                     self.assertIs(hold["fanout_check"]["old_value"], False)
 
+    def test_dependent_change_stays_local_to_its_reader(self):
+        for top, source, dest in (
+            ("open_kept_stage", "u_tx.req_q", "r1"),
+            ("open_foreign_gate", "open_a", "u_rx.u_sync.q"),
+        ):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertFalse(hold["trace"])
+                self.assertEqual(hold["dependency_check"], {
+                    "source": f"{top}.{source}", "source_select": "",
+                    "dest": f"{top}.{dest}", "dest_select": "",
+                })
+        for top in ("open_mode_strap", "open_joined_request"):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                self.assertNotIn("dependency_check", row["hold_check"])
+
     def test_undecided_payload_is_not_clean(self):
         reasons = {
             "open_one_stage": "fewer than the required 2",

@@ -52,3 +52,8 @@ two ABC proofs and their changed-capture and bypass controls on this variant.
 Bypassing the synchronized toggle on either version must prevent a proof.
 All four configurations must keep the 12 separate configuration-write
 counterexamples. These controls do not change the original SoC.
+
+On the original IP, the cause check stays open. The dependency search
+isolates the write from `u_wakeup_en_en_0.q[0]` to `slow_wakeup_en_o[0]`.
+The regression joins the reported registers to their own violation and
+trace. The cause check itself has no counterexample.

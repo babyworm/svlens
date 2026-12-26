@@ -1739,6 +1739,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 list("trace", fan->trace);
                 out << "}";
             }
+            if (const auto& dep = hold.dependency_check)
+                out << ", \"dependency_check\": {\"source\": \"" << jsonEscape(dep->source)
+                    << "\", \"source_select\": \"" << jsonEscape(dep->source_select) << "\", \"dest\": \""
+                    << jsonEscape(dep->dest) << "\", \"dest_select\": \"" << jsonEscape(dep->dest_select) << "\"}";
             if (const auto& limit = hold.step_limit)
                 out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
                     << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested

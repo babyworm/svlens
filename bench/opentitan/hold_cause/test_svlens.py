@@ -130,9 +130,34 @@ class CauseRegression(unittest.TestCase):
         self.assertNotIn("step_limit", check)
         self.assertRegex(check["reason"], r"slow_(wakeup|reset)_en_o")
 
+    def test_configuration_dependency_matches_the_searched_bit(self):
+        rows = self.reports["original"]
+        check = self.cause(rows)["hold_check"]
+        self.assertEqual(check["status"], "unproven")
+        self.assertFalse(check["trace"])
+        self.assertIn("dependency_check", check)
+        # The first reader in the original group is [4]. The first
+        # single-bit search that finds a change reads [0].
+        dep = check["dependency_check"]
+        self.assertEqual(dep["source"], "pwrmgr.u_reg.u_wakeup_en_en_0.q")
+        self.assertEqual(dep["source_select"], "[0]")
+        self.assertEqual(dep["dest"], "pwrmgr.i_cdc.slow_wakeup_en_o")
+        self.assertEqual(dep["dest_select"], "[0]")
+        self.assertIn("slow_wakeup_en_o[0]", check["reason"])
+        self.assertIn("u_wakeup_en_en_0.q[0]", check["reason"])
+        (config,) = [
+            r
+            for r in rows
+            if r["source"] == dep["source"] and r["dest"] == dep["dest"]
+        ]
+        self.assertEqual(hold_result(config), "violated")
+        self.assertTrue(config["hold_check"]["trace"])
+        self.assertNotIn("dependency_check", config["hold_check"])
+
     def test_independent_triggers_stable(self):
         row = self.cause(self.reports["independent"])
         self.assertEqual(hold_result(row), "stable", row.get("hold_check"))
+        self.assertNotIn("dependency_check", row["hold_check"])
 
     def test_source_toggle_bypass(self):
         for name in ("bypass", "independent_bypass"):

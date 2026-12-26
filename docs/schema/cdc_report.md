@@ -622,6 +622,14 @@ has the path of that port: `top.bus.tx.valid`.
     Otherwise they default to `old_value` and its complement, respectively.
     Both sampler names are strings. `startup` has the four arrays described
     above. `assumptions` and `trace` are string arrays local to the experiment.
+  * `dependency_check` identifies a possible late change in a transfer
+    that the payload proof relies on. The payload remains `unproven`.
+    The checker reports this object only when the dependency search
+    isolates one source bit and one reader. `source` and `dest` are
+    hierarchical register paths. Append `source_select` and `dest_select`
+    respectively for the exact bits. A scalar select is an empty string.
+    The nested search skips trace replay. Check the dependent crossing
+    separately for a confirmed violation and trace.
   * `step_limit` is present when the next operation would exceed a hold
     search's work budget. `budget` counts steps allocated to this crossing,
     `spent` counts charged steps before the refused operation, and

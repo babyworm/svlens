@@ -157,6 +157,8 @@ private:
             }
             transfers_.push_back(transfer);
             const auto outcome = decide(transfer);
+            // This rebuilds the whole word, losing the individual failing lane.
+            const bool everyEdge = outcome == Outcome::Changes && changesAtEveryEdge();
             nested_ = true;
             // A different transfer cannot borrow a previous delay proof.
             if (tracked_.size() > MaxTracked)
@@ -170,7 +172,7 @@ private:
                                    nameOf(transfer.capture) + " captures it.";
                 out.check.trace = trace_;
                 out.check.waveform = std::move(waveform_);
-                out.every_edge = every_edge_;
+                out.every_edge = everyEdge;
             } else {
                 if (outcome == Outcome::StartDependent) {
                     start_dependent_ = true;
@@ -181,8 +183,10 @@ private:
                 if (outcome == Outcome::Unused)
                     throw GiveUp{unused_ + inactivePins("search")};
                 phase_ = "review";
-                if (const auto* other = notHeld(1))
-                    throw GiveUp{describe(*other)};
+                if (!allHeld(1, &out.check)) {
+                    out.no_condition = no_condition_;
+                    return out;
+                }
                 if (!others_read_.empty() && !captureHeld(others_read_, transfer.capture))
                     std::ranges::for_each(others_read_, [&](Bit x) { addUnsettled(x); });
                 if (!early_.empty()) {
@@ -2450,10 +2454,8 @@ private:
         if (readers_.size() > 1) {
             readers_.resize(1);
             try {
-                if (solve(first, used, direct) == Outcome::Changes) {
-                    every_edge_ = changesAtEveryEdge();
+                if (solve(first, used, direct) == Outcome::Changes)
                     return Outcome::Changes;
-                }
                 known = tracked_;
             } catch (const GiveUp& e) {
                 if (e.final)
@@ -2524,7 +2526,6 @@ private:
                 parts.emplace_back(half, part.end());
                 parts.emplace_back(part.begin(), half);
             } else if (outcome == Outcome::Changes) {
-                every_edge_ = changesAtEveryEdge();
                 return outcome;
             } else {
                 start = true;
@@ -3968,18 +3969,41 @@ private:
 
     // The registers that read another clock through logic rely on transfers of
     // their own. All of them hold together: the first bad capture of any of them
-    // would be found before it can mislead the others. Returns one that does not hold.
-    const Transfer* notHeld(size_t first) {
-        for (size_t i = first; i < transfers_.size(); ++i)
-            if (const auto transfer = transfers_[i]; !isHeld(transfer))
-                return &transfers_[i];
-        return nullptr;
+    // would be found before it can mislead the others.
+    bool allHeld(size_t first, HoldCheck* report = nullptr) {
+        for (size_t i = first; i < transfers_.size(); ++i) {
+            const auto transfer = transfers_[i]; // decide can append more transfers
+            bool changed = false;
+            try {
+                const auto outcome = decide(transfer);
+                if (outcome == Outcome::Held || outcome == Outcome::Unused)
+                    continue;
+                changed = outcome == Outcome::Changes;
+            } catch (const GiveUp&) {
+                // An inconclusive search cannot identify a changed lane.
+            }
+            if (report) {
+                if (changed && payload_.size() == 1 && readers_.size() == 1) {
+                    const auto& source = g_.leafOf(payload_.front());
+                    const auto& dest = g_.leafOf(readers_.front());
+                    if (source.symbol && dest.symbol)
+                        report->dependency_check = std::make_shared<HoldCheck::DependencyCheck>(
+                            source.symbol->getHierarchicalPath(), BitModel::selectOf(*source.symbol, source.bit),
+                            dest.symbol->getHierarchicalPath(), BitModel::selectOf(*dest.symbol, dest.bit));
+                    report->reason = "A dependent transfer may change late. " + describe({payload_, readers_});
+                } else {
+                    report->reason = describe(transfer);
+                }
+            }
+            return false;
+        }
+        return true;
     }
     // Whether registers capture bits of another clock only while those are held.
     bool captureHeld(const std::set<Bit>& word, const Word& readers) {
         const auto first = transfers_.size();
         transfers_.push_back({{word.begin(), word.end()}, readers});
-        return !notHeld(first);
+        return allHeld(first);
     }
     std::string describe(const Transfer& transfer) {
         const Bit reader = transfer.capture[0];
@@ -3993,14 +4017,6 @@ private:
         return (gate ? "The clock gate of " : "") + bitName(reader) + " reads " + bitName(source) +
                (late ? ", which can change between two clock edges," : " of another clock") +
                (gate ? " without a synchronizer." : " through logic, not through a synchronizer.");
-    }
-    bool isHeld(const Transfer& transfer) {
-        try {
-            const auto outcome = decide(transfer);
-            return outcome == Outcome::Held || outcome == Outcome::Unused;
-        } catch (const GiveUp&) {
-            return false;
-        }
     }
 
     // ── Trace ──
@@ -4864,7 +4880,7 @@ private:
     // What the result is worded with.
     std::shared_ptr<HoldWaveform> waveform_;
     Bit captured_ = 0, hidden_ = 0;
-    bool every_edge_ = false, no_condition_ = false, initial_values_ = false;
+    bool no_condition_ = false, initial_values_ = false;
     std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,
         start_names_, trace_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there

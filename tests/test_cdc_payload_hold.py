@@ -1409,6 +1409,56 @@ endmodule""")
             _, (row,) = self.payload("transfer", "--strict", rtl=[path])
             self.assertEqual(row["hold_check"]["status"], "unproven")
 
+    def test_phase_exclusion_with_a_large_unrelated_decode(self):
+        # The USB receiver and transmitter act on different phases. Extra
+        # local data comparisons must not exhaust the guard proof.
+        design = """
+module transfer(input logic a, b, d, next_phase, input logic [15:0] x, y, output logic data_b);
+    logic data_a, phase;
+    logic [15:0] left, right;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge b) begin
+        phase <= next_phase;
+        left <= x;
+        right <= y;
+    end
+    wire other = (left == right) ^ (x[0] ** y[0]);
+    wire event_in = phase ? data_a : other;
+    always_ff @(posedge b) data_b <= GUARD && event_in;
+endmodule
+"""
+        for guard in ("!phase", "phase"):
+            with self.subTest(guard=guard), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "capture.sv")
+                path.write_text(design.replace("GUARD", guard))
+                _, (row,) = self.payload("transfer", rtl=[path])
+                self.assertEqual(row["hold_check"]["reason"].startswith("No bit of "), guard == "!phase", row)
+
+    def test_masked_read_with_an_opaque_alternative(self):
+        design = """
+module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);
+    logic data_a, phase, upstream;
+    always_ff @(posedge a) begin
+        data_a <= d;
+        upstream <= next_phase;
+    end
+    always_ff @(posedge b) phase <= next_phase;
+    wire aux = OTHER ** y;
+    wire event_in = GUARD ? (data_a && x) : aux;
+    always_ff @(posedge b) data_b <= !GUARD && event_in;
+endmodule
+"""
+        for guard, other, blocked in (("phase", "x", True), ("phase", "data_a", False),
+                                      ("upstream", "x", False), ("next_phase", "x", False)):
+            with self.subTest(guard=guard, other=other), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "capture.sv")
+                path.write_text(design.replace("GUARD", guard).replace("OTHER", other))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["dest"] == "transfer.data_b" and r["source"] == "transfer.data_a")
+                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+                if blocked:
+                    self.assertIn("through an enabled path", row["hold_check"]["reason"])
+
     def test_controls_must_block_every_bit(self):
         design = """
 module transfer(input logic clk_a, clk_b, d, x, y, send, output logic [1:0] data_b);

@@ -1767,8 +1767,30 @@ private:
                 return false;
             roots.push_back(model_.ungated(bit));
         }
+        // Unrelated opaque expressions can take either value at every use.
+        // Resolve their inputs before coneOf, which reuses the same scratch.
+        bool opaque = false;
+        for (const auto& group : inputs_.groups)
+            for (const Bit x : group.leaves)
+                if (isOpaque(x)) {
+                    if (mayRead(x, transfer.payload))
+                        return false;
+                    opaque = true;
+                }
         const auto& cone = coneOf(roots);
         const std::unordered_set<Bit> payload(transfer.payload.begin(), transfer.payload.end());
+        // Look for complementary guards without building the entire unrelated
+        // data decode. Dropping a variable only adds possible paths.
+        std::vector<uint8_t> polarity;
+        if (opaque) {
+            polarity.resize(cone.size());
+            for (const auto id : cone) {
+                const auto& n = g_.node(id << 1);
+                if (!BitGraph::isLeaf(n) && n.kind != BitGraph::Kind::Constant)
+                    for (const Bit x : {n.a, n.b, n.c})
+                        polarity[place_.at(x >> 1)] |= 1u << (x & 1);
+            }
+        }
         struct Values {
             Fn zero, one, reads;
         };
@@ -1785,10 +1807,10 @@ private:
             if (n.kind == BitGraph::Kind::Constant)
                 continue;
             if (BitGraph::isLeaf(n)) {
-                if (!isRegister(x) && !isInput(x))
+                if (!isRegister(x) && !isInput(x) && !isOpaque(x))
                     return false;
                 values[i] = {True, True, payload.contains(x) ? True : False};
-                if (!values[i].reads && isRegister(x) &&
+                if (!values[i].reads && isRegister(x) && (!opaque || polarity[i] == 3) &&
                     (!localOnly || (canTrack(x) && model_.clocking(x).edge == receiver.edge &&
                                     model_.clocking(x).controls == receiver.controls))) {
                     const Fn v = bdd.variable(cone[i]);

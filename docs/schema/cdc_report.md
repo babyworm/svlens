@@ -512,8 +512,13 @@ has the path of that port: `top.bus.tx.valid`.
   establish internal sampling behavior.
 - `dynamic_phase` is optional evidence on an unsynchronized `Ac_cdc01`
   VIOLATION. Both clock paths reach the same scalar input or declared
-  primary clock, and live mux logic can select between polarities.
+  primary clock, and live logic can select between polarities.
   Nested muxes must trace to that root on every active branch.
+  For an XOR or XNOR, exactly one operand must trace to a declared
+  primary clock. The other must pass the same checks as a mux selector.
+  Primitive gates can have two live pins after known levels are folded.
+  An input driving another clock through a direct or inverted alias
+  cannot serve as the selector. A live phase choice never joins domains.
   `root` is the elaborated input path. The booleans `source_select` and
   `dest_select` identify which paths contain phase selection. The local
   domain edges do not imply a fixed sampling edge at that root.

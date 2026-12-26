@@ -1102,6 +1102,93 @@ endmodule"""
             out = self.run_case(rtl.replace('EXPR', 'sel ? neg : ref_i'), mode)
             self.assertFalse(any('dynamic_phase' in r for r in out['crossings']))
 
+    def test_declared_clock_parity_matches_mux_without_joining_domains(self):
+        rtl = """module top(input logic ref_i, cfg, d, output logic q);
+ wire launch = cfg ? ~ref_i : ref_i;
+ wire capture;
+ DRIVER
+ logic p;
+ always_ff @(posedge launch) p <= d;
+ always_ff @(EDGE capture) q <= p;
+endmodule"""
+        sdc = 'create_clock -period 10 [get_ports ref_i]'
+        for driver, inv in (
+            ('assign capture = ref_i ^ cfg;', False),
+            ('assign capture = cfg ~^ ref_i;', True),
+            ('assign capture = ~(cfg ^ ref_i);', True),
+            ('assign capture = ~ref_i ^ cfg;', True),
+            ("wire inv = ref_i ^ 1'b1; assign capture = inv ~^ cfg;", False),
+            ('xor u(capture, cfg, ref_i);', False),
+            ("xnor u(capture, ref_i, cfg, 1'b1);", False),
+        ):
+            for edge in ('posedge', 'negedge'):
+                with self.subTest(driver=driver, edge=edge):
+                    out = self.run_case(rtl.replace('DRIVER', driver).replace('EDGE', edge), sdc)
+                    self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                    row, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                    phase = row['dynamic_phase']
+                    self.assertEqual(phase['root'], 'top.ref_i')
+                    self.assertEqual(phase['dest_controls'], [{'signal': 'top.cfg', 'kind': 'input'}])
+                    self.assertEqual(phase['source_controls'], phase['dest_controls'])
+                    self.assertEqual(phase['steady_edges'],
+                                     'opposite_edge' if inv != (edge == 'negedge') else 'same_edge')
+
+    def test_parity_follows_clock_and_selector_across_instance_pins(self):
+        rtl = """module rotate(input logic c, mode, output logic y);
+ wire ref_pin = c;
+ assign y = ref_pin ^ mode;
+endmodule
+module top(input logic clk_a, clk_b, cfg, d, output logic q);
+ wire y;
+ rotate u(clk_a, SELECT, y);
+ logic p;
+ always_ff @(posedge clk_a) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        sdc = 'create_clock -period 10 [get_ports clk_a]\ncreate_clock -period 13 [get_ports clk_b]'
+        for select in ('cfg', 'clk_b'):
+            with self.subTest(select=select):
+                out = self.run_case(rtl.replace('SELECT', select), sdc)
+                self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                row, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual('dynamic_phase' in row, select == 'cfg')
+                if select == 'cfg':
+                    self.assertEqual(row['dynamic_phase']['root'], 'top.clk_a')
+                    self.assertEqual(row['dynamic_phase']['dest_controls'],
+                                     [{'signal': 'top.cfg', 'kind': 'input'}])
+
+    def test_parity_requires_one_declared_clock_and_an_independent_selector(self):
+        rtl = """module top(input logic ref_i, other, cfg, d, output logic q);
+ wire y;
+ DRIVER
+ logic p;
+ always_ff @(posedge ref_i) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        ref = 'create_clock -period 10 [get_ports ref_i]'
+        both = ref + '\ncreate_clock -period 13 [get_ports other]'
+        for driver, clocks, valid in (
+            ('assign y = ref_i ^ cfg;', '', False),
+            ('assign y = ref_i ^ other;', both, False),
+            ('assign y = ref_i ^ (cfg & other);', both, False),
+            ('assign y = ref_i ^ (cfg & ref_i);', ref, False),
+            ('logic f; wire inv = ~other; always_ff @(posedge inv) f <= d; assign y = ref_i ^ other;', ref, False),
+            ('xor u(y, other, ref_i);', both, False),
+            ('xor u(y, cfg, ref_i, other);', both, False),
+            ('assign y = ref_i ^ (cfg & d);', both, True),
+            ('assign y = ref_i ^ cfg ^ d;', both, True),
+            ('assign y = ref_i & cfg;', both, False),
+        ):
+            with self.subTest(driver=driver, clocks=clocks):
+                out = self.run_case(rtl.replace('DRIVER', driver), clocks)
+                self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                row, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual('dynamic_phase' in row, valid)
+                if valid:
+                    self.assertEqual(row['dynamic_phase']['steady_edges'], 'unresolved')
+                    self.assertEqual([c['signal'] for c in row['dynamic_phase']['dest_controls']],
+                                     ['top.cfg', 'top.d'])
+
     def test_phase_selector_must_be_separate_from_clock_inputs(self):
         rtl = """module top(input logic clk_a, clk_b, input logic [3:0] mode, input logic d, output logic q);
  wire ref_n = ~clk_a;

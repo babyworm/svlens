@@ -599,36 +599,46 @@ struct ClockRules {
         levels.clear();
     }
 
+    struct Parity {
+        const Expression* first = nullptr;
+        const Expression* second = nullptr;
+        bool inverted = false;
+    };
+
+    // A single live pin can be a static alias. Two can describe a phase
+    // choice, but only if the clock operand is independently identified.
+    std::optional<Parity> parityInputs(const PrimitiveInstanceSymbol& gate) {
+        Parity inputs;
+        inputs.inverted = gate.primitiveType.name == "xnor";
+        for (const auto* pin : gate.getPortConnections().subspan(1)) {
+            if (!pin)
+                return std::nullopt;
+            // Slang can widen a two-state literal to a four-state pin.
+            if (auto bit = level(*pin))
+                inputs.inverted ^= *bit;
+            else if (!oneBit(*pin))
+                return std::nullopt;
+            else if (!inputs.first)
+                inputs.first = pin;
+            else if (!inputs.second)
+                inputs.second = pin;
+            else
+                return std::nullopt;
+        }
+        return inputs;
+    }
+
     void fold() {
         // A constant mode can reach a mux or gate through parent pins.
         // Resolve those only after the complete alias graph is available.
         for (auto& [name, d] : drivers) {
             if (d.parity) {
-                const auto pins = d.parity->getPortConnections();
-                bool invert = d.parity->primitiveType.name == "xnor";
-                const Expression* input = nullptr;
-                bool live = false;
-                for (const auto* pin : pins.subspan(1)) {
-                    if (!pin) {
-                        live = true;
-                        break;
-                    }
-                    // Slang can widen a two-state literal to a four-state pin.
-                    // Require a transparent conversion only for the live clock.
-                    if (auto bit = level(*pin))
-                        invert ^= *bit;
-                    else if (input || !oneBit(*pin)) {
-                        live = true;
-                        break;
-                    } else
-                        input = pin;
-                }
-                if (!live) {
+                if (const auto inputs = parityInputs(*d.parity); inputs && !inputs->second) {
                     d.parity = nullptr;
-                    d.value = input;
-                    d.inverted = invert;
-                    if (input && !invert)
-                        d.alias = clockPath(*input);
+                    d.value = inputs->first;
+                    d.inverted = inputs->inverted;
+                    if (d.value && !d.inverted)
+                        d.alias = clockPath(*d.value);
                     simplified.insert(name);
                 }
                 continue;
@@ -1043,9 +1053,9 @@ struct ClockRules {
         reports.push_back(std::move(r));
     }
 
-    // A live mux ends the static alias proof. The phase analysis can
-    // request its two arms and continue without merging clock domains.
-    std::string phaseSource(const Driver& d, bool& inverted, Driver* branch = nullptr) {
+    // Live muxes and parity gates end the static alias proof. Only the
+    // phase analysis requests their operands, without merging domains.
+    std::string phaseSource(const Driver& d, bool& inverted, Driver* branch = nullptr, Parity* parity = nullptr) {
         if (!d.value || d.latch || d.select)
             return {};
         inverted ^= d.inverted;
@@ -1089,6 +1099,9 @@ struct ClockRules {
                 return {};
             const auto a = level(op->left()), b = level(op->right());
             if (a.has_value() == b.has_value()) {
+                if (parity && !a && (op->op == BinaryXor || op->op == BinaryXnor) && oneBit(op->left()) &&
+                    oneBit(op->right()))
+                    *parity = {&op->left(), &op->right(), op->op == BinaryXnor};
                 // Slang widens an unsized zero in comparisons such as 0 == clk.
                 if (equal && !a && !b)
                     return clockPath(eventSignal(*e, inverted));
@@ -1560,22 +1573,47 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         if (auto gate = gates.find(name); gate != gates.end())
             return result = self(self, gate->second, depth + 1);
         const auto d = checks.clockDriver(name);
-        if (!d.value && d.alias.empty() && !d.select)
+        if (!d.value && d.alias.empty() && !d.select && !d.parity)
             return result = {name};
         auto follow = [&](auto&& descend, const Driver& input, unsigned level) -> Phase {
             if (level >= 128 || input.latch)
                 return {};
             Driver branch;
+            ClockRules::Parity parity;
             bool inverted = false;
-            if (input.select)
+            if (input.parity) {
+                const auto pins = checks.parityInputs(*input.parity);
+                if (!pins || !pins->second)
+                    return {};
+                parity = *pins;
+            } else if (input.select)
                 branch = input;
             else {
-                const auto path = input.alias.empty() ? checks.phaseSource(input, inverted, &branch) : input.alias;
-                if (!branch.select) {
+                const auto path =
+                    input.alias.empty() ? checks.phaseSource(input, inverted, &branch, &parity) : input.alias;
+                if (!branch.select && !parity.second) {
                     auto leg = self(self, path, level + 1);
                     leg.polarity ^= inverted;
                     return leg;
                 }
+            }
+            if (parity.second) {
+                // XOR is symmetric. Require exactly one declared clock and
+                // validate the other operand like any live mux selector.
+                if (clockPins.empty())
+                    return {};
+                const auto a = descend(descend, Driver{"", parity.first}, level + 1);
+                const auto b = descend(descend, Driver{"", parity.second}, level + 1);
+                const bool first = clockPins.contains(a.root);
+                if (first == clockPins.contains(b.root))
+                    return {};
+                const auto& low = first ? a : b;
+                auto high = low;
+                high.polarity = BitGraph::invert(low.polarity);
+                const auto& selector = first ? *parity.second : *parity.first;
+                auto path = combine(name, selector, high, low);
+                path.polarity ^= inverted != parity.inverted;
+                return path;
             }
             if (!branch.value || !branch.alternate)
                 return {};

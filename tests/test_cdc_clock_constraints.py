@@ -649,6 +649,36 @@ endmodule"""
                 self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
                 self.assertIn('Ac_cdc05', [r['rule'] for r in result['crossings']])
 
+    def test_comb_clock_drivers_before_a_latched_gate(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, en, d, output logic q);
+  wire [1:0] bus = {clk_a, clk_b};
+  DRIVER
+  logic e;
+  always_latch if (!y) e <= en;
+  wire g = y & e;
+  always_ff @(posedge CLOCK) q <= d;
+endmodule"""
+        for driver in (
+            'logic y; always @* case(sel) 1: y=clk_a; default: y=clk_b; endcase',
+            'logic y; always @* y = sel ? clk_a : clk_b;',
+            'logic y; always_comb begin y=clk_b; if (sel) y=clk_a; end',
+            'logic y; always_comb if (sel) begin if (en) y=clk_a; else y=clk_b; end else y=clk_b;',
+            "wire y = logic'(sel ? clk_a : clk_b);",
+            'wire y = bus[sel+:1];',
+            'function automatic logic pick(input logic s,a,b); return s?a:b; endfunction '
+            'wire y = pick(sel,clk_a,clk_b);',
+        ):
+            for clock in ('y', 'g'):
+                for extended in (False, True):
+                    with self.subTest(driver=driver, clock=clock, extended=extended):
+                        design = rtl.replace('DRIVER', driver).replace('CLOCK', clock)
+                        tied = design.replace('clk_b, sel, en', 'clk_b, en').replace(
+                            '  wire [', "  wire sel = 1'b0; wire [")
+                        for case, expected in ((design, ['top.q']), (tied, [])):
+                            out = self.run_case(case, '', extended=extended)
+                            self.assertEqual([r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05'],
+                                             expected)
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

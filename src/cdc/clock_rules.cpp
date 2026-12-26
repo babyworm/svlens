@@ -214,7 +214,7 @@ struct ClockRules {
     std::unordered_map<std::string, std::optional<bool>> levels;
     std::unordered_map<std::string, Driver> drivers;
     std::unordered_map<std::string, const Type*> packed;
-    std::unordered_set<std::string> simplified, syncCells, caseOutputs;
+    std::unordered_set<std::string> simplified, syncCells, guardedOutputs;
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> inputs;
     std::set<std::pair<std::string, std::string>> emitted;
@@ -234,8 +234,8 @@ struct ClockRules {
         if (!value.type || !expr.type || value.type->getBitWidth() != 1 || expr.type->getBitWidth() != 1 ||
             value.type->isFourState() != expr.type->isFourState())
             return nullptr;
-        if (const auto* call = value.as_if<CallExpression>(); call && call->isSystemCall() &&
-            call->arguments().size() == 1 &&
+        if (const auto* call = value.as_if<CallExpression>();
+            call && call->isSystemCall() && call->arguments().size() == 1 &&
             (call->getSubroutineName() == "$signed" || call->getSubroutineName() == "$unsigned"))
             return oneBit(*call->arguments().front());
         return &value;
@@ -320,12 +320,16 @@ struct ClockRules {
             },
             [&](auto&, const ProceduralBlockSymbol& block) {
                 const auto* body = &block.getBody();
+                const auto* control = body->as_if<TimedStatement>();
+                const bool combinational =
+                    block.procedureKind == ProceduralBlockKind::AlwaysComb ||
+                    (block.procedureKind == ProceduralBlockKind::Always && control && levelSensitive(control->timing));
                 const Expression* latch = nullptr;
                 if (const auto* test = latchTest(block)) {
                     latch = test->conditions.front().expr;
                     body = &test->ifTrue;
                 } else if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
-                           block.procedureKind == ProceduralBlockKind::Always) {
+                           (block.procedureKind == ProceduralBlockKind::Always && !combinational)) {
                     const auto* timed = body->as_if<TimedStatement>();
                     if (!timed)
                         return;
@@ -341,31 +345,35 @@ struct ClockRules {
                         a && !a->timingControl && !a->isCompound() && a->left().type->getBitWidth() == 1)
                         data.emplace(clockPath(a->left()), &a->right());
                     return;
-                } else if (block.procedureKind == ProceduralBlockKind::AlwaysComb) {
+                } else if (combinational) {
+                    if (control)
+                        body = &control->stmt;
                     while (const auto* b = body->as_if<BlockStatement>())
                         body = &b->body;
-                    if (body->as_if<CaseStatement>()) {
-                        std::vector<AssignInfo> writes;
-                        collectAssignments(*body, writes);
-                        for (const auto& write : writes)
-                            if (!write.guards.empty())
-                                caseOutputs.insert(clockPath(*write.target));
-                        return;
-                    }
                     if (const auto* test = body->as_if<ConditionalStatement>();
                         test && test->ifFalse && test->conditions.size() == 1 && !test->conditions.front().pattern) {
                         const auto* a = soleUnconditionalAssignment(test->ifTrue);
                         const auto* b = soleUnconditionalAssignment(*test->ifFalse);
                         if (a && b && !a->isCompound() && !b->isCompound() && a->left().type->getBitWidth() == 1 &&
-                            clockPath(a->left()) == clockPath(b->left()))
+                            clockPath(a->left()) == clockPath(b->left())) {
                             add(clockPath(a->left()),
                                 {"", &a->right(), nullptr, test->conditions.front().expr, &b->right()});
-                        return;
+                            return;
+                        }
                     }
                 } else
                     return;
                 if (const auto* a = soleUnconditionalAssignment(*body); a && !a->timingControl && !a->isCompound())
                     write(clockPath(a->left()), a->right(), latch);
+                else if (combinational && !latch) {
+                    // A default assignment followed by a conditional update
+                    // still selects a clock. Require the full gate proof.
+                    std::vector<AssignInfo> writes;
+                    collectAssignments(*body, writes);
+                    for (const auto& write : writes)
+                        if (!write.guards.empty())
+                            guardedOutputs.insert(clockPath(*write.target));
+                }
             });
         compilation.getRoot().visit(visitor);
     }
@@ -935,8 +943,8 @@ struct ClockRules {
     Evidence inspect(const std::string& name) {
         Evidence ret;
         const auto* d = driver(name);
-        if (caseOutputs.contains(name)) {
-            ret.reason = "Case selection on the clock path.";
+        if (guardedOutputs.contains(name)) {
+            ret.reason = "Conditional assignment on the clock path.";
             ret.path = {name};
             return ret;
         }
@@ -1048,6 +1056,11 @@ struct ClockRules {
         } else if (const auto* bit = d->value->as_if<ElementSelectExpression>();
                    bit && !bit->selector().getConstant()) {
             ret.reason = "Dynamic bit selection on the clock path.";
+        } else if (const auto* slice = d->value->as_if<RangeSelectExpression>();
+                   slice && !selectedIndices(*slice, slice->value())) {
+            ret.reason = "Dynamic part selection on the clock path.";
+        } else if (d->value->as_if<CallExpression>() || d->value->kind == ExpressionKind::Conversion) {
+            ret.reason = "Clock driven by a call or conversion.";
         } else if (op) {
             ret.reason = (op->op == BinaryOperator::BinaryXor || op->op == BinaryOperator::BinaryXnor)
                              ? "XOR/XNOR on the clock path."

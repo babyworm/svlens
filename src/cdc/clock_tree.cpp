@@ -89,7 +89,9 @@ const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) 
 bool isClockMuxExpr(const slang::ast::Expression& expr) {
     const auto& driver = runtimeDriver(expr);
     const auto* bit = driver.as_if<slang::ast::ElementSelectExpression>();
-    return driver.kind == slang::ast::ExpressionKind::ConditionalOp || (bit && !bit->selector().getConstant());
+    const auto* slice = driver.as_if<slang::ast::RangeSelectExpression>();
+    return driver.kind == slang::ast::ExpressionKind::ConditionalOp || (bit && !bit->selector().getConstant()) ||
+           (slice && !selectedIndices(*slice, slice->value()));
 }
 
 bool isCombDriverExpr(const slang::ast::Expression& expr, const slang::ast::InstanceSymbol& inst) {
@@ -110,8 +112,9 @@ bool isCombDriverExpr(const slang::ast::Expression& expr, const slang::ast::Inst
     }
     // A word can join the logic of one clock with other clocks.
     return isClockMuxExpr(driver) || driver.kind == EK::BinaryOp || driver.kind == EK::UnaryOp ||
-           std::ranges::any_of(positionalOperands(driver),
-                               [&](const auto* part) { return part && isCombDriverExpr(*part, inst); });
+           driver.kind == EK::Call || std::ranges::any_of(positionalOperands(driver), [&](const auto* part) {
+               return part && isCombDriverExpr(*part, inst);
+           });
 }
 
 // The receiving side of an output port connection (`.o(net)`).
@@ -295,7 +298,8 @@ void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, C
             for (const auto* conn : child->getPortConnections()) {
                 const auto* port = conn ? conn->port.as_if<slang::ast::PortSymbol>() : nullptr;
                 if (!port || port->direction != slang::ast::ArgumentDirection::In || !port->internalSymbol ||
-                    !clock_names.contains(std::string(port->internalSymbol->name)) || port->getType().getBitWidth() != 1)
+                    !clock_names.contains(std::string(port->internalSymbol->name)) ||
+                    port->getType().getBitWidth() != 1)
                     continue;
                 if (const auto* actual = conn->getExpression(); actual && isCombDriverExpr(*actual, inst))
                     markPath(port->internalSymbol->getHierarchicalPath());

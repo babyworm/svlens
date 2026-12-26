@@ -87,3 +87,32 @@ the other word agrees. In the active phase there must also be a real
 load changing all bits of just that word. The full FIFO pointer logic
 remains in the bank. These checks do not establish that any of the
 selected pointer states or input sequences occur during normal use.
+
+## RMA word counter
+
+The 10-bit `word_cnt` register in `flash_ctrl_lcmgr.sv` lines 484–492
+is also insensitive to single-edge changes of the timer interrupt, given
+common pre-edge register values and a common concrete choice for RTL
+don't-care (`x`) literals across the two observations.
+
+```sh
+python3 -B bench/opentitan/hold_flash/word_count.py build/earlgrey-flash-word-count
+python3 -B bench/opentitan/hold_flash/test_word_count.py
+```
+
+The extractor binds `word_cnt`, `rma_state_q`, and `beat_cnt`, checks
+their shared clock and asynchronous load nets, verifies timer absence
+from the clock, asynchronous load, and remaining combinational cones,
+and requires a structural timer candidate at both banks' `host_req_i`
+inputs. Every `'x'` input inside the extracted combinational cone is
+converted into a shared free input bit so both copies of the extracted
+logic evaluate the same concrete synthesis choice rather than two
+independent netlists.
+
+[The word-counter miter](word_count_miter.sv) proves `da == db` for all
+shared pre-edge states and independent `host_a`/`host_b` values while
+requiring three witnesses: `advance` (`word_cnt` increments by 2),
+`clear` (`word_cnt` clears from a nonzero value), and `bypass` (the
+`host_req_i` cut changes `done_i` at the same edge). Reachability from
+reset and asynchronous reset changes between observations are outside
+the experiment.

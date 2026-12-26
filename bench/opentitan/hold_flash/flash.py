@@ -189,7 +189,7 @@ def storage(drivers, bits):
     return {"Q": bits, "D": slots[0]["D"] + slots[1]["D"], "CLK": slots[0]["CLK"]}
 
 
-def extract(top, fifo):
+def bind(top):
     drivers = index(top)
     nets = {k: v["bits"] for k, v in top["netnames"].items()}
     ports = {
@@ -230,8 +230,13 @@ def extract(top, fifo):
         if re.fullmatch(r"u_rv_timer\.gen_harts\[\d+\]\.u_intr_hw\.intr_o", n)
     ]
     src = flop(source, 1, "prim_intr_hw.sv:41.")
-    (timer,) = src["Q"]
     source = TOP + "." + source.removesuffix("intr_o") + "gen_flop_intr_output.intr_o"
+    return drivers, nets, ports, flop, stem, source, src
+
+
+def extract(top, fifo):
+    drivers, nets, ports, flop, stem, source, src = bind(top)
+    (timer,) = src["Q"]
     prog = ".gen_prog_data.u_prog."
     suffix = ".u_rd.u_mask_storage.gen_normal_fifo.storage" if fifo else prog + "mask_q"
     destinations = sorted(
@@ -304,10 +309,7 @@ def extract(top, fifo):
         yield source, TOP + "." + dest, module(cells, pins, outputs)
 
 
-def prove(out, filelist=FILELIST, *, fifo=False):
-    out.mkdir(parents=True, exist_ok=True)
-    labels = out / "labels.csv"
-    labels.unlink(missing_ok=True)
+def elaborate(out, filelist):
     files = filelist.read_text().splitlines()
     for row in (HERE / "sources.sha256").read_text().splitlines():
         digest, suffix = row.split()
@@ -323,6 +325,13 @@ flatten
 write_json -noscopeinfo net.json
 """,
     )
+
+
+def prove(out, filelist=FILELIST, *, fifo=False):
+    out.mkdir(parents=True, exist_ok=True)
+    labels = out / "labels.csv"
+    labels.unlink(missing_ok=True)
+    elaborate(out, filelist)
     controls = [
         [f"{name}_0", f"{name}_1"] if fifo else [name]
         for name in ("early_diff", "load_change")

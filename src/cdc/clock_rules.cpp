@@ -383,7 +383,8 @@ struct ClockRules {
         // loads driven by the same wire, or match a port by its leaf alone.
         const auto& tops = root.as<RootSymbol>().topInstances;
         std::map<std::string, const SdcCaseAnalysis*> requested;
-        std::unordered_set<std::string> matched, netNames;
+        std::unordered_map<std::string, const ValueSymbol*> matched;
+        std::unordered_set<std::string> netNames;
         for (const auto& c : sdc.case_analysis) {
             auto name = c.target;
             std::replace(name.begin(), name.end(), '/', '.');
@@ -412,7 +413,7 @@ struct ClockRules {
             const auto* d = driver(name);
             if (target != requested.end() && target->second->target_kind == "nets" &&
                 !(d && d->alias.empty() && !d->value))
-                matched.insert(name);
+                matched.emplace(name, &value);
         };
         root.visit(makeVisitor(
             activeGenerate, [&](auto&, const NetSymbol& net) { matchNet(net); },
@@ -431,8 +432,10 @@ struct ClockRules {
                         const auto target = requested.find(name);
                         if (target != requested.end() &&
                             target->second->target_kind == (inst.isTopLevel() ? "ports" : "pins") &&
-                            port->internalSymbol->getHierarchicalPath() == name)
-                            matched.insert(name);
+                            port->internalSymbol->getHierarchicalPath() == name) {
+                            if (const auto* value = port->internalSymbol->as_if<ValueSymbol>())
+                                matched.emplace(name, value);
+                        }
                     }
                 }
                 self.visitDefault(inst);
@@ -459,6 +462,25 @@ struct ClockRules {
             }
             if (level(*actual) == !c->high)
                 diagnostics.push_back({c->line, "set_case_analysis conflicts with the driver of " + name});
+        }
+        // Pin assumptions are local, but their drivers can share a bit
+        // through a slice or logic. Reject the mode only on a contradiction.
+        if (diagnostics.empty() &&
+            std::ranges::any_of(sdc.case_analysis, [](const auto& c) { return c.target_kind != "ports"; })) {
+            try {
+                BitModel model(root.as<RootSymbol>().getCompilation());
+                Bit mode = BitGraph::True;
+                for (const auto& [name, c] : requested) {
+                    const auto word = model.value(*matched.at(name));
+                    if (word.size() == 1)
+                        mode = model.graph.both(mode, c->high ? word[0] : BitGraph::invert(word[0]));
+                }
+                if (model.graph.alwaysTrue(BitGraph::invert(mode)))
+                    diagnostics.push_back({sdc.case_analysis.front().line,
+                                           "set_case_analysis levels conflict with one another or their RTL drivers"});
+            } catch (const BitGraph::TooLarge&) {
+                // The exact scalar checks above still apply.
+            }
         }
         if (!diagnostics.empty()) {
             clocks.clock_case_analysis.clear();

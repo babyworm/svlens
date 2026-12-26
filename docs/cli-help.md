@@ -950,7 +950,9 @@ wire or variable. Only exact elaborated paths and literal 0 or 1 are supported.
 A port must use its port or pin selector. For SPI, constrain both CPHA and
 CPOL if both determine the sampling edge. An invalid target, a malformed
 command or a detected conflict discards the case assignments
-together and prints a warning. The JSON field `clock_case_analysis` and
+together and prints a warning. A bounded logic check can detect
+contradictory levels on shared drivers. Acceptance does not establish
+that all levels can occur together. The JSON field `clock_case_analysis` and
 the Markdown report list accepted assumptions. A pin assumption applies
 locally. It does not constrain other loads of its parent wire. Run without
 these commands too, since a fixed mode cannot establish safe switching,

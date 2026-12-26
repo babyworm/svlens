@@ -753,6 +753,44 @@ endmodule"""
             self.assertNotIn('clock_case_analysis', out)
             self.assertTrue(any('conflict' in c['rationale'] for c in out['crossings']))
 
+    def test_mode_must_agree_with_selected_driver_bit(self):
+        rtl = """module route(input logic a, b, mode, output wire n);
+  assign n = mode ? b : a;
+endmodule
+module top(input logic clk_a, clk_b, sel, d, output logic q);
+  wire [1:0] tie = 2'b11;
+  wire [1:0] cfg = {sel, sel};
+  wire n;
+  route u(clk_a, clk_b, CONTROL, n);
+  logic p;
+  always_ff @(posedge clk_a) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule"""
+        for expr in ('tie[0]', '{sel}', 'cfg[1]', 'sel == 1', '&{sel, 1\'b1}', "sel + 1'b0"):
+            for extended in (False, True):
+                with self.subTest(expr=expr, extended=extended):
+                    design = rtl.replace('CONTROL', expr)
+                    parent = '' if expr == 'tie[0]' else 'set_case_analysis 1 [get_ports sel]\n'
+                    wrong = self.run_case(design, parent + 'set_case_analysis 0 [get_pins u/mode]',
+                                          extended=extended)
+                    self.assertNotIn('clock_case_analysis', wrong)
+                    self.assertEqual(self.data(wrong), [('asynchronous', 'VIOLATION')])
+                    if extended:
+                        self.assertTrue(any('conflict' in r['rationale'] for r in wrong['crossings']))
+                    ok = self.run_case(design, parent + 'set_case_analysis 1 [get_pins u/mode]',
+                                       extended=extended)
+                    self.assertEqual(ok['clock_case_analysis']['top.u.mode'], 1)
+                    self.assertEqual(self.data(ok), [('asynchronous', 'VIOLATION')])
+
+    def test_joint_mode_conflict_on_distinct_internal_signals(self):
+        rtl = self.SPI.replace('wire idle = b;', 'wire idle = ~a;')
+        both = 'set_case_analysis 0 [get_nets u/phase]\nset_case_analysis 0 [get_nets u/idle]'
+        out = self.run_case(rtl, both)
+        self.assertNotIn('clock_case_analysis', out)
+        self.assertTrue(any('conflict' in r['rationale'] for r in out['crossings']))
+        ok = self.run_case(rtl, both.replace('0 [get_nets u/idle]', '1 [get_nets u/idle]'))
+        self.assertEqual(ok['clock_case_analysis'], {'top.u.phase': 0, 'top.u.idle': 1})
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

@@ -130,6 +130,46 @@ TEST_CASE("CDC Connectivity: nested port chain survives continuous-alias recursi
     CHECK(linked);
 }
 
+TEST_CASE("CDC Connectivity: deep shared port chains preserve sibling bit routes", "[cdc][connectivity][walk]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module swap_pair(input wire [1:0] d, output wire [1:0] q);
+            assign q = {d[0], d[1]};
+        endmodule
+        module shared_chain(input logic a_clk, b_clk, input logic [1:0] d,
+                            output logic first, second, repeat_first);
+            logic [1:0] launch;
+            wire [1:0] chain [0:33];
+            always_ff @(posedge a_clk) launch <= d;
+            assign chain[0] = launch;
+            for (genvar i = 0; i < 33; i++) begin : stages
+                swap_pair u_swap(chain[i], chain[i + 1]);
+            end
+            always_ff @(posedge b_clk) first <= chain[33][0];
+            always_ff @(posedge b_clk) second <= chain[33][1];
+            always_ff @(posedge b_clk) repeat_first <= chain[33][0];
+        endmodule
+    )", "shared_chain");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+    std::vector<OutputRoute> outputs;
+    builder.analyzeWithRoutes(outputs, nullptr, nullptr, &db);
+    REQUIRE(builder.getEdges().size() == 3);
+    for (const auto& edge : builder.getEdges()) {
+        CAPTURE(edge.dest->hier_path);
+        CHECK(edge.source->hier_path == "shared_chain.launch");
+        REQUIRE(edge.bit_routes.size() == 1);
+        const int bit = edge.dest->hier_path == "shared_chain.second" ? 0 : 1;
+        const auto& route = edge.bit_routes.front();
+        CAPTURE(route.src_lo, route.src_hi, route.dst_lo, route.dst_hi, route.control, route.positional);
+        CHECK(route == BitRoute{bit, bit + 1, 0, 1, false, true});
+    }
+}
+
 TEST_CASE("CDC CrossingDetector: sparse crossings leave space for later clock and reset findings",
           "[cdc][crossing][storage]") {
     ClockDatabase db;

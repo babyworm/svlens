@@ -27,6 +27,7 @@
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/ASTVisitor.h"
+#include "slang/util/SmallVector.h"
 
 #include <algorithm>
 #include <cassert>
@@ -2683,6 +2684,7 @@ private:
         size_t low = kNoLoop; // the first visited of the signals without a final feed that it reaches
         size_t loop = 0;      // how many of loop_ are not on a loop with it
     };
+    using Stack = slang::SmallVector<Task, 2>;
 
     // Visits the signals that feed those in `todo`. A loop (for example a prefix arbiter) can prevent exact bit
     // projection, but reachability only needs to visit each signal slice once per state. False beyond the limit.
@@ -2726,7 +2728,7 @@ private:
         return key;
     }
 
-    static void acceptRoutes(Feed& into, const Feed& cached, const std::deque<Task>& stack) {
+    static void acceptRoutes(Feed& into, const Feed& cached, const Stack& stack) {
         if (stack.empty()) {
             into.scalar = cached.scalar;
             into.incomplete = cached.incomplete;
@@ -2745,7 +2747,7 @@ private:
     Feed resolve(const InstanceFrame& frame, const SignalBits& signal) {
         Feed result;
         size_t result_low = kNoLoop;
-        std::deque<Task> stack; // growing it keeps references to its tasks
+        Stack stack;
         visit(Pending{&frame, signal}, result, result_low, stack);
         while (!stack.empty()) {
             auto& task = stack.back();
@@ -2764,25 +2766,25 @@ private:
                 done.feed.incomplete |= looped;
                 if (done.pending.size() > 1)
                     coalesce(done.feed);
-                entry.feed = done.feed;
+                entry.feed = std::move(done.feed);
                 entry.done = true;
                 acceptRoutes(into, entry.feed, stack);
                 continue;
             }
             const bool logic = !stack.empty() && stack.back().pending[stack.back().next - 1].logic;
+            addFeed(into, done.feed, logic);
             if (looped) {
                 loop_.push_back(&entry);
                 into_low = std::min(into_low, done.low);
                 into.logic |= logic || done.feed.logic; // what the loop finds later passes it as well
             } else {
-                entry.feed = done.feed;
+                entry.feed = std::move(done.feed);
                 entry.done = true;
                 for (; loop_.size() > done.loop; loop_.pop_back()) {
                     loop_.back()->first = &entry;
                     loop_.back()->done = true;
                 }
             }
-            addFeed(into, done.feed, logic);
         }
         return result;
     }
@@ -2790,7 +2792,7 @@ private:
     // Takes up `pending` for the signal whose feed is `into`: a kept
     // resolution, a loop back to a signal still being resolved, or a new
     // task on the stack.
-    void visit(const Pending& pending, Feed& into, size_t& into_low, std::deque<Task>& stack) {
+    void visit(const Pending& pending, Feed& into, size_t& into_low, Stack& stack) {
         auto key = keyOf(*pending.frame, pending.signal);
         if (const auto found = memo_.find(key); found != memo_.end()) {
             const auto& entry = found->second;
@@ -2808,15 +2810,22 @@ private:
             into.incomplete = true;
             return;
         }
-        Task task;
+        // Growing the stack can invalidate into and into_low. The caller copied pending.
+        auto& task = stack.emplace_back();
         task.index = memo_[key].index = ++expansions_;
         task.loop = loop_.size();
         task.key = std::move(key);
         expand(*pending.frame, pending.signal, task);
-        stack.push_back(std::move(task));
     }
 
     bool tracing() const { return g_extended && &memo_ == &g_extended->memo; }
+
+    // Local lookups need no frame storage. Pending steps keep pointers across deque growth.
+    std::deque<InstanceFrame>& frames() {
+        if (!frames_)
+            frames_.emplace();
+        return *frames_;
+    }
 
     void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base = 0) {
         if (tracing())
@@ -2828,7 +2837,7 @@ private:
     // The flop `signal` is, or the signals feeding it.
     void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task) {
         if (!signal.symbol) {
-            if (const auto* owner = signal.external ? frameOf(ownerOf(*signal.external), frames_) : nullptr)
+            if (const auto* owner = signal.external ? frameOf(ownerOf(*signal.external), frames()) : nullptr)
                 expand(*owner, {signal.external, {}, signal.bits}, task);
             return;
         }
@@ -2842,7 +2851,7 @@ private:
         if (declared == facts.scope_paths.end()) {
             // A nested module names the signals of the module around it.
             if (const auto* owner = ownerOf(symbol); owner && owner != &frame.inst)
-                expand(*frameOf(owner, frames_), signal, task);
+                expand(*frameOf(owner, frames()), signal, task);
             else
                 task.feed.undriven = {signal.bits}; // a variable of a package
             return;
@@ -2986,7 +2995,7 @@ private:
                                 driver->base + startOf(*ff, driver->target.lo - driver->base));
                     continue;
                 }
-                const auto& from = driver->writer ? *frameOf(driver->writer, frames_) : frame;
+                const auto& from = driver->writer ? *frameOf(driver->writer, frames()) : frame;
                 // Another driver of some of the same bits makes a multiplexer.
                 bool logic = driver->logic || !driver->exact;
                 for (const auto* other : active)
@@ -3000,7 +3009,7 @@ private:
                                   : BitRange{driver->offset,
                                              driver->width == kAllBits ? kAllBits : driver->offset + driver->width};
                 if (driver->child) {
-                    const auto& child = frames_.emplace_back(*driver->child, from.path + driver->child_path, &from);
+                    const auto& child = frames().emplace_back(*driver->child, from.path + driver->child_path, &from);
                     const auto& type = driver->port->getType();
                     const auto width = widthOf(&type);
                     const auto target = intersect(bits, driver->target);
@@ -3078,8 +3087,8 @@ private:
     WalkMemo& memo_;
     InstanceFactsCache& facts_;
     const WriteConditions* write_;
-    std::deque<InstanceFrame> frames_; // the child instances entered, kept while the walk runs
-    std::vector<WalkEntry*> loop_;     // the signals that wait for the first one of their loop
+    std::optional<std::deque<InstanceFrame>> frames_;
+    std::vector<WalkEntry*> loop_; // the signals that wait for the first one of their loop
     size_t expansions_ = 0;
 };
 

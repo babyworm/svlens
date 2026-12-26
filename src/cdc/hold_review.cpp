@@ -397,6 +397,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
             }
             if (status == HoldCheck::Status::Unproven)
                 text += "Payload hold is not verified. " + reason;
+            else if (status == HoldCheck::Status::Conditional)
+                text += reason + " Check the power-up, reset and first transfer conditions.";
             else
                 text += reason + " Keep the payload unchanged until the synchronized acknowledge returns.";
             row.recommendation = text + " " + row.recommendation;

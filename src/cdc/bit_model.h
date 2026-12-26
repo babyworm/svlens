@@ -147,6 +147,9 @@ public:
     /// The declared or `initial` value of a register bit, if it is a constant.
     std::optional<bool> initial(Bit leaf);
 
+    /// Only a bit without an initializer can take an independent power-up value.
+    bool freeAtPowerUp(Bit leaf) const;
+
     /// The value of a net or variable outside its always block. Empty when its
     /// type has no fixed layout or it is too wide.
     Word value(const slang::ast::ValueSymbol& symbol);

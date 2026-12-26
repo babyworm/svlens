@@ -326,10 +326,38 @@ static const char* holdStatusToString(HoldCheck::Status status) {
         return "unproven";
     case HoldCheck::Status::Violated:
         return "violated";
+    case HoldCheck::Status::Conditional:
+        return "conditional";
     case HoldCheck::Status::Proven:
         return "proven";
     }
     return "unknown";
+}
+
+static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const char* prefix, const char* indent,
+                              const auto& escape) {
+    if (const auto& reach = hold.initial_state_reachability) {
+        out << prefix << "Initial State Reachability\n";
+        const auto values = [&](const char* label, const std::vector<std::string>& items) {
+            out << prefix << label << ": ";
+            if (items.empty())
+                out << "none";
+            for (size_t i = 0; i < items.size(); ++i)
+                out << (i ? ", " : "") << escape(items[i]);
+            out << "\n";
+        };
+        values("Power-up", reach->power_up);
+        values("Reset inputs", reach->reset_inputs);
+        values("Reset edges", reach->reset_edges);
+        values("Release state", reach->release_state);
+    }
+    for (const auto& condition : hold.assumptions)
+        out << prefix << "Assumed: " << escape(condition) << "\n";
+    if (!hold.trace.empty())
+        out << prefix
+            << (hold.status == HoldCheck::Status::Conditional ? "Conditional counterexample:\n" : "Counterexample:\n");
+    for (size_t i = 0; i < hold.trace.size(); ++i)
+        out << indent << i + 1 << ". " << escape(hold.trace[i]) << "\n";
 }
 
 static const char* syncTypeToString(SyncType st) {
@@ -988,12 +1016,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
                     << " steps. The next operation needed " << limit->requested
                     << " more. Tracked register bits: " << limit->tracked_bits << "\n";
-            for (const auto& condition : c.hold_check->assumptions)
-                out << "- Assumed: " << mdEscape(condition) << "\n";
-            if (!c.hold_check->trace.empty())
-                out << "- Counterexample:\n";
-            for (size_t i = 0; i < c.hold_check->trace.size(); ++i)
-                out << "  " << i + 1 << ". " << mdEscape(c.hold_check->trace[i]) << "\n";
+            writeHoldEvidence(out, *c.hold_check, "- ", "  ", mdEscape);
         }
         if (!c.recommendation.empty())
             out << "- Fix: " << mdEscape(c.recommendation) << "\n";
@@ -1585,8 +1608,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"clock_phase\": ";
             writePhase(out, *c.clock_phase);
         }
-        const auto list = [&](const char* key, const std::vector<std::string>& items) {
-            out << ", \"" << key << "\": [";
+        const auto list = [&](const char* key, const std::vector<std::string>& items, bool first = false) {
+            out << (first ? "" : ", ") << "\"" << key << "\": [";
             for (size_t j = 0; j < items.size(); ++j)
                 out << (j ? ", " : "") << "\"" << jsonEscape(items[j]) << "\"";
             out << "]";
@@ -1599,6 +1622,14 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << jsonEscape(hold.reason) << "\"";
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
+            if (const auto& reach = hold.initial_state_reachability) {
+                out << ", \"initial_state_reachability\": {";
+                list("power_up", reach->power_up, true);
+                list("reset_inputs", reach->reset_inputs);
+                list("reset_edges", reach->reset_edges);
+                list("release_state", reach->release_state);
+                out << "}";
+            }
             if (const auto& limit = hold.step_limit)
                 out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
                     << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
@@ -2119,9 +2150,12 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Source    : " << c.source_signal << "  (" << src_clk << ")\n";
         out << "// Dest      : " << c.dest_signal   << "  (" << dst_clk << ")\n";
         out << "// Sync type : " << sync_type << "\n";
-        if (c.hold_check)
+        if (c.hold_check) {
             out << "// Hold      : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
                 << "\n";
+            if (c.hold_check->initial_state_reachability)
+                writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);
+        }
         if (c.waiver)
             out << "// Waiver    : " << waiverSummary(*c.waiver) << "\n";
         if (c.declaration)

@@ -535,7 +535,7 @@ struct DeclarationRecord {
 
 // Whether the source holds a payload captured under a synchronized enable.
 struct HoldCheck {
-    enum class Status { Unproven, Violated, Proven } status = Status::Unproven;
+    enum class Status { Unproven, Violated, Proven, Conditional } status = Status::Unproven;
     std::string reason;                   // what stopped the search, or how the payload changes
     std::vector<std::string> assumptions; // conditions the verdict depends on
     std::vector<std::string> trace;       // shortest clock-edge sequence to a changed capture
@@ -544,6 +544,10 @@ struct HoldCheck {
         size_t budget, spent, requested, tracked_bits;
     };
     std::shared_ptr<const StepLimit> step_limit;
+    struct InitialStateReachability {
+        std::vector<std::string> power_up, reset_inputs, reset_edges, release_state;
+    };
+    std::shared_ptr<const InitialStateReachability> initial_state_reachability;
 };
 
 struct PhaseControl {

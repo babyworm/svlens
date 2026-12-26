@@ -38,7 +38,7 @@ def load(path):
     with path.open() as stream:
         report = json.load(stream)
     rows = [x for x in report["crossings"] if x["category"] in ("VIOLATION", "CAUTION")]
-    if report.get("version") in ("1.6", "1.7"):
+    if report.get("version") in ("1.6", "1.7", "1.8"):
         check_clock_pairs(divided_cautions(rows), report.get("divided_clock_pairs"))
     elif report.get("version") not in ("1.4", "1.5"):
         raise ValueError(f"Unsupported CDC report version in {path}")

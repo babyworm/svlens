@@ -34,6 +34,25 @@ class EvaluateTests(unittest.TestCase):
                          {"stable": 1, "no_path": 1, "other": 2, "violated": 1, "unproven": 1})
         self.assertIsNone(evaluate_cdc({}, {})["payload_hold"])
 
+    def test_payload_hold_counts_conditional_witnesses_separately(self):
+        def target(name, report):
+            return {"name": name, "metrics": {}, "cdc": evaluate_cdc(report, {}), "conn": evaluate_conn({})}
+
+        old = target("old", {"crossings": [{"hold_check": {"status": "unproven"}}]})
+        missing = target("missing", {})
+        self.assertNotIn("| Conditional |", benchmark_evaluate.generate_report([old, missing]))
+        new = target("new", {"crossings": [
+            {"hold_check": {"status": status}, "sync_type": "mux_sync"}
+            for status in ("conditional", "conditional", "violated", "unknown")
+        ]})
+        self.assertEqual(new["cdc"]["payload_hold"],
+                         {"stable": 0, "no_path": 0, "violated": 1, "conditional": 2, "unproven": 0, "other": 1})
+        report = benchmark_evaluate.generate_report([new, old, missing])
+        self.assertIn("| Violated | Conditional | Unproven | Other |", report)
+        self.assertIn("| new | 0 | 0 | 1 | 2 | 0 | 1 |", report)
+        self.assertIn("| old | 0 | 0 | 0 | 0 | 1 | 0 |", report)
+        self.assertIn("| missing | N/A | N/A | N/A | N/A | N/A | N/A |", report)
+
     def test_connection_sample_audit_rejects_stale_or_contradicted_labels(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

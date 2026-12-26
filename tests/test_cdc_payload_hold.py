@@ -50,8 +50,49 @@ class PayloadHold(unittest.TestCase):
                 self.assertEqual(kind, ("INFO", "Ac_cdc01", "none"))
             else:
                 self.assertIn(kind, (clean, unclaimed))
-            self.assertEqual(bool(hold["trace"]), hold["status"] == "violated")
+            self.assertEqual(bool(hold["trace"]), hold["status"] in ("violated", "conditional"))
+            self.assertEqual("initial_state_reachability" in hold, hold["status"] == "conditional")
         return code, rows
+
+    def test_initial_state_reachability(self):
+        text = (HOLD / "initial_state.sv").read_text()
+        for sensitivity, reset_data in (("", True), (" or negedge rst_n", True), (" or negedge rst_n", False)):
+            with self.subTest(reset=sensitivity, reset_data=reset_data), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "startup.sv")
+                variant = text.replace("posedge clk_b", "posedge clk_b" + sensitivity)
+                rtl.write_text(variant if reset_data else variant.replace("data_b <= 0;", ""))
+                code, (row,) = self.payload("startup", "--strict", rtl=[rtl])
+                self.assertGreater(code, 0)
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "conditional")
+                boot = hold["initial_state_reachability"]
+                self.assertEqual(boot["reset_inputs"], ["rst_n=0"])
+                self.assertIn("pending=1", boot["power_up"])
+                self.assertIn("req_a=1", boot["release_state"])
+                self.assertIn("r2=0", boot["release_state"])
+                self.assertEqual(set(boot["reset_edges"]), {"clk_a", "clk_b"})
+                edges = [line.split()[0] for line in hold["trace"]]
+                self.assertGreaterEqual(edges.count("clk_b"), 2)
+                self.assertEqual(edges[-2:], ["clk_a", "clk_b"])
+                self.assertIn("send=1", hold["trace"][-2])
+                self.assertIn("data_b 0->1 (capture)", hold["trace"][-1])
+
+    def test_initial_state_constraints(self):
+        # Freeze the feedback path. A free pending request is the only cause left.
+        text = (HOLD / "initial_state.sv").read_text().replace(
+            "req_a, ack_b, a1, a2, busy, seen, r1, r2;",
+            "req_a=0, ack_b=0, a1=0, a2=0, busy=0, seen=0, r1=0, r2=0;")
+        for declaration, expected in (("logic pending, ", "conditional"),
+                                      ("logic pending=0; logic ", "unproven"),
+                                      ("logic pending; initial pending=0; logic ", "unproven"),
+                                      ("logic pending=d; logic ", "unproven"),
+                                      ("bit pending; logic ", "unproven"),
+                                      ("logic pending=1; logic ", "violated")):
+            with self.subTest(declaration=declaration), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "startup.sv")
+                rtl.write_text(text.replace("logic pending, ", declaration))
+                _, (row,) = self.payload("startup", rtl=[rtl])
+                self.assertEqual(row["hold_check"]["status"], expected)
 
     @staticmethod
     def task_capture(guard, task, call, width=8):
@@ -305,7 +346,6 @@ endmodule
 
     def test_undecided_payload_is_not_clean(self):
         reasons = {
-            "open_start": "start value of state",
             "open_one_stage": "fewer than the required 2",
             "open_primitive": "without a modelled driver (parity)",
             "open_latch": "not modelled",
@@ -378,7 +418,13 @@ endmodule
             "open_event": "busy has an event that is not a clock edge",
             "open_late_initial": "live has an initial value that comes after a delay",
         }
-        self.assertEqual(sorted(reasons), sorted(tops("open")))
+        self.assertEqual(sorted([*reasons, "open_start"]), sorted(tops("open")))
+        code, (row,) = self.payload("open_start", "--strict")
+        self.assertGreater(code, 0)
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "conditional")
+        self.assertIn("req_a=1", hold["initial_state_reachability"]["release_state"])
+        self.assertIn("data_b[0] 0->1 (capture)", hold["trace"][-1])
         for top, reason in reasons.items():
             with self.subTest(top=top):
                 code, rows = self.payload(top, "--strict", "--ignore-unknown-modules")
@@ -538,10 +584,10 @@ endmodule
         for step, guard, expected in (
                 ("2'd1", "send && ready", "proven"),
                 ("2'd3", "send && ready", "proven"),
-                ("2'd0", "send && ready", "unproven"),
-                ("2'd2", "send && ready", "unproven"),
-                ("send", "send && ready", "unproven"),
-                ("rst_n ? 2'd1 : 2'd0", "send && ready", "unproven"),
+                ("2'd0", "send && ready", "conditional"),
+                ("2'd2", "send && ready", "conditional"),
+                ("send", "send && ready", "conditional"),
+                ("rst_n ? 2'd1 : 2'd0", "send && ready", "conditional"),
                 ("2'd1", "send", "violated")):
             with self.subTest(step=step, guard=guard), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp, "scheduled.sv")
@@ -570,6 +616,20 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 check = row["hold_check"]
                 self.assertEqual(check["status"], expected, check)
+                if expected == "conditional":
+                    # Replay the counter and the two receiving stages from release.
+                    boot = check["initial_state_reachability"]
+                    state = dict(entry.split("=") for entry in boot["release_state"])
+                    count = int(state["count[0]"]) + 2 * int(state["count[1]"])
+                    b1, b2, ack = (int(state[k]) for k in ("b1", "b2", "ack"))
+                    self.assertEqual([line.split()[0] for line in check["trace"]], ["clk_b", "clk_a", "clk_b"])
+                    if count == 3:
+                        ack = b2
+                    delta = {"2'd0": 0, "2'd2": 2, "send": int("send=1" in check["trace"][0]),
+                             "rst_n ? 2'd1 : 2'd0": 1}
+                    self.assertEqual((count + delta[step]) % 4, 3)
+                    self.assertNotEqual(b1, ack)
+                    self.assertIn("data_b 0->1 (capture)", check["trace"][-1])
                 if expected == "proven":
                     self.assertIn("The reset covers at least 6 clk_b edges.", check["assumptions"])
                     self.assertIn("at least 6 clk_b edges", row["recommendation"])

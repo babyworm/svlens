@@ -31,6 +31,7 @@ constexpr size_t MaxDelayCone = 1024;            // bound speculative register e
 constexpr size_t MaxTracked = 96;                // register bits after encoding delays
 constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
 constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
+constexpr size_t MaxStartupSteps = size_t(1) << 16; // at most this many steps reserved for the startup trace
 constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
 constexpr size_t MaxResetProbe = size_t(1) << 14; // steps for a local reset check before ordinary settlement
 constexpr size_t MaxProbeFlops = 32;              // two bits per flop in a 64-bit mask
@@ -65,10 +66,13 @@ public:
             if (result.check.status != HoldCheck::Status::Unproven)
                 return result;
             remaining = search.effort_.left;
-            if (search.start_dependent_ && remaining) {
+            if (search.start_dependent_ && !search.held_in_reset_.empty() && remaining) {
                 // Keep the initial diagnostic unless a longer reset proves the hold.
                 Search retry(model, query, inputs);
-                retry.effort_.left = remaining;
+                // Reserve a bounded share for a concrete startup trace if the
+                // optional longer-reset proof exhausts the crossing budget.
+                const auto reserved = search.canReplayStartup() ? std::min(MaxStartupSteps, remaining / 8) : 0;
+                retry.effort_.left = remaining - reserved;
                 retry.allow_delay_ = delays;
                 retry.follow_reset_ = true;
                 auto proof = retry.run();
@@ -79,11 +83,15 @@ public:
                             " This proof requires reset to cover " + retry.duration(edge, ticks) + ".";
                     return proof;
                 }
-                remaining = retry.effort_.left;
+                remaining = retry.effort_.left + reserved;
             }
-            if (!search.tried_delay_) {
+            if (!delays || !search.tried_delay_) {
                 if (remaining)
                     gate = search.openGate();
+                if (!gate && remaining && search.start_dependent_ && search.canReplayStartup()) {
+                    search.effort_.left = remaining;
+                    search.reviewInitialState(result.check);
+                }
                 break;
             }
         }
@@ -130,7 +138,7 @@ private:
                 out.every_edge = every_edge_;
             } else {
                 if (outcome == Outcome::StartDependent) {
-                    start_dependent_ = !held_in_reset_.empty();
+                    start_dependent_ = true;
                     throw GiveUp{"The result depends on the start value of " + list(start_names_, 4) +
                                  (held_in_reset_.empty() ? ", which no reset or initial value defines."
                                                          : ", which the reset does not define.")};
@@ -2159,9 +2167,258 @@ private:
                 return outcome;
             } else {
                 start = true;
+                if (!nested_)
+                    dependent_bits_.push_back(part.front());
             }
         }
         return start ? Outcome::StartDependent : used ? Outcome::Held : Outcome::Unused;
+    }
+
+    // Initial State Reachability. Rebuild the entire two-clock cone for
+    // one lane. A symbolic start in the main search may include abstract
+    // samples or a change before the first edge. Neither is replayable.
+    struct Startup {
+        Search& search;
+        Bdd bdd;
+        Word regs, pins;
+        std::map<Bit, uint32_t> levels;
+        std::array<Bit, 2> clocks;
+        std::array<std::vector<Fn>, 2> steps;
+        std::vector<Fn> power, asserted, reset;
+        std::vector<bool> inputs;
+        Fn bad = False;
+
+        Startup(Search& s, Bit tx, Bit rx)
+            : search(s), bdd(s.effort_, MaxWordNodes), regs{tx, rx}, levels{{tx, 0}, {rx, 1}}, clocks{s.from_, s.to_} {}
+
+        bool collect() {
+            auto& s = search;
+            if (s.query_.synchronous(*s.model_.clocking(regs[0]).block, *s.model_.clocking(regs[1]).block))
+                return false;
+            for (size_t i = 0; i < regs.size(); ++i) {
+                const Bit ff = regs[i];
+                const auto& c = s.model_.clocking(ff);
+                if (s.problemOf(ff) || c.gate != True || c.runs != True || (c.edge != clocks[0] && c.edge != clocks[1]))
+                    return false;
+                for (const Bit control : c.controls) {
+                    const Bit pin = control & ~Bit(1);
+                    if (!s.isInput(pin) || !s.running_.contains(pin) || s.running_.at(pin) != (control & 1))
+                        return false;
+                }
+                const auto& leaves = s.leavesOf(s.model_.next(ff));
+                s.effort_.spend(1 + leaves.size());
+                for (const Bit x : leaves) {
+                    if (levels.contains(x) || s.running_.contains(x))
+                        continue;
+                    if (levels.size() + 2 >= MaxVariables)
+                        return false;
+                    if (s.isRegister(x)) {
+                        if (regs.size() >= MaxTracked)
+                            return false;
+                        levels[x] = uint32_t(regs.size());
+                        regs.push_back(x);
+                    } else if (s.isInput(x)) {
+                        const auto& pin = s.g_.leafOf(x);
+                        if (s.isClock(x) || s.isNamed(x) || s.isTest(x) || s.query_.is_clock(*pin.symbol, pin.bit))
+                            return false;
+                        levels[x] = None;
+                        pins.push_back(x);
+                    } else
+                        return false;
+                }
+            }
+            const auto states = regs.size() + 2;
+            inputs.resize(states + pins.size(), false);
+            for (size_t i = 0; i < pins.size(); ++i) {
+                levels[pins[i]] = uint32_t(states + i);
+                inputs[states + i] = true;
+            }
+            return true;
+        }
+
+        bool build() {
+            auto& s = search;
+            for (uint32_t i = 0; i < regs.size(); ++i) {
+                const Bit ff = regs[i], next = s.model_.next(ff);
+                const auto init = s.model_.initial(ff);
+                if (!init && !s.model_.freeAtPowerUp(ff))
+                    return false;
+                power.push_back(init ? Fn(*init) : bdd.variable(i));
+                const auto load = [&](bool boot) {
+                    return s.functionOf(bdd, next, [&](Bit x) -> Fn {
+                        if (const auto it = s.running_.find(x); it != s.running_.end())
+                            return boot ? s.held_in_reset_.at(x >> 1) : it->second;
+                        return boot && s.isInput(x) ? False : bdd.variable(levels.at(x));
+                    });
+                };
+                const Fn run = load(false);
+                const auto& c = s.model_.clocking(ff);
+                for (size_t j = 0; j < clocks.size(); ++j)
+                    steps[j].push_back(c.edge == clocks[j] ? run : bdd.variable(i));
+                reset.push_back(s.held_in_reset_.empty() ? False : load(true));
+                const bool async = !s.held_in_reset_.empty() && s.isActive(ff, s.held_in_reset_, {});
+                // A register omitted from the asynchronous branch holds its
+                // pre-reset value, including a declared initializer.
+                if (async && reset.back() > True && reset.back() != bdd.variable(i))
+                    return false;
+                asserted.push_back(async && reset.back() <= True ? reset.back() : power.back());
+            }
+            // The two extra state bits record a real receiving edge and the
+            // payload observed there. A capture must actually copy this bit.
+            const Fn tx = bdd.variable(0), rx = bdd.variable(1);
+            const Fn valid = bdd.variable(uint32_t(regs.size())), prev = bdd.variable(uint32_t(regs.size() + 1));
+            steps[0].insert(steps[0].end(), {valid, prev});
+            steps[1].insert(steps[1].end(), {True, tx});
+            const Fn copy = bdd.both(bdd.compose(steps[1][1], {False}) ^ 1, bdd.compose(steps[1][1], {True}));
+            bad = bdd.both(bdd.both(valid, bdd.differ(prev, tx)), bdd.both(copy, bdd.differ(rx, tx)));
+            return bad != False;
+        }
+
+        struct Release {
+            std::vector<Fn> state;
+            Word edges;
+        };
+        Release release(size_t pairs, size_t first) {
+            Release out{asserted, {}};
+            for (size_t tick = 0; tick < pairs * 2; ++tick) {
+                search.effort_.spend(regs.size());
+                const Bit edge = clocks[(tick + first) % 2];
+                out.edges.push_back(edge);
+                auto next = out.state;
+                for (size_t i = 0; i < regs.size(); ++i)
+                    if (search.model_.clocking(regs[i]).edge == edge)
+                        next[i] = bdd.compose(reset[i], out.state);
+                out.state.swap(next);
+            }
+            out.state.insert(out.state.end(), {False, False});
+            return out;
+        }
+
+        std::vector<Fn> evaluate(const std::vector<Fn>& functions, const std::vector<Fn>& values) {
+            search.effort_.spend(functions.size());
+            std::vector<Fn> out;
+            for (const Fn f : functions)
+                out.push_back(bdd.compose(f, values));
+            return out;
+        }
+
+        bool replay(HoldCheck& out, const Release& boot, Fn possible, const std::vector<Fn>& rings) {
+            auto& s = search;
+            auto evidence = std::make_shared<HoldCheck::InitialStateReachability>();
+            std::vector<Fn> values(regs.size(), False);
+            for (const auto& [i, bit] : bdd.shortest(possible))
+                values[i] = bit;
+            auto state = evaluate(boot.state, values);
+            const auto initial = evaluate(power, values);
+            const auto assign = [&](Bit x, Fn v) { return s.bitName(x) + "=" + std::to_string(v); };
+            for (size_t i = 0; i < regs.size(); ++i) {
+                evidence->power_up.push_back(assign(regs[i], initial[i]));
+                evidence->release_state.push_back(assign(regs[i], state[i]));
+            }
+            for (const Bit edge : boot.edges)
+                evidence->reset_edges.push_back(s.clockName(edge));
+            HoldCheck check;
+            for (const auto& [pin, level] : s.running_) {
+                if (!boot.edges.empty())
+                    evidence->reset_inputs.push_back(assign(pin, s.held_in_reset_.at(pin >> 1)));
+                check.assumptions.push_back(assign(pin, level) + " during operation.");
+            }
+            check.assumptions.push_back("Independent clock edges. Other inputs are zero unless listed on an edge.");
+            for (size_t k = rings.size(); k-- > 0;) {
+                // Choose one predecessor transition and apply all updates
+                // simultaneously. The last step must be the bad capture.
+                size_t j = 0;
+                Fn options = False;
+                if (k) {
+                    for (; j < steps.size(); ++j) {
+                        options = bdd.compose(bdd.compose(rings[k - 1], steps[j]), state);
+                        if (options != False)
+                            break;
+                    }
+                } else {
+                    j = 1;
+                    options = bdd.compose(bad, state);
+                }
+                if (options == False)
+                    return false;
+                values = state;
+                values.resize(inputs.size(), False);
+                std::string pinsOn;
+                for (const auto& [i, bit] : bdd.shortest(options)) {
+                    values[i] = bit;
+                    if (bit)
+                        pinsOn += (pinsOn.empty() ? "" : ", ") + assign(pins[i - state.size()], True);
+                }
+                auto next = evaluate(steps[j], values);
+                const auto change = [&](size_t i) {
+                    return s.bitName(regs[i]) + " " + std::to_string(state[i]) + "->" + std::to_string(next[i]);
+                };
+                check.trace.push_back(s.clockName(clocks[j]) + " edge: inputs " + (pinsOn.empty() ? "none" : pinsOn) +
+                                      "; " + change(0) + ", " + change(1) + (k ? "" : " (capture)"));
+                state.swap(next);
+            }
+            check.status = HoldCheck::Status::Conditional;
+            check.reason = "With the reported startup conditions, " + s.bitName(regs[0]) + " changes after the last " +
+                           s.clockName(clocks[1]) + " edge before " + s.bitName(regs[1]) + " captures it.";
+            check.initial_state_reachability = std::move(evidence);
+            out = std::move(check);
+            return true;
+        }
+
+        bool find(HoldCheck& out) {
+            if (!collect() || !build())
+                return false;
+            std::vector<Release> boots;
+            if (search.held_in_reset_.empty())
+                boots.push_back(release(0, 0));
+            else
+                for (const size_t pairs : {8, 1})
+                    for (size_t first = 0; first < 2; ++first)
+                        boots.push_back(release(pairs, first));
+            // Grow the set of states that can reach a bad capture in k
+            // edges. Only a hit composed with an actual release is evidence.
+            std::vector<Fn> rings{bdd.exists(bad, inputs)};
+            while (rings.size() <= MaxRings) {
+                const Fn here = rings.back();
+                for (const auto& boot : boots)
+                    if (const Fn possible = bdd.compose(here, boot.state); possible != False)
+                        return replay(out, boot, possible, rings);
+                Fn more = here;
+                for (const auto& step : steps)
+                    more = bdd.either(more, bdd.exists(bdd.compose(here, step), inputs));
+                if (more == here)
+                    break;
+                rings.push_back(more);
+            }
+            return false;
+        }
+    };
+
+    bool canReplayStartup() const {
+        return isInput(from_) && isInput(to_) && (from_ >> 1) != (to_ >> 1) && selects_.empty() &&
+               !running_.contains(from_ & ~Bit(1)) && !running_.contains(to_ & ~Bit(1));
+    }
+
+    void reviewInitialState(HoldCheck& check) {
+        bdd_.reset();
+        std::optional<Startup> probe;
+        try {
+            for (const Bit tx : dependent_bits_) {
+                effort_.spend(capture_.size());
+                for (const Bit rx : readersOf({tx})) {
+                    effort_.spend(1);
+                    probe.emplace(*this, tx, rx);
+                    if (probe->find(check))
+                        return;
+                }
+            }
+        } catch (const GiveUp& e) {
+            check.reason += " Initial State Reachability stopped. " + e.reason;
+            if (e.requested)
+                check.step_limit = std::make_shared<HoldCheck::StepLimit>("initial_state_reachability", query_.effort,
+                                                                          query_.effort - effort_.left, e.requested,
+                                                                          probe ? probe->regs.size() : 0);
+        }
     }
 
     // The capturing registers that can depend on a part of the payload.
@@ -3711,6 +3968,7 @@ private:
     bool again_ = false;              // one has been added
     Held held_in_reset_;
     Settled starts_;
+    Word dependent_bits_;
     bool start_dependent_ = false;
     bool follow_reset_ = false;
     std::unordered_map<Bit, Convergence> converged_;

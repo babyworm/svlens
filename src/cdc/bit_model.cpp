@@ -945,6 +945,15 @@ struct BitModel::Impl {
         return out;
     }
 
+    static const Expression* initializerOf(const ValueSymbol& s) {
+        const auto* init = s.kind == SymbolKind::Variable ? s.getInitializer() : nullptr;
+        // The value of an output that is declared in the port list belongs to the port.
+        if (const auto* port = s.getFirstPortBackref();
+            !init && port && port->port->direction == ArgumentDirection::Out)
+            init = port->port->getInitializer();
+        return init;
+    }
+
     // The value of a signal before anything drives it; None for a bit without a constant one.
     const Word& startOf(const ValueSymbol& s) {
         const auto [it, added] = starts.try_emplace(&s, flatWidth(s.getType()), None);
@@ -956,11 +965,7 @@ struct BitModel::Impl {
                 if (!hold || w[i] != (*hold)[i])
                     out[i] = BitGraph::isConstant(w[i]) ? w[i] : None;
         };
-        const auto* init = s.kind == SymbolKind::Variable ? s.getInitializer() : nullptr;
-        // The value of an output that is declared in the port list belongs to the port.
-        if (const auto* port = s.getFirstPortBackref();
-            !init && port && port->port->direction == ArgumentDirection::Out)
-            init = port->port->getInitializer();
+        const auto* init = initializerOf(s);
         if (init)
             take(eval(*init, nullptr), nullptr);
         if (const auto found = drivers.find(&s); found != drivers.end())
@@ -2548,6 +2553,16 @@ std::optional<Word> BitModel::latchSources(Bit leaf) {
 
 bool BitModel::startsLate(Bit leaf) {
     return impl_->late.contains(graph.leafOf(leaf).symbol);
+}
+
+bool BitModel::freeAtPowerUp(Bit leaf) const {
+    const auto& bit = graph.leafOf(leaf);
+    if (!bit.symbol->getType().isFourState() || Impl::initializerOf(*bit.symbol))
+        return false;
+    const auto it = impl_->drivers.find(bit.symbol);
+    return it == impl_->drivers.end() || std::ranges::none_of(it->second, [&](const auto& driver) {
+               return driver.kind == Impl::Driver::Initial && driver.covers(bit.bit);
+           });
 }
 
 std::optional<bool> BitModel::initial(Bit leaf) {

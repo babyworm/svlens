@@ -12,13 +12,14 @@ CDC classifies registers by clock and reset, follows data and control
 dependencies between them, and checks the clock relationship at each
 crossing. The default pass inspects synchronizer structure and checks
 payload hold and FIFO protocols on eligible paths. A hold result of
-`unproven` leaves stability open. `--extended-checks` adds structural
+`conditional` identifies a replayable failure under the reported startup
+conditions. A result of `unproven` leaves stability open. `--extended-checks` adds structural
 clock, reset and setup rules. The port graph used by
 [`conn --trace`](../cli-help.md#--trace) can show a path through several
 registers without identifying the clock boundary.
 
 ## Top-level keys
-- `version` -- report format version, `"1.7"` (see [Versions](#versions))
+- `version` -- report format version, `"1.8"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `clock_case_analysis` (only for a valid fixed SDC mode) maps exact
@@ -593,12 +594,19 @@ has the path of that port: `top.bus.tx.valid`.
   where another flop copies the capture, unless the destination loads the data
   at every edge of its clock or has a path that names several flops. A search
   that stops before it can tell such a load leaves the key as `unproven`. Keys:
-  * `status` -- `proven`, `violated` or `unproven`
+  * `status` -- `proven`, `violated`, `conditional` or `unproven`
   * `reason` -- how the payload can change, that it cannot or does not reach
     the destination, or what stopped the search. It names a payload by its
     variable, with the indices that all of the checked bits share
-  * `assumptions` -- conditions that a `proven` or `violated` status depends
-    on, such as a reset that stays inactive
+  * `assumptions` -- conditions of the proof or counterexample, such as a
+    reset that stays inactive during operation
+  * `initial_state_reachability` -- present only for `conditional`. Four
+    string arrays describe the [startup sequence](#initial-state-reachability).
+    `power_up` and `release_state` list register bits as `name=value` before
+    assertion and at release. `reset_inputs` lists pins held during reset.
+    `reset_edges` lists clock edges in order, including repetitions. A
+    falling edge has the suffix ` falling`. Without reset both reset arrays
+    are empty and the two states coincide.
   * `step_limit` is present when the next operation would exceed a hold
     search's work budget. `budget` counts steps allocated to this crossing,
     `spent` counts charged steps before the refused operation, and
@@ -611,9 +619,11 @@ has the path of that port: `top.bus.tx.valid`.
     paths. `reset_candidate` tests unnamed asynchronous reset candidates
     and `reset` covers the rest of reset analysis. The remaining values are
     `capture`, `transition`, `reachability`, `refinement`, `witness` and
-    `review` for follow-up transfer checks.
-  * `trace` -- with `violated`, the clock edges that lead from the start to a
-    changed capture (see [Reading a trace](#reading-a-trace)); empty otherwise
+    `review` for follow-up transfer checks. `initial_state_reachability`
+    covers the additional search for a startup-dependent failure.
+  * `trace` -- for `violated` and `conditional`, the clock edges leading to
+    a changed capture (see [Reading a trace](#reading-a-trace)). The trace
+    starts at release for `conditional`. It is empty for other statuses.
 - `fifo_structure` -- nullable object; present when the crossing
   belongs to a recognized async-FIFO structure: one storage memory
   plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
@@ -1032,6 +1042,7 @@ flops on each edge.
 |---|---|---|
 | `proven` | INFO `mux_sync`, `Ac_cdc01` | INFO `mux_sync`, `Ac_cdc01`; keeps its finding if `reason` adds a condition |
 | `violated` | CAUTION `Ac_cdc15` | keeps its finding, with the trace |
+| `conditional` | CAUTION `Ac_cdc15` | keeps its finding, with startup conditions and trace |
 | `unproven` | CAUTION `Ac_cdc15` | keeps its finding |
 
 Every further sentence in the `reason` of a proof is such a condition. The
@@ -1144,12 +1155,14 @@ What a verdict means:
   relying on the proof. A shorter reset can admit a counterexample.
 - If `assumptions` names the payload as such a register, the reset also has to
   cover an edge of the receiving clock after the payload settles.
-- A proof holds for every start value of a register that no reset defines. A
-  counterexample starts such a register at its declared initial value, or else
-  at 0, or at the value that an asynchronous control holds it at. A failure that
-  needs another start value leaves the result `unproven`.
-- `assumptions` names the resets, the pins that select one, and every start
-  value that a counterexample needs and no reset defines.
+- A proof covers every allowed start value under its stated assumptions.
+  An ordinary `violated` trace uses declared initial values where applicable,
+  values forced by asynchronous controls, and zero for unspecified starts.
+  If the result depends on the start, [Initial State Reachability](#initial-state-reachability)
+  can supply a `conditional` trace.
+- For an ordinary trace, `assumptions` names the resets, reset selectors
+  and required start values that no reset defines. A `conditional` trace
+  records its start values under `initial_state_reachability`.
 - A clock gate with a latch is an enable: the flops behind it run on the source
   clock, and all of them see the same value of the enable. For rising edges that
   is `clk & latch` with a latch that is open while `clk` is low, for falling edges
@@ -1214,8 +1227,7 @@ model or that is too large to search:
 - an `always` block that is very large once its loops are unrolled, such as one
   that writes hundreds of 32-bit registers in the branches of a `case`, or logic
   that is nested thousands of levels deep
-- the start value of a register that no reset defines, or that has no initial
-  value in a design without resets
+- an unknown start value for which the startup search cannot reproduce a failure
 - more than 96 control register bits after encoding eligible delays, too many
   states, or a transfer that takes thousands of clock edges. The search considers
   chains of at least 16 flops within a control cone of at most 1024 register bits
@@ -1240,6 +1252,47 @@ same value. A reset of the flop is not such logic. As in synthesis, an
 even if its sensitivity list leaves out a signal. A bit that a `unique`,
 `unique0` or `priority` statement without `else` or `default` leaves unassigned
 can have any value, but it is no latch. Assertions are ignored.
+
+#### Initial State Reachability
+
+This phase runs automatically when the hold search leaves a transfer
+`unproven` because of an unknown start value. A longer-reset proof still
+takes priority. A `conditional` result preserves the structural finding.
+Check whether the reported power-up bits, reset duration, clock order and
+first transfer are possible in the product before classifying it as a defect.
+
+The checker follows one payload bit and one receiver through the complete
+logic feeding them, including feedback. It uses the same bit model and BDD
+engine as the main search. Each uninitialized four-state register bit can
+start at either 0 or 1. Declared constant values stay fixed at power-up.
+A nonconstant initializer, a delayed assignment, or a two-state variable
+without a known start can prevent replay.
+
+For two independent, ungated input clocks A (sender) and B (receiver), the
+checker tries reset sequences AB and BA, each once and repeated eight times.
+It applies direct asynchronous controls before the first edge. Each edge
+updates all clocked registers together using their previous values. Pins
+outside the reset assignments are zero during reset. With no reset, operation
+starts at power-up. An input can change at each operating edge and defaults
+to zero unless the trace or assumptions specify its value.
+
+The search walks backwards from a bad capture and tests each distance
+against the computed release states. It requires two receiving edges after
+release. Between those edges the sampled payload bit must change. On the
+second edge the receiver must copy that bit and change value. The report
+gives one concrete sequence. For example, the last two steps can read
+
+```
+clk_a edge: inputs send=1, d=1; data_a 0->1, data_b 0->0
+clk_b edge: inputs none; data_a 1->1, data_b 0->1 (capture)
+```
+
+The phase shares the crossing's work budget. It reserves up to one eighth
+of the remaining steps, capped at 65,536, before the optional longer-reset
+retry. Each lane can use up to 96 register bits, 65,536 BDD nodes and
+4,096 operating edges. Missing a witness leaves the result `unproven`.
+Other reset lengths, simultaneous edges, metastability and physical timing
+are outside this check.
 
 #### Reading a trace
 Each entry is one edge of one clock: the inputs that it needs, then the
@@ -1282,6 +1335,10 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
   reset even if its other control is active.
 
 ## Versions
+- `1.8` adds the `conditional` hold status, its `initial_state_reachability`
+  evidence and a step-limit phase with the same name. Readers that only
+  support three statuses should map `conditional` to `unproven`. Severity
+  and exit thresholds are unchanged.
 - `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
   payload captured under a synchronized enable was always INFO `mux_sync`
   before. It is now an `Ac_cdc15` CAUTION unless the hold is proven, and a

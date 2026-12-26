@@ -298,6 +298,52 @@ TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion",
     CHECK(conditional.check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: startup reachability keeps a partial trace out of the verdict", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, send, aux, d, output logic capture);
+            logic req = 0, r1 = 0, r2 = 0, a1 = 0, a2 = 0, live, payload;
+            always_ff @(posedge a) begin
+                {a2, a1} <= {a1, r2};
+                live <= live && aux;
+                if (send && !req && !a2) req <= 1; else if (a2) req <= 0;
+                if ((send && !req && !a2) || live) payload <= d;
+            end
+            always_ff @(posedge b) begin
+                {r2, r1} <= {r1, req};
+                if (r2) capture <= payload;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["capture"]);
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    // Enough for the ordinary proof, too little for the startup search.
+    query.effort = 8192;
+    const auto stopped = searchHold(model, query, inputs).check;
+    REQUIRE(stopped.status == HoldCheck::Status::Unproven);
+    CHECK_FALSE(stopped.initial_state_reachability);
+    CHECK(stopped.trace.empty());
+    REQUIRE(stopped.step_limit);
+    CHECK(std::string_view(stopped.step_limit->phase) == "initial_state_reachability");
+    CHECK(stopped.step_limit->tracked_bits == 8);
+    CHECK(stopped.step_limit->spent + stopped.step_limit->requested > query.effort);
+
+    query.effort = MaxHoldEffort;
+    const auto check = searchHold(model, query, inputs).check;
+    REQUIRE(check.status == HoldCheck::Status::Conditional);
+    REQUIRE(check.initial_state_reachability);
+    const auto& boot = *check.initial_state_reachability;
+    CHECK(boot.reset_edges.empty());
+    CHECK(boot.reset_inputs.empty());
+    CHECK(boot.power_up == boot.release_state);
+    CHECK(std::ranges::find(boot.power_up, "live=1") != boot.power_up.end());
+}
+
 TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, clear, en, input logic [511:0] data);

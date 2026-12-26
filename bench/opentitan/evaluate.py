@@ -114,8 +114,8 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
                   and c.get("sync_type") == "none" and not c.get("declaration")):
                 # The bit model ruled out the structural path itself.
                 holds["no_path"] += 1
-            elif status in ("violated", "unproven"):
-                holds[status] += 1
+            elif status in ("violated", "conditional", "unproven"):
+                holds[status] = holds.get(status, 0) + 1
             else:
                 holds["other"] += 1
         if cat == "VIOLATION":
@@ -513,12 +513,17 @@ def generate_report(evals: list) -> str:
                      f"{root_pair_count} | {fmt(c['root_labeled_crossings'])} |")
     lines += ["", "## Payload Hold", "",
               "Each row counts crossings with a hold check. A stable payload requires a proven mux transfer.",
-              "A ruled-out bit path needs no transfer. Unproven checks leave stability open.", "",
-              "| Target | Stable payload | No bit path | Violated | Unproven | Other |",
-              "|--------|---------------:|------------:|---------:|---------:|------:|"]
+              "A ruled-out bit path needs no transfer. Unproven checks leave stability open."]
+    columns = [("stable", "Stable payload"), ("no_path", "No bit path"), ("violated", "Violated")]
+    if any((ev["cdc"]["payload_hold"] or {}).get("conditional") for ev in evals):
+        lines.append("Conditional checks found a hold failure under the reported initial-state conditions.")
+        columns.append(("conditional", "Conditional"))
+    columns.extend([("unproven", "Unproven"), ("other", "Other")])
+    lines += ["", "| Target | " + " | ".join(label for _, label in columns) + " |",
+              "|--------|" + "".join("-" * (len(label) + 1) + ":|" for _, label in columns)]
     for ev in evals:
-        holds = ev["cdc"]["payload_hold"] or {}
-        cells = [fmt(holds.get(key)) for key in ("stable", "no_path", "violated", "unproven", "other")]
+        holds = ev["cdc"]["payload_hold"]
+        cells = [fmt(holds.get(key, 0) if holds is not None else None) for key, _ in columns]
         lines.append(f"| {ev['name']} | " + " | ".join(cells) + " |")
     lines += ["", "## Reset Mux Topology", "",
               "Counts are structural reset routes; `selected_input` marks an elaboration-time branch, not RDC safety.",

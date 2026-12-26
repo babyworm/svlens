@@ -226,7 +226,7 @@ class TimingReview(unittest.TestCase):
         pair = dict(source_domain="src", dest_domain="dst", source_edge="negedge",
                     dest_edge="posedge", cautions=2, phase_id="CLK-1")
         report = dict(version="1.6", crossings=rows, divided_clock_pairs=[pair])
-        for version in ("1.6", "1.7"):
+        for version in ("1.6", "1.7", "1.8"):
             self.assertEqual(self.load(dict(report, version=version)), rows[:2])
         for pairs in (None, [], [pair, pair], [dict(pair, cautions=1)], [dict(pair, phase_id=None)],
                       [dict(pair, dest_edge="negedge")], [pair, dict(pair, source_domain="other")]):

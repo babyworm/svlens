@@ -140,6 +140,67 @@ TEST_CASE("CDC ReportGenerator: json output contains summary and crossing ids", 
     CHECK(content.find("\"capture_conditions\": [\"en_i\"]") != std::string::npos);
 }
 
+TEST_CASE("CDC ReportGenerator: conditional hold includes the initial state and reset sequence",
+          "[cdc][report][hold]") {
+    auto result = makeCdcResult();
+    auto& hold = result.crossings.front().hold_check.emplace();
+    hold.status = HoldCheck::Status::Conditional;
+    hold.reason = "Capture depends on the initial state";
+    hold.assumptions = {"rst_n held low"};
+    hold.trace = {"launch data", "capture changed data"};
+    auto reach = std::make_shared<HoldCheck::InitialStateReachability>();
+    reach->power_up = {"top.q=1"};
+    reach->reset_inputs = {"top.en=0"};
+    reach->reset_edges = {"src", "src", "dst"};
+    reach->release_state = {"top.q=0"};
+    hold.initial_state_reachability = reach;
+    ReportGenerator generator(result);
+    auto path = fs::temp_directory_path() / ("svlens_cdc_hold_" + std::to_string(getpid()));
+    auto readReport = [&] {
+        std::ifstream file(path);
+        REQUIRE(file.good());
+        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        fs::remove(path);
+        return content;
+    };
+
+    REQUIRE(generator.generateJSON(path));
+    const auto json = readReport();
+    CHECK(json.find(R"("hold_check": {"status": "conditional")") != std::string::npos);
+    CHECK(json.find(R"("assumptions": ["rst_n held low"])") != std::string::npos);
+    CHECK(json.find(R"("trace": ["launch data", "capture changed data"])") != std::string::npos);
+    CHECK(json.find(R"("initial_state_reachability": {"power_up": ["top.q=1"], "reset_inputs": ["top.en=0"], )"
+                    R"("reset_edges": ["src", "src", "dst"], "release_state": ["top.q=0"]})") != std::string::npos);
+
+    REQUIRE(generator.generateHTML(path));
+    const auto html = readReport();
+    CHECK(html.find("Initial State Reachability") != std::string::npos);
+    CHECK(html.find(R"("reset_edges": ["src", "src", "dst"])") != std::string::npos);
+
+    REQUIRE(generator.generateMarkdown(path));
+    const auto md = readReport();
+    REQUIRE(generator.generateSVA(path));
+    const auto sva = readReport();
+    for (const auto* report : {&md, &sva}) {
+        CHECK(report->find("conditional. Capture depends on the initial state") != std::string::npos);
+        CHECK(report->find("Initial State Reachability") != std::string::npos);
+        CHECK(report->find("Power-up: top.q=1") != std::string::npos);
+        CHECK(report->find("Reset inputs: top.en=0") != std::string::npos);
+        CHECK(report->find("Reset edges: src, src, dst") != std::string::npos);
+        CHECK(report->find("Release state: top.q=0") != std::string::npos);
+        CHECK(report->find("Assumed: rst_n held low") != std::string::npos);
+        CHECK(report->find("2. capture changed data") != std::string::npos);
+    }
+
+    reach->reset_edges.clear();
+    REQUIRE(generator.generateJSON(path));
+    CHECK(readReport().find(R"("reset_edges": [])") != std::string::npos);
+    hold.status = HoldCheck::Status::Unproven;
+    hold.initial_state_reachability.reset();
+    REQUIRE(generator.generateJSON(path));
+    CHECK(readReport().find("initial_state_reachability") == std::string::npos);
+}
+
 TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without dropping any",
           "[cdc][report][source_groups]") {
     auto result = makeCdcResult(); // VIOLATION from top.u_a.q_data, INFO from top.u_a.q_sync
@@ -175,7 +236,7 @@ TEST_CASE("CDC ReportGenerator: source_groups folds crossings by source without 
     };
 
     const auto json = readReport(true);
-    CHECK(json.find("\"version\": \"1.7\"") != std::string::npos);
+    CHECK(json.find("\"version\": \"1.8\"") != std::string::npos);
     // Summary and every crossing row are untouched by the folding.
     CHECK(json.find("\"violations\": 2") != std::string::npos);
     CHECK(json.find("\"cautions\": 4") != std::string::npos);

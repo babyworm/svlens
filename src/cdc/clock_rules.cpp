@@ -876,8 +876,12 @@ struct ClockRules {
                 const auto& base = bit->value();
                 if (base.type->isIntegral() && base.type->hasFixedRange()) {
                     const auto range = base.type->getFixedRange();
-                    if (const auto index = level(bit->selector()); index && range.containsPoint(int(*index)))
-                        return bitPath(clockPath(base), range.translateIndex(int(*index)));
+                    if (const auto high = level(bit->selector())) {
+                        // A one-bit signed index selects -1 when high.
+                        const int index = bit->selector().type->isSigned() ? -int(*high) : int(*high);
+                        if (range.containsPoint(index))
+                            return bitPath(clockPath(base), range.translateIndex(index));
+                    }
                 }
             }
             const auto* op = e->as_if<BinaryExpression>();

@@ -679,6 +679,26 @@ endmodule"""
                             self.assertEqual([r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05'],
                                              expected)
 
+    def test_signed_clock_index_keeps_negative_lane(self):
+        # The high value of a one-bit signed index is -1, not +1.
+        rtl = """module top(input logic clk_a, clk_b, d, sel, output logic q);
+  wire SIGN [0:0] mode = MODE;
+  wire [1:-1] bus = {clk_a, clk_a, clk_b};
+  wire n = bus[mode];
+  logic p;
+  always_ff @(posedge clk_a) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule"""
+        for sign in ('signed', 'unsigned'):
+            for mode, text in (("1'b1", ''), ('sel', 'set_case_analysis 1 [get_ports sel]')):
+                with self.subTest(sign=sign, mode=mode):
+                    design = rtl.replace('SIGN', sign).replace('MODE', mode)
+                    expected = [('asynchronous', 'VIOLATION')] if sign == 'signed' else []
+                    self.assertEqual(self.data(self.run_case(design, text)), expected)
+                    reverse = design.replace('{clk_a, clk_a, clk_b}', '{clk_b, clk_a, clk_a}')
+                    expected = [('asynchronous', 'VIOLATION')] if sign == 'unsigned' else []
+                    self.assertEqual(self.data(self.run_case(reverse, text)), expected)
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

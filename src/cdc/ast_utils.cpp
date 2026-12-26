@@ -486,7 +486,7 @@ bool declaredIn(const slang::ast::Symbol& symbol, const slang::ast::SubroutineSy
 struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
-    std::unordered_map<const slang::ast::CallExpression*, const slang::ast::AssignmentExpression*> task_copies;
+    std::unordered_map<const slang::ast::CallExpression*, const slang::ast::Statement*> task_writes;
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
     std::unordered_map<const void*, std::optional<TaskOutputReads>> task_reads; // by call, or by one output
@@ -1683,7 +1683,7 @@ static const slang::ast::AssignmentExpression* assignmentOf(const slang::ast::Ex
         const_cast<Expression&>(expr), nullptr, expr.sourceRange);
 }
 
-const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {
+const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
     const auto* sub = call ? moduleCallee(*call) : nullptr;
@@ -1696,67 +1696,113 @@ const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expre
     if (!name || name->kind != slang::syntax::SyntaxKind::IdentifierName)
         return nullptr;
     if (g_subroutine_cache)
-        if (auto it = g_subroutine_cache->task_copies.find(call); it != g_subroutine_cache->task_copies.end())
+        if (auto it = g_subroutine_cache->task_writes.find(call); it != g_subroutine_cache->task_writes.end())
             return it->second;
 
-    const auto* body = &sub->getBody();
-    while (const auto* block = body->as_if<BlockStatement>()) {
-        if (block->blockKind != StatementBlockKind::Sequential)
-            return nullptr;
-        body = &block->body;
-    }
-    const auto* stmt = body->as_if<ExpressionStatement>();
-    const auto* write = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
-    if (!write || !write->isNonBlocking() || write->timingControl || write->isCompound())
-        return nullptr;
-    const auto* lhs = write->left().as_if<NamedValueExpression>();
-    if (!lhs || !instanceSignal(lhs->symbol))
-        return nullptr;
+    auto& nodes = sub->getParentScope()->getCompilation();
     const auto args = call->arguments();
     const auto formals = sub->getArguments();
-    if (args.empty() && formals.empty()) {
-        const auto* rhs = write->right().as_if<NamedValueExpression>();
-        return rhs && instanceSignal(rhs->symbol) ? write : nullptr;
-    }
-    if (args.size() != 1 || formals.size() != 1 || formals[0]->direction != ArgumentDirection::In || !args[0])
+    if (args.size() != formals.size())
         return nullptr;
-    auto& nodes = sub->getParentScope()->getCompilation();
-    // Keep both the input conversion and the assignment conversion. Substituting
-    // the actual twice or behind a short circuit could change its side effects.
+    for (size_t i = 0; i < args.size(); ++i) {
+        // An actual is evaluated once, before the task. Never duplicate
+        // side effects or move them inside a branch.
+        if (!args[i] || formals[i]->direction != ArgumentDirection::In)
+            return nullptr;
+        bool effects = false;
+        args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { effects = true; },
+                                   [&](auto&, const CallExpression&) { effects = true; },
+                                   [&](auto& v, const UnaryExpression& op) {
+                                       effects |= OpInfo::isLValue(op.op);
+                                       v.visitDefault(op);
+                                   }));
+        if (effects)
+            return nullptr;
+    }
+
+    // Keep the conversions at both the input and the assignment.
     auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
         if (depth > 8)
             return nullptr;
-        if (const auto* ref = e.as_if<NamedValueExpression>())
-            return &ref->symbol == formals[0] && args[0]->type->isEquivalent(*e.type) ? const_cast<Expression*>(args[0])
-                                                                                      : nullptr;
+        if (const auto* ref = e.as_if<NamedValueExpression>()) {
+            for (size_t i = 0; i < formals.size(); ++i)
+                if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type))
+                    return const_cast<Expression*>(args[i]);
+            return instanceSignal(ref->symbol) ? const_cast<Expression*>(&e) : nullptr;
+        }
+        if (e.kind == ExpressionKind::IntegerLiteral || e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
+            return const_cast<Expression*>(&e);
         if (const auto* conv = e.as_if<ConversionExpression>(); conv && conv->isImplicit()) {
             if (auto* operand = self(self, conv->operand(), depth + 1))
                 return nodes.emplace<ConversionExpression>(*e.type, conv->conversionKind, *operand, e.sourceRange);
         }
-        const auto* op = e.as_if<BinaryExpression>();
-        if (!op || (op->op != BinaryOperator::Add && op->op != BinaryOperator::Subtract &&
-                    op->op != BinaryOperator::BinaryXor && op->op != BinaryOperator::BinaryAnd &&
-                    op->op != BinaryOperator::BinaryOr))
-            return nullptr;
-        const bool left = op->left().unwrapImplicitConversions().kind == ExpressionKind::IntegerLiteral;
-        const auto& fixed = left ? op->left() : op->right();
-        if (fixed.unwrapImplicitConversions().kind != ExpressionKind::IntegerLiteral)
-            return nullptr;
-        auto* data = self(self, left ? op->right() : op->left(), depth + 1);
-        if (!data)
-            return nullptr;
-        auto& literal = const_cast<Expression&>(fixed);
-        return nodes.emplace<BinaryExpression>(op->op, *e.type, left ? literal : *data, left ? *data : literal,
-                                               e.sourceRange, op->opRange);
-    };
-    auto* value = bind(bind, write->right(), 0);
-    if (!value)
+        if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
+            if (auto* operand = self(self, op->operand(), depth + 1))
+                return nodes.emplace<UnaryExpression>(op->op, *e.type, *operand, e.sourceRange, op->opRange);
+        }
+        if (const auto* op = e.as_if<BinaryExpression>()) {
+            auto* lhs = self(self, op->left(), depth + 1);
+            auto* rhs = self(self, op->right(), depth + 1);
+            if (lhs && rhs)
+                return nodes.emplace<BinaryExpression>(op->op, *e.type, *lhs, *rhs, e.sourceRange, op->opRange);
+        }
         return nullptr;
-    const auto* copy = nodes.emplace<AssignmentExpression>(
-        std::nullopt, true, *write->type, const_cast<Expression&>(write->left()), *value, nullptr, expr.sourceRange);
+    };
+
+    // Reuse the normal statement visitors so all consumers see the same
+    // guards and nonblocking write order. Reject the whole call on a gap.
+    size_t left = 128;
+    auto expand = [&](auto&& self, const Statement& stmt) -> const Statement* {
+        if (!left)
+            return nullptr;
+        --left;
+        if (const auto* block = stmt.as_if<BlockStatement>())
+            return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body) : nullptr;
+        if (const auto* list = stmt.as_if<StatementList>()) {
+            std::vector<const Statement*> items;
+            for (const auto* child : list->list) {
+                const auto* item = self(self, *child);
+                if (!item)
+                    return nullptr;
+                items.push_back(item);
+            }
+            return nodes.emplace<StatementList>(nodes.copyFrom<const Statement*>(items), expr.sourceRange);
+        }
+        if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
+            if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
+                return nullptr;
+            const auto* condition = bind(bind, *branch->conditions[0].expr, 0);
+            const auto* yes = self(self, branch->ifTrue);
+            const auto* no = branch->ifFalse ? self(self, *branch->ifFalse) : nullptr;
+            if (!condition || !yes || (branch->ifFalse && !no))
+                return nullptr;
+            const ConditionalStatement::Condition guard{condition};
+            return nodes.emplace<ConditionalStatement>(nodes.copyFrom<ConditionalStatement::Condition>({&guard, 1}),
+                                                       branch->check, *yes, no, expr.sourceRange);
+        }
+        const auto* effect = stmt.as_if<ExpressionStatement>();
+        const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+        if (!write || !write->isNonBlocking() || write->timingControl || write->isCompound())
+            return nullptr;
+        const auto* lhs = write->left().as_if<NamedValueExpression>();
+        auto* value = bind(bind, write->right(), 0);
+        if (!lhs || !instanceSignal(lhs->symbol) || !value)
+            return nullptr;
+        auto* copy = nodes.emplace<AssignmentExpression>(std::nullopt, true, *write->type,
+                                                         const_cast<Expression&>(write->left()), *value, nullptr,
+                                                         expr.sourceRange);
+        return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
+    };
+    const auto* result = expand(expand, sub->getBody());
     if (g_subroutine_cache)
-        g_subroutine_cache->task_copies.emplace(call, copy);
-    return copy;
+        g_subroutine_cache->task_writes.emplace(call, result);
+    return result;
+}
+
+const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {
+    const auto* body = taskRegisterWrites(expr);
+    const auto* stmt = body ? body->as_if<slang::ast::ExpressionStatement>() : nullptr;
+    return stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>() : nullptr;
 }
 
 std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr) {
@@ -1896,6 +1942,8 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     case slang::ast::StatementKind::ExpressionStatement: {
         auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
         auto& expr = exprStmt.expr;
+        if (const auto* body = taskRegisterWrites(expr))
+            return collect(*body, assignments);
         for (const auto* assignment : assignmentsIn(expr))
             assign(*assignment);
         if (expr.kind == slang::ast::ExpressionKind::Call) {

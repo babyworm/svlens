@@ -558,8 +558,8 @@ struct BitModel::Impl {
         }
         // An expression that is run for its effect.
         void effect(const Expression& e) {
-            if (const auto* copy = taskRegisterCopy(e))
-                return effect(*copy);
+            if (const auto* body = taskRegisterWrites(e))
+                return body->visit(*this);
             if (const auto* assign = e.as_if<AssignmentExpression>()) {
                 waits |= assign->timingControl != nullptr;
                 note(assign->left(), false);
@@ -1215,8 +1215,8 @@ struct BitModel::Impl {
     // An expression that is run for its effect. A write hidden in any other
     // kind of expression was found by Writes.
     void effect(const Expression& e, Env& env) {
-        if (const auto* copy = taskRegisterCopy(e))
-            return effect(*copy, env);
+        if (const auto* body = taskRegisterWrites(e))
+            return exec(*body, env);
         if (const auto* assign = e.as_if<AssignmentExpression>()) {
             if (assign->timingControl && assign->timingControl->kind != TimingControlKind::Delay)
                 throw Unsupported{"an event control inside an assignment"};

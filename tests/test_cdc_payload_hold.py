@@ -96,6 +96,49 @@ endmodule
                     self.assertEqual(row["hold_check"]["status"], expected)
                     self.assertEqual(code > 0, expected == "violated")
 
+    def task_routes(self, task, call):
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "routes.sv")
+            rtl.write_text(f"""
+module dut(input logic clk_a, clk_b, d, other, output logic q);
+    logic src, here, dummy;
+    always_ff @(posedge clk_a) src <= d;
+    always_ff @(posedge clk_b) here <= other;
+    {task}
+    always_ff @(posedge clk_b) {call};
+endmodule
+""")
+            _, rows = self.crossings("dut", rtl=[rtl])
+            return [(r["dest"], r["category"]) for r in rows if r["source"] == "dut.src"]
+
+    def test_task_register_writes(self):
+        for body in ("if (other) q <= a; else q <= 1'b0;",
+                     "q <= a; dummy <= here;",
+                     "begin dummy <= a; if (other) q <= a; end"):
+            task = f"task automatic load(input logic a); {body} endtask"
+            with self.subTest(body=body):
+                expected = [("dut.q", "VIOLATION")]
+                if "dummy <= a" in body:
+                    expected.append(("dut.dummy", "VIOLATION"))
+                self.assertCountEqual(self.task_routes(task, "load(src)"), expected)
+                self.assertEqual(self.task_routes(task, "load(here)"), [])
+
+        task = "task automatic load(input logic en, a); if (!en) q <= a; endtask"
+        for call in ("load(other, src)", "load(src, here)"):
+            with self.subTest(call=call):
+                self.assertEqual(self.task_routes(task, call), [("dut.q", "VIOLATION")])
+        self.assertEqual(self.task_routes(task, "load(other, here)"), [])
+
+        # A task-local enable must still participate in the hold proof.
+        task = "task automatic store(input logic [7:0] x); if (b2 != ack) data_b <= x; endtask"
+        for guard, expected in (("send", "violated"), ("send && ready", "proven")):
+            with self.subTest(guard=guard), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "store.sv")
+                design = self.task_capture(guard, task, "store(data_a)")
+                path.write_text(design.replace("if (b2 != ack) store", "store"))
+                _, (row,) = self.payload("transfer", rtl=[path])
+                self.assertEqual(row["hold_check"]["status"], expected)
+
     def test_task_in_another_instance(self):
         # A hierarchical write to u.data_b must never appear on the parent's data_b.
         design = self.task_capture("send", "box u();", "u.store(data_a)")

@@ -1118,13 +1118,13 @@ model or that is too large to search:
 - functions that write an output argument or a signal of the module or
   that keep a value from an earlier call, `while` and `repeat` loops, `break`,
   `continue` and `disable`
-- tasks outside a limited register update. A local call to an automatic module
-  task may contain one untimed, nonblocking assignment to a whole register.
-  The source can be another module signal for a task with no arguments, or a
-  single input argument with implicit conversions and integer-literal
-  `+`, `-`, `&`, `|` or `^` operations (up to eight levels in total).
-  The call site determines the gate and the actual data. A hierarchical call,
-  multiple writes or control flow inside the task may leave the receiver
+- tasks outside a limited register update. A local automatic module task can
+  use sequential blocks and simple `if` statements to schedule untimed,
+  nonblocking writes to whole registers. The checker substitutes input
+  arguments and keeps the order of writes and the conditions around each.
+  It accepts up to 128 statements including blocks and up to eight levels
+  of implicit conversions and unary or binary operators. Hierarchical calls,
+  side effects in arguments and unsupported statements can leave a receiver
   undiscovered. Check that the requested crossing appears before interpreting
   the absence of a violation.
 - an `always` block that waits for an `event`, an `always_ff` without a clock

@@ -454,6 +454,8 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         case slang::ast::StatementKind::ExpressionStatement: {
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
             auto& expr = exprStmt.expr;
+            if (const auto* body = taskRegisterWrites(expr))
+                return collectAssignedVars(*body, assign_infos, controls);
             collectAssignedVars(expr, assign_infos, controls);
             if (expr.kind == slang::ast::ExpressionKind::Call) {
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),

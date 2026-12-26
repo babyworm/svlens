@@ -26,6 +26,8 @@ public:
         analyzeWithRoutes(outputs, &boundaries, &ports);
     }
     const std::vector<FFEdge>& getEdges() const;
+    /// Transfer the graph without copying lane routes. The caller must keep the FF nodes alive.
+    [[nodiscard]] std::vector<FFEdge> releaseEdges();
 
 private:
     slang::ast::Compilation& compilation_;

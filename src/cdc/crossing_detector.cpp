@@ -6,6 +6,7 @@
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace sv_cdccheck {
 
@@ -541,6 +542,10 @@ void CrossingDetector::analyze() {
 
 std::vector<CrossingReport> CrossingDetector::getCrossings() const {
     return crossings_;
+}
+
+std::vector<CrossingReport> CrossingDetector::releaseCrossings() {
+    return std::exchange(crossings_, {});
 }
 
 } // namespace sv_cdccheck

@@ -54,6 +54,51 @@ TEST_CASE("CDC Connectivity: direct async FF-to-FF crossing is detected", "[cdc]
     CHECK(pipeline.crossings[0].severity == Severity::High);
 }
 
+TEST_CASE("CDC Connectivity: results retain edge storage and crossing evidence after analysis",
+          "[cdc][connectivity][ownership]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module transfer(input logic clk_a, clk_b, input logic [7:0] d, output logic [3:0] q);
+            logic [7:0] launch;
+            always_ff @(posedge clk_a) launch <= d;
+            always_ff @(posedge clk_b) q <= launch[7:4];
+        endmodule
+    )", "transfer");
+    REQUIRE(compiled);
+    AnalysisResult result;
+    {
+        ClockTreeAnalyzer clocks(*compiled.compilation, result.clock_db);
+        clocks.analyze();
+        FFClassifier classifier(*compiled.compilation, result.clock_db);
+        classifier.analyze();
+        ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+        std::vector<OutputRoute> outputs;
+        builder.analyzeWithRoutes(outputs, nullptr, nullptr, &result.clock_db);
+        REQUIRE(builder.getEdges().size() == 1);
+        const auto* storage = builder.getEdges().data();
+        result.edges = builder.releaseEdges();
+        CHECK(result.edges.data() == storage);
+        CrossingDetector detector(result.edges, result.clock_db);
+        detector.analyze();
+        auto snapshot = detector.getCrossings();
+        REQUIRE(snapshot.size() == 1);
+        snapshot.front().source_signal.clear();
+        result.crossings = detector.releaseCrossings();
+        CHECK(detector.getCrossings().empty());
+        result.ff_nodes = classifier.releaseFFNodes();
+    }
+    REQUIRE(result.crossings.size() == 1);
+    const auto& edge = result.edges.front();
+    const auto& row = result.crossings.front();
+    REQUIRE_FALSE(edge.bit_routes.empty());
+    CHECK(edge.bit_routes.front().src_lo == 4);
+    CHECK(edge.bit_routes.front().dst_lo == 0);
+    CHECK(row.source_signal == edge.source->hier_path);
+    CHECK(row.dest_signal == edge.dest->hier_path);
+    CHECK(row.source_domain == edge.source->domain);
+    CHECK(row.dest_domain == edge.dest->domain);
+    CHECK(row.category == ViolationCategory::Violation);
+}
+
 TEST_CASE("CDC Connectivity: nested port chain survives continuous-alias recursion", "[cdc][connectivity]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module alias_leaf(input logic clk_b, rst_n, d_i);

@@ -3875,4 +3875,8 @@ const std::vector<FFEdge>& ConnectivityBuilder::getEdges() const {
     return edges_;
 }
 
+std::vector<FFEdge> ConnectivityBuilder::releaseEdges() {
+    return std::exchange(edges_, {});
+}
+
 } // namespace sv_cdccheck

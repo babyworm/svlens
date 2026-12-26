@@ -21,6 +21,8 @@ public:
 
     void analyze();
     std::vector<CrossingReport> getCrossings() const;
+    /// Transfer the reports to the verifier and leave the detector empty.
+    [[nodiscard]] std::vector<CrossingReport> releaseCrossings();
 
 private:
     const std::vector<FFEdge>& edges_;

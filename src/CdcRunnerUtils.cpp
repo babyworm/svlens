@@ -734,7 +734,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (!sdcMulticyclePaths.empty())
         detector.setMulticyclePaths(sdcMulticyclePaths);
     detector.analyze();
-    auto crossings = detector.getCrossings();
+    auto crossings = detector.releaseCrossings();
     classifier->proveShifts(crossings, connectivity.getEdges(), outputRoutes);
 
     // Emit Ac_cdc05 violations for any flop using a comb-driven (unsafe)
@@ -969,7 +969,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     result.clock_db = std::move(clockDb);
     result.crossings = std::move(crossings);
     result.ff_nodes = classifier->releaseFFNodes();
-    result.edges = connectivity.getEdges();
+    result.edges = connectivity.releaseEdges();
     return result;
 }
 

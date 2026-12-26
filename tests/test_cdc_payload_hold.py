@@ -1542,6 +1542,41 @@ endmodule
                 self.assertNotEqual(states["transfer.second"], "proven")
                 self.assertEqual(states["transfer.first"] == "proven", reset)
 
+    def test_masked_data_keeps_asynchronous_control_paths(self):
+        design = """
+module transfer(input logic a, b, d, req, next_phase, pin, arst_n,
+                input logic [4095:0] x, y, output logic [63:0] data_b);
+    logic data_a, phase, strap;
+    always_ff @(posedge a) data_a <= d;
+    STRAP
+    always_ff @(EVENT) CLEAR phase <= next_phase;
+    wire live = LIVE;
+    wire [63:0] selected = phase ? x[63:0] : {64{live}};
+    always_ff @(EVENT) RESET if (req && phase) data_b <= selected;
+endmodule
+"""
+        # A reset can move a strap between clock edges. Ordinary data cannot.
+        sources = (
+            ("always_ff @(posedge b or negedge data_a) if (!data_a) strap <= 0; else strap <= pin;", True),
+            ("logic first; always_ff @(posedge b or negedge data_a) if (!data_a) first <= 0; else first <= pin; "
+             "always_ff @(posedge b or negedge first) if (!first) strap <= 0; else strap <= pin;", True),
+            ("always_ff @(posedge b or negedge arst_n) if (!arst_n) strap <= data_a; else strap <= pin;", True),
+            ("always_ff @(posedge b or negedge arst_n) if (!arst_n) strap <= 0; else strap <= data_a;", False),
+        )
+        for live in ("data_a", "(x < y) ^ data_a"):
+            for strap, affected in sources:
+                for via_clock in (False, True):
+                    with self.subTest(live=live, strap=strap, clock=via_clock), tempfile.TemporaryDirectory() as tmp:
+                        src = design.replace("STRAP", strap).replace("LIVE", live)
+                        src = src.replace("EVENT", "negedge strap" if via_clock else "posedge b or negedge strap")
+                        src = src.replace("CLEAR", "" if via_clock else "if (!strap) phase <= 0; else")
+                        src = src.replace("RESET", "" if via_clock else "if (!strap) data_b <= '0; else")
+                        path = Path(tmp, "transfer.sv")
+                        path.write_text(src)
+                        _, rows = self.crossings("transfer", rtl=[path])
+                        row, = (r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b")
+                        self.assertEqual(row.get("hold_check", {}).get("status") == "proven", not affected, row)
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

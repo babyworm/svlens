@@ -1987,14 +1987,8 @@ private:
             roots.push_back(model_.ungated(x));
         }
         const auto clock = model_.clocking(query_.capture.front());
-        if (clockMayRead(clock.edge) || clockMayRead(clock.gate) || clockMayRead(clock.runs))
+        if (controlMayRead(query_.capture.front()))
             return false;
-        for (const Bit control : clock.controls)
-            if (clockMayRead(control))
-                return false;
-        for (const auto& gate : clock.latches)
-            if (clockMayRead(gate.second))
-                return false;
 
         const auto& cone = guardCone(roots);
         const auto& nodes = cone.nodes;
@@ -2069,30 +2063,182 @@ private:
         return result;
     }
 
-    // A mux can hide a latched clock gate from openGates(). For a
-    // no-path proof we need every possible source of the latch, without
-    // assuming which branch is active or when the latch opens.
+    // Leaves of `root` that can still affect its value while `active` holds.
+    void asyncLoadLeaves(Bit root, Bit active, Word& out) {
+        constexpr uint32_t Unknown = 2, Pending = 3;
+        Held forced;
+        Word expand{active};
+        while (!expand.empty()) {
+            const Bit b = expand.back();
+            expand.pop_back();
+            const bool val = !(b & 1);
+            if (!forced.try_emplace(b >> 1, val).second)
+                continue;
+            if (val && g_.node(b).kind == BitGraph::Kind::And) {
+                expand.push_back(g_.node(b).a);
+                expand.push_back(g_.node(b).b);
+            }
+        }
+        place_.clear();
+        cone_.clear();
+        auto forcedVal = [&](Bit x) -> uint32_t {
+            if (const auto it = forced.find(x >> 1); it != forced.end())
+                return it->second ^ (x & 1);
+            return Unknown;
+        };
+        auto get = [&](Bit x) {
+            if (const auto v = forcedVal(x); v != Unknown)
+                return v;
+            const auto it = place_.find(x >> 1);
+            if (it == place_.end()) {
+                effort_.spend(1);
+                cone_.push_back(x >> 1);
+                return Pending;
+            }
+            return it->second == Unknown ? Unknown : it->second ^ (x & 1);
+        };
+        auto evaluate = [&](uint32_t index) -> uint32_t {
+            if (const auto it = forced.find(index); it != forced.end())
+                return it->second;
+            const auto& n = g_.node(index << 1);
+            if (n.kind == BitGraph::Kind::Constant)
+                return 0;
+            if (BitGraph::isLeaf(n))
+                return Unknown;
+            if (n.kind == BitGraph::Kind::And && (forcedVal(n.a) == 0 || forcedVal(n.b) == 0))
+                return 0;
+            const auto a = get(n.a);
+            if (a == Pending)
+                return Pending;
+            if (n.kind == BitGraph::Kind::And && !a)
+                return 0;
+            if (n.kind == BitGraph::Kind::Xor && a == Unknown)
+                return Unknown;
+            if (n.kind == BitGraph::Kind::Mux && a != Unknown)
+                return get(a ? n.b : n.c);
+            const auto b = get(n.b);
+            if (b == Pending)
+                return Pending;
+            if (n.kind == BitGraph::Kind::And)
+                return b == 0 ? 0 : std::max(a, b);
+            if (n.kind == BitGraph::Kind::Xor)
+                return b == Unknown ? Unknown : a ^ b;
+            if (b == Unknown)
+                return Unknown;
+            const auto c = get(n.c);
+            return c == Pending || b == c ? c : Unknown;
+        };
+        if (get(root) == Pending) {
+            while (!cone_.empty()) {
+                const auto index = cone_.back();
+                const auto value = evaluate(index);
+                if (value != Pending) {
+                    place_.emplace(index, value);
+                    cone_.pop_back();
+                }
+            }
+        }
+        auto valOf = [&](Bit x) -> uint32_t {
+            if (const auto v = forcedVal(x); v != Unknown)
+                return v;
+            const auto& n = g_.node(x);
+            if (n.kind == BitGraph::Kind::Constant)
+                return x & 1;
+            const auto it = place_.find(x >> 1);
+            if (it == place_.end() || it->second == Unknown)
+                return Unknown;
+            return it->second ^ (x & 1);
+        };
+        if (valOf(root) != Unknown)
+            return;
+        std::unordered_set<uint32_t> visited;
+        Word stack{root};
+        while (!stack.empty()) {
+            const Bit bit = stack.back();
+            stack.pop_back();
+            if (valOf(bit) != Unknown || !visited.insert(bit >> 1).second)
+                continue;
+            const auto& n = g_.node(bit);
+            if (BitGraph::isLeaf(n)) {
+                out.push_back(bit & ~Bit(1));
+                continue;
+            }
+            if (n.kind == BitGraph::Kind::And || n.kind == BitGraph::Kind::Xor) {
+                stack.push_back(n.a);
+                stack.push_back(n.b);
+            } else {
+                const auto s = valOf(n.a);
+                if (s == 1)
+                    stack.push_back(n.b);
+                else if (s == 0)
+                    stack.push_back(n.c);
+                else {
+                    stack.push_back(n.a);
+                    stack.push_back(n.b);
+                    stack.push_back(n.c);
+                }
+            }
+        }
+    }
+
+    // Whether `query_.payload` can move `root` asynchronously, directly or
+    // through latches and intermediate registers' clocks, asynchronous
+    // controls, or asynchronous load values. Synchronous D inputs are skipped.
     bool clockMayRead(Bit root) {
-        if (!sourcesOf(root).unknown)
-            return mayRead(root, query_.payload);
+        const std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
         std::unordered_set<Bit> seen;
         Word todo{root};
         while (!todo.empty()) {
             const Bit signal = todo.back();
             todo.pop_back();
-            for (const Bit x : leavesOf(signal)) {
-                if (contains(query_.payload, x))
+            const Word leaves = leavesOf(signal);
+            for (const Bit x : leaves) {
+                if (payload.contains(x))
                     return true;
-                if (isInput(x) || isRegister(x) || !seen.insert(x).second)
+                if (isInput(x))
                     continue;
-                const auto inputs = model_.latchSources(x);
-                if (!inputs)
+                if (g_.node(x).kind == BitGraph::Kind::Pending)
                     return true;
-                effort_.spend(inputs->size());
-                todo.insert(todo.end(), inputs->begin(), inputs->end());
+                if (!seen.insert(x).second)
+                    continue;
+                if (isRegister(x)) {
+                    if (!canTrack(x))
+                        return true;
+                    const auto& c = model_.clocking(x);
+                    todo.push_back(c.edge);
+                    todo.push_back(c.gate);
+                    todo.push_back(c.runs);
+                    for (const auto& gate : c.latches)
+                        todo.push_back(gate.second);
+                    for (const Bit ctrl : c.controls) {
+                        todo.push_back(ctrl);
+                        asyncLoadLeaves(model_.ungated(x), ctrl, todo);
+                    }
+                    continue;
+                }
+                if (const auto inputs = model_.latchSources(x)) {
+                    effort_.spend(inputs->size());
+                    todo.insert(todo.end(), inputs->begin(), inputs->end());
+                } else if (const auto* reads = model_.reads(x)) {
+                    effort_.spend(reads->size());
+                    todo.insert(todo.end(), reads->begin(), reads->end());
+                } else {
+                    return true;
+                }
             }
         }
         return false;
+    }
+
+    bool controlMayRead(Bit x) {
+        if (!canTrack(x))
+            return true;
+        const auto& clock = model_.clocking(x);
+        if (clockMayRead(clock.edge) || clockMayRead(clock.gate) || clockMayRead(clock.runs))
+            return true;
+        if (std::ranges::any_of(clock.controls, [&](Bit c) { return clockMayRead(c); }))
+            return true;
+        return std::ranges::any_of(clock.latches, [&](const auto& gate) { return clockMayRead(gate.second); });
     }
 
     // Every possible reader must be a copy. Opaque dependencies can
@@ -2123,12 +2269,7 @@ private:
 
     bool isUnread(const Transfer& transfer) {
         return !transfer.capture.empty() && (transfer.payload.empty() || masked(transfer)) &&
-               std::ranges::none_of(transfer.capture, [&](Bit x) {
-                   const auto& clock = model_.clocking(x);
-                   return !canTrack(x) || clockMayRead(clock.edge) ||
-                          std::ranges::any_of(clock.latches,
-                                              [&](const auto& gate) { return clockMayRead(gate.second); });
-               });
+               std::ranges::none_of(transfer.capture, [&](Bit x) { return controlMayRead(x); });
     }
 
     void begin(const Transfer& transfer) {

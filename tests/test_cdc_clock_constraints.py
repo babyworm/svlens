@@ -490,6 +490,40 @@ endmodule"""
                         out = self.run_case(design, '', extended=extended, extra=flags)
                         self.assertFalse([c for c in out['crossings'] if c['rule'] == 'Ac_cdc05'])
 
+    def test_runtime_selector_before_clock_gate_or_port(self):
+        rtl = """module receiver(input logic c, d, output logic q);
+  always_ff @(posedge c) q <= d;
+endmodule
+module top(input logic clk_a, clk_b, sel, en, d, output logic q);
+  wire [1:0] bus = {clk_a, clk_b};
+  BODY
+endmodule"""
+        for source in ('bus[sel]', '$unsigned(sel ? clk_a : clk_b)', 'clk_a & sel', 'case', 'alias'):
+            for gate in (False, True):
+                if source == 'alias':
+                    body = 'wire x = sel ? clk_a : clk_b; wire y = x;'
+                    clock = 'y'
+                elif source == 'case':
+                    body = 'logic y; always_comb case (sel) 1: y=clk_a; default: y=clk_b; endcase'
+                    clock = 'y'
+                else:
+                    body = f'wire y = {source};' if gate else ''
+                    clock = 'y' if gate else source
+                if gate:
+                    body += ' logic e; always_latch if (!y) e <= en; wire g = y & e;'
+                    body += ' always_ff @(posedge g) q <= d;'
+                else:
+                    body += f' receiver u({clock}, d, q);'
+                for extended in (False, True):
+                    with self.subTest(source=source, gate=gate, extended=extended):
+                        case = rtl.replace('BODY', body)
+                        tied = case.replace('clk_b, sel, en', 'clk_b, en').replace(
+                            '  wire [', "  wire sel = 1'b1; wire [")
+                        for design, expected in ((case, ['top.q' if gate else 'top.u.q']), (tied, [])):
+                            result = self.run_case(design, '', extended=extended)
+                            self.assertEqual([c['dest'] for c in result['crossings']
+                                              if c['rule'] == 'Ac_cdc05'], expected)
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

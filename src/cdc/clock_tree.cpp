@@ -291,6 +291,15 @@ void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, C
                 if (mayBeClock(*write.target) && (!write.guards.empty() || isCombDriverExpr(*write.value, inst)))
                     markUnsafe(*write.target);
         } else if (const auto* child = member.as_if<slang::ast::InstanceSymbol>()) {
+            // A connection expression can drive the sampled input pin directly.
+            for (const auto* conn : child->getPortConnections()) {
+                const auto* port = conn ? conn->port.as_if<slang::ast::PortSymbol>() : nullptr;
+                if (!port || port->direction != slang::ast::ArgumentDirection::In || !port->internalSymbol ||
+                    !clock_names.contains(std::string(port->internalSymbol->name)) || port->getType().getBitWidth() != 1)
+                    continue;
+                if (const auto* actual = conn->getExpression(); actual && isCombDriverExpr(*actual, inst))
+                    markPath(port->internalSymbol->getHierarchicalPath());
+            }
             // A clock net driven by the output of a child instance whose own body
             // muxes clocks with `sel ? a : b` is just as glitch-prone as a local
             // assign. Registered glitch-free mux cells (--glitch-free-mux-cell /

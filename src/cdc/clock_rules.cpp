@@ -208,7 +208,7 @@ struct ClockRules {
     std::unordered_map<std::string, std::optional<bool>> levels;
     std::unordered_map<std::string, Driver> drivers;
     std::unordered_map<std::string, const Type*> packed;
-    std::unordered_set<std::string> simplified, syncCells;
+    std::unordered_set<std::string> simplified, syncCells, caseOutputs;
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> inputs;
     std::set<std::pair<std::string, std::string>> emitted;
@@ -228,6 +228,10 @@ struct ClockRules {
         if (!value.type || !expr.type || value.type->getBitWidth() != 1 || expr.type->getBitWidth() != 1 ||
             value.type->isFourState() != expr.type->isFourState())
             return nullptr;
+        if (const auto* call = value.as_if<CallExpression>(); call && call->isSystemCall() &&
+            call->arguments().size() == 1 &&
+            (call->getSubroutineName() == "$signed" || call->getSubroutineName() == "$unsigned"))
+            return oneBit(*call->arguments().front());
         return &value;
     }
 
@@ -323,6 +327,14 @@ struct ClockRules {
                 } else if (block.procedureKind == ProceduralBlockKind::AlwaysComb) {
                     while (const auto* b = body->as_if<BlockStatement>())
                         body = &b->body;
+                    if (body->as_if<CaseStatement>()) {
+                        std::vector<AssignInfo> writes;
+                        collectAssignments(*body, writes);
+                        for (const auto& write : writes)
+                            if (!write.guards.empty())
+                                caseOutputs.insert(clockPath(*write.target));
+                        return;
+                    }
                     if (const auto* test = body->as_if<ConditionalStatement>();
                         test && test->ifFalse && test->conditions.size() == 1 && !test->conditions.front().pattern) {
                         const auto* a = soleUnconditionalAssignment(test->ifTrue);
@@ -391,17 +403,21 @@ struct ClockRules {
         return {};
     }
 
-    std::string resolve(std::string name, bool* folded = nullptr, std::string* local = nullptr) const {
+    std::string resolve(std::string name, bool* folded = nullptr,
+                        std::unordered_map<std::string, std::string>* local = nullptr) const {
         std::unordered_set<std::string> seen;
         while (true) {
             // The structural clock scan handles instance outputs through
             // its cell policy. Only follow aliases up to that boundary.
-            if (local && local->empty()) {
-                const auto* d = driver(name);
-                if (d && !d->value && !d->alias.empty())
-                    *local = name;
-            }
             auto source = aliasOf(name);
+            if (local) {
+                const auto* d = driver(name);
+                if (source.empty() || (d && !d->value)) {
+                    for (const auto& alias : seen)
+                        local->emplace(alias, name);
+                    local = nullptr;
+                }
+            }
             if (source.empty())
                 return name;
             if (!seen.insert(name).second)
@@ -776,6 +792,11 @@ struct ClockRules {
     Evidence inspect(const std::string& name) {
         Evidence ret;
         const auto* d = driver(name);
+        if (caseOutputs.contains(name)) {
+            ret.reason = "Case selection on the clock path.";
+            ret.path = {name};
+            return ret;
+        }
         if (!d || !d->value)
             return ret;
         if (d->latch) {
@@ -878,6 +899,9 @@ struct ClockRules {
                 if (f != flops.end() && resolve(f->second->clock_path) == name)
                     ret.reason += " Selector feedback from the mux output clock.";
             }
+        } else if (const auto* bit = d->value->as_if<ElementSelectExpression>();
+                   bit && !bit->selector().getConstant()) {
+            ret.reason = "Dynamic bit selection on the clock path.";
         } else if (op) {
             ret.reason = (op->op == BinaryOperator::BinaryXor || op->op == BinaryOperator::BinaryXnor)
                              ? "XOR/XNOR on the clock path."
@@ -1046,12 +1070,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
     auto trace = [&](const std::string& event) {
         // The FF classifier can discover a clock after this driver graph
         // has been discarded. Preserve only live selects on event paths.
-        std::string local;
-        const auto driver = checks.resolve(event, nullptr, &local);
-        if (local.empty())
-            local = driver;
-        if (!local.empty() && local != event)
-            db.event_drivers.emplace(event, std::move(local));
+        const auto driver = checks.resolve(event, nullptr, &db.event_drivers);
         if (const auto* d = checks.driver(driver); d && d->select && !d->latch)
             db.mux_events.insert(event);
         auto name = event;

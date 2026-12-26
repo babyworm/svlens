@@ -21,7 +21,12 @@ def reference(inputs):
     for group, row in inputs:
         src = row["source"]
         key = group, src, row["dest"]
-        same = group == "plic" and row["same_clock_net"] == "True"
+        same = False
+        if group in ("plic", "gateway"):
+            flag = str(row["same_clock_net"])
+            if flag not in ("True", "False"):
+                raise ValueError(f"Invalid clock match for {key}")
+            same = flag == "True"
         expected = "same_net" if same else "connected"
         if pairs.setdefault(key, expected) != expected:
             raise ValueError(f"Conflicting labels for {key}")
@@ -32,7 +37,7 @@ def reference(inputs):
     return pairs
 
 
-def check_population(pairs):
+def check_population(pairs, gateway=False):
     # These counts describe the pinned RTL only. No checker result can
     # shorten the list of FF pairs against which any report is scored.
     expected = {
@@ -43,6 +48,9 @@ def check_population(pairs):
         ("pwm", "connected"): 57,
         ("pwrmgr", "connected"): 12,
     }
+    if gateway:
+        expected["gateway", "connected"] = 270
+        expected["gateway", "same_net"] = 50
     counts = Counter((key[0], label) for key, label in pairs.items())
     if counts != expected:
         raise ValueError(f"Unexpected Earlgrey reference population {counts}")
@@ -85,8 +93,11 @@ def observe(pairs, crossings):
         }
 
 
-def inputs(root):
-    for group, path in FILES.items():
+def inputs(root, gateway=False):
+    files = dict(FILES)
+    if gateway:
+        files["gateway"] = "gateway/endpoints.csv"
+    for group, path in files.items():
         with (root / path).open(newline="") as f:
             rows = list(csv.DictReader(f))
         if not rows:
@@ -100,9 +111,12 @@ def main():
     cli.add_argument("root", type=Path)
     cli.add_argument("report", type=Path)
     cli.add_argument("--csv", required=True, type=Path)
+    cli.add_argument(
+        "--gateway", action="store_true", help="include PLIC pending and active state"
+    )
     args = cli.parse_args()
-    pairs = reference(inputs(args.root))
-    check_population(pairs)
+    pairs = reference(inputs(args.root, args.gateway))
+    check_population(pairs, args.gateway)
     rows = list(observe(pairs, json.loads(args.report.read_bytes())["crossings"]))
     with args.csv.open("w", newline="") as f:
         writer = csv.DictWriter(f, list(rows[0]), lineterminator="\n")

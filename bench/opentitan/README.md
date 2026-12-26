@@ -352,20 +352,23 @@ out=build/earlgrey-hold
 python3 -B "$b/hold_discovery/discover.py" --output "$out/discovery"
 python3 -B "$b/hold_cases/extract.py" "$out/formal"
 python3 -B "$b/hold_plic/plic.py" --output "$out/plic"
+python3 -B "$b/hold_gateway/gateway.py" --output "$out/gateway"
 python3 -B "$b/hold_pwm/prove_pwm.py" "$out/pwm"
-python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --csv "$out/reference.csv"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --gateway --csv "$out/reference.csv"
 ```
 
-The extractors fix 460 connected FF pairs, 256 disjoint controls and 25
+The extractors fix 730 connected FF pairs, 256 disjoint controls and 75
 same-clock-net PLIC pairs. Counts aggregate bit lanes with the same two
-register names. The last 25 are outside the crossing denominator.
+register names. The last 75 are outside the crossing denominator. Omitting `--gateway`
+reproduces the earlier sample of 460 connected pairs.
 Clock nets can be distinct while sharing a root. A match checks the
 reported pair even if a declaration changed its severity.
 
 * [SPI filter](hold_discovery/README.md) supplies 256 connected pairs and
   all 256 disjoint controls. Its SAT experiment switches the write policy.
 * [PLIC](hold_plic/README.md) supplies 135 pairs on distinct clock nets.
-  The gateway samples inputs and retains pending state separately.
+  The [active and pending banks](hold_gateway/README.md) add 270 pairs
+  with SAT checks for both trigger modes and late input changes.
 * [PWM](hold_pwm/README.md) supplies 57 pairs covering 536 first-stage
   bits. Two bounded schedules test a late write and a no-write control.
 * [Power manager](hold_cases/README.md) supplies 12 pairs. The reduced

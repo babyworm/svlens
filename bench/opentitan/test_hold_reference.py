@@ -11,6 +11,14 @@ class ReferenceTest(unittest.TestCase):
         (row,) = observe(reference(inputs), [])
         self.assertEqual(row["result"], "miss")
 
+    def test_gateway_uses_its_clock_net_even_without_reported_endpoints(self):
+        routes = [
+            ("gateway", {"source": "q", "dest": dst, "same_clock_net": same})
+            for dst, same in (("active", "True"), ("pending", "False"))
+        ]
+        rows = list(observe(reference(routes), []))
+        self.assertEqual([r["result"] for r in rows], ["same_net", "miss"])
+
     def test_disjoint_control_requires_endpoint_coverage(self):
         inputs = [("spi", {"source": "a", "dest": "b", "control_dest": "c"})]
         paths = [{"source": "a", "dest": "b"}]

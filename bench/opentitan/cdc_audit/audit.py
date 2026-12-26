@@ -48,6 +48,8 @@ def load(path):
 def population(before_v, before_c, after_v, after_c):
     # The two report files must come from the same revision of the checker.
     counts = before_v, before_c, after_v, after_c
+    if counts == (2729, 1616, 520, 1477):
+        return "masked"
     if counts == (2735, 1616, 520, 1477):
         return "folded"
     if counts == (2736, 1616, 521, 1477):
@@ -67,10 +69,13 @@ def population(before_v, before_c, after_v, after_c):
 
 def reviewed_sample(profile):
     rows = read_table("sample.tsv")
+    if profile == "masked":
+        return rows
+    # Each reduction filled the last ranks with the next eligible pairs.
+    # Restore retired rows in reverse order to replay the older samples.
+    rows = sorted(rows[:-1] + read_table("retired_masked.tsv"), key=rank)
     if profile in ("folded", "selects"):
         return rows
-    # Each reduction filled the last ranks with the next eligible pairs. Undo the
-    # constant selects first, then packed field projection, then the filter change.
     # The 24 USB paths that `selects` leaves out as well were not in the sample.
     retired = read_table("retired_selects.tsv")
     rows = sorted(rows[:-len(retired)] + retired, key=rank)

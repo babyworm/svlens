@@ -26,12 +26,13 @@ This replays a fixed audit against an expected population. It rejects drift in
 counts or sampled endpoints. Inspect the RTL again before reusing labels after
 a design or rule change. Each JSON input is about 250 MB.
 
-The audit accepts seven count profiles. Profiles with the same declared
+The audit accepts eight count profiles. Profiles with the same declared
 counts cannot be distinguished by count alone. Generate both inputs
 with the same binary.
 
 | Profile | VIOLATION | CAUTION | Declared VIOLATION | Declared CAUTION |
 | --- | ---: | ---: | ---: | ---: |
+| masked | 2,729 | 1,616 | 520 | 1,477 |
 | folded | 2,735 | 1,616 | 520 | 1,477 |
 | selects | 2,736 | 1,616 | 521 | 1,477 |
 | lanes | 2,854 | 1,614 | 521 | 1,477 |
@@ -40,17 +41,34 @@ with the same binary.
 | before_filter | 3,108 | 1,615 | 540 | 1,477 |
 | original | 3,132 | 2,187 | 540 | 2,049 |
 
-The latest profile is `folded`. The historical name `current` is retained
-for older reports.
+The latest profile is `masked` with 877 distinct violation sources. The
+historical name `current` is retained for older reports.
 
-Walking shared logic once per group of capture bits resolves one previously
+In `usb_fs_rx.sv` lines 255–281, the end-of-packet (EOP) setting can change
+`packet_valid_d` only while `packet_valid_q` is high. That same condition
+forces `packet_start` low. Six crossings from `cfg_eop_single_bit_i` now
+report INFO with no bit path to the next values of `bitstuff_error_q`,
+`crc16_q`, `crc5_q`, `full_pid_q`, `rx_data_buffer_q` and `token_payload_q`.
+This check covers a single register step in stable Boolean logic. It leaves
+glitch behavior and dependencies through `packet_end` open.
+
+The [retired rank 47](retired_masked.tsv) was the FP at `token_payload_q`.
+The next ranked pair is REVIEW. A timer interrupt can redirect a flash
+fetch and influence bank 1 buffer 0 allocation. Whether it can also block
+a simultaneous program and prevent a buffer wipe needs mode review.
+The other 99 labels are unchanged. The [masked sample](sample.tsv) has
+8 FP, 74 REVIEW, 1 TP and 17 UNKNOWN. The FP share among reported paths
+is 8% (95% Wilson interval 4.1–15.0%). Measuring a false-positive rate
+requires known negatives.
+
+In `folded`, walking shared logic once per group of capture bits resolves one previously
 unproven path in both runs. The generated `prim_flash.sv` ties `tdo_o` to
 zero (line 116). In `flash_phy.sv` (lines 242 and 279), ANDing this output
 with the synchronized debug enable keeps TDO at zero. No bit of
 `u_flash_eflash.u_lc_nvm_debug_en_sync` reaches
 `u_pinmux_aon.mio_out_retreg_q` through that path in this configuration.
 The report records INFO with no bit path. The 100 ranked pairs from
-`selects` remain unchanged. The new population has 877 distinct sources.
+`selects` remain unchanged.
 
 `entropy_src.sv` line 95 selects the block or its stub with the constant `Stub`.
 The checker now follows only the chosen side of such a `? :`. This removed 94
@@ -177,8 +195,11 @@ known negative cases. The effect of human judgement is outside this interval.
 The unit is a row, so high fanout sources have proportionately more weight.
 Rank distinct (source, destination) pairs by SHA-256 of UTF-8 seed
 `svlens-20261221`, NUL, source, NUL, destination. Take the lowest 100
-without replacement. [sample.tsv](sample.tsv) gives RTL evidence for each
-judgment. The endpoint pair identifies each finding across runs. IDs belong to the report in which each pair was first sampled. This is an AI-assisted RTL
+without replacement. `audit.reviewed_sample("selects")` reconstructs the
+historical sample and RTL evidence from [sample.tsv](sample.tsv) and
+[retired_masked.tsv](retired_masked.tsv). The endpoint pair identifies
+each finding across runs. IDs belong to the report in which each pair was
+first sampled. This is an AI-assisted RTL
 review without independent owner adjudication. The earlier 91.9% estimate
 used stratification on 10,045 rows and different criteria. Do not infer an
 improvement in precision from the difference.
@@ -213,8 +234,8 @@ for this revision. Metastability and behavior in silicon remain unmeasured.
 The [paired test](test_fifo_pointer.py) checks that only 33 Ac_cdc01
 violations disappear, three per affected FIFO across 11 instances. The
 expected changes are two read pointers and one timer per instance.
-The original and modified runs give 2,735 and 2,702 violations, or 520
-and 487 with declarations. These deltas measure an RTL change. The
+In `masked`, the original and modified runs give 2,729 and 2,696 violations,
+or 520 and 487 with declarations. These deltas measure an RTL change. The
 benchmark checkout and normal analyzer results are unchanged.
 
 ```sh
@@ -231,8 +252,8 @@ The [supplied example](top-earlgrey-declarations.yaml) contains ten experimental
 assumptions including broad interrupt and register patterns. Its owner labels
 carry no sign-off authority. Before adopting a declaration, verify every sink
 and exception, including OTP updates, software writes, interrupt pulse widths,
-DFT and reset. 2,215 violations and 139 cautions become INFO. The 83 matched
-sample violations include 65 REVIEW, 12 UNKNOWN and 6 FP rows. An assumption can
+DFT and reset. In `masked`, 2,209 violations and 139 cautions become INFO. The 83 matched
+sample violations include 66 REVIEW, 12 UNKNOWN and 5 FP rows. An assumption can
 therefore hide a useful review.
 
 All **520** residual violations are asynchronous Ac_cdc01 with no recognized

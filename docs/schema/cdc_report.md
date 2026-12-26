@@ -985,6 +985,17 @@ If no bit of the payload reaches the destination after all, for example because
 a function picks another element of the array, there is no crossing. `reason`
 says so, and the row is INFO `Ac_cdc01` with `sync_type` `none`.
 
+For a small cone the checker also tests whether the guards on a path can
+hold together. For example, `valid = active ? data : other` followed by
+`valid && !active` cannot pass `data` when `active` is receiver state.
+Only registers with the same clock edge and asynchronous controls as the
+receiver can supply a shared guard. Inputs and foreign registers may differ
+between uses. A proof requires all destination bits to block the payload
+and checks the clock, gate enables and asynchronous controls separately.
+This rules out a direct dependency at one edge in the bit model. It makes
+no timing guarantee and does not rule out effects through later registers.
+If this bounded check is inconclusive the hold search continues.
+
 A payload with receivers in several domains (`Ac_cdc11`) stays a CAUTION even
 when it is `proven`, because a proof covers one receiver.
 

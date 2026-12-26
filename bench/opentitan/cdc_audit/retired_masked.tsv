@@ -1,0 +1,2 @@
+id	source	dest	verdict	evidence
+VIOLATION-1606	top_earlgrey.u_usbdev.u_reg.u_phy_config_eop_single_bit.q	top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_rx.token_payload_q	FP	usb_fs_rx.sv:255-273 only tests EOP when packet_valid_q is set, forcing packet_start low. Token update at :495-500 otherwise uses independent dvalid from :326-335,366.

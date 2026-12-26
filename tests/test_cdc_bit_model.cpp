@@ -291,6 +291,60 @@ TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion",
     CHECK(conditional.check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: only a control that blocks every data path can clear a crossing", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, send, d, x, y, output logic masked, live, swapped, remote, external_pin);
+            logic payload, active, foreign_active;
+            always_ff @(posedge a) begin
+                payload <= d;
+                foreign_active <= send;
+            end
+            always_ff @(posedge b) active <= send;
+            wire valid = active ? (payload && x) : y;
+            wire first = payload ? x : y;
+            wire second = payload ? y : x;
+            logic held, gated, reset_by_payload;
+            always_latch if (!b) held <= payload;
+            wire gate = b && held;
+            always_ff @(posedge gate) gated <= valid && !active;
+            always_ff @(posedge b or posedge payload)
+                if (payload) reset_by_payload <= 0;
+                else reset_by_payload <= valid && !active;
+            always_ff @(posedge b) begin
+                masked <= valid && !active;
+                live <= valid && active;
+                swapped <= first && second;
+                remote <= (foreign_active ? payload : y) && !foreign_active;
+                external_pin <= (send ? payload : y) && !send;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    auto check = [&](const char* dest) {
+        query.capture = model.value(design[dest]);
+        return searchHold(model, query, inputs).check;
+    };
+    const auto blocked = check("masked");
+    CHECK(blocked.status == HoldCheck::Status::Proven);
+    CHECK(blocked.reason.starts_with("No bit of "));
+    CHECK_FALSE(check("live").reason.starts_with("No bit of "));
+    // The ideal value is x & y, but the two copies of the select can arrive apart.
+    CHECK_FALSE(check("swapped").reason.starts_with("No bit of "));
+    // Only receiver-side state can establish that two guards exclude one another.
+    CHECK_FALSE(check("remote").reason.starts_with("No bit of "));
+    CHECK_FALSE(check("external_pin").reason.starts_with("No bit of "));
+    // A blocked D input says nothing about control of the clock or reset.
+    REQUIRE(model.clocking(model.value(design["gated"])[0]).latches.size() == 1);
+    CHECK_FALSE(check("gated").reason.starts_with("No bit of "));
+    CHECK(check("reset_by_payload").reason.find("asynchronous control") != std::string::npos);
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

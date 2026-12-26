@@ -24,6 +24,7 @@ namespace {
 // Limits are counts, so that a verdict never depends on the speed of the machine.
 constexpr size_t MaxNodes = size_t(1) << 20;     // of the decision diagram, for one payload bit
 constexpr size_t MaxWordNodes = size_t(1) << 16; // for several bits at once
+constexpr size_t MaxMaskNodes = size_t(1) << 12; // to check mutually exclusive paths before a temporal search
 constexpr size_t MaxGarbage = size_t(1) << 13;   // before the intermediate results are dropped
 constexpr size_t MinDelay = 16;                  // shorter runs cost less to refine directly
 constexpr size_t MaxDelayCone = 1024;            // bound speculative register expansion before checking the encoding
@@ -85,11 +86,14 @@ private:
         HoldResult out;
         try {
             const Transfer transfer = connected();
-            if (isUnread(transfer))
-                return {{.status = HoldCheck::Status::Proven,
-                         .reason = "No bit of " + nameOf(query_.payload) + " reaches " + nameOf(query_.capture) + "."},
-                        false,
-                        true};
+            if (isUnread(transfer)) {
+                out.no_condition = true;
+                out.masked = !transfer.payload.empty();
+                out.check.status = HoldCheck::Status::Proven;
+                out.check.reason = "No bit of " + nameOf(query_.payload) + " reaches " + nameOf(query_.capture) +
+                                   (out.masked ? " through an enabled path at this edge." : ".");
+                return out;
+            }
             transfers_.push_back(transfer);
             const auto outcome = decide(transfer);
             nested_ = true;
@@ -1395,11 +1399,93 @@ private:
         return out;
     }
 
-    // Whether the capture does not read the payload at all, but another element of its array.
+    // For each receiver state, which values and which payload paths are possible?
+    // Inputs and foreign flops may arrive independently at every use. Only
+    // guards in the receiver can establish that two paths exclude one another.
+    bool blocked(const Transfer& transfer, Bdd& bdd, bool localOnly) {
+        const auto& receiver = model_.clocking(transfer.capture.front());
+        Word roots;
+        for (const Bit bit : transfer.capture) {
+            const auto& clock = model_.clocking(bit);
+            if (clock.edge != receiver.edge || clock.controls != receiver.controls)
+                return false;
+            roots.push_back(model_.ungated(bit));
+        }
+        const auto& cone = coneOf(roots);
+        const std::unordered_set<Bit> payload(transfer.payload.begin(), transfer.payload.end());
+        struct Values {
+            Fn zero, one, reads;
+        };
+        std::vector<Values> values(cone.size(), {True, False, False});
+        auto get = [&](Bit x) {
+            auto v = values[place_.at(x >> 1)];
+            if (x & 1)
+                std::swap(v.zero, v.one);
+            return v;
+        };
+        for (size_t i = 0; i < cone.size(); ++i) {
+            const Bit x = cone[i] << 1;
+            const auto n = g_.node(x);
+            if (n.kind == BitGraph::Kind::Constant)
+                continue;
+            if (BitGraph::isLeaf(n)) {
+                if (!isRegister(x) && !isInput(x))
+                    return false;
+                values[i] = {True, True, payload.contains(x) ? True : False};
+                if (!values[i].reads && isRegister(x) &&
+                    (!localOnly || (canTrack(x) && model_.clocking(x).edge == receiver.edge &&
+                                    model_.clocking(x).controls == receiver.controls))) {
+                    const Fn v = bdd.variable(cone[i]);
+                    values[i] = {v ^ 1, v, False};
+                }
+                continue;
+            }
+            const auto a = get(n.a), b = get(n.b);
+            if (n.kind == BitGraph::Kind::And) {
+                values[i] = {bdd.either(a.zero, b.zero), bdd.both(a.one, b.one),
+                             bdd.either(bdd.both(a.reads, b.one), bdd.both(b.reads, a.one))};
+                continue;
+            }
+            // XOR selects between the inverted and original second operand.
+            const auto yes = n.kind == BitGraph::Kind::Xor ? get(n.b ^ 1) : b;
+            const auto no = n.kind == BitGraph::Kind::Xor ? b : get(n.c);
+            auto select = [&](Fn t, Fn f) {
+                if (a.zero == (a.one ^ 1))
+                    return bdd.ite(a.one, t, f);
+                return bdd.either(bdd.both(a.one, t), bdd.both(a.zero, f));
+            };
+            values[i] = {select(yes.zero, no.zero), select(yes.one, no.one),
+                         bdd.either(a.reads, select(yes.reads, no.reads))};
+        }
+        return std::ranges::none_of(roots, [&](Bit root) { return get(root).reads != False; });
+    }
+
+    bool masked(const Transfer& transfer) {
+        // The union of the cones fits in the sum charged for the reader masks.
+        const size_t budget = std::min(MaxMaskNodes, effort_.left / 8);
+        if (inputs_.steps > budget)
+            return false;
+        Effort work{budget, false};
+        bool result = false;
+        try {
+            Bdd bdd(work, MaxMaskNodes);
+            // Expanding clocks and resets can be expensive. Only do so when
+            // there is a candidate, then repeat without assuming foreign state.
+            result = blocked(transfer, bdd, false) && blocked(transfer, bdd, true);
+        } catch (const GiveUp&) {
+            // Continue the temporal search with the remaining budget.
+        }
+        effort_.spend(budget - work.left);
+        return result;
+    }
+
     bool isUnread(const Transfer& transfer) {
-        return transfer.payload.empty() && !transfer.capture.empty() &&
+        return !transfer.capture.empty() && (transfer.payload.empty() || masked(transfer)) &&
                std::ranges::none_of(transfer.capture, [&](Bit x) {
-                   return !canTrack(x) || mayRead(model_.clocking(x).edge, query_.payload);
+                   const auto& clock = model_.clocking(x);
+                   return !canTrack(x) || mayRead(clock.edge, query_.payload) ||
+                          std::ranges::any_of(clock.latches,
+                                              [&](const auto& gate) { return mayRead(gate.second, query_.payload); });
                });
     }
 

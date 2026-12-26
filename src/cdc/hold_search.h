@@ -45,6 +45,7 @@ struct HoldResult {
     bool every_edge = false;   // the payload changes at each edge of its clock, whatever the inputs do
     bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
     std::string caveat;        // Proven: why the capture can still be unsafe
+    bool masked = false;       // incompatible conditions block every path at this edge
 };
 
 // Scratch space for one bit model. For the last capture keep only the leaves and which

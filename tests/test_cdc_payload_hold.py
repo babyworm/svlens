@@ -759,6 +759,27 @@ endmodule""")
             _, (row,) = self.payload("transfer", "--strict", rtl=[path])
             self.assertEqual(row["hold_check"]["status"], "unproven")
 
+    def test_controls_must_block_every_bit(self):
+        design = """
+module transfer(input logic clk_a, clk_b, d, x, y, send, output logic [1:0] data_b);
+    logic data_a, active;
+    always_ff @(posedge clk_a) data_a <= d;
+    always_ff @(posedge clk_b) active <= send;
+    wire valid = active ? data_a ^ x : y;
+    always_ff @(posedge clk_b) data_b <= {valid && !active, valid && GUARD};
+endmodule
+"""
+        for guard, status in (("!active", "proven"), ("active", "violated")):
+            with self.subTest(guard=guard), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "capture.sv")
+                path.write_text(design.replace("GUARD", guard))
+                code, (row,) = self.payload("transfer", rtl=[path])
+                self.assertEqual(row["hold_check"]["status"], status)
+                self.assertEqual(code, int(status == "violated"))
+                if status == "proven":
+                    self.assertIn("through an enabled path", row["hold_check"]["reason"])
+                    self.assertEqual(row["hold_check"]["assumptions"], [])
+
     def test_same_capture_distinct_payloads(self):
         drivers = """
     logic data_a_sel, data_a_masked, data_a_raw;

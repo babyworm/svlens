@@ -365,9 +365,16 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
         if (status == HoldCheck::Status::Proven && result.no_condition) {
             row.sync_type = SyncType::None;
             row.sync_stages.reset();
-            row.rationale = "The structural path does not tell all the bits of an array or word apart, and it follows "
-                            "logic that a constant blocks. A model of the single bits finds no path.";
-            row.recommendation = reason + " There is no crossing to synchronize.";
+            if (result.masked) {
+                row.rationale = "For every receiver state, the logic blocks all paths from this payload to the data "
+                                "inputs, even when copies of the payload arrive separately.";
+                row.recommendation = reason + " Check other crossings and physical timing separately.";
+            } else {
+                row.rationale =
+                    "The structural path does not tell all the bits of an array or word apart, and it follows "
+                    "logic that a constant blocks. A model of the single bits finds no path.";
+                row.recommendation = reason + " There is no crossing to synchronize.";
+            }
             applyHoldCheck(row, std::move(result.check));
             continue;
         }

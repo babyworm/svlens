@@ -22,6 +22,7 @@ class Population(unittest.TestCase):
         self.assertIn("sd_en_o", hit["evidence"])
 
     def test_pinned_profiles_cannot_be_mixed(self):
+        self.assertEqual(audit.population(2729, 1616, 520, 1477), "masked")
         self.assertEqual(audit.population(2735, 1616, 520, 1477), "folded")
         self.assertEqual(audit.reviewed_sample("folded"), audit.reviewed_sample("selects"))
         self.assertEqual(audit.population(2736, 1616, 521, 1477), "selects")
@@ -30,7 +31,8 @@ class Population(unittest.TestCase):
         self.assertEqual(audit.population(3078, 1614, 524, 1477), "before_projection")
         self.assertEqual(audit.population(3108, 1615, 540, 1477), "before_filter")
         self.assertEqual(audit.population(3132, 2187, 540, 2049), "original")
-        for counts in ((2735, 1616, 521, 1477), (2736, 1616, 520, 1477),
+        for counts in ((2729, 1616, 521, 1477), (2729, 1614, 520, 1477),
+                       (2735, 1616, 521, 1477), (2736, 1616, 520, 1477),
                        (2736, 1616, 524, 1477), (2736, 1614, 521, 1477), (2760, 1614, 521, 1477),
                        (2854, 1614, 524, 1477), (2860, 1614, 524, 1477), (3078, 1614, 521, 1477),
                        (3108, 1615, 540, 2049),
@@ -41,10 +43,27 @@ class Population(unittest.TestCase):
     def test_alert_lane_change_retains_the_historical_sample(self):
         self.assertEqual(audit.reviewed_sample("lanes"), audit.reviewed_sample("current"))
 
+    def test_masked_eop_replaces_one_reviewed_false_alarm(self):
+        previous = audit.reviewed_sample("folded")
+        current = audit.reviewed_sample("masked")
+        self.assertEqual(current, audit.read_table("sample.tsv"))
+        self.assertEqual(current, sorted(current, key=audit.rank))
+        self.assertEqual(Counter(r["verdict"] for r in current), dict(REVIEW=74, UNKNOWN=17, FP=8, TP=1))
+        pairs = set(map(audit.key, current))
+        self.assertEqual(len(pairs), 100)
+        removed, = [r for r in previous if audit.key(r) not in pairs]
+        self.assertEqual([removed], audit.read_table("retired_masked.tsv"))
+        self.assertTrue(removed["source"].endswith("u_phy_config_eop_single_bit.q"))
+        self.assertTrue(removed["dest"].endswith("u_usb_fs_rx.token_payload_q"))
+        self.assertEqual(removed["verdict"], "FP")
+        self.assertEqual(current[:99], [r for r in previous if r != removed])
+        self.assertIn(".u_rv_timer.", current[-1]["source"])
+        self.assertTrue(current[-1]["dest"].endswith("gen_flash_cores[1].u_core.u_rd.gen_bufs[0].u_rd_buf.out_o.attr"))
+        self.assertEqual(current[-1]["verdict"], "REVIEW")
+
     def test_constant_selects_replace_three_unresolved_routes(self):
         previous = audit.reviewed_sample("lanes")
         current = audit.reviewed_sample("selects")
-        self.assertEqual(current, audit.read_table("sample.tsv"))
         self.assertEqual(current, sorted(current, key=audit.rank))
         self.assertEqual(Counter(r["verdict"] for r in current), dict(REVIEW=73, UNKNOWN=17, FP=9, TP=1))
         pairs = set(map(audit.key, current))

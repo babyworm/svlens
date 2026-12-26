@@ -356,8 +356,14 @@ void CrossingDetector::analyze() {
             if (src != paths.end() && dst != paths.end() && src->second.root == dst->second.root &&
                 (src->second.live() || dst->second.live()) &&
                 !clock_db_.isSdcDeclaredRelationship(report.source_domain, report.dest_domain)) {
+                // Equal polarity expressions (possibly complemented) give
+                // a fixed nominal relationship while the controls hold.
+                const auto delta = src->second.polarity ^ dst->second.polarity;
+                std::optional<bool> opposite;
+                if (delta <= 1)
+                    opposite = (report.source_domain->edge != report.dest_domain->edge) != bool(delta);
                 report.dynamic_phase = std::make_shared<CrossingReport::DynamicPhase>(
-                    src->second.root, src->second.live(), dst->second.live());
+                    src->second.root, src->second.live(), dst->second.live(), opposite);
             }
             if (edge.dest->width > 1) {
                 report.recommendation =

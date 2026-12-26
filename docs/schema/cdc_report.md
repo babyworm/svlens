@@ -516,6 +516,13 @@ has the path of that port: `top.bus.tx.valid`.
   `root` is the elaborated input path. The booleans `source_select` and
   `dest_select` identify which paths contain phase selection. The local
   domain edges do not imply a fixed sampling edge at that root.
+  `steady_edges` compares the nominal root edges while controls are
+  stable and gates pass the clock. It accounts for falling-edge FFs
+  and inversions on both paths. Matching polarity expressions, up to
+  inversion, yield `same_edge` or `opposite_edge`. Otherwise the value
+  is `unresolved`, which includes mode-dependent relationships.
+  Unknown selector drivers or a second clock in the select logic
+  can prevent evidence from being emitted.
   The checker retains `relationship: asynchronous` and all CDC checks.
   The trace can follow a low-latched AND gate back to its clock
   input. Check enable timing separately. The evidence does not prove

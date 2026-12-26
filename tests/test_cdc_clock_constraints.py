@@ -1117,6 +1117,30 @@ endmodule"""
                 self.assertEqual((data['relationship'], data['category']), ('asynchronous', 'VIOLATION'))
                 self.assertEqual('dynamic_phase' in data, valid)
 
+    def test_nominal_edges_include_event_polarity_and_selector_identity(self):
+        rtl = """module top(input logic clk_a, s, t, d, output logic q);
+ wire alias_s = s;
+ wire launch = s ? ~clk_a : clk_a;
+ wire capture = EXPR;
+ logic p;
+ always_ff @(posedge launch) p <= d;
+ always_ff @(EDGE capture) q <= p;
+endmodule"""
+        for expr, event, expected in (
+            ('alias_s ? ~clk_a : clk_a', 'posedge', 'same_edge'),
+            ('alias_s ? ~clk_a : clk_a', 'negedge', 'opposite_edge'),
+            ('alias_s ? clk_a : ~clk_a', 'posedge', 'opposite_edge'),
+            ('alias_s ? clk_a : ~clk_a', 'negedge', 'same_edge'),
+            ('!s ? ~clk_a : clk_a', 'negedge', 'same_edge'),
+            ('t ? ~clk_a : clk_a', 'posedge', 'unresolved'),
+            ('clk_a', 'negedge', 'unresolved'),
+        ):
+            with self.subTest(expr=expr, event=event):
+                out = self.run_case(rtl.replace('EXPR', expr).replace('EDGE', event), '')
+                self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual(data['dynamic_phase'].get('steady_edges'), expected)
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

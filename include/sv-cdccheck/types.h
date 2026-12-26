@@ -586,6 +586,7 @@ struct CrossingReport {
     struct DynamicPhase {
         std::string root;
         bool source_select, dest_select;
+        std::optional<bool> opposite_edges; // nominal root edges with stable phase controls
     };
     std::shared_ptr<const DynamicPhase> dynamic_phase;
     // A partial structural witness never changes this crossing's verdict.

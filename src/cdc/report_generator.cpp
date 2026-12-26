@@ -726,8 +726,13 @@ std::string phaseReason(const CrossingReport& c) {
     const auto* phase = dynamicPhase(c);
     if (!phase)
         return {};
-    return " Both clocks trace to " + phase->root +
-           " through live phase selection. Check extra sampling edges during mode changes and data stability at capture.";
+    std::string reason = " Both clocks trace to " + phase->root + " through live phase selection.";
+    if (phase->opposite_edges)
+        reason += *phase->opposite_edges ? " With stable controls the nominal root edges are opposite."
+                                         : " With stable controls the nominal root edges match.";
+    else
+        reason += " The steady root edge relationship is unresolved.";
+    return reason + " Check extra sampling edges during mode changes and data stability at capture.";
 }
 
 std::vector<std::string_view> timingReview(const CrossingReport& c, const ClockDatabase& db) {
@@ -1469,7 +1474,11 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         if (const auto* phase = dynamicPhase(c)) {
             out << ", \"dynamic_phase\": {\"root\": \"" << jsonEscape(phase->root)
                 << "\", \"source_select\": " << (phase->source_select ? "true" : "false")
-                << ", \"dest_select\": " << (phase->dest_select ? "true" : "false") << "}";
+                << ", \"dest_select\": " << (phase->dest_select ? "true" : "false") << ", \"steady_edges\": \""
+                << (!phase->opposite_edges   ? "unresolved"
+                    : *phase->opposite_edges ? "opposite_edge"
+                                             : "same_edge")
+                << "\"}";
         }
         if (c.waiver) {
             const auto& w = *c.waiver;

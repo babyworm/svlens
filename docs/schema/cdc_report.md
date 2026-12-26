@@ -1123,7 +1123,11 @@ model or that is too large to search:
   nonblocking writes to whole registers. The checker substitutes input
   arguments and keeps the order of writes and the conditions around each.
   It accepts up to 128 statements including blocks and up to eight levels
-  of implicit conversions and unary or binary operators. Hierarchical calls,
+  of implicit conversions and unary or binary operators. A `$signed` or
+  `$unsigned` argument keeps the evaluation rules of its operand. Other
+  calls in an argument require one input, used exactly once in an
+  unconditional register write with no short-circuit operators or other
+  signal reads in the task's expression. Hierarchical calls,
   side effects in arguments and unsupported statements can leave a receiver
   undiscovered. Check that the requested crossing appears before interpreting
   the absence of a violation.

@@ -483,6 +483,43 @@ TEST_CASE("splitAssignmentTargets: a copy is a target fed by one unchanged signa
     CHECK(spans[17] == BitSpan{0, 2, 4});
 }
 
+TEST_CASE("taskRegisterWrites: a function argument must be evaluated once before the write",
+          "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    const char* source = R"(
+        module dut(input logic clk, d, output logic q);
+            logic state;
+            function automatic logic step(input logic x);
+                state = x;
+                return x;
+            endfunction
+            task automatic once(input logic a); q <= a ^ 1'b1; endtask
+            task automatic twice(input logic a); q <= a | a; endtask
+            task automatic skip(input logic a); q <= 1'b1 || a; endtask
+            task automatic unused(input logic a); q <= 1'b0; endtask
+            task automatic guarded(input logic a); if (d) q <= a; endtask
+            always @(posedge clk) once(step(d));
+            always @(posedge clk) twice(step(d));
+            always @(posedge clk) skip(step(d));
+            always @(posedge clk) unused(step(d));
+            always @(posedge clk) guarded($unsigned(step(d)));
+        endmodule
+    )";
+    auto compiled = testutils::cdc::compileInlineSV(source, "task_once");
+    REQUIRE(compiled);
+    size_t checked = 0;
+    for (const auto* top : compiled.compilation->getRoot().topInstances) {
+        for (const auto& block : top->body.membersOfType<ProceduralBlockSymbol>()) {
+            const auto& stmt = block.getBody().as<TimedStatement>().stmt;
+            const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
+            CAPTURE(call.getSubroutineName());
+            CHECK((sv_cdccheck::taskRegisterWrites(call) != nullptr) == (call.getSubroutineName() == "once"));
+            ++checked;
+        }
+    }
+    CHECK(checked == 5);
+}
+
 TEST_CASE("subroutineReads: one read per signal bits, and indices fixed by constant arguments",
           "[cdc][ast_utils][subroutine]") {
     const char* source = R"(

@@ -1721,31 +1721,40 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
     const auto formals = sub->getArguments();
     if (args.size() != formals.size())
         return nullptr;
+    bool singleUse = false;
     for (size_t i = 0; i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
         // side effects or move them inside a branch.
         if (!args[i] || formals[i]->direction != ArgumentDirection::In)
             return nullptr;
-        bool effects = false;
-        args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { effects = true; },
-                                   [&](auto&, const CallExpression&) { effects = true; },
+        args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { singleUse = true; },
+                                   [&](auto& v, const CallExpression& fn) {
+                                       const auto name = fn.getSubroutineName();
+                                       if (fn.isSystemCall() && (name == "$signed" || name == "$unsigned"))
+                                           v.visitDefault(fn);
+                                       else
+                                           singleUse = true;
+                                   },
                                    [&](auto& v, const UnaryExpression& op) {
-                                       effects |= OpInfo::isLValue(op.op);
+                                       singleUse |= OpInfo::isLValue(op.op);
                                        v.visitDefault(op);
                                    }));
-        if (effects)
+        if (singleUse && args.size() != 1)
             return nullptr;
     }
 
     // Keep the conversions at both the input and the assignment.
+    size_t uses = 0;
     auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
         if (depth > 8)
             return nullptr;
         if (const auto* ref = e.as_if<NamedValueExpression>()) {
             for (size_t i = 0; i < formals.size(); ++i)
-                if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type))
+                if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type)) {
+                    ++uses;
                     return const_cast<Expression*>(args[i]);
-            return instanceSignal(ref->symbol) ? const_cast<Expression*>(&e) : nullptr;
+                }
+            return !singleUse && instanceSignal(ref->symbol) ? const_cast<Expression*>(&e) : nullptr;
         }
         if (e.kind == ExpressionKind::IntegerLiteral || e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
             return const_cast<Expression*>(&e);
@@ -1758,6 +1767,8 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
                 return nodes.emplace<UnaryExpression>(op->op, *e.type, *operand, e.sourceRange, op->opRange);
         }
         if (const auto* op = e.as_if<BinaryExpression>()) {
+            if (singleUse && OpInfo::isShortCircuit(op->op))
+                return nullptr;
             auto* lhs = self(self, op->left(), depth + 1);
             auto* rhs = self(self, op->right(), depth + 1);
             if (lhs && rhs)
@@ -1775,6 +1786,8 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
         --left;
         if (const auto* block = stmt.as_if<BlockStatement>())
             return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body) : nullptr;
+        if (singleUse && stmt.kind != StatementKind::ExpressionStatement)
+            return nullptr;
         if (const auto* list = stmt.as_if<StatementList>()) {
             std::vector<const Statement*> items;
             for (const auto* child : list->list) {
@@ -1803,7 +1816,7 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
             return nullptr;
         const auto* lhs = write->left().as_if<NamedValueExpression>();
         auto* value = bind(bind, write->right(), 0);
-        if (!lhs || !instanceSignal(lhs->symbol) || !value)
+        if (!lhs || !instanceSignal(lhs->symbol) || !value || (singleUse && uses != 1))
             return nullptr;
         auto* copy = nodes.emplace<AssignmentExpression>(std::nullopt, true, *write->type,
                                                          const_cast<Expression&>(write->left()), *value, nullptr,

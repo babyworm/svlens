@@ -139,6 +139,21 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 self.assertEqual(row["hold_check"]["status"], expected)
 
+    def test_task_input_expressions(self):
+        identity = "function automatic logic passbit(input logic x); return x; endfunction"
+        for body in ("q <= a;", "q <= a ^ 1'b1;"):
+            task = f"{identity} task automatic load(input logic a); {body} endtask"
+            for fn in ("$signed", "$unsigned", "passbit"):
+                with self.subTest(body=body, fn=fn):
+                    routes = self.task_routes(task, f"load({fn}(src))")
+                    self.assertEqual(routes, [("dut.q", "VIOLATION")])
+                    self.assertEqual(self.task_routes(task, f"load({fn}(here))"), [])
+
+        task = "task automatic load(input logic a); if (other) q <= a; else dummy <= a; endtask"
+        self.assertCountEqual(self.task_routes(task, "load($unsigned($signed(src)))"),
+                              [("dut.q", "VIOLATION"), ("dut.dummy", "VIOLATION")])
+        self.assertEqual(self.task_routes(task, "load($unsigned(here))"), [])
+
     def test_task_output_case_replays_each_call(self):
         task = """
     task automatic choose(input logic c, a, b, output logic x);

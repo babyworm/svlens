@@ -1121,6 +1121,23 @@ endmodule"""
                 if valid:
                     self.assertEqual(data['dynamic_phase']['root'], 'top.clk_a')
 
+    def test_phase_controls_exclude_the_source_of_another_clock_alias(self):
+        rtl = """module top(input logic ref_i, other, cfg, d, output logic q, f);
+ wire sig = ALIAS;
+ wire launch = other ? ref_i : ~ref_i;
+ wire capture = other ? ~ref_i : ref_i;
+ logic p;
+ always_ff @(posedge sig) f <= d;
+ always_ff @(posedge launch) p <= d;
+ always_ff @(posedge capture) q <= p;
+endmodule"""
+        for alias in ('other', '~other', 'cfg'):
+            with self.subTest(alias=alias):
+                out = self.run_case(rtl.replace('ALIAS', alias), 'create_clock -period 10 [get_ports ref_i]')
+                row, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual((row['relationship'], row['category']), ('asynchronous', 'VIOLATION'))
+                self.assertEqual('dynamic_phase' in row, alias == 'cfg')
+
     def test_dynamic_phase_through_latched_gate(self):
         rtl = """module top(input logic clk_a, clk_b, mode, sel, d, en, output logic q);
  wire x = sel ? ~clk_a : clk_a;

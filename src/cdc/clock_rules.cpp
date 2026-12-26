@@ -1441,7 +1441,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         if (driver && !driver->alias.empty())
             aliases.direct.emplace(name, driver->alias);
     }
-    std::unordered_set<std::string> seen;
+    std::unordered_set<std::string> clockPathPins;
     db.mux_events.clear();
     db.event_drivers.clear();
     auto trace = [&](const std::string& event) {
@@ -1451,7 +1451,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         if (const auto* d = checks.driver(driver); d && d->select && !d->latch)
             db.mux_events.insert(event);
         auto name = event;
-        while (!name.empty() && seen.insert(name).second) {
+        while (!name.empty() && clockPathPins.insert(name).second) {
             // Continue to the gate input without aliasing its output.
             if (auto gate = gates.find(name); gate != gates.end()) {
                 name = gate->second;
@@ -1483,11 +1483,11 @@ clock_detail::ClockAliases clock_detail::clockAliases(
                        const Phase& low) -> Phase {
         if (high.root != low.root || (high.polarity == low.polarity && !high.live()))
             return {};
-        // Check intermediate clock pins before bit-level driver expansion.
+        // The source of a direct or inverted clock alias is a clock too,
+        // even when only the alias occurs in an event control.
         auto unsafe = [&](const std::string& pin) {
             return pin == name || pin == low.root || ambiguous.contains(pin) || aliases.ambiguous.contains(pin) ||
-                   clockPins.contains(pin) || events.contains(pin) || plainEvents.contains(pin) ||
-                   checks.complexOutputs.contains(pin);
+                   clockPins.contains(pin) || clockPathPins.contains(pin) || checks.complexOutputs.contains(pin);
         };
         auto controls = expressionDependencies(selector);
         if (controls.empty())

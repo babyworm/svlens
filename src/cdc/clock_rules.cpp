@@ -530,16 +530,16 @@ struct ClockRules {
 
     // Reuse the same lane mapping for clock identity and for checking
     // upstream muxes. An unresolved driver, latch or live selector stops it.
-    std::string aliasOf(const std::string& name) const {
+    Driver clockDriver(const std::string& name) const {
         if (const auto* direct = driver(name))
-            return direct->alias;
+            return *direct;
         std::string base;
         const auto bit = lane(name, base);
         const auto* parent = bit ? driver(base) : nullptr;
         if (!parent || parent->latch || parent->select)
             return {};
         if (const auto selected = selectedDriver(*parent, *bit))
-            return selected->alias;
+            return *selected;
         return {};
     }
 
@@ -549,7 +549,7 @@ struct ClockRules {
         while (true) {
             // The structural clock scan handles instance outputs through
             // its cell policy. Only follow aliases up to that boundary.
-            auto source = aliasOf(name);
+            auto source = clockDriver(name).alias;
             if (local) {
                 const auto* d = driver(name);
                 if (source.empty() || (d && !d->value)) {
@@ -822,9 +822,10 @@ struct ClockRules {
             return {};
         if (auto* value = expr.getConstant(); value && *value && value->isInteger() && !value->hasUnknown())
             return value->isTrue();
-        const auto& e = expr.unwrapImplicitConversions();
-        if (e.type->getBitWidth() != 1)
+        const auto* scalar = oneBit(expr);
+        if (!scalar)
             return {};
+        const auto& e = *scalar;
         if (const auto* op = e.as_if<BinaryExpression>()) {
             const bool isAnd = op->op == BinaryOperator::BinaryAnd || op->op == BinaryOperator::LogicalAnd;
             const bool isOr = op->op == BinaryOperator::BinaryOr || op->op == BinaryOperator::LogicalOr;
@@ -910,6 +911,14 @@ struct ClockRules {
             return {};
         const auto* e = oneBit(*d.value);
         while (e) {
+            if (const auto* mux = e->as_if<ConditionalExpression>();
+                mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+                const auto select = level(*mux->conditions.front().expr);
+                if (!select)
+                    return {};
+                e = oneBit(*select ? mux->left() : mux->right());
+                continue;
+            }
             if (const auto* unary = e->as_if<UnaryExpression>();
                 unary && (unary->op == UnaryOperator::BitwiseNot || unary->op == UnaryOperator::LogicalNot)) {
                 inverted = !inverted;
@@ -990,13 +999,14 @@ struct ClockRules {
 
     Evidence inspect(const std::string& name) {
         Evidence ret;
-        const auto* d = driver(name);
+        const auto initial = clockDriver(name);
+        const auto* d = &initial;
         if (guardedOutputs.contains(name)) {
             ret.reason = "Conditional assignment on the clock path.";
             ret.path = {name};
             return ret;
         }
-        if (!d || !d->value)
+        if (!d->value)
             return ret;
         if (d->latch) {
             ret.reason = "A latch directly drives the clock pin.";
@@ -1294,13 +1304,13 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
                 name = gate->second;
                 continue;
             }
-            auto source = checks.aliasOf(name);
+            const auto d = checks.clockDriver(name);
+            auto source = d.alias;
             if (!source.empty())
                 aliases.direct.emplace(name, source);
             else {
-                const auto* d = checks.driver(name);
                 bool inverted = false;
-                if (!d || (source = checks.phaseSource(*d, inverted)).empty())
+                if ((source = checks.phaseSource(d, inverted)).empty())
                     break;
                 (inverted ? aliases.inverted : aliases.direct).emplace(name, source);
             }

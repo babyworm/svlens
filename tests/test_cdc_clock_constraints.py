@@ -859,6 +859,32 @@ endmodule"""
 endmodule"""
         self.assertEqual(self.data(self.run_case(rtl, '')), [])
 
+    def test_selected_clock_expression_preserves_polarity(self):
+        rtl = """module top(input logic clk_a, clk_b, mode, sel, d, output logic q);
+ wire [1:0] pair = {clk_a, ~clk_a};
+ wire y = EXPR;
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge y) q <= src;
+endmodule"""
+        async_clock = [('asynchronous', 'VIOLATION')]
+        falling = [('same_source', 'CAUTION')]
+        for expr, cases in (
+            ('~(sel ? clk_a : clk_b)', (async_clock, falling)),
+            ('(sel ? clk_a : clk_b) ^ mode', (async_clock, [])),
+            ('sel ? (mode ? ~clk_a : clk_a) : clk_b', (async_clock, [])),
+            ('$unsigned(sel) ? clk_a : clk_b', (async_clock, [])),
+            ('pair[sel]', (falling, [])),
+            ('pair[$unsigned(sel)]', (falling, [])),
+            ('~pair[sel]', ([], falling)),
+        ):
+            for sel, expected in enumerate(cases):
+                with self.subTest(expr=expr, sel=sel):
+                    sdc = f'set_case_analysis {sel} [get_ports sel]\nset_case_analysis 0 [get_ports mode]'
+                    out = self.run_case(rtl.replace('EXPR', expr), sdc)
+                    self.assertEqual(self.data(out), expected)
+                    self.assertFalse(any(r['rule'] == 'Ac_cdc05' for r in out['crossings']))
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

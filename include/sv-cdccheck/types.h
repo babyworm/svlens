@@ -73,6 +73,10 @@ struct ClockNet {
     Edge edge = Edge::Posedge;
     bool is_gated = false;
     std::string gate_enable;     // if gated, the enable signal path
+    // A proven chain of scalar inversions has a fixed polarity even
+    // when different FFs sample opposite edges of this net.
+    const ClockNet* phase_origin = nullptr;
+    bool phase_inverted = false;
 };
 
 // ─── Domain Relationship: explicit relationship between two sources ───

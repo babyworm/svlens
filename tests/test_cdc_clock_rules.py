@@ -144,6 +144,85 @@ endmodule
                 self.assertEqual([(r["rule"], r["category"], r["source"], r["dest"]) for r in rows],
                                  [("Clock_enable", "CAUTION", "top.other", "top.(clk_a&held[1])")])
 
+    def inverted_clock(self, clock, event, *options):
+        template = """
+module inv(input wire c, sel, output wire n);
+  assign n = sel ? c : ~c;
+endmodule
+module top(input logic clk_a, clk_b, d, sel, output logic q);
+  logic src;
+  CLOCK
+  always_ff @(posedge clk_a) src <= d;
+  always_ff @(EVENT) q <= src;
+endmodule
+"""
+
+        result = self.report(template.replace("CLOCK", clock).replace("EVENT", event), *options)
+        rows = result["crossings"]
+        return ([(r["relationship"], r["category"], r["source_domain"], r["dest_domain"])
+                 for r in rows if r["rule"] == "Ac_cdc01"],
+                [r["rule"] for r in rows if r["rule"] in ("Clock_edges", "Ac_cdc05")],
+                result["structural"]["clocks"], sorted(d["name"] for d in result["domains"]))
+
+    def test_inverted_clock_matches_event_edge(self):
+        rising = self.inverted_clock("", "posedge clk_a")
+        falling = self.inverted_clock("", "negedge clk_a")
+        self.assertEqual(rising[0], [])
+        self.assertEqual([r[:2] for r in falling[0]], [("same_source", "CAUTION")])
+        self.assertEqual(falling[1], ["Clock_edges"])
+        for clock in ("wire n; assign n = ~clk_a;", "wire n = !clk_a;",
+                      "wire b = clk_a; wire c = ~b; wire n = c;",
+                      "wire n; inv u(clk_a, 1'b0, n);"):
+            with self.subTest(clock=clock):
+                self.assertEqual(self.inverted_clock(clock, "posedge n"), falling)
+                self.assertEqual(self.inverted_clock(clock, "negedge n"), rising)
+        self.assertEqual(self.inverted_clock("wire b = ~clk_a; wire n = ~b;", "posedge n"), rising)
+
+    def test_inverted_clock_uses_event_even_without_a_clock_name(self):
+        rtl = """
+module top(input logic a, d, output logic q);
+  wire n = ~a;
+  logic src;
+  always_ff @(posedge a) src <= d;
+  always_ff @(posedge n) q <= src;
+endmodule
+"""
+        rows = self.run_rtl(rtl)
+        self.assertEqual([(r["relationship"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                         [("same_source", "CAUTION")])
+
+    def test_inverted_clock_sva_samples_the_input_falling_edge(self):
+        rtl = """
+module top(input logic clk_a, clk_b, d, output logic q);
+  logic src;
+  wire n = ~clk_b;
+  always_ff @(posedge clk_a) src <= d;
+  always_ff @(posedge n) q <= src;
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sva = Path(tmp, "clock.sva")
+            self.report(rtl, "--emit-sva", str(sva))
+            self.assertIn("@(negedge top.clk_b) !$stable(top.src)", sva.read_text())
+
+    def test_inverted_clock_stops_at_ambiguous_or_declared_clocks(self):
+        for clock in ("wire n; inv u(clk_a, sel, n);", "wire b = clk_a & sel; wire n = ~b;",
+                      "wire b = sel ? clk_a : clk_b; wire n = ~b;",
+                      "wire n = ~clk_a; assign n = ~clk_b;"):
+            with self.subTest(clock=clock):
+                paths, checks, *_ = self.inverted_clock(clock, "posedge n")
+                self.assertEqual([r[:2] for r in paths], [("asynchronous", "VIOLATION")])
+                if "assign" not in clock:
+                    self.assertIn("Ac_cdc05", checks)
+        with tempfile.TemporaryDirectory() as tmp:
+            sdc = Path(tmp, "clocks.sdc")
+            sdc.write_text("""create_clock -name A -period 10 [get_ports clk_a]
+create_clock -name B -period 8 [get_pins n]
+set_clock_groups -asynchronous -group A -group B
+""")
+            paths, *_ = self.inverted_clock("wire n = ~clk_a;", "posedge n", "--sdc", str(sdc))
+            self.assertEqual(paths, [("asynchronous", "VIOLATION", "A", "B")])
+
     def test_inverted_gate_and_mux(self):
         template = """
 module top(input logic clk_a, clk_b, en, d, output logic q);

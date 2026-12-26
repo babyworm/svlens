@@ -97,13 +97,21 @@ endmodule
             (GATE.replace("held & clk_i", "en_i & clk_i"), TOP),
             (GATE.replace("!clk_i", "clk_i"), TOP),
             (GATE.replace("!clk_i", "!en_i"), TOP),
-            (GATE.replace("held & clk_i", "~clk_i"), TOP),
             (GATE, TOP.replace("posedge gated", "negedge gated")),
             (GATE, TOP.replace("u_gate(clk_i", "u_gate(clk_b")),
         ):
             with self.subTest(gate=gate, top=top):
                 rows = self.report(gate + top, 1, "--ignore-gated")
                 self.assertEqual([(r["dest"], r["category"]) for r in rows], [("top.q", "VIOLATION")])
+
+    def test_inverter_in_gate_wrapper_still_requires_half_cycle_review(self):
+        # The wrapper's latch is unused. Both spellings capture on the same falling edge.
+        gate = GATE.replace("held & clk_i", "~clk_i")
+        for event in ("posedge gated", "negedge clk_i"):
+            with self.subTest(event=event):
+                rows = self.report(gate + TOP.replace("posedge gated", event), 1, "--ignore-gated")
+                self.assertEqual([(r["dest"], r["category"], r["relationship"]) for r in rows],
+                                 [("top.q", "CAUTION", "same_source")])
 
     def test_dynamic_mux_in_gate_has_separate_data_and_clock_findings(self):
         gate = GATE.replace("held & clk_i", "held ? clk_i : en_i")

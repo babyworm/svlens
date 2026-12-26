@@ -3635,8 +3635,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             // A same-named net in a parent instance can be a different clock.
             const auto path = sens.clock_path.empty() ? inst_path + "." + sens.clock_name : sens.clock_path;
             ClockSource* source = nullptr;
-            if (auto net = clock_db.net_by_path.find(path); net != clock_db.net_by_path.end())
+            const ClockNet* phase = nullptr;
+            if (auto net = clock_db.net_by_path.find(path); net != clock_db.net_by_path.end()) {
                 source = net->second->source;
+                if (net->second->phase_origin)
+                    phase = net->second;
+            }
 
             // A generated clock can be registered after propagation. Only an
             // exact match at this pin overrides the propagated net.
@@ -3645,6 +3649,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     continue;
                 if (candidate->type == ClockSource::Type::Generated) {
                     source = candidate.get();
+                    phase = nullptr;
                     break;
                 }
                 if (!source)
@@ -3668,7 +3673,13 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 src->is_unsafe_comb_clock = computed && (gate == clock_db.gate_branches.end() || !gate->second.gated);
                 source = clock_db.addSource(std::move(src));
             }
-            auto* domain = clock_db.findOrCreateDomain(source, sens.clock_edge);
+            // Keep the AST event for reset guards. The clock path and edge
+            // used by the FF graph must refer to the same physical input.
+            const auto& clockPath = phase ? phase->phase_origin->hier_path : sens.clock_path;
+            auto edge = sens.clock_edge;
+            if (phase && phase->phase_inverted)
+                edge = edge == Edge::Posedge ? Edge::Negedge : Edge::Posedge;
+            auto* domain = clock_db.findOrCreateDomain(source, edge);
 
             // Create reset signal if present
             ResetSignal* reset_ptr = nullptr;
@@ -3789,7 +3800,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 ff->hier_path = inst_path + ".__always_ff_" +
                     std::to_string(ff_nodes.size());
                 ff->domain = domain;
-                ff->clock_path = sens.clock_path;
+                ff->clock_path = clockPath;
                 ff->reset = reset_ptr;
                 ff->primitive_name = primitive_name;
                 ff->ancestor_primitives = ancestors;
@@ -3812,7 +3823,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     const auto& target = *infos_by_var[var_name].front()->target;
                     ff->hier_path = registerPath(inst_path, var_name, target);
                     ff->domain = domain;
-                    ff->clock_path = sens.clock_path;
+                    ff->clock_path = clockPath;
                     ff->reset = reset_ptr;
                     ff->primitive_name = primitive_name;
                     ff->ancestor_primitives = ancestors;

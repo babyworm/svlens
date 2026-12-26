@@ -35,10 +35,13 @@ std::string eventSignalPath(const slang::ast::Expression& expr);
 // Shared with the clock tree walk to preserve generate indices, selected clock
 // bits, constant mux arms and casts when tracing a gate back to its enable.
 namespace clock_detail {
-std::unordered_map<std::string, std::string> clockAliases(slang::ast::Compilation& compilation, ClockDatabase& db,
-                                                          const std::unordered_set<std::string>& safeMuxCells,
-                                                          const std::unordered_set<std::string>& events,
-                                                          const std::unordered_set<std::string>& plainEvents);
+struct ClockAliases {
+    std::unordered_map<std::string, std::string> direct, inverted;
+};
+ClockAliases clockAliases(slang::ast::Compilation& compilation, ClockDatabase& db,
+                          const std::unordered_set<std::string>& safeMuxCells,
+                          const std::unordered_set<std::string>& events,
+                          const std::unordered_set<std::string>& plainEvents);
 std::string clockPath(const slang::ast::Expression& expr, const std::string& scope = {});
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope = {});
 std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr, const std::string& scope = {});

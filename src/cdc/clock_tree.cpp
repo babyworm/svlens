@@ -1195,6 +1195,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         }
     };
     std::unordered_set<std::string> usedClocks;
+    std::unordered_set<std::string> fallingEvents;
     std::unordered_set<std::string> outputNets;
     // Plain always blocks can sample a gated RAM clock, but a simulation
     // helper must not cause its parent port to become a clock source.
@@ -1490,6 +1491,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                             name = clockPath(clock, path);
                         else if (computedClocks.insert(name).second)
                             recordDriver(name, *clock.type, clock, path);
+                        if ((clockEvent(*signal).edge == EdgeKind::NegEdge) != inverted)
+                            fallingEvents.insert(name);
                         (block.procedureKind == ProceduralBlockKind::AlwaysFF ? usedClocks : plainEvents)
                             .insert(std::move(name));
                     };
@@ -1537,8 +1540,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
 
     // Expand only packed lanes that feed event controls. Keep these edges
     // separate from whole-signal aliases used by reset analysis.
-    for (const auto& [output, input] :
-         clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents)) {
+    const auto clockDrivers =
+        clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents);
+    for (const auto& [output, input] : clockDrivers.direct) {
         if (auto parent = branches.parents.find(output); parent != branches.parents.end()) {
             if (parent->second.origin == input)
                 continue;
@@ -1559,6 +1563,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         }
         return path;
     };
+    std::unordered_set<std::string> scalarInputs;
     for (auto* top : root.topInstances) {
         if (!top)
             continue;
@@ -1567,8 +1572,12 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         for (const auto& member : top->body.members()) {
             if (member.kind == slang::ast::SymbolKind::Port) {
                 top_ports.insert(std::string(member.name));
-                if (member.as<slang::ast::PortSymbol>().direction == slang::ast::ArgumentDirection::In)
+                const auto& port = member.as<slang::ast::PortSymbol>();
+                if (port.direction == slang::ast::ArgumentDirection::In) {
                     top_inputs.insert(std::string(member.name));
+                    if (port.getType().isIntegral() && port.getType().getBitWidth() == 1)
+                        scalarInputs.insert(top_path + "." + std::string(member.name));
+                }
             }
         }
         for (const auto& input : top_inputs)
@@ -1607,6 +1616,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         for (const auto& [target, master] : toggles)
             if (master.starts_with(top_path + "."))
                 addEventInput(traceEvent(master));
+        for (const auto& [output, input] : clockDrivers.inverted)
+            if (usedClocks.contains(input) || usedClocks.contains(output))
+                addEventInput(input);
         for (const auto* graph : {&aliases, &selectedClockEdges}) {
             for (const auto& [from, targets] : *graph) {
                 auto drivesClock = [&](const auto& signal) { return usedClocks.contains(signal); };
@@ -1689,12 +1701,44 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     };
     propagate();
 
+    // A phase is valid only along an unbroken chain to one scalar input.
+    // Keep these paths out of direct aliases, which also propagate resets.
+    std::map<std::string, std::pair<std::string, bool>> phases;
+    auto tracePhase = [&](const std::string& event) {
+        if (candidates.contains(event))
+            return;
+        std::unordered_set<std::string> seen;
+        auto path = event;
+        bool inverted = false, changed = false;
+        while (!branches.ambiguousRoutes.contains(path) && seen.insert(path).second) {
+            if (scalarInputs.contains(path)) {
+                if (changed && candidates.contains(path) && candidates.at(path).size() == 1)
+                    phases.emplace(event, std::pair{path, inverted});
+                return;
+            }
+            if (declared.contains(path) || branches.origins.contains(path))
+                return;
+            if (auto inv = clockDrivers.inverted.find(path); inv != clockDrivers.inverted.end()) {
+                path = inv->second;
+                inverted = !inverted;
+                changed = true;
+            } else if (auto alias = clockDrivers.direct.find(path); alias != clockDrivers.direct.end())
+                path = alias->second;
+            else
+                return;
+        }
+    };
+    if (!clockDrivers.inverted.empty())
+        for (const auto* events : {&usedClocks, &plainEvents})
+            for (const auto& event : *events)
+                tracePhase(event);
+
     // A computed clock can feed several wrappers before reaching any FF.
     // Find the common wire before the instance walk can create one clock
     // per wrapper. Stop at an opaque driver, never cross a gate or mux.
     std::map<std::string, size_t> consumers;
     auto sharedOrigin = [&](const std::string& event) {
-        if (event.empty() || isResetName(event.substr(event.rfind('.') + 1)))
+        if (event.empty() || phases.contains(event) || isResetName(event.substr(event.rfind('.') + 1)))
             return;
         std::unordered_set<std::string> seen;
         auto path = event;
@@ -1733,6 +1777,21 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         auto net = std::make_unique<ClockNet>();
         net->hier_path = path;
         net->source = *sources.begin();
+        clock_db_.addNet(std::move(net));
+    }
+
+    // Register only a sampled edge. A falling edge after inversion must
+    // not introduce an unused opposite-edge domain.
+    for (const auto& [event, phase] : phases) {
+        if (candidates.contains(event))
+            continue;
+        auto net = std::make_unique<ClockNet>();
+        net->hier_path = event;
+        net->phase_origin = clock_db_.net_by_path.at(phase.first);
+        net->source = net->phase_origin->source;
+        net->phase_inverted = phase.second;
+        if (fallingEvents.contains(event) != net->phase_inverted)
+            net->edge = Edge::Negedge;
         clock_db_.addNet(std::move(net));
     }
 
@@ -1886,7 +1945,7 @@ void ClockTreeAnalyzer::propagateInstance(
 
             const auto pin = clock_db_.net_by_path.find(inst_path + "." + port_name);
             if (pin != clock_db_.net_by_path.end() &&
-                pin->second->source->declaration != ClockSource::Declaration::Inferred) {
+                (pin->second->phase_origin || pin->second->source->declaration != ClockSource::Declaration::Inferred)) {
                 local_nets[port_name] = pin->second;
                 continue;
             }

@@ -445,7 +445,13 @@ has the path of that port: `top.bus.tx.valid`.
   `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
   clocks with different root sources that nothing relates; the clocks' names
   do not change it (before v0.4.0 a clock not named like one read
-  `inferred_asynchronous`). `divided` is declared (SDC
+  `inferred_asynchronous`). A chain of single-bit inverters and direct
+  aliases back to a unique scalar clock input preserves edge polarity.
+  For example, `posedge n` where `n = ~clk` samples on `negedge clk`.
+  Opposite-edge transfers remain visible as `same_source` timing
+  cautions even with `--ignore-gated`. A live clock mux, latch, gate,
+  ambiguous driver or separately declared intermediate clock stops
+  this inference. `divided` is declared (SDC
   `create_generated_clock` master chain, clock YAML) or inferred when both
   clocks resolve uniquely to the same structural root through recognized
   divider/gate structure; an explicit asynchronous declaration wins over

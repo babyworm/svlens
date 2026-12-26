@@ -1020,17 +1020,18 @@ struct ClockRules {
 };
 } // namespace
 
-std::unordered_map<std::string, std::string> clock_detail::clockAliases(
-    Compilation& compilation, ClockDatabase& db, const std::unordered_set<std::string>& safeMuxCells,
-    const std::unordered_set<std::string>& events, const std::unordered_set<std::string>& plainEvents) {
+clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, ClockDatabase& db,
+                                                      const std::unordered_set<std::string>& safeMuxCells,
+                                                      const std::unordered_set<std::string>& events,
+                                                      const std::unordered_set<std::string>& plainEvents) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
     checks.collect(compilation);
-    std::unordered_map<std::string, std::string> aliases;
+    ClockAliases aliases;
     for (const auto& name : checks.simplified) {
         const auto* driver = checks.driver(name);
         if (driver && !driver->alias.empty())
-            aliases.emplace(name, driver->alias);
+            aliases.direct.emplace(name, driver->alias);
     }
     std::unordered_set<std::string> seen;
     db.mux_events.clear();
@@ -1042,9 +1043,17 @@ std::unordered_map<std::string, std::string> clock_detail::clockAliases(
         auto name = event;
         while (!name.empty() && seen.insert(name).second) {
             auto source = checks.aliasOf(name);
-            if (source.empty())
-                break;
-            aliases.emplace(name, source);
+            if (!source.empty())
+                aliases.direct.emplace(name, source);
+            else {
+                const auto* d = checks.driver(name);
+                if (!d || !d->value || d->latch || d->select)
+                    break;
+                source = oneBitInversionSource(*d->value);
+                if (source.empty())
+                    break;
+                aliases.inverted.emplace(name, source);
+            }
             name = std::move(source);
         }
     };

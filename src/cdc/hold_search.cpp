@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <compare>
 #include <iterator>
 #include <map>
@@ -31,6 +32,7 @@ constexpr size_t MaxDelayCone = 1024;            // bound speculative register e
 constexpr size_t MaxTracked = 96;                // register bits after encoding delays
 constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
 constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
+constexpr size_t MaxRetryItems = 1 << 16;        // queued triples and their input assignments
 constexpr size_t MaxStartupSteps = size_t(1) << 16; // at most this many steps reserved for the startup trace
 constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
 constexpr size_t MaxResetProbe = size_t(1) << 14; // steps for a local reset check before ordinary settlement
@@ -2272,6 +2274,7 @@ private:
     // lane. The main search may use abstract samples or a change before
     // the first edge. Neither is replayable.
     struct Startup {
+        static constexpr size_t FanoutMonitors = 5; // valid, previous data, launch, pending, used
         Search& search;
         Bdd bdd;
         Word regs, pins;
@@ -2288,7 +2291,7 @@ private:
 
         bool collect() {
             auto& s = search;
-            const size_t monitorBits = s.fanout_ ? 5 : 2;
+            const size_t monitorBits = s.fanout_ ? FanoutMonitors : 2;
             if (s.query_.synchronous(*s.model_.clocking(regs[0]).block, *s.model_.clocking(regs[1]).block))
                 return false;
             for (size_t i = 0; i < regs.size(); ++i) {
@@ -2451,7 +2454,92 @@ private:
             return true;
         }
 
-        bool replay(HoldCheck& out, const Release& boot, Fn possible, const std::vector<Fn>& rings) {
+        struct Action {
+            size_t edge;
+            std::vector<std::pair<uint32_t, bool>> pins;
+        };
+
+        // After a rejected trace, follow only reachable triples. A backward
+        // product would also explore unrelated power-up states in the two
+        // controls. Keep concrete FF bits and quantify shared pins per edge.
+        bool retry(HoldCheck& out, const Release& boot) {
+            using State = std::bitset<3 * (MaxTracked + FanoutMonitors)>;
+            struct Node {
+                const State* state;
+                size_t parent, depth;
+                Action action;
+            };
+            const size_t width = boot.state.size();
+            State initial;
+            for (size_t i = 0; i < 3 * width; ++i)
+                initial[i] = boot.state[i % width];
+            std::unordered_set<State> seen{initial}; // pointers to elements survive rehash
+            std::vector<Node> queue{{&*seen.begin(), 0, 0, {}}};
+            size_t stored = 1;
+            const auto checkpoint = bdd.size();
+            std::array<std::vector<Fn>, 3> copies; // split, both new, both old
+            for (auto& state : copies)
+                state.resize(width);
+            for (size_t n = 0; n < queue.size(); ++n) {
+                const auto depth = queue[n].depth + 1;
+                for (size_t c = 0; c < copies.size(); ++c)
+                    for (size_t i = 0; i < width; ++i)
+                        copies[c][i] = (*queue[n].state)[c * width + i];
+                const Fn clean =
+                    bdd.both(bdd.compose(observable, copies[1]) ^ 1, bdd.compose(observable, copies[2]) ^ 1);
+                if (const Fn hit = bdd.both(clean, bdd.compose(bad, copies[0])); hit != False) {
+                    std::vector<Action> path{{1, bdd.shortest(hit)}};
+                    for (size_t at = n; at; at = queue[at].parent)
+                        path.push_back(std::move(queue[at].action));
+                    bdd.rewind(checkpoint, {});
+                    return replay(out, boot, True, {}, path);
+                }
+                if (depth >= MaxRings)
+                    continue;
+                const bool pending = copies[0][width - 2] && !copies[0].back();
+                for (size_t edge = 0; edge < (pending ? steps.size() : 2); ++edge) {
+                    Fn remaining = edge ? clean : True;
+                    if (remaining == False)
+                        continue;
+                    const auto& normal = steps[edge ? 1 : 0];
+                    std::array next{evaluate(steps[edge], copies[0]), evaluate(normal, copies[1]),
+                                    evaluate(normal, copies[2])};
+                    if (edge >= 2)
+                        for (const Bit reader : search.fanout_->samplers)
+                            next[2][levels.at(reader)] ^= 1;
+                    // One assignment represents all inputs yielding the same
+                    // successor triple. Only the experiment tracks the split.
+                    while (remaining != False) {
+                        search.effort_.spend(3 * width);
+                        Fn choice = remaining;
+                        State successor;
+                        for (size_t c = 0; c < copies.size(); ++c)
+                            for (size_t i = 0; i < (c ? width - 3 : width); ++i) {
+                                const Fn zero = bdd.both(choice, next[c][i] ^ 1);
+                                if (zero == False)
+                                    successor.set(c * width + i);
+                                else
+                                    choice = zero;
+                            }
+                        const auto [it, added] = seen.insert(successor);
+                        if (added) {
+                            auto assignment = bdd.shortest(choice);
+                            stored += 1 + assignment.size();
+                            if (stored > MaxRetryItems)
+                                throw GiveUp{TooManyStates};
+                            queue.push_back({&*it, n, depth, {edge, std::move(assignment)}});
+                        }
+                        remaining = bdd.both(remaining, choice ^ 1);
+                    }
+                }
+                if (bdd.size() > checkpoint + MaxGarbage)
+                    bdd.rewind(checkpoint, {});
+            }
+            return false;
+        }
+
+        bool replay(HoldCheck& out, const Release& boot, Fn possible, const std::vector<Fn>& rings,
+                    const std::vector<Action>& path = {}) {
             auto& s = search;
             auto evidence = std::make_shared<HoldCheck::InitialStateReachability>();
             std::vector<Fn> values(regs.size(), False);
@@ -2480,12 +2568,15 @@ private:
             }
             check.assumptions.push_back("Independent clock edges. Other inputs are zero unless listed on an edge.");
             const auto checkpoint = bdd.size();
-            for (size_t k = rings.size(); k-- > 0;) {
+            for (size_t k = path.empty() ? rings.size() : path.size(); k-- > 0;) {
                 // Choose one predecessor transition and apply all updates
                 // simultaneously. The last step must be the bad capture.
                 size_t j = 0;
                 Fn options = False;
-                if (k) {
+                if (!path.empty()) {
+                    j = path[k].edge;
+                    options = True;
+                } else if (k) {
                     for (; j < steps.size(); ++j) {
                         options = bdd.compose(bdd.compose(rings[k - 1], steps[j]), state);
                         if (options != False)
@@ -2500,11 +2591,13 @@ private:
                 values = state;
                 values.resize(inputs.size(), False);
                 std::string pinsOn;
-                for (const auto& [i, bit] : bdd.shortest(options)) {
+                for (const auto& [i, bit] : path.empty() ? bdd.shortest(options) : path[k].pins) {
                     values[i] = bit;
                     if (bit)
                         pinsOn += (pinsOn.empty() ? "" : ", ") + assign(pins[i - state.size()], True);
                 }
+                if (!path.empty() && !k && bdd.compose(bad, values) != True)
+                    return false;
                 auto next = evaluate(steps[j], values);
                 const size_t clock = j == 0 ? 0 : 1;
                 if (fan) {
@@ -2564,7 +2657,12 @@ private:
             bool operator==(const Lane&) const = default;
         };
 
-        bool find(HoldCheck& out, std::optional<Lane>& unreachable) {
+        struct Rejected {
+            Bit tx, rx;
+            size_t pairs, first;
+        };
+
+        bool find(HoldCheck& out, std::optional<Lane>& unreachable, std::vector<Rejected>& rejected) {
             if (!collect() || !build())
                 return false;
             std::vector<Release> boots;
@@ -2604,6 +2702,11 @@ private:
                         // This release failed a control. A different reset
                         // order or duration may still isolate the split.
                         lane.reset();
+                        if (search.fanout_) {
+                            const auto& edges = boot->edges;
+                            rejected.push_back({regs[0], regs[1], edges.size() / 2,
+                                                size_t(!edges.empty() && edges.front() == clocks[1])});
+                        }
                         boot = boots.erase(boot);
                     } else
                         ++boot;
@@ -2636,24 +2739,35 @@ private:
         bdd_.reset();
         std::optional<Startup> probe;
         std::optional<Startup::Lane> unreachable;
+        std::vector<Startup::Rejected> rejected;
         bool limited = false;
+        const auto tryLane = [&](Bit tx, Bit rx, const Startup::Rejected* again = nullptr) {
+            effort_.spend(1);
+            probe.emplace(*this, tx, rx);
+            try {
+                if (again)
+                    return probe->collect() && probe->build() &&
+                           probe->retry(check, probe->release(again->pairs, again->first));
+                return probe->find(check, unreachable, rejected);
+            } catch (const GiveUp& e) {
+                // A local state limit leaves other lanes available.
+                if (e.requested || e.reason != TooManyStates)
+                    throw;
+                limited = true;
+                return false;
+            }
+        };
         try {
             for (const Bit tx : fanout_ ? word_ : dependent_bits_) {
                 effort_.spend(capture_.size());
-                for (const Bit rx : readersOf({tx})) {
-                    effort_.spend(1);
-                    probe.emplace(*this, tx, rx);
-                    try {
-                        if (probe->find(check, unreachable))
-                            return;
-                    } catch (const GiveUp& e) {
-                        // Only the node limit is local to this lane.
-                        if (e.requested || e.reason != TooManyStates)
-                            throw;
-                        limited = true;
-                    }
-                }
+                for (const Bit rx : readersOf({tx}))
+                    if (tryLane(tx, rx))
+                        return;
             }
+            // A hard retry must not spend the budget of a later lane's first replay.
+            for (const auto& item : rejected)
+                if (tryLane(item.tx, item.rx, &item))
+                    return;
             if (limited)
                 throw GiveUp{TooManyStates};
         } catch (const GiveUp& e) {

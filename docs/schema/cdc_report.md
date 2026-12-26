@@ -1349,9 +1349,18 @@ The checker reports a surviving trace in `hold_check.fanout_check`.
 The main `trace` stays empty. The experiment leaves the hold status, rule
 and severity unchanged. It tests the consequence of a hypothetical sample
 difference. It cannot establish physical metastability or its probability.
-The search shares the crossing's step budget and tests one shortest
-candidate per distinct release state and payload-bit/receiver pair.
-Missing evidence leaves the question open.
+The search first tests one shortest candidate per distinct release state
+and payload-bit/receiver pair. If none survives, it revisits the releases
+where a control failed. It follows the experiment and both controls from
+the same reset state in breadth-first order, with identical inputs and
+clock edges. It drops a path as soon as either control fails. This can
+find a different input sequence of the same length or a longer trace.
+
+Each retry stores at most 65,536 items, counting each distinct triple of
+states and each input bit assignment saved to replay its incoming edge.
+All attempts share the crossing's step budget. Missing evidence leaves
+the question open. A surviving trace isolates the split for those inputs
+and clock edges only. An ordinary failure with other inputs may coexist.
 
 #### Reading a trace
 Each entry is one edge of one clock: the inputs that it needs, then the

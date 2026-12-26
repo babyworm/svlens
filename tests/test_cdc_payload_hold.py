@@ -484,6 +484,32 @@ endmodule
                         ack = r2
             self.assertEqual(violations, [len(fan["trace"])] if mode == "split" else [], mode)
 
+    def test_fanout_retries_rejected_control(self):
+        # At the first possible capture both-old also fails. A different
+        # input or one extra receiving edge can isolate the split.
+        original = (HOLD / "fanout_retry.sv").read_text()
+        for gate, length in (("aux", 12), ("age[4]", 13), ("1'b0", None)):
+            with self.subTest(gate=gate), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "retry.sv")
+                rtl.write_text(original.replace("!age[4]", f"!{gate}"))
+                _, (row,) = self.payload("fanout_retry", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertNotIn("step_limit", hold)
+                self.assertNotIn("stopped", hold["reason"])
+                self.assertEqual("fanout_check" in hold, length is not None, hold)
+                if length is None:
+                    continue
+                fan = hold["fanout_check"]
+                self.assertEqual(len(fan["trace"]), length)
+                self.assertEqual(fan["startup"]["reset_edges"], ["clk_a", "clk_b"])
+                self.assertEqual((fan["delayed_sampler"], fan["other_sampler"]), ("r2", "ack_b"))
+                self.assertIs(fan["old_value"], True)
+                if gate == "aux":
+                    self.assertIn("aux=1", fan["trace"][-1])
+                else:
+                    self.assertEqual(sum(line.startswith("clk_b ") for line in fan["trace"]), 6)
+
     def test_fanout_pipeline(self):
         # The backward search must keep replay roots while discarding temporary nodes.
         _, (row,) = self.payload("split_pipeline", rtl=[HOLD / "fanout.sv"])

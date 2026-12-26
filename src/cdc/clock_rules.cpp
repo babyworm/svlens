@@ -12,6 +12,7 @@
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/MiscStatements.h"
+#include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
@@ -28,6 +29,11 @@ namespace {
 using namespace slang::ast;
 using namespace clock_detail;
 using Path = std::vector<std::string>;
+
+constexpr auto activeGenerate = [](auto& self, const GenerateBlockSymbol& block) {
+    if (!block.isUninstantiated)
+        self.visitDefault(block);
+};
 
 struct Driver {
     std::string alias;
@@ -262,10 +268,17 @@ struct ClockRules {
             add(name, {latch ? "" : clockPath(*value), value, latch});
     }
 
-    void collect(Compilation& compilation) {
+    // The glitch rule trusts these outputs. Clock identity still depends
+    // on the selected input, which only the elaborated RTL can establish.
+    std::unordered_set<std::string> trustedOutputs;
+
+    void collect(Compilation& compilation, bool traceCells = false) {
         auto visitor = makeVisitor(
+            activeGenerate,
             [&](auto& self, const InstanceSymbol& inst) {
-                if (safeMuxCells.contains(std::string(inst.getDefinition().name)) && !inst.isTopLevel())
+                const bool trusted =
+                    !inst.isTopLevel() && safeMuxCells.contains(std::string(inst.getDefinition().name));
+                if (trusted && !traceCells)
                     return;
                 for (const auto* conn : inst.getPortConnections()) {
                     if (!conn || !conn->getExpression())
@@ -282,8 +295,12 @@ struct ClockRules {
                         continue;
                     if (port->direction == ArgumentDirection::In)
                         write(inside, *conn->getExpression());
-                    if (port->direction == ArgumentDirection::Out)
-                        add(clockPath(*conn->getExpression()), {inside});
+                    if (port->direction == ArgumentDirection::Out) {
+                        const auto outside = clockPath(*conn->getExpression());
+                        add(outside, {inside});
+                        if (trusted && !outside.empty())
+                            trustedOutputs.insert(outside);
+                    }
                 }
                 self.visitDefault(inst);
             },
@@ -371,7 +388,7 @@ struct ClockRules {
             if (!added && (it->second->high != c.high || it->second->pin != c.pin))
                 diagnostics.push_back({c.line, "set_case_analysis conflict on " + name});
         }
-        root.visit(makeVisitor([&](auto& self, const InstanceSymbol& inst) {
+        root.visit(makeVisitor(activeGenerate, [&](auto& self, const InstanceSymbol& inst) {
             const auto path = inst.getHierarchicalPath() + ".";
             auto it = requested.lower_bound(path);
             if (it != requested.end() && it->first.starts_with(path)) {
@@ -489,7 +506,7 @@ struct ClockRules {
                     local = nullptr;
                 }
             }
-            if (source.empty())
+            if (source.empty() || trustedOutputs.contains(name))
                 return name;
             if (!seen.insert(name).second)
                 return {};
@@ -1132,7 +1149,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
                                                       std::vector<SdcDiagnostic>& diagnostics) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
-    checks.collect(compilation);
+    checks.collect(compilation, true);
     db.clock_case_analysis.clear();
     if (sdc && !sdc->case_analysis.empty())
         checks.bindMode(db, *sdc, diagnostics);

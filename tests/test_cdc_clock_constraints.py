@@ -579,6 +579,36 @@ endmodule"""
                          [('top.r', 'VIOLATION')])
         self.assertEqual(out['clock_case_analysis'], {'top.scan': 0})
 
+    def test_clock_phase_through_trusted_mux_with_inactive_branch(self):
+        rtl = """module CELL(input wire a, b, sel, output wire y);
+  assign y = sel ? b : a;
+endmodule
+module wrapper(input wire ci, bypass, output wire co);
+  if (1) begin : active
+    CELL m(~ci, ci, bypass, co);
+  end else begin : unused
+    assign co = ci;
+  end
+endmodule
+module top(input logic clk_a, scan, d, output logic q);
+  wire n;
+  wrapper u(clk_a, scan, n);
+  logic p;
+  always_ff @(posedge clk_a) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule"""
+        for cell, flags in (('prim_clock_mux2', ()), ('switch2', ('--glitch-free-mux-cell', 'switch2')),
+                            ('raw', ())):
+            for extended in (False, True):
+                for mode, data in (('', [('asynchronous', 'VIOLATION')]),
+                                   ('0', [('same_source', 'CAUTION')]), ('1', [])):
+                    with self.subTest(cell=cell, extended=extended, mode=mode):
+                        text = f'set_case_analysis {mode} [get_pins u/bypass]' if mode else ''
+                        result = self.run_case(rtl.replace('CELL', cell), text, extra=flags, extended=extended)
+                        self.assertEqual(self.data(result), data)
+                        self.assertEqual([c['dest'] for c in result['crossings'] if c['rule'] == 'Ac_cdc05'],
+                                         ['top.q'] if cell == 'raw' and not mode else [])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

@@ -33,3 +33,22 @@ checks pass. See generated monitor RTL, AIGs, PDR logs and ABC witnesses.
 The proof excludes independent reset sequences, metastability and
 physical timing. Witnesses use unconstrained IP inputs and do not establish
 legal SoC transactions. The mutation is a control, separate from original RTL.
+
+## Compare the detector and the independent proof
+
+```sh
+python3 -B bench/opentitan/hold_cause/test_svlens.py build/svlens
+```
+
+The original slow FSM consumes wakeup and reset requests masked by
+configuration data from another domain. The local proof above assumes
+digital sampling. The detector also checks the crossings that supply
+the masks. A failed dependency keeps the original result unproven.
+
+The independent-trigger control changes only the two slow FSM inputs to
+use the requests before masking. Both request and acknowledgement loops
+stay intact. The detector must prove stability there. The test repeats the
+two ABC proofs and their changed-capture and bypass controls on this variant.
+Bypassing the synchronized toggle on either version must prevent a proof.
+All four configurations must keep the 12 separate configuration-write
+counterexamples. These controls do not change the original SoC.

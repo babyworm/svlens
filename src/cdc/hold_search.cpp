@@ -3520,6 +3520,82 @@ private:
         return bdd_->compose(target, next);
     }
 
+    // A spurious trace can keep moving one stage back along an acknowledgement
+    // loop. Track both directions together. These are only candidates for
+    // refinement: the step functions still check every load, clock and reset.
+    void addFeedback(Word& bits) {
+        if (nested_ || tracked_.size() < 4 || query_.sync_stages != 2)
+            return;
+        constexpr size_t MaxExtra = 24;
+        const auto chain = [&](Bit last, Bit clock, Bit foreign) -> Word {
+            if (!canTrack(last) || model_.clocking(last).edge != clock)
+                return {};
+            auto first = registersOf(model_.ungated(last));
+            if (first.size() != 1 || first[0] == last || !canTrack(first[0]) || model_.clocking(first[0]).edge != clock)
+                return {};
+            auto source = registersOf(model_.ungated(first[0]));
+            if (source.size() != 1 || !canTrack(source[0]) || model_.clocking(source[0]).edge != foreign)
+                return {};
+            return {last, first[0], source[0]};
+        };
+        if (std::ranges::none_of(bits, [&](Bit x) { return !chain(x, from_, to_).empty(); }))
+            return;
+
+        Word extra;
+        const auto add = [&](Bit x) {
+            if (!isTracked(x) && !contains(bits, x) && !contains(extra, x))
+                extra.push_back(x);
+        };
+        std::unordered_set<Bit> seen;
+        for (const Bit reader : tracked_) {
+            if (model_.clocking(reader).edge != from_)
+                continue;
+            const auto controls = registersOf(model_.ungated(reader));
+            if (controls.size() > MaxTracked)
+                return;
+            for (const Bit control : controls) {
+                if (!seen.insert(control).second)
+                    continue;
+                if (seen.size() > MaxTracked)
+                    return;
+                const auto ack = chain(control, from_, to_);
+                if (ack.empty())
+                    continue;
+                const auto inputs = registersOf(model_.ungated(ack.back()));
+                if (inputs.size() > MaxTracked)
+                    return;
+                for (const Bit x : inputs) {
+                    const auto req = chain(x, to_, from_);
+                    if (req.empty() || !contains(registersOf(model_.ungated(req.back())), control))
+                        continue;
+                    for (const Bit bit : ack)
+                        add(bit);
+                    for (const Bit bit : req)
+                        add(bit);
+                    if (extra.size() > MaxExtra)
+                        return;
+                }
+            }
+        }
+        if (extra.empty())
+            return;
+        // Track launch inputs that the abstraction currently allows to
+        // differ between the data and another reader of the same register.
+        std::unordered_map<Bit, Bit> readers;
+        for (const auto& v : variables_) {
+            if (v.kind != Kind::Register || !v.by || v.after)
+                continue;
+            auto [it, fresh] = readers.try_emplace(v.leaf, v.by);
+            if (!fresh && (contains(payload_, it->second) || contains(payload_, v.by)) && canTrack(v.leaf) &&
+                model_.clocking(v.leaf).edge == from_)
+                add(v.leaf);
+            if (extra.size() > MaxExtra)
+                return;
+        }
+        if (extra.size() + bits.size() + tracked_.size() <= MaxTracked)
+            bits.insert(bits.end(), extra.begin(), extra.end());
+    }
+
     // `rings` holds the states that may reach the target and `real` the ones
     // that do for every hidden value. Follows a path through states that are
     // only in the first, and tracks the registers that decide one of its steps:
@@ -3579,6 +3655,7 @@ private:
                 fewest = std::move(deciding);
         }
         if (!fewest.empty()) {
+            addFeedback(fewest);
             tracked_.insert(tracked_.end(), fewest.begin(), fewest.end());
             tracked_set_.insert(fewest.begin(), fewest.end());
             if (tracked_.size() > MaxTracked)

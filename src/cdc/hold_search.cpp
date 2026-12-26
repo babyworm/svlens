@@ -692,7 +692,8 @@ private:
     // defines, such as a buffer, or one that only follows inputs. An input that
     // clears only one end of the transfer is no reset if the nodes in `held`
     // settle the same registers.
-    std::optional<bool> resetLevel(Bit input, const Settled* defined, const Held& held = {}) {
+    std::optional<bool> resetLevel(Bit input, const Settled* defined, const Held& held = {},
+                                   std::optional<bool> asserted = {}) {
         // At once, or through flops that only delay it.
         auto actsOn = [&](Bit bit) {
             return !pinsOf(bit) && std::ranges::any_of(leavesOf(model_.ungated(bit)), [&](Bit x) {
@@ -744,9 +745,17 @@ private:
         auto isInView = [&](Bit clock) {
             return std::ranges::any_of(view_, [&](Bit bit) { return clockOf(bit) == clock; });
         };
-        const bool low = settles({{input >> 1, false}}), high = settles({{input >> 1, true}});
-        const bool part = !std::ranges::all_of(view_, runsOnOne) && isInView(from_) && isInView(to_);
-        return low == high || (part && settles(held)) ? std::nullopt : std::optional(high);
+        // An asynchronous pin must settle the transfer at the level that
+        // asserts the control. Only then can its opposite disqualify it.
+        const bool first = asserted.value_or(false);
+        const bool settlesFirst = settles({{input >> 1, first}});
+        if (asserted && !settlesFirst)
+            return std::nullopt;
+        if (settlesFirst == settles({{input >> 1, !first}}))
+            return std::nullopt;
+        if (!std::ranges::all_of(view_, runsOnOne) && isInView(from_) && isInView(to_) && settles(held))
+            return std::nullopt;
+        return settlesFirst ? first : !first;
     }
 
     // The level of an input that brings more of the registers in view to a constant,
@@ -890,7 +899,7 @@ private:
         // Another pin is a reset if these leave a register to it, or if it drops the transfer as a whole.
         phase_ = "reset_candidate";
         std::erase_if(others,
-                      [&](Bit x) { return contains(blocking, x) || resetLevel(x, nullptr, held) != asserts[x][1]; });
+                      [&](Bit x) { return contains(blocking, x) || !resetLevel(x, nullptr, held, asserts[x][1]); });
         phase_ = "reset";
         add(others);
         std::vector<Bit> synchronous;

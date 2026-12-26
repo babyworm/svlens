@@ -339,6 +339,41 @@ TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit
     CHECK_FALSE(conditional.check.trace.empty());
 }
 
+TEST_CASE("Payload hold: a partial clear cannot reset the whole transfer", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, clear, d, input logic [511:0] data);
+            logic low, high, low_capture, high_capture;
+            always_ff @(posedge a or negedge clear)
+                if (!clear) low <= 0;
+                else low <= ^data;
+            always_ff @(posedge a or posedge clear)
+                if (clear) high <= 0;
+                else high <= ^data;
+            always_ff @(posedge b) begin
+                low_capture <= low ^ d;
+                high_capture <= high ^ d;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    // Even with clear asserted, the capture follows d. The inactive
+    // polarity would need to expand the entire parity tree.
+    query.effort = 256;
+    for (bool high : {false, true}) {
+        CAPTURE(high);
+        query.payload = model.value(design[high ? "high" : "low"]);
+        query.capture = model.value(design[high ? "high_capture" : "low_capture"]);
+        const auto result = searchHold(model, query, inputs);
+        CHECK(result.no_condition);
+        CHECK_FALSE(result.check.step_limit);
+    }
+}
+
 TEST_CASE("Payload hold: only a control that blocks every data path can clear a crossing", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, send, d, x, y, output logic masked, live, swapped, remote, external_pin);

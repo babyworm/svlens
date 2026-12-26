@@ -291,6 +291,41 @@ TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion",
     CHECK(conditional.check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, clear, en, input logic [511:0] data);
+            logic payload, direct, conditional;
+            always_ff @(posedge a or negedge clear)
+                if (!clear) payload <= 0;
+                else payload <= ^data;
+            always_ff @(posedge b) direct <= payload;
+            always_ff @(posedge b or negedge clear)
+                if (!clear) conditional <= 0;
+                else if (en) conditional <= payload;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    // Force reset inference to test both levels of clear.
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    query.capture = model.value(design["direct"]);
+    query.effort = 2560;
+    const auto direct = searchHold(model, query, inputs);
+    CHECK(direct.no_condition);
+    CHECK(direct.check.reason.find("at every b edge") != std::string::npos);
+
+    query.capture = model.value(design["conditional"]);
+    query.effort = 15000;
+    const auto conditional = searchHold(model, query, inputs);
+    CHECK_FALSE(conditional.no_condition);
+    CHECK(conditional.check.status == HoldCheck::Status::Violated);
+    CHECK_FALSE(conditional.check.trace.empty());
+}
+
 TEST_CASE("Payload hold: only a control that blocks every data path can clear a crossing", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, send, d, x, y, output logic masked, live, swapped, remote, external_pin);

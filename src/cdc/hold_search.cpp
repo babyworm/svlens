@@ -412,38 +412,68 @@ private:
         std::set<std::pair<Bit, Bit>> sure; // clocks that run, each with a condition that holds at some of its edges
     };
 
-    // 0, 1 or nothing, for a function of leaves that are mostly unknown.
+    // Follow only the operands needed for a three-valued result. In
+    // particular, a reset mux need not expand its inactive data cone.
     std::optional<bool> constantOf(Bit root, const Held& held, const std::unordered_map<Bit, bool>& known) {
-        const auto& cone = coneOf(root);
-        std::vector<char> values(cone.size()); // 2: unknown
+        constexpr uint32_t Unknown = 2, Pending = 3;
+        // Reuse the cone scratch as a DFS stack and a per-call value cache.
+        // The caller can change even one register between evaluations.
+        place_.clear();
+        cone_.clear();
         auto get = [&](Bit x) {
-            const char v = values[place_.at(x >> 1)];
-            return v == 2 ? v : char(v ^ char(x & 1));
-        };
-        for (size_t i = 0; i < cone.size(); ++i) {
-            const auto& n = g_.node(cone[i] << 1);
-            char v = 2;
-            if (const auto it = held.find(cone[i]); it != held.end()) {
-                v = it->second;
-            } else if (n.kind == BitGraph::Kind::Constant) {
-                v = 0;
-            } else if (n.kind == BitGraph::Kind::Register) {
-                if (const auto value = known.find(cone[i] << 1); value != known.end())
-                    v = value->second;
-            } else if (n.kind == BitGraph::Kind::And) {
-                const char a = get(n.a), b = get(n.b);
-                v = a == 0 || b == 0 ? 0 : a == 2 || b == 2 ? 2 : 1;
-            } else if (n.kind == BitGraph::Kind::Xor) {
-                const char a = get(n.a), b = get(n.b);
-                v = a == 2 || b == 2 ? 2 : char(a ^ b);
-            } else if (n.kind == BitGraph::Kind::Mux) {
-                const char a = get(n.a), b = get(n.b), c = get(n.c);
-                v = a == 2 ? (b == c ? b : char(2)) : a ? b : c;
+            const auto it = place_.find(x >> 1);
+            if (it == place_.end()) {
+                effort_.spend(1);
+                cone_.push_back(x >> 1);
+                return Pending;
             }
-            values[i] = v;
+            return it->second == Unknown ? Unknown : it->second ^ (x & 1);
+        };
+        auto evaluate = [&](uint32_t index) -> uint32_t {
+            if (const auto it = held.find(index); it != held.end())
+                return it->second;
+            const auto& n = g_.node(index << 1);
+            if (n.kind == BitGraph::Kind::Constant)
+                return 0;
+            if (BitGraph::isLeaf(n)) {
+                if (n.kind == BitGraph::Kind::Register)
+                    if (const auto it = known.find(index << 1); it != known.end())
+                        return it->second;
+                return Unknown;
+            }
+            const auto a = get(n.a);
+            if (a == Pending)
+                return Pending;
+            if (n.kind == BitGraph::Kind::And && !a)
+                return 0;
+            if (n.kind == BitGraph::Kind::Xor && a == Unknown)
+                return Unknown;
+            if (n.kind == BitGraph::Kind::Mux && a != Unknown)
+                return get(a ? n.b : n.c);
+            const auto b = get(n.b);
+            if (b == Pending)
+                return Pending;
+            if (n.kind == BitGraph::Kind::And)
+                return b == 0 ? 0 : std::max(a, b);
+            if (n.kind == BitGraph::Kind::Xor)
+                return b == Unknown ? Unknown : a ^ b;
+            // An unknown selector still yields a constant if both arms agree.
+            if (b == Unknown)
+                return Unknown;
+            const auto c = get(n.c);
+            return c == Pending || b == c ? c : Unknown;
+        };
+        get(root);
+        while (!cone_.empty()) {
+            const auto index = cone_.back();
+            const auto value = evaluate(index);
+            if (value != Pending) {
+                place_.emplace(index, value);
+                cone_.pop_back();
+            }
         }
-        const char out = get(root);
-        return out == 2 ? std::nullopt : std::optional(out == 1);
+        const auto value = get(root);
+        return value == Unknown ? std::nullopt : std::optional(value == 1);
     }
 
     // The decision diagram of a function, from what `leaf` returns for each of its leaves.

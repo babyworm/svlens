@@ -454,6 +454,42 @@ endmodule"""
                         self.assertEqual([(r['source'], r['dest'], r['category'])
                                           for r in out['crossings'] if r['rule'] == 'Ac_cdc05'], expected)
 
+    def test_mux_and_gate_drivers_survive_clock_aliases(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
+  wire [1:0] bus = {clk_a, clk_b};
+  DRIVER
+  wire copy = y;
+  wire ck = copy;
+  always_ff @(posedge ck) q <= d;
+  if (1) begin : other
+    wire y = clk_a;
+    always_ff @(posedge y) r <= d;
+  end
+endmodule"""
+        for driver in (
+            'wire y = $unsigned(sel ? clk_a : clk_b);',
+            'wire y = $signed(sel ? clk_a : clk_b);',
+            'wire y = bus[sel];',
+            'logic y; always_comb case (sel) 1: y = clk_a; default: y = clk_b; endcase',
+            'wire y = ~(sel ? clk_a : clk_b);',
+            'wire y = clk_a & sel;',
+            'wire y = clk_a | sel;',
+            'wire y = clk_a ^ sel;',
+        ):
+            for extended in (False, True):
+                with self.subTest(driver=driver, extended=extended):
+                    case = rtl.replace('DRIVER', driver)
+                    out = self.run_case(case, '', extended=extended)
+                    self.assertEqual([(c['source'], c['dest']) for c in out['crossings']
+                                      if c['rule'] == 'Ac_cdc05'], [('top.ck', 'top.q')])
+                    # Keep the clock running in the tied control.
+                    tie = 0 if '|' in driver else 1
+                    tied = case.replace('clk_b, sel, d', 'clk_b, d').replace(
+                        '  wire [', f"  wire sel = 1'b{tie}; wire [")
+                    for design, flags in ((case, ('--no-check-clock-mux',)), (tied, ())):
+                        out = self.run_case(design, '', extended=extended, extra=flags)
+                        self.assertFalse([c for c in out['crossings'] if c['rule'] == 'Ac_cdc05'])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

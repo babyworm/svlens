@@ -11,6 +11,7 @@
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
@@ -64,6 +65,11 @@ const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) 
     for (int depth = 0; depth < 64; ++depth) {
         if (current->kind == EK::Conversion) {
             current = &current->as<slang::ast::ConversionExpression>().operand();
+        } else if (const auto* call = current->as_if<slang::ast::CallExpression>()) {
+            const auto name = call->getSubroutineName();
+            if (!call->isSystemCall() || (name != "$signed" && name != "$unsigned") || call->arguments().size() != 1)
+                break;
+            current = call->arguments()[0];
         } else if (current->kind == EK::ConditionalOp) {
             const auto* chosen = current->as<slang::ast::ConditionalExpression>().knownSide();
             if (!chosen)
@@ -176,6 +182,11 @@ bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, con
     return false;
 }
 
+std::string_view driverPath(const ClockDatabase& db, const ClockSource& source) {
+    const auto it = db.event_drivers.find(source.origin_signal);
+    return it == db.event_drivers.end() ? source.origin_signal : it->second;
+}
+
 // `clock_names` has the name of each net that a clock can run on.
 void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, ClockDatabase& clock_db,
                                        const std::unordered_set<std::string>& safe_mux_cells,
@@ -215,7 +226,7 @@ void scanInstanceForUnsafeClockDrivers(const slang::ast::InstanceSymbol& inst, C
         // A port of the top is known by its name. A wire below it can have the same name.
         const auto below_top = path.substr(path.find('.') + 1);
         for (auto& src : clock_db.sources) {
-            std::string_view part = src->origin_signal;
+            auto part = driverPath(clock_db, *src);
             if (!part.starts_with(path) && !part.starts_with(below_top))
                 continue;
             part.remove_prefix(part.starts_with(path) ? path.size() : below_top.size());
@@ -300,7 +311,7 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
     for (const auto& src : clock_db_.sources) {
         clock_names.insert(src->name);
         // The net can be any part of the path: the clock `top.g.ck[0].a` runs on a field of `ck`.
-        const std::string_view path = src->origin_signal;
+        const auto path = driverPath(clock_db_, *src);
         for (size_t begin = 0; begin < path.size();) {
             const auto end = std::min(path.find('.', begin), path.size());
             clock_names.emplace(path.substr(begin, std::min(path.find('[', begin), end) - begin));

@@ -391,9 +391,16 @@ struct ClockRules {
         return {};
     }
 
-    std::string resolve(std::string name, bool* folded = nullptr) const {
+    std::string resolve(std::string name, bool* folded = nullptr, std::string* local = nullptr) const {
         std::unordered_set<std::string> seen;
         while (true) {
+            // The structural clock scan handles instance outputs through
+            // its cell policy. Only follow aliases up to that boundary.
+            if (local && local->empty()) {
+                const auto* d = driver(name);
+                if (d && !d->value && !d->alias.empty())
+                    *local = name;
+            }
             auto source = aliasOf(name);
             if (source.empty())
                 return name;
@@ -1035,10 +1042,17 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
     }
     std::unordered_set<std::string> seen;
     db.mux_events.clear();
+    db.event_drivers.clear();
     auto trace = [&](const std::string& event) {
         // The FF classifier can discover a clock after this driver graph
         // has been discarded. Preserve only live selects on event paths.
-        if (const auto* d = checks.driver(checks.resolve(event)); d && d->select && !d->latch)
+        std::string local;
+        const auto driver = checks.resolve(event, nullptr, &local);
+        if (local.empty())
+            local = driver;
+        if (!local.empty() && local != event)
+            db.event_drivers.emplace(event, std::move(local));
+        if (const auto* d = checks.driver(driver); d && d->select && !d->latch)
             db.mux_events.insert(event);
         auto name = event;
         while (!name.empty() && seen.insert(name).second) {

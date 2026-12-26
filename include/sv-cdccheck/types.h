@@ -624,6 +624,8 @@ struct ClockDatabase {
         bool gated;
     };
     std::unordered_map<std::string, GateBranch> gate_branches;
+    // Last transparent alias before the driver of each sampled clock.
+    std::unordered_map<std::string, std::string> event_drivers;
     // Event paths reaching a live mux through transparent aliases.
     std::unordered_set<std::string> mux_events;
     // A generated pin to its declared master, only for unit copies

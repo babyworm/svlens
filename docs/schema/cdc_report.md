@@ -1117,6 +1117,11 @@ What a verdict means:
   another bit under ordinary sampling takes priority. The result is then
   `violated`, with that bit in the main trace and no `fanout_check`.
   The structural finding on the synchronizer still applies.
+- The search checks each receiving register's enable. With complementary
+  enables such as `sel` and `!sel`, one register loads on each clock edge
+  and each register still has a conditional capture. A direct reader that
+  loads on every edge does not suppress a violation on a conditional reader.
+  A hold proof for the conditional reader cannot clear the direct path.
 - Asynchronous resets are active before the start and inactive after it. A pin
   is such a reset if it is named like one or if an SGDC file declares it, its
   field or its bit, or a net or child port that has its value or the inverse. The

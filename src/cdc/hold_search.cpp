@@ -2153,6 +2153,7 @@ private:
         std::ranges::reverse(parts);
 
         bool used = false, start = false;
+        std::string direct;
         // Early use blocks a proof for this lane. Another lane can
         // still fail under ordinary digital sampling.
         struct Blocked {
@@ -2172,7 +2173,7 @@ private:
         if (readers_.size() > 1) {
             readers_.resize(1);
             try {
-                if (solve(first, used) == Outcome::Changes) {
+                if (solve(first, used, direct) == Outcome::Changes) {
                     every_edge_ = changesAtEveryEdge();
                     return Outcome::Changes;
                 }
@@ -2192,7 +2193,7 @@ private:
             try {
                 if (part.size() <= most) {
                     readers_ = readersOf(part);
-                    outcome = solve(part, used);
+                    outcome = solve(part, used, direct);
                 }
             } catch (const EarlyUse& e) {
                 // The group already excluded ordinary captures. Split it
@@ -2213,8 +2214,8 @@ private:
                 }
                 most = part.size() / 2 + 1;
             } catch (const GiveUp& e) {
-                // A direct load on a later bit does not erase an earlier
-                // conditional capture. Budget stops still need their own report.
+                // A later unresolved bit cannot clear the first diagnostic.
+                // Budget stops still need their own report.
                 if (blocked && !e.requested && (e.final || part.size() == 1))
                     break;
                 if (e.final || part.size() == 1)
@@ -2257,6 +2258,12 @@ private:
             same_clock_ = std::move(blocked->clocks);
             clock_users_.resize(blocked->clock_users);
             throw std::move(blocked->error);
+        }
+        if (!direct.empty()) {
+            // A proof about the conditional readers cannot clear a
+            // separate unconditional data path.
+            no_condition_ = true;
+            throw GiveUp{std::move(direct), true};
         }
         return start ? Outcome::StartDependent : used ? Outcome::Held : Outcome::Unused;
     }
@@ -2874,7 +2881,7 @@ private:
         return true;
     }
 
-    Outcome solve(const Word& payload, bool used) {
+    Outcome solve(const Word& payload, bool used, std::string& direct) {
         fanout_.reset();
         payload_ = payload;
         in_time_ = false;
@@ -2888,10 +2895,26 @@ private:
             if (may_capture_ == True) {
                 if (hidden_ && must_capture_ != True)
                     throw GiveUp{nameOf(captured_) + " reads the payload through " + partName(hidden_) + ".", true};
-                no_condition_ |= !nested_;
-                throw GiveUp{nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " + clockName(to_) +
-                                 " edge.",
-                             true};
+                // Complementary guards can cover every edge without any
+                // individual receiver loading on every edge.
+                const auto always = [](const Capture& c) { return c.when == True; };
+                if (nested_ || hidden_ || std::ranges::any_of(captures_, always)) {
+                    if (direct.empty())
+                        direct = nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " +
+                                 clockName(to_) + " edge.";
+                    if (nested_ || hidden_) {
+                        no_condition_ |= !nested_;
+                        throw GiveUp{direct, true};
+                    }
+                    std::erase_if(captures_, always);
+                    if (captures_.empty())
+                        return Outcome::Unused;
+                    captured_ = captures_.back().reader;
+                    may_capture_ = False;
+                    for (const auto& capture : captures_)
+                        may_capture_ = bdd_->either(may_capture_, capture.when);
+                    must_capture_ = may_capture_;
+                }
             }
             buildSteps();
             if (std::exchange(again_, false))

@@ -513,6 +513,65 @@ endmodule
             self.assertEqual(hold["status"], "unproven")
             self.assertIn("sample r1 on the same clock edge", hold["reason"])
 
+    def test_grouped_capture_guards(self):
+        # The OR of two complementary enables is true. Neither lane
+        # captures every edge. A separate direct load must not mask them.
+        base = (HOLD / "mixed_fanout.sv").read_text().replace("[1:0]", "[2:0]")
+        base = base.replace("{d, d}", "{d, d, d}").replace("if (aux && a2) data_a[1] <= d;", "")
+        for parallel in (True, False):
+            for guard1, guard2, bit in (("if (aux)", "else", 1), ("if (aux)", "if (aux)", 1),
+                                        ("", "if (aux)", 2), ("", "", None)):
+                with self.subTest(parallel=parallel, guards=(guard1, guard2)), tempfile.TemporaryDirectory() as tmp:
+                    text = base if parallel else base.replace("r2, r1, r1, req_a", "r2, r1, r2, req_a")
+                    rtl = Path(tmp, "group.sv")
+                    rtl.write_text(text.replace("if (r2) data_b[1] <= data_a[1];",
+                                                f"{guard1} data_b[1] <= data_a[1]; {guard2} data_b[2] <= data_a[2];"))
+                    _, rows = self.crossings("mixed_fanout", rtl=[rtl])
+                    row, = (c for c in rows if c["dest"].endswith(".data_b") and c["rule"] != "Ac_cdc12")
+                    if bit is None and not parallel:
+                        self.assertNotIn("hold_check", row)
+                        continue
+                    self.assertIn("hold_check", row)
+                    hold = row["hold_check"]
+                    if bit is None:
+                        self.assertEqual(hold["status"], "unproven")
+                    else:
+                        self.assertEqual(hold["status"], "violated")
+                        # The ordinary trace starts at the stable initial
+                        # value. A preceding idle B edge leaves it unchanged.
+                        self.assertEqual(len(hold["trace"]), 2)
+                        self.assertIn(f"captures data_a[{bit}]", hold["trace"][-1])
+
+    def test_direct_and_conditional_readers_of_one_bit(self):
+        text = """
+module shared(input logic clk_a, clk_b, send, aux, d, output logic [1:0] data_b = 0);
+    logic data_a = 0;
+    always_ff @(posedge clk_a) if (send) data_a <= d;
+    always_ff @(posedge clk_b) begin
+        data_b[0] <= data_a;
+        if (aux) data_b[1] <= data_a;
+    end
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "shared.sv")
+            rtl.write_text(text)
+            _, (row,) = self.payload("shared", rtl=[rtl])
+            hold = row["hold_check"]
+            self.assertEqual(hold["status"], "violated", hold)
+            self.assertIn("aux=1", hold["trace"][-1])
+
+    def test_conditional_proof_does_not_clear_a_direct_lane(self):
+        text = (HOLD / "mixed_fanout.sv").read_text().replace("r2, r1, r1, req_a", "r2, r1, r2, req_a")
+        text = text.replace("if (r2 && !seen) data_b[0]", "data_b[0]").replace("if (aux && a2) data_a[1] <= d;", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "direct.sv")
+            rtl.write_text(text)
+            _, rows = self.crossings("mixed_fanout", rtl=[rtl])
+            row, = (c for c in rows if c["dest"].endswith(".data_b") and c["rule"] != "Ac_cdc12")
+            self.assertEqual((row["category"], row["rule"]), ("VIOLATION", "Ac_cdc01"))
+            self.assertNotIn("hold_check", row)
+
     def test_fanout_sensitivity_depends_on_capture(self):
         # Delaying a falling sample can extend a level. It cannot create
         # another rising edge when the previous level is remembered.

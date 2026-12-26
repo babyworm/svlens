@@ -646,10 +646,12 @@ private:
         };
         auto &payload = transfers_[0].payload, &capture = transfers_[0].capture;
         std::map<Bit, Bit> clocks; // each with a register
-        for (const auto* word : {&view_, &payload, &capture, &word_, &capture_})
-            for (const Bit bit : *word)
-                if (!clocks.contains(clockOf(bit)) && actsOn(bit))
-                    clocks.emplace(clockOf(bit), bit);
+        // An empty view tests the payload and capture directly, on every clock.
+        if (!view_.empty())
+            for (const auto* word : {&view_, &payload, &capture, &word_, &capture_})
+                for (const Bit bit : *word)
+                    if (!clocks.contains(clockOf(bit)) && actsOn(bit))
+                        clocks.emplace(clockOf(bit), bit);
         auto runsOnOne = [&](Bit bit) {
             return std::ranges::any_of(clocks, [&](const auto& clock) {
                 return clock.first >> 1 == clockOf(bit) >> 1 ||
@@ -1419,17 +1421,9 @@ private:
             throw GiveUp{"Both registers use the same clock."};
     }
 
-    // Builds the functions of every clock step for the registers tracked so far.
+    // Build the capture predicate before expanding the logic at the sender.
     void build() {
         readResets();
-        // Whether the payload has not changed right before the start.
-        auto starts = starts_;
-        payload_settled_ = std::ranges::all_of(payload_, [&](Bit bit) {
-            if (held_in_reset_.empty())
-                return startOf(bit) || constantOf(model_.ungated(bit), {}, {});
-            settle({bit}, held_in_reset_, starts);
-            return starts.known.contains(bit);
-        });
         bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
         delay_domain_ = True;
         variables_.clear();
@@ -1480,6 +1474,9 @@ private:
             captures_.push_back({bit, f, hidden == support.end() ? depends : False});
             must_capture_ = bdd_->either(must_capture_, captures_.back().when);
         }
+    }
+
+    void buildSteps() {
         steps_.assign(clocks_.size(), {});
         const Fn dirty = variable({Kind::Dirty});
         // Reading a state variable can add others, up to the end of the list.
@@ -1503,6 +1500,16 @@ private:
         return out;
     }
 
+    bool payloadSettled() {
+        auto starts = starts_;
+        return std::ranges::all_of(payload_, [&](Bit bit) {
+            if (held_in_reset_.empty())
+                return startOf(bit) || constantOf(model_.ungated(bit), {}, {});
+            settle({bit}, held_in_reset_, starts);
+            return starts.known.contains(bit);
+        });
+    }
+
     // The states at the start. Registers that nothing defines are free, or 0 when `zero`.
     Fn start(bool zero) {
         std::vector<Fn> terms;
@@ -1513,7 +1520,7 @@ private:
             std::optional<bool> value;
             if (v.kind == Kind::State)
                 value = startOf(v.leaf);
-            else if (v.kind == Kind::Dirty ? payload_settled_ : startOf(v.leaf).has_value())
+            else if (v.kind == Kind::Dirty || startOf(v.leaf).has_value())
                 value = false;
             if (!value && zero)
                 value = v.kind == Kind::State && atPowerUp(v.leaf, true).value_or(false);
@@ -1726,6 +1733,7 @@ private:
         in_time_ = false;
         try {
             build();
+            buildSteps();
             return changeAt(from_) == True;
         } catch (const GiveUp&) {
             return false;
@@ -1923,6 +1931,17 @@ private:
             build();
             if (std::exchange(again_, false))
                 continue;
+            if (may_capture_ == True) {
+                if (hidden_ && must_capture_ != True)
+                    throw GiveUp{nameOf(captured_) + " reads the payload through " + partName(hidden_) + ".", true};
+                no_condition_ |= !nested_;
+                throw GiveUp{nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " + clockName(to_) +
+                                 " edge.",
+                             true};
+            }
+            buildSteps();
+            if (std::exchange(again_, false))
+                continue;
             if (!expanded && allow_delay_ && !nested_ && tracked_.size() >= MinDelay && (tried_delay_ || hasCopies())) {
                 tried_delay_ = true;
                 auto cone = delayCone();
@@ -1940,16 +1959,25 @@ private:
                 if (!compressDelays(start(false), delays))
                     throw GiveUp{"The synchronizer cannot be represented by a single delay.", true};
             }
-            if (may_capture_ == True) {
-                if (hidden_ && must_capture_ != True)
-                    throw GiveUp{nameOf(captured_) + " reads the payload through " + partName(hidden_) + ".", true};
-                no_condition_ |= !nested_;
-                throw GiveUp{nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " + clockName(to_) +
-                                 " edge.",
-                             true};
+            // First look for a violation after a stable start. The payload's
+            // reset value matters only if an earlier change could reach a
+            // capture before the first receiving edge.
+            Fn from = start(zero);
+            bool reachable = reach(may_, from, false, rings);
+            bool needsReset = false;
+            if (!reachable && !zero) {
+                const auto dirty = levelsOf([](const Variable& v) { return v.kind == Kind::Dirty; });
+                const Fn anyStart = bdd_->exists(from, dirty);
+                if (bdd_->both(rings.back(), anyStart) != False) {
+                    if (payloadSettled())
+                        needsReset = !held_in_reset_.empty();
+                    else {
+                        from = anyStart;
+                        reachable = reach(may_, from, false, rings);
+                    }
+                }
             }
-            const Fn from = start(zero);
-            if (!reach(may_, from, false, rings)) {
+            if (!reachable) {
                 if (in_time_)
                     throw GiveUp{doubt_};
                 if (zero)
@@ -1958,9 +1986,7 @@ private:
                 if (std::exchange(again_, false))
                     continue;
                 noteAssumptions();
-                // The receiver may take the value that the reset left in the payload.
-                const auto dirty = levelsOf([](const Variable& v) { return v.kind == Kind::Dirty; });
-                if (!held_in_reset_.empty() && bdd_->both(rings.back(), bdd_->exists(from, dirty)) != False)
+                if (needsReset)
                     for (const Bit bit : payload_)
                         if (!isReset(bit))
                             addName(settling_, nameOf(bit));
@@ -3219,7 +3245,6 @@ private:
     bool again_ = false;              // one has been added
     Held held_in_reset_;
     Settled starts_;
-    bool payload_settled_ = false;
 
     // The functions of the current round.
     std::optional<Bdd> bdd_;

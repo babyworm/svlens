@@ -255,6 +255,42 @@ TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flo
     CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, rst_n, enable, input logic [511:0] data);
+            logic payload, direct, conditional;
+            always_ff @(posedge a or negedge rst_n)
+                if (!rst_n) payload <= 0;
+                else payload <= ^data;
+            always_ff @(posedge b or negedge rst_n)
+                if (!rst_n) direct <= 0;
+                else direct <= payload;
+            always_ff @(posedge b or negedge rst_n)
+                if (!rst_n) conditional <= 0;
+                else if (enable) conditional <= payload;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.is_reset = [](const ValueSymbol& pin, uint32_t, bool high) { return pin.name == "rst_n" && !high; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    query.effort = 256;
+    query.capture = model.value(design["direct"]);
+    const auto direct = searchHold(model, query, inputs);
+    CHECK(direct.check.status == HoldCheck::Status::Unproven);
+    CHECK(direct.no_condition);
+    CHECK(direct.check.reason.find("at every b edge") != std::string::npos);
+
+    // The enable still requires a hold check, even when the source is expensive.
+    query.capture = model.value(design["conditional"]);
+    const auto conditional = searchHold(model, query, inputs);
+    CHECK_FALSE(conditional.no_condition);
+    CHECK(conditional.check.status == HoldCheck::Status::Unproven);
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

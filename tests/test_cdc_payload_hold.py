@@ -1434,6 +1434,46 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 self.assertEqual(row["hold_check"]["reason"].startswith("No bit of "), guard == "!phase", row)
 
+    def test_wide_phase_exclusion_preserves_real_routes(self):
+        # Same gate as the two flash mask banks, with an arbitrary wide live
+        # data computation. Its size defeats ordinary BDD construction.
+        design = """
+module transfer(input logic a, b, d, req, next_phase, rst_n,
+                input logic [2047:0] x, y, output logic [63:0] data_b);
+    logic phase, data_a;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge PHASE_CLOCK or negedge rst_n)
+        if (!rst_n) phase <= 0; else phase <= next_phase;
+    wire live = (x < y) ^ data_a;
+    wire [63:0] masked = phase ? x[63:0] : {64{live}};
+    wire receiver = CLOCK;
+    always_ff @(posedge receiver or negedge RESET)
+        if (!RESET) data_b <= '0;
+        else if (req && ENABLE) data_b <= DATA;
+endmodule
+"""
+        for clk, gate, rst, guard, data, blocked in (
+            ("b", "b", "rst_n", "phase", "masked", True),
+            ("unreset", "b", "rst_n", "phase", "masked", True),
+            ("b", "b", "rst_n", "!phase", "masked", False),
+            ("a", "b", "rst_n", "phase", "masked", False),
+            ("b", "b & data_a", "rst_n", "phase", "masked", False),
+            ("b", "b", "(rst_n & data_a)", "phase", "masked", False),
+            ("b", "b", "rst_n", "phase", "{data_a, masked[62:0]}", False),
+        ):
+            with self.subTest(clk=clk, gate=gate, rst=rst, guard=guard, data=data), tempfile.TemporaryDirectory() as tmp:
+                src = design.replace("PHASE_CLOCK", clk).replace("CLOCK", gate).replace("RESET", rst)
+                if clk == "unreset":
+                    src = src.replace("unreset or negedge rst_n", "b").replace("if (!rst_n) phase <= 0; else ", "")
+                path = Path(tmp, "transfer.sv")
+                path.write_text(src.replace("ENABLE", guard).replace("DATA", data))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b")
+                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+                if blocked:
+                    self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
+                    self.assertIn("at this edge", row["hold_check"]["reason"])
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

@@ -1083,7 +1083,7 @@ hold together. For example, `valid = active ? data : other` followed by
 `valid && !active` cannot pass `data` when `active` is receiver state.
 Only registers with the same clock edge and asynchronous controls as the
 receiver can supply a shared guard. Inputs and foreign registers may differ
-between uses. An opaque expression with no possible payload dependency
+between uses remaining after bit-model simplification. An opaque expression with no possible payload dependency
 can take either value at every use. In such cones the checker can retain
 only guards seen with both polarities and let the other values vary.
 A proof requires all destination bits to block the payload
@@ -1091,6 +1091,16 @@ and checks the clock, gate enables and asynchronous controls separately.
 This rules out a direct dependency at one edge in the bit model. It makes
 no timing guarantee and does not rule out effects through later registers.
 If this bounded check is inconclusive the hold search continues.
+
+For a structural finding still undecided without a step limit or after
+exhausting the connectivity budget, a separate bounded check can handle a
+wide cone. It tracks conditions necessary for each node to be zero, be one
+or carry the payload. Only conditions shared by all alternatives survive a
+merge. Up to 64 receiver-clock register bits with matching gates may act as
+guards. Each must have the receiver's asynchronous controls or none of its
+own. The check must exclude payload influence on the clock, gates and
+asynchronous controls as well as every D bit. This is also a single-edge
+exclusion. If the check fails, the original diagnostic remains.
 
 A payload with receivers in several domains (`Ac_cdc11`) stays a CAUTION even
 when it is `proven`, because a proof covers one receiver.

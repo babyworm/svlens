@@ -109,6 +109,23 @@ public:
             if (replay.check.status == HoldCheck::Status::Violated)
                 result.check = std::move(replay.check);
         }
+        if (result.check.status == HoldCheck::Status::Unproven && query.classify_direct && !result.no_condition &&
+            !result.direct_copy &&
+            (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity")) {
+            Search probe(model, query, inputs);
+            probe.effort_.left = std::min<size_t>(1 << 17, query.effort * 6);
+            try {
+                if (probe.wideMasked()) {
+                    result = {};
+                    result.masked = result.no_condition = true;
+                    result.check.status = HoldCheck::Status::Proven;
+                    result.check.reason = "No bit of " + probe.nameOf(query.payload) + " reaches " +
+                                          probe.nameOf(query.capture) + " through an enabled path at this edge.";
+                }
+            } catch (const GiveUp&) {
+                // Preserve the temporal diagnostic when the guard check is inconclusive.
+            }
+        }
         return result;
     }
 
@@ -1838,6 +1855,129 @@ private:
                          bdd.either(a.reads, select(yes.reads, no.reads))};
         }
         return std::ranges::none_of(roots, [&](Bit root) { return get(root).reads != False; });
+    }
+
+    // An over-approximation of the receiver states in which a node can
+    // be zero, be one, or carry any copy of the payload. At a join only
+    // literals required on every alternative survive. Losing a literal
+    // can leave a real exclusion undecided, never create an exclusion.
+    struct Guard {
+        uint64_t high = 0, low = 0;
+        bool impossible() const { return (high & low) != 0; }
+        Guard operator&(Guard b) const { return {high | b.high, low | b.low}; }
+        Guard operator|(Guard b) const {
+            if (impossible())
+                return b;
+            if (b.impossible())
+                return *this;
+            return {high & b.high, low & b.low};
+        }
+    };
+
+    bool wideMasked() {
+        if (query_.capture.empty() || query_.payload.empty() ||
+            !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
+            return false;
+        Word roots;
+        for (const Bit x : query_.capture) {
+            if (!isRegister(x) || !canTrack(x) ||
+                model_.clocking(x).block != model_.clocking(query_.capture.front()).block)
+                return false;
+            roots.push_back(model_.ungated(x));
+        }
+        const auto clock = model_.clocking(query_.capture.front());
+        if (clockMayRead(clock.edge) || clockMayRead(clock.gate) || clockMayRead(clock.runs))
+            return false;
+        for (const Bit control : clock.controls)
+            if (clockMayRead(control))
+                return false;
+        for (const auto& gate : clock.latches)
+            if (clockMayRead(gate.second))
+                return false;
+
+        // Resolve opaque dependencies separately: sourcesOf reuses the
+        // cone scratch space. Unknown support can include the payload.
+        const auto& nodes = coneOf(roots);
+        Word hidden;
+        for (auto id : nodes)
+            if (isOpaque(id << 1))
+                hidden.push_back(id << 1);
+        std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
+        if (!hidden.empty()) {
+            for (const Bit x : hidden)
+                if (mayRead(x, query_.payload))
+                    payload.insert(x);
+            coneOf(roots);
+        }
+        std::vector<uint8_t> polarity(nodes.size());
+        for (const auto id : nodes) {
+            const auto& n = g_.node(id << 1);
+            if (BitGraph::isLeaf(n) || n.kind == BitGraph::Kind::Constant)
+                continue;
+            for (const Bit x : {n.a, n.b, n.c})
+                polarity[place_.at(x >> 1)] |= 1u << (x & 1);
+            if (n.kind == BitGraph::Kind::Mux)
+                polarity[place_.at(n.a >> 1)] = 3;
+        }
+
+        struct Values {
+            Guard zero, one, reads;
+        };
+        const Guard any{}, never{1, 1};
+        std::vector<Values> values(nodes.size(), {any, any, never});
+        // Visit near the D pins first. Ignore guards on another clock or
+        // reset: separate copies of those signals may arrive differently.
+        Word queue = roots;
+        std::vector<bool> seen(nodes.size());
+        uint64_t mask = 1;
+        for (size_t i = 0; i < queue.size() && mask; ++i) {
+            const Bit x = queue[i] & ~Bit(1);
+            const auto slot = place_.at(x >> 1);
+            if (seen[slot])
+                continue;
+            seen[slot] = true;
+            const auto n = g_.node(x);
+            if (isRegister(x) && polarity[slot] == 3 && !payload.contains(x) && canTrack(x)) {
+                const auto& c = model_.clocking(x);
+                if (c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) &&
+                    c.gate == clock.gate) {
+                    values[slot] = {{0, mask}, {mask, 0}, never};
+                    mask <<= 1;
+                }
+            } else if (!BitGraph::isLeaf(n) && n.kind != BitGraph::Kind::Constant)
+                queue.insert(queue.end(), {n.a, n.b, n.c});
+        }
+        if (mask == 1)
+            return false;
+        const auto get = [&](Bit x) {
+            auto v = values[place_.at(x >> 1)];
+            if (x & 1)
+                std::swap(v.zero, v.one);
+            return v;
+        };
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const Bit x = nodes[i] << 1;
+            const auto& n = g_.node(x);
+            if (n.kind == BitGraph::Kind::Constant)
+                values[i] = {any, never, never};
+            else if (BitGraph::isLeaf(n)) {
+                if (!isRegister(x) && !isOpaque(x) && !isInput(x))
+                    return false;
+                if (payload.contains(x))
+                    values[i].reads = any;
+            } else {
+                const auto a = get(n.a), b = get(n.b);
+                if (n.kind == BitGraph::Kind::And) {
+                    values[i] = {a.zero | b.zero, a.one & b.one, (a.reads & b.one) | (a.one & b.reads)};
+                    continue;
+                }
+                const auto yes = n.kind == BitGraph::Kind::Xor ? get(n.b ^ 1) : b;
+                const auto no = n.kind == BitGraph::Kind::Xor ? b : get(n.c);
+                const auto select = [&](Guard t, Guard f) { return (a.one & t) | (a.zero & f); };
+                values[i] = {select(yes.zero, no.zero), select(yes.one, no.one), a.reads | select(yes.reads, no.reads)};
+            }
+        }
+        return std::ranges::all_of(roots, [&](Bit x) { return get(x).reads.impossible(); });
     }
 
     bool masked(const Transfer& transfer) {

@@ -1,0 +1,12 @@
+read_json guard.json
+read_verilog -sv -D WIDTH=__WIDTH__ miter.sv
+hierarchy -top miter
+flatten
+opt -full
+check -assert
+sat -set-def-inputs -set early_done 0 -verify -prove stable 1
+sat -set-def-inputs -set early_done 0 -set invalid_d_diff 1
+sat -set-def-inputs -set early_done 0 -set op_ack_a 1
+sat -set-def-inputs -set early_done 0 -set next_state_a 1
+sat -set-def-inputs -set early_done 0 -set data_valid_a 1
+sat -set-def-inputs -set early_done 1 -set diff_err 1 -dump_json overlap.json

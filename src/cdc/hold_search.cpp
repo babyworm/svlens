@@ -35,6 +35,7 @@ constexpr size_t MaxResetReads = 128;            // registers that one without a
 constexpr size_t MaxResetProbe = size_t(1) << 14; // steps for a local reset check before ordinary settlement
 constexpr size_t MaxProbeFlops = 32;              // two bits per flop in a 64-bit mask
 constexpr size_t MaxStages = 1000;               // flops from an input to a register that only follows it
+constexpr size_t MaxOrderNodes = 2048;           // bound the optional BDD ordering pass on a wide load
 constexpr size_t MaxGateNodes = size_t(1) << 12; // of the decision diagram of a clock or what opens its gate
 constexpr size_t MaxGateReads = 32;              // signals that decide when a clock runs or its gate opens
 constexpr size_t MaxGateSteps = 1024;            // clock edges until that happens
@@ -214,6 +215,7 @@ private:
         bool apart = false;          // `memo` starts with the values of some nodes
         bool before = false;         // asynchronous controls, right before an edge
         std::unordered_map<uint32_t, Fn> memo;
+        std::unordered_map<Bit, uint32_t> input_levels;
     };
 
     // ── Names ──
@@ -1263,7 +1265,13 @@ private:
                 return Fn(it->second);
             if (selects_.contains(leaf))
                 return variable({Kind::State, leaf});
-            return variable({isClock(leaf) ? Kind::Unknown : Kind::Input, leaf, 0, after});
+            const Variable v{isClock(leaf) ? Kind::Unknown : Kind::Input, leaf, 0, after};
+            if (const auto it = view.input_levels.find(leaf); it != view.input_levels.end()) {
+                variables_[it->second] = v;
+                levels_.emplace(v, it->second);
+                return bdd_->variable(it->second);
+            }
+            return variable(v);
         }
         if (isRegister(leaf)) {
             if (view.probe && contains(*view.probe, leaf))
@@ -1344,12 +1352,76 @@ private:
 
     Fn currentOf(Bit leaf) { return variable({isTracked(leaf) ? Kind::State : Kind::Register, leaf}); }
 
+    // When a parity reduction precedes a decoder, allocating a whole
+    // bus at once can separate the pairs of a comparison. Prefer the
+    // order of their uses outside the reduction.
+    void orderInputs(Bit root, View& view) {
+        if (isInput(root) || leavesOf(root).size() < 16)
+            return;
+        const auto& shared = shared_[view.clock];
+        std::unordered_set<Bit> seen[2];
+        std::vector<std::pair<Bit, bool>> todo{{root, false}};
+        Word pins;
+        size_t budget = std::min(MaxOrderNodes, effort_.left / 8);
+        bool moved = false, sawState = false, afterState = false;
+        while (!todo.empty()) {
+            const auto [bit, parity] = todo.back();
+            todo.pop_back();
+            const Bit x = bit & ~Bit(1);
+            if (!x || shared.contains(x >> 1) || !seen[parity].insert(x).second)
+                continue;
+            if (!budget)
+                return;
+            --budget;
+            effort_.spend(1);
+            const auto& n = g_.node(x);
+            if (BitGraph::isLeaf(n)) {
+                // A decoder may already interleave inputs with a registered
+                // mask, even through enables. Keep those pairs together.
+                if (x != view.reader && !seen[!parity].contains(x)) {
+                    if (isInput(x))
+                        afterState |= sawState;
+                    else if (afterState)
+                        return;
+                    else
+                        sawState = true;
+                }
+                if (!parity && isInput(x) && !isFixed(x) && !isClock(x)) {
+                    moved |= seen[true].contains(x);
+                    pins.push_back(x);
+                }
+                continue;
+            }
+            // Logic inside a reduction like ^(a & b) can also pair words.
+            if (parity && n.kind != BitGraph::Kind::Xor)
+                return;
+            const bool reduction = n.kind == BitGraph::Kind::Xor && (g_.node(n.a).kind == BitGraph::Kind::Xor ||
+                                                                     g_.node(n.b).kind == BitGraph::Kind::Xor);
+            for (Bit operand : {n.c, n.b, n.a})
+                todo.emplace_back(operand, parity || reduction);
+        }
+        if (!moved)
+            return;
+        // valueOf visits every unshared leaf. Reserve only new levels:
+        // a preceding register read can still reveal that a pin is a clock.
+        for (Bit x : pins) {
+            if (levels_.contains({Kind::Input, x}) || levels_.contains({Kind::Unknown, x}))
+                continue;
+            if (variables_.size() >= MaxVariables)
+                throw GiveUp{TooManyStates};
+            view.input_levels.emplace(x, uint32_t(variables_.size()));
+            variables_.push_back({Kind::Input, x});
+        }
+    }
+
     // What a register loads at an edge of its clock.
     Fn loadOf(Bit leaf) {
         if (const auto it = loads_.find(leaf); it != loads_.end())
             return it->second;
         View view{leaf, clockOf(leaf)};
-        Fn out = valueOf(model_.ungated(leaf), view);
+        const Bit next = model_.ungated(leaf);
+        orderInputs(next, view);
+        Fn out = valueOf(next, view);
         std::vector<Fn> by;
         // A first stage on an input pin samples it on its own. Inputs that go
         // through logic are taken as synchronous, and agree for all readers.

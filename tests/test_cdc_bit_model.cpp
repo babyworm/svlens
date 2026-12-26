@@ -423,6 +423,65 @@ TEST_CASE("Payload hold: a scan mux can keep either clear from settling the data
     CHECK(reset.check.reason.find("at every b edge") != std::string::npos);
 }
 
+TEST_CASE("Payload hold: parity must not separate the bits of a wide decoder", "[cdc][bit_model]") {
+    auto check = [](const std::string& condition, bool guarded) {
+        CAPTURE(condition, guarded);
+        std::ostringstream code;
+        code << R"(
+            module top(input logic a, b, rst_n, d, input logic [15:0] addr, mask, input logic [3:0] aux, allow);
+                logic [7:0] mask_q;
+                logic valid_q;
+                always_ff @(posedge a or negedge rst_n)
+                    if (!rst_n) begin mask_q <= 0; valid_q <= 0; end
+                    else begin mask_q <= mask[7:0]; valid_q <= allow[0]; end
+                logic payload, capture, req, ack, a1, a2, r1, r2;
+        )";
+        code << "wire send = " << condition << ";\n"
+             << "wire load = " << (guarded ? "send && req == a2" : "send") << ";\n";
+        code << R"(
+                always_ff @(posedge a or negedge rst_n)
+                    if (!rst_n) begin payload <= 0; req <= 0; a1 <= 0; a2 <= 0; end
+                    else begin
+                        a1 <= ack; a2 <= a1;
+                        if (send && req == a2) req <= ~req;
+                        if (load) payload <= d;
+                    end
+                always_ff @(posedge b or negedge rst_n)
+                    if (!rst_n) begin capture <= 0; ack <= 0; r1 <= 0; r2 <= 0; end
+                    else begin
+                        r1 <= req; r2 <= r1; ack <= r2;
+                        if (r2 != ack) capture <= payload;
+                    end
+            endmodule
+        )";
+        const Design design(code.str());
+        BitModel model(*design.result.compilation);
+        HoldInputs inputs;
+        HoldQuery query;
+        query.payload = model.value(design["payload"]);
+        query.capture = model.value(design["capture"]);
+        query.is_reset = [](const ValueSymbol& pin, uint32_t, bool high) { return pin.name == "rst_n" && !high; };
+        query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+        query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+        // A second send while the first is outstanding can change only
+        // the unguarded payload.
+        query.effort = 100000;
+        const auto result = searchHold(model, query, inputs);
+        CHECK(result.check.status == (guarded ? HoldCheck::Status::Proven : HoldCheck::Status::Violated));
+        CHECK(result.check.trace.empty() == guarded);
+        CHECK_FALSE(result.check.step_limit);
+    };
+    for (bool guarded : {true, false}) {
+        check("(^addr) && (&(addr | mask))", guarded);
+        check("(^addr) && (addr == mask)", guarded);
+        // Here the reduction already pairs the words bit by bit.
+        check("(^(addr & mask)) && (addr == 16'd36)", guarded);
+        // Ordering aux must not split the address from a registered mask.
+        check("(&(addr[7:0] | mask_q)) && ((^aux) && (&(aux | allow))) && (^addr[7:0])", guarded);
+        check("(&(addr[7:0] | (mask_q & {8{valid_q}}))) && ((^aux) && (&(aux | allow))) && (^addr[7:0])", guarded);
+    }
+}
+
 TEST_CASE("Payload hold: only a control that blocks every data path can clear a crossing", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, send, d, x, y, output logic masked, live, swapped, remote, external_pin);

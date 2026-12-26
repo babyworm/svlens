@@ -821,6 +821,44 @@ endmodule"""
                     self.assertEqual(next(r['dest_root_domain'] for r in out['crossings']
                                           if r['rule'] == 'Ac_cdc01'), 'G')
 
+    def test_multiple_drivers_stop_gate_root_and_gate_waiver(self):
+        rtl = """module prim_clock_gating(input logic clk_i, en_i, output logic clk_o);
+ logic held;
+ always_latch if (!clk_i) held <= en_i;
+ assign clk_o = held & clk_i;
+endmodule
+module top(input logic clk_a, clk_b, en, d, sel, output logic q);
+ wire n = clk_a;
+ DRIVER
+ wire CLOCK;
+ prim_clock_gating u(n, en, CLOCK);
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge CLOCK) q <= src;
+endmodule"""
+        for name in ('g', 'gated_clk', 'n'):
+            for driver in ('buf other(n, clk_b);', 'assign n = ~clk_b;',
+                           'assign n = sel ? clk_b : ~clk_a;', 'assign n = ~clk_a;'):
+                with self.subTest(name=name, driver=driver):
+                    design = rtl.replace('DRIVER', driver)
+                    if name == 'n':
+                        design = design.replace('wire CLOCK;', '').replace('prim_clock_gating u(n, en, CLOCK);', '')
+                    design = design.replace('CLOCK', name)
+                    out = self.run_case(design, '', extra=('--ignore-gated',))
+                    self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                    self.assertEqual(next(r['dest_root_domain'] for r in out['crossings']
+                                          if r['rule'] == 'Ac_cdc01'), '')
+
+    def test_primitive_monitor_does_not_drive_clock(self):
+        rtl = """module top(input logic clk_a, d, output logic q, output wire tap);
+ wire n = clk_a;
+ buf monitor(tap, n);
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge n) q <= src;
+endmodule"""
+        self.assertEqual(self.data(self.run_case(rtl, '')), [])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

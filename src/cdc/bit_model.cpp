@@ -763,15 +763,8 @@ struct BitModel::Impl {
             }
             case SymbolKind::PrimitiveInstance: {
                 const auto& gate = member.as<PrimitiveInstanceSymbol>();
-                const auto pins = gate.getPortConnections();
-                using GK = PrimitiveSymbol::PrimitiveKind;
-                size_t outputs = 1;
-                if (gate.primitiveType.primitiveKind == GK::BiDiSwitch)
-                    outputs = pins.size();
-                else if (gate.primitiveType.primitiveKind == GK::NOutput && !pins.empty())
-                    outputs = pins.size() - 1;
-                for (size_t i = 0; i < pins.size() && i < outputs; ++i)
-                    unknownWriter(pins[i], member);
+                for (const auto* pin : primitiveOutputs(gate))
+                    unknownWriter(pin, member);
                 break;
             }
             case SymbolKind::NetAlias:

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/util/SmallVector.h"
 
 #include <ranges>
@@ -24,6 +25,15 @@ inline auto instanceMembers(const slang::ast::Scope& scope) {
     for (const auto& member : scope.members())
         append(append, member);
     return std::move(members) | std::views::transform([](const Symbol* member) -> const Symbol& { return *member; });
+}
+
+// A primitive reading a clock is not another driver of it.
+inline auto primitiveOutputs(const slang::ast::PrimitiveInstanceSymbol& gate) {
+    using GK = slang::ast::PrimitiveSymbol::PrimitiveKind;
+    const auto pins = gate.getPortConnections();
+    if (gate.primitiveType.primitiveKind == GK::BiDiSwitch || pins.empty())
+        return pins;
+    return pins.first(gate.primitiveType.primitiveKind == GK::NOutput ? pins.size() - 1 : 1);
 }
 
 inline std::string instanceName(const slang::ast::InstanceSymbol& inst) {

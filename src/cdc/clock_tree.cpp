@@ -1120,7 +1120,8 @@ struct GatePaths {
         for (const auto& event : events) {
             std::unordered_set<std::string> seen;
             Branch branch{event, false};
-            while (!branch.origin.empty() && seen.insert(branch.origin).second) {
+            while (!branch.origin.empty() && !ambiguousRoutes.contains(branch.origin) &&
+                   seen.insert(branch.origin).second) {
                 if (origins.contains(branch.origin)) {
                     db.gate_branches.emplace(event, branch);
                     break;
@@ -1485,7 +1486,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 recordDriver(lhs, *expr.left().type, expr.right(), path);
                 recordResetInversion(expr, path);
             } else if (member.kind == slang::ast::SymbolKind::PrimitiveInstance) {
-                for (const auto* pin : member.as<slang::ast::PrimitiveInstanceSymbol>().getPortConnections())
+                for (const auto* pin : primitiveOutputs(member.as<slang::ast::PrimitiveInstanceSymbol>()))
                     if (pin)
                         opaque(*pin, path);
             } else if (member.kind == slang::ast::SymbolKind::Net) {
@@ -1735,7 +1736,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     continue;
                 for (const auto& next : it->second) {
                     // A clock explicitly defined on a pin starts at that pin.
-                    if (!declared.contains(next) && candidates[next].insert(source).second)
+                    if (!declared.contains(next) && !branches.ambiguousRoutes.contains(next) &&
+                        candidates[next].insert(source).second)
                         pending.emplace_back(next, source);
                 }
             }
@@ -1880,7 +1882,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         for (const auto& next : it->second) {
             // An explicit clock starts a new root here. Generated clocks
             // already seed their own resolved master above.
-            if (!declared.contains(next) && roots[next].insert(source).second)
+            if (!declared.contains(next) && !branches.ambiguousRoutes.contains(next) &&
+                roots[next].insert(source).second)
                 pending.emplace_back(next, source);
         }
     }

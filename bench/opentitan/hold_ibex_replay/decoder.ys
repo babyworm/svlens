@@ -1,0 +1,13 @@
+read_json decoder.json
+prep -top decoder
+write_verilog -noattr decoder.sv
+sat -verify -set-def-inputs -set access 1 -prove controls[7:1] 7'h73
+design -reset
+read_json decoder.json
+rename decoder reference
+read_verilog -sv decoder.sv
+proc
+miter -equiv -flatten reference decoder diff
+prep -top diff
+check -assert
+sat -set-def-inputs -verify -prove trigger 0

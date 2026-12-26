@@ -390,6 +390,15 @@ They cover specific data routes and leave later state, clocks and
 asynchronous reset effects separate. Each case directory documents its
 input hashes, assumptions, controls and reproduction steps.
 
+The [Ibex decoder reference](hold_ibex_guard/README.md) enumerates 198
+pairs for three selected senders, including receivers without a structural
+route. Its [replay](hold_ibex_replay/README.md) exercises three CSR banks
+with the original decoder and a mutation that allows overlapping requests.
+The [flash reference](hold_flash/README.md) checks two mask and two FIFO
+banks separately. A reset-free observation of a FIFO does not settle its
+behavior across an asynchronous reset. Report these targeted checks
+separately from the 730-pair structural sample.
+
 ### Replay unresolved holds in the containing IP
 
 With the same filelist, run each supported IP once and keep the complete

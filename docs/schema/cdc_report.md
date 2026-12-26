@@ -957,6 +957,16 @@ summary selects the bits to examine. The hold proof still evaluates capture
 conditions, clock gates and resets. Exhausting the search budget leaves the
 result `unproven`.
 
+The search can represent a long chain of copies by the position of a change in
+flight. The first sampler, the output and any taps stay visible. A change of
+clock ends the chain. Each stage must start at the same known value, copy
+unconditionally on the same edge and retain its value on all other clocks.
+The search first proves that another change cannot enter
+before the previous change reaches the output. If this fails, it retries
+with individual registers using the remaining budget. The original graph
+still determines `sync_stages`, and a counterexample follows the individual
+flops on each edge.
+
 | `status` | Captured under a synchronized enable | Other conditional capture |
 |---|---|---|
 | `proven` | INFO `mux_sync`, `Ac_cdc01` | INFO `mux_sync`, `Ac_cdc01`; keeps its finding if `reason` adds a condition |
@@ -1109,8 +1119,10 @@ model or that is too large to search:
   that is nested thousands of levels deep
 - the start value of a register that no reset defines, or that has no initial
   value in a design without resets
-- more than 96 control register bits, too many states, or a transfer that takes
-  thousands of clock edges. In a run of a whole chip, the logic around a block is
+- more than 96 control register bits after encoding eligible delays, too many
+  states, or a transfer that takes thousands of clock edges. The search considers
+  chains of at least 16 flops within a control cone of at most 1024 register bits
+  for delay encoding. In a run of a whole chip, the logic around a block is
   part of every search. A run with the block as `--top` decides more
 
 If only the capture reads such logic, the result can still be `proven`, and

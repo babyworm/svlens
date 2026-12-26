@@ -25,7 +25,9 @@ namespace {
 constexpr size_t MaxNodes = size_t(1) << 20;     // of the decision diagram, for one payload bit
 constexpr size_t MaxWordNodes = size_t(1) << 16; // for several bits at once
 constexpr size_t MaxGarbage = size_t(1) << 13;   // before the intermediate results are dropped
-constexpr size_t MaxTracked = 96;                // register bits
+constexpr size_t MinDelay = 16;                  // shorter runs cost less to refine directly
+constexpr size_t MaxDelayCone = 1024;            // bound speculative register expansion before checking the encoding
+constexpr size_t MaxTracked = 96;                // register bits after encoding delays
 constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
 constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
 constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
@@ -45,6 +47,24 @@ public:
         : model_(model), g_(model.graph), query_(query), inputs_(inputs),
           effort_{query.effort, query.effort < MaxHoldEffort} {}
 
+    // A rejected encoding must not leave speculative register, clock or
+    // reset decisions behind. Both attempts draw on the same work budget.
+    static HoldResult check(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
+        size_t remaining;
+        {
+            Search search(model, query, inputs);
+            auto result = search.run();
+            if (!search.tried_delay_ || result.check.status != HoldCheck::Status::Unproven)
+                return result;
+            remaining = search.effort_.left;
+        }
+        Search plain(model, query, inputs);
+        plain.allow_delay_ = false;
+        plain.effort_.left = remaining;
+        return plain.run();
+    }
+
+private:
     HoldResult run() {
         HoldResult out;
         try {
@@ -57,6 +77,9 @@ public:
             transfers_.push_back(transfer);
             const auto outcome = decide(transfer);
             nested_ = true;
+            // A different transfer cannot borrow a previous delay proof.
+            if (tracked_.size() > MaxTracked)
+                trackOnly({});
             const auto clock = clockName(to_);
             if (outcome == Outcome::Changes) {
                 if (!doubt_.empty())
@@ -110,7 +133,6 @@ public:
         return out;
     }
 
-private:
     enum class Outcome { Held, Unused, Changes, StartDependent };
 
     // A word of one clock and the registers of another clock that read it.
@@ -1357,6 +1379,7 @@ private:
             return starts.known.contains(bit);
         });
         bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
+        delay_domain_ = True;
         variables_.clear();
         levels_.clear();
         shared_.clear();
@@ -1430,7 +1453,7 @@ private:
 
     // The states at the start. Registers that nothing defines are free, or 0 when `zero`.
     Fn start(bool zero) {
-        Fn out = True;
+        std::vector<Fn> terms;
         for (uint32_t level = 0; level < variables_.size(); ++level) {
             const auto v = variables_[level];
             if (!isState(v) || isInput(v.leaf))
@@ -1449,8 +1472,13 @@ private:
                     View view{v.leaf, clockOf(v.leaf)};
                     begin = bdd_->ite(valueOf(control, view), Fn(held), begin);
                 }
-            out = bdd_->both(out, bdd_->differ(own, begin) ^ 1);
+            terms.push_back(bdd_->differ(own, begin) ^ 1);
         }
+        // Build from the last level to share suffixes. Appending a known
+        // reset bit at the bottom would copy the entire prefix for each FF.
+        Fn out = True;
+        for (auto it = terms.rbegin(); it != terms.rend(); ++it)
+            out = bdd_->both(out, *it);
         return out;
     }
 
@@ -1488,26 +1516,31 @@ private:
     // clock edges, until one of them is a start state. With `must` they do so
     // whatever the hidden parts of the design hold.
     bool reach(Fn target, Fn from, bool must, std::vector<Fn>& rings, size_t limit = MaxRings) {
-        rings = {project(withoutLate(target, must), must)};
+        rings = {bdd_->both(delay_domain_, project(withoutLate(target, must), must))};
         std::vector<std::vector<std::vector<bool>>> gone;
         for (const auto& step : steps_)
             gone.push_back(droppable(step, must));
+        // A long delay creates many small batches of temporary nodes. Bound
+        // their cumulative growth even if no single edge reaches the limit.
+        size_t checkpoint = bdd_->size(), first = rings.size();
         while (bdd_->both(rings.back(), from) == False) {
             if (rings.size() >= limit) {
                 if (limit == MaxRings)
                     throw GiveUp{"A transfer takes too many clock edges to search."};
                 return false;
             }
-            const auto size = bdd_->size();
             Fn next = False;
             for (size_t c = 0; c < steps_.size(); ++c)
                 next = bdd_->either(next, withoutLate(bdd_->before(rings.back(), steps_[c], gone[c], must), must));
-            next = bdd_->either(rings.back(), project(next, must));
-            if (bdd_->size() > size + MaxGarbage)
-                next = bdd_->rewind(size, next);
+            next = bdd_->either(rings.back(), bdd_->both(delay_domain_, project(next, must)));
             if (next == rings.back())
                 return false;
             rings.push_back(next);
+            if (bdd_->size() > checkpoint + MaxGarbage) {
+                bdd_->rewind(checkpoint, std::span(rings).subspan(first));
+                checkpoint = bdd_->size();
+                first = rings.size();
+            }
         }
         return true;
     }
@@ -1652,15 +1685,206 @@ private:
         tracked_set_ = {registers.begin(), registers.end()};
     }
 
+    // Use the partial model to avoid expanding unrelated control logic.
+    bool hasCopies() {
+        if (clocks_.size() != 2)
+            return false;
+        size_t copies = 0;
+        for (const auto& step : steps_)
+            for (uint32_t i = 0; i < step.size(); ++i) {
+                if (variables_[i].kind != Kind::State)
+                    continue;
+                const auto j = bdd_->level(step[i]);
+                if (j != i && j < variables_.size() && variables_[j].kind == Kind::State &&
+                    step[i] == bdd_->variable(j) && ++copies >= MinDelay - 2)
+                    return true;
+            }
+        return false;
+    }
+
+    // A long synchronizer can require a separate refinement for every copy.
+    // Gather its control cone once. This only proposes registers: the actual
+    // clock step functions must establish that a delay is admissible.
+    Word delayCone() {
+        if (tracked_.size() > MaxDelayCone)
+            return {};
+        Word bits = tracked_;
+        std::unordered_set<Bit> seen(tracked_set_);
+        for (size_t i = 0; i < bits.size(); ++i) {
+            const Bit bit = bits[i];
+            if (!canTrack(bit))
+                return {};
+            for (const Bit x : inputsOf(bit)) {
+                const auto& reads = leavesOf(x);
+                if (reads.size() > MaxTracked)
+                    return {};
+                for (const Bit from : reads)
+                    if (isRegister(from) && seen.insert(from).second) {
+                        if (bits.size() == MaxDelayCone)
+                            return {};
+                        bits.push_back(from);
+                    }
+            }
+        }
+        return bits;
+    }
+
+    // The graph and register levels stay intact. A delay borrows the low
+    // interior levels for a counter only during symbolic reachability.
+    struct Delay {
+        std::vector<uint32_t> levels;
+        Fn idle;
+
+        size_t interior() const { return levels.size() - 2; }
+        size_t width() const { return std::bit_width(interior()); }
+
+        // Convert a concrete trace state to the search coordinates. Reject
+        // a witness that cannot replay the single transition in order.
+        void pack(std::vector<Fn>& state) const {
+            const Fn head = state[levels.front()], tail = state[levels.back()];
+            size_t k = 0;
+            while (k < interior() && state[levels[k + 1]] != tail) {
+                if (state[levels[k + 1]] != head)
+                    throw GiveUp{NoTrace};
+                ++k;
+            }
+            for (size_t i = k + 1; i <= interior(); ++i)
+                if (state[levels[i]] != tail)
+                    throw GiveUp{NoTrace};
+            for (size_t i = 0; i < interior(); ++i)
+                state[levels[i + 1]] = idle ^ Fn(i < width() && ((k >> i) & 1));
+        }
+    };
+
+    // Track the position of one change along a delay line. With m interior
+    // stages the first k hold the head value and the remaining m-k the tail
+    // value. A new transition before the previous one arrives would invalidate
+    // this encoding. Its reachability is checked before using the result.
+    Fn encodeDelay(const Delay& delay, size_t clock) {
+        const auto& [line, idle] = delay;
+        const Fn head = bdd_->variable(line.front()), tail = bdd_->variable(line.back());
+        const Fn moving = bdd_->differ(head, tail);
+        auto& step = steps_[clock];
+        Fn last = True, carry = True;
+        for (size_t i = 0; i < delay.width(); ++i) {
+            const auto level = line[i + 1];
+            const Fn bit = bdd_->variable(level) ^ idle;
+            const bool expected = (delay.interior() >> i) & 1;
+            last = bdd_->both(last, expected ? bit : bit ^ 1);
+            step[level] = bdd_->differ(bit, carry);
+            carry = bdd_->both(carry, bit);
+        }
+        const Fn busy = bdd_->both(moving, last ^ 1);
+        for (size_t i = 1; i <= delay.interior(); ++i) {
+            const auto level = line[i];
+            step[level] = i <= delay.width() ? bdd_->both(busy, step[level]) ^ idle : idle;
+        }
+        step[line.back()] = bdd_->ite(last, head, tail);
+        return bdd_->both(busy, bdd_->differ(step[line.front()], head));
+    }
+
+    // Only private, unconditional copies may become counter bits. Keep the
+    // first sampler, the output, and any taps visible to the rest of the graph.
+    bool compressDelays(Fn from, std::vector<Delay>& delays) {
+        if (clocks_.size() != 2)
+            return false;
+        const auto n = uint32_t(variables_.size());
+        std::vector<uint32_t> successor(n, n);
+        std::vector<bool> used(n);
+        auto observe = [&](Fn f) {
+            for (const auto x : bdd_->support(f))
+                used[x] = true;
+        };
+        for (const auto& capture : captures_) {
+            observe(capture.load);
+            observe(capture.when);
+        }
+        observe(may_);
+        observe(must_);
+        std::vector<std::pair<uint32_t, size_t>> heads;
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto v = variables_[i];
+            if (!isState(v))
+                continue;
+            if (v.kind == Kind::State && (contains(payload_, v.leaf) || contains(capture_, v.leaf)))
+                used[i] = true;
+            for (size_t c = 0; c < clocks_.size(); ++c) {
+                const Fn next = steps_[c][i];
+                if (next == bdd_->variable(i))
+                    continue;
+                if (v.kind == Kind::State && isRegister(v.leaf) && clockOf(v.leaf) == clocks_[c] &&
+                    steps_[1 - c][i] == bdd_->variable(i) && startOf(v.leaf) && !hasLiveControl(v.leaf) &&
+                    model_.clocking(v.leaf).gate == BitGraph::True && model_.clocking(v.leaf).latches.empty()) {
+                    const auto j = bdd_->level(next);
+                    if (j < n && next == bdd_->variable(j) && variables_[j].kind == Kind::State) {
+                        const Bit prev = variables_[j].leaf;
+                        if (isRegister(prev) && model_.clocking(prev).edge == model_.clocking(v.leaf).edge &&
+                            startOf(prev) == startOf(v.leaf)) {
+                            if (successor[j] != n)
+                                used[j] = true;
+                            successor[j] = i;
+                            continue;
+                        }
+                    }
+                    for (const auto j : bdd_->support(next))
+                        if (variables_[j].kind == Kind::Choice && variables_[j].by == v.leaf) {
+                            heads.emplace_back(i, c);
+                            break;
+                        }
+                }
+                observe(next);
+            }
+        }
+        size_t saved = 0;
+        Fn overlap = False;
+        for (const auto& [head, clock] : heads) {
+            std::vector<uint32_t> line{head};
+            while (successor[line.back()] != n && (line.size() == 1 || !used[line.back()]))
+                line.push_back(successor[line.back()]);
+            if (line.size() < MinDelay)
+                continue;
+            const auto& delay = delays.emplace_back(Delay{std::move(line), Fn(*startOf(variables_[head].leaf))});
+            saved += delay.interior() - delay.width();
+            overlap = bdd_->either(overlap, encodeDelay(delay, clock));
+        }
+        if (!saved || tracked_.size() > MaxTracked + saved)
+            return false;
+        std::vector<Fn> rings;
+        if (reach(overlap, from, false, rings))
+            return false;
+        // No start can reach any predecessor of overlap. Its complement
+        // is closed under every step, including every choice of a sampler.
+        delay_domain_ = rings.back() ^ 1;
+        return true;
+    }
+
     Outcome solve(const Word& payload, bool used) {
         payload_ = payload;
         in_time_ = false;
         bool zero = false;
         std::vector<Fn> rings, real;
+        bool expanded = false;
         while (true) { // until a verdict, or MaxTracked
             build();
             if (std::exchange(again_, false))
                 continue;
+            if (!expanded && allow_delay_ && !nested_ && tracked_.size() >= MinDelay && (tried_delay_ || hasCopies())) {
+                tried_delay_ = true;
+                auto cone = delayCone();
+                if (cone.empty())
+                    throw GiveUp{TooManyStates, true};
+                trackOnly(cone);
+                expanded = true;
+                continue;
+            }
+            // Revalidate on every rebuild, including subsequent parts of a bus.
+            std::vector<Delay> delays;
+            std::vector<std::vector<Fn>> exactSteps;
+            if (expanded) {
+                exactSteps = steps_;
+                if (!compressDelays(start(false), delays))
+                    throw GiveUp{"The synchronizer cannot be represented by a single delay.", true};
+            }
             if (may_capture_ == True) {
                 if (hidden_ && must_capture_ != True)
                     throw GiveUp{nameOf(captured_) + " reads the payload through " + partName(hidden_) + ".", true};
@@ -1712,7 +1936,9 @@ private:
                     noteAssumptions();
                     kept_.clear(); // the trace has a value for each
                     const auto left = effort_;
-                    writeTrace(real, known);
+                    if (!delays.empty())
+                        steps_.swap(exactSteps);
+                    writeTrace(real, known, delays, delays.empty() ? steps_ : exactSteps);
                     noteStarts();
                     effort_ = left; // what follows does not depend on the length of the trace
                     if (!doubt_.empty() && !std::exchange(in_time_, true))
@@ -2178,7 +2404,8 @@ private:
 
     // Follows the registers that the search left out as well, so that the RTL can repeat the
     // trace from its start values: in each step an input is 0 unless the step lists it.
-    void writeTrace(const std::vector<Fn>& rings, Fn from) {
+    void writeTrace(const std::vector<Fn>& rings, Fn from, const std::vector<Delay>& delays,
+                    const std::vector<std::vector<Fn>>& searchSteps) {
         trace_.clear();
         doubt_.clear();
         ticks_.clear();
@@ -2264,12 +2491,19 @@ private:
             return true;
         };
         for (size_t k = rings.size() - 1;; --k) {
-            while (k > 0 && bdd_->compose(rings[k - 1], state) == True)
+            std::vector<Fn> packed;
+            if (!delays.empty()) {
+                packed = state;
+                for (const auto& delay : delays)
+                    delay.pack(packed);
+            }
+            const auto& current = delays.empty() ? state : packed;
+            while (k > 0 && bdd_->compose(rings[k - 1], current) == True)
                 --k;
             if (k == 0)
                 break;
             size_t c = 0;
-            while (!pick(stepInto(rings[k - 1], state, steps_[c])))
+            while (!pick(stepInto(rings[k - 1], current, searchSteps[c])))
                 if (++c == steps_.size())
                     throw GiveUp{NoTrace};
             findMissed(steps_[c], others, state, picked);
@@ -2898,6 +3132,7 @@ private:
     std::set<Bit> others_read_;         // by the capture of the query, of other clocks
     std::set<Bit> early_;               // read by it as well, after fewer stages than required
     std::map<Bit, std::string> unsafe_; // why a flop that copies another clock is no synchronizer
+    bool allow_delay_ = true, tried_delay_ = false;
     bool nested_ = false;               // deciding one of the others
     bool in_time_ = false;              // looking for a trace that does not need a late change to be missed
 
@@ -2945,6 +3180,7 @@ private:
     };
     std::vector<Capture> captures_;
     Fn may_capture_ = False, must_capture_ = False, may_ = False, must_ = False;
+    Fn delay_domain_ = True;
 
     // What the result is worded with.
     Bit captured_ = 0, hidden_ = 0;
@@ -2975,7 +3211,7 @@ private:
 } // namespace
 
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
-    return Search(model, query, inputs).run();
+    return Search::check(model, query, inputs);
 }
 
 } // namespace sv_cdccheck

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -140,11 +141,11 @@ public:
         return out;
     }
 
-    /// Drops the nodes made since there were `size` of them, except the ones that
-    /// `keep` needs, and returns `keep`. Intermediate results outnumber the rest.
-    Fn rewind(size_t size, Fn keep) {
+    /// Drop temporary nodes since the checkpoint. Remap all roots that
+    /// survived the batch, as the trace can revisit any earlier edge.
+    void rewind(size_t size, std::span<Fn> keep) {
         std::map<uint32_t, Node> kept; // in order of creation: operands first
-        std::vector<Fn> stack{keep};
+        std::vector<Fn> stack(keep.begin(), keep.end());
         while (!stack.empty()) {
             const auto n = stack.back() >> 1;
             stack.pop_back();
@@ -159,7 +160,8 @@ public:
         auto map = [&](Fn f) { return f >> 1 < size ? f : moved.at(f >> 1) ^ (f & 1); };
         for (const auto& [n, node] : kept)
             moved.emplace(n, make(node.level, map(node.low), map(node.high)));
-        return map(keep);
+        for (Fn& root : keep)
+            root = map(root);
     }
 
 private:

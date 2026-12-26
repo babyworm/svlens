@@ -17,8 +17,7 @@ def tops(kind):
 
 
 class PayloadHold(unittest.TestCase):
-    def payload(self, top, *args, rtl=RTL, **files):
-        """The exit code and the rows from the payload of a design to its receiver."""
+    def crossings(self, top, *args, rtl=RTL, **files):
         with tempfile.TemporaryDirectory() as tmp:
             for name, text in files.items():
                 Path(tmp, name).write_text(text)
@@ -27,7 +26,12 @@ class PayloadHold(unittest.TestCase):
                                   cwd=tmp, text=True, capture_output=True)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
-        rows = [c for c in report["crossings"] if re.search(r"\.data_b(\[0\])?$", c["dest"]) and
+        return proc.returncode, report["crossings"]
+
+    def payload(self, top, *args, **kwargs):
+        """The exit code and the rows from the payload of a design to its receiver."""
+        code, crossings = self.crossings(top, *args, **kwargs)
+        rows = [c for c in crossings if re.search(r"\.data_b(\[0\])?$", c["dest"]) and
                 re.search(r"\.(data_a|data_h|held_a)[^.]*$", c["source"]) and c["rule"] != "Ac_cdc12"]
         self.assertTrue(rows)
         for row in rows:
@@ -47,7 +51,7 @@ class PayloadHold(unittest.TestCase):
             else:
                 self.assertIn(kind, (clean, unclaimed))
             self.assertEqual(bool(hold["trace"]), hold["status"] == "violated")
-        return proc.returncode, rows
+        return code, rows
 
     @staticmethod
     def task_capture(guard, task, call, width=8):
@@ -631,6 +635,72 @@ endmodule
                         f"create_clock -name clk_b -period {receiver} [get_ports clk_b]\n"
                         "set_clock_groups -asynchronous -group clk_a -group clk_b\n")
                 self.assertEqual((row["category"], row["rule"]), (category, "Ac_cdc15"))
+
+    @staticmethod
+    def handshake(n, m):
+        def chain(prefix, count, source):
+            names = [f"{prefix}{i + 1}" for i in range(count)]
+            copies = " ".join(f"{dst} <= {src};" for dst, src in zip(names, [source, *names[:-1]]))
+            return "logic " + ", ".join(names) + ";", " ".join(f"{x} <= 0;" for x in names), copies
+
+        a, clear_a, copy_a = chain("a", m, "ack")
+        b, clear_b, copy_b = chain("b", n, "req")
+        return f"""
+module transfer(input logic clk_a, clk_b, rst_n, send, d, output logic data_b);
+    logic req, ack, data_a;
+    {a}
+    {b}
+    wire ready = req == a{m};
+    always_ff @(posedge clk_a)
+        if (!rst_n) begin req <= 0; data_a <= 0; {clear_a} end
+        else begin
+            {copy_a}
+            if (send && ready) req <= ~req;
+            if (ready && send) data_a <= d;
+        end
+    always_ff @(posedge clk_b)
+        if (!rst_n) begin ack <= 0; data_b <= 0; {clear_b} end
+        else begin
+            {copy_b}
+            ack <= b{n};
+            if (b{n} != ack) data_b <= data_a;
+        end
+endmodule
+"""
+
+    def test_synchronizer_delay_retains_the_actual_capture_edge(self):
+        for n, m in ((93, 2), (128, 2), (37, 37), (128, 128), (256, 256)):
+            design = self.handshake(n, m)
+            early = design.replace("ready && send", "send")
+            cases = {"held": (design, "proven"), "overwrite": (early, "violated")}
+            if n == 37:
+                # Two requests in flight invalidate a single delay counter.
+                cases["overlap"] = (design.replace("send && ready", "send"), "violated")
+                cases["mixed_reset"] = (design.replace("b17 <= 0;", "b17 <= 1;"), "violated")
+            if (n, m) == (128, 2):
+                cases["tap"] = (design.replace("ack <= b128;", "ack <= b64;"), "violated")
+                cases["idle_high"] = (early.replace("<= 0;", "<= 1;"), "violated")
+            if m == 128:
+                bus = design.replace("send, d, output logic", "send, input logic [3:0] d, output logic [3:0]")
+                cases["bus"] = (bus.replace("ack, data_a;", "ack; logic [3:0] data_a;"), "proven")
+            for case, (rtl, expected) in cases.items():
+                with self.subTest(n=n, m=m, case=case), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "delay.sv")
+                    path.write_text(rtl)
+                    _, rows = self.crossings("transfer", "--strict", rtl=[path])
+                    by_dest = {row["dest"]: row for row in rows}
+                    check = by_dest["transfer.data_b"]["hold_check"]
+                    self.assertEqual(check["status"], expected, check["reason"])
+                    if case in ("held", "overwrite", "bus"):
+                        self.assertEqual(by_dest["transfer.b1"]["sync_stages"], n)
+                        self.assertEqual(by_dest["transfer.a1"]["sync_stages"], m)
+                    if case in ("overwrite", "idle_high"):
+                        trace = check["trace"]
+                        self.assertEqual(len(trace), n + 3)
+                        change = "1->0" if case == "idle_high" else "0->1"
+                        for i in range(1, n + 1):
+                            self.assertIn(f"b{i} {change}", trace[i])
+                        self.assertIn("data_b captures data_a", trace[-1])
 
     def test_same_capture_distinct_payloads(self):
         drivers = """

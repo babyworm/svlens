@@ -60,3 +60,30 @@ asynchronous reset between observations are outside the experiment.
 
 See labels.csv, bank*_phase*.log and the WaveJSON models in the output
 directory. The generated full-chip netlist is local evidence.
+
+## Read FIFO storage
+
+The same phase decision gates two further 128-bit receiver groups in
+flash_phy_rd.sv lines 465–496. Run the checks separately to preserve
+both sets of labels.
+
+```sh
+python3 -B bench/opentitan/hold_flash/flash.py --fifo build/earlgrey-flash-fifo
+python3 -B bench/opentitan/hold_flash/test_fifo.py
+```
+
+For each bank the extractor checks the two unreset 64-bit DFFs that
+drive storage at prim_fifo_sync.sv lines 141–147. It verifies their
+clock and checks the write pointer and request against the local
+counter clock and reset. Each storage bit starts at an arbitrary value
+shared between the two observations. No assumption that reset clears
+the FIFO words enters the proof.
+
+[The FIFO miter](fifo_miter.sv) compares both words together against
+the original bank and the [reduced receiver](fifo.sv). The two phases
+again exclude a single-edge dependence. For each word independently,
+the early control must allow all 64 bits of that word to differ while
+the other word agrees. In the active phase there must also be a real
+load changing all bits of just that word. The full FIFO pointer logic
+remains in the bank. These checks do not establish that any of the
+selected pointer states or input sequences occur during normal use.

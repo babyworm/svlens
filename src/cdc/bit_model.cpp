@@ -2088,27 +2088,40 @@ struct BitModel::Impl {
     }
 
     Word binary(const BinaryExpression& e, const Env* env) {
-        // A flat sequence like a - b + c nests down the left side of the AST.
-        // Keep the original nesting budget and fold each intermediate value in order.
-        slang::SmallVector<const BinaryExpression*, 8> chain;
-        const auto* left = &e.left();
-        while (const auto* op = left->as_if<BinaryExpression>()) {
-            if (nesting + int(chain.size()) >= 4 * MaxNesting || !fits(flatWidth(*op->type)))
-                break;
-            chain.push_back(op);
-            left = &op->left();
+        // Both operands can contain deep trees. An empty word is a valid
+        // evaluation result, so track whether the left operand ran separately.
+        struct Frame {
+            const BinaryExpression* op;
+            std::optional<Word> left;
+        };
+        slang::SmallVector<Frame, 4> stack;
+        stack.push_back({&e, std::nullopt});
+        for (;;) {
+            const auto& parent = stack.back();
+            const auto& operand = parent.left ? parent.op->right() : parent.op->left();
+            const auto* child = operand.as_if<BinaryExpression>();
+            // eval already charged the root. Hand width and depth failures
+            // back to eval so they produce exactly the usual fallback.
+            if (child && nesting + int(stack.size()) <= 4 * MaxNesting && fits(flatWidth(*child->type))) {
+                stack.push_back({child, std::nullopt});
+                continue;
+            }
+            Word value;
+            {
+                const Nested levels(nesting, int(stack.size()) - 1);
+                value = eval(operand, env);
+            }
+            while (stack.back().left) {
+                const Nested levels(nesting, int(stack.size()) - 1);
+                const auto& op = *stack.back().op;
+                value = applyBinary(op, env, *stack.back().left, value);
+                if (stack.size() == 1)
+                    return value;
+                value = finishEval(op, env, flatWidth(*op.type), std::move(value));
+                stack.pop_back();
+            }
+            stack.back().left = std::move(value);
         }
-        Word a;
-        {
-            const Nested levels(nesting, int(chain.size()));
-            a = eval(*left, env);
-        }
-        for (; !chain.empty(); chain.pop_back()) {
-            const Nested levels(nesting, int(chain.size()));
-            const auto& op = *chain.back();
-            a = finishEval(op, env, flatWidth(*op.type), applyBinary(op, env, a, eval(op.right(), env)));
-        }
-        return applyBinary(e, env, a, eval(e.right(), env));
     }
 
     Word applyBinary(const BinaryExpression& e, const Env* env, const Word& a, const Word& b) {

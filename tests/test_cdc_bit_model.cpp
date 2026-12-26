@@ -1366,14 +1366,9 @@ TEST_CASE("BitModel: long chains of signals", "[cdc][bit_model]") {
     CHECK(valuesOf(model.graph, leaves)[q[0] >> 1] == char(parity ^ bool(q[0] & 1)));
 }
 
-TEST_CASE("BitModel: long mixed arithmetic keeps left-to-right evaluation", "[cdc][bit_model][deep_binary]") {
-    constexpr unsigned groups = 801;
-    std::string code = "module top(input logic [3:0] a, b, output wire [3:0] q); assign q = a";
-    for (unsigned i = 0; i < groups; ++i)
-        code += " - b + b - b";
-    const Design design(code + "; endmodule");
+static void checkArithmeticChain(const Design& design, std::string_view output, const auto& reference) {
     BitModel model(*design.result.compilation);
-    const auto q = model.value(design["q"]);
+    const auto q = model.value(design[output]);
     REQUIRE(q.size() == 4);
     const auto& a = design["a"];
     const auto& b = design["b"];
@@ -1385,10 +1380,39 @@ TEST_CASE("BitModel: long mixed arithmetic keeps left-to-right evaluation", "[cd
             leaves[{&b, i}] = (pair >> (i + 4)) & 1;
         }
         const auto values = valuesOf(model.graph, leaves);
-        const unsigned expected = (pair & 15) - groups * (pair >> 4);
+        const unsigned expected = reference(pair & 15, pair >> 4);
         for (unsigned i = 0; i < 4; ++i)
             CHECK((values[q[i] >> 1] ^ (q[i] & 1)) == ((expected >> i) & 1));
     }
+}
+
+TEST_CASE("BitModel: long mixed arithmetic keeps left-to-right evaluation", "[cdc][bit_model][deep_binary]") {
+    constexpr unsigned groups = 801;
+    std::string code = "module top(input logic [3:0] a, b, output wire [3:0] q); assign q = a";
+    for (unsigned i = 0; i < groups; ++i)
+        code += " - b + b - b";
+    const Design design(code + "; endmodule");
+    checkArithmeticChain(design, "q", [](unsigned a, unsigned b) { return a - groups * b; });
+}
+
+TEST_CASE("BitModel: right-nested subtraction keeps its operand order across wires", "[cdc][bit_model][deep_right]") {
+    constexpr int stages = 13, terms = 161;
+    std::ostringstream code;
+    code << "module top(input logic [3:0] a, b); wire [3:0] v0 = a;\n";
+    for (int stage = 1; stage <= stages; ++stage) {
+        code << "wire [3:0] v" << stage << " = ";
+        for (int i = 0; i < terms; ++i)
+            code << (i % 2 ? "a + (" : "b - (");
+        code << "v" << stage - 1 << std::string(terms, ')') << ";\n";
+    }
+    const Design design(code.str() + "endmodule");
+    checkArithmeticChain(design, "v" + std::to_string(stages), [](unsigned a, unsigned b) {
+        unsigned expected = a;
+        for (int stage = 0; stage < stages; ++stage)
+            for (int i = terms - 1; i >= 0; --i)
+                expected = i % 2 ? a + expected : b - expected;
+        return expected;
+    });
 }
 
 TEST_CASE("BitModel: deep and large logic", "[cdc][bit_model]") {

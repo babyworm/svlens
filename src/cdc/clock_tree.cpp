@@ -335,7 +335,7 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
 }
 
 std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
-    std::vector<SdcDiagnostic> diagnostics;
+    auto diagnostics = case_diagnostics_;
     if (!sdc_)
         return diagnostics;
 
@@ -1560,8 +1560,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
 
     // Expand only packed lanes that feed event controls. Keep these edges
     // separate from whole-signal aliases used by reset analysis.
-    const auto clockDrivers =
-        clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents);
+    case_diagnostics_.clear();
+    const auto clockDrivers = clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks,
+                                                         plainEvents, sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
     for (const auto& [output, input] : clockDrivers.direct) {
         if (auto parent = branches.parents.find(output); parent != branches.parents.end()) {
             if (parent->second.origin == input)

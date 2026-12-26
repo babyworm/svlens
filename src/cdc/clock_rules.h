@@ -1,6 +1,6 @@
 #pragma once
 
-#include "sv-cdccheck/types.h"
+#include "sv-cdccheck/sdc_parser.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -41,7 +41,8 @@ struct ClockAliases {
 ClockAliases clockAliases(slang::ast::Compilation& compilation, ClockDatabase& db,
                           const std::unordered_set<std::string>& safeMuxCells,
                           const std::unordered_set<std::string>& events,
-                          const std::unordered_set<std::string>& plainEvents);
+                          const std::unordered_set<std::string>& plainEvents, const SdcConstraints* sdc,
+                          std::vector<SdcDiagnostic>& diagnostics);
 std::string clockPath(const slang::ast::Expression& expr, const std::string& scope = {});
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope = {});
 std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr, const std::string& scope = {});

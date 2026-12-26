@@ -70,6 +70,7 @@ private:
     slang::ast::Compilation& compilation_;
     ClockDatabase& clock_db_;
     std::optional<SdcConstraints> sdc_;
+    std::vector<SdcDiagnostic> case_diagnostics_;
     std::unordered_set<std::string> safe_mux_cells_;
     size_t skipped_sdc_relationship_groups_ = 0;
 

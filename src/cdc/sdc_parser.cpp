@@ -89,6 +89,7 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     // Commands the CDC flow does not use are reported once per name, at the
     // first line where they appear, so a typo or a dropped constraint is visible.
     std::vector<std::pair<std::string, std::pair<size_t, size_t>>> unsupported;
+    bool invalidMode = false;
     for (const auto& [line, command] : splitCommands(content.str())) {
         auto tokens = tokenize(command);
         if (tokens.empty()) continue;
@@ -104,6 +105,17 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
             def.line = line;
             if (!def.name.empty())
                 result.generated_clocks.push_back(std::move(def));
+        } else if (tokens[0] == "set_case_analysis") {
+            const auto kind = tokens.size() == 3 ? selectorKind(tokens[2]) : "";
+            const auto target = kind.empty() ? "" : extractTarget(tokens[2]);
+            if ((kind == "ports" || kind == "pins") && literalClockName(target) &&
+                (tokens[1] == "0" || tokens[1] == "1"))
+                result.case_analysis.push_back({target, kind == "pins", tokens[1] == "1", line});
+            else {
+                invalidMode = true;
+                problems.emplace_back("set_case_analysis requires 0 or 1 and one literal get_ports or get_pins "
+                                      "target. Clock mode assumptions ignored.");
+            }
         } else if (tokens[0] == "set_clock_groups") {
             if (auto group = parseClockGroups(tokens))
                 result.clock_groups.push_back(*group);
@@ -132,6 +144,8 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
         for (auto& problem : problems)
             result.warnings.push_back({line, std::move(problem)});
     }
+    if (invalidMode)
+        result.case_analysis.clear();
     for (const auto& [name, where] : unsupported) {
         std::string message = "unsupported SDC command '" + name + "' ignored";
         if (where.second > 1)

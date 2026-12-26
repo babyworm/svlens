@@ -524,6 +524,61 @@ endmodule"""
                             self.assertEqual([c['dest'] for c in result['crossings']
                                               if c['rule'] == 'Ac_cdc05'], expected)
 
+    MODES = """module route(input wire a, b, mode, output wire y);
+  assign y = mode ? b : ~a;
+endmodule
+module top(input logic clk_a, clk_b, scan, d, input logic [1:0] bus, output logic q);
+  wire n;
+  route u(clk_a, clk_b, scan, n);
+  logic p;
+  always_ff @(posedge clk_a) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule"""
+
+    def test_sdc_fixed_mode_and_switching_mode(self):
+        for extended in (False, True):
+            free = self.run_case(self.MODES, '', extended=extended)
+            self.assertTrue(any(c['rule'] == 'Ac_cdc05' for c in free['crossings']))
+            self.assertNotIn('clock_case_analysis', free)
+            for target, path in (('get_ports scan', 'top.scan'), ('get_ports {top.scan}', 'top.scan'),
+                                 ('get_pins u/mode', 'top.u.mode'), ('get_pins top.u.mode', 'top.u.mode')):
+                for mode, expected in ((0, [('same_source', 'CAUTION')]), (1, [('asynchronous', 'VIOLATION')])):
+                    with self.subTest(target=target, mode=mode, extended=extended):
+                        text = f'set_case_analysis {mode} [{target}]'
+                        out = self.run_case(self.MODES, text, extended=extended)
+                        self.assertEqual(self.data(out), expected)
+                        self.assertFalse([r for r in out['crossings'] if r['rule'] == 'Ac_cdc05'])
+                        self.assertEqual(out['clock_case_analysis'], {path: mode})
+                        self.assertFalse([r for r in out['crossings'] if r['rule'].startswith('Setup_')])
+
+    def test_case_analysis_is_exact_and_fails_closed(self):
+        for text in ('X [get_ports scan]', '1 [get_ports sc*]', '0 [get_ports {scan d}]',
+                     '1 [get_ports bus]', '0 [get_ports q]', '0 [get_ports missing]',
+                     '1 [get_pins scan]', '0 [get_ports u/mode]', '0 [get_nets u/mode]',
+                     '1 [get_ports $mode]', '1 [get_ports scan] extra',
+                     '1 [get_ports scan]; set_case_analysis X [get_ports scan]',
+                     '1 [get_ports scan]; set_case_analysis 0 [get_ports top/scan]',
+                     '1 [get_ports scan]; set_case_analysis 0 [get_pins u/mode]'):
+            with self.subTest(text=text):
+                out = self.run_case(self.MODES, 'set_case_analysis ' + text)
+                self.assertNotIn('clock_case_analysis', out)
+                self.assertTrue(any(r['rule'].startswith('Setup_') and 'set_case_analysis' in r['rationale']
+                                    for r in out['crossings']))
+                self.assertTrue(any(r['rule'] == 'Ac_cdc05' for r in out['crossings']))
+
+    def test_case_analysis_preserves_rtl_tie_and_unrelated_crossing(self):
+        rtl = self.MODES.replace('clk_b, scan, n', "clk_b, 1'b1, n")
+        out = self.run_case(rtl, 'set_case_analysis 0 [get_pins u/mode]')
+        self.assertNotIn('clock_case_analysis', out)
+        self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+        self.assertTrue(any('conflict' in r['rationale'] for r in out['crossings']))
+        rtl = self.MODES.replace('~a;', 'a;').replace('output logic q', 'output logic q, r')
+        rtl = rtl.replace('q <= p;', 'q <= p; always_ff @(posedge clk_b) r <= p;')
+        out = self.run_case(rtl, 'set_case_analysis 0 [get_ports scan]', combined=True)
+        self.assertEqual([(r['dest'], r['category']) for r in out['crossings'] if r['rule'] == 'Ac_cdc01'],
+                         [('top.r', 'VIOLATION')])
+        self.assertEqual(out['clock_case_analysis'], {'top.scan': 0})
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

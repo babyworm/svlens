@@ -942,9 +942,20 @@ take precedence over related or exclusive pairs.
 **cdc-config** (`--cdc-config`): top-level `sync_cells` and
 `glitch_free_mux_cells` lists of module names. Any other key is an error.
 
+**Fixed clock modes**. Run each stable mode in its own SDC file. For example,
+`set_case_analysis 0 [get_ports scan_en]` fixes one top input while
+`set_case_analysis 1 [get_pins u_mux/sel_i]` fixes a single instance input.
+Only exact one-bit inputs and literal 0 or 1 are supported. An invalid target,
+a malformed command or a detected conflict discards the case assignments
+together and prints a warning. The JSON field `clock_case_analysis` and
+the Markdown report list accepted assumptions. A pin assumption applies
+locally. It does not constrain other loads of its parent wire. Run without
+these commands too, since a fixed mode cannot establish safe switching,
+reset behavior or payload stability.
+
 **SDC** (`--sdc`): `create_clock`, `create_generated_clock`,
-`set_clock_groups`, `set_false_path`, `set_max_delay` and
-`set_multicycle_path` are read; other
+`set_clock_groups`, `set_case_analysis`, `set_false_path`, `set_max_delay` and
+`set_multicycle_path` are read. Other
 commands are warned about once, with `file:line`. An unnamed `create_clock`
 takes its port or pin name. `;` separators, `;#` comments, a byte-order mark
 and backslash continuation are handled. `create_clock` and

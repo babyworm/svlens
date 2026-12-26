@@ -367,9 +367,10 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
 // The parser reports every command it reads: as a constraint, a skip count,
 // or a warning. Nothing at all means the file held no command.
 bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
-    return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() && sdc.false_paths.empty() &&
-           sdc.max_delays.empty() && sdc.multicycle_paths.empty() && sdc.warnings.empty() &&
-           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0 && sdc.skipped_multicycle_paths == 0;
+    return sdc.case_analysis.empty() && sdc.clocks.empty() && sdc.generated_clocks.empty() &&
+           sdc.clock_groups.empty() && sdc.false_paths.empty() && sdc.max_delays.empty() &&
+           sdc.multicycle_paths.empty() && sdc.warnings.empty() && sdc.skipped_clock_groups == 0 &&
+           sdc.skipped_max_delays == 0 && sdc.skipped_multicycle_paths == 0;
 }
 
 // Resolve exact name/edge pairs against this design. Ambiguous names never
@@ -651,10 +652,6 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         sdcMaxDelays = sdc.max_delays;
         sdcMulticyclePaths = sdc.multicycle_paths;
         clockAnalyzer.loadSdc(sdc);
-        unresolvedTargets = clockAnalyzer.checkSdcTargets();
-        for (const auto& warning : unresolvedTargets)
-            std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
-                      << "\n";
     }
 
     if (inputs.clockYaml) {
@@ -666,6 +663,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     }
 
     clockAnalyzer.analyze();
+    if (inputs.sdc) {
+        unresolvedTargets = clockAnalyzer.checkSdcTargets();
+        for (const auto& warning : unresolvedTargets)
+            std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
+                      << "\n";
+    }
     if (clockAnalyzer.skippedSdcRelationshipGroups())
         std::cerr << "svlens cdc: warning: skipped " << clockAnalyzer.skippedSdcRelationshipGroups()
                   << " SDC clock relationship group(s) with unresolved, ambiguous, or overlapping clocks\n";

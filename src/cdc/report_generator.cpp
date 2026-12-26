@@ -799,6 +799,14 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     out << "| INFO | " << result_.info_count() << " |\n";
     out << "| WAIVED | " << result_.waived_count() << " |\n\n";
 
+    if (!result_.clock_db.clock_case_analysis.empty()) {
+        out << "## Assumed clock mode\n\nThese input levels must remain stable during operation. "
+               "Switching between modes is unchecked.\n\n";
+        for (const auto& [name, high] : result_.clock_db.clock_case_analysis)
+            out << "- `" << name << " = " << int(high) << "`\n";
+        out << "\n";
+    }
+
     // Findings folded by source signal (see collectSourceGroups): the
     // table is a triage index, not a filter -- every crossing is still
     // listed under Crossings below. Omitted when nothing needs review.
@@ -1184,6 +1192,16 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "    \"info\": " << result_.info_count() << ",\n";
     out << "    \"waived\": " << result_.waived_count() << "\n";
     out << "  },\n";
+
+    if (!result_.clock_db.clock_case_analysis.empty()) {
+        out << "  \"clock_case_analysis\": {";
+        bool comma = false;
+        for (const auto& [name, high] : result_.clock_db.clock_case_analysis) {
+            out << (comma ? ", " : "") << "\"" << jsonEscape(name) << "\": " << int(high);
+            comma = true;
+        }
+        out << "},\n";
+    }
 
     const auto sourceGroups = collectSourceGroups(result_);
     out << "  \"source_groups\": [";

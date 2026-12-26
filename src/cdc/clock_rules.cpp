@@ -351,6 +351,77 @@ struct ClockRules {
                     write(clockPath(a->left()), a->right(), latch);
             });
         compilation.getRoot().visit(visitor);
+    }
+
+    void bindMode(ClockDatabase& clocks, const SdcConstraints& sdc, std::vector<SdcDiagnostic>& diagnostics) {
+        // A pin fixes just that input. In particular it must not fix sibling
+        // loads driven by the same wire, or match a port by its leaf alone.
+        const auto& tops = root.as<RootSymbol>().topInstances;
+        std::map<std::string, const SdcCaseAnalysis*> requested;
+        std::unordered_set<std::string> inputs;
+        for (const auto& c : sdc.case_analysis) {
+            auto name = c.target;
+            std::replace(name.begin(), name.end(), '/', '.');
+            if (tops.size() == 1) {
+                const auto prefix = std::string(tops.front()->name) + ".";
+                if (!name.starts_with(prefix))
+                    name = prefix + name;
+            }
+            auto [it, added] = requested.emplace(name, &c);
+            if (!added && (it->second->high != c.high || it->second->pin != c.pin))
+                diagnostics.push_back({c.line, "set_case_analysis conflict on " + name});
+        }
+        root.visit(makeVisitor([&](auto& self, const InstanceSymbol& inst) {
+            const auto path = inst.getHierarchicalPath() + ".";
+            auto it = requested.lower_bound(path);
+            if (it != requested.end() && it->first.starts_with(path)) {
+                for (const auto* member : inst.body.getPortList()) {
+                    const auto* port = member->as_if<PortSymbol>();
+                    if (!port || port->direction != ArgumentDirection::In || !port->internalSymbol ||
+                        port->getInternalExpr() || !port->getType().isIntegral() || port->getType().getBitWidth() != 1)
+                        continue;
+                    const auto name = path + std::string(port->name);
+                    const auto target = requested.find(name);
+                    if (target != requested.end() && target->second->pin != inst.isTopLevel() &&
+                        port->internalSymbol->getHierarchicalPath() == name)
+                        inputs.insert(name);
+                }
+            }
+            self.visitDefault(inst);
+        }));
+        for (const auto& [name, c] : requested) {
+            if (!inputs.contains(name))
+                diagnostics.push_back({c->line, "set_case_analysis target '" + c->target +
+                                                    "' must be an exact single-bit input " +
+                                                    (c->pin ? "pin" : "port")});
+            else
+                clocks.clock_case_analysis.emplace(name, c->high);
+        }
+        // Check the actual driving expression, including any constraint on
+        // an upstream input, before simplifying a single mux.
+        for (const auto& [name, c] : requested) {
+            const auto* d = driver(name);
+            if (!d || !d->value || d->latch)
+                continue;
+            auto actual = d->value;
+            if (d->select) {
+                const auto choose = level(*d->select);
+                if (!choose)
+                    continue;
+                actual = *choose ? d->value : d->alternate;
+            }
+            if (level(*actual) == !c->high)
+                diagnostics.push_back({c->line, "set_case_analysis conflicts with the driver of " + name});
+        }
+        if (!diagnostics.empty()) {
+            clocks.clock_case_analysis.clear();
+            for (auto& d : diagnostics)
+                d.message += ". Clock mode assumptions ignored.";
+        }
+        levels.clear();
+    }
+
+    void fold() {
         // A constant mode can reach a mux or gate through parent pins.
         // Resolve those only after the complete alias graph is available.
         for (auto& [name, d] : drivers) {
@@ -709,6 +780,8 @@ struct ClockRules {
             return {};
         }
         if (const auto name = clockPath(e); !name.empty()) {
+            if (auto it = db.clock_case_analysis.find(name); it != db.clock_case_analysis.end())
+                return it->second;
             const auto* d = driver(name);
             if (!d || d->latch || !d->value)
                 return {};
@@ -1054,10 +1127,16 @@ struct ClockRules {
 clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, ClockDatabase& db,
                                                       const std::unordered_set<std::string>& safeMuxCells,
                                                       const std::unordered_set<std::string>& events,
-                                                      const std::unordered_set<std::string>& plainEvents) {
+                                                      const std::unordered_set<std::string>& plainEvents,
+                                                      const SdcConstraints* sdc,
+                                                      std::vector<SdcDiagnostic>& diagnostics) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
     checks.collect(compilation);
+    db.clock_case_analysis.clear();
+    if (sdc && !sdc->case_analysis.empty())
+        checks.bindMode(db, *sdc, diagnostics);
+    checks.fold();
     ClockAliases aliases;
     for (const auto& name : checks.simplified) {
         const auto* driver = checks.driver(name);
@@ -1103,6 +1182,7 @@ void appendClockRules(Compilation& compilation, const ClockDatabase& db,
                       const std::unordered_set<std::string>& safeMuxCells, bool checkClockMux) {
     ClockRules checks{compilation, db, safeMuxCells, requiredStages, checkClockMux, reports};
     checks.collect(compilation);
+    checks.fold();
     for (const auto& f : nodes) {
         checks.flops[f->hier_path] = f.get();
         if (!f->declared_path.empty())

@@ -90,10 +90,18 @@ struct SgdcPath {
     bool required;
 };
 
+struct SdcCaseAnalysis {
+    std::string target;
+    bool pin;
+    bool high;
+    size_t line;
+};
+
 /// Complete SDC constraints relevant to CDC analysis
 struct SdcConstraints {
     std::string error;                   // non-empty when the file could not be read
     std::vector<SdcDiagnostic> warnings; // malformed supported commands, unsupported commands
+    std::vector<SdcCaseAnalysis> case_analysis;
     std::vector<SdcClockDef> clocks;
     std::vector<SdcGeneratedClockDef> generated_clocks;
     std::vector<SdcClockGroup> clock_groups;
@@ -110,7 +118,7 @@ struct SdcConstraints {
 
 /// SDC file parser — extracts clock/reset constraints for CDC analysis.
 /// Supports a static subset of SDC (Tcl): create_clock,
-/// create_generated_clock, set_clock_groups (literal or get_clocks groups and a
+/// create_generated_clock, scalar set_case_analysis, set_clock_groups (literal or get_clocks groups and a
 /// static -include_generated_clocks selector), set_false_path, and
 /// clock-to-clock set_max_delay, and clock-to-clock set_multicycle_path.
 /// Commands may be split with backslash

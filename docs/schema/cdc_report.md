@@ -1097,6 +1097,11 @@ What a verdict means:
   not `proven`. If only the capture reads such a value, the result can be
   `proven`, and `reason` names the value. An input pin that the capture reads
   without a synchronizer, or that opens its clock gate, is such a value.
+  When two or more registers directly sample an early stage on the same
+  clock edge, `reason` names up to four of them. For example, `ack_b` and
+  `r2` can sample `r1` in parallel and resolve differently even if only
+  `r2` enables the capture. This explains the open hold check without
+  adding a second finding for the fanout.
 - Asynchronous resets are active before the start and inactive after it. A pin
   is such a reset if it is named like one or if an SGDC file declares it, its
   field or its bit, or a net or child port that has its value or the inverse. The

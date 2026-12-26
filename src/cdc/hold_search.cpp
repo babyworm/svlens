@@ -3144,9 +3144,23 @@ private:
             if (readers.empty())
                 break;
             if (readers.size() > 1 || readers[0] == 0 || isForeign(stage, readers[0]) || controls(readers[0]) ||
-                gates(readers[0]) || !copies(dataOf(readers[0]), output))
-                return bitName(stage) + " is used after " + std::to_string(depth) + " synchronizer stage" +
-                       (depth > 1 ? "s" : "") + ", fewer than the required " + std::to_string(query_.sync_stages) + ".";
+                gates(readers[0]) || !copies(dataOf(readers[0]), output)) {
+                auto reason = bitName(stage) + " is used after " + std::to_string(depth) + " synchronizer stage" +
+                              (depth > 1 ? "s" : "") + ", fewer than the required " +
+                              std::to_string(query_.sync_stages) + ".";
+                // An early stage can feed parallel copies even when the
+                // payload capture itself uses only the second stage.
+                std::vector<std::string> samplers;
+                for (const Bit reader : readers)
+                    if (reader && loads_.at(reader) == output && clockOf(reader) == clockOf(stage))
+                        samplers.push_back(bitName(reader));
+                if (samplers.size() > 1) {
+                    std::ranges::sort(samplers);
+                    reason += " " + list(samplers, 4) + " sample " + bitName(stage) +
+                              " on the same clock edge and can resolve to different values.";
+                }
+                return reason;
+            }
             // The value can also settle in the stage itself, after the next one has read something else.
             const Fn keeps = reading(loads_.at(stage), output);
             if (clockOf(stage) == clockOf(readers[0])

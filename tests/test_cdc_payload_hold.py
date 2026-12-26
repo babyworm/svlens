@@ -384,6 +384,26 @@ endmodule
                 _, (row,) = self.payload(top)
                 self.assertEqual(row["hold_check"]["trace"], trace)
 
+    def test_early_fanout_names_both_samplers(self):
+        original = RTL[0].read_text()
+        for name in ("ack_b", "returned"):
+            with self.subTest(ack=name), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "fanout.sv")
+                text = original.replace("ack_b <= r2;", "ack_b <= r1;", 1).replace("ack_b", name)
+                rtl.write_text(text)
+                code, crossings = self.crossings("held_4phase", "--strict", rtl=[rtl])
+                self.assertGreater(code, 0)
+                self.assertEqual(sum(c["rule"] == "Ac_cdc05" for c in crossings), 1)
+                hold, = (c["hold_check"] for c in crossings if c["dest"].endswith(".data_b") and "hold_check" in c)
+                self.assertEqual(hold["status"], "unproven")
+                self.assertEqual(hold["trace"], [])
+                self.assertIn("r1 is used after 1 synchronizer stage", hold["reason"])
+                copies = " and ".join(sorted([name, "r2"]))
+                self.assertIn(f"{copies} sample r1 on the same clock edge", hold["reason"])
+
+        _, (row,) = self.payload("open_one_stage")
+        self.assertNotIn("on the same clock edge", row["hold_check"]["reason"])
+
     def test_undecided_payload_is_not_clean(self):
         reasons = {
             "open_one_stage": "fewer than the required 2",

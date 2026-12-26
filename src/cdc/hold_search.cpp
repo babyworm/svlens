@@ -32,6 +32,8 @@ constexpr size_t MaxTracked = 96;                // register bits after encoding
 constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
 constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
 constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
+constexpr size_t MaxResetProbe = size_t(1) << 14; // steps for a local reset check before ordinary settlement
+constexpr size_t MaxProbeFlops = 32;              // two bits per flop in a 64-bit mask
 constexpr size_t MaxStages = 1000;               // flops from an input to a register that only follows it
 constexpr size_t MaxGateNodes = size_t(1) << 12; // of the decision diagram of a clock or what opens its gate
 constexpr size_t MaxGateReads = 32;              // signals that decide when a clock runs or its gate opens
@@ -332,7 +334,7 @@ private:
     bool canTrack(Bit leaf) { return !problemOf(leaf); }
 
     // The nodes a function is built from, operands first. `place_` then has the position of each.
-    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots) {
+    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots, Effort& work) {
         place_.clear();
         cone_.clear();
         auto add = [&](Bit bit) {
@@ -341,19 +343,20 @@ private:
         };
         for (const Bit x : roots)
             add(x);
-        for (size_t i = 0; i < cone_.size() && cone_.size() <= effort_.left; ++i) {
+        for (size_t i = 0; i < cone_.size() && cone_.size() <= work.left; ++i) {
             const auto& n = g_.node(cone_[i] << 1);
             if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
                 continue;
             for (const Bit x : {n.a, n.b, n.c})
                 add(x);
         }
-        effort_.spend(cone_.size());
+        work.spend(cone_.size());
         std::ranges::sort(cone_);
         for (uint32_t i = 0; i < cone_.size(); ++i)
             place_.at(cone_[i]) = i;
         return cone_;
     }
+    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots) { return coneOf(roots, effort_); }
     const std::vector<uint32_t>& coneOf(Bit root) { return coneOf({&root, 1}); }
 
     const Word& leavesOf(Bit root) {
@@ -584,10 +587,111 @@ private:
         return isInput(edge) ? !held.contains(edge >> 1) : out.sure.contains({edge, BitGraph::True});
     }
 
+    // A clock mux can pull a large unrelated cone into settle(). Try to
+    // rule out a reset candidate even assuming all clocks run and
+    // registers outside a small slice can settle to either value.
+    bool maySettle(const Word& open, size_t roots, const Held& held, const Settled& out, Effort& work) {
+        // Two lanes per register let us try both values of its own Q
+        // in one pass over the shared logic. Other lanes see only the
+        // constants this register could already have loaded.
+        using Mask = uint64_t;
+        constexpr Mask All = ~Mask(0);
+        struct Possible {
+            Mask zero = 0, one = 0;
+        };
+        std::map<Bit, Possible> local;
+        Word flops, next;
+        size_t required = 0;
+        for (size_t i = 0; i < open.size() && flops.size() < MaxProbeFlops; ++i) {
+            const Bit x = open[i];
+            if (!out.seen.at(x) || out.known.contains(x) || local.contains(x) ||
+                model_.clocking(x).gate != BitGraph::True)
+                continue;
+            if (i < roots)
+                ++required;
+            const size_t shift = 2 * flops.size();
+            local.emplace(x, Possible{Mask(1) << shift, Mask(2) << shift});
+            flops.push_back(x);
+            next.push_back(model_.ungated(x));
+        }
+        if (!required)
+            return true;
+
+        const auto& cone = coneOf(next, work);
+        std::vector<Possible> values(cone.size());
+        auto get = [&](Bit x) {
+            auto v = values[place_.at(x >> 1)];
+            if (x & 1)
+                std::swap(v.zero, v.one);
+            return v;
+        };
+        for (;;) {
+            work.spend(cone.size());
+            for (size_t i = 0; i < cone.size(); ++i) {
+                const Bit x = cone[i] << 1;
+                const auto& n = g_.node(x);
+                auto& v = values[i];
+                if (const auto it = held.find(cone[i]); it != held.end())
+                    v = it->second ? Possible{0, All} : Possible{All, 0};
+                else if (n.kind == BitGraph::Kind::Constant)
+                    v.zero = All;
+                else if (n.kind == BitGraph::Kind::Register) {
+                    const auto found = local.find(x);
+                    v = found == local.end() ? Possible{All, All} : found->second;
+                } else if (!BitGraph::isLeaf(n)) {
+                    const auto a = get(n.a), b = get(n.b);
+                    if (n.kind == BitGraph::Kind::And)
+                        v = {a.zero | b.zero, a.one & b.one};
+                    else if (n.kind == BitGraph::Kind::Xor)
+                        v = {(a.zero & b.zero) | (a.one & b.one), (a.zero & b.one) | (a.one & b.zero)};
+                    else {
+                        const auto c = get(n.c);
+                        auto mux = [&](Mask yes, Mask no) { return (a.one & yes) | (a.zero & no) | (yes & no); };
+                        v = {mux(b.zero, c.zero), mux(b.one, c.one)};
+                    }
+                }
+            }
+            // Each constant learned by settle() follows from earlier
+            // constants and must work for both initial values of Q.
+            bool changed = false, complete = true;
+            for (size_t i = 0; i < flops.size(); ++i) {
+                const Mask both = Mask(3) << (2 * i);
+                const auto v = get(next[i]);
+                auto& known = local.at(flops[i]);
+                auto learn = [&](Mask& seen, Mask possible) {
+                    if (seen != All && (possible & both) == both) {
+                        seen = All;
+                        changed = true;
+                    }
+                };
+                learn(known.zero, v.zero);
+                learn(known.one, v.one);
+                if (i < required && known.zero != All && known.one != All)
+                    complete = false;
+            }
+            if (complete || !changed)
+                return complete;
+        }
+    }
+
+    bool rulesOutReset(const Word& open, size_t roots, const Held& held, const Settled& out) {
+        const size_t budget = std::min(MaxResetProbe, effort_.left / 2);
+        Effort work{budget, false};
+        bool excluded = false;
+        try {
+            excluded = !maySettle(open, roots, held, out, work);
+        } catch (const GiveUp&) {
+            work.left = 0; // an incomplete pass cannot exclude a reset
+        }
+        effort_.spend(budget - work.left);
+        return excluded;
+    }
+
     // The values that registers come to while the nodes in `held` keep theirs, whatever they start with. A flop
     // without a reset settles through the few it reads. One behind a clock gate needs an edge that the gate
     // passes, or it has to hold the value already. Inputs can open a gate, but not while they stop its clock.
-    void settle(const std::vector<Bit>& roots, const Held& held, Settled& out) {
+    // With requireAll, only the caller's all-known test can use the partial result.
+    void settle(const std::vector<Bit>& roots, const Held& held, Settled& out, bool requireAll = false) {
         std::vector<Bit> open;
         std::set<std::pair<Bit, Bit>> unsure;
         auto isSure = [&](std::pair<Bit, Bit> x, auto&& check) {
@@ -629,7 +733,12 @@ private:
         };
         for (const Bit root : roots)
             visit(root, true);
+        const size_t initial = open.size();
+        bool generated = false;
         for (size_t i = 0; i < open.size(); ++i) {
+            if (i == initial && requireAll && generated && open.size() > initial + 1 &&
+                rulesOutReset(open, initial, held, out))
+                return;
             const Bit leaf = open[i];
             if (out.known.contains(leaf))
                 continue;
@@ -637,11 +746,21 @@ private:
                 out.known.emplace(leaf, *value);
                 continue;
             }
-            const Bit next = model_.ungated(leaf);
-            for (const Bit x : {next, model_.clocking(leaf).edge, model_.clocking(leaf).gate})
-                if (const auto reads = registersOf(x); reads.size() <= MaxResetReads)
+            const Bit next = model_.ungated(leaf), edge = model_.clocking(leaf).edge;
+            // Only try the local check for a register-driven clock and a
+            // data cone whose first layer can fit in the mask.
+            bool fits = false;
+            for (const Bit x : {next, edge, model_.clocking(leaf).gate})
+                if (const auto reads = registersOf(x); reads.size() <= MaxResetReads) {
+                    if (requireAll && i < initial) {
+                        if (x == next)
+                            fits = reads.size() <= MaxProbeFlops;
+                        if (x == edge && !reads.empty() && fits)
+                            generated = true;
+                    }
                     for (const Bit read : reads)
                         visit(read, x == next && out.seen.at(leaf));
+                }
         }
         for (size_t before = 0; before != out.known.size() + out.sure.size();) {
             before = out.known.size() + out.sure.size();
@@ -739,7 +858,7 @@ private:
                 registers.insert(registers.end(), word->begin(), word->end());
         auto settles = [&](const Held& nodes) {
             Settled values;
-            settle(registers, nodes, values);
+            settle(registers, nodes, values, true);
             return std::ranges::all_of(registers, [&](Bit r) { return values.known.contains(r); });
         };
         auto isInView = [&](Bit clock) {

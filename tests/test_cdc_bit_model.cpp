@@ -374,6 +374,55 @@ TEST_CASE("Payload hold: a partial clear cannot reset the whole transfer", "[cdc
     }
 }
 
+TEST_CASE("Payload hold: a scan mux can keep either clear from settling the data", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, aux, clear, scan, bypass, d, en, input logic [511:0] data);
+            logic payload, capture, state_q, parity, seeded, delayed, other, copy;
+            wire reset_n = scan ? bypass : clear;
+            logic mode;
+            always_ff @(posedge a) mode <= d;
+            wire selected = en ? aux : (mode ? ~a : a);
+            always_ff @(posedge a) begin
+                parity <= ^data;
+                delayed <= clear & d;
+                other <= clear & scan;
+                state_q <= parity ^ d;
+            end
+            always_ff @(posedge selected or negedge reset_n)
+                if (!reset_n) payload <= 0;
+                else payload <= state_q;
+            always_ff @(posedge b) capture <= payload;
+            always_ff @(posedge selected or negedge reset_n)
+                if (!reset_n) seeded <= 0;
+                else seeded <= en ? delayed : other;
+            always_ff @(posedge b) copy <= clear & seeded;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["capture"]);
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    // Even if parity settles, d stays free. Neither clear alone
+    // selects the reset arm, so expanding the parity tree cannot help.
+    query.effort = 512;
+    const auto result = searchHold(model, query, inputs);
+    CHECK(result.no_condition);
+    CHECK(result.check.reason.find("at every b edge") != std::string::npos);
+    CHECK_FALSE(result.check.step_limit);
+
+    // Low clear eventually makes both data arms zero. The unknown
+    // selectors cannot prevent the reset, so copy is unconditional in operation.
+    query.payload = model.value(design["seeded"]);
+    query.capture = model.value(design["copy"]);
+    const auto reset = searchHold(model, query, inputs);
+    CHECK(reset.no_condition);
+    CHECK(reset.check.reason.find("at every b edge") != std::string::npos);
+}
+
 TEST_CASE("Payload hold: only a control that blocks every data path can clear a crossing", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, send, d, x, y, output logic masked, live, swapped, remote, external_pin);

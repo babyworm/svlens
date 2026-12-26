@@ -1182,6 +1182,30 @@ endmodule"""
                 data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
                 self.assertEqual(data['dynamic_phase'].get('steady_edges'), expected)
 
+    def test_nominal_edges_compare_boolean_functions_not_only_graph_nodes(self):
+        rtl = """module top(input logic clk_a, a, b, c, d, output logic q);
+ wire launch = (a ^ b) ? ~clk_a : clk_a;
+ wire capture = EXPR ? ~clk_a : clk_a;
+ logic p;
+ always_ff @(posedge launch) p <= d;
+ always_ff @(EDGE capture) q <= p;
+endmodule"""
+        for expr, expected in (
+            ('((a & ~b) | (~a & b))', 'same_edge'),
+            ('((a & b) | (~a & ~b))', 'opposite_edge'),
+            ('(a ? !b : b)', 'same_edge'),
+            ('(a & b)', 'unresolved'),
+            ('(a ^ c)', 'unresolved'),
+        ):
+            for edge in ('posedge', 'negedge'):
+                with self.subTest(expr=expr, edge=edge):
+                    out = self.run_case(rtl.replace('EXPR', expr).replace('EDGE', edge), '')
+                    data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                    self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                    flip = {'same_edge': 'opposite_edge', 'opposite_edge': 'same_edge', 'unresolved': 'unresolved'}
+                    self.assertEqual(data['dynamic_phase']['steady_edges'],
+                                     expected if edge == 'posedge' else flip[expected])
+
     def test_phase_reconvergence_requires_a_common_root_on_every_arm(self):
         rtl = """module top(input logic clk_a, clk_b, s, t, en, d, output logic q);
  wire left = s ? ~clk_a : clk_a;

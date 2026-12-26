@@ -62,6 +62,8 @@ public:
     bool alwaysTrue(Bit bit) const;
     /// Independent leaves that can change this bit. No answer if the proof exceeds its budget.
     std::optional<Word> support(Bit bit) const;
+    /// Reuse a representative for equal or complementary functions when provable.
+    void mergeEquivalent(Word& roots) const;
 
     const Node& node(Bit x) const { return nodes_[x >> 1]; }
     const Leaf& leafOf(Bit x) const { return leaves_[node(x).a]; }

@@ -519,8 +519,10 @@ has the path of that port: `top.bus.tx.valid`.
   domain edges do not imply a fixed sampling edge at that root.
   `steady_edges` compares the nominal root edges while controls are
   stable and gates pass the clock. It accounts for falling-edge FFs
-  and inversions on both paths. Matching polarity expressions, up to
-  inversion, yield `same_edge` or `opposite_edge`. Otherwise the value
+  and inversions on both paths. A bounded Boolean comparison can match
+  equivalent or complementary controls written in different forms,
+  such as an XOR and a sum of products. A match yields `same_edge` or
+  `opposite_edge`. Otherwise the value
   is `unresolved`, which includes mode-dependent relationships.
   Optional `source_controls` and `dest_controls` list the bits that can
   change each clock's polarity in the selected mode. Each entry has a

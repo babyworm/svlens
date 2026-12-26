@@ -741,6 +741,27 @@ std::optional<Word> BitGraph::support(Bit bit) const {
     }
 }
 
+void BitGraph::mergeEquivalent(Word& roots) const {
+    if (roots.size() < 2)
+        return;
+    try {
+        // Only functions in the same decision diagram share an identity.
+        Effort effort{16384, false};
+        Functions logic(*this, {.roots = roots, .whole = true}, effort);
+        logic.run();
+        std::unordered_map<Fn, Bit> first;
+        for (auto& bit : roots) {
+            const Fn f = logic.of(bit);
+            if (f > 1) {
+                const auto [it, added] = first.try_emplace(f >> 1, bit ^ (f & 1));
+                bit = it->second ^ (f & 1);
+            }
+        }
+    } catch (const GiveUp&) {
+        // The original graph identities remain valid.
+    }
+}
+
 bool BitGraph::alwaysTrue(Bit bit) const {
     if (isConstant(bit) || isLeaf(node(bit)))
         return bit == True;

@@ -1599,12 +1599,27 @@ clock_detail::ClockAliases clock_detail::clockAliases(
     } catch (const BitGraph::TooLarge&) {
         db.phase_paths.clear();
     }
-    // Complementary clocks share a support set. Resolve each set once,
-    // after tracing all events, so extra evidence cannot invalidate a path.
+    // A sum of products can select the same phase as an XOR. Compare
+    // the functions once before sharing control evidence across events.
+    std::map<Bit, Bit> representatives;
+    for (const auto& [event, path] : db.phase_paths)
+        if (path.live())
+            representatives.emplace(path.polarity & ~Bit(1), 0);
+    if (representatives.size() > 1) {
+        Word roots;
+        for (const auto& [bit, rep] : representatives)
+            roots.push_back(bit);
+        checks.modeLogic().graph.mergeEquivalent(roots);
+        size_t i = 0;
+        for (auto& [bit, rep] : representatives)
+            rep = roots[i++];
+    }
     std::unordered_map<Bit, PhaseControls> controls;
     for (auto& [event, path] : db.phase_paths) {
         if (!path.live())
             continue;
+        if (representatives.size() > 1)
+            path.polarity = representatives.at(path.polarity & ~Bit(1)) ^ (path.polarity & 1);
         auto [it, fresh] = controls.try_emplace(path.polarity >> 1);
         if (fresh) {
             try {

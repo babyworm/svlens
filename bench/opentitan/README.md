@@ -338,3 +338,51 @@ witnesses. For unresolved checks it records the phase that exhausted the
 budget. These counts measure changes in the tool's evidence. Independent
 labels and an independently selected population are needed to measure
 accuracy and missed paths.
+
+### Independent Earlgrey endpoint and hold references
+
+The sampled population comes from the pinned RTL. Prepare the OpenTitan
+checkout and filelist above. From the repository root, with Yosys and
+the Slang plugin on PATH, build the reference before scoring a completed
+top_earlgrey CDC report.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-hold
+python3 -B "$b/hold_discovery/discover.py" --output "$out/discovery"
+python3 -B "$b/hold_cases/extract.py" "$out/formal"
+python3 -B "$b/hold_plic/plic.py" --output "$out/plic"
+python3 -B "$b/hold_pwm/prove_pwm.py" "$out/pwm"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --csv "$out/reference.csv"
+```
+
+The extractors fix 460 connected FF pairs, 256 disjoint controls and 25
+same-clock-net PLIC pairs. Counts aggregate bit lanes with the same two
+register names. The last 25 are outside the crossing denominator.
+Clock nets can be distinct while sharing a root. A match checks the
+reported pair even if a declaration changed its severity.
+
+* [SPI filter](hold_discovery/README.md) supplies 256 connected pairs and
+  all 256 disjoint controls. Its SAT experiment switches the write policy.
+* [PLIC](hold_plic/README.md) supplies 135 pairs on distinct clock nets.
+  The gateway samples inputs and retains pending state separately.
+* [PWM](hold_pwm/README.md) supplies 57 pairs covering 536 first-stage
+  bits. Two bounded schedules test a late write and a no-write control.
+* [Power manager](hold_cases/README.md) supplies 12 pairs. The reduced
+  interface has separate ABC PDR results with and without a busy lock.
+
+Count a missing connected pair as a miss even if both names disappear.
+Inspect a reported exclusion of a known connection separately. A missing
+disjoint pair counts as absent only if both endpoints occur in their
+expected roles elsewhere. Duplicate matches stay ambiguous. For an
+unambiguous sample, count misses and incorrect exclusions over all
+connected pairs, and extra pairs over disjoint controls. Report unknown
+and ambiguous counts before publishing any rate. The control group
+covers SPI alone. These are path detection measures. Neither these
+rates nor a direct D input determine source stability on the full chip.
+
+Additional checks isolate one edge in [USB](hold_usb/README.md),
+[Ibex](hold_ibex/README.md) and [the TAPs](hold_tap/README.md).
+They cover specific data routes and leave later state, clocks and
+asynchronous reset effects separate. Each case directory documents its
+input hashes, assumptions, controls and reproduction steps.

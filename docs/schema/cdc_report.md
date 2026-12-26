@@ -1078,7 +1078,10 @@ hold together. For example, `valid = active ? data : other` followed by
 `valid && !active` cannot pass `data` when `active` is receiver state.
 Only registers with the same clock edge and asynchronous controls as the
 receiver can supply a shared guard. Inputs and foreign registers may differ
-between uses. A proof requires all destination bits to block the payload
+between uses. An opaque expression with no possible payload dependency
+can take either value at every use. In such cones the checker can retain
+only guards seen with both polarities and let the other values vary.
+A proof requires all destination bits to block the payload
 and checks the clock, gate enables and asynchronous controls separately.
 This rules out a direct dependency at one edge in the bit model. It makes
 no timing guarantee and does not rule out effects through later registers.

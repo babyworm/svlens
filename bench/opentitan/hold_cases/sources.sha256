@@ -1,0 +1,8 @@
+66e8bbc64e5a7289f5d8bc267efdcc504f00ef75d675362aa50f5aacfb118425  hw/ip/prim_generic/rtl/prim_generic_flop.sv
+c73bddd5bac277aba5c4f4a49be4c4598a125803e15cb977081dcf10d5276f45  hw/ip/prim_generic/rtl/prim_generic_flop_2sync.sv
+307ac44d6b36f09525a3b4bdf6d07086b668ca0e0343c7e83ae857b245dfd2d6  hw/ip/prim/rtl/prim_subreg.sv
+4b8b6dc42d7c554e192f06b0f81b18a22ef101fa53a26931716997cbb1a6da08  hw/ip/prim/rtl/prim_subreg_arb.sv
+396111a71d55d00014faa845341f135eba3501ef951408bd287d872982891635  hw/ip/prim/rtl/prim_pulse_sync.sv
+4978111d86f8ab273797b0bbffbd8a47482ed0c142de730b21335c9cc0a9bac5  hw/ip/pwrmgr/rtl/pwrmgr.sv
+9f0029ae295b4dfaf6a9bd2aafda0755417e562bf0817bddc1e0115b5788c036  hw/ip/pwrmgr/rtl/pwrmgr_cdc.sv
+639e76cd95cea939a8613090a4ea00503216f0ef41d51303600b8e40a646987a  hw/top_earlgrey/ip/pwrmgr/rtl/autogen/pwrmgr_reg_top.sv

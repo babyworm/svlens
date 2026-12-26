@@ -428,6 +428,15 @@ def computed_cast_cases():
                 inputs="[0:3]", computed=True)
 
 
+def power_of_two_division_cases():
+    for expr, lanes in (("i / 4'd2", "123."), ("i % 4", "01.."),
+                        ("i[3:1] % 3'd4", "12.."), ("i[2:0] / 3'd2", "12.."),
+                        ("5'(i ^ (i >> 2)) / 5'd2", ("13", "2", "3", "."))):
+        trace_paths(f"assign o={expr};", lanes, computed=True)
+    # A possible zero divisor must leave the fallback paths available.
+    trace_paths("assign o=i / i[0];", ("0123",) * 4, conservative=True)
+
+
 def shift_cases():
     for amount in range(6):
         left = "".join(str(bit - amount) if bit >= amount else "-" for bit in range(4))
@@ -730,6 +739,7 @@ if __name__ == "__main__":
     widened_cases()
     shift_cases()
     computed_cast_cases()
+    power_of_two_division_cases()
     mask_cases()
     inverted_cases()
     replication_cases()

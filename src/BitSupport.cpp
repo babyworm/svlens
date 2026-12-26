@@ -121,7 +121,7 @@ struct Cone {
             const bool shift = op.op == BO::LogicalShiftLeft || op.op == BO::ArithmeticShiftLeft ||
                                op.op == BO::LogicalShiftRight || op.op == BO::ArithmeticShiftRight;
             if (wiring || (shift && op.right().type->getBitWidth() > 64) || (op.op == BO::Multiply && width > 64) ||
-                op.op == BO::Power || op.op == BO::Divide || op.op == BO::Mod)
+                op.op == BO::Power)
                 return false;
             return visit(op.left()) && visit(op.right(), shift);
         }

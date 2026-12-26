@@ -1445,6 +1445,10 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         if (!fresh)
             return it->second;
         auto& result = it->second;
+        // Only the low-latched gate proof identifies a clock operand.
+        // Following that operand gives no guarantee about enable timing.
+        if (auto gate = gates.find(name); gate != gates.end())
+            return result = self(self, gate->second, depth + 1);
         const auto d = checks.clockDriver(name);
         auto follow = [&](const Driver& input) {
             bool inverted = false;

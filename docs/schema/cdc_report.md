@@ -517,8 +517,9 @@ has the path of that port: `top.bus.tx.valid`.
   `dest_select` identify which paths contain phase selection. The local
   domain edges do not imply a fixed sampling edge at that root.
   The checker retains `relationship: asynchronous` and all CDC checks.
-  The evidence does not prove that both modes are reachable or that
-  switching is glitch-free. It does not assert a generated clock.
+  The trace can follow a low-latched AND gate back to its clock
+  input. Check enable timing separately. The evidence does not prove
+  that both modes are reachable or that switching is glitch-free. It does not assert a generated clock.
 - `clock_phase` is present only on a matching divided CAUTION, including
   one subsequently waived. See [phase fields](#clock_phase-and-unused_clock_phases).
 - `timing_review` is an optional list of checks for STA review. The

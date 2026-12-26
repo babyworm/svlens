@@ -1058,6 +1058,36 @@ endmodule"""
                 if valid:
                     self.assertEqual(data['dynamic_phase']['root'], 'top.clk_a')
 
+    def test_dynamic_phase_through_latched_gate(self):
+        rtl = """module top(input logic clk_a, clk_b, mode, sel, d, en, output logic q);
+ wire x = sel ? ~clk_a : clk_a;
+ wire branch = mode ? clk_b : x;
+ logic held, p;
+ always_latch if (!branch) held <= en;
+ wire g = branch & held;
+ always_ff @(posedge clk_a) p <= d;
+ always_ff @(posedge g) q <= p;
+endmodule"""
+        mode = 'set_case_analysis 0 [get_ports mode]'
+        for design, sdc, evidence in (
+            (rtl, mode, True),
+            (rtl, '', False),
+            (rtl, 'set_case_analysis 1 [get_ports mode]', False),
+            (rtl.replace('branch & held', 'branch & en'), mode, False),
+            (rtl.replace('if (!branch)', 'if (branch)'), mode, False),
+            (rtl, mode + '\ncreate_clock -name LOCAL -period 30 [get_pins g]', False),
+        ):
+            for extended in (False, True):
+                with self.subTest(design=design, mode=sdc, extended=extended):
+                    out = self.run_case(design, sdc, extended=extended, extra=('--ignore-gated',))
+                    data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                    self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                    self.assertEqual('dynamic_phase' in data, evidence)
+                    if evidence:
+                        self.assertEqual(data['dynamic_phase']['root'], 'top.clk_a')
+                        self.assertTrue(data['dynamic_phase']['dest_select'])
+                        self.assertFalse(data['dynamic_phase']['source_select'])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

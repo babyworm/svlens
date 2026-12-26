@@ -116,3 +116,33 @@ requiring three witnesses: `advance` (`word_cnt` increments by 2),
 `host_req_i` cut changes `done_i` at the same edge). Reachability from
 reset and asynchronous reset changes between observations are outside
 the experiment.
+
+## Read, erase, program-error, and LCMGR control guards
+
+Seventeen further resettable `u_flash_ctrl` registers are insensitive to
+single-edge changes of the timer interrupt through both banks'
+`host_req_i` inputs, given common pre-edge register values and common
+RTL don't-care (`x`) resolution.
+
+```sh
+python3 -B bench/opentitan/hold_flash/ctrl_guard.py build/earlgrey-flash-ctrl-guard
+python3 -B bench/opentitan/hold_flash/test_ctrl_guard.py
+```
+
+Thirteen of the seventeen destinations receive host paths exclusively
+through four single-bit guards: `u_flash_mp.rd_done_i`,
+`u_flash_mp.erase_done_i`, `u_flash_ctrl_prog.st_nxt`, and
+`u_flash_ctrl_prog.op_err_o`. In `flash_phy_core.sv`, `host_req_masked`
+only affects `ctrl_rsp_vld` on the `StIdle && !rd_i && prog_i` path,
+which is mutually exclusive with `rd_done_o = ctrl_rsp_vld & rd_i` and
+`erase_done_o = ctrl_rsp_vld & (pg_erase_i | bk_erase_i)`. In
+`flash_ctrl_prog.sv` and `flash_mp.sv`, `st_nxt` and `op_err_o` only
+depend on `flash_done_i` when `txn_err` is high, which simultaneously
+forces `prog_done_o = prog_done_i | txn_err` to `1`. The remaining four
+`u_flash_hw_if` targets (`addr_cnt_q`, `seed_cnt_q`, `validate_q`,
+`err_sts`) are verified directly in the same miter.
+
+[ctrl_miter.sv](ctrl_miter.sv) proves `diff_any_blocked == 0` across all
+eight outputs simultaneously while requiring two open positive controls:
+`diff_ctrl_rsp == 1` (`open_ctrl_rsp.json`) and `diff_prog_done == 1`
+(`open_prog_done.json`).

@@ -956,6 +956,40 @@ endmodule"""
                 self.assertFalse(out.get('clock_case_analysis'))
                 self.assertIn(('asynchronous', 'VIOLATION'), self.data(out))
 
+    def test_clock_root_stops_at_overlapping_writes(self):
+        rtl = """module top(input logic clk_a, clk_b, d, en, output logic q);
+ DRIVER
+ logic held, src;
+ always_latch if (!n) held <= en;
+ wire g = n & held;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge g) q <= src;
+endmodule"""
+        for driver, distinct in (
+            ('wire b = clk_b; wire n = ~clk_a; alias n = b;', False),
+            ('wire [0:0] p = ~clk_b; assign p[0] = ~clk_a; wire n = p[0];', False),
+            ('wire [1:0] p; assign p[0] = ~clk_a; assign p[1:0] = {clk_b, clk_b}; wire n = p[0];', False),
+            ('wire [1:0] p; assign p[0] = ~clk_a; assign p[1] = clk_b; wire n = p[0];', True),
+        ):
+            with self.subTest(driver=driver):
+                out = self.run_case(rtl.replace('DRIVER', driver), '')
+                expected = ('divided', 'CAUTION') if distinct else ('asynchronous', 'VIOLATION')
+                self.assertEqual(self.data(out), [expected])
+
+    def test_supply_and_split_write_do_not_accept_impossible_mode(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q);
+ DRIVER
+ wire n = ctrl ? clk_b : clk_a;
+ logic src;
+ always_ff @(posedge clk_a) src <= d;
+ always_ff @(posedge n) q <= src;
+endmodule"""
+        for driver in ('supply1 ctrl;', "wire ctrl = ~sel; assign {ctrl} = 1'b1;"):
+            with self.subTest(driver=driver):
+                out = self.run_case(rtl.replace('DRIVER', driver), 'set_case_analysis 0 [get_nets ctrl]')
+                self.assertFalse(out.get('clock_case_analysis'))
+                self.assertIn(('asynchronous', 'VIOLATION'), self.data(out))
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

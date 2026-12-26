@@ -37,6 +37,7 @@ std::string eventSignalPath(const slang::ast::Expression& expr);
 namespace clock_detail {
 struct ClockAliases {
     std::unordered_map<std::string, std::string> direct, inverted;
+    std::unordered_set<std::string> ambiguous;
 };
 ClockAliases clockAliases(slang::ast::Compilation& compilation, ClockDatabase& db,
                           const std::unordered_set<std::string>& safeMuxCells,

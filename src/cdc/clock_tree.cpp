@@ -1492,6 +1492,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     opaque(expr.left(), path);
                 recordDriver(lhs, *expr.left().type, expr.right(), path);
                 recordResetInversion(expr, path);
+            } else if (member.kind == slang::ast::SymbolKind::NetAlias) {
+                for (const auto* pin : member.as<slang::ast::NetAliasSymbol>().getNetReferences())
+                    opaque(*pin, path);
             } else if (member.kind == slang::ast::SymbolKind::PrimitiveInstance) {
                 const auto& gate = member.as<slang::ast::PrimitiveInstanceSymbol>();
                 for (const auto* pin : primitiveOutputs(gate)) {
@@ -1588,6 +1591,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     const auto clockDrivers =
         clock_detail::clockAliases(compilation_, clock_db_, safe_mux_cells_, usedClocks, plainEvents, gateInputs,
                                    sdc_ ? &*sdc_ : nullptr, case_diagnostics_);
+    branches.ambiguousRoutes.insert(clockDrivers.ambiguous.begin(), clockDrivers.ambiguous.end());
     for (const auto& [output, input] : clockDrivers.direct) {
         if (auto parent = branches.parents.find(output); parent != branches.parents.end()) {
             if (parent->second.origin == input)

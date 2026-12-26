@@ -19,6 +19,7 @@
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/types/AllTypes.h"
+#include "slang/ast/types/NetType.h"
 
 #include <algorithm>
 #include <charconv>
@@ -285,13 +286,14 @@ struct ClockRules {
     // on the selected input, which only the elaborated RTL can establish.
     std::unordered_set<std::string> trustedOutputs;
 
-    void collect(Compilation& compilation, bool traceCells = false) {
+    void collect(Compilation& compilation, ClockAliases* aliases = nullptr) {
+        std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>> slices;
         auto visitor = makeVisitor(
             activeGenerate,
             [&](auto& self, const InstanceSymbol& inst) {
                 const bool trusted =
                     !inst.isTopLevel() && safeMuxCells.contains(std::string(inst.getDefinition().name));
-                if (trusted && !traceCells)
+                if (trusted && !aliases)
                     return;
                 for (const auto* conn : inst.getPortConnections()) {
                     if (!conn || !conn->getExpression())
@@ -332,9 +334,30 @@ struct ClockRules {
                         add(name, {});
                 }
             },
+            [&](auto&, const NetAliasSymbol& alias) {
+                for (const auto* pin : alias.getNetReferences())
+                    add(clockPath(*pin), {});
+            },
             [&](auto&, const ContinuousAssignSymbol& assign) {
-                if (const auto* a = assign.getAssignment().as_if<AssignmentExpression>())
-                    write(clockPath(a->left()), a->right());
+                const auto* a = assign.getAssignment().as_if<AssignmentExpression>();
+                if (!a)
+                    return;
+                const auto name = clockPath(a->left());
+                if (!name.empty()) {
+                    write(name, a->right());
+                    return;
+                }
+                splitAssignmentTargets(*a, [&](const auto&, const auto&, const Expression& target, const auto* rhs) {
+                    if (auto part = clockPath(target); !part.empty()) {
+                        if (rhs)
+                            write(part, *rhs);
+                        else
+                            add(part, {});
+                    } else if (const auto* signal = targetSignal(target)) {
+                        if (auto bits = writtenBits(target))
+                            slices[signal->getHierarchicalPath()].push_back(*bits);
+                    }
+                });
             },
             [&](auto&, const VariableSymbol& var) {
                 if (checkClockMux && var.getType().isIntegral() && !var.getType().isScalar())
@@ -343,6 +366,8 @@ struct ClockRules {
             [&](auto&, const NetSymbol& net) {
                 if (checkClockMux && net.getType().isIntegral() && !net.getType().isScalar())
                     packed.emplace(net.getHierarchicalPath(), &net.getType());
+                if (net.netType.netKind == NetType::Supply0 || net.netType.netKind == NetType::Supply1)
+                    add(net.getHierarchicalPath(), {});
                 if (const auto* e = net.getInitializer())
                     write(net.getHierarchicalPath(), *e);
             },
@@ -403,6 +428,24 @@ struct ClockRules {
                 }
             });
         compilation.getRoot().visit(visitor);
+        // A full-word or slice write can drive the very same bit as an
+        // indexed assignment. Disjoint lane drivers remain independent.
+        for (auto& [name, d] : drivers) {
+            if (!name.ends_with(']'))
+                continue;
+            std::string base;
+            const auto bit = lane(name, base);
+            if (!bit)
+                continue;
+            const auto ranges = slices.find(base);
+            if (driver(base) || (ranges != slices.end() && std::ranges::any_of(ranges->second, [&](auto range) {
+                                     return range.first <= *bit && *bit < range.second;
+                                 }))) {
+                d = {};
+                if (aliases)
+                    aliases->ambiguous.insert(name);
+            }
+        }
     }
 
     void bindMode(ClockDatabase& clocks, const SdcConstraints& sdc, std::vector<SdcDiagnostic>& diagnostics) {
@@ -1344,12 +1387,12 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
                                                       std::vector<SdcDiagnostic>& diagnostics) {
     std::vector<CrossingReport> unused;
     ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
-    checks.collect(compilation, true);
+    ClockAliases aliases;
+    checks.collect(compilation, &aliases);
     db.clock_case_analysis.clear();
     if (sdc && !sdc->case_analysis.empty())
         checks.bindMode(db, *sdc, diagnostics);
     checks.fold();
-    ClockAliases aliases;
     for (const auto& name : checks.simplified) {
         const auto* driver = checks.driver(name);
         if (driver && !driver->alias.empty())

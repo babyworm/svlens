@@ -7,6 +7,7 @@
 #include "slang/ast/Compilation.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/syntax/AllSyntax.h"
+#include "slang/util/SmallVector.h"
 
 #include <algorithm>
 #include <bit>
@@ -1779,7 +1780,10 @@ struct BitModel::Impl {
         const Nested level(nesting);
         if (nesting > 4 * MaxNesting)
             return unknown(width, "an expression that is nested too deep");
-        auto out = compute(e, env);
+        return finishEval(e, env, width, compute(e, env));
+    }
+
+    Word finishEval(const Expression& e, const Env* env, size_t width, Word out) {
         // shortcut: slang's constant comes last because it also loses the sign of an element or a result
         // that it extends; it still does where only slang can fold the expression around one
         if (const auto* known = e.getConstant(); known && !(out.size() == width && isConstant(out)) && !isMisread(e))
@@ -2084,7 +2088,30 @@ struct BitModel::Impl {
     }
 
     Word binary(const BinaryExpression& e, const Env* env) {
-        const auto a = eval(e.left(), env), b = eval(e.right(), env);
+        // A flat sequence like a - b + c nests down the left side of the AST.
+        // Keep the original nesting budget and fold each intermediate value in order.
+        slang::SmallVector<const BinaryExpression*, 8> chain;
+        const auto* left = &e.left();
+        while (const auto* op = left->as_if<BinaryExpression>()) {
+            if (nesting + int(chain.size()) >= 4 * MaxNesting || !fits(flatWidth(*op->type)))
+                break;
+            chain.push_back(op);
+            left = &op->left();
+        }
+        Word a;
+        {
+            const Nested levels(nesting, int(chain.size()));
+            a = eval(*left, env);
+        }
+        for (; !chain.empty(); chain.pop_back()) {
+            const Nested levels(nesting, int(chain.size()));
+            const auto& op = *chain.back();
+            a = finishEval(op, env, flatWidth(*op.type), applyBinary(op, env, a, eval(op.right(), env)));
+        }
+        return applyBinary(e, env, a, eval(e.right(), env));
+    }
+
+    Word applyBinary(const BinaryExpression& e, const Env* env, const Word& a, const Word& b) {
         if (a.empty() || b.empty())
             return {};
         const bool isSigned = e.left().type->isSigned() && e.right().type->isSigned();

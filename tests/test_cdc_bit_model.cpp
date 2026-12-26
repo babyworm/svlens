@@ -1366,6 +1366,31 @@ TEST_CASE("BitModel: long chains of signals", "[cdc][bit_model]") {
     CHECK(valuesOf(model.graph, leaves)[q[0] >> 1] == char(parity ^ bool(q[0] & 1)));
 }
 
+TEST_CASE("BitModel: long mixed arithmetic keeps left-to-right evaluation", "[cdc][bit_model][deep_binary]") {
+    constexpr unsigned groups = 801;
+    std::string code = "module top(input logic [3:0] a, b, output wire [3:0] q); assign q = a";
+    for (unsigned i = 0; i < groups; ++i)
+        code += " - b + b - b";
+    const Design design(code + "; endmodule");
+    BitModel model(*design.result.compilation);
+    const auto q = model.value(design["q"]);
+    REQUIRE(q.size() == 4);
+    const auto& a = design["a"];
+    const auto& b = design["b"];
+    for (unsigned pair = 0; pair < 256; ++pair) {
+        CAPTURE(pair);
+        Assignment leaves;
+        for (unsigned i = 0; i < 4; ++i) {
+            leaves[{&a, i}] = (pair >> i) & 1;
+            leaves[{&b, i}] = (pair >> (i + 4)) & 1;
+        }
+        const auto values = valuesOf(model.graph, leaves);
+        const unsigned expected = (pair & 15) - groups * (pair >> 4);
+        for (unsigned i = 0; i < 4; ++i)
+            CHECK((values[q[i] >> 1] ^ (q[i] & 1)) == ((expected >> i) & 1));
+    }
+}
+
 TEST_CASE("BitModel: deep and large logic", "[cdc][bit_model]") {
     // Every term and every arm nests in the one before. Each signal reads the one before.
     constexpr int Signals = 20, Parts = 600;

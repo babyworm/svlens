@@ -108,13 +108,13 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
         } else if (tokens[0] == "set_case_analysis") {
             const auto kind = tokens.size() == 3 ? selectorKind(tokens[2]) : "";
             const auto target = kind.empty() ? "" : extractTarget(tokens[2]);
-            if ((kind == "ports" || kind == "pins") && literalClockName(target) &&
-                (tokens[1] == "0" || tokens[1] == "1"))
-                result.case_analysis.push_back({target, kind == "pins", tokens[1] == "1", line});
+            if (!kind.empty() && literalClockName(target) && (tokens[1] == "0" || tokens[1] == "1"))
+                result.case_analysis.push_back({target, kind, tokens[1] == "1", line});
             else {
                 invalidMode = true;
-                problems.emplace_back("set_case_analysis requires 0 or 1 and one literal get_ports or get_pins "
-                                      "target. Clock mode assumptions ignored.");
+                problems.emplace_back(
+                    "set_case_analysis requires 0 or 1 and one literal get_ports, get_pins or get_nets "
+                    "target. Clock mode assumptions ignored.");
             }
         } else if (tokens[0] == "set_clock_groups") {
             if (auto group = parseClockGroups(tokens))

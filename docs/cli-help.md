@@ -945,8 +945,11 @@ take precedence over related or exclusive pairs.
 **Fixed clock modes**. Run each stable mode in its own SDC file. For example,
 `set_case_analysis 0 [get_ports scan_en]` fixes one top input while
 `set_case_analysis 1 [get_pins u_mux/sel_i]` fixes a single instance input.
-Only exact one-bit inputs and literal 0 or 1 are supported. An invalid target,
-a malformed command or a detected conflict discards the case assignments
+Use `set_case_analysis 1 [get_nets u_spi/cpha]` for a one-bit internal
+wire or variable. Only exact elaborated paths and literal 0 or 1 are supported.
+A port must use its port or pin selector. For SPI, constrain both CPHA and
+CPOL if both determine the sampling edge. An invalid target, a malformed
+command or a detected conflict discards the case assignments
 together and prints a warning. The JSON field `clock_case_analysis` and
 the Markdown report list accepted assumptions. A pin assumption applies
 locally. It does not constrain other loads of its parent wire. Run without

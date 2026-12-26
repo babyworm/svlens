@@ -22,7 +22,8 @@ registers without identifying the clock boundary.
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
 - `clock_case_analysis` (only for a valid fixed SDC mode) maps exact
-  elaborated input paths to the assumed levels 0 or 1. Clock relationships
+  elaborated port, pin or internal signal paths to assumed levels 0 or 1.
+  Clock relationships
   apply while these levels hold. Switching between modes is unchecked.
 - `source_groups`
 - `divided_clock_pairs` lists open divided CAUTIONs by directed edge pair.

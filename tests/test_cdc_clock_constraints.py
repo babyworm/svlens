@@ -699,6 +699,60 @@ endmodule"""
                     expected = [('asynchronous', 'VIOLATION')] if sign == 'unsigned' else []
                     self.assertEqual(self.data(self.run_case(reverse, text)), expected)
 
+    SPI = """module spi(input logic sck, a, b, d, output logic q);
+  logic phase;
+  assign phase = a;
+  wire idle = b;
+  wire launch = (phase ^ idle) ? ~sck : sck;
+  wire capture = (phase ^ idle) ? sck : ~sck;
+  logic p;
+  always_ff @(posedge launch) p <= d;
+  always_ff @(posedge capture) q <= p;
+endmodule
+module top(input logic clk_a, a, b, d, output logic q);
+  spi u(clk_a, a, b, d, q);
+endmodule"""
+
+    def test_internal_spi_controls_require_both_levels(self):
+        for extended in (True, False):
+            for phase in (0, 1):
+                first = f'set_case_analysis {phase} [get_nets {{u/phase}}]'
+                for idle in (0, 1, None):
+                    with self.subTest(phase=phase, idle=idle, extended=extended):
+                        sdc = first
+                        levels = {'top.u.phase': phase}
+                        if idle is not None:
+                            sdc += f'\nset_case_analysis {idle} [get_nets top.u.idle]'
+                            levels['top.u.idle'] = idle
+                        out = self.run_case(self.SPI, sdc, extended=extended)
+                        self.assertEqual(out.get('clock_case_analysis'), levels)
+                        muxes = [r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05']
+                        if idle is None:
+                            self.assertCountEqual(muxes, ['top.u.p', 'top.u.q'])
+                        else:
+                            self.assertFalse(muxes)
+                            self.assertEqual(self.data(out), [('same_source', 'CAUTION')])
+
+    def test_internal_mode_scope_and_conflicts(self):
+        rtl = self.SPI.replace('wire idle = b;', '''wire idle = b;
+  wire [1:0] pair = {a,b};
+  wire clash = a;
+  assign clash = b;
+  if (0) begin : off
+    wire phase = a;
+  end''')
+        for target in ('phase', 'u/absent', 'u/off/phase', 'u/pair', 'u/pair[0]', 'u/q', 'u/a',
+                       'u/clash', 'clk_a', 'u/ph*'):
+            with self.subTest(target=target):
+                out = self.run_case(rtl, f'set_case_analysis 1 [get_nets u/phase]\n'
+                                         f'set_case_analysis 0 [get_nets {target}]')
+                self.assertNotIn('clock_case_analysis', out)
+                self.assertTrue(any('set_case_analysis' in c['rationale'] for c in out['crossings']))
+        for text in ('set_case_analysis 0 [get_ports a]', 'set_case_analysis 0 [get_nets top.u.phase]'):
+            out = self.run_case(self.SPI, 'set_case_analysis 1 [get_nets u/phase]\n' + text)
+            self.assertNotIn('clock_case_analysis', out)
+            self.assertTrue(any('conflict' in c['rationale'] for c in out['crossings']))
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

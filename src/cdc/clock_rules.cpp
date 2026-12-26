@@ -383,7 +383,7 @@ struct ClockRules {
         // loads driven by the same wire, or match a port by its leaf alone.
         const auto& tops = root.as<RootSymbol>().topInstances;
         std::map<std::string, const SdcCaseAnalysis*> requested;
-        std::unordered_set<std::string> inputs;
+        std::unordered_set<std::string> matched, netNames;
         for (const auto& c : sdc.case_analysis) {
             auto name = c.target;
             std::replace(name.begin(), name.end(), '/', '.');
@@ -392,33 +392,55 @@ struct ClockRules {
                 if (!name.starts_with(prefix))
                     name = prefix + name;
             }
+            if (c.target_kind == "nets")
+                netNames.insert(name.substr(name.rfind('.') + 1));
             auto [it, added] = requested.emplace(name, &c);
-            if (!added && (it->second->high != c.high || it->second->pin != c.pin))
+            if (!added && (it->second->high != c.high || it->second->target_kind != c.target_kind))
                 diagnostics.push_back({c.line, "set_case_analysis conflict on " + name});
         }
-        root.visit(makeVisitor(activeGenerate, [&](auto& self, const InstanceSymbol& inst) {
-            const auto path = inst.getHierarchicalPath() + ".";
-            auto it = requested.lower_bound(path);
-            if (it != requested.end() && it->first.starts_with(path)) {
-                for (const auto* member : inst.body.getPortList()) {
-                    const auto* port = member->as_if<PortSymbol>();
-                    if (!port || port->direction != ArgumentDirection::In || !port->internalSymbol ||
-                        port->getInternalExpr() || !port->getType().isIntegral() || port->getType().getBitWidth() != 1)
-                        continue;
-                    const auto name = path + std::string(port->name);
-                    const auto target = requested.find(name);
-                    if (target != requested.end() && target->second->pin != inst.isTopLevel() &&
-                        port->internalSymbol->getHierarchicalPath() == name)
-                        inputs.insert(name);
+        // An RTL net can be declared as logic and driven by an assign.
+        // Do not bind an input or output port via its internal symbol.
+        auto matchNet = [&](const ValueSymbol& value) {
+            if (netNames.empty() || !netNames.contains(std::string(value.name)) || value.getFirstPortBackref() ||
+                !value.getType().isIntegral() || value.getType().getBitWidth() != 1)
+                return;
+            const auto kind = value.getParentScope()->asSymbol().kind;
+            if (kind != SymbolKind::InstanceBody && kind != SymbolKind::GenerateBlock)
+                return;
+            const auto name = value.getHierarchicalPath();
+            const auto target = requested.find(name);
+            const auto* d = driver(name);
+            if (target != requested.end() && target->second->target_kind == "nets" &&
+                !(d && d->alias.empty() && !d->value))
+                matched.insert(name);
+        };
+        root.visit(makeVisitor(
+            activeGenerate, [&](auto&, const NetSymbol& net) { matchNet(net); },
+            [&](auto&, const VariableSymbol& var) { matchNet(var); },
+            [&](auto& self, const InstanceSymbol& inst) {
+                const auto path = inst.getHierarchicalPath() + ".";
+                auto it = requested.lower_bound(path);
+                if (it != requested.end() && it->first.starts_with(path)) {
+                    for (const auto* member : inst.body.getPortList()) {
+                        const auto* port = member->as_if<PortSymbol>();
+                        if (!port || port->direction != ArgumentDirection::In || !port->internalSymbol ||
+                            port->getInternalExpr() || !port->getType().isIntegral() ||
+                            port->getType().getBitWidth() != 1)
+                            continue;
+                        const auto name = path + std::string(port->name);
+                        const auto target = requested.find(name);
+                        if (target != requested.end() &&
+                            target->second->target_kind == (inst.isTopLevel() ? "ports" : "pins") &&
+                            port->internalSymbol->getHierarchicalPath() == name)
+                            matched.insert(name);
+                    }
                 }
-            }
-            self.visitDefault(inst);
-        }));
+                self.visitDefault(inst);
+            }));
         for (const auto& [name, c] : requested) {
-            if (!inputs.contains(name))
-                diagnostics.push_back({c->line, "set_case_analysis target '" + c->target +
-                                                    "' must be an exact single-bit input " +
-                                                    (c->pin ? "pin" : "port")});
+            if (!matched.contains(name))
+                diagnostics.push_back({c->line, "set_case_analysis get_" + c->target_kind + " '" + c->target +
+                                                    "' must match one scalar input or internal signal of that kind"});
             else
                 clocks.clock_case_analysis.emplace(name, c->high);
         }

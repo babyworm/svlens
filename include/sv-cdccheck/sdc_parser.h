@@ -92,7 +92,7 @@ struct SgdcPath {
 
 struct SdcCaseAnalysis {
     std::string target;
-    bool pin;
+    std::string target_kind; // "ports", "pins" or "nets"
     bool high;
     size_t line;
 };

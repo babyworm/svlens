@@ -800,7 +800,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     out << "| WAIVED | " << result_.waived_count() << " |\n\n";
 
     if (!result_.clock_db.clock_case_analysis.empty()) {
-        out << "## Assumed clock mode\n\nThese input levels must remain stable during operation. "
+        out << "## Assumed clock mode\n\nThese signal levels must remain stable during operation. "
                "Switching between modes is unchecked.\n\n";
         for (const auto& [name, high] : result_.clock_db.clock_case_analysis)
             out << "- `" << name << " = " << int(high) << "`\n";

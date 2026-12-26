@@ -624,7 +624,7 @@ struct ClockDatabase {
         bool gated;
     };
     std::unordered_map<std::string, GateBranch> gate_branches;
-    // Exact input levels assumed only for this clock analysis mode.
+    // Exact signal levels assumed only for this clock analysis mode.
     std::map<std::string, bool> clock_case_analysis;
     // Last transparent alias before the driver of each sampled clock.
     std::unordered_map<std::string, std::string> event_drivers;

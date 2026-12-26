@@ -51,8 +51,8 @@ struct HoldResult {
     bool masked = false;       // incompatible conditions block every path at this edge
 };
 
-// Scratch space for one bit model. For the last capture keep only the leaves and which
-// bits they reach. A different payload, clock or reset assumption needs its own proof.
+// Scratch space for one bit model. A different payload, clock or reset
+// assumption needs its own proof. Cache only the structure at the receiver.
 struct HoldInputs {
     struct Group {
         Word leaves;
@@ -61,6 +61,13 @@ struct HoldInputs {
     Word capture;
     std::vector<Group> groups;
     size_t steps = 0;
+
+    struct GuardCone {
+        Word roots, outputs, candidates;
+        // Dense local operands, except that leaves keep their original Bit in a.
+        std::vector<BitGraph::Node> nodes;
+    };
+    GuardCone guards;
 };
 
 /// Throws BitGraph::TooLarge when the design outgrows the model.

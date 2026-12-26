@@ -1474,6 +1474,28 @@ endmodule
                     self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
                     self.assertIn("at this edge", row["hold_check"]["reason"])
 
+    def test_wide_guards_do_not_share_sender_proofs(self):
+        design = """
+module transfer(input logic a, b, d, e, f, req, next_phase,
+                input logic [2047:0] x, y, output logic [63:0] data_b);
+    logic phase, first, second, third;
+    always_ff @(posedge a) begin first <= d; second <= e; third <= f; end
+    always_ff @(posedge b) phase <= next_phase;
+    wire live = (x < y) ^ BLOCKED ^ third;
+    wire [63:0] masked = phase ? {64{OPEN}} : {64{live}};
+    always_ff @(posedge b) if (req && phase) data_b <= masked;
+endmodule
+"""
+        for blocked, active in (("first", "second"), ("second", "first")):
+            with self.subTest(blocked=blocked), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("BLOCKED", blocked).replace("OPEN", active))
+                _, rows = self.crossings("transfer", rtl=[path])
+                states = {r["source"]: r["hold_check"]["status"] for r in rows if r["dest"] == "transfer.data_b"}
+                self.assertEqual(states["transfer." + blocked], "proven")
+                self.assertEqual(states["transfer.third"], "proven")
+                self.assertEqual(states["transfer." + active], "violated")
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

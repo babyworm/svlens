@@ -113,7 +113,7 @@ public:
             !result.direct_copy &&
             (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity")) {
             Search probe(model, query, inputs);
-            probe.effort_.left = std::min<size_t>(1 << 17, query.effort * 6);
+            probe.effort_.left = std::min<size_t>(1 << 17, query.effort * 4);
             try {
                 if (probe.wideMasked()) {
                     result = {};
@@ -378,7 +378,7 @@ private:
     bool canTrack(Bit leaf) { return !problemOf(leaf); }
 
     // The nodes a function is built from, operands first. `place_` then has the position of each.
-    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots, Effort& work) {
+    const std::vector<uint32_t>& coneOf(std::span<const Bit> roots, Effort& work, Word* registers = nullptr) {
         place_.clear();
         cone_.clear();
         auto add = [&](Bit bit) {
@@ -395,6 +395,10 @@ private:
                 add(x);
         }
         work.spend(cone_.size());
+        if (registers)
+            for (const auto id : cone_)
+                if (isRegister(id << 1))
+                    registers->push_back(id);
         std::ranges::sort(cone_);
         for (uint32_t i = 0; i < cone_.size(); ++i)
             place_.at(cone_[i]) = i;
@@ -1704,7 +1708,6 @@ private:
             effort_.spend(inputs_.steps); // the result must not depend on query order
             return;
         }
-        inputs_ = {};
         // A failed walk must not publish a partial summary.
         std::vector<HoldInputs::Group> groups;
         const size_t before = effort_.left;
@@ -1734,7 +1737,9 @@ private:
                 }
             }
         }
-        inputs_ = {capture, std::move(groups), before - effort_.left};
+        inputs_.capture = capture;
+        inputs_.groups = std::move(groups);
+        inputs_.steps = before - effort_.left;
     }
 
     // The registers of the query, and of the payload the bits that the capture can depend on.
@@ -1874,6 +1879,46 @@ private:
         }
     };
 
+    // Keep only the most recent D cone. Local operand indices let the
+    // support check for opaque leaves reuse the graph traversal scratch.
+    const HoldInputs::GuardCone& guardCone(const Word& roots) {
+        if (inputs_.guards.roots == roots) {
+            effort_.spend(inputs_.guards.nodes.size());
+            return inputs_.guards;
+        }
+        Word registers;
+        const auto& nodes = coneOf(roots, effort_, &registers);
+        HoldInputs::GuardCone cone;
+        cone.roots = roots;
+        cone.nodes.reserve(nodes.size());
+        std::vector<uint8_t> polarity(nodes.size());
+        const auto local = [&](Bit x) { return (place_.at(x >> 1) << 1) | (x & 1); };
+        for (const auto id : nodes) {
+            auto n = g_.node(id << 1);
+            if (BitGraph::isLeaf(n))
+                n.a = id << 1;
+            else if (n.kind != BitGraph::Kind::Constant) {
+                for (Bit* x : {&n.a, &n.b, &n.c}) {
+                    *x = local(*x);
+                    polarity[*x >> 1] |= 1u << (*x & 1);
+                }
+                if (n.kind == BitGraph::Kind::Mux)
+                    polarity[n.a >> 1] = 3;
+            }
+            cone.nodes.push_back(n);
+        }
+        for (const Bit x : roots)
+            cone.outputs.push_back(local(x));
+        // Prefer registers near D, in the original breadth-first order.
+        for (const auto id : registers) {
+            const auto slot = place_.at(id);
+            if (polarity[slot] == 3)
+                cone.candidates.push_back(slot);
+        }
+        inputs_.guards = std::move(cone);
+        return inputs_.guards;
+    }
+
     bool wideMasked() {
         if (query_.capture.empty() || query_.payload.empty() ||
             !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
@@ -1895,75 +1940,43 @@ private:
             if (clockMayRead(gate.second))
                 return false;
 
-        // Resolve opaque dependencies separately: sourcesOf reuses the
-        // cone scratch space. Unknown support can include the payload.
-        const auto& nodes = coneOf(roots);
-        Word hidden;
-        for (auto id : nodes)
-            if (isOpaque(id << 1))
-                hidden.push_back(id << 1);
-        std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
-        if (!hidden.empty()) {
-            for (const Bit x : hidden)
-                if (mayRead(x, query_.payload))
-                    payload.insert(x);
-            coneOf(roots);
-        }
-        std::vector<uint8_t> polarity(nodes.size());
-        for (const auto id : nodes) {
-            const auto& n = g_.node(id << 1);
-            if (BitGraph::isLeaf(n) || n.kind == BitGraph::Kind::Constant)
-                continue;
-            for (const Bit x : {n.a, n.b, n.c})
-                polarity[place_.at(x >> 1)] |= 1u << (x & 1);
-            if (n.kind == BitGraph::Kind::Mux)
-                polarity[place_.at(n.a >> 1)] = 3;
-        }
-
+        const auto& cone = guardCone(roots);
+        const auto& nodes = cone.nodes;
+        const std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
         struct Values {
             Guard zero, one, reads;
         };
         const Guard any{}, never{1, 1};
         std::vector<Values> values(nodes.size(), {any, any, never});
-        // Visit near the D pins first. Ignore guards on another clock or
-        // reset: separate copies of those signals may arrive differently.
-        Word queue = roots;
-        std::vector<bool> seen(nodes.size());
         uint64_t mask = 1;
-        for (size_t i = 0; i < queue.size() && mask; ++i) {
-            const Bit x = queue[i] & ~Bit(1);
-            const auto slot = place_.at(x >> 1);
-            if (seen[slot])
+        for (const auto slot : cone.candidates) {
+            const Bit x = nodes[slot].a;
+            if (payload.contains(x) || !canTrack(x))
                 continue;
-            seen[slot] = true;
-            const auto n = g_.node(x);
-            if (isRegister(x) && polarity[slot] == 3 && !payload.contains(x) && canTrack(x)) {
-                const auto& c = model_.clocking(x);
-                if (c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) &&
-                    c.gate == clock.gate) {
-                    values[slot] = {{0, mask}, {mask, 0}, never};
-                    mask <<= 1;
-                }
-            } else if (!BitGraph::isLeaf(n) && n.kind != BitGraph::Kind::Constant)
-                queue.insert(queue.end(), {n.a, n.b, n.c});
+            const auto& c = model_.clocking(x);
+            if (c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) && c.gate == clock.gate) {
+                values[slot] = {{0, mask}, {mask, 0}, never};
+                mask <<= 1;
+                if (!mask)
+                    break;
+            }
         }
         if (mask == 1)
             return false;
         const auto get = [&](Bit x) {
-            auto v = values[place_.at(x >> 1)];
+            auto v = values[x >> 1];
             if (x & 1)
                 std::swap(v.zero, v.one);
             return v;
         };
         for (size_t i = 0; i < nodes.size(); ++i) {
-            const Bit x = nodes[i] << 1;
-            const auto& n = g_.node(x);
+            const auto& n = nodes[i];
             if (n.kind == BitGraph::Kind::Constant)
                 values[i] = {any, never, never};
             else if (BitGraph::isLeaf(n)) {
-                if (!isRegister(x) && !isOpaque(x) && !isInput(x))
+                if (n.kind == BitGraph::Kind::Pending)
                     return false;
-                if (payload.contains(x))
+                if (payload.contains(n.a) || (n.kind == BitGraph::Kind::Opaque && mayRead(n.a, query_.payload)))
                     values[i].reads = any;
             } else {
                 const auto a = get(n.a), b = get(n.b);
@@ -1977,7 +1990,7 @@ private:
                 values[i] = {select(yes.zero, no.zero), select(yes.one, no.one), a.reads | select(yes.reads, no.reads)};
             }
         }
-        return std::ranges::all_of(roots, [&](Bit x) { return get(x).reads.impossible(); });
+        return std::ranges::all_of(cone.outputs, [&](Bit x) { return get(x).reads.impossible(); });
     }
 
     bool masked(const Transfer& transfer) {

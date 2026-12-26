@@ -310,7 +310,7 @@ struct BodySummary {
     std::vector<Read> reads;
     std::vector<const slang::ast::CallExpression*> calls;
     std::vector<const slang::ast::ValueSymbol*> written; // variables and formals the body writes
-    std::vector<const slang::ast::ValueSymbol*> tested;  // formals an if condition reads
+    std::vector<const slang::ast::ValueSymbol*> tested;  // formals a branch decision reads
 };
 
 class BodySummarizer : public slang::ast::ASTVisitor<BodySummarizer, true, true> {
@@ -338,12 +338,23 @@ public:
             written(expr.operand());
         visitDefault(expr);
     }
+    void test(const slang::ast::Expression& expr) {
+        expr.visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
+            if (ref.symbol.kind == slang::ast::SymbolKind::FormalArgument)
+                summary.tested.push_back(&ref.symbol);
+        }));
+    }
     void handle(const slang::ast::ConditionalStatement& stmt) {
         for (const auto& condition : stmt.conditions)
-            condition.expr->visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
-                if (ref.symbol.kind == slang::ast::SymbolKind::FormalArgument)
-                    summary.tested.push_back(&ref.symbol);
-            }));
+            test(*condition.expr);
+        visitDefault(stmt);
+    }
+    void handle(const slang::ast::CaseStatement& stmt) {
+        test(stmt.expr);
+        for (const auto& group : stmt.items)
+            for (const auto* item : group.expressions)
+                if (item)
+                    test(*item);
         visitDefault(stmt);
     }
     void handle(const slang::ast::VariableDeclStatement& decl) {
@@ -984,7 +995,7 @@ public:
     BodyReplay(const slang::ast::SubroutineSymbol& sub, Bindings bindings)
         : sub_(sub), bindings_(std::move(bindings)) {}
 
-    // The call's constant input arguments an if condition reads and the
+    // The call's constant input arguments a branch decision reads and the
     // body does not write.
     static Bindings fixed(const slang::ast::SubroutineSymbol& sub, const slang::ast::CallExpression& call) {
         BodySummary uncached;
@@ -1146,6 +1157,12 @@ private:
         }
         case StatementKind::Case: {
             const auto& cs = stmt.as<CaseStatement>();
+            EvalContext context(ASTContext(sub_, LookupLocation::max));
+            context.pushEmptyFrame();
+            for (const auto& [formal, value] : bindings_)
+                context.createLocal(formal, value);
+            if (const auto [taken, known] = cs.getKnownBranch(context); known)
+                return taken ? follow(*taken) : Flow::Next;
             std::vector<const Expression*> guards{&cs.expr};
             std::vector<const Statement*> arms;
             for (const auto& item : cs.items) {

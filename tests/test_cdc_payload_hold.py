@@ -139,6 +139,29 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 self.assertEqual(row["hold_check"]["status"], expected)
 
+    def test_task_output_case_replays_each_call(self):
+        task = """
+    task automatic choose(input logic c, a, b, output logic x);
+        case (c)
+            1: x = a;
+            default: x = b;
+        endcase
+    endtask"""
+        for selector, live in (("1'b1", True), ("1'b0", False), ("other", True)):
+            with self.subTest(selector=selector):
+                routes = self.task_routes(task, f"choose({selector}, src, here, q)")
+                self.assertEqual(routes, [("dut.q", "VIOLATION")] if live else [])
+
+        # Calls share a body. A constant selector on the first must not
+        # determine the second. A variable case item also keeps both paths.
+        for first in (0, 1):
+            call = (f"begin choose(1'b{first}, src, here, q); "
+                    f"choose(1'b{1 - first}, src, here, dummy); end")
+            self.assertEqual(self.task_routes(task, call), [("dut.q" if first else "dut.dummy", "VIOLATION")])
+        dynamic = task.replace("case (c)", "case (1'b1)").replace("1: x", "c: x")
+        self.assertEqual(self.task_routes(dynamic, "choose(other, src, here, q)"), [("dut.q", "VIOLATION")])
+        self.assertEqual(self.task_routes(dynamic, "choose(1'b0, src, here, q)"), [])
+
     def test_task_in_another_instance(self):
         # A hierarchical write to u.data_b must never appear on the parent's data_b.
         design = self.task_capture("send", "box u();", "u.store(data_a)")

@@ -244,11 +244,18 @@ TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flo
 
     // Enough for the first group, not the second. Never reuse a partial fanin as a proof.
     query.effort = 450;
-    CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
+    const auto stopped = searchHold(model, query, inputs).check;
+    CHECK(stopped.status == HoldCheck::Status::Unproven);
+    REQUIRE(stopped.step_limit);
+    CHECK(std::string_view(stopped.step_limit->phase) == "connectivity");
+    CHECK(stopped.step_limit->budget == 450);
+    CHECK(stopped.step_limit->spent <= 450);
+    CHECK(stopped.step_limit->spent + stopped.step_limit->requested > 450);
     // The two groups fit. Repeating the reduction for every bit would exceed this budget.
     query.effort = 800;
     const auto result = searchHold(model, query, inputs);
     CHECK(result.no_condition);
+    CHECK_FALSE(result.check.step_limit);
     CHECK(result.check.status == HoldCheck::Status::Proven);
     CHECK(result.check.reason.starts_with("No bit of "));
     query.effort = 450;
@@ -313,6 +320,12 @@ TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit
     query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
     query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
     query.capture = model.value(design["direct"]);
+    query.effort = 128;
+    const auto limited = searchHold(model, query, inputs).check;
+    REQUIRE(limited.step_limit);
+    CHECK(std::string_view(limited.step_limit->phase) == "reset_candidate");
+    CHECK(limited.step_limit->budget == 128);
+    CHECK(limited.step_limit->spent + limited.step_limit->requested > 128);
     query.effort = 2560;
     const auto direct = searchHold(model, query, inputs);
     CHECK(direct.no_condition);

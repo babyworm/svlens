@@ -965,6 +965,10 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.hold_check) {
             out << "- Payload Hold: " << holdStatusToString(c.hold_check->status) << ". "
                 << mdEscape(c.hold_check->reason) << "\n";
+            if (const auto& limit = c.hold_check->step_limit)
+                out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
+                    << " steps. The next operation needed " << limit->requested
+                    << " more. Tracked register bits: " << limit->tracked_bits << "\n";
             for (const auto& condition : c.hold_check->assumptions)
                 out << "- Assumed: " << mdEscape(condition) << "\n";
             if (!c.hold_check->trace.empty())
@@ -1558,6 +1562,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 << jsonEscape(hold.reason) << "\"";
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
+            if (const auto& limit = hold.step_limit)
+                out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
+                    << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
+                    << ", \"tracked_bits\": " << limit->tracked_bits << "}";
             out << "}";
         }
         if (c.fifo_structure) {

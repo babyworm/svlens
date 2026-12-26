@@ -583,6 +583,19 @@ has the path of that port: `top.bus.tx.valid`.
     variable, with the indices that all of the checked bits share
   * `assumptions` -- conditions that a `proven` or `violated` status depends
     on, such as a reset that stays inactive
+  * `step_limit` is present when the next operation would exceed a hold
+    search's work budget. `budget` counts steps allocated to this crossing,
+    `spent` counts charged steps before the refused operation, and
+    `requested` is the cost of that operation. It may exceed the remaining
+    allowance even when `spent` is below `budget`. `tracked_bits` counts
+    the register bits tracked at the stop. These counts do not measure
+    clock cycles or FF path depth. Other state or model limits can leave
+    the verdict unproven without this object.
+    `phase` identifies the operation. `connectivity` finds data and control
+    paths. `reset_candidate` tests unnamed asynchronous reset candidates
+    and `reset` covers the rest of reset analysis. The remaining values are
+    `capture`, `transition`, `reachability`, `refinement`, `witness` and
+    `review` for follow-up transfer checks.
   * `trace` -- with `violated`, the clock edges that lead from the start to a
     changed capture (see [Reading a trace](#reading-a-trace)); empty otherwise
 - `fifo_structure` -- nullable object; present when the crossing

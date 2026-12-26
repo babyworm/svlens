@@ -20,6 +20,7 @@ namespace sv_cdccheck {
 struct GiveUp {
     std::string reason;
     bool final = false; // for the whole payload, not only for the bits that were searched
+    size_t requested = 0; // nonzero only when the next operation exceeded the step budget
 };
 inline constexpr const char* TooManyStates = "The registers that control the transfer have too many states to search.";
 
@@ -32,7 +33,7 @@ struct Effort {
             throw GiveUp{shared ? "The search takes too many steps. The crossings of a run share them, so a smaller "
                                   "--top leaves more for each."
                                 : TooManyStates,
-                         true};
+                         true, steps};
         left -= steps;
     }
 };

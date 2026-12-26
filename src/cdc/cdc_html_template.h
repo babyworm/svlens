@@ -211,8 +211,12 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       trace.append(node);
     });
     const hold = crossing.hold_check;
+    const limit = hold?.step_limit;
     $('detail-hold').textContent = hold
       ? ['Payload hold ' + hold.status + '.', hold.reason,
+         ...(limit ? ['Stopped during ' + limit.phase + ' after ' + limit.spent + ' of ' + limit.budget +
+           ' steps. The next operation needed ' + limit.requested + ' more. Tracked register bits: ' +
+           limit.tracked_bits + '.'] : []),
          ...hold.assumptions.map(condition => 'Assumed: ' + condition)].join(' ') : '';
     $('detail-hold-trace').replaceChildren(...(hold?.trace || []).map(step => {
       const item = document.createElement('li');

@@ -134,6 +134,7 @@ private:
                 }
                 if (outcome == Outcome::Unused)
                     throw GiveUp{unused_ + inactivePins("search")};
+                phase_ = "review";
                 if (const auto* other = notHeld(1))
                     throw GiveUp{describe(*other)};
                 if (!others_read_.empty() && !captureHeld(others_read_, transfer.capture))
@@ -166,6 +167,9 @@ private:
             out.check.assumptions = assumptions();
         } catch (const GiveUp& e) {
             out.check = {.reason = e.reason};
+            if (e.requested)
+                out.check.step_limit = std::make_shared<HoldCheck::StepLimit>(
+                    phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size());
         }
         out.no_condition = no_condition_;
         return out;
@@ -884,8 +888,10 @@ private:
         std::ranges::copy_if(others, std::back_inserter(blocking), blocks);
         add(blocking, true);
         // Another pin is a reset if these leave a register to it, or if it drops the transfer as a whole.
+        phase_ = "reset_candidate";
         std::erase_if(others,
                       [&](Bit x) { return contains(blocking, x) || resetLevel(x, nullptr, held) != asserts[x][1]; });
+        phase_ = "reset";
         add(others);
         std::vector<Bit> synchronous;
         for (const Bit bit : view_)
@@ -1637,6 +1643,7 @@ private:
 
     // Build the capture predicate before expanding the logic at the sender.
     void build() {
+        phase_ = "reset";
         converged_.clear();
         readResets();
         if (follow_reset_ && !held_in_reset_.empty()) {
@@ -1651,6 +1658,7 @@ private:
                     if (const auto value = afterResetEdges(bit, forced))
                         converged_.emplace(bit, *value);
         }
+        phase_ = "capture";
         bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
         delay_domain_ = True;
         variables_.clear();
@@ -1704,6 +1712,7 @@ private:
     }
 
     void buildSteps() {
+        phase_ = "transition";
         steps_.assign(clocks_.size(), {});
         const Fn dirty = variable({Kind::Dirty});
         // Reading a state variable can add others, up to the end of the list.
@@ -1863,6 +1872,7 @@ private:
     // first bit, the ones that are loaded together, such as an entry of a FIFO,
     // are proven at once, or else in the largest parts that work.
     Outcome decide(const Transfer& transfer) {
+        phase_ = "connectivity";
         begin(transfer);
         std::vector<Word> parts;
         std::map<uint32_t, size_t> groups;
@@ -2189,6 +2199,7 @@ private:
             // First look for a violation after a stable start. The payload's
             // reset value matters only if an earlier change could reach a
             // capture before the first receiving edge.
+            phase_ = "reachability";
             Fn from = start(zero);
             bool reachable = reach(may_, from, false, rings);
             bool needsReset = false;
@@ -2235,6 +2246,7 @@ private:
                         tracked_set_.insert(payload[0]);
                         continue;
                     }
+                    phase_ = "witness";
                     resets_off_.clear();
                     named_resets_.clear();
                     settling_.clear();
@@ -2255,6 +2267,7 @@ private:
                 }
                 return Outcome::Changes;
             }
+            phase_ = "refinement";
             refine(rings, real, from);
         }
     }
@@ -3431,6 +3444,7 @@ private:
     const HoldQuery& query_;
     HoldInputs& inputs_;
     Effort effort_;
+    const char* phase_ = "connectivity";
 
     // The transfer that is being decided, and the bits of it that the current search is about.
     Word word_, capture_;

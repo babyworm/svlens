@@ -539,6 +539,11 @@ struct HoldCheck {
     std::string reason;                   // what stopped the search, or how the payload changes
     std::vector<std::string> assumptions; // conditions the verdict depends on
     std::vector<std::string> trace;       // shortest clock-edge sequence to a changed capture
+    struct StepLimit {
+        const char* phase;
+        size_t budget, spent, requested, tracked_bits;
+    };
+    std::shared_ptr<const StepLimit> step_limit;
 };
 
 struct CrossingReport {

@@ -776,9 +776,16 @@ struct ClockRules {
         if (const auto* op = e.as_if<BinaryExpression>()) {
             const bool isAnd = op->op == BinaryOperator::BinaryAnd || op->op == BinaryOperator::LogicalAnd;
             const bool isOr = op->op == BinaryOperator::BinaryOr || op->op == BinaryOperator::LogicalOr;
-            if (!isAnd && !isOr)
+            const bool same = op->op == BinaryOperator::Equality || op->op == BinaryOperator::BinaryXnor;
+            const bool different = op->op == BinaryOperator::Inequality || op->op == BinaryOperator::BinaryXor;
+            if (!isAnd && !isOr && !same && !different)
                 return {};
             const auto a = level(op->left(), depth + 1), b = level(op->right(), depth + 1);
+            if (same || different) {
+                if (a && b)
+                    return (*a == *b) == same;
+                return {};
+            }
             if (a == isOr || b == isOr)
                 return isOr;
             if (a && b)
@@ -844,6 +851,52 @@ struct ClockRules {
         reports.push_back(std::move(r));
     }
 
+    // Reduce one unbranched bit of clock logic. A dynamic operand ends
+    // the proof, even if both operands happen to have the same root.
+    std::string phaseSource(const Driver& d, bool& inverted) {
+        if (!d.value || d.latch || d.select)
+            return {};
+        const auto* e = oneBit(*d.value);
+        while (e) {
+            if (const auto* unary = e->as_if<UnaryExpression>();
+                unary && (unary->op == UnaryOperator::BitwiseNot || unary->op == UnaryOperator::LogicalNot)) {
+                inverted = !inverted;
+                e = oneBit(unary->operand());
+                continue;
+            }
+            if (const auto* bit = e->as_if<ElementSelectExpression>()) {
+                const auto& base = bit->value();
+                if (base.type->isIntegral() && base.type->hasFixedRange()) {
+                    const auto range = base.type->getFixedRange();
+                    if (const auto index = level(bit->selector()); index && range.containsPoint(int(*index)))
+                        return bitPath(clockPath(base), range.translateIndex(int(*index)));
+                }
+            }
+            const auto* op = e->as_if<BinaryExpression>();
+            if (!op)
+                return clockPath(*e);
+            using enum BinaryOperator;
+            const bool equal = op->op == Equality || op->op == Inequality;
+            if (!equal && op->op != BinaryXor && op->op != BinaryXnor && op->op != BinaryAnd && op->op != BinaryOr)
+                return {};
+            const auto a = level(op->left()), b = level(op->right());
+            if (a.has_value() == b.has_value()) {
+                // Slang widens an unsized zero in comparisons such as 0 == clk.
+                if (equal && !a && !b)
+                    return clockPath(eventSignal(*e, inverted));
+                return {};
+            }
+            const bool fixed = a ? *a : *b;
+            if (op->op == BinaryAnd || op->op == BinaryOr) {
+                if (fixed != (op->op == BinaryAnd))
+                    return {};
+            } else
+                inverted ^= fixed != (op->op == BinaryXnor || op->op == Equality);
+            e = oneBit(a ? op->right() : op->left());
+        }
+        return {};
+    }
+
     struct Evidence {
         bool safe = false;
         std::string reason;
@@ -894,6 +947,9 @@ struct ClockRules {
             ret.path = {name};
             return ret;
         }
+        bool negative = false;
+        if (const auto source = phaseSource(*d, negative); !source.empty() && source != name)
+            return upstream(resolve(source));
         // A final inversion changes the sampling edge but leaves a dynamic
         // mux or unlatched gate on the clock path. Keep its polarity out
         // of the transparent alias graph.
@@ -1176,12 +1232,10 @@ clock_detail::ClockAliases clock_detail::clockAliases(Compilation& compilation, 
                 aliases.direct.emplace(name, source);
             else {
                 const auto* d = checks.driver(name);
-                if (!d || !d->value || d->latch || d->select)
+                bool inverted = false;
+                if (!d || (source = checks.phaseSource(*d, inverted)).empty())
                     break;
-                source = oneBitInversionSource(*d->value);
-                if (source.empty())
-                    break;
-                aliases.inverted.emplace(name, source);
+                (inverted ? aliases.inverted : aliases.direct).emplace(name, source);
             }
             name = std::move(source);
         }

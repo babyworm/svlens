@@ -609,6 +609,46 @@ endmodule"""
                         self.assertEqual([c['dest'] for c in result['crossings'] if c['rule'] == 'Ac_cdc05'],
                                          ['top.q'] if cell == 'raw' and not mode else [])
 
+    def test_clock_phase_from_deep_input_or_declared_pin(self):
+        rtl = """module stage(input wire ci, d, output logic q);
+  wire n = ~ci;
+  logic p;
+  always_ff @(posedge ci) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule
+module top(input logic tck, alt, scan, d, output logic q);
+  wire through = scan ? alt : tck;
+  stage u(through, d, q);
+endmodule"""
+        for sdc in ('set_case_analysis 0 [get_ports scan]',
+                    'create_clock -name T -period 12 [get_pins u/ci]'):
+            with self.subTest(sdc=sdc):
+                self.assertEqual(self.data(self.run_case(rtl, sdc)), [('same_source', 'CAUTION')])
+        split = 'create_clock -name T -period 12 [get_pins u/ci]\ncreate_clock -name N -period 8 [get_pins u/n]'
+        self.assertEqual(self.data(self.run_case(rtl, split)), [('asynchronous', 'VIOLATION')])
+
+    def test_phase_through_static_one_bit_logic(self):
+        rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q);
+  wire mode = MODE;
+  wire [1:0] bus = {clk_a, clk_b};
+  wire n = EXPR;
+  logic p;
+  always_ff @(posedge clk_a) p <= d;
+  always_ff @(posedge n) q <= p;
+endmodule"""
+        for expr, inverted in (('~(~clk_a)', False), ("clk_a ^ 1'b0", False), ("clk_a ~^ 1'b0", True),
+                               ('0 == clk_a', True), ('clk_a ^ mode', True), ('~clk_a & mode', True),
+                               ("(mode == 1'b1) ? clk_a : clk_b", False), ('bus[mode]', False)):
+            for mode, sdc in (("1'b1", ''), ('sel', 'set_case_analysis 1 [get_ports sel]')):
+                with self.subTest(expr=expr, mode=mode):
+                    result = self.run_case(rtl.replace('EXPR', expr).replace('MODE', mode), sdc)
+                    self.assertEqual(self.data(result), [('same_source', 'CAUTION')] if inverted else [])
+                    self.assertFalse([r for r in result['crossings'] if r['rule'] == 'Ac_cdc05'])
+            if 'mode' in expr:
+                result = self.run_case(rtl.replace('EXPR', expr).replace('MODE', 'sel'), '')
+                self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
+                self.assertIn('Ac_cdc05', [r['rule'] for r in result['crossings']])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

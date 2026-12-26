@@ -1637,9 +1637,20 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         for (const auto& [target, master] : toggles)
             if (master.starts_with(top_path + "."))
                 addEventInput(traceEvent(master));
-        for (const auto& [output, input] : clockDrivers.inverted)
-            if (usedClocks.contains(input) || usedClocks.contains(output))
-                addEventInput(input);
+        // The inverted operand can be several wrapper ports away from
+        // the top input. These edges were collected only for live events.
+        std::unordered_set<std::string> phaseInputs;
+        for (const auto& [output, input] : clockDrivers.inverted) {
+            auto path = input;
+            while (phaseInputs.insert(path).second && !declared.contains(path)) {
+                const auto it = clockDrivers.direct.find(path);
+                if (it == clockDrivers.direct.end()) {
+                    addEventInput(path);
+                    break;
+                }
+                path = it->second;
+            }
+        }
         for (const auto* graph : {&aliases, &selectedClockEdges}) {
             for (const auto& [from, targets] : *graph) {
                 auto drivesClock = [&](const auto& signal) { return usedClocks.contains(signal); };
@@ -1722,7 +1733,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     };
     propagate();
 
-    // A phase is valid only along an unbroken chain to one scalar input.
+    // Follow the phase only to a scalar input or explicit primary clock.
     // Keep these paths out of direct aliases, which also propagate resets.
     std::map<std::string, std::pair<std::string, bool>> phases;
     auto tracePhase = [&](const std::string& event) {
@@ -1732,12 +1743,13 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         auto path = event;
         bool inverted = false, changed = false;
         while (!branches.ambiguousRoutes.contains(path) && seen.insert(path).second) {
-            if (scalarInputs.contains(path)) {
-                if (changed && candidates.contains(path) && candidates.at(path).size() == 1)
+            if (scalarInputs.contains(path) || declared.contains(path)) {
+                if (changed && candidates.contains(path) && candidates.at(path).size() == 1 &&
+                    (*candidates.at(path).begin())->type != ClockSource::Type::Generated)
                     phases.emplace(event, std::pair{path, inverted});
                 return;
             }
-            if (declared.contains(path) || branches.origins.contains(path))
+            if (branches.origins.contains(path))
                 return;
             if (auto inv = clockDrivers.inverted.find(path); inv != clockDrivers.inverted.end()) {
                 path = inv->second;

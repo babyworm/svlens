@@ -3628,10 +3628,12 @@ static void markPinSources(const slang::ast::Expression& expr,
     if (!event || !g_extended)
         return;
     HierarchyWalk bits(output_map, g_extended->memo, *g_instance_facts);
-    for (const auto& read : reads)
-        for (const auto& origin : bits.trace(*g_instance_frame, read).routes())
+    for (const auto& read : reads) {
+        const auto feed = bits.trace(*g_instance_frame, read);
+        for (const auto& origin : feed.routes())
             if (origin.ff && !origin.inactive)
                 addOtherRead(*origin.ff, origin.source);
+    }
 }
 
 static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst,
@@ -3644,14 +3646,19 @@ static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, const slang::ast::Scope& scope,
-                              DynamicWriters& dynamic, const std::string& path,
-                              const std::unordered_map<std::string, FFNode*>& output_map, std::vector<FFEdge>& edges) {
+                              DynamicWriters& dynamic, std::unordered_set<const slang::ast::ValueSymbol*>& tracedEvents,
+                              const std::string& path, const std::unordered_map<std::string, FFNode*>& output_map,
+                              std::vector<FFEdge>& edges) {
     const auto& body = block.getBody();
     std::vector<const slang::ast::Expression*> enables;
     if (const auto* timed = body.as_if<slang::ast::TimedStatement>()) {
         auto events = slang::ast::makeVisitor([&](auto&, const slang::ast::SignalEventControl& event) {
             if (event.edge != slang::ast::EdgeKind::None) {
-                markPinSources(event.expr, output_map, true);
+                // Only a bare scalar names the same complete read across blocks.
+                // Each iff expression still belongs to its own assignment guards.
+                const auto* pin = event.expr.as_if<slang::ast::NamedValueExpression>();
+                if (!pin || !pin->type->isScalar() || tracedEvents.insert(&pin->symbol).second)
+                    markPinSources(event.expr, output_map, true);
                 if (event.iffCondition) {
                     markPinSources(*event.iffCondition, output_map);
                     enables.push_back(event.iffCondition);
@@ -3737,6 +3744,7 @@ static void processScopeForEdges(const slang::ast::Scope& scope, const std::stri
                                  std::vector<FFEdge>& edges) {
     using namespace slang::ast;
     DynamicWriters dynamic(scope);
+    std::unordered_set<const ValueSymbol*> tracedEvents;
     for (auto& member : instanceMembers(scope)) {
         if (member.kind == SymbolKind::Instance) {
             auto& child = member.as<InstanceSymbol>();
@@ -3747,7 +3755,7 @@ static void processScopeForEdges(const slang::ast::Scope& scope, const std::stri
             auto& block = member.as<ProceduralBlockSymbol>();
             if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
                 block.procedureKind == ProceduralBlockKind::Always)
-                processBlockEdges(block, scope, dynamic, path, output_map, edges);
+                processBlockEdges(block, scope, dynamic, tracedEvents, path, output_map, edges);
         }
     }
     // Generate scopes share the instance frame. Preserve the order in

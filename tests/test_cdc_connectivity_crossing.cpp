@@ -62,7 +62,8 @@ TEST_CASE("CDC Connectivity: results retain edge storage and crossing evidence a
             always_ff @(posedge clk_a) launch <= d;
             always_ff @(posedge clk_b) q <= launch[7:4];
         endmodule
-    )", "transfer");
+    )",
+                                                    "transfer");
     REQUIRE(compiled);
     AnalysisResult result;
     {
@@ -148,7 +149,8 @@ TEST_CASE("CDC Connectivity: deep shared port chains preserve sibling bit routes
             always_ff @(posedge b_clk) second <= chain[33][1];
             always_ff @(posedge b_clk) repeat_first <= chain[33][0];
         endmodule
-    )", "shared_chain");
+    )",
+                                                    "shared_chain");
     REQUIRE(compiled);
     ClockDatabase db;
     ClockTreeAnalyzer clocks(*compiled.compilation, db);
@@ -168,6 +170,67 @@ TEST_CASE("CDC Connectivity: deep shared port chains preserve sibling bit routes
         CAPTURE(route.src_lo, route.src_hi, route.dst_lo, route.dst_hi, route.control, route.positional);
         CHECK(route == BitRoute{bit, bit + 1, 0, 1, false, true});
     }
+}
+
+TEST_CASE("CDC Connectivity: shared event pins retain per-instance clocks, selected bits and iff guards",
+          "[cdc][connectivity][event]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module receivers(input logic clk, d, input logic [1:0] en, aux);
+            logic q0, q1, q2, q3;
+            always_ff @(posedge clk iff en[0]) q0 <= d;
+            always_ff @(posedge clk iff en[1]) q1 <= d;
+            always_ff @(posedge aux[0]) q2 <= d;
+            always_ff @(posedge aux[1]) q3 <= d;
+        endmodule
+        module events(input logic src, d, input logic [5:0] pins, input logic [1:0] gates);
+            logic [5:0] clocks;
+            logic [1:0] enables;
+            logic data_q;
+            always_ff @(posedge src) begin
+                clocks <= pins;
+                enables <= gates;
+                data_q <= d;
+            end
+            receivers left(clocks[0], data_q, enables, clocks[3:2]);
+            receivers right(clocks[1], data_q, enables, clocks[5:4]);
+        endmodule
+    )",
+                                                    "events");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+    std::vector<OutputRoute> outputs;
+    builder.analyzeWithRoutes(outputs, nullptr, nullptr, &db);
+
+    const auto& nodes = classifier.getFFNodes();
+    auto find = [&](const char* name) -> const FFNode& {
+        auto it = std::ranges::find(nodes, name, &FFNode::hier_path);
+        REQUIRE(it != nodes.end());
+        return **it;
+    };
+    const auto& pins = find("events.clocks");
+    CHECK(pins.drives_event_or_primitive);
+    REQUIRE(pins.other_reads.size() == 6);
+    for (int bit = 0; bit < 6; ++bit)
+        CHECK(std::ranges::find(pins.other_reads, std::pair{bit, bit + 1}) != pins.other_reads.end());
+    CHECK_FALSE(find("events.data_q").drives_event_or_primitive);
+    const auto& enables = find("events.enables");
+    CHECK(enables.drives_event_or_primitive);
+    int guards = 0;
+    for (const auto& edge : builder.getEdges()) {
+        if (edge.source != &enables)
+            continue;
+        CAPTURE(edge.dest->hier_path);
+        REQUIRE(edge.bit_routes.size() == 1);
+        CHECK(edge.bit_routes.front().control);
+        CHECK(edge.bit_routes.front().src_lo == (edge.dest->hier_path.ends_with(".q1") ? 1 : 0));
+        ++guards;
+    }
+    CHECK(guards == 4);
 }
 
 TEST_CASE("CDC CrossingDetector: sparse crossings leave space for later clock and reset findings",

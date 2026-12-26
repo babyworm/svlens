@@ -942,6 +942,28 @@ endmodule"""
                                 negative = bool(sel) != (op == 'xnor')
                                 self.assertEqual(self.data(out), [('same_source', 'CAUTION')] if negative else [])
 
+    def test_parity_gate_literals_require_a_known_level(self):
+        rtl = """module top(input logic clk_a, d, output logic q);
+ wire y;
+ OP u(y, clk_a, FIXED);
+ logic p;
+ always_ff @(posedge clk_a) p <= d;
+ always_ff @(posedge y) q <= p;
+endmodule"""
+        for op in ('xor', 'xnor'):
+            for value in '01xz':
+                with self.subTest(op=op, value=value):
+                    design = rtl.replace('OP', op).replace('FIXED', f"1'b{value}")
+                    out = self.run_case(design, 'create_clock -period 10 [get_ports clk_a]')
+                    if value in 'xz':
+                        self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                        self.assertFalse(any('dynamic_phase' in r for r in out['crossings']))
+                    else:
+                        inverted = (value == '1') != (op == 'xnor')
+                        self.assertEqual(self.data(out), [('same_source', 'CAUTION')] if inverted else [])
+                    self.assertEqual([r['dest'] for r in out['crossings'] if r['rule'] == 'Ac_cdc05'],
+                                     ['top.q'] if value in 'xz' else [])
+
     def test_primitive_output_cannot_hide_an_impossible_mode(self):
         rtl = """module top(input logic clk_a, clk_b, sel, other, d, output logic q);
  DRIVER

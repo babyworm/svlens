@@ -609,13 +609,15 @@ struct ClockRules {
                 const Expression* input = nullptr;
                 bool live = false;
                 for (const auto* pin : pins.subspan(1)) {
-                    if (!pin || !oneBit(*pin)) {
+                    if (!pin) {
                         live = true;
                         break;
                     }
+                    // Slang can widen a two-state literal to a four-state pin.
+                    // Require a transparent conversion only for the live clock.
                     if (auto bit = level(*pin))
                         invert ^= *bit;
-                    else if (input) {
+                    else if (input || !oneBit(*pin)) {
                         live = true;
                         break;
                     } else

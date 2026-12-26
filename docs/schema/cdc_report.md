@@ -1112,6 +1112,11 @@ What a verdict means:
   adding a second finding for the fanout. For a pair of first-stage
   readers, [Fanout Sensitivity](#fanout-sensitivity) can also show how
   one disagreement affects the payload.
+- Early use of a synchronizer on one payload bit leaves the hold check
+  open while the search checks the remaining bits. A changed capture on
+  another bit under ordinary sampling takes priority. The result is then
+  `violated`, with that bit in the main trace and no `fanout_check`.
+  The structural finding on the synchronizer still applies.
 - Asynchronous resets are active before the start and inactive after it. A pin
   is such a reset if it is named like one or if an SGDC file declares it, its
   field or its bit, or a net or child port that has its value or the inverse. The

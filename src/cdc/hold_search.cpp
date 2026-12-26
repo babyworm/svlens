@@ -2128,6 +2128,12 @@ private:
                });
     }
 
+    struct EarlyUse : GiveUp {};
+    struct Fanout {
+        Bit source, stage;
+        std::array<Bit, 2> samplers;
+    };
+
     // Whether the payload is held for a transfer. One bit that can change
     // settles it, and one bit of the capture is enough to show it. After the
     // first bit, the ones that are loaded together, such as an entry of a FIFO,
@@ -2147,6 +2153,18 @@ private:
         std::ranges::reverse(parts);
 
         bool used = false, start = false;
+        // Early use blocks a proof for this lane. Another lane can
+        // still fail under ordinary digital sampling.
+        struct Blocked {
+            GiveUp error;
+            std::optional<Fanout> branch;
+            decltype(running_) running;
+            Held reset;
+            decltype(selects_) selects;
+            decltype(same_clock_) clocks;
+            size_t clock_users;
+        };
+        std::optional<Blocked> blocked;
         size_t most = transfer.payload.size(); // bits to try at once
         std::optional<Word> known;             // the registers that decide the first bit mostly decide the others
         const Word first{transfer.payload[0]};
@@ -2176,7 +2194,29 @@ private:
                     readers_ = readersOf(part);
                     outcome = solve(part, used);
                 }
+            } catch (const EarlyUse& e) {
+                // The group already excluded ordinary captures. Split it
+                // further if isolating a lane can change reset inference
+                // or the sampling of a shared input.
+                const bool independent = running_.empty() && selects_.empty() && !logic_pins_;
+                if (nested_ && part.size() == 1)
+                    throw;
+                if (!nested_ && (part.size() == 1 || independent || (known && sameStartupControls(*known)))) {
+                    if (parts.empty() && !blocked)
+                        throw;
+                    if (!blocked)
+                        blocked.emplace(e, fanout_, running_, held_in_reset_, selects_, same_clock_,
+                                        clock_users_.size());
+                    if (!known)
+                        known = tracked_;
+                    continue;
+                }
+                most = part.size() / 2 + 1;
             } catch (const GiveUp& e) {
+                // A direct load on a later bit does not erase an earlier
+                // conditional capture. Budget stops still need their own report.
+                if (blocked && !e.requested && (e.final || part.size() == 1))
+                    break;
                 if (e.final || part.size() == 1)
                     throw;
                 most = part.size() / 2 + 1;
@@ -2207,13 +2247,19 @@ private:
                     dependent_bits_.push_back(part.front());
             }
         }
+        if (blocked) {
+            // Replay the original branch under its own clock and reset assumptions.
+            no_condition_ = false;
+            fanout_ = blocked->branch;
+            running_ = std::move(blocked->running);
+            held_in_reset_ = std::move(blocked->reset);
+            selects_ = std::move(blocked->selects);
+            same_clock_ = std::move(blocked->clocks);
+            clock_users_.resize(blocked->clock_users);
+            throw std::move(blocked->error);
+        }
         return start ? Outcome::StartDependent : used ? Outcome::Held : Outcome::Unused;
     }
-
-    struct Fanout {
-        Bit source, stage;
-        std::array<Bit, 2> samplers;
-    };
 
     // Both follow-up checks rebuild the entire two-clock cone for one
     // lane. The main search may use abstract samples or a change before
@@ -3187,7 +3233,7 @@ private:
                     continue;
                 if (load >> 1 == source >> 1) {
                     if (latches.empty())
-                        throw GiveUp{early};
+                        throw EarlyUse{{early}};
                     unsafe_[reader] = early; // unless the gate only opens while the source is held
                 }
             }
@@ -3199,7 +3245,7 @@ private:
         for (const Bit reader : loaded_)
             if (const int depth = stagesOf(reader, false); depth > 1)
                 if (const auto early = usedEarly(reader, depth); !early.empty())
-                    throw GiveUp{early};
+                    throw EarlyUse{{early}};
         // A pulse of combinational logic can trigger an asynchronous control.
         for (const auto& [key, value] : after_)
             for (const Bit control : model_.clocking(key.first).controls)

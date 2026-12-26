@@ -458,6 +458,61 @@ endmodule
         self.assertEqual((fan["source"], fan["stage"]), ("req[2]", "r1"))
         self.assertEqual((fan["split_edge"], len(fan["trace"])), (13, 19))
 
+    def test_fanout_does_not_hide_ordinary_violation(self):
+        original = (HOLD / "mixed_fanout.sv").read_text()
+        for order in ("[0:1]", "[1:0]"):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "mixed.sv")
+                rtl.write_text(original.replace("[1:0]", order))
+                _, (row,) = self.payload("mixed_fanout", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "violated", hold)
+                self.assertNotIn("fanout_check", hold)
+                self.assertEqual(len(hold["trace"]), 7)
+                self.assertIn("aux=1", hold["trace"][-2])
+                self.assertIn("data_b captures data_a[1]", hold["trace"][-1])
+
+    def test_mixed_lane_capture_modes(self):
+        # Shortest ordinary counterexamples from independent RTL state traversal.
+        # A pulsed acknowledgement can release the sender without an extra write.
+        base = (HOLD / "mixed_fanout.sv").read_text()
+        chain = base.replace("r2, r1, r1, req_a", "r2, r1, r2, req_a")
+        inverted = base.replace("r2, r1, r1, req_a", "r2, !r1, r1, req_a").replace("r2 = 0", "r2 = 1")
+        inverted = inverted.replace("r2 && !seen", "!r2 && seen").replace("if (r2)", "if (!r2)")
+        for mode, design, length in (
+                ("parallel", base, 7),
+                ("chain", chain, 8),
+                ("early", chain.replace("r2 && !seen", "r1 && !r2"), 8),
+                ("first", base.replace("r2 && !seen", "r1 && !r2"), 7),
+                ("one", chain.replace("r2 && !seen", "r1"), 8),
+                ("phase", base.replace("r2 && !seen", "r1 && r2"), 7),
+                ("inverted", inverted, 7),
+                ("pulse", base.replace("r1, r1, req_a", "r1, r1 && !seen, req_a"), 7)):
+            for extra in (True, False):
+                with self.subTest(mode=mode, extra=extra), tempfile.TemporaryDirectory() as tmp:
+                    rtl = Path(tmp, "mixed.sv")
+                    rtl.write_text(design if extra else design.replace("if (aux && a2) data_a[1] <= d;", ""))
+                    _, (row,) = self.payload("mixed_fanout", rtl=[rtl])
+                    hold = row["hold_check"]
+                    self.assertEqual("fanout_check" in hold, mode == "parallel" and not extra)
+                    if extra or mode == "pulse":
+                        self.assertEqual(hold["status"], "violated", hold)
+                        self.assertEqual(len(hold["trace"]), length if extra else 10)
+                        self.assertIn("captures data_a[1]", hold["trace"][-1])
+                    else:
+                        self.assertEqual(hold["status"], "proven" if mode == "chain" else "unproven")
+
+    def test_direct_lane_preserves_early_capture_reason(self):
+        text = (HOLD / "mixed_fanout.sv").read_text().replace("if (r2) data_b[1]", "data_b[1]")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "direct.sv")
+            rtl.write_text(text)
+            _, (row,) = self.payload("mixed_fanout", rtl=[rtl])
+            self.assertIn("hold_check", row)
+            hold = row["hold_check"]
+            self.assertEqual(hold["status"], "unproven")
+            self.assertIn("sample r1 on the same clock edge", hold["reason"])
+
     def test_fanout_sensitivity_depends_on_capture(self):
         # Delaying a falling sample can extend a level. It cannot create
         # another rising edge when the previous level is remembered.

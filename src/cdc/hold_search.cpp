@@ -112,7 +112,8 @@ public:
         }
         if (result.check.status == HoldCheck::Status::Unproven && query.classify_direct && !result.no_condition &&
             !result.direct_copy &&
-            (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity")) {
+            (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity" ||
+             std::string_view(result.check.step_limit->phase) == "capture")) {
             Search probe(model, query, inputs);
             probe.effort_.left = std::min(MaxGuardSteps, query.effort * 3);
             try {
@@ -2041,7 +2042,59 @@ private:
                 values[i] = {select(yes.zero, no.zero), select(yes.one, no.one), a.reads | select(yes.reads, no.reads)};
             }
         }
-        return std::ranges::all_of(cone.outputs, [&](Bit x) { return get(x).reads.impossible(); });
+        if (std::ranges::all_of(cone.outputs, [&](Bit x) { return get(x).reads.impossible(); }))
+            return true;
+
+        // Multi-bit receiver state decodes (such as a disjunction of FSM states)
+        // lose correlations in the single-literal join above. Retry with a
+        // bounded BDD over the first eligible local guard registers.
+        effort_.spend(nodes.size());
+        Bdd bdd(effort_, MaxMaskNodes);
+        struct Exact {
+            Fn zero, one, reads;
+        };
+        std::vector<Exact> exact(nodes.size(), {True, True, False});
+        constexpr uint32_t MaxExactGuards = 16;
+        uint32_t index = 0;
+        for (const auto slot : cone.candidates) {
+            if (!values[slot].one.high)
+                continue;
+            const auto v = bdd.variable(index++);
+            exact[slot] = {v ^ 1, v, False};
+            if (index == MaxExactGuards)
+                break;
+        }
+        const auto term = [&](Bit x) {
+            auto f = exact[x >> 1];
+            if (x & 1)
+                std::swap(f.zero, f.one);
+            return f;
+        };
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const auto& n = nodes[i];
+            if (n.kind == BitGraph::Kind::Constant) {
+                exact[i] = {True, False, False};
+            } else if (BitGraph::isLeaf(n)) {
+                exact[i].reads = values[i].reads.impossible() ? False : True;
+            } else {
+                const auto a = term(n.a), b = term(n.b);
+                if (n.kind == BitGraph::Kind::And) {
+                    exact[i] = {bdd.either(a.zero, b.zero), bdd.both(a.one, b.one),
+                                bdd.either(bdd.both(a.reads, b.one), bdd.both(b.reads, a.one))};
+                    continue;
+                }
+                const auto yes = n.kind == BitGraph::Kind::Xor ? term(n.b ^ 1) : b;
+                const auto no = n.kind == BitGraph::Kind::Xor ? b : term(n.c);
+                const auto select = [&](Fn t, Fn f) {
+                    if (a.zero == (a.one ^ 1))
+                        return bdd.ite(a.one, t, f);
+                    return bdd.either(bdd.both(a.one, t), bdd.both(a.zero, f));
+                };
+                exact[i] = {select(yes.zero, no.zero), select(yes.one, no.one),
+                            bdd.either(a.reads, select(yes.reads, no.reads))};
+            }
+        }
+        return std::ranges::all_of(cone.outputs, [&](Bit x) { return term(x).reads == False; });
     }
 
     bool masked(const Transfer& transfer) {

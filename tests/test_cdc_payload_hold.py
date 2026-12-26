@@ -1577,6 +1577,46 @@ endmodule
                         row, = (r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b")
                         self.assertEqual(row.get("hold_check", {}).get("status") == "proven", not affected, row)
 
+    def test_wide_multibit_fsm_guard_exclusion(self):
+        design = """
+module transfer(input logic a, b, d, kmac_done, rst_n,
+                input logic [2:0] next_state,
+                input logic [4095:0] x, y,
+                output logic [63:0] data_b);
+    logic data_a, invalid_q;
+    logic [2:0] state_q;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge STATE_CLK or negedge rst_n)
+        if (!rst_n) state_q <= 3'd0; else state_q <= next_state;
+    wire valid = (state_q == 3'd1) || (state_q == 3'd2);
+    wire done = (state_q == 3'd3 && kmac_done) || (state_q == 3'd4) || EARLY;
+    wire invalid_d = valid ? ((x < y) ^ data_a) : invalid_q;
+    always_ff @(posedge b or negedge rst_n)
+        if (!rst_n) invalid_q <= 1'b0; else invalid_q <= invalid_d;
+    always_ff @(posedge b RESET)
+        if (CLEAR) data_b <= '0;
+        else if (done) data_b <= invalid_d ? x[63:0] : y[63:0];
+endmodule
+"""
+        for state_clk, early, reset, blocked in (
+            ("b", "1'b0", True, True),
+            ("b", "(state_q == 3'd2 && kmac_done)", True, False),
+            ("a", "1'b0", True, False),
+            ("b", "1'b0", False, False),
+        ):
+            with self.subTest(state_clk=state_clk, early=early, reset=reset), tempfile.TemporaryDirectory() as tmp:
+                src = design.replace("STATE_CLK", state_clk).replace("EARLY", early)
+                src = src.replace("RESET", "or negedge rst_n" if reset else "")
+                src = src.replace("CLEAR", "!rst_n" if reset else "1'b0")
+                path = Path(tmp, "transfer.sv")
+                path.write_text(src)
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b")
+                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+                if blocked:
+                    self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
+                    self.assertIn("at this edge", row["hold_check"]["reason"])
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

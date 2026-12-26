@@ -1076,8 +1076,15 @@ What a verdict means:
   The latch samples another clock on its own, so it can still get the old value of
   a signal when a flop behind it gets the new one.
 - Clocks count as one when an SGDC file gives them the same domain, period
-  and edges. A counterexample between clocks that are otherwise related, or
-  that the design generates or gates in another way, is reported as `unproven`.
+  and edges. A counterexample that requires related or generated clocks to
+  run independently leaves the result `unproven`.
+- For an unlatched `receiver_clock & enable`, a change of the enable can
+  itself cause a clock edge. If the search is inconclusive, svlens can try
+  a counterexample with a free input enable held high from reset through
+  capture. The gate then passes each rising edge of the receiving clock.
+  The trace uses that clock, and `assumptions` records the enable value.
+  This retry can only establish a violation. It skips reset, test and clock
+  pins and respects explicit timing constraints on the gated clock.
 - The delay of the payload against its enable, glitches and metastability are
   not covered. Constrain the path with `set_max_delay`.
 

@@ -702,6 +702,63 @@ endmodule
                             self.assertIn(f"b{i} {change}", trace[i])
                         self.assertIn("data_b captures data_a", trace[-1])
 
+    def middle_clock(self, n, gate):
+        mid = n // 2
+        base = self.handshake(n, 2).replace("ready && send", "send")
+        base = base.replace("send, d,", "send, d, en, clk_c,")
+        clear, copy = f"b{mid} <= 0;", f"b{mid} <= b{mid - 1};"
+        base = base.replace(clear, "").replace(copy, "")
+        return base.replace("endmodule", f"""
+    wire mid_clk = {gate};
+    always_ff @(posedge mid_clk)
+        if (!rst_n) {clear}
+        else {copy}
+endmodule""")
+
+    def test_delay_preserves_each_clock_edge(self):
+        for n in (6, 128):
+            for gate in ("clk_c", "clk_b & en", "clk_b & req", "clk_b & rst_n"):
+                with self.subTest(n=n, gate=gate), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "delay.sv")
+                    path.write_text(self.middle_clock(n, gate))
+                    _, (row,) = self.payload("transfer", "--strict", rtl=[path])
+                    check = row["hold_check"]
+                    if gate in ("clk_b & req", "clk_b & rst_n"):
+                        self.assertEqual(check["status"], "unproven")
+                        continue
+                    self.assertEqual(check["status"], "violated", check["reason"])
+                    if gate == "clk_b & en":
+                        self.assertIn("en stays at 1.", check["assumptions"])
+                    trace = check["trace"]
+                    self.assertEqual(len(trace), n + 3)
+                    for i in range(1, n + 1):
+                        clock = "clk_c" if gate == "clk_c" and i == n // 2 else "clk_b"
+                        self.assertTrue(trace[i].startswith(clock + " edge:"), trace[i])
+                        self.assertIn(f"b{i} 0->1", trace[i])
+                    self.assertIn("data_b captures data_a", trace[-1])
+
+    def test_open_gate_witness_respects_constraints_and_shared_inputs(self):
+        clocks = ("current_design transfer\nclock -name clk_a -domain A -period 10\n"
+                  "clock -name clk_b -domain B -period 13\n")
+        design = self.middle_clock(6, "clk_b & en")
+        for extra, expected in (("clock -name mid_clk -domain A -period 10", "unproven"),
+                                ("clock -name mid_clk -domain B -period 26", "unproven"),
+                                ("clock -name mid_clk -domain B -period 13", "violated"),
+                                ("clock -name en -domain C -period 17", "unproven"),
+                                ("reset -name en -value 1", "unproven")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "delay.sv")
+                path.write_text(design)
+                _, (row,) = self.payload("transfer", "--strict", rtl=[path], sgdc=clocks + extra + "\n")
+                self.assertEqual(row["hold_check"]["status"], expected)
+        # A permanently open gate excludes all writes. This is neither
+        # a counterexample nor evidence of safety with a changing enable.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "delay.sv")
+            path.write_text(design.replace("if (send) data_a", "if (send && !en) data_a"))
+            _, (row,) = self.payload("transfer", "--strict", rtl=[path])
+            self.assertEqual(row["hold_check"]["status"], "unproven")
+
     def test_same_capture_distinct_payloads(self):
         drivers = """
     logic data_a_sel, data_a_masked, data_a_raw;

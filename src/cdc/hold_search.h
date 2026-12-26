@@ -36,6 +36,8 @@ struct HoldQuery {
     std::function<bool(const Block&, const Block&)> synchronous;
     /// Whether the clocks of two always blocks are declared to tick together.
     std::function<bool(const Block&, const Block&)> same_clock;
+    /// Whether the declared timing permits a gate to pass every edge of its source.
+    std::function<bool(const Block&, const Block&)> may_open_gate;
 };
 
 struct HoldResult {

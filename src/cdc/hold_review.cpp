@@ -279,6 +279,18 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation) {
         const auto *from = nodeOf(a), *to = nodeOf(b);
         return clock_db_ && from && to && clock_db_->sameCaptureDomain(*from->domain, *to->domain);
     };
+    query.may_open_gate = [&](const Block& gated, const Block& source) {
+        const auto *gate = nodeOf(gated), *root = nodeOf(source);
+        if (!clock_db_ || !gate || !root || !gate->domain->source)
+            return false;
+        if (clock_db_->sameCaptureDomain(*gate->domain, *root->domain))
+            return true;
+        const auto* clock = gate->domain->source;
+        return clock->declaration == ClockSource::Declaration::Inferred &&
+               std::ranges::none_of(clock_db_->relationships, [&](const auto& rel) {
+                   return !rel.inferred && (rel.a == clock || rel.b == clock);
+               });
+    };
     query.synchronous = [&](const Block& a, const Block& b) {
         const auto *from = nodeOf(a), *to = nodeOf(b);
         return clock_db_ && from && to &&

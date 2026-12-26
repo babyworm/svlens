@@ -47,21 +47,37 @@ public:
         : model_(model), g_(model.graph), query_(query), inputs_(inputs),
           effort_{query.effort, query.effort < MaxHoldEffort} {}
 
-    // A rejected encoding must not leave speculative register, clock or
-    // reset decisions behind. Both attempts draw on the same work budget.
+    // Rebuild the register, clock and reset assumptions on a retry. All
+    // attempts draw on the same work budget.
     static HoldResult check(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
-        size_t remaining;
-        {
+        size_t remaining = query.effort;
+        HoldResult result;
+        std::optional<OpenGate> gate;
+        for (bool delays : {true, false}) {
             Search search(model, query, inputs);
-            auto result = search.run();
-            if (!search.tried_delay_ || result.check.status != HoldCheck::Status::Unproven)
+            search.allow_delay_ = delays;
+            search.effort_.left = remaining;
+            result = search.run();
+            if (result.check.status != HoldCheck::Status::Unproven)
                 return result;
             remaining = search.effort_.left;
+            if (!search.tried_delay_) {
+                if (remaining)
+                    gate = search.openGate();
+                break;
+            }
         }
-        Search plain(model, query, inputs);
-        plain.allow_delay_ = false;
-        plain.effort_.left = remaining;
-        return plain.run();
+        // Holding an enable high restricts the possible input sequences.
+        // It can exhibit a violation, but cannot establish a universal fact.
+        if (gate) {
+            Search witness(model, query, inputs);
+            witness.effort_.left = remaining;
+            witness.open_gate_ = gate;
+            auto replay = witness.run();
+            if (replay.check.status == HoldCheck::Status::Violated)
+                result.check = std::move(replay.check);
+        }
+        return result;
     }
 
 private:
@@ -238,6 +254,11 @@ private:
     // Input clocks that are declared to tick together count as one.
     Bit clockOf(Bit leaf) {
         const Bit edge = model_.clocking(leaf).edge;
+        if (open_gate_ && edge == open_gate_->edge) {
+            if (!query_.may_open_gate(*model_.clocking(leaf).block, *model_.clocking(query_.capture.front()).block))
+                throw GiveUp{NoTrace, true};
+            return open_gate_->source;
+        }
         const auto [it, added] = same_clock_.try_emplace(edge, edge);
         if (!added || !isInput(edge))
             return it->second;
@@ -252,6 +273,31 @@ private:
     }
     bool isClock(Bit leaf) const {
         return std::ranges::any_of(same_clock_, [&](auto& c) { return c.first >> 1 == leaf >> 1; });
+    }
+    struct OpenGate {
+        Bit edge, source, pin;
+    };
+
+    // With an unlatched AND, changing the enable can create its own edge.
+    // Use only the concrete schedule in which it is high even during reset.
+    std::optional<OpenGate> openGate() {
+        if (same_clock_.empty() || query_.capture.empty() || !query_.may_open_gate)
+            return {};
+        const Bit source = model_.clocking(query_.capture.front()).edge;
+        if ((source & 1) || !isInput(source))
+            return {};
+        for (const auto& [edge, clock] : same_clock_) {
+            const auto& node = g_.node(edge);
+            if ((edge & 1) || node.kind != BitGraph::Kind::And || (node.a != source && node.b != source))
+                continue;
+            const Bit pin = node.a == source ? node.b : node.a;
+            if ((pin & 1) || !isInput(pin) || isClock(pin) || isNamed(pin) || isTest(pin) || isFixed(pin))
+                continue;
+            const auto& input = g_.leafOf(pin);
+            if (!query_.is_clock(*input.symbol, input.bit))
+                return OpenGate{edge, source, pin};
+        }
+        return {};
     }
     // Why a register is never followed, so that it can hold any value: mostly that it does not have one clock.
     const char* problemOf(Bit leaf) {
@@ -806,6 +852,12 @@ private:
                     by_name_.insert(x);
                 }
         }
+        if (open_gate_) {
+            const Bit pin = open_gate_->pin;
+            if (isFixed(pin) || isClock(pin) || asserts.contains(pin))
+                throw GiveUp{NoTrace, true};
+            running_[pin] = held[pin >> 1] = true;
+        }
         if (std::ranges::all_of(running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; }))
             held.clear(); // only test pins, which define no start
         if (held != held_in_reset_ || selects_ != selected) {
@@ -881,7 +933,7 @@ private:
                     : by_name_.contains(input) ? named_resets_
                                                : resets_off_,
                     bitName(input));
-            if (!isNamed(input, !value) && !isTest(input))
+            if ((!open_gate_ || input != open_gate_->pin) && !isNamed(input, !value) && !isTest(input))
                 addName(isNamed(input) ? opposite_resets_ : unnamed_resets_, bitName(input));
         }
         for (const auto& v : variables_) {
@@ -1687,7 +1739,7 @@ private:
 
     // Use the partial model to avoid expanding unrelated control logic.
     bool hasCopies() {
-        if (clocks_.size() != 2)
+        if (!std::ranges::all_of(clocks_, [&](Bit clock) { return isInput(clock); }))
             return false;
         size_t copies = 0;
         for (const auto& step : steps_)
@@ -1786,7 +1838,7 @@ private:
     // Only private, unconditional copies may become counter bits. Keep the
     // first sampler, the output, and any taps visible to the rest of the graph.
     bool compressDelays(Fn from, std::vector<Delay>& delays) {
-        if (clocks_.size() != 2)
+        if (!std::ranges::all_of(clocks_, [&](Bit clock) { return isInput(clock); }))
             return false;
         const auto n = uint32_t(variables_.size());
         std::vector<uint32_t> successor(n, n);
@@ -1808,13 +1860,16 @@ private:
                 continue;
             if (v.kind == Kind::State && (contains(payload_, v.leaf) || contains(capture_, v.leaf)))
                 used[i] = true;
+            // An internal stage may advance on only one of the clocks.
+            const Fn self = bdd_->variable(i);
+            const auto updates = std::ranges::count_if(steps_, [&](const auto& step) { return step[i] != self; });
             for (size_t c = 0; c < clocks_.size(); ++c) {
                 const Fn next = steps_[c][i];
-                if (next == bdd_->variable(i))
+                if (next == self)
                     continue;
-                if (v.kind == Kind::State && isRegister(v.leaf) && clockOf(v.leaf) == clocks_[c] &&
-                    steps_[1 - c][i] == bdd_->variable(i) && startOf(v.leaf) && !hasLiveControl(v.leaf) &&
-                    model_.clocking(v.leaf).gate == BitGraph::True && model_.clocking(v.leaf).latches.empty()) {
+                if (updates == 1 && v.kind == Kind::State && isRegister(v.leaf) && clockOf(v.leaf) == clocks_[c] &&
+                    startOf(v.leaf) && !hasLiveControl(v.leaf) && model_.clocking(v.leaf).gate == BitGraph::True &&
+                    model_.clocking(v.leaf).latches.empty()) {
                     const auto j = bdd_->level(next);
                     if (j < n && next == bdd_->variable(j) && variables_[j].kind == Kind::State) {
                         const Bit prev = variables_[j].leaf;
@@ -3016,6 +3071,8 @@ private:
     // The order of ticks in a trace is only possible for clocks that run
     // freely. That includes the clocks that do not tick in it.
     void checkClocks() {
+        if (open_gate_ && isClock(open_gate_->pin))
+            throw GiveUp{NoTrace, true};
         for (size_t i = 0; i < clocks_.size() && clocks_[i] != NoClock; ++i) {
             const Bit user = userOf(clocks_[i]);
             if (!isInput(clocks_[i]))
@@ -3126,6 +3183,7 @@ private:
     Word word_, capture_;
     Word payload_, readers_;
     Bit from_ = 0, to_ = 0;
+    std::optional<OpenGate> open_gate_;
     std::map<Bit, Bit> same_clock_;     // by clock edge: the one that stands for it
     std::vector<Bit> clock_users_;      // a register for each input clock that stands for itself
     std::vector<Transfer> transfers_;   // the query itself, then the others that the proof relies on

@@ -2100,6 +2100,26 @@ private:
         return model_.clocking(bit).gate >> 1;
     }
 
+    // Splitting lanes can change reset inference when a lane brings in
+    // another register. It can also change how a shared pin is sampled.
+    bool sameStartupControls(const Word& known) {
+        if (logic_pins_)
+            return false;
+        std::unordered_set<Bit> shared(known.begin(), known.end());
+        for (const auto* word : {&word_, &capture_}) {
+            const auto* block = model_.clocking(word->front()).block;
+            for (const Bit bit : *word) {
+                if (model_.clocking(bit).block != block)
+                    return false;
+                shared.insert(bit);
+            }
+        }
+        return std::ranges::all_of(view_, [&](Bit x) { return shared.contains(x); }) &&
+               std::ranges::none_of(variables_, [&](const Variable& v) {
+                   return v.kind == Kind::Unknown || (v.kind == Kind::Register && !shared.contains(v.leaf));
+               });
+    }
+
     // Whether the payload is held for a transfer. One bit that can change
     // settles it, and one bit of the capture is enough to show it. After the
     // first bit, the ones that are loaded together, such as an entry of a FIFO,
@@ -2158,6 +2178,14 @@ private:
             used |= outcome == Outcome::Held;
             if (outcome == Outcome::Held || outcome == Outcome::Unused)
                 continue;
+            // One lane already needs a startup check. If even the union of
+            // changes and captures cannot fail from the ordinary start, no
+            // subset can. Keep every lane for individual startup replay.
+            if (start && outcome == Outcome::StartDependent && part.size() > 1 && !nested_ &&
+                sameStartupControls(*known)) {
+                dependent_bits_.insert(dependent_bits_.end(), part.begin(), part.end());
+                continue;
+            }
             if (part.size() > 1) {
                 const auto half = part.begin() + ptrdiff_t(part.size() / 2);
                 parts.emplace_back(half, part.end());

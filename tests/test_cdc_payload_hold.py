@@ -77,6 +77,46 @@ class PayloadHold(unittest.TestCase):
                 self.assertIn("send=1", hold["trace"][-2])
                 self.assertIn("data_b 0->1 (capture)", hold["trace"][-1])
 
+    def test_counter_startup(self):
+        _, (row,) = self.payload("startup_count", "--strict", rtl=[HOLD / "startup_word.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "conditional", hold)
+        self.assertNotIn("step_limit", hold)
+        self.assertIn("data_b[0] 0->1 (capture)", hold["trace"][-1])
+
+    def test_startup_preserves_independent_samples(self):
+        _, (row,) = self.payload("startup_samples", "--strict", rtl=[HOLD / "startup_word.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "violated", hold)
+        self.assertIn("samples pin", hold["trace"][0])
+        self.assertIn("data_a[1]", hold["trace"][-1])
+
+    def test_startup_preserves_per_lane_reset(self):
+        _, (row,) = self.payload("startup_local_reset", "--strict", rtl=[HOLD / "startup_word.sv"])
+        self.assertEqual(row["hold_check"]["status"], "unproven")
+        self.assertIn("which the reset does not define", row["hold_check"]["reason"])
+
+        _, (row,) = self.payload("startup_reset_input", "--strict", rtl=[HOLD / "startup_word.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "violated", hold)
+        self.assertIn("data_a[1]", hold["trace"][-1])
+
+    def test_startup_does_not_hide_later_violation(self):
+        # The low bit has a startup witness. The upper bits can change
+        # during an ordinary transfer even when all registers start at zero.
+        text = (HOLD / "initial_state.sv").read_text()
+        text = text.replace("output logic q", "output logic [2:0] q")
+        text = text.replace("logic data_a, data_b;", "logic [2:0] data_a, data_b;")
+        text = text.replace("data_a <= d;", "data_a[0] <= d;")
+        text = text.replace("req_a <= pending;", "req_a <= pending; if (send) data_a[2:1] <= {2{d}};")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "mixed.sv")
+            rtl.write_text(text)
+            _, (row,) = self.payload("startup", "--strict", rtl=[rtl])
+            hold = row["hold_check"]
+            self.assertEqual(hold["status"], "violated", hold)
+            self.assertIn("data_a[1]", hold["trace"][-1])
+
     def test_initial_state_constraints(self):
         # Freeze the feedback path. A free pending request is the only cause left.
         text = (HOLD / "initial_state.sv").read_text().replace(

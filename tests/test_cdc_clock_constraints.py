@@ -1141,6 +1141,34 @@ endmodule"""
                 data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
                 self.assertEqual(data['dynamic_phase'].get('steady_edges'), expected)
 
+    def test_phase_reconvergence_requires_a_common_root_on_every_arm(self):
+        rtl = """module top(input logic clk_a, clk_b, s, t, en, d, output logic q);
+ wire left = s ? ~clk_a : clk_a;
+ wire right = t ? clk_a : ~clk_a;
+ wire capture = EXPR;
+ logic p;
+ always_ff @(posedge clk_a) p <= d;
+ always_ff @(posedge capture) q <= p;
+endmodule"""
+        for expr, expected in (
+            ('en ? left : right', True),
+            ('s ? (t ? ~clk_a : clk_a) : (en ? clk_a : ~clk_a)', True),
+            ('~(en ? left : right)', True),
+            ('en ? left : clk_a', True),
+            ('s ? left : ~clk_a', False),
+            ('en ? left : (t ? clk_b : ~clk_a)', False),
+            ('en ? left : (clk_b ? clk_a : ~clk_a)', False),
+            ('en ? left : (clk_a & t)', False),
+        ):
+            with self.subTest(expr=expr):
+                out = self.run_case(rtl.replace('EXPR', expr), 'create_clock -period 10 [get_ports clk_b]')
+                self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+                data, = (r for r in out['crossings'] if r['rule'] == 'Ac_cdc01')
+                self.assertEqual('dynamic_phase' in data, expected)
+                if expected:
+                    self.assertEqual(data['dynamic_phase'], dict(root='top.clk_a', source_select=False,
+                                                                 dest_select=True, steady_edges='unresolved'))
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

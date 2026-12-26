@@ -1010,9 +1010,9 @@ struct ClockRules {
         reports.push_back(std::move(r));
     }
 
-    // Reduce one unbranched bit of clock logic. A dynamic operand ends
-    // the proof, even if both operands happen to have the same root.
-    std::string phaseSource(const Driver& d, bool& inverted) {
+    // A live mux ends the static alias proof. The phase analysis can
+    // request its two arms and continue without merging clock domains.
+    std::string phaseSource(const Driver& d, bool& inverted, Driver* branch = nullptr) {
         if (!d.value || d.latch || d.select)
             return {};
         inverted ^= d.inverted;
@@ -1021,8 +1021,11 @@ struct ClockRules {
             if (const auto* mux = e->as_if<ConditionalExpression>();
                 mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
                 const auto select = level(*mux->conditions.front().expr);
-                if (!select)
+                if (!select) {
+                    if (branch)
+                        *branch = {"", &mux->left(), nullptr, mux->conditions.front().expr, &mux->right()};
                     return {};
+                }
                 e = oneBit(*select ? mux->left() : mux->right());
                 continue;
             }
@@ -1443,40 +1446,9 @@ clock_detail::ClockAliases clock_detail::clockAliases(
     // Keep only the root and the Boolean polarity of each event.
     // The mode graph is discarded when clock collection finishes.
     using Phase = ClockDatabase::PhasePath;
-    std::unordered_map<std::string, Phase> memo;
-    auto phase = [&](auto&& self, const std::string& name, unsigned depth) -> Phase {
-        if (name.empty() || depth >= 128 || ambiguous.contains(name) || aliases.ambiguous.contains(name))
-            return {};
-        if (clockPins.contains(name))
-            return {name};
-        auto [it, fresh] = memo.try_emplace(name);
-        if (!fresh)
-            return it->second;
-        auto& result = it->second;
-        // Only the low-latched gate proof identifies a clock operand.
-        // Following that operand gives no guarantee about enable timing.
-        if (auto gate = gates.find(name); gate != gates.end())
-            return result = self(self, gate->second, depth + 1);
-        const auto d = checks.clockDriver(name);
-        auto follow = [&](const Driver& input) {
-            bool inverted = false;
-            const auto path = input.alias.empty() ? checks.phaseSource(input, inverted) : input.alias;
-            auto leg = self(self, path, depth + 1);
-            leg.polarity ^= inverted;
-            return leg;
-        };
-        if (!d.select) {
-            if (!d.value && d.alias.empty())
-                return result = {name};
-            return result = follow(d);
-        }
-        if (d.latch || !d.alternate)
-            return {};
-        auto high = follow({"", d.value});
-        if (high.root.empty())
-            return {};
-        auto low = follow({"", d.alternate});
-        if (high.root != low.root || high.polarity != BitGraph::invert(low.polarity))
+    auto combine = [&](const std::string& name, const Expression& selector, const Phase& high,
+                       const Phase& low) -> Phase {
+        if (high.root != low.root || (high.polarity == low.polarity && !high.live()))
             return {};
         // Check intermediate clock pins before bit-level driver expansion.
         auto unsafe = [&](const std::string& pin) {
@@ -1484,7 +1456,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
                    clockPins.contains(pin) || events.contains(pin) || plainEvents.contains(pin) ||
                    checks.complexOutputs.contains(pin);
         };
-        auto controls = expressionDependencies(*d.select);
+        auto controls = expressionDependencies(selector);
         if (controls.empty())
             return {};
         std::unordered_set<std::string> visited;
@@ -1507,7 +1479,7 @@ clock_detail::ClockAliases clock_detail::clockAliases(
         // A slice or a function can hide a second clock. Follow the selected
         // bit to inputs and registers, stopping at unknown or cyclic logic.
         auto& model = checks.modeLogic();
-        auto bits = model.value(*d.select);
+        auto bits = model.value(selector);
         if (bits.size() != 1)
             return {};
         auto& graph = model.graph;
@@ -1533,12 +1505,56 @@ clock_detail::ClockAliases clock_detail::clockAliases(
                 return {};
         }
         // Two selections by the same bit cancel, even through aliases.
-        Bit polarity = graph.differ(low.polarity, select);
+        Bit polarity = graph.choose(select, high.polarity, low.polarity);
         if (graph.alwaysTrue(polarity))
             polarity = BitGraph::True;
         else if (graph.alwaysTrue(BitGraph::invert(polarity)))
             polarity = BitGraph::False;
-        return result = {low.root, polarity};
+        return {low.root, polarity};
+    };
+    std::unordered_map<std::string, Phase> memo;
+    auto phase = [&](auto&& self, const std::string& name, unsigned depth) -> Phase {
+        if (name.empty() || depth >= 128 || ambiguous.contains(name) || aliases.ambiguous.contains(name))
+            return {};
+        if (clockPins.contains(name))
+            return {name};
+        auto [it, fresh] = memo.try_emplace(name);
+        if (!fresh)
+            return it->second;
+        auto& result = it->second;
+        // Only the low-latched gate proof identifies a clock operand.
+        // Following that operand gives no guarantee about enable timing.
+        if (auto gate = gates.find(name); gate != gates.end())
+            return result = self(self, gate->second, depth + 1);
+        const auto d = checks.clockDriver(name);
+        if (!d.value && d.alias.empty() && !d.select)
+            return result = {name};
+        auto follow = [&](auto&& descend, const Driver& input, unsigned level) -> Phase {
+            if (level >= 128 || input.latch)
+                return {};
+            Driver branch;
+            bool inverted = false;
+            if (input.select)
+                branch = input;
+            else {
+                const auto path = input.alias.empty() ? checks.phaseSource(input, inverted, &branch) : input.alias;
+                if (!branch.select) {
+                    auto leg = self(self, path, level + 1);
+                    leg.polarity ^= inverted;
+                    return leg;
+                }
+            }
+            if (!branch.value || !branch.alternate)
+                return {};
+            const auto high = descend(descend, Driver{"", branch.value}, level + 1);
+            if (high.root.empty())
+                return {};
+            const auto low = descend(descend, Driver{"", branch.alternate}, level + 1);
+            auto path = combine(name, *branch.select, high, low);
+            path.polarity ^= inverted;
+            return path;
+        };
+        return result = follow(follow, d, depth);
     };
     db.phase_paths.clear();
     try {

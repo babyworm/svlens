@@ -1349,6 +1349,11 @@ The checker reports a surviving trace in `hold_check.fanout_check`.
 The main `trace` stays empty. The experiment leaves the hold status, rule
 and severity unchanged. It tests the consequence of a hypothetical sample
 difference. It cannot establish physical metastability or its probability.
+If a packed word contains independent handshakes, the checker tries the
+first sampler pair across the word, then any additional pairs identified
+on their own lanes under the same clock and reset assumptions. It reports
+one witness and names the corresponding stage in the hold reason.
+
 The search first tests one shortest candidate per distinct release state
 and payload-bit/receiver pair. If none survives, it revisits the releases
 where a control failed. It follows the experiment and both controls from

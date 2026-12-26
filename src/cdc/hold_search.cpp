@@ -2134,6 +2134,12 @@ private:
     struct Fanout {
         Bit source, stage;
         std::array<Bit, 2> samplers;
+        bool operator==(const Fanout&) const = default;
+    };
+    struct LaneFanout {
+        Word bits;
+        Fanout branch;
+        std::string reason;
     };
 
     // Whether the payload is held for a transfer. One bit that can change
@@ -2210,6 +2216,12 @@ private:
                     if (!blocked)
                         blocked.emplace(e, fanout_, running_, held_in_reset_, selects_, same_clock_,
                                         clock_users_.size());
+                    else if (blocked->branch && fanout_ && blocked->branch != fanout_ && blocked->running == running_ &&
+                             blocked->reset == held_in_reset_ && blocked->selects == selects_ &&
+                             blocked->clocks == same_clock_)
+                        // A packed word can contain independent handshakes.
+                        // Only reuse the first context when its assumptions match.
+                        lane_fanouts_.push_back({part, *fanout_, e.reason});
                     if (!known)
                         known = tracked_;
                     continue;
@@ -2660,9 +2672,11 @@ private:
         struct Rejected {
             Bit tx, rx;
             size_t pairs, first;
+            const LaneFanout* lane;
         };
 
-        bool find(HoldCheck& out, std::optional<Lane>& unreachable, std::vector<Rejected>& rejected) {
+        bool find(HoldCheck& out, std::optional<Lane>& unreachable, std::vector<Rejected>& rejected,
+                  const LaneFanout* alternate) {
             if (!collect() || !build())
                 return false;
             std::vector<Release> boots;
@@ -2705,7 +2719,7 @@ private:
                         if (search.fanout_) {
                             const auto& edges = boot->edges;
                             rejected.push_back({regs[0], regs[1], edges.size() / 2,
-                                                size_t(!edges.empty() && edges.front() == clocks[1])});
+                                                size_t(!edges.empty() && edges.front() == clocks[1]), alternate});
                         }
                         boot = boots.erase(boot);
                     } else
@@ -2740,15 +2754,19 @@ private:
         std::optional<Startup> probe;
         std::optional<Startup::Lane> unreachable;
         std::vector<Startup::Rejected> rejected;
+        const auto first = fanout_;
         bool limited = false;
-        const auto tryLane = [&](Bit tx, Bit rx, const Startup::Rejected* again = nullptr) {
+        const auto tryLane = [&](Bit tx, Bit rx, const LaneFanout* lane, const Startup::Rejected* again = nullptr) {
             effort_.spend(1);
+            fanout_ = lane ? std::optional(lane->branch) : first;
             probe.emplace(*this, tx, rx);
             try {
-                if (again)
-                    return probe->collect() && probe->build() &&
-                           probe->retry(check, probe->release(again->pairs, again->first));
-                return probe->find(check, unreachable, rejected);
+                const bool found = again ? probe->collect() && probe->build() &&
+                                               probe->retry(check, probe->release(again->pairs, again->first))
+                                         : probe->find(check, unreachable, rejected, lane);
+                if (found && lane)
+                    check.reason = lane->reason;
+                return found;
             } catch (const GiveUp& e) {
                 // A local state limit leaves other lanes available.
                 if (e.requested || e.reason != TooManyStates)
@@ -2757,16 +2775,24 @@ private:
                 return false;
             }
         };
-        try {
-            for (const Bit tx : fanout_ ? word_ : dependent_bits_) {
+        const auto scan = [&](const Word& bits, const LaneFanout* lane) {
+            for (const Bit tx : bits) {
                 effort_.spend(capture_.size());
                 for (const Bit rx : readersOf({tx}))
-                    if (tryLane(tx, rx))
-                        return;
+                    if (tryLane(tx, rx, lane))
+                        return true;
             }
+            return false;
+        };
+        try {
+            if (scan(first ? word_ : dependent_bits_, nullptr))
+                return;
+            for (const auto& lane : lane_fanouts_)
+                if (scan(lane.bits, &lane))
+                    return;
             // A hard retry must not spend the budget of a later lane's first replay.
             for (const auto& item : rejected)
-                if (tryLane(item.tx, item.rx, &item))
+                if (tryLane(item.tx, item.rx, item.lane, &item))
                     return;
             if (limited)
                 throw GiveUp{TooManyStates};
@@ -4364,6 +4390,7 @@ private:
     Settled starts_;
     Word dependent_bits_;
     std::optional<Fanout> fanout_;
+    std::vector<LaneFanout> lane_fanouts_;
     bool start_dependent_ = false;
     bool follow_reset_ = false;
     std::unordered_map<Bit, Convergence> converged_;

@@ -440,7 +440,7 @@ endmodule
                 rtl = Path(tmp, "polarity.sv")
                 rtl.write_text(text)
                 run = subprocess.run([BINARY, "cdc", "--top", "held_4phase", rtl, "--format", "all",
-                                      "-o", tmp, "-q"], capture_output=True)
+                                      "-o", tmp, "-q"], check=False, capture_output=True)
                 self.assertNotEqual(run.returncode, 255, run.stderr)
                 rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
                 hold, = (r["hold_check"] for r in rows if r["dest"].endswith(".data_b") and "hold_check" in r)
@@ -509,6 +509,29 @@ endmodule
                     self.assertIn("aux=1", fan["trace"][-1])
                 else:
                     self.assertEqual(sum(line.startswith("clk_b ") for line in fan["trace"]), 6)
+
+    def test_packed_fanout_checks_each_handshake(self):
+        original = (HOLD / "packed_fanout.sv").read_text()
+        for levels in range(4):
+            with self.subTest(levels=levels), tempfile.TemporaryDirectory() as tmp:
+                text = original
+                for bit in range(2):
+                    if levels & (1 << bit):
+                        text = text.replace(f" && !seen[{bit}]", "")
+                rtl = Path(tmp, "packed.sv")
+                rtl.write_text(text)
+                _, (row,) = self.payload("packed_fanout", rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertEqual("fanout_check" in hold, bool(levels), hold)
+                if levels:
+                    lane = 0 if levels & 1 else 1
+                    fan = hold["fanout_check"]
+                    self.assertIn(f"r1[{lane}] is used", hold["reason"])
+                    for key, name in (("source", "req_a"), ("stage", "r1"), ("delayed_sampler", "r2"),
+                                      ("other_sampler", "ack_b")):
+                        self.assertEqual(fan[key], f"{name}[{lane}]")
+                    self.assertIn(f"data_b[{lane}] 0->1 (capture)", fan["trace"][-1])
 
     def test_fanout_pipeline(self):
         # The backward search must keep replay roots while discarding temporary nodes.

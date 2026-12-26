@@ -130,6 +130,35 @@ TEST_CASE("CDC Connectivity: nested port chain survives continuous-alias recursi
     CHECK(linked);
 }
 
+TEST_CASE("CDC CrossingDetector: sparse crossings leave space for later clock and reset findings",
+          "[cdc][crossing][storage]") {
+    ClockDatabase db;
+    auto domain = [&](const char* name) {
+        auto clock = std::make_unique<ClockSource>();
+        clock->name = name;
+        return db.findOrCreateDomain(db.addSource(std::move(clock)), Edge::Posedge);
+    };
+    FFNode source, local, remote;
+    source.domain = local.domain = domain("a");
+    remote.domain = domain("b");
+    source.hier_path = "top.source";
+    local.hier_path = "top.local";
+    remote.hier_path = "top.remote";
+    std::vector<FFEdge> edges;
+    for (int i = 0; i < 1024; ++i)
+        edges.push_back({&source, i % 16 == 0 ? &remote : &local, {std::to_string(i)}});
+    CrossingDetector detector(edges, db);
+    detector.analyze();
+    auto rows = detector.releaseCrossings();
+    REQUIRE(rows.size() == 64);
+    for (size_t i = 0; i < rows.size(); ++i)
+        REQUIRE(rows[i].path == std::vector<std::string>{std::to_string(i * 16)});
+    CHECK(rows.capacity() < edges.size());
+    const auto capacity = rows.capacity();
+    rows.emplace_back();
+    CHECK(rows.capacity() == capacity);
+}
+
 TEST_CASE("CDC CrossingDetector: unsynchronized bus advice requires a coherent CDC scheme", "[cdc][crossing][wide]") {
     ClockDatabase db;
     auto sourceA = std::make_unique<ClockSource>();

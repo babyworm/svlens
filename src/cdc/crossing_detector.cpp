@@ -205,14 +205,20 @@ void CrossingDetector::analyze() {
         if (net->is_gated)
             gated.insert(net->source);
     const auto names = clock_db_.constraintSources();
-    for (auto& edge : edges_) {
-        if (!edge.source || !edge.dest) continue;
-        if (!edge.source->domain || !edge.dest->domain) continue;
-
-        if (clock_db_.sameCaptureDomain(*edge.source->domain, *edge.dest->domain))
-            continue;
-
-        CrossingReport report;
+    // Most edges in a large design can be local. Collect only crossing
+    // pointers so we size the reports without repeating the domain check.
+    std::vector<const FFEdge*> candidates;
+    for (const auto& edge : edges_) {
+        if (edge.source && edge.dest && edge.source->domain && edge.dest->domain &&
+            !clock_db_.sameCaptureDomain(*edge.source->domain, *edge.dest->domain))
+            candidates.push_back(&edge);
+    }
+    // Leave modest headroom for later clock, reset and port findings.
+    // An exact fit would relocate the whole report on the first append.
+    crossings_.reserve(crossings_.size() + candidates.size() + candidates.size() / 8);
+    for (const auto* candidate : candidates) {
+        const auto& edge = *candidate;
+        auto& report = crossings_.emplace_back();
         report.source_domain = edge.source->domain;
         report.dest_domain = edge.dest->domain;
         report.source_signal = edge.source->hier_path;
@@ -318,7 +324,6 @@ void CrossingDetector::analyze() {
                 "[Ac_cdc01] Intentional isochronous handshake primitive detected — verify primitive assumptions and integration constraints";
             report.rationale =
                 "Recognized isochronous_4phase_handshake by primitive name plus src_req_q/dst_req_q or dst_ack_q/src_ack_q structural signature in the same instance; downgrade to informational review.";
-            crossings_.push_back(std::move(report));
             continue;
         }
 
@@ -332,7 +337,6 @@ void CrossingDetector::analyze() {
                 "[Ac_cdc01] Intentional syncreg primitive detected — verify the primitive is used as the designed CLKA/CLKB synchronizer";
             report.rationale =
                 "Recognized syncreg by primitive name plus regA/regB structural signature in the same instance; downgrade to informational review.";
-            crossings_.push_back(std::move(report));
             continue;
         }
 
@@ -535,8 +539,6 @@ void CrossingDetector::analyze() {
             report.rationale += " A clock name or SDC multicycle declaration is ambiguous for this clock pair. "
                                 "The active timing requirement is unresolved.";
         }
-
-        crossings_.push_back(std::move(report));
     }
 }
 

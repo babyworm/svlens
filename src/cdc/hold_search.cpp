@@ -2497,7 +2497,17 @@ private:
             return true;
         }
 
-        bool find(HoldCheck& out) {
+        // Local BDD ids alone cannot identify a lane across two searches.
+        // Compare their complete definitions as well as the four transition
+        // vectors, bad capture and release states. Pin names may differ.
+        struct Lane {
+            std::vector<std::array<Fn, 3>> nodes;
+            std::vector<std::vector<Fn>> transitions, starts;
+            Fn target;
+            bool operator==(const Lane&) const = default;
+        };
+
+        bool find(HoldCheck& out, std::optional<Lane>& unreachable) {
             if (!collect() || !build())
                 return false;
             std::vector<Release> boots;
@@ -2510,6 +2520,20 @@ private:
                         if (std::ranges::find(boots, boot.state, &Release::state) == boots.end())
                             boots.push_back(std::move(boot));
                     }
+            std::optional<Lane> lane;
+            if (search.fanout_ && search.word_.size() > 1 && bdd.size() <= MaxGarbage) {
+                search.effort_.spend(bdd.size());
+                lane.emplace();
+                lane->target = bad;
+                lane->transitions = steps;
+                for (const auto& boot : boots)
+                    lane->starts.push_back(boot.state);
+                lane->nodes.reserve(bdd.size() - 1);
+                for (Fn f = 2; f < 2 * bdd.size(); f += 2)
+                    lane->nodes.push_back({bdd.level(f), bdd.low(f), bdd.high(f)});
+                if (lane == unreachable)
+                    return false;
+            }
             // Grow the set of states that can reach a bad capture in k
             // edges. Only a hit composed with an actual release is evidence.
             std::vector<Fn> rings{bdd.exists(bad, inputs)};
@@ -2522,6 +2546,7 @@ private:
                             return true;
                         // This release failed a control. A different reset
                         // order or duration may still isolate the split.
+                        lane.reset();
                         boot = boots.erase(boot);
                     } else
                         ++boot;
@@ -2531,8 +2556,13 @@ private:
                 Fn more = here;
                 for (const auto& step : steps)
                     more = bdd.either(more, bdd.exists(bdd.compose(here, step), inputs));
-                if (more == here)
+                if (more == here) {
+                    // Only a fixed point with no reachable candidate can
+                    // be reused, never a timeout or a rejected replay.
+                    if (lane)
+                        unreachable = std::move(lane);
                     break;
+                }
                 rings.push_back(more);
                 storage.trim(bdd, rings);
             }
@@ -2548,6 +2578,7 @@ private:
     void reviewWitnesses(HoldCheck& check) {
         bdd_.reset();
         std::optional<Startup> probe;
+        std::optional<Startup::Lane> unreachable;
         bool limited = false;
         try {
             for (const Bit tx : fanout_ ? word_ : dependent_bits_) {
@@ -2556,7 +2587,7 @@ private:
                     effort_.spend(1);
                     probe.emplace(*this, tx, rx);
                     try {
-                        if (probe->find(check))
+                        if (probe->find(check, unreachable))
                             return;
                     } catch (const GiveUp& e) {
                         // Only the node limit is local to this lane.

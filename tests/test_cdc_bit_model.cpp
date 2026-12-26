@@ -388,6 +388,49 @@ TEST_CASE("Payload hold: split samples require a complete replay within budget",
     CHECK(std::ranges::find(boot.power_up, "payload=1") != boot.power_up.end());
 }
 
+TEST_CASE("Payload hold: equivalent split searches leave room for a different upper lane", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, send, drop, input logic [15:0] d, output logic [15:0] capture, mixed);
+            logic req = 0, r1 = 0, r2 = 0, ack = 0, a1 = 0, a2 = 0, seen = 0;
+            logic [15:0] payload, level = 16'h8000;
+            always_ff @(posedge a) begin
+                {a2, a1} <= {a1, ack};
+                if (send && !req && !a2) begin req <= 1; payload <= d; end
+                else if (a2) req <= 0;
+            end
+            always_ff @(posedge b) begin
+                {ack, seen, r2, r1} <= {r1, r2, r1, req};
+                if (r2 && !seen) capture[14:0] <= payload[14:0];
+                if (r2) capture[15] <= payload[15];
+                level <= level & {16{!drop}};
+                for (int i = 0; i < 16; ++i)
+                    if (r2 && (!seen || level[i])) mixed[i] <= payload[i];
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    SECTION("Different capture function") {
+        query.capture = model.value(design["capture"]);
+    }
+    SECTION("Same function with a different initial value") {
+        query.capture = model.value(design["mixed"]);
+    }
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    query.effort = 1u << 17;
+    const auto check = searchHold(model, query, inputs).check;
+    INFO(check.reason);
+    CHECK(check.status == HoldCheck::Status::Unproven);
+    CHECK_FALSE(check.step_limit);
+    REQUIRE(check.fanout_check);
+    REQUIRE_FALSE(check.fanout_check->trace.empty());
+    CHECK(check.fanout_check->trace.back().find("payload[15]") != std::string::npos);
+}
+
 TEST_CASE("Payload hold: inactive reset branches need no evaluation", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, clear, en, input logic [511:0] data);

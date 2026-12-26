@@ -1617,6 +1617,149 @@ endmodule
                     self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
                     self.assertIn("at this edge", row["hold_check"]["reason"])
 
+    def test_wide_nested_mux_phase_guard_exclusion(self):
+        design = """
+module transfer(input logic clk_a, clk_b, rst_n, d, load_in,
+                input logic [1:0] next_phase,
+                input logic [4095:0] x, y,
+                output logic [7:0] shift_q);
+    logic cfg_q;
+    logic [1:0] phase_q;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) cfg_q <= 1'b0; else cfg_q <= d;
+    always_ff @(posedge PHASE_CLK or negedge rst_n)
+        if (!rst_n) phase_q <= 2'd0; else phase_q <= next_phase;
+    wire pkt_start = (phase_q == 2'd1) && ((x < y) ^ cfg_q);
+    wire bit_strobe = (phase_q == 2'd2) || OVERLAP;
+    logic [7:0] shift_d;
+    always_comb begin
+        shift_d = shift_q;
+        if (pkt_start) begin
+            // Unrelated counter update in the same block leaves shift_d unchanged.
+        end else if (bit_strobe) begin
+            shift_d = {load_in, shift_q[7:1]};
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) shift_q <= 8'd0; else shift_q <= shift_d;
+endmodule
+"""
+        for phase_clk, overlap, blocked in (
+            ("clk_b", "1'b0", True),
+            ("clk_b", "(phase_q == 2'd1)", False),
+            ("clk_a", "1'b0", False),
+        ):
+            with self.subTest(phase_clk=phase_clk, overlap=overlap), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("PHASE_CLK", phase_clk).replace("OVERLAP", overlap))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (
+                    r
+                    for r in rows
+                    if r["source"] == "transfer.cfg_q" and r["dest"] == "transfer.shift_q" and r.get("hold_check")
+                )
+                self.assertEqual(row["hold_check"]["status"] == "proven", blocked, row)
+                if blocked:
+                    self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
+                    self.assertIn("at this edge", row["hold_check"]["reason"])
+
+    def test_wide_cutpoint_muxed_op_exclusion(self):
+        design = """
+module transfer(input logic clk_a, clk_b, rst_n,
+                input logic d, req_xbar, arb_in, sw_in, hw_in, prog_ack,
+                input logic [2:0] phy_st_in,
+                input logic [4095:0] x, y,
+                output logic rd_cnt_q);
+    logic timer_q;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) timer_q <= 1'b0; else timer_q <= d;
+    logic arb_q, sw_op_q, hw_op_q, prog_ack_q;
+    logic [2:0] phy_st_q;
+    always_ff @(posedge OP_CLK or negedge rst_n) begin
+        if (!rst_n) begin
+            arb_q <= 1'b0; sw_op_q <= 1'b0; hw_op_q <= 1'b0; prog_ack_q <= 1'b0; phy_st_q <= 3'd0;
+        end else begin
+            arb_q <= arb_in; sw_op_q <= sw_in; hw_op_q <= hw_in; prog_ack_q <= prog_ack; phy_st_q <= phy_st_in;
+        end
+    end
+    wire muxed_op = arb_q ? hw_op_q : sw_op_q;
+    wire rd_op = !muxed_op;
+    wire prog_op = muxed_op || OVERLAP;
+    wire big_cmp = (x < y);
+    wire rd_o = req_xbar & rd_op & big_cmp;
+    wire prog_o = req_xbar & prog_op & big_cmp;
+    wire req_o = rd_o | prog_o;
+    logic ctrl_rsp_vld;
+    always_comb begin
+        ctrl_rsp_vld = 1'b0;
+        if (phy_st_q == 3'd0) begin
+            if (timer_q) ctrl_rsp_vld = 1'b0;
+            else if (req_o && rd_o) ctrl_rsp_vld = 1'b0;
+            else if (req_o && prog_o) ctrl_rsp_vld = prog_ack_q;
+        end else if (phy_st_q == 3'd2) begin
+            ctrl_rsp_vld = prog_ack_q;
+        end
+    end
+    wire rd_done = ctrl_rsp_vld & rd_o;
+    always_ff @(posedge clk_b RESET)
+        if (CLEAR) rd_cnt_q <= 1'b0;
+        else if (rd_done) rd_cnt_q <= ~rd_cnt_q;
+endmodule
+"""
+        for op_clk, overlap, reset, blocked in (
+            ("clk_b", "1'b0", True, True),
+            ("clk_b", "1'b1", True, False),
+            ("clk_a", "1'b0", True, False),
+            ("clk_b", "1'b0", False, False),
+        ):
+            with self.subTest(op_clk=op_clk, overlap=overlap, reset=reset), tempfile.TemporaryDirectory() as tmp:
+                src = design.replace("OP_CLK", op_clk).replace("OVERLAP", overlap)
+                src = src.replace("RESET", "or negedge rst_n" if reset else "")
+                src = src.replace("CLEAR", "!rst_n" if reset else "1'b0")
+                path = Path(tmp, "transfer.sv")
+                path.write_text(src)
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["source"] == "transfer.timer_q" and r["dest"] == "transfer.rd_cnt_q")
+                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+
+    def test_wide_reconvergent_pinflip_symmetry_exclusion(self):
+        design = """
+module transfer(input logic clk_a, clk_b, rst_n, d, raw_dp, raw_dn, oe_in,
+                output logic se0_q);
+    logic pinflip_q, dp_q, dn_q, oe_q;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) pinflip_q <= 1'b0; else pinflip_q <= d;
+    always_ff @(posedge SYNC_CLK or negedge rst_n) begin
+        if (!rst_n) begin dp_q <= 1'b0; dn_q <= 1'b0; oe_q <= 1'b0; end
+        else begin dp_q <= raw_dp; dn_q <= raw_dn; oe_q <= oe_in; end
+    end
+    wire src_dp = USE_PI ? raw_dp : dp_q;
+    wire src_dn = USE_PI ? raw_dn : dn_q;
+    wire usb_dp = pinflip_q ? src_dn : src_dp;
+    wire usb_dn = pinflip_q ? src_dp : src_dn;
+    wire line_se0 = (usb_dp == 1'b0) & (usb_dn == ASYM) & (oe_q == 1'b0);
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) se0_q <= 1'b0; else se0_q <= line_se0;
+endmodule
+"""
+        for sync_clk, use_pi, asym, blocked in (
+            ("clk_b", "1'b0", "1'b0", True),
+            ("clk_b", "1'b0", "1'b1", False),
+            ("clk_b", "1'b1", "1'b0", False),
+            ("clk_a", "1'b0", "1'b0", False),
+        ):
+            with self.subTest(sync_clk=sync_clk, use_pi=use_pi, asym=asym), tempfile.TemporaryDirectory() as tmp:
+                src = (
+                    design.replace("SYNC_CLK", sync_clk)
+                    .replace("USE_PI", use_pi)
+                    .replace("ASYM", asym)
+                )
+                path = Path(tmp, "transfer.sv")
+                path.write_text(src)
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = (r for r in rows if r["source"] == "transfer.pinflip_q" and r["dest"] == "transfer.se0_q")
+                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+
     def test_masked_read_with_an_opaque_alternative(self):
         design = """
 module transfer(input logic a, b, x, y, d, next_phase, output logic data_b);

@@ -111,9 +111,7 @@ public:
                 result.check = std::move(replay.check);
         }
         if (result.check.status == HoldCheck::Status::Unproven && query.classify_direct && !result.no_condition &&
-            !result.direct_copy &&
-            (!result.check.step_limit || std::string_view(result.check.step_limit->phase) == "connectivity" ||
-             std::string_view(result.check.step_limit->phase) == "capture")) {
+            !result.direct_copy) {
             Search probe(model, query, inputs);
             probe.effort_.left = std::min(MaxGuardSteps, query.effort * 3);
             try {
@@ -2013,8 +2011,6 @@ private:
                     break;
             }
         }
-        if (mask == 1)
-            return false;
         const auto get = [&](Bit x) {
             auto v = values[x >> 1];
             if (x & 1)
@@ -2039,62 +2035,332 @@ private:
                 const auto yes = n.kind == BitGraph::Kind::Xor ? get(n.b ^ 1) : b;
                 const auto no = n.kind == BitGraph::Kind::Xor ? b : get(n.c);
                 const auto select = [&](Guard t, Guard f) { return (a.one & t) | (a.zero & f); };
-                values[i] = {select(yes.zero, no.zero), select(yes.one, no.one), a.reads | select(yes.reads, no.reads)};
+                const Guard diff = (yes.one & no.zero) | (yes.zero & no.one);
+                values[i] = {select(yes.zero, no.zero), select(yes.one, no.one),
+                             (a.reads & diff) | select(yes.reads, no.reads)};
             }
         }
         if (std::ranges::all_of(cone.outputs, [&](Bit x) { return get(x).reads.impossible(); }))
             return true;
 
-        // Multi-bit receiver state decodes (such as a disjunction of FSM states)
-        // lose correlations in the single-literal join above. Retry with a
-        // bounded BDD over the first eligible local guard registers.
+        // Partition active nodes into payload-tainted (bit 0) and masking sibling (bit 1)
+        // sub-cones so bounded BDD passes focus on guards shared between them.
         effort_.spend(nodes.size());
-        Bdd bdd(effort_, MaxMaskNodes);
+        std::vector<uint8_t> role(nodes.size(), 0);
+        for (const Bit outBit : cone.outputs)
+            if (!values[outBit >> 1].reads.impossible())
+                role[outBit >> 1] |= 1;
+        for (size_t i = nodes.size(); i-- > 0;) {
+            const uint8_t r = role[i];
+            if (!r)
+                continue;
+            const auto& n = nodes[i];
+            if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                continue;
+            const auto prop = [&](Bit op, uint8_t bits) { role[op >> 1] |= bits; };
+            if (r & 2) {
+                prop(n.a, 2);
+                prop(n.b, 2);
+                if (n.kind == BitGraph::Kind::Mux)
+                    prop(n.c, 2);
+            }
+            if (r & 1) {
+                const bool ra = !values[n.a >> 1].reads.impossible();
+                const bool rb = !values[n.b >> 1].reads.impossible();
+                const bool rc = n.kind == BitGraph::Kind::Mux && !values[n.c >> 1].reads.impossible();
+                if (n.kind == BitGraph::Kind::And) {
+                    prop(n.a, ra ? 1 : 2);
+                    prop(n.b, rb ? 1 : 2);
+                    if (ra && rb) {
+                        prop(n.a, 2);
+                        prop(n.b, 2);
+                    }
+                } else if (n.kind == BitGraph::Kind::Xor) {
+                    prop(n.a, ra ? 1 : 2);
+                    prop(n.b, rb ? 1 : 2);
+                } else {
+                    prop(n.a, ra ? 1 : 2);
+                    prop(n.b, rb ? 1 : 2);
+                    prop(n.c, rc ? 1 : 2);
+                }
+            }
+        }
+        const auto isLocalGuard = [&](uint32_t slot) {
+            if (nodes[slot].kind != BitGraph::Kind::Register)
+                return false;
+            const Bit x = nodes[slot].a;
+            if (payload.contains(x) || !canTrack(x))
+                return false;
+            const auto& c = model_.clocking(x);
+            return c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) && c.gate == clock.gate;
+        };
+
+        // Evaluate 3-valued exact taint over a chosen set of local-only cut nodes.
+        // Every node in `vars` must depend solely on Constants and local guard FFs.
+        constexpr uint32_t MaxExactGuards = 24;
         struct Exact {
             Fn zero, one, reads;
         };
-        std::vector<Exact> exact(nodes.size(), {True, True, False});
-        constexpr uint32_t MaxExactGuards = 16;
-        uint32_t index = 0;
-        for (const auto slot : cone.candidates) {
-            if (!values[slot].one.high)
-                continue;
-            const auto v = bdd.variable(index++);
-            exact[slot] = {v ^ 1, v, False};
-            if (index == MaxExactGuards)
-                break;
-        }
-        const auto term = [&](Bit x) {
-            auto f = exact[x >> 1];
-            if (x & 1)
-                std::swap(f.zero, f.one);
-            return f;
+        const auto runExactBdd = [&](const std::vector<uint32_t>& vars, bool checkMuxChain) {
+            if (vars.empty())
+                return false;
+            try {
+                Bdd bdd(effort_, MaxMaskNodes);
+                std::vector<Exact> exact(nodes.size(), {True, True, False});
+                std::vector<uint8_t> isVar(nodes.size(), 0);
+                for (uint32_t idx = 0; idx < vars.size(); ++idx) {
+                    const uint32_t slot = vars[idx];
+                    const Fn v = bdd.variable(idx);
+                    exact[slot] = {v ^ 1, v, False};
+                    isVar[slot] = 1;
+                }
+                const auto term = [&](Bit x) {
+                    auto f = exact[x >> 1];
+                    if (x & 1)
+                        std::swap(f.zero, f.one);
+                    return f;
+                };
+                for (size_t i = 0; i < nodes.size(); ++i) {
+                    if (!role[i] || isVar[i])
+                        continue;
+                    const auto& n = nodes[i];
+                    if (n.kind == BitGraph::Kind::Constant) {
+                        exact[i] = {True, False, False};
+                    } else if (BitGraph::isLeaf(n)) {
+                        exact[i].reads = values[i].reads.impossible() ? False : True;
+                    } else {
+                        const auto a = term(n.a), b = term(n.b);
+                        if (n.kind == BitGraph::Kind::And) {
+                            exact[i] = {bdd.either(a.zero, b.zero), bdd.both(a.one, b.one),
+                                        bdd.either(bdd.both(a.reads, b.one), bdd.both(b.reads, a.one))};
+                            continue;
+                        }
+                        const auto yes = n.kind == BitGraph::Kind::Xor ? term(n.b ^ 1) : b;
+                        const auto no = n.kind == BitGraph::Kind::Xor ? b : term(n.c);
+                        const auto select = [&](Fn t, Fn f) {
+                            if (a.zero == (a.one ^ 1))
+                                return bdd.ite(a.one, t, f);
+                            return bdd.either(bdd.both(a.one, t), bdd.both(a.zero, f));
+                        };
+                        Fn diff = bdd.either(bdd.both(yes.one, no.zero), bdd.both(yes.zero, no.one));
+                        if (checkMuxChain && n.kind == BitGraph::Kind::Mux && a.reads != False && diff != False) {
+                            // Refine nested Mux(a, x, Mux(g, y, x)) where wire identity shows both
+                            // arms agree whenever g is false, without allocating extra BDD variables.
+                            auto differsFrom = [&](auto&& self, Bit u, Bit target, int depth) -> Fn {
+                                if (u == target)
+                                    return False;
+                                if (u == (target ^ 1))
+                                    return True;
+                                const auto& nu = nodes[u >> 1];
+                                if (depth > 0 && nu.kind == BitGraph::Kind::Mux) {
+                                    const auto su = term(nu.a);
+                                    const Bit flip = u & 1;
+                                    const Fn dt = self(self, nu.b ^ flip, target, depth - 1);
+                                    const Fn df = self(self, nu.c ^ flip, target, depth - 1);
+                                    const Fn sel = su.zero == (su.one ^ 1)
+                                                       ? bdd.ite(su.one, dt, df)
+                                                       : bdd.either(bdd.both(su.one, dt), bdd.both(su.zero, df));
+                                    return bdd.either(su.reads, sel);
+                                }
+                                const auto tu = term(u), tt = term(target);
+                                return bdd.either(bdd.both(tu.one, tt.zero), bdd.both(tu.zero, tt.one));
+                            };
+                            diff = bdd.both(diff, differsFrom(differsFrom, n.c, n.b, 8));
+                            if (diff != False)
+                                diff = bdd.both(diff, differsFrom(differsFrom, n.b, n.c, 8));
+                        }
+                        exact[i] = {select(yes.zero, no.zero), select(yes.one, no.one),
+                                    bdd.either(bdd.both(a.reads, diff), select(yes.reads, no.reads))};
+                    }
+                }
+                return std::ranges::all_of(cone.outputs,
+                                           [&](Bit x) { return !role[x >> 1] || term(x).reads == False; });
+            } catch (const GiveUp& e) {
+                if (e.requested != 0)
+                    throw;
+                return false;
+            }
         };
-        for (size_t i = 0; i < nodes.size(); ++i) {
-            const auto& n = nodes[i];
-            if (n.kind == BitGraph::Kind::Constant) {
-                exact[i] = {True, False, False};
-            } else if (BitGraph::isLeaf(n)) {
-                exact[i].reads = values[i].reads.impossible() ? False : True;
-            } else {
-                const auto a = term(n.a), b = term(n.b);
+
+        // Pass 2: Local receiver guard registers, prioritizing those shared between
+        // tainted and masking-sibling sub-cones before falling back to BFS order.
+        {
+            std::vector<uint32_t> vars;
+            std::unordered_set<uint32_t> picked;
+            const auto pick = [&](uint32_t slot) {
+                if (vars.size() < MaxExactGuards && picked.insert(slot).second)
+                    vars.push_back(slot);
+            };
+            for (const auto slot : cone.candidates)
+                if (values[slot].one.high && role[slot] == 3)
+                    pick(slot);
+            if (vars.size() < MaxExactGuards)
+                for (size_t i = 0; i < nodes.size(); ++i)
+                    if (role[i] == 3 && isLocalGuard(uint32_t(i)))
+                        pick(uint32_t(i));
+            if (vars.size() < MaxExactGuards)
+                for (const auto slot : cone.candidates)
+                    if (values[slot].one.high && role[slot] != 0)
+                        pick(slot);
+            if (runExactBdd(vars, true))
+                return true;
+        }
+
+        // Pass 3: Local-only cut-point abstraction guided by conflicting blocker polarity.
+        // Any node whose entire leaf cone consists of Constants and local guard FFs takes
+        // one settled Boolean value at this edge; abstracting minimal conflicting cut-points
+        // (e.g. a shared muxed op_type decode) is a sound over-approximation.
+        {
+            std::vector<uint8_t> localOnly(nodes.size(), 0);
+            for (size_t i = 0; i < nodes.size(); ++i) {
+                const auto& n = nodes[i];
+                if (n.kind == BitGraph::Kind::Constant)
+                    localOnly[i] = 1;
+                else if (BitGraph::isLeaf(n))
+                    localOnly[i] = isLocalGuard(uint32_t(i)) ? 1 : 0;
+                else
+                    localOnly[i] = localOnly[n.a >> 1] && localOnly[n.b >> 1] &&
+                                   (n.kind != BitGraph::Kind::Mux || localOnly[n.c >> 1]);
+            }
+            // bit 0: required 1 (uninverted); bit 1: required 0 (inverted).
+            std::vector<uint8_t> bpol(nodes.size(), 0);
+            const auto flipPol = [](uint8_t p) { return uint8_t(((p & 1) << 1) | ((p & 2) >> 1)); };
+            const auto want = [&](Bit x, uint8_t p) { bpol[x >> 1] |= (x & 1) ? flipPol(p) : p; };
+            for (size_t i = nodes.size(); i-- > 0;) {
+                if (!(role[i] & 1))
+                    continue;
+                const auto& n = nodes[i];
+                if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
+                    continue;
+                const bool ra = !values[n.a >> 1].reads.impossible();
+                const bool rb = !values[n.b >> 1].reads.impossible();
                 if (n.kind == BitGraph::Kind::And) {
-                    exact[i] = {bdd.either(a.zero, b.zero), bdd.both(a.one, b.one),
-                                bdd.either(bdd.both(a.reads, b.one), bdd.both(b.reads, a.one))};
+                    if (!ra && rb)
+                        want(n.a, 1);
+                    if (!rb && ra)
+                        want(n.b, 1);
+                } else if (n.kind == BitGraph::Kind::Mux) {
+                    const bool rc = !values[n.c >> 1].reads.impossible();
+                    if (!ra) {
+                        if (rb && !rc)
+                            want(n.a, 1);
+                        else if (!rb && rc)
+                            want(n.a, 2);
+                    } else if (!rb && !rc) {
+                        if (nodes[n.b >> 1].kind == BitGraph::Kind::Constant)
+                            want(n.c, (n.b & 1) ? 2 : 1);
+                        else if (nodes[n.c >> 1].kind == BitGraph::Kind::Constant)
+                            want(n.b, (n.c & 1) ? 2 : 1);
+                    }
+                }
+            }
+            for (size_t i = nodes.size(); i-- > 0;) {
+                const uint8_t p = bpol[i];
+                if (!p)
+                    continue;
+                const auto& n = nodes[i];
+                if (n.kind == BitGraph::Kind::And) {
+                    want(n.a, p);
+                    want(n.b, p);
+                } else if (n.kind == BitGraph::Kind::Mux) {
+                    if (nodes[n.b >> 1].kind == BitGraph::Kind::Constant) {
+                        want(n.a, (n.b & 1) ? p : flipPol(p));
+                        want(n.c, p);
+                    } else if (nodes[n.c >> 1].kind == BitGraph::Kind::Constant) {
+                        want(n.a, (n.c & 1) ? flipPol(p) : p);
+                        want(n.b, p);
+                    }
+                }
+            }
+            std::vector<uint32_t> cutVars;
+            std::vector<uint8_t> det(nodes.size(), 0);
+            for (size_t i = 0; i < nodes.size(); ++i) {
+                const auto& n = nodes[i];
+                if (n.kind == BitGraph::Kind::Constant) {
+                    det[i] = 1;
                     continue;
                 }
-                const auto yes = n.kind == BitGraph::Kind::Xor ? term(n.b ^ 1) : b;
-                const auto no = n.kind == BitGraph::Kind::Xor ? b : term(n.c);
-                const auto select = [&](Fn t, Fn f) {
-                    if (a.zero == (a.one ^ 1))
-                        return bdd.ite(a.one, t, f);
-                    return bdd.either(bdd.both(a.one, t), bdd.both(a.zero, f));
-                };
-                exact[i] = {select(yes.zero, no.zero), select(yes.one, no.one),
-                            bdd.either(a.reads, select(yes.reads, no.reads))};
+                if (!localOnly[i])
+                    continue;
+                if (!BitGraph::isLeaf(n))
+                    det[i] = det[n.a >> 1] && det[n.b >> 1] && (n.kind != BitGraph::Kind::Mux || det[n.c >> 1]);
+                if (!det[i] && bpol[i] == 3) {
+                    cutVars.push_back(uint32_t(i));
+                    det[i] = 1;
+                    if (cutVars.size() >= MaxExactGuards)
+                        break;
+                }
+            }
+            if (runExactBdd(cutVars, false))
+                return true;
+        }
+
+        // Pass 4: Exact 1-bit payload miter (payload=0 vs payload=1) when every active
+        // leaf is the payload itself, a local guard FF, or a receiver async-control leaf.
+        // Catches reconvergent cancellations such as symmetric pin-swap filters.
+        if (payload.size() == 1) {
+            std::unordered_set<Bit> ctrlBits;
+            for (const Bit c : clock.controls)
+                for (const Bit lf : leavesOf(c))
+                    ctrlBits.insert(lf & ~Bit(1));
+            std::vector<uint32_t> detLeaves;
+            bool allDet = true;
+            for (size_t i = 0; i < nodes.size(); ++i) {
+                if (!role[i])
+                    continue;
+                const auto& n = nodes[i];
+                if (!BitGraph::isLeaf(n) || payload.contains(n.a))
+                    continue;
+                if (isLocalGuard(uint32_t(i)) || ctrlBits.contains(n.a & ~Bit(1))) {
+                    detLeaves.push_back(uint32_t(i));
+                    if (detLeaves.size() > MaxExactGuards) {
+                        allDet = false;
+                        break;
+                    }
+                } else {
+                    allDet = false;
+                    break;
+                }
+            }
+            if (allDet && !detLeaves.empty()) {
+                try {
+                    Bdd bdd(effort_, MaxMaskNodes);
+                    std::vector<Fn> f0(nodes.size(), False), f1(nodes.size(), False);
+                    for (uint32_t idx = 0; idx < detLeaves.size(); ++idx)
+                        f0[detLeaves[idx]] = f1[detLeaves[idx]] = bdd.variable(idx);
+                    const auto eval = [&](const std::vector<Fn>& f, Bit x) { return f[x >> 1] ^ (x & 1); };
+                    for (size_t i = 0; i < nodes.size(); ++i) {
+                        if (!role[i])
+                            continue;
+                        const auto& n = nodes[i];
+                        if (n.kind == BitGraph::Kind::Constant) {
+                            f0[i] = f1[i] = False;
+                        } else if (BitGraph::isLeaf(n)) {
+                            if (payload.contains(n.a)) {
+                                f0[i] = False;
+                                f1[i] = True;
+                            }
+                        } else if (n.kind == BitGraph::Kind::And) {
+                            f0[i] = bdd.both(eval(f0, n.a), eval(f0, n.b));
+                            f1[i] = bdd.both(eval(f1, n.a), eval(f1, n.b));
+                        } else if (n.kind == BitGraph::Kind::Xor) {
+                            f0[i] = bdd.differ(eval(f0, n.a), eval(f0, n.b));
+                            f1[i] = bdd.differ(eval(f1, n.a), eval(f1, n.b));
+                        } else {
+                            f0[i] = bdd.ite(eval(f0, n.a), eval(f0, n.b), eval(f0, n.c));
+                            f1[i] = bdd.ite(eval(f1, n.a), eval(f1, n.b), eval(f1, n.c));
+                        }
+                    }
+                    if (std::ranges::all_of(cone.outputs,
+                                            [&](Bit x) { return !role[x >> 1] || eval(f0, x) == eval(f1, x); }))
+                        return true;
+                } catch (const GiveUp& e) {
+                    if (e.requested != 0)
+                        throw;
+                }
             }
         }
-        return std::ranges::all_of(cone.outputs, [&](Bit x) { return term(x).reads == False; });
+        return false;
     }
 
     bool masked(const Transfer& transfer) {

@@ -420,7 +420,42 @@ endmodule
         self.assertNotIn("fanout_check", row["hold_check"])
         self.assertNotIn("on the same clock edge", row["hold_check"]["reason"])
 
-    def check_split_replay(self, fan):
+    def test_fanout_polarity(self):
+        # Complement any subset of the three FF encodings, including
+        # their reset and consumers. The decoded transfer stays identical.
+        original = RTL[0].read_text().split("endmodule", 1)[0] + "endmodule"
+        for mask in range(8):
+            with self.subTest(mask=mask), tempfile.TemporaryDirectory() as tmp:
+                stage, capture, ack = (bool(mask & bit) for bit in (1, 2, 4))
+                text = original.replace("ack_b <= r2;", "ack_b <= r1;")
+                for name, invert in (("r1", stage), ("r2", capture), ("ack_b", ack)):
+                    if invert:
+                        text = text.replace(f"{name} <= 1'b0", f"{name} <= 1'b1")
+                for target, source, invert in (("r1", "req_a", stage), ("r2", "r1", stage ^ capture),
+                                               ("ack_b", "r1", stage ^ ack), ("a1", "ack_b", ack)):
+                    if invert:
+                        text = text.replace(f"{target} <= {source};", f"{target} <= !{source};")
+                if capture:
+                    text = text.replace("if (r2)", "if (!r2)")
+                rtl = Path(tmp, "polarity.sv")
+                rtl.write_text(text)
+                run = subprocess.run([BINARY, "cdc", "--top", "held_4phase", rtl, "--format", "all",
+                                      "-o", tmp, "-q"], capture_output=True)
+                self.assertNotEqual(run.returncode, 255, run.stderr)
+                rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+                hold, = (r["hold_check"] for r in rows if r["dest"].endswith(".data_b") and "hold_check" in r)
+                self.assertEqual(hold["status"], "unproven")
+                self.assertIn("fanout_check", hold)
+                fan = hold["fanout_check"]
+                self.assertEqual((fan["delayed_sampler"], fan["other_sampler"]), ("r2", "ack_b"))
+                self.assertIs(fan["old_value"], not stage)
+                self.assertIs(fan.get("delayed_value", fan["old_value"]), not capture)
+                self.assertIs(fan.get("other_value", not fan["old_value"]), ack)
+                self.assertIn(f"r2={int(not capture)} and ack_b={int(ack)} at edge {fan['split_edge']}",
+                              Path(tmp, "cdc_report.md").read_text())
+                self.check_split_replay(fan, stage)
+
+    def check_split_replay(self, fan, stage_inverted=False):
         # Replay the low bit of held_4phase with ack_b connected to r1.
         for mode in ("split", "both new", "both old"):
             req = a1 = a2 = data = r1 = r2 = ack = received = False
@@ -441,9 +476,10 @@ endmodule
                 previous = data
                 r1, r2, ack = req, r1, r1
                 if edge == fan["split_edge"]:
-                    self.assertNotEqual(r2, fan["old_value"])
+                    old = fan["old_value"] ^ stage_inverted
+                    self.assertNotEqual(r2, old)
                     if mode != "both new":
-                        r2 = fan["old_value"]
+                        r2 = old
                     if mode == "both old":
                         ack = r2
             self.assertEqual(violations, [len(fan["trace"])] if mode == "split" else [], mode)
@@ -494,7 +530,7 @@ endmodule
                     rtl.write_text(design if extra else design.replace("if (aux && a2) data_a[1] <= d;", ""))
                     _, (row,) = self.payload("mixed_fanout", rtl=[rtl])
                     hold = row["hold_check"]
-                    self.assertEqual("fanout_check" in hold, mode == "parallel" and not extra)
+                    self.assertEqual("fanout_check" in hold, mode in ("parallel", "inverted") and not extra)
                     if extra or mode == "pulse":
                         self.assertEqual(hold["status"], "violated", hold)
                         self.assertEqual(len(hold["trace"]), length if extra else 10)

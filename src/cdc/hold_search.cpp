@@ -2378,10 +2378,11 @@ private:
                 return false;
             const auto source = levels.at(branch.source), stage = levels.at(branch.stage);
             const Fn request = bdd.variable(source), sample = bdd.variable(stage);
-            if (steps[1][stage] != request || steps[1][source] != request || steps[0][stage] != sample)
+            const Fn incoming = steps[1][stage];
+            if (incoming >> 1 != request >> 1 || steps[1][source] != request || steps[0][stage] != sample)
                 return false;
             for (const Bit reader : branch.samplers)
-                if (steps[1][levels.at(reader)] != sample)
+                if (steps[1][levels.at(reader)] >> 1 != sample >> 1)
                     return false;
 
             // A changed request must reach the first stage on the very
@@ -2390,13 +2391,14 @@ private:
             const auto base = uint32_t(steps[0].size());
             const Fn launched = bdd.variable(base), pending = bdd.variable(base + 1), used = bdd.variable(base + 2);
             const Fn changed = bdd.differ(request, steps[0][source]);
-            const Fn launch = bdd.both(changed, bdd.differ(request, sample) ^ 1);
+            const Fn launch = bdd.both(changed, bdd.differ(incoming, sample) ^ 1);
             steps[0].insert(steps[0].end(), {launch, bdd.both(pending, changed ^ 1), used});
             steps[1].insert(steps[1].end(), {False, launched, used});
             const Fn split = bdd.both(pending, used ^ 1);
             for (const Bit reader : branch.samplers) {
                 auto next = steps[1];
-                next[levels.at(reader)] = bdd.differ(sample, split);
+                auto& stored = next[levels.at(reader)];
+                stored = bdd.differ(stored, split);
                 next.back() = bdd.either(used, split);
                 steps.push_back(std::move(next));
             }
@@ -2434,18 +2436,18 @@ private:
 
         // Each control uses the same pins and clocks as the sensitivity
         // trace. A changed capture in either one cannot isolate the split.
-        bool controlsHold(std::array<std::vector<Fn>, 2>& controls, std::vector<Fn>& values, size_t clock, bool split,
-                          bool old) {
+        bool controlsHold(std::array<std::vector<Fn>, 2>& controls, std::vector<Fn>& values, size_t clock, bool split) {
             for (auto& control : controls) {
                 std::ranges::copy(control, values.begin());
                 if (clock == 1 && bdd.compose(observable, values) != False)
                     return false;
                 control = evaluate(steps[clock], values);
             }
-            // Control zero keeps both normal samples. Force both old in control one.
+            // Each reader may invert its input. Complement its normal
+            // update to sample the previous stage value in control one.
             if (split)
                 for (const Bit reader : search.fanout_->samplers)
-                    controls[1][levels.at(reader)] = old;
+                    controls[1][levels.at(reader)] ^= 1;
             return true;
         }
 
@@ -2516,8 +2518,10 @@ private:
                         fan->delayed_sampler = s.bitName(branch.samplers[j - 2]);
                         fan->other_sampler = s.bitName(branch.samplers[3 - j]);
                         fan->old_value = !state[levels.at(branch.stage)];
+                        fan->delayed_value = next[levels.at(branch.samplers[j - 2])];
+                        fan->other_value = next[levels.at(branch.samplers[3 - j])];
                     }
-                    if (!controlsHold(controls, values, clock, j >= 2, fan->old_value))
+                    if (!controlsHold(controls, values, clock, j >= 2))
                         return false;
                 }
                 const auto change = [&](size_t i) {
@@ -3251,10 +3255,11 @@ private:
             bool own = false;
             const Fn source = sources.size() == 1 ? leafValue(sources.front(), view, own) : None;
             if (source != None && copies(load, source)) {
-                const auto early = usedEarly(reader, 1, load == source && latches.empty() ? sources.front() : 0);
+                const bool direct = (load >> 1) == (source >> 1);
+                const auto early = usedEarly(reader, 1, direct && latches.empty() ? sources.front() : 0);
                 if (early.empty())
                     continue;
-                if (load >> 1 == source >> 1) {
+                if (direct) {
                     if (latches.empty())
                         throw EarlyUse{{early}};
                     unsafe_[reader] = early; // unless the gate only opens while the source is held
@@ -3382,7 +3387,7 @@ private:
                 // payload capture itself uses only the second stage.
                 std::vector<std::string> samplers;
                 for (const Bit reader : readers)
-                    if (reader && loads_.at(reader) == output && clockOf(reader) == clockOf(stage))
+                    if (reader && loads_.at(reader) >> 1 == output >> 1 && clockOf(reader) == clockOf(stage))
                         samplers.push_back(bitName(reader));
                 if (source && depth == 1 && !nested_ && readers.size() == 2 && samplers.size() == 2 &&
                     clockOf(stage) == to_ && clockOf(source) == from_)

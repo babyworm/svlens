@@ -552,7 +552,8 @@ struct HoldCheck {
     struct FanoutCheck {
         std::string source, stage, delayed_sampler, other_sampler;
         size_t split_edge = 0; // one-based position in the operating trace
-        bool old_value = false;
+        bool old_value = false;                         // first-stage value before the transition
+        bool delayed_value = false, other_value = true; // stored bits after sampling
         InitialStateReachability startup;
         std::vector<std::string> assumptions, trace;
     };

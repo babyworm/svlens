@@ -220,8 +220,8 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
            ' steps. The next operation needed ' + limit.requested + ' more. Tracked register bits: ' +
            limit.tracked_bits + '.'] : []),
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
-           ', assume ' + fan.delayed_sampler + '=' + Number(fan.old_value) + ' and ' + fan.other_sampler +
-           '=' + Number(!fan.old_value) + ' at edge ' + fan.split_edge + '.',
+           ', assume ' + fan.delayed_sampler + '=' + Number(fan.delayed_value ?? fan.old_value) + ' and ' +
+           fan.other_sampler + '=' + Number(fan.other_value ?? !fan.old_value) + ' at edge ' + fan.split_edge + '.',
            'This hold failure disappears when both samplers take the old value or both take the new value.'] : []),
          ...(reach ? [(fan ? '' : 'Initial State Reachability · ') + 'Power-up: ' + (reach.power_up.join(', ') || 'none'),
            '· Reset inputs: ' + (reach.reset_inputs.join(', ') || 'none'),

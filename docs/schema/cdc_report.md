@@ -611,7 +611,10 @@ has the path of that port: `top.bus.tx.valid`.
     evidence on an `unproven` result. Strings `source` and `stage` identify
     the request and first synchronizer flop. At `split_edge` (one-based
     index in this object's `trace`, excluding reset), `delayed_sampler`
-    takes the Boolean `old_value` and `other_sampler` takes its complement.
+    samples the previous first-stage bit (`old_value`) and `other_sampler`
+    samples its complement. If either reader inverts its input, the Boolean
+    fields `delayed_value` and `other_value` give the actual bits stored.
+    Otherwise they default to `old_value` and its complement, respectively.
     Both sampler names are strings. `startup` has the four arrays described
     above. `assumptions` and `trace` are string arrays local to the experiment.
   * `step_limit` is present when the next operation would exceed a hold
@@ -1324,6 +1327,8 @@ are outside this check.
 When an early synchronizer stage leaves a payload hold `unproven`, this
 phase looks for two registers that directly copy the first stage on the
 receiving clock. The first stage must directly copy a sending register.
+Each copy may invert its input. The experiment respects these inversions
+in the transition test, the split and both control replays.
 The experiment uses the two independent clocks, reset sequences, per-lane
 limits and changed-capture test from [Initial State Reachability](#initial-state-reachability).
 It keeps declared initial values and sets free power-up bits to zero.

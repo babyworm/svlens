@@ -885,6 +885,36 @@ endmodule"""
                     self.assertEqual(self.data(out), expected)
                     self.assertFalse(any(r['rule'] == 'Ac_cdc05' for r in out['crossings']))
 
+    def test_live_control_before_final_gate(self):
+        rtl = """module top(input logic clk_a, clk_b, en, mode, dynamic_sel, d, output logic q);
+ wire sel = SELECT;
+ DRIVER
+ logic held;
+ always_latch if (!y) held <= en;
+ wire g = held & y;
+ always_ff @(posedge EVENT) q <= d;
+endmodule"""
+        for driver in (
+            'wire y = mode ? (sel ? ~clk_a : clk_a) : clk_b;',
+            'wire y = mode ? (sel ? clk_a : clk_b) : clk_b;',
+            'wire y = {clk_a ^ sel};',
+            'wire y = {1{clk_a ^ sel}};',
+            'wire y = ^(~(sel ? clk_a : clk_b));',
+            'wire y = +(clk_a ^ sel);',
+            'logic x, y; always_comb begin x=d; y=clk_a ^ sel; end',
+            'wire [1:0] pair = {clk_a, clk_a ^ sel}; wire y = pair[0];',
+        ):
+            for event in ('g', 'y'):
+                for live in (True, False):
+                    for extended in (True, False):
+                        with self.subTest(driver=driver, event=event, live=live, extended=extended):
+                            design = rtl.replace('SELECT', 'dynamic_sel' if live else "1'b0")
+                            design = design.replace('DRIVER', driver).replace('EVENT', event)
+                            out = self.run_case(design, 'set_case_analysis 1 [get_ports mode]', extended=extended)
+                            self.assertEqual([(r['dest'], r['category']) for r in out['crossings']
+                                              if r['rule'] == 'Ac_cdc05'],
+                                             [('top.q', 'VIOLATION')] if live else [])
+
     def test_generated_scope_mux_through_alias(self):
         rtl = """module top(input logic clk_a, clk_b, sel, d, output logic q, r);
   if (1) begin : g

@@ -214,7 +214,7 @@ struct ClockRules {
     std::unordered_map<std::string, std::optional<bool>> levels;
     std::unordered_map<std::string, Driver> drivers;
     std::unordered_map<std::string, const Type*> packed;
-    std::unordered_set<std::string> simplified, syncCells, guardedOutputs;
+    std::unordered_set<std::string> simplified, syncCells, complexOutputs;
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> inputs;
     std::set<std::pair<std::string, std::string>> emitted;
@@ -238,6 +238,16 @@ struct ClockRules {
             call && call->isSystemCall() && call->arguments().size() == 1 &&
             (call->getSubroutineName() == "$signed" || call->getSubroutineName() == "$unsigned"))
             return oneBit(*call->arguments().front());
+        // These wrappers preserve the sole bit. A wider operand is a
+        // real reduction and must stay visible to the clock checker.
+        if (const auto* concat = value.as_if<ConcatenationExpression>(); concat && concat->operands().size() == 1)
+            return oneBit(*concat->operands().front());
+        if (const auto* repeat = value.as_if<ReplicationExpression>())
+            return oneBit(repeat->concat());
+        if (const auto* unary = value.as_if<UnaryExpression>();
+            unary && (unary->op == UnaryOperator::Plus || unary->op == UnaryOperator::BitwiseAnd ||
+                      unary->op == UnaryOperator::BitwiseOr || unary->op == UnaryOperator::BitwiseXor))
+            return oneBit(unary->operand());
         return &value;
     }
 
@@ -366,13 +376,12 @@ struct ClockRules {
                 if (const auto* a = soleUnconditionalAssignment(*body); a && !a->timingControl && !a->isCompound())
                     write(clockPath(a->left()), a->right(), latch);
                 else if (combinational && !latch) {
-                    // A default assignment followed by a conditional update
-                    // still selects a clock. Require the full gate proof.
+                    // A multi-statement block can also compute an unguarded
+                    // clock. Require the complete gate proof for these writes.
                     std::vector<AssignInfo> writes;
                     collectAssignments(*body, writes);
                     for (const auto& write : writes)
-                        if (!write.guards.empty())
-                            guardedOutputs.insert(clockPath(*write.target));
+                        complexOutputs.insert(clockPath(*write.target));
                 }
             });
         compilation.getRoot().visit(visitor);
@@ -1001,8 +1010,8 @@ struct ClockRules {
         Evidence ret;
         const auto initial = clockDriver(name);
         const auto* d = &initial;
-        if (guardedOutputs.contains(name)) {
-            ret.reason = "Conditional assignment on the clock path.";
+        if (complexOutputs.contains(name)) {
+            ret.reason = "Procedural logic on the clock path.";
             ret.path = {name};
             return ret;
         }
@@ -1016,29 +1025,35 @@ struct ClockRules {
         bool negative = false;
         if (const auto source = phaseSource(*d, negative); !source.empty() && source != name)
             return upstream(resolve(source));
-        // A final inversion changes the sampling edge but leaves a dynamic
-        // mux or unlatched gate on the clock path. Keep its polarity out
-        // of the transparent alias graph.
-        Driver inverted;
+        // Inspect the live operator even under an inversion or a
+        // statically selected outer arm. A low latch downstream only
+        // protects its own enable.
+        Driver inner;
         while (!d->select) {
-            const auto* unary = d->value->as_if<UnaryExpression>();
-            if (!unary || (unary->op != UnaryOperator::BitwiseNot && unary->op != UnaryOperator::LogicalNot))
-                break;
-            const auto* value = oneBit(unary->operand());
+            const auto* value = oneBit(*d->value);
             if (!value)
+                break;
+            if (const auto* unary = value->as_if<UnaryExpression>();
+                unary && (unary->op == UnaryOperator::BitwiseNot || unary->op == UnaryOperator::LogicalNot)) {
+                value = oneBit(unary->operand());
+                if (!value)
+                    break;
+            } else if (const auto* mux = value->as_if<ConditionalExpression>();
+                       mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+                const Expression* sel = mux->conditions.front().expr;
+                const auto fixed = level(*sel);
+                if (!fixed) {
+                    inner = {"", &mux->left(), nullptr, sel, &mux->right()};
+                    d = &inner;
+                    break;
+                }
+                value = *fixed ? &mux->left() : &mux->right();
+            } else if (value == d->value)
                 break;
             if (auto path = clockPath(*value); !path.empty())
                 return upstream(resolve(path));
-            inverted = {"", value};
-            if (const auto* mux = value->as_if<ConditionalExpression>();
-                mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
-                const Expression* sel = mux->conditions.front().expr;
-                if (const auto fixed = level(*sel))
-                    inverted.value = *fixed ? &mux->left() : &mux->right();
-                else
-                    inverted = {"", &mux->left(), nullptr, sel, &mux->right()};
-            }
-            d = &inverted;
+            inner = {"", value};
+            d = &inner;
         }
         const auto* op = d->select ? nullptr : d->value->as_if<BinaryExpression>();
         const bool isAnd = op && op->op == BinaryOperator::BinaryAnd;

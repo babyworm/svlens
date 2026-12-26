@@ -110,6 +110,8 @@ bool isCombDriverExpr(const slang::ast::Expression& expr, const slang::ast::Inst
             }
         }
     }
+    if (const auto* repeat = driver.as_if<slang::ast::ReplicationExpression>())
+        return isCombDriverExpr(repeat->concat(), inst);
     // A word can join the logic of one clock with other clocks.
     return isClockMuxExpr(driver) || driver.kind == EK::BinaryOp || driver.kind == EK::UnaryOp ||
            driver.kind == EK::Call || std::ranges::any_of(positionalOperands(driver), [&](const auto* part) {

@@ -49,6 +49,19 @@ def load_golden(name: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
+def hold_result(c):
+    """Separate actual transfer stability from an excluded bit path."""
+    if not (check := c.get("hold_check")):
+        return "no_check"
+    status = check.get("status")
+    if status == "proven" and c.get("sync_type") == "mux_sync":
+        return "stable"
+    if (status == "proven" and c.get("category", "").upper() == "INFO" and c.get("rule") == "Ac_cdc01"
+            and c.get("sync_type") == "none" and not c.get("declaration")):
+        return "no_path"
+    return status if status in ("violated", "conditional", "unproven") else "other"
+
+
 def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     # Legacy golden files called these "known crossings", but they were only
     # domain-pair topology probes, not signal-level adjudicated paths.
@@ -106,18 +119,9 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     result["payload_hold"] = holds
     for c in crossings:
         cat = c.get("category", "").upper()
-        if check := c.get("hold_check"):
-            status = check.get("status")
-            if status == "proven" and c.get("sync_type") == "mux_sync":
-                holds["stable"] += 1
-            elif (status == "proven" and cat == "INFO" and c.get("rule") == "Ac_cdc01"
-                  and c.get("sync_type") == "none" and not c.get("declaration")):
-                # The bit model ruled out the structural path itself.
-                holds["no_path"] += 1
-            elif status in ("violated", "conditional", "unproven"):
-                holds[status] = holds.get(status, 0) + 1
-            else:
-                holds["other"] += 1
+        kind = hold_result(c)
+        if kind != "no_check":
+            holds[kind] = holds.get(kind, 0) + 1
         if cat == "VIOLATION":
             result["total_violations"] += 1
         elif cat == "CAUTION":

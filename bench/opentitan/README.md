@@ -322,3 +322,19 @@ per-crossing structural classifications, and the power-manager period/root
 reference. The primary no-SDC CDC report and its
 root-label references remain separate. Period presence does not prove
 capture stability, path delay, phase, or reset safety.
+
+### Comparing payload checks across runs
+
+Use the same top, RTL, filelist, and declarations for both reports.
+
+```bash
+python3 -B bench/opentitan/hold_diff.py before/cdc_report.json after/cdc_report.json --csv transitions.csv
+```
+
+The CSV joins the union of checked source and destination pairs. It keeps
+missing paths, paths without a hold check and ambiguous matches separate
+from proven stability, excluded bit paths, violations and conditional
+witnesses. For unresolved checks it records the phase that exhausted the
+budget. These counts measure changes in the tool's evidence. Independent
+labels and an independently selected population are needed to measure
+accuracy and missed paths.

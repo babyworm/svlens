@@ -93,6 +93,61 @@ def observe(pairs, crossings):
         }
 
 
+def edge_proof(group, row):
+    if group == "ibex":
+        label = row["proof"]
+        if label in ("open", "blocked", "absent") and row["structural"] == str(
+            label != "absent"
+        ):
+            return label
+    else:
+        slots = ("",) if group == "mask" else ("_0", "_1")
+        expected = {
+            "width": str(64 * len(slots)),
+            "phase0_diff": "unsat",
+            "phase1_diff": "unsat",
+        }
+        for slot in slots:
+            expected["early_diff" + slot] = expected["load_change" + slot] = "sat"
+        if all(row.get(k) == value for k, value in expected.items()):
+            return "blocked"
+    raise ValueError(f"Incomplete or inconsistent {group} edge labels: {row}")
+
+
+def edge_reference(root):
+    labels = {}
+    files = {
+        "ibex": "ibex/endpoints.csv",
+        "mask": "mask/labels.csv",
+        "fifo": "fifo/labels.csv",
+    }
+    for group, path in files.items():
+        with (root / path).open(newline="") as f:
+            for row in csv.DictReader(f):
+                key = group, row["source"], row["dest"]
+                if not all(key) or key in labels:
+                    raise ValueError(f"Invalid or duplicate reference {key}")
+                labels[key] = edge_proof(group, row)
+    counts = Counter((k[0], proof) for k, proof in labels.items())
+    if counts != {
+        ("ibex", "blocked"): 180,
+        ("ibex", "absent"): 12,
+        ("ibex", "open"): 6,
+        ("mask", "blocked"): 2,
+        ("fifo", "blocked"): 2,
+    }:
+        raise ValueError(f"Unexpected one-edge population {counts}")
+    return labels
+
+
+def observe_edges(labels, crossings):
+    # A blocked structural path still belongs in the detection denominator.
+    pairs = {k: "disjoint" if v == "absent" else "connected" for k, v in labels.items()}
+    for row in observe(pairs, crossings):
+        row["proof"] = labels[row["group"], row["source"], row["dest"]]
+        yield row
+
+
 def inputs(root, gateway=False):
     files = dict(FILES)
     if gateway:
@@ -111,18 +166,33 @@ def main():
     cli.add_argument("root", type=Path)
     cli.add_argument("report", type=Path)
     cli.add_argument("--csv", required=True, type=Path)
-    cli.add_argument(
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--one-edge",
+        action="store_true",
+        help="score only the Ibex and flash guard references",
+    )
+    mode.add_argument(
         "--gateway", action="store_true", help="include PLIC pending and active state"
     )
     args = cli.parse_args()
-    pairs = reference(inputs(args.root, args.gateway))
-    check_population(pairs, args.gateway)
-    rows = list(observe(pairs, json.loads(args.report.read_bytes())["crossings"]))
+    if args.one_edge:
+        proof = edge_reference(args.root)
+        rows = list(
+            observe_edges(proof, json.loads(args.report.read_bytes())["crossings"])
+        )
+    else:
+        pairs = reference(inputs(args.root, args.gateway))
+        check_population(pairs, args.gateway)
+        rows = list(observe(pairs, json.loads(args.report.read_bytes())["crossings"]))
     with args.csv.open("w", newline="") as f:
         writer = csv.DictWriter(f, list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    for key, n in sorted(Counter((r["group"], r["result"]) for r in rows).items()):
+    fields = (
+        ("group", "proof", "result", "hold") if args.one_edge else ("group", "result")
+    )
+    for key, n in sorted(Counter(tuple(r[f] for f in fields) for r in rows).items()):
         print(*key, n)
 
 

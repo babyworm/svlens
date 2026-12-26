@@ -2,10 +2,46 @@
 
 import unittest
 
-from hold_reference import observe, reference
+from hold_reference import edge_proof, observe, observe_edges, reference
 
 
 class ReferenceTest(unittest.TestCase):
+    def test_one_edge_labels_do_not_turn_an_omission_into_an_exclusion(self):
+        proof = {
+            ("ibex", "a", "b"): "blocked",
+            ("ibex", "a", "c"): "open",
+            ("ibex", "a", "d"): "absent",
+        }
+        rows = list(observe_edges(proof, []))
+        self.assertEqual([r["result"] for r in rows], ["miss", "miss", "unknown"])
+        crossing = {
+            "source": "a",
+            "dest": "b",
+            "category": "INFO",
+            "rule": "Ac_cdc01",
+            "sync_type": "none",
+            "hold_check": {"status": "proven"},
+        }
+        rows = list(observe_edges(proof, [crossing]))
+        self.assertEqual((rows[0]["proof"], rows[0]["result"]), ("blocked", "excluded"))
+        rows = list(observe_edges(proof, [crossing, crossing]))
+        self.assertEqual(rows[0]["result"], "ambiguous")
+
+    def test_flash_labels_require_both_phases_and_each_positive_control(self):
+        row = {
+            "phase0_diff": "unsat",
+            "phase1_diff": "unsat",
+            "early_diff_0": "sat",
+            "early_diff_1": "sat",
+            "load_change_0": "sat",
+            "load_change_1": "sat",
+            "width": "128",
+        }
+        self.assertEqual(edge_proof("fifo", row), "blocked")
+        for field in row:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                edge_proof("fifo", dict(row, **{field: ""}))
+
     def test_absent_pair_is_a_miss_even_when_both_endpoints_vanish(self):
         inputs = [("pwm", {"source": "a", "dest": "b"})]
         (row,) = observe(reference(inputs), [])

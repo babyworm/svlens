@@ -399,6 +399,28 @@ banks separately. A reset-free observation of a FIFO does not settle its
 behavior across an asynchronous reset. Report these targeted checks
 separately from the 730-pair structural sample.
 
+To score that separate population, use a clean output directory and
+the same pinned source checkout. The three extractors run without a
+detector report.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-edge
+python3 -B "$b/hold_ibex_guard/guard.py" --output "$out/ibex"
+python3 -B "$b/hold_flash/flash.py" "$out/mask"
+python3 -B "$b/hold_flash/flash.py" --fifo "$out/fifo"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --one-edge --csv "$out/results.csv"
+```
+
+The 202 rows include 184 blocked structural paths, 6 open cases and
+12 absent routes. `proof` is the reference label. `open` carries no
+stability label. `result` describes the detector's structural match.
+A missing structural pair is a `miss`, even when the reference blocks it.
+A reported one-edge exclusion is `excluded` with `hold=no_path`.
+A `hit` can still have `hold=unproven`. Keep the FIFO reset assumption
+separate and do not use these targeted samples to estimate chip-wide
+violation rates.
+
 ### Replay unresolved holds in the containing IP
 
 With the same filelist, run each supported IP once and keep the complete

@@ -122,6 +122,18 @@ class PayloadHold(unittest.TestCase):
                 self.assertIn("clock", hold["periodic"]["reason"])
                 self.assertNotIn("trace", hold["periodic"])
 
+    def test_periodic_flags_unsynchronized_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "staged.sv")
+            original = (HOLD.parents[2] / "bench/data_hold/staged.sv").read_text()
+            rtl.write_text(original.replace("take = ready", "take = req"))
+            _, (row,) = self.payload("staged", "-G", "Early=1", "--data-hold-periodic", rtl=[rtl],
+                                    sdc=(HOLD.parents[2] / "bench/data_hold/staged.sdc").read_text())
+            result = row["hold_check"]["periodic"]
+            self.assertEqual(result["status"], "proven")
+            self.assertIn("req", result["reason"])
+            self.assertRegex(result["reason"], "no synchronizer|control synchronization")
+
     def test_periodic_sdc_ratios(self):
         for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
                                  (1.0000001, "unsupported")]:

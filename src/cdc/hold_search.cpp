@@ -1667,8 +1667,17 @@ private:
                     out.no_condition = no_condition_;
                     return out;
                 }
-                if (!others_read_.empty() && !captureHeld(others_read_, transfer.capture))
-                    std::ranges::for_each(others_read_, [&](Bit x) { addUnsettled(x); });
+                if (!others_read_.empty()) {
+                    if (!captureHeld(others_read_, transfer.capture))
+                        std::ranges::for_each(others_read_, [&](Bit x) { addUnsettled(x); });
+                    else if (query_.schedule) {
+                        std::vector<std::string> names;
+                        for (Bit x : others_read_)
+                            addName(names, nameOf(x));
+                        out.caveat += " The capture directly reads " + list(names, 4) +
+                                      " across clocks. Data-hold does not establish control synchronization.";
+                    }
+                }
                 if (!early_.empty()) {
                     std::set<Bit> words;
                     for (const Bit reader : early_)
@@ -5912,7 +5921,10 @@ private:
         std::set<Bit> out;
         for (const auto level : bdd_->support(f)) {
             const auto v = variables_[level];
-            if (v.kind == Kind::Choice || v.kind == Kind::Register) {
+            // A digital sample still crosses domains even when no old/new
+            // choice is needed to represent it.
+            if (v.kind == Kind::Choice || v.kind == Kind::Register ||
+                (query_.schedule && !nested_ && v.kind == Kind::State && isRegister(v.leaf))) {
                 if (isForeign(v.leaf, reader))
                     out.insert(v.leaf);
             } else if (v.kind == Kind::Unknown || (v.kind == Kind::Probe && !isRegister(v.leaf))) {

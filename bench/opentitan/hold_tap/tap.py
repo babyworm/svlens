@@ -1,4 +1,4 @@
-"""Prove separation of one reset FF from both TAP D cones on pinned Earlgrey."""
+"""Prove separation of one reset FF from the D and clock cones of both TAPs on pinned Earlgrey."""
 
 import argparse
 import hashlib
@@ -11,9 +11,31 @@ ROOT = Path(__file__).resolve().parent
 SOURCE = "u_rstmgr_aon.u_aon_sys_io_div4.u_sync_2.q_o"
 STRAP = "u_pinmux_aon.u_pinmux_strap_sampling.tap_strap_q"
 TAPS = ("u_dm_top.dap.i_dmi_jtag_tap", "u_lc_ctrl.u_dmi_jtag.i_dmi_jtag_tap")
+DMI_WIDTHS = {"dr_q": 41, "state_q": 3, "address_q": 7, "data_q": 32, "error_q": 2}
+TAP_WIDTHS = {
+    "jtag_ir_shift_q": 5, "jtag_ir_q": 5, "td_o": 1, "tdo_oe_o": 1,
+    "tap_state_q": 4, "idcode_q": 32, "bypass_q": 1, "dtmcs_q": 32,
+}
 
 
-def support(drivers, inputs, bits):
+def destinations(tap, full):
+    if not full:
+        return [tap + ".tap_state_q"]
+    dmi = tap.rsplit(".", 1)[0]
+    return [dmi + "." + q for q in DMI_WIDTHS] + [tap + "." + q for q in TAP_WIDTHS]
+
+
+def fixed_memories(cells):
+    """Only synchronous writes can be cut at the common pre-edge storage."""
+    ports = {}
+    for cell in cells:
+        params = cell["parameters"]
+        if "MEMID" in params:
+            ports.setdefault(params["MEMID"], []).append((cell["type"], int(params.get("CLK_ENABLE", "0"), 2)))
+    return frozenset(name for name, kinds in ports.items() if sorted(kinds) == [("$memrd_v2", 0), ("$memwr_v2", 1)])
+
+
+def support(drivers, inputs, bits, memories=frozenset()):
     """Conservative bit support at fixed FF outputs. Follow even transparent latches."""
     todo = list(bits)
     seen = set()
@@ -37,7 +59,14 @@ def support(drivers, inputs, bits):
             todo.append(ports["A"][lane])
         elif kind == "$mux":
             todo.extend((ports["A"][lane], ports["B"][lane], *ports["S"]))
-        elif kind in {"$pmux", "$and", "$or", "$logic_not", "$eq", "$dlatch"}:
+        elif kind == "$memrd_v2" and cell["parameters"]["MEMID"] in memories:
+            # The response FIFO data still depends on its read address.
+            for port in ("ADDR", "EN", "ARST", "SRST"):
+                todo.extend(ports[port])
+        elif kind in {
+            "$pmux", "$and", "$or", "$logic_not", "$eq", "$dlatch", "$logic_and", "$logic_or",
+            "$not", "$sub", "$xor", "$reduce_or", "$reduce_bool",
+        }:
             for port, values in ports.items():
                 if port not in {"Y", "Q"}:
                     todo.extend(values)
@@ -46,7 +75,36 @@ def support(drivers, inputs, bits):
     return seen
 
 
-def check(module):
+def data_inputs(drivers, q, clock, reset, reset_value):
+    """Slang splits dtmcs_q into eight FFs. Reassemble D in the RTL lane order."""
+    if not q or len(set(q)) != len(q):
+        raise ValueError("Missing or duplicate FF lanes")
+    data = []
+    for position, bit in enumerate(q):
+        driver = drivers.get(bit)
+        if not driver or driver[0]["type"] != "$aldff":
+            raise ValueError(f"Expected one asynchronously loaded FF at bit {bit}")
+        cell, lane = driver
+        params, pins = cell["parameters"], cell["connections"]
+        if (
+            int(params["CLK_POLARITY"], 2) != 1 or int(params["ALOAD_POLARITY"], 2) != 0
+            or pins["CLK"] != clock or pins["ALOAD"] != reset
+            or pins["AD"][lane] != str((reset_value >> position) & 1)
+        ):
+            raise ValueError(f"Unexpected capture or reset semantics at bit {bit}")
+        data.append(pins["D"][lane])
+    return data
+
+
+def reset_only(drivers, inputs, pins, source, memories=frozenset()):
+    cones = {pin: support(drivers, inputs, pins[pin], memories) for pin in ("D", "CLK", "ALOAD")}
+    reached = {pin for pin, cone in cones.items() if source in cone}
+    if reached != {"ALOAD"}:
+        raise ValueError(f"Unexpected source support at receiver pins: {reached}")
+    return cones
+
+
+def check(module, full=False):
     drivers = {}
     for cell in module["cells"].values():
         for port, direction in cell["port_directions"].items():
@@ -69,50 +127,44 @@ def check(module):
     if source not in support(drivers, inputs, straps["ALOAD"]):
         raise ValueError("Missing reset path to TAP selection straps")
 
+    memories = fixed_memories(module["cells"].values()) if full else frozenset()
     for tap in TAPS:
-        dest = tap + ".tap_state_q"
-        ff = flop(dest)
-        p = ff["parameters"]
-        c = ff["connections"]
-        if (
-            int(p["CLK_POLARITY"], 2) != 1
-            or int(p["ALOAD_POLARITY"], 2) != 0
-            or c
-            != {
-                "Q": nets[dest],
-                "D": nets[tap + ".tap_state_d"],
-                "CLK": nets[tap + ".tck_i"],
-                "ALOAD": nets[tap + ".trst_ni"],
-                "AD": ["1", "0", "0", "0"],
-            }
-        ):
-            raise ValueError(f"Unexpected capture or reset semantics at {dest}")
-        cones = {pin: support(drivers, inputs, c[pin]) for pin in ("D", "CLK", "ALOAD")}
         parent = tap.split(".")[0]
-        if (
-            not set(nets[parent + ".tck_muxed"]) <= cones["CLK"]
-            or not set(nets[parent + ".trst_n_muxed"]) <= cones["ALOAD"]
-        ):
-            raise ValueError(f"Missing receiver mux at {tap}")
-        if not set(c["Q"] + nets[tap + ".tms_i"] + straps["Q"]) <= cones["D"]:
-            raise ValueError(f"Missing prestate, TMS or strap path to {dest}")
-        reached = {pin for pin, cone in cones.items() if source in cone}
-        if reached != {"ALOAD"}:
-            raise ValueError(f"Unexpected source support at {dest}: {reached}")
-        yield {
-            "source": "top_earlgrey." + SOURCE,
-            "dest": "top_earlgrey." + dest,
-            "clock": "top_earlgrey." + parent + ".tck_muxed",
-            "async_reset_n": "top_earlgrey." + parent + ".trst_n_muxed",
-            "source_in_cone_at_fixed_ff_outputs": {pin: pin in reached for pin in cones},
-            "source_in_strap_reset_cone": True,
-        }
+        values = {"tap_state_q": 1, "jtag_ir_q": 1, "idcode_q": 0x04F5484D if parent == "u_dm_top" else 1}
+        for dest in destinations(tap, full):
+            scope, name = dest.rsplit(".", 1)
+            clock = nets[scope + (".tck_n" if name in {"td_o", "tdo_oe_o"} else ".tck_i")]
+            reset = nets[scope + ".trst_ni"]
+            q = nets[dest]
+            if len(q) != (TAP_WIDTHS if scope == tap else DMI_WIDTHS)[name]:
+                raise ValueError(f"Unexpected width at {dest}")
+            data = data_inputs(drivers, q, clock, reset, values.get(name, 0))
+            if name.endswith("_q") and data != nets[dest[:-1] + "d"]:
+                raise ValueError(f"Unexpected data input at {dest}")
+            pins = {"D": data, "CLK": clock, "ALOAD": reset}
+            cones = reset_only(drivers, inputs, pins, source, memories)
+            if (
+                not set(nets[parent + ".tck_muxed"]) <= cones["CLK"]
+                or not set(nets[parent + ".trst_n_muxed"]) <= cones["ALOAD"]
+            ):
+                raise ValueError(f"Missing receiver mux at {dest}")
+            if name == "tap_state_q" and not set(q + nets[tap + ".tms_i"] + straps["Q"]) <= cones["D"]:
+                raise ValueError(f"Missing prestate, TMS or strap path to {dest}")
+            yield {
+                "source": "top_earlgrey." + SOURCE,
+                "dest": "top_earlgrey." + dest,
+                "clock": "top_earlgrey." + parent + ".tck_muxed",
+                "async_reset_n": "top_earlgrey." + parent + ".trst_n_muxed",
+                "source_in_cone_at_fixed_ff_outputs": {pin: source in cone for pin, cone in cones.items()},
+                "source_in_strap_reset_cone": True,
+            }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filelist", type=Path, default=ROOT.parent / "filelists/top_earlgrey.f")
     parser.add_argument("--yosys", default="yosys")
+    parser.add_argument("--full", action="store_true", help="check all 26 DMI and TAP registers")
     args = parser.parse_args()
     files = args.filelist.read_text().splitlines()
     for line in (ROOT / "sources.sha256").read_text().splitlines():
@@ -128,7 +180,7 @@ def main():
             "flatten; write_json -noscopeinfo net.json"
         )
         subprocess.run([args.yosys, "-m", "slang", "-Q", "-T", "-q", "-p", commands], check=True, cwd=work)
-        rows = list(check(json.loads((work / "net.json").read_bytes())["modules"]["top_earlgrey"]))
+        rows = list(check(json.loads((work / "net.json").read_bytes())["modules"]["top_earlgrey"], full=args.full))
     print(json.dumps(rows, indent=2))
 
 

@@ -36,6 +36,122 @@ def run_main(*argv):
     return status, stdout.getvalue(), stderr.getvalue()
 
 
+class AgentReviewTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.cdc = self.root / "cdc.json"
+        self.conn = self.root / "conn.json"
+        self.row: dict = dict(SYNCHRONIZED, id="VIOLATION-7", category="VIOLATION",
+                        source_file="src.sv", source_line=8, sync_type="none",
+                        source_domain="A", dest_domain="B", capture_conditions=["load"],
+                        hold_check={"status": "unproven", "step_limit": {"budget": 12}})
+        self.issue: dict = {"severity": "ERROR", "type": "WIDTH_MISMATCH", "port": "top.q",
+                      "detail": "32 to 16", "file": "top.sv", "line": 4,
+                      "dest": {"instance": "top.u", "port": "data", "width": 16}}
+        self.write([self.row, dict(self.row, id="VIOLATION-8", dest="top.r"), SYNCHRONIZED,
+                    dict(self.row, id="WAIVED-1", category="WAIVED")], [self.issue])
+
+    def write(self, rows, issues):
+        self.cdc.write_text(json.dumps({"crossings": rows, "clock_case_analysis": {"top.mode": 1}}))
+        self.conn.write_text(json.dumps({"issues": issues, "top": "top"}))
+
+    def run_agent(self, *args, error=False):
+        rc, out, err = run_main("--format", "agent", "--cdc", self.cdc, "--conn", self.conn,
+                                "--repo-root", self.root, *args)
+        self.assertEqual(rc, 2 if error else 0, err)
+        if error:
+            self.assertIn("error:", err)
+            return {}
+        return json.loads(out)
+
+    def test_overview_group_and_details(self):
+        first = self.run_agent("--max-items", 1)
+        self.assertEqual(first["schema"], "svlens.agent.v1")
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["active"], 3)
+        self.assertEqual(first["next_offset"], 1)
+        group = first["groups"][0]
+        self.assertEqual((group["kind"], group["count"]), ("cdc", 2))
+        page = self.run_agent("--group", group["group"], "--max-items", 1, "--offset", 1)
+        self.assertEqual(page["members"][0]["id"], "VIOLATION-8")
+        self.assertIsNone(page["next_offset"])
+        self.assertNotIn("WAIVED-1", json.dumps(self.run_agent("--include-info")))
+        self.assertEqual(self.run_agent("--include-info")["active"], 4)
+        row = self.run_agent("--finding", "VIOLATION-7")["findings"][0]
+        self.assertEqual(row["pointer"], "/crossings/0")
+        self.assertEqual(row["locations"]["source"], {"file": "src.sv", "line": 8})
+        self.assertEqual(row["locations"]["dest"]["line"], 12)
+        self.assertEqual(row["evidence"]["hold_check"]["step_limit"]["budget"], 12)
+        self.assertEqual(row["evidence"]["capture_conditions"], ["load"])
+        self.assertIn("unproven", row["review"].lower())
+        self.assertEqual(self.run_agent("--finding", "VIOLATION-7")["constraints"]["clock_case_analysis"],
+                         {"top.mode": 1})
+
+    def test_connectivity_recheck_does_not_claim_a_fix(self):
+        conn = self.run_agent("--offset", 1)["groups"][0]
+        self.assertEqual(conn["kind"], "conn")
+        row = self.run_agent("--finding", conn["example_id"])["findings"][0]
+        self.assertEqual(row["evidence"]["dest"]["width"], 16)
+        self.assertEqual(row["locations"]["issue"]["file"], "top.sv")
+        self.assertIn("slice", row["review"].lower())
+        self.write([], [dict(self.issue, dest=dict(self.issue["dest"], port="other"))])
+        result = self.run_agent("--match", row["key"])
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(result["match_status"], "not_observed")
+        self.assertEqual(result["active"], 1)
+
+    def test_missing_yaml_expectations_with_different_targets_are_distinct(self):
+        issue = {"severity": "ERROR", "type": "EXPECT_MISSING", "port": "expect.top.q"}
+        self.write([], [dict(issue, detail="Expected connection not found: top.q -> " + port)
+                        for port in ("top.u.a", "top.u.b")])
+        row = self.run_agent("--finding", "conn:1")["findings"][0]
+        result = self.run_agent("--match", row["key"])
+        self.assertEqual([f["id"] for f in result["findings"]], ["conn:1"])
+
+    def test_match_survives_number_and_category_change(self):
+        delivery = dict(self.row, rule="Data_delivery",
+                        delivery_check={"name": "word", "status": "violated", "failure": "mismatch",
+                                        "clock_model": "periodic", "trace": [{"accept": True}] +
+                                        [{}] * 40 + [{"expected": "1", "received": "0"}]})
+        self.write([delivery], [])
+        row = self.run_agent("--finding", delivery["id"])["findings"][0]
+        check = row["evidence"]["delivery_check"]
+        self.assertEqual(check["trace"][-1]["received"], "0")
+        self.assertTrue(check["trace"][0]["accept"])
+        self.assertGreater(check["trace_omitted"], 0)
+        check = {"name": "word", "clock_model": "periodic", "status": "proven"}
+        updated = dict(delivery, id="INFO-17", category="INFO", delivery_check=check)
+        self.write([updated, dict(updated, id="INFO-18", delivery_check=dict(check, name="other")),
+                    dict(updated, id="INFO-19", delivery_check=dict(check, take="other"))], [])
+        result = self.run_agent("--match", row["key"], "--include-info")
+        self.assertEqual(result["match_status"], "observed")
+        self.assertEqual([f["id"] for f in result["findings"]], ["INFO-17"])
+        self.assertEqual(result["findings"][0]["evidence"]["delivery_check"]["status"], "proven")
+
+    def test_recheck_requires_the_same_clock_case_and_reset_model(self):
+        key = self.run_agent("--finding", "VIOLATION-7")["findings"][0]["key"]
+        for field, value in [("clock_case_analysis", {"top.mode": 0}),
+                             ("sgdc_reset_declarations", {"top.rst": {"active": 0, "synchronous": False}})]:
+            self.write([self.row], [])
+            report = json.loads(self.cdc.read_text())
+            report[field] = value
+            self.cdc.write_text(json.dumps(report))
+            self.assertEqual(self.run_agent("--match", key)["match_status"], "not_observed")
+
+    def test_bad_selections_and_repeated_id(self):
+        for args in [("--finding", "absent"), ("--finding", "WAIVED-1"), ("--offset", -1),
+                     ("--group", "absent"), ("--match", "bogus"), ("--max-items", 0)]:
+            with self.subTest(args=args):
+                self.run_agent(*args, error=True)
+        self.write([self.row, self.row], [])
+        self.run_agent("--finding", "VIOLATION-7", error=True)
+        self.assertEqual(run_main("--cdc", self.cdc, "--finding", "VIOLATION-7")[0], 2)
+        self.cdc.write_text('{"crossings": [null]}')
+        self.run_agent(error=True)
+
+
 class ReportConvertTests(unittest.TestCase):
     def test_sarif_preserves_real_file_location_and_logical_cdc_path(self):
         conn = {"issues": [{"type": "WIDTH_MISMATCH", "severity": "ERROR",
@@ -304,7 +420,7 @@ class PythonVersionTests(unittest.TestCase):
 
     def test_old_python_gets_a_clear_message(self):
         self.assertIn("requires Python 3.10 or newer (found 3.9.18)",
-                      python_version_error((3, 9, 18, "final", 0)))
+                      python_version_error((3, 9, 18, "final", 0)) or "")
         self.assertIsNone(python_version_error((3, 10, 0)))
 
     SOURCE_PATH = SCRIPTS / "report_convert.py"

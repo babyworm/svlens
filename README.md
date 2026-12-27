@@ -7,13 +7,18 @@
 [![Latest Release](https://img.shields.io/github/v/release/babyworm/svlens)](https://github.com/babyworm/svlens/releases)
 [![GitHub stars](https://img.shields.io/github/stars/babyworm/svlens?style=social)](https://github.com/babyworm/svlens/stargazers)
 
-Unified structural analysis toolkit for SystemVerilog RTL designs. It analyzes and checks
+svlens is an open-source SystemVerilog checker for engineers and coding agents.
+Run it on each RTL edit to catch wiring mistakes and clock domain crossing
+(CDC) risks before synthesis. Follow the affected signals, check the clock
+and reset assumptions, then repeat the checks on the revised RTL.
 
-- simple connectivity
-- simple structural CDC issues
-- code quality (based on complexity estimation)
+[Coding agents](docs/report-integration.md#coding-agent-review) can query
+compact JSON for a group, a finding or a previously reported path.
+Engineers can inspect the same evidence in HTML and Markdown.
+Verify the intended behavior independently and keep final sign-off checks.
 
-svlens is built on [slang](https://github.com/MikePopoloski/slang) v10+. Thus, C++20 is required to build the project.
+svlens also reports code complexity. It builds on
+[slang](https://github.com/MikePopoloski/slang) v10+ and requires C++20.
 
 ---
 
@@ -110,7 +115,7 @@ svlens help all
   options: [`docs/cli-help.md`](docs/cli-help.md)
 - JSON report schemas: [`docs/schema/`](docs/schema/)
 - large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
-- SARIF / PR-summary conversion: [`docs/report-integration.md`](docs/report-integration.md)
+- Coding agent JSON, SARIF and PR summaries in [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
 - current release notes: [`docs/releases/v0.5.4.md`](docs/releases/v0.5.4.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
@@ -738,7 +743,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - **Python API** (`python/`): CLI-backed `svlens.conn`, `cdc`, `metrics` and
   `all_modes`. Needs Python 3.10+; install from the repository root with
   `python3 -m pip install .`. See [`python/README.md`](python/README.md).
-- **SARIF / PR summaries**: `scripts/report_convert.py` (Python 3.10+). Pass
+- **Agent JSON / SARIF / PR summaries**: `scripts/report_convert.py` (Python 3.10+). Pass
   `--svlens-cwd <dir>` when svlens ran in another directory (relative to the
   converter's current directory; use an absolute path when the converter does
   not run from the repository root), and `--include-info` to emit INFO CDC
@@ -863,7 +868,7 @@ docs/                   User docs; docs/schema/ holds the JSON schema contracts
 - [`docs/schema/cdc_report.md`](docs/schema/cdc_report.md)
 - [`docs/schema/metrics_report.md`](docs/schema/metrics_report.md)
 - [`docs/schema/svlens_summary.md`](docs/schema/svlens_summary.md)
-- [`docs/report-integration.md`](docs/report-integration.md) for SARIF and PR-summary conversion
+- [`docs/report-integration.md`](docs/report-integration.md) for coding agent JSON, SARIF and PR summaries
 - [`docs/user-rules.md`](docs/user-rules.md) for user-defined name checkers
 
 ---

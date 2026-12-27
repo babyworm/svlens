@@ -1,0 +1,8 @@
+signal,width,state_raw_q,rst_ni,property,result,witness
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.dout_gate_q,8,100110101000,1,next equals current,proven,
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.u_otp_ctrl_ecc_reg.data_q,1920,100110101000,1,next equals current,proven,
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.buffer_reg_en,1,100110101000,1,equals zero,proven,
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.u_otp_ctrl_ecc_reg.data_q,1920,001110110001,1,write changes data,witness,write.json
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.dout_gate_q,8,000011011001,1,gate changes,witness,lock.json
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.u_otp_ctrl_ecc_reg.data_q,1920,100110101000,0,reset changes both banks,witness,reset.json
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q,12,100110101000,1,next state is CnstyReadSt,witness,leave.json

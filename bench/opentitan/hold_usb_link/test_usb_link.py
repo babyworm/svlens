@@ -89,6 +89,15 @@ class UsbLinkTest(unittest.TestCase):
                 ("001", "010", 147049), ("010", "010", 147050)])
             self.assertEqual((out / "powered.csv").read_bytes(), (usb_link.HERE / "powered.csv").read_bytes())
 
+            with (out / "vbus.csv").open() as f:
+                transitions = {(r["link_q"], r["link_d"]) for r in csv.DictReader(f)}
+            self.assertEqual(transitions, {("000", "000"), ("000", "001"), ("001", "000"),
+                                           ("001", "001"), ("001", "010"), ("010", "000"),
+                                           ("010", "010")})
+            self.assertEqual((out / "vbus.csv").read_bytes(), (usb_link.HERE / "vbus.csv").read_bytes())
+            for name in ("powered_drop", "short_drop", "reconnect"):
+                self.assertIn("link_q", (out / f"{name}.vcd").read_text())
+
             def witness(name):
                 data = json.loads((out / (name + ".json")).read_bytes())
                 return {

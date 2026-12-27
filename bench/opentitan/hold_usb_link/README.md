@@ -168,6 +168,36 @@ that this state persists and emits a local expiry witness in
 transition is absent. The mixed words 000 and 011 still require the
 coincidence and lane delay model above.
 
+## Disconnect and reconnect
+
+[VBUS labels](vbus.csv) leave the power sense input free on every USB
+edge and retain the other continuous-power assumptions, including TX
+inactive. The reduced model admits exactly seven link transitions.
+The only two-bit change is 001 to 010. Its two possible mixed outputs
+remain 000 and 011 under the sample model. The reverse change in the
+shorter J projection cannot occur under these conditions.
+
+The first 20 edges admit only states 000 and 001. By then the receive
+history holds three J symbols independently of VBUS. Induction keeps
+that history and bounds the state to 000, 001 or 010. It rules out
+both 000 to 010 and 010 to 001. Each remaining pair occurs either in
+the continuous-power proof or in an explicit VBUS trace.
+
+The runner checks every pre-edge VBUS and link sample in three
+WaveJSON traces with matching VCD files.
+
+* `powered_drop` starts at reset, with VBUS high for nine edges before
+  it goes low. The state returns from powered to disconnected on edge 18.
+* `short_drop` starts in the powered suspend invariant. Five low
+  samples followed by eleven high samples leave the link suspended.
+* `reconnect` starts in the same invariant. Six low samples followed
+  by ten high samples force disconnection on edge 9 and reconnection
+  on edge 15. This passes through 000 instead of jumping from 010 to 001.
+
+The two suspend schedules start locally. The continuous-power proof
+establishes this starting condition from reset. Timing through a board,
+clock ratios and activity outside the idle TX assumption remain open.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan
@@ -184,7 +214,8 @@ directory to replay the projections. Run `yosys -s samples.ys` for the
 witnesses and `yosys -s samples_free.ys`, `yosys -s samples_j.ys`
 for the sample sets.
 
-Run `yosys -s powered.ys` to check the timing induction.
+Run `yosys -s powered.ys` and `yosys -s vbus.ys` to check the timing
+induction and the three drop schedules.
 
 The output includes `usb_link.csv`, the prerequisite proofs under
 `ingress/`, the extracted circuit, and thirteen local SAT proofs. Replay

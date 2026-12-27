@@ -8,7 +8,8 @@ module timing (
     output reg [11:0] symbols_q, timer_q,
     output reg [5:0] ns_q,
     output reg [1:0] idle_q,
-    output wire jjj, tick, startup, ready, divider, counting, advance, expired, suspended, hold
+    output wire jjj, tick, startup, ready, divider, counting, advance, expired, suspended, hold,
+    output wire pre_suspend, established, preserved
 );
     wire dp = 1, dn = 0, pad = 1, pinflip = 0, diff = 0, tx = 0, rx_reset = 0, override_en = 0;
     wire [1:0] detector = 0;
@@ -54,4 +55,11 @@ module timing (
         (link_d == 1 && idle_d == 1 && timer_d == timer_q + tick));
     assign suspended = full && link_q == 2;
     assign hold = full_d && link_d == 2;
+
+    // With arbitrary VBUS the only two-bit return from suspended would
+    // require losing J while still powered. Keep the detector history.
+    assign pre_suspend = link_q <= 1 && link_d <= 1;
+    assign established = trained && link_q <= 2;
+    assign preserved = trained_d && jjj && link_d <= 2 && !(link_q == 2 && link_d == 1)
+                       && !(link_q == 0 && link_d == 2);
 endmodule

@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import itertools
 import json
 import re
 import sys
@@ -183,6 +184,57 @@ def powered(out, timing):
         writer.writerow(["link_q", "link_d", "first_edge", "last_edge"])
         writer.writerows([("000", "000", 1, 8), ("000", "001", 9, 9), ("001", "001", 10, timeout - 1),
                           ("001", "010", timeout, timeout), ("010", "010", timeout + 1, "forever")])
+    reconnect(out, setup, reset, one)
+
+
+def reconnect(out, setup, reset, one):
+    # Show that the receiver is trained before any possible suspend.
+    # Once trained it keeps detecting J even if VBUS changes arbitrarily.
+    commands = setup + [
+        reset + " -seq 21 -prove pre_suspend 1 -verify",
+        reset + " -seq 21 -prove-skip 20 -prove established 1 -verify",
+        one + " -set established 1 -prove preserved 1 -verify",
+    ]
+    # A suspended start is reachable under the continuous-power proof.
+    # All omitted state at this cut remains free in the two drop proofs.
+    suspend = "sat -set-init-def -set-def-inputs -set-at 1 suspended 1"
+    controls = {
+        "powered_drop": (reset, [1] * 9 + [0] * 10, [0] * 9 + [1] * 9 + [0]),
+        "short_drop": (suspend, [0] * 5 + [1] * 11, [2] * 16),
+        "reconnect": (suspend, [0] * 6 + [1] * 10, [2] * 9 + [0] * 6 + [1]),
+    }
+    proofs = 3
+    for tag, (initial, levels, expected) in controls.items():
+        for suffix in ("json", "vcd"):
+            (out / f"{tag}.{suffix}").unlink(missing_ok=True)
+        query = initial
+        start = 0
+        for i, (vbus, state) in enumerate(zip(levels, expected), 1):
+            query += f" -set-at {i} vbus {vbus}"
+            if i == len(expected) or state != expected[i]:
+                commands.append(query + f" -seq {i} -prove-skip {start} -prove link_q {state} -verify")
+                start = i
+                proofs += 1
+        commands.append(query + f" -seq {len(levels)} -show link_q,vbus -dump_json {tag}.json -dump_vcd {tag}.vcd")
+    yosys(out, "vbus", "\n".join(commands) + "\n")
+    log = (out / "vbus.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == proofs
+            and log.count("SAT solving finished - model found:") == len(controls), "Incomplete USB drop checks")
+    with (out / "powered.csv").open() as f:
+        labels = {(r["link_q"], r["link_d"]): "powered" for r in csv.DictReader(f)}
+    for tag, (_, levels, expected) in controls.items():
+        signals = json.loads((out / f"{tag}.json").read_bytes())["signal"]
+        trace = {s["name"]: timeline(s) for s in signals if s["name"] in ("link_q", "vbus")}
+        require(trace == {"vbus": levels, "link_q": expected}, f"Unexpected {tag} trace")
+        for q, d in itertools.pairwise(expected):
+            labels.setdefault((f"{q:03b}", f"{d:03b}"), tag)
+    # Every edge allowed by the invariant needs an actual witness.
+    require(len(labels) == 7, "Missing VBUS transition witness")
+    with (out / "vbus.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["link_q", "link_d", "witness", "mixed_status2"])
+        for (q, d), tag in sorted(labels.items()):
+            writer.writerow([q, d, tag, " ".join(sorted(samples(q, d) - {q, d}))])
 
 
 def edge_rows(scope, edges):
@@ -392,6 +444,7 @@ def generate(out):
     (out / "edges.csv").unlink(missing_ok=True)
     (out / "samples.csv").unlink(missing_ok=True)
     (out / "powered.csv").unlink(missing_ok=True)
+    (out / "vbus.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():

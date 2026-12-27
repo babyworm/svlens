@@ -1,0 +1,8 @@
+link_q,link_d,witness,mixed_status2
+000,000,powered,
+000,001,powered,
+001,000,powered_drop,
+001,001,powered,
+001,010,powered,000 011
+010,000,reconnect,
+010,010,powered,

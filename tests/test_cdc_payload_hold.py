@@ -1699,6 +1699,22 @@ endmodule
                     self.assertIn("running", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+        # An unavailable clock or a marker tied low cannot establish
+        # that two edges have already completed.
+        for tie in ("main", "run", "gated"):
+            with self.subTest(tie=tie), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                rtl = design.replace("MARKER_CLOCK", "marker_clk").replace("MARKER_BASE", "'0")
+                gate = "main & ~write" if tie == "gated" else "main"
+                path.write_text(rtl.replace("    logic cfg,", f"    wire marker_clk = {gate};\n    logic cfg,"))
+                mode = base + "reset -name cfg_n -value 0 -async\nset_case_analysis -name write -value 0\n"
+                mode += "set_case_analysis -name running -value 1\n"
+                if tie != "gated":
+                    mode += f"set_case_analysis -name {tie} -value 0\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.second" and r["dest"].startswith("transfer.mem")]
+                self.assertNotIn("settled_invariant", row["hold_check"])
+
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """
 module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);

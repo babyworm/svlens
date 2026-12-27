@@ -457,9 +457,28 @@ public:
             return declaredReset(r);
         };
         const auto* stages = root(reset);
-        if (!stages)
+        if (!stages || constantOf(clock.edge, {{reset >> 1, bool(reset & 1)}}, {}).has_value())
             return {};
 
+        // A mode transition can create an edge on only one of two
+        // otherwise identical clocks. Compare the original clock pins.
+        std::optional<Bit> common;
+        auto sameEdge = [&](Bit bit) {
+            if (!query_.original_model)
+                return true;
+            auto& raw = query_.original_model();
+            const auto& leaf = g_.leafOf(bit);
+            const auto word = raw.value(*leaf.symbol);
+            if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
+                return false;
+            const auto& original = raw.clocking(word[leaf.bit]);
+            if (original.problem || original.gate != BitGraph::True || original.runs != BitGraph::True ||
+                !original.latches.empty() || BitGraph::isConstant(original.edge))
+                return false;
+            if (!common)
+                common = original.edge;
+            return original.edge == *common;
+        };
         auto starts = [&](Bit bit, Bit ctrl, const HoldQuery::DeclaredReset* r, bool value) {
             return constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {}) == value &&
                    originalLoad(bit, r, value);
@@ -467,7 +486,7 @@ public:
         auto stage = [&](Bit bit) {
             const auto& c = model_.clocking(bit);
             return !c.problem && c.edge == clock.edge && c.controls == clock.controls && c.gate == BitGraph::True &&
-                   c.runs == BitGraph::True && c.latches.empty() && starts(bit, reset, stages, false);
+                   c.runs == BitGraph::True && c.latches.empty() && starts(bit, reset, stages, false) && sameEdge(bit);
         };
         auto previous = [&](Bit bit) -> std::optional<Bit> {
             const Bit d = model_.ungated(bit);
@@ -501,6 +520,9 @@ public:
                 continue;
             const auto start = previous(marker);
             if (!start || *start == sender || *start == *first || *start == *cfg || !stage(*start))
+                continue;
+            if (constantOf(model_.ungated(*start), {{reset >> 1, bool(reset & 1)}},
+                           {{*start, false}, {marker, false}}) == false)
                 continue;
             const auto& observed = query_.case_assumptions[case_node_index_.at(node)];
             HoldCheck check;

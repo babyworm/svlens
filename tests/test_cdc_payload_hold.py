@@ -1774,6 +1774,37 @@ endmodule
                     row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
                     self.assertEqual(row["hold_check"].get("reset_invariant", False), valid, row)
 
+    def test_reset_invariant_requires_a_compatible_auxiliary_mode_reset(self):
+        design = """
+module transfer(input logic a, b, c, rst_n, aux_n, event_i, we, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic data_a, phase;
+    logic mem [65536];
+    always_ff @(posedge c or negedge aux_n)
+        if (!aux_n) phase <= INIT;
+        else if (we) phase <= !phase;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else data_a <= event_i & !phase;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        mode = ("current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+                "set_case_analysis -name phase -value 1\n")
+        aux = "reset -name aux_n -value 0 -async\n"
+        for init, reset, valid in ((0, aux, False), (1, "", False), (1, aux, True)):
+            with self.subTest(init=init, reset=reset), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("INIT", str(init)))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode + reset)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), valid, row)
+                if valid:
+                    for part in ("transfer.phase to 1", "transfer.aux_n", "transfer.rst_n", "together"):
+                        self.assertIn(part, " ".join(check["assumptions"]))
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

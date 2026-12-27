@@ -247,7 +247,7 @@ public:
     // Start from actual reset values. A register can support a cyclic
     // proof only if its own update preserves that value on every edge.
     // Drop failed hypotheses and recheck all remaining dependencies.
-    std::optional<HoldCheck> jointResetInvariant() {
+    std::optional<HoldCheck> jointResetInvariant(const std::map<uint32_t, bool>& requested) {
         std::map<Bit, Bit> controls;
         std::unordered_set<Bit> tried;
         std::unordered_map<Bit, bool> known;
@@ -266,6 +266,13 @@ public:
             const auto base = constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {});
             if (!base || !originalLoad(bit, r, *base))
                 return false;
+            // An auxiliary domain can supply a mode only after its own
+            // reset has established that value. Record both prerequisites.
+            if (auto mode = requested.find(bit >> 1); mode != requested.end()) {
+                if (mode->second != *base)
+                    return false;
+                case_nodes_.insert(*mode);
+            }
             controls.emplace(bit, ctrl);
             known.emplace(bit, *base);
             return true;
@@ -274,6 +281,10 @@ public:
             if (!include(bit))
                 return {};
 
+        // Establish any requested auxiliary state before expanding a wide decoder.
+        for (const auto& [node, value] : requested)
+            if (!case_nodes_.contains(node))
+                include(node << 1);
         Held running = case_nodes_;
         bool changed;
         do {
@@ -281,6 +292,8 @@ public:
             Word remove;
             for (const auto [bit, ctrl] : controls) {
                 effort_.spend(1);
+                if (case_nodes_.contains(bit >> 1))
+                    continue;
                 // Check just this register's update. Other clocks may stutter,
                 // and the other resets need not release in a particular order.
                 running.emplace(ctrl >> 1, bool(ctrl & 1));
@@ -367,6 +380,7 @@ public:
         };
         // A later idle state is useful for arbitrary-state retention, but
         // cannot serve as a premise from release if reset selects another state.
+        const auto requested = case_nodes_;
         std::erase_if(case_nodes_, [&](const auto& item) {
             const Bit bit = item.first << 1;
             return isRegister(bit) && initial(bit) != item.second;
@@ -411,7 +425,7 @@ public:
                 addName(guards, nameOf(leaf));
             }
             if (constantOf(d, running, known) != start)
-                return jointResetInvariant();
+                return jointResetInvariant(requested);
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;

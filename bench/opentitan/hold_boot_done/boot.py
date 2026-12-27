@@ -10,7 +10,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(HERE.parents[2]))
-from bench.opentitan.hold_flash.flash import FILELIST, TOP, candidate, cone, index, module, yosys
+from bench.opentitan.hold_flash.flash import (
+    FILELIST,
+    TOP,
+    candidate,
+    cone,
+    index,
+    module,
+    yosys,
+)
 
 OTP = "u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf."
 ROM = "u_rom_ctrl.u_checker_fsm."
@@ -88,8 +96,8 @@ def extract(top):
     # Share 0 begins 16 bytes into Secret2 in the pinned register package.
     for bit in (gate_q[0], data_q[16 * 8]):
         require(candidate(drivers, key_d, bit), "Missing path to keymgr")
-    otp = cut(OTP, dict(otp_q=otp_q, gate_q=gate_q, data_q=data_q),
-              dict(otp_d=otp_d, gate_d=gate_d, data_d=data_d, buffer_reg_en=en))
+    otp = cut(OTP, {"otp_q": otp_q, "gate_q": gate_q, "data_q": data_q},
+              {"otp_d": otp_d, "gate_d": gate_d, "data_d": data_d, "buffer_reg_en": en})
 
     # Packed rstmgr_out_t has nine two-bit fields below rst_sys_n. Domain0Sel is 1.
     require(net("rstmgr_aon_resets")[19] == net("u_rom_ctrl.rst_ni")[0], "Unexpected system reset")
@@ -99,9 +107,9 @@ def extract(top):
     matches_q, matches_d = bank(CMP + "matches_q", "u_rom_ctrl.", 1, "1")
     first_q, first_d = bank(SYNC + "u_sync_1.q_o", PWR, 1, "0")
     second_q, second_d = bank(SYNC + "u_sync_2.q_o", PWR, 1, "0")
-    rom = cut(ROM, dict(rom_q=rom_q, cmp_q=cmp_q, matches_q=matches_q, first_q=first_q, second_q=second_q),
-              dict(rom_d=rom_d, cmp_d=cmp_d, matches_d=matches_d, first_d=first_d, second_d=second_d,
-                   compare_done=net(CMP + "done_o")))
+    rom = cut(ROM, {"rom_q": rom_q, "cmp_q": cmp_q, "matches_q": matches_q, "first_q": first_q, "second_q": second_q},
+              {"rom_d": rom_d, "cmp_d": cmp_d, "matches_d": matches_d, "first_d": first_d, "second_d": second_d,
+                   "compare_done": net(CMP + "done_o")})
 
     state_q, state_d = bank(FSM + "state_q", PWR, 5, "00000")
     good, done = FSM + "rom_ctrl_good_i", FSM + "rom_ctrl_done_i"
@@ -109,8 +117,8 @@ def extract(top):
     for name, bits in nets.items():
         if name.startswith(FSM) and name.endswith("_i") and "." not in name[len(FSM):] and name != good:
             require(not candidate(drivers, bits, matches_q[0]), "Another payload path via " + name)
-    pwr = cut(FSM, dict(state_q=state_q, good=nets[good], second_q=nets[done]),
-              dict(state_d=state_d), (good, done))
+    pwr = cut(FSM, {"state_q": state_q, "good": nets[good], "second_q": nets[done]},
+              {"state_d": state_d}, (good, done))
     return {"otp": otp, "rom": rom, "pwr": pwr}
 
 

@@ -4370,25 +4370,7 @@ private:
         std::vector<Fn> phase;
         for (unsigned j = 0; j < std::bit_width(n); ++j)
             phase.push_back(variable({Kind::Phase, 0, j}));
-        // Adding 2^width - k carries exactly when x >= k. Reuse the
-        // subtraction for the destination transition and its guard.
-        const auto add = [&](size_t delta, std::vector<Fn>* step) {
-            Fn carry = False;
-            for (const Fn bit : phase) {
-                const bool one = delta & 1;
-                if (step)
-                    step->push_back(bdd_->differ(bit, carry) ^ Fn(one));
-                carry = one ? bdd_->either(bit, carry) : bdd_->both(bit, carry);
-                delta >>= 1;
-            }
-            return carry;
-        };
-        const auto modulus = size_t(1) << phase.size();
-        const Fn invalid = add(modulus - n, nullptr);
-        const Fn atDest = add(modulus - schedule.launch_count, &steps_[1]);
-        add(schedule.capture_count, &steps_[0]);
-        source_turn_ = atDest ^ 1;
-        dest_turn_ = bdd_->both(atDest, invalid ^ 1);
+        std::tie(source_turn_, dest_turn_) = scheduleSteps(*bdd_, schedule, phase, steps_[0], steps_[1]);
         for (size_t i = first; i < variables_.size(); ++i) {
             steps_[0][i] = bdd_->either(steps_[0][i], source_turn_ ^ 1);
             steps_[1][i] = bdd_->either(steps_[1][i], dest_turn_ ^ 1);

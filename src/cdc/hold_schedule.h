@@ -1,5 +1,7 @@
 #pragma once
 
+#include "bdd.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -39,6 +41,31 @@ struct HoldSchedule {
         return true;
     }
 };
+
+// Append both candidate residue updates and return their valid edge guards.
+// A residue in [0, S+D) identifies a rotation of the repeating edge order.
+inline std::pair<Fn, Fn> scheduleSteps(Bdd& bdd, const HoldSchedule& schedule, const std::vector<Fn>& phase,
+                                       std::vector<Fn>& source, std::vector<Fn>& dest) {
+    const auto n = schedule.size();
+    // Adding 2^width - k carries exactly when x >= k. Reuse the
+    // subtraction for the destination transition and its guard.
+    const auto add = [&](size_t delta, std::vector<Fn>* step) {
+        Fn carry = False;
+        for (const Fn bit : phase) {
+            const bool one = delta & 1;
+            if (step)
+                step->push_back(bdd.differ(bit, carry) ^ Fn(one));
+            carry = one ? bdd.either(bit, carry) : bdd.both(bit, carry);
+            delta >>= 1;
+        }
+        return carry;
+    };
+    const auto modulus = size_t(1) << phase.size();
+    const Fn invalid = add(modulus - n, nullptr);
+    const Fn atDest = add(modulus - schedule.launch_count, &dest);
+    add(schedule.capture_count, &source);
+    return {atDest ^ 1, bdd.both(atDest, invalid ^ 1)};
+}
 
 constexpr size_t MaxScheduleEdges = 16384;
 

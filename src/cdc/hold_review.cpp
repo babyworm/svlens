@@ -398,6 +398,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return it == nodes.end() ? nullptr : it->second;
     };
     HoldQuery query;
+    query.max_depth = hold_depth_;
+    query.bdd_nodes = hold_bdd_nodes_;
     std::optional<BitModel> original;
     std::map<std::string, Word> originalResets;
     std::optional<std::map<uint32_t, bool>> originalInputs;

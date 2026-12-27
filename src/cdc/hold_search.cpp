@@ -24,7 +24,6 @@ namespace sv_cdccheck {
 namespace {
 
 // Limits are counts, so that a verdict never depends on the speed of the machine.
-constexpr size_t MaxNodes = size_t(1) << 20;      // of the decision diagram, for one payload bit
 constexpr size_t MaxWordNodes = size_t(1) << 16;  // for several bits at once
 constexpr size_t MaxMaskNodes = size_t(1) << 12;  // to check mutually exclusive paths before a temporal search
 constexpr size_t MaxGuardSteps = size_t(1) << 16; // for the single-edge check after an inconclusive search
@@ -36,7 +35,6 @@ constexpr size_t MaxDelayCone = 1024;             // bound speculative register 
 constexpr size_t MaxInvariantBits = 512;
 constexpr size_t MaxTracked = 96;                   // register bits after encoding delays
 constexpr size_t MaxVariables = size_t(1) << 13;    // the diagrams recurse once for each
-constexpr size_t MaxRings = 4096;                   // clock edges from the start to a bad capture
 constexpr size_t MaxRetryItems = 1 << 16;           // queued triples and their input assignments
 constexpr size_t MaxStartupSteps = size_t(1) << 16; // at most this many steps reserved for the startup trace
 constexpr size_t MaxResetReads = 128;               // registers that one without a reset can take its start value from
@@ -1077,7 +1075,7 @@ public:
                     !starts(first, dr, receiver) || !copy(second, first))
                     continue;
                 std::unordered_map<Bit, bool> disabled{{second, false}};
-                Bdd bdd(effort_, MaxMaskNodes);
+                Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxMaskNodes));
                 if (!blocked(transfer, bdd, false, &disabled))
                     continue;
                 // A decoded status bit can be a conjunction of either
@@ -1282,7 +1280,7 @@ public:
         if (transfer.payload.empty() || transfer.capture.empty() ||
             std::ranges::any_of(transfer.capture, [&](Bit x) { return controlMayRead(x); }))
             return {};
-        Bdd bdd(effort_, MaxMaskNodes);
+        Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxMaskNodes));
         if (!blocked(transfer, bdd, false, &fixed)) {
             // A completed pipeline can close the receiver's data path
             // without a case assignment on the pipeline output itself.
@@ -1500,7 +1498,7 @@ public:
             }
         }
         for (const auto& [ctrl, bits] : fixed) {
-            Bdd bdd(effort_, MaxMaskNodes);
+            Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxMaskNodes));
             if (!blocked(transfer, bdd, false, &bits))
                 continue;
             const auto& r = *declaredReset(ctrl);
@@ -2098,7 +2096,7 @@ private:
         if (const auto value = constantOf(root, held, out.known))
             return *value;
         try {
-            Bdd bdd(effort_, MaxGateNodes);
+            Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxGateNodes));
             std::vector<Bit> leaves;
             auto function = [&](Bit of) {
                 return functionOf(bdd, of, [&](Bit x) {
@@ -2488,7 +2486,7 @@ private:
     // the start and inactive after it. An input that only clears some of the
     // registers can also be pulsed during a transfer, so it stays free.
     void findResets() {
-        resets_ = Bdd(effort_, MaxNodes);
+        resets_ = Bdd(effort_, query_.bdd_nodes);
         reset_leaves_.clear();
         reset_levels_.clear();
         forced_off_.clear();
@@ -2737,7 +2735,7 @@ private:
         const Bit edge = model_.clocking(leaf).edge;
         if (!isInput(edge) || held_in_reset_.contains(edge >> 1))
             return {};
-        Bdd bdd(effort_, MaxGateNodes);
+        Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxGateNodes));
         Word state{leaf};
         std::vector<Fn> next;
         for (size_t i = 0; i < state.size(); ++i) {
@@ -3779,7 +3777,7 @@ private:
             if (vars.empty())
                 return false;
             try {
-                Bdd bdd(effort_, MaxMaskNodes);
+                Bdd bdd(effort_, std::min(query_.bdd_nodes, MaxMaskNodes));
                 std::vector<Exact> exact(nodes.size(), {True, True, False});
                 std::vector<uint8_t> isVar(nodes.size(), 0);
                 for (uint32_t idx = 0; idx < vars.size(); ++idx) {
@@ -3994,7 +3992,7 @@ private:
         Effort work{budget, false};
         bool result = false;
         try {
-            Bdd bdd(work, MaxMaskNodes);
+            Bdd bdd(work, std::min(query_.bdd_nodes, MaxMaskNodes));
             // Expanding clocks and resets can be expensive. Only do so when
             // there is a candidate, then repeat without assuming foreign state.
             result = blocked(transfer, bdd, false) && blocked(transfer, bdd, true);
@@ -4254,7 +4252,7 @@ private:
                         converged_.emplace(bit, *value);
         }
         phase_ = "capture";
-        bdd_.emplace(effort_, payload_.size() > 1 ? MaxWordNodes : MaxNodes);
+        bdd_.emplace(effort_, payload_.size() > 1 ? std::min(query_.bdd_nodes, MaxWordNodes) : query_.bdd_nodes);
         delay_domain_ = True;
         variables_.clear();
         levels_.clear();
@@ -4419,18 +4417,19 @@ private:
     // Collects in `rings` the states that reach `target` in at most 0, 1, 2, ...
     // clock edges, until one of them is a start state. With `must` they do so
     // whatever the hidden parts of the design hold.
-    bool reach(Fn target, Fn from, bool must, std::vector<Fn>& rings, size_t limit = MaxRings) {
+    bool reach(Fn target, Fn from, bool must, std::vector<Fn>& rings, size_t witnessLimit = 0) {
         rings = {bdd_->both(delay_domain_, project(withoutLate(target, must), must))};
         std::vector<std::vector<std::vector<bool>>> gone;
         for (const auto& step : steps_)
             gone.push_back(droppable(step, must));
         RingStorage storage{bdd_->size(), rings.size()};
         while (bdd_->both(rings.back(), from) == False) {
-            if (rings.size() >= limit) {
-                if (limit == MaxRings)
-                    throw GiveUp{"A transfer takes too many clock edges to search."};
+            // A local must-path search can stop at the candidate witness.
+            // A configured bound cannot turn an incomplete search into a proof.
+            if (rings.size() >= query_.max_depth)
+                throw GiveUp{"A transfer takes too many clock edges to search.", false, 0, "depth", query_.max_depth};
+            if (witnessLimit && rings.size() >= witnessLimit)
                 return false;
-            }
             Fn next = False;
             for (size_t c = 0; c < steps_.size(); ++c)
                 next = bdd_->either(next, withoutLate(bdd_->before(rings.back(), steps_[c], gone[c], must), must));
@@ -4658,8 +4657,8 @@ private:
         Fn bad = False;
 
         Startup(Search& s, Bit tx, Bit rx, const Fanout* pair)
-            : search(s), split_pair(pair), bdd(s.effort_, MaxWordNodes), regs{tx, rx}, levels{{tx, 0}, {rx, 1}},
-              clocks{s.from_, s.to_} {}
+            : search(s), split_pair(pair), bdd(s.effort_, std::min(s.query_.bdd_nodes, MaxWordNodes)), regs{tx, rx},
+              levels{{tx, 0}, {rx, 1}}, clocks{s.from_, s.to_} {}
 
         bool collect() {
             auto& s = search;
@@ -4879,7 +4878,7 @@ private:
                     bdd.rewind(checkpoint, {});
                     return replay(out, boot, True, {}, path);
                 }
-                if (depth >= MaxRings)
+                if (depth >= search.query_.max_depth)
                     continue;
                 const bool pending = copies[0][width - 2] && !copies[0].back();
                 for (size_t edge = 0; edge < (pending ? steps.size() : 2); ++edge) {
@@ -5093,7 +5092,7 @@ private:
             // edges. Only a hit composed with an actual release is evidence.
             std::vector<Fn> rings{bdd.exists(bad, inputs)};
             RingStorage storage{bdd.size(), rings.size()};
-            while (rings.size() <= MaxRings) {
+            while (rings.size() <= search.query_.max_depth) {
                 const Fn here = rings.back();
                 for (auto boot = boots.begin(); boot != boots.end();) {
                     if (const Fn possible = bdd.compose(here, boot->state); possible != False) {
@@ -6939,7 +6938,7 @@ private:
     std::unordered_map<Bit, bool> late_, settled_; // changesLate() and isSettled() in the current round
 
     // Resets, as functions of the leaves that the asynchronous controls read.
-    Bdd resets_{effort_, MaxNodes};
+    Bdd resets_{effort_, query_.bdd_nodes};
     std::vector<Bit> reset_leaves_;
     std::map<Bit, uint32_t> reset_levels_;
     std::unordered_set<Bit> forced_off_;

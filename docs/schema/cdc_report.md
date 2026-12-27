@@ -749,7 +749,11 @@ has the path of that port: `top.bus.tx.valid`.
   * `resource_limit` reports a hard limit on the main search. Its fields
     `kind`, `limit` and `phase` identify the resource and operation.
     `bdd_nodes` counts nodes in one decision diagram, including its terminal.
-    `variables` counts variable levels in that diagram. `budget`, `spent`
+    `variables` counts variable levels in that diagram. `depth` counts
+    reachability rounds including the initial target set. A depth stop
+    leaves the hold unresolved unless a separate check settles it.
+    The [search options](../cli-help.md#payload-hold-search-limits) control
+    depth and per-diagram node limits independently. `budget`, `spent`
     and `tracked_bits` describe the attempt that hit this limit. If a
     larger retry reached a resource limit, the earlier `step_limit` stays
     visible alongside it. Neither limit is a verdict about the circuit.

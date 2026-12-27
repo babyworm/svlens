@@ -69,6 +69,8 @@ struct HoldQuery {
     std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_quasi_static;
     bool collect_waveform = false;
     bool classify_direct = false; // only for structural findings without a claimed hold
+    size_t max_depth = 4096;      // main reachability rings and startup replay
+    size_t bdd_nodes = size_t(1) << 20; // per diagram, including the terminal
 };
 
 struct HoldResult {

@@ -1880,6 +1880,23 @@ endmodule
                                      [{"source_select": "[1]", "dest_select": "", "guarded": False}])
                     self.assertNotIn("direct_capture", row)
 
+    def test_temporal_depth_and_diagram_limits(self):
+        def check(*args):
+            _, rows = self.payload("run_bit", *args)
+            self.assertEqual(len(rows), 1)
+            return rows[0]["hold_check"]
+
+        full = check()
+        self.assertEqual(full["status"], "violated")
+        for option, kind in (("--hold-depth", "depth"), ("--hold-bdd-nodes", "bdd_nodes")):
+            with self.subTest(option=option):
+                limited = check(option, "1")
+                self.assertEqual(limited["status"], "unproven")
+                self.assertFalse(limited["trace"])
+                self.assertEqual(limited["resource_limit"]["kind"], kind)
+                self.assertEqual(limited["resource_limit"]["limit"], 1)
+        self.assertEqual(check("--hold-depth", "8192", "--hold-bdd-nodes", "2097152"), full)
+
     def test_gated_copy_retries_after_a_step_limit(self):
         # Plain copies share the first budget but have no conditional capture.
         # The parity sender needs a larger search to replay the gated sample.

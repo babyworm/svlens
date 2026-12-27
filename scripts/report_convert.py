@@ -61,6 +61,7 @@ Agent review:
   --format agent groups active CDC and connectivity rows. By default this
   view also skips connectivity INFO. Inspect a group with --group, a row
   with --finding and a previous key with --match KEY --include-info.
+  Use --port to check actual bit connections even after an issue clears.
   Keep the original JSON for details and to check omitted evidence.
 
 Errors (unreadable or mismatched reports, unwritable --output) exit 2.
@@ -439,11 +440,32 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
             if "startColumn" in region:
                 locations[role]["column"] = region["startColumn"]
     collection = "crossings" if kind == "cdc" else "issues"
-    return {"kind": kind, "id": finding, "key": key, "pointer": f"/{collection}/{index}",
-            "level": row["category"] if kind == "cdc" else row["severity"],
-            "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
-            "locations": locations, "evidence": _review_evidence(row, limit),
-            "review": _review_advice(kind, row)}
+    detail = {"kind": kind, "id": finding, "key": key, "pointer": f"/{collection}/{index}",
+              "level": row["category"] if kind == "cdc" else row["severity"],
+              "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
+              "locations": locations, "evidence": _review_evidence(row, limit),
+              "review": _review_advice(kind, row)}
+    if kind == "conn":
+        dest = row.get("dest")
+        if isinstance(dest, dict) and dest.get("instance") and dest.get("port"):
+            detail["recheck_port"] = f"{dest['instance']}.{dest['port']}"
+        elif row.get("sgdc_to"):
+            detail["recheck_port"] = row["sgdc_to"]
+    return detail
+
+
+def _port_connections(report: dict, port: str):
+    edges = report.get("connections")
+    if not isinstance(edges, list):
+        raise ValueError("expected a connections array for --port")
+    for i, edge in enumerate(edges):
+        if not isinstance(edge, dict) or not all(isinstance(edge.get(k), str) and edge[k]
+                                                 for k in ("source", "dest")):
+            raise ValueError(f"invalid connection at row {i}")
+        # JsonReport appends [width-1:0] to vector names. Keep instance indices.
+        if any(name == port or re.sub(r"\[[0-9]+:0\]$", "", name) == port
+               for name in (edge["source"], edge["dest"])):
+            yield {**edge, "pointer": f"/connections/{i}"}
 
 
 _CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations")
@@ -508,6 +530,8 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
         for group, (i, finding, identity, row) in _review_rows(kind, report, args.include_info):
             level, _, rule, source, *domains = group
             counts[level] = counts.get(level, 0) + 1
+            if args.port:
+                continue
             if args.finding or args.match:
                 if args.finding and finding != args.finding:
                     continue
@@ -528,7 +552,15 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
     result = {"schema": "svlens.agent.v1", "reports": reports, "counts": counts,
               "active": sum(counts.values()), "include_info": args.include_info}
     start, limit = args.offset or 0, args.max_items
-    if args.group:
+    if args.port and conn is not None:
+        selected = list(_port_connections(conn, args.port))
+        result["port"] = args.port
+        result["match_status"] = "observed" if selected else "not_observed"
+        result["connections"] = selected[start:start + limit]
+        result["review"] = ("Compare source_bits and dest_bits with the interface specification. "
+                            "Check approximate or missing mappings in RTL. An OK status alone cannot "
+                            "establish design intent. Run a focused behavioral test.")
+    elif args.group:
         if not selected:
             raise ValueError("unknown or filtered group")
         result["members"] = [{"id": f, "key": key, "dest": row.get("dest", row.get("sgdc_to"))}
@@ -579,6 +611,7 @@ def main(argv: list[str] | None = None) -> None:
     select.add_argument("--group", help="agent: list members of a group")
     select.add_argument("--finding", help="agent: inspect a report-local ID, e.g. VIOLATION-1 or conn:0")
     select.add_argument("--match", help="agent: find a prior key after editing RTL")
+    select.add_argument("--port", help="agent: look up connections by exact source or destination port")
     parser.add_argument("--offset", type=int, help="agent: page offset, initially 0")
     parser.add_argument("--output", type=Path, help="write to file instead of stdout")
     args = parser.parse_args(argv)
@@ -586,9 +619,12 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("at least one of --conn or --cdc is required")
     if args.max_items is None:
         args.max_items = 10 if args.format == "agent" else 50
-    if args.format != "agent" and any(v is not None for v in (args.group, args.finding, args.match, args.offset)):
+    selectors = (args.group, args.finding, args.match, args.port, args.offset)
+    if args.format != "agent" and any(v is not None for v in selectors):
         parser.error("review selectors require --format agent")
     if args.format == "agent":
+        if args.port is not None and (not args.conn or not args.port.strip()):
+            parser.error("--port requires --conn and a nonempty endpoint")
         if args.max_items < 1 or (args.offset is not None and (args.offset < 0 or args.finding is not None)):
             parser.error("agent requires positive --max-items and a nonnegative offset for lists")
         if args.finding == "" or any(v is not None and not re.fullmatch("[0-9a-f]{24}", v)

@@ -61,6 +61,26 @@ current query. Lists default to ten entries. Use `--max-items N` and pass
 `next_offset` as `--offset` until it is null. Pagination limits the returned
 rows. The converter still loads the input reports into memory.
 
+### Recheck the bits after a width warning disappears
+
+When the issue includes a destination port, use its `recheck_port` on the
+new report. For a monitor that should read the upper half of a status word,
+both `status[31:16]` and `status[15:0]` fit a 16-bit port.
+
+```bash
+python3 scripts/report_convert.py --format agent \
+  --conn revised/conn/connect_report.json --port status_top.u_irq.events
+```
+
+`--port` matches either endpoint by full hierarchical name, with or without
+the report's trailing vector width. It preserves instance indices. Inspect
+each connection's `kind`, `source_bits` and `dest_bits`. In this example a
+direct mapping from offsets 16 through 31 to 0 through 15 is expected.
+Offsets start at the rightmost bit. An `OK` status can accompany the wrong
+mapping. Check for [incomplete bit flow](schema/connect_report.md), inspect
+approximate or missing edges in RTL and test with different values in
+the two halves. A port lookup reports edges in this snapshot only.
+
 ## SARIF and PR summaries
 
 ```bash

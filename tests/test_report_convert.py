@@ -110,6 +110,42 @@ class AgentReviewTests(unittest.TestCase):
         result = self.run_agent("--match", row["key"])
         self.assertEqual([f["id"] for f in result["findings"]], ["conn:1"])
 
+    def test_same_clean_width_can_connect_the_wrong_halfword(self):
+        issue = self.run_agent("--finding", "conn:0")["findings"][0]
+        self.assertEqual(issue["recheck_port"], "top.u.data")
+        for low in (0, 16):
+            edge = {"source": "top.q[31:0]", "dest": "top.u.data[15:0]", "kind": "direct",
+                    "source_bits": {"low": low, "high": low + 15}, "dest_bits": {"low": 0, "high": 15},
+                    "status": "OK"}
+            self.conn.write_text(json.dumps({"issues": [], "top": "top", "connections": [edge]}))
+            self.assertEqual(self.run_agent("--match", issue["key"])["match_status"], "not_observed")
+            result = self.run_agent("--port", issue["recheck_port"])
+            self.assertEqual(result["match_status"], "observed")
+            self.assertEqual(result["connections"], [dict(edge, pointer="/connections/0")])
+            self.assertIn("source_bits", result["review"])
+            self.assertEqual(self.run_agent("--port", "top.q")["connections"], result["connections"])
+
+    def test_port_preserves_instance_indices_approximation_and_page_offsets(self):
+        edge = {"source": "top.g[1].q", "dest": "top.a[3:0]", "kind": "approximate", "status": "OK"}
+        self.conn.write_text(json.dumps({"issues": [], "connections": [
+            edge, dict(edge, source="top.g[1].q2"), dict(edge, dest="top.b")]}))
+        result = self.run_agent("--port", "top.g[1].q", "--max-items", 1)
+        self.assertEqual((result["total"], result["next_offset"]), (2, 1))
+        self.assertEqual(result["connections"][0]["kind"], "approximate")
+        self.assertNotIn("source_bits", result["connections"][0])
+        self.assertEqual(self.run_agent("--port", "top.g[1].q", "--offset", 1)["connections"][0]["pointer"],
+                         "/connections/2")
+        self.assertEqual(self.run_agent("--port", "top.g.q")["match_status"], "not_observed")
+        self.assertEqual(self.run_agent("--port", "top.a[3:0]")["total"], 2)
+
+    def test_port_rejects_missing_or_malformed_connections(self):
+        self.run_agent("--port", "top.u.data", error=True)
+        self.run_agent("--port", "", error=True)
+        self.assertEqual(run_main("--format", "agent", "--cdc", self.cdc, "--port", "top.q")[0], 2)
+        self.assertEqual(run_main("--conn", self.conn, "--port", "top.q")[0], 2)
+        self.conn.write_text(json.dumps({"issues": [], "connections": [{"dest": "top.u.data"}]}))
+        self.run_agent("--port", "top.u.data", error=True)
+
     def test_match_survives_number_and_category_change(self):
         delivery = dict(self.row, rule="Data_delivery",
                         delivery_check={"name": "word", "status": "violated", "failure": "mismatch",

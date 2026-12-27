@@ -320,11 +320,68 @@ public:
                constantOf(clock.controls.front(), cause.assertion, {}, &raw.graph) == true;
     }
 
+    // A filter can stay inactive even though the pipeline feeding it
+    // changes after reset. Replay only the discarded hypotheses that
+    // advance together. Other states are free unless still inductive.
+    bool startupHolds(Bit bit, const Held& running, const std::unordered_map<Bit, bool>& known,
+                      const std::map<Bit, bool>& dropped) {
+        if (dropped.empty() || dropped.size() > MaxTracked)
+            return false;
+        // A mode level can make two clock nets identical after an
+        // extra edge on one of them. Match the original events too.
+        auto original = [&](Bit x) -> const BitModel::Clocking* {
+            if (!query_.original_model)
+                return &model_.clocking(x);
+            auto& raw = query_.original_model();
+            const auto& leaf = g_.leafOf(x);
+            const auto word = raw.value(*leaf.symbol);
+            if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
+                return nullptr;
+            return &raw.clocking(word[leaf.bit]);
+        };
+        auto same = [](const BitModel::Clocking* a, const BitModel::Clocking* b) {
+            return a && b && !a->problem && !b->problem && a->controls == b->controls && a->edge == b->edge &&
+                   a->gate == b->gate && a->latches == b->latches && a->runs == BitGraph::True &&
+                   b->runs == BitGraph::True;
+        };
+        const auto* clock = original(bit);
+        auto state = known;
+        Word group;
+        for (const auto [x, value] : dropped) {
+            if (!same(&model_.clocking(bit), &model_.clocking(x)) || !same(clock, original(x)))
+                continue;
+            state.emplace(x, value);
+            group.push_back(x);
+        }
+        if (group.empty())
+            return false;
+        constexpr unsigned prefix = 8;
+        for (unsigned tick = 0; tick < 2 * prefix; ++tick) {
+            if (constantOf(model_.ungated(bit), running, state) != known.at(bit))
+                return false;
+            auto next = known;
+            for (Bit x : group) {
+                // After the prefix, forget changing bits permanently.
+                // A free-running counter need not settle with the filter.
+                const auto v = constantOf(model_.ungated(x), running, state);
+                if (v && (tick < prefix || (state.contains(x) && state.at(x) == *v)))
+                    next.emplace(x, *v);
+            }
+            // A finite prefix alone is insufficient. The last ternary
+            // state must cover every successor, including unknown inputs.
+            if (next == state)
+                return true;
+            state.swap(next);
+        }
+        return false;
+    }
+
     // Start from actual reset values. A register can support a cyclic
     // proof only if its own update preserves that value on every edge.
     // Drop failed hypotheses and recheck all remaining dependencies.
     std::optional<HoldCheck> jointResetInvariant(const Held& requested, size_t limit, bool& clipped,
-                                                 const ResetCause* cause = nullptr) {
+                                                 const ResetCause* cause = nullptr, bool startup = false) {
+        std::map<Bit, bool> dropped;
         std::map<Bit, Bit> controls;
         std::unordered_set<Bit> tried;
         std::unordered_map<Bit, bool> known;
@@ -332,7 +389,7 @@ public:
             if (!tried.insert(bit).second || !isRegister(bit) || case_nodes_.contains(bit >> 1))
                 return false;
             const auto& clock = model_.clocking(bit);
-            if (clock.problem || clock.controls.size() != 1)
+            if (!canTrack(bit) || clock.controls.size() != 1)
                 return false;
             const Bit ctrl = clock.controls.front();
             const auto* r = declaredReset(ctrl);
@@ -403,11 +460,20 @@ public:
                         continue;
                     }
                 }
+                if (startup && !next) {
+                    running.emplace(ctrl >> 1, bool(ctrl & 1));
+                    const bool stable = startupHolds(bit, running, known, dropped);
+                    running.erase(ctrl >> 1);
+                    if (stable)
+                        continue;
+                }
                 if (contains(query_.payload, bit))
                     return {};
                 remove.push_back(bit);
             }
             for (Bit bit : remove) {
+                if (startup)
+                    dropped.emplace(bit, known.at(bit));
                 controls.erase(bit);
                 known.erase(bit);
                 changed = true;
@@ -424,6 +490,8 @@ public:
         check.reset_invariant = true;
         check.reason = nameOf(query_.payload) + " retains its reset value by induction over " +
                        std::to_string(known.size()) + " register bits across independently advancing clocks.";
+        if (startup)
+            check.reason += " Startup transitions of registers sharing a clock and reset reach a fixed point.";
         if (query_.capture.empty())
             check.reason += " The receiver could not be modeled.";
         std::string condition = "SGDC asynchronous reset";
@@ -701,6 +769,10 @@ public:
             bool clipped = false;
             const auto requested = sender.case_nodes_;
             check = sender.resetInvariant(requested, clipped, MaxInvariantBits);
+            if (!check && !subset.declared_resets.empty()) {
+                std::erase_if(sender.case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
+                check = sender.jointResetInvariant({}, MaxInvariantBits, clipped, nullptr, true);
+            }
         }
         if (!check)
             return {};

@@ -348,6 +348,74 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: an input pipeline can settle before an event filter fills", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic usb, sys, slow, por_n, sys_n, pin, data);
+            logic first, second, alert, short_alert, split_alert;
+            logic [3:0] history, split;
+            logic [3:0] event_q;
+            logic sample, short_sample, split_sample;
+            logic [2:0] count;
+            wire [3:0] samples = {history[2:0], !second && !count[2]};
+            always_ff @(posedge usb or negedge por_n)
+                if (!por_n) begin
+                    count <= 0;
+                    first <= 0;
+                    second <= 0;
+                    history <= 0;
+                    alert <= 0;
+                    short_alert <= 0;
+                end else begin
+                    count <= count + 1;
+                    first <= pin;
+                    second <= first;
+                    history <= samples;
+                    if (&samples || ~|samples) alert <= samples[0];
+                    short_alert <= &history[1:0];
+                end
+            always_ff @(posedge slow or negedge por_n)
+                if (!por_n) begin
+                    split <= 0;
+                    split_alert <= 0;
+                end else begin
+                    split <= {split[2:0], !second};
+                    split_alert <= &split;
+                end
+            always_ff @(posedge sys or negedge sys_n)
+                if (!sys_n) event_q <= 0;
+                else event_q <= {data, split_alert, short_alert, alert};
+            always_ff @(posedge usb) sample <= event_q[0];
+            always_ff @(posedge usb) short_sample <= event_q[1];
+            always_ff @(posedge usb) split_sample <= event_q[2];
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["event_q"]);
+    query.capture = model.value(design["sample"]);
+    query.declared_resets.push_back({model.value(design["sys_n"])[0], false, false, "sys_n"});
+    query.declared_resets.push_back({model.value(design["por_n"])[0], false, false, "por_n"});
+    query.case_assumptions.push_back({model.value(design["pin"])[0], true, "pin"});
+    auto check = sourceInvariant(model, query, inputs);
+    REQUIRE(check);
+    CHECK(check->invariant_bits.size() == 1);
+    REQUIRE_FALSE(check->assumptions.empty());
+    CHECK(check->assumptions.front().find("asserted together: por_n low, sys_n low") != std::string::npos);
+    CHECK_FALSE(check->source_invariant);
+    CHECK_FALSE(check->reset_invariant);
+    for (const auto* other : {"short_sample", "split_sample"}) {
+        query.capture = model.value(design[other]);
+        CHECK_FALSE(sourceInvariant(model, query, inputs));
+    }
+    query.capture = model.value(design["sample"]);
+    query.case_assumptions.front().high = false;
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.case_assumptions.front().high = true;
+    query.declared_resets.pop_back();
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, enable, input logic [511:0] data);

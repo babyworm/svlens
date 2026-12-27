@@ -32,6 +32,9 @@ endmodule
 class HoldBits(unittest.TestCase):
     def observe(self, data="sender[3]", enable="select_i", async_data="1'b0", mode=IDLE):
         rtl = RTL.replace("ASYNC_DATA", async_data).replace("ENABLE", enable).replace("DATA", data)
+        return self.check_rtl(rtl, mode)
+
+    def check_rtl(self, rtl, mode):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "event.sv").write_text(rtl)
@@ -47,6 +50,46 @@ class HoldBits(unittest.TestCase):
                 and r["rule"] == "Ac_cdc01"]
         self.assertEqual(row["category"], "VIOLATION", row)
         return row["hold_check"]
+
+    def test_event_filter_requires_the_same_clock_before_mode_folding(self):
+        # Entering gate=1 while rx is high can advance only the history.
+        rtl = """
+module usb_bits(input logic tx, rx, rst_n, pin, gate, other, load, output logic received);
+    logic first, second, alert;
+    logic [2:0] history;
+    logic [1:0] sender;
+    DELAY
+    always @(posedge rx or negedge rst_n)
+        if (!rst_n) {second, first} <= '0;
+        else {second, first} <= {first, pin};
+    wire sample = CLOCK;
+    always_ff @(posedge sample or negedge rst_n)
+        if (!rst_n) begin
+            history <= 0;
+            alert <= 0;
+        end else begin
+            history <= {history[1:0], !second};
+            alert <= &history;
+        end
+    always_ff @(posedge tx or negedge rst_n)
+        if (!rst_n) sender <= 0;
+        else sender <= {other, alert};
+    always_ff @(posedge rx) if (load) received <= sender[0];
+endmodule
+"""
+        mode = "set_case_analysis -name pin -value 1\nset_case_analysis -name gate -value 1\n"
+        for clock, delay in (("rx", ""), ("rx & gate", ""), ("rx", "initial #100 second = 0;")):
+            with self.subTest(clock=clock, delay=delay):
+                check = self.check_rtl(rtl.replace("CLOCK", clock).replace("DELAY", delay), mode)
+                if clock == "rx" and not delay:
+                    self.assertEqual(check.get("invariant_bits"), ["sender[0]"], check)
+                else:
+                    self.assertNotIn("invariant_bits", check)
+        # A low pin fills an 18-bit history after the replay limit.
+        late = rtl.replace("CLOCK", "rx").replace("DELAY", "")
+        late = late.replace("[2:0] history", "[17:0] history").replace("history[1:0]", "history[16:0]")
+        check = self.check_rtl(late, mode.replace("pin -value 1", "pin -value 0"))
+        self.assertNotIn("invariant_bits", check)
 
     def test_only_bit_three_reaches_receiver(self):
         check = self.observe()

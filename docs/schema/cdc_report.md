@@ -641,6 +641,13 @@ has the path of that port: `top.bus.tx.valid`.
     Other lanes can change. Both whole-word flags are omitted in this
     case. Names use RTL selects relative to the top.
     A sender-dependent clock or asynchronous control prevents this proof.
+    An input pipeline can change during startup if its consumer retains
+    the reset value at every step. The checker advances registers together
+    only when their clocks, gates and asynchronous resets agree before and
+    after mode selection. It follows up to eight edges, then allows both
+    values for each bit that keeps changing. A proof requires a state that
+    covers every later transition within eight more iterations. Reaching
+    the iteration limit alone cannot prove a lane invariant.
   * `mode_masked: true` means an independent SGDC selection prevents
     this sender from affecting any modeled receiver data bit in the
     selected mode. Other inputs can still update the receiver. A mode

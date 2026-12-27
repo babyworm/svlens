@@ -253,17 +253,8 @@ Bit BitGraph::choose(Bit condition, Bit yes, Bit no) {
     }
     if (condition == False)
         return no;
-    // The condition has a known value inside each branch.
-    auto under = [&](Bit x, bool value) {
-        const auto& n = node(x);
-        if (n.kind == Kind::Mux && n.a == condition)
-            x = (value ? n.b : n.c) ^ (x & 1);
-        if (x >> 1 == condition >> 1)
-            x = Bit(value) ^ (x & 1);
-        return x;
-    };
-    yes = under(yes, true);
-    no = under(no, false);
+    // A repeated selector can arrive separately at nested muxes.
+    // Keep the two uses until the receiver can establish a local guard.
     if (yes == no)
         return yes;
     if (yes == invert(no))

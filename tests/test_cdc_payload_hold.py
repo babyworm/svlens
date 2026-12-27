@@ -1469,25 +1469,26 @@ endmodule
         inactive = "set_case_analysis -name rst_n -value 1\n"
         aux = "set_case_analysis -name aux_n -value 1\n"
         declared = "reset -name rst_n -value 0 -async\n"
-        for reset, clk, mode, blocked in (
-            ("rst_n", "b", "", False),
-            ("rst_n", "b", declared, False),
-            ("rst_n", "b", aux, False),
-            ("rst_n", "b", inactive, True),
-            ("rst_n", "a", inactive, False),
-            ("rst_n & aux_n", "b", inactive, False),
-            ("rst_n & aux_n", "b", inactive + aux, True),
-        ):
-            with self.subTest(reset=reset, clock=clk, mode=mode), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp, "transfer.sv")
-                path.write_text(design.replace("RESET", reset).replace("CLK", clk))
-                sgdc = "current_design transfer\nclock -name b -domain B\n" + mode
-                _, (row,) = self.payload("transfer", rtl=[path], sgdc=sgdc)
-                check = row["hold_check"]
-                self.assertEqual(check["status"] == "proven", blocked, row)
-                if blocked:
-                    self.assertIn("at this edge", check["reason"])
-                    self.assertIn("SGDC set_case_analysis fixes transfer.rst_n to 1.", check["assumptions"])
+        for enable in ("req && phase", "phase"):
+            for reset, clk, mode, blocked in (
+                ("rst_n", "b", "", False),
+                ("rst_n", "b", declared, False),
+                ("rst_n", "b", aux, False),
+                ("rst_n", "b", inactive, True),
+                ("rst_n", "a", inactive, False),
+                ("rst_n & aux_n", "b", inactive, False),
+                ("rst_n & aux_n", "b", inactive + aux, True),
+            ):
+                with self.subTest(enable=enable, reset=reset, clock=clk, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "transfer.sv")
+                    path.write_text(design.replace("req && phase", enable).replace("RESET", reset).replace("CLK", clk))
+                    sgdc = "current_design transfer\nclock -name b -domain B\n" + mode
+                    _, (row,) = self.payload("transfer", rtl=[path], sgdc=sgdc)
+                    check = row["hold_check"]
+                    self.assertEqual(check["status"] == "proven", blocked, row)
+                    if blocked:
+                        self.assertIn("at this edge", check["reason"])
+                        self.assertIn("SGDC set_case_analysis fixes transfer.rst_n to 1.", check["assumptions"])
 
     def test_wide_phase_exclusion_preserves_real_routes(self):
         # Same gate as the two flash mask banks, with an arbitrary wide live

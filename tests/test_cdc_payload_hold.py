@@ -213,6 +213,23 @@ endmodule
         self.assertEqual(fast["edges"], "S" + "D" * 200 + "SD")
         self.assertEqual(self.periodic_staged(0.05, "--data-hold-depth", "128")["periodic"]["status"], "unproven")
 
+    def test_periodic_gates_require_fixed_open_enables(self):
+        bench = HOLD.parents[2] / "bench/data_hold"
+        rtl = [bench / "staged.sv", bench / "gated.sv"]
+        for fixed, period, verdict in (("ab", 2, "violated"), ("ab", 13, "proven"),
+                                       ("a", 2, "unsupported"), ("b", 2, "unsupported")):
+            with self.subTest(fixed=fixed, period=period):
+                constraints = ("clock -name clk_a -period 10 -domain A\n"
+                               f"clock -name clk_b -period {period} -domain B\n")
+                constraints += "".join(f"set_case_analysis -name en_{side} -value 1\n" for side in fixed)
+                _, (row,) = self.payload("gated", "--data-hold-periodic", rtl=rtl, sgdc=constraints)
+                check = row["hold_check"]["periodic"]
+                self.assertEqual(check["status"], verdict)
+                if verdict != "unsupported":
+                    self.assertEqual((check["source_period_ns"], check["dest_period_ns"]), (10, period))
+                    self.assertTrue(any("en_a" in term for term in check["assumptions"]))
+                    self.assertTrue(any("en_b" in term for term in check["assumptions"]))
+
     def test_periodic_sdc_ratios(self):
         for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
                                  (1.0000001, "unsupported")]:

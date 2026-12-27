@@ -164,3 +164,11 @@ first mismatch. Expect 10 VCD files, including `waves/staged-2000-high.vcd`.
 Only the active edge spacing is significant. The narrow clock pulses in
 the waveforms do not model duty cycle. The 16 passing delivery results
 come from the formal checks.
+
+## Fixed clock enables
+
+[gated.sv](gated.sv) wraps the same sender and receiver with low-transparent
+latch gates. With both enables held high from the initial low clock phase,
+every primary rising edge passes through. The original sweep applies to
+these gated endpoints. The regression uses 10/2 ns and 10/13 ns with
+`ready` free and checks that releasing either enable removes this inference.

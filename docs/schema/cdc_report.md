@@ -1624,7 +1624,12 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
 With `--data-hold-periodic`, a violated data-hold check can include
 `hold_check.periodic`. The primary finding, structural rule, exit code and
 timing warnings still follow the free-clock search. The second search assumes
-two ungated primary clocks, running continuously at their declared periods.
+two primary clocks running continuously at their declared periods.
+An endpoint behind a low-transparent latch and AND gate can use its
+original clock when SGDC fixes the external enable pin active. The enable
+must already be active during the low phase before the first rising edge.
+The original RTL and the constrained bit model must agree on the clock
+input for every lane. An internal case constraint alone cannot open a gate.
 It considers arbitrary initial offsets with distinct active edges.
 SGDC `-edge` pairs participate in structural domain comparisons. They
 do not lock the relative phase of independent clocks in this search.

@@ -406,6 +406,29 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
                 self.assertTrue(any(r["rule"] == "Setup_constraint" for r in rows))
                 self.assertFalse(any(r["rule"] == "Reset_release" and "assumed" in r["rationale"] for r in rows))
 
+    def test_external_reset_synchronizer_accepts_only_the_declared_lane(self):
+        rtl = """module top(input logic clk_a, clk_b, input logic [1:0] rst_a_n, input logic d,
+                           output logic q, r);
+wire clear_n = rst_a_n[0];
+""" + ff("q", "d", "clear_n") + ff("r", "d", "clear_n", "clk_b") + "endmodule"
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "top.sv").write_text(rtl)
+            for bit in (0, 1):
+                with self.subTest(bit=bit):
+                    sgdc = (ASYNC + "reset -name rst_a_n[0] -value 0 -async\n"
+                            "reset -name rst_a_n[1] -value 0 -async\n"
+                            f"reset_synchronizer -name clear_n -reset rst_a_n[{bit}] -clock A -value 0\n")
+                    Path(tmp, "clocks.sgdc").write_text(sgdc)
+                    proc = subprocess.run([BINARY, "cdc", "--top", "top", "top.sv", "--extended-checks",
+                                           "--sgdc", "clocks.sgdc", "--format", "json", "-o", "out", "-q"],
+                                          cwd=tmp, text=True, capture_output=True, check=False)
+                    self.assertIn(proc.returncode, range(255), proc.stderr)
+                    rows = json.loads(Path(tmp, "out/cdc_report.json").read_text())["crossings"]
+                    assumed = [r["dest"] for r in rows if r["rule"] == "Reset_release" and "assumed" in r["rationale"]]
+                    self.assertEqual(assumed, ["top.q"] if bit == 0 else [])
+                    self.assertTrue(any(r["rule"] == "Reset_release" and r["dest"] == "top.r"
+                                        and r["category"] == "VIOLATION" for r in rows))
+
     def test_external_reset_synchronizer_is_scoped_to_the_capture_clock(self):
         body = "wire pin_n=rst_a_n;\n" + ff("q", "d", "pin_n") + ff("r", "e", "pin_n", "clk_b")
         for clock in ("A", "clk_a"):

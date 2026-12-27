@@ -711,9 +711,11 @@ struct ExternalReleases {
                 continue; // A source cannot be its own synchronization point.
             const auto clock = clocks.find(rule.clock);
             const auto output = db.sgdc_reset_pins.find(rule.path);
-            if (clock != clocks.end() && clock->second && inputs.contains(rule.reset) &&
-                output != db.sgdc_reset_pins.end() && output->second.path == rule.reset &&
-                output->second.high == rule.high)
+            // The port inventory lists a packed input once. The alias
+            // match below must still identify the exact declared bit.
+            const auto port = rule.reset.substr(0, rule.reset.find('['));
+            if (clock != clocks.end() && clock->second && inputs.contains(port) && output != db.sgdc_reset_pins.end() &&
+                output->second.path == rule.reset && output->second.high == rule.high)
                 outputs.emplace(rule.path, std::pair{&rule, clock->second});
         }
     }

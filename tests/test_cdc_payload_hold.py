@@ -1644,14 +1644,17 @@ module transfer(input logic clk_a, clk_b, rst_n, d, load_in,
         if (!rst_n) shift_q <= 8'd0; else shift_q <= shift_d;
 endmodule
 """
-        for phase_clk, overlap, blocked in (
-            ("clk_b", "1'b0", True),
-            ("clk_b", "(phase_q == 2'd1)", False),
-            ("clk_a", "1'b0", False),
+        for phase_clk, overlap, hold, blocked in (
+            ("clk_b", "1'b0", "shift_q", True),
+            ("clk_b", "(phase_q == 2'd1)", "shift_q", False),
+            ("clk_a", "1'b0", "shift_q", False),
+            ("clk_b", "1'b0", "x[7:0]", False),
+            ("clk_b", "1'b0", "{8{cfg_q}}", False),
         ):
-            with self.subTest(phase_clk=phase_clk, overlap=overlap), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(clock=phase_clk, overlap=overlap, hold=hold), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp, "transfer.sv")
-                path.write_text(design.replace("PHASE_CLK", phase_clk).replace("OVERLAP", overlap))
+                src = design.replace("PHASE_CLK", phase_clk).replace("OVERLAP", overlap)
+                path.write_text(src.replace("shift_d = shift_q;", f"shift_d = {hold};"))
                 _, rows = self.crossings("transfer", rtl=[path])
                 row, = (
                     r
@@ -1722,7 +1725,7 @@ endmodule
                 row, = (r for r in rows if r["source"] == "transfer.timer_q" and r["dest"] == "transfer.rd_cnt_q")
                 self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
 
-    def test_wide_reconvergent_pinflip_symmetry_exclusion(self):
+    def test_wide_pinflip_copies_may_arrive_separately(self):
         design = """
 module transfer(input logic clk_a, clk_b, rst_n, d, raw_dp, raw_dn, oe_in,
                 output logic se0_q);
@@ -1742,23 +1745,30 @@ module transfer(input logic clk_a, clk_b, rst_n, d, raw_dp, raw_dn, oe_in,
         if (!rst_n) se0_q <= 1'b0; else se0_q <= line_se0;
 endmodule
 """
-        for sync_clk, use_pi, asym, blocked in (
-            ("clk_b", "1'b0", "1'b0", True),
+        # With dp=0, dn=1 and oe=0 both coherent choices give SE0=0.
+        # Old select at the DP mux and new at the DN mux give SE0=1.
+        for sync_clk, use_pi, asym, combined_reset in (
+            ("clk_b", "1'b0", "1'b0", False),
             ("clk_b", "1'b0", "1'b1", False),
             ("clk_b", "1'b1", "1'b0", False),
             ("clk_a", "1'b0", "1'b0", False),
+            ("clk_a", "1'b0", "1'b0", True),
+            ("clk_b", "1'b1", "1'b0", True),
         ):
-            with self.subTest(sync_clk=sync_clk, use_pi=use_pi, asym=asym), tempfile.TemporaryDirectory() as tmp:
-                src = (
-                    design.replace("SYNC_CLK", sync_clk)
-                    .replace("USE_PI", use_pi)
-                    .replace("ASYM", asym)
-                )
+            with self.subTest(clock=sync_clk, pi=use_pi, reset=combined_reset), tempfile.TemporaryDirectory() as tmp:
+                src = design.replace("SYNC_CLK", sync_clk).replace("USE_PI", use_pi).replace("ASYM", asym)
+                if combined_reset:
+                    # A reset expression cannot turn each of its inputs into a local guard.
+                    src = src.replace("always_ff @(posedge clk_b or negedge rst_n)\n        if (!rst_n) se0_q",
+                                      "wire r_n = rst_n | src_dp | src_dn | oe_q;\n"
+                                      "    always_ff @(posedge clk_b or negedge r_n)\n        if (!r_n) se0_q")
+                    self.assertIn("negedge r_n", src)
                 path = Path(tmp, "transfer.sv")
                 path.write_text(src)
                 _, rows = self.crossings("transfer", rtl=[path])
                 row, = (r for r in rows if r["source"] == "transfer.pinflip_q" and r["dest"] == "transfer.se0_q")
-                self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
+                self.assertNotEqual(row["category"], "INFO")
+                self.assertNotEqual(row["hold_check"]["status"], "proven")
 
     def test_masked_read_with_an_opaque_alternative(self):
         design = """

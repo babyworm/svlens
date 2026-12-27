@@ -2227,6 +2227,20 @@ private:
             return c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) && c.gate == clock.gate;
         };
 
+        // Equal wire IDs at two mux inputs imply one sampled value only
+        // for logic made entirely of settled receiver state and constants.
+        std::vector<uint8_t> localOnly(nodes.size(), 0);
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const auto& n = nodes[i];
+            if (n.kind == BitGraph::Kind::Constant)
+                localOnly[i] = 1;
+            else if (BitGraph::isLeaf(n))
+                localOnly[i] = isLocalGuard(uint32_t(i)) ? 1 : 0;
+            else
+                localOnly[i] = localOnly[n.a >> 1] && localOnly[n.b >> 1] &&
+                               (n.kind != BitGraph::Kind::Mux || localOnly[n.c >> 1]);
+        }
+
         // Evaluate 3-valued exact taint over a chosen set of local-only cut nodes.
         // Every node in `vars` must depend solely on Constants and local guard FFs.
         constexpr uint32_t MaxExactGuards = 24;
@@ -2279,7 +2293,7 @@ private:
                             // Refine nested Mux(a, x, Mux(g, y, x)) where wire identity shows both
                             // arms agree whenever g is false, without allocating extra BDD variables.
                             auto differsFrom = [&](auto&& self, Bit u, Bit target, int depth) -> Fn {
-                                if (u == target)
+                                if (u == target && localOnly[u >> 1])
                                     return False;
                                 if (u == (target ^ 1))
                                     return True;
@@ -2343,17 +2357,6 @@ private:
         // one settled Boolean value at this edge; abstracting minimal conflicting cut-points
         // (e.g. a shared muxed op_type decode) is a sound over-approximation.
         {
-            std::vector<uint8_t> localOnly(nodes.size(), 0);
-            for (size_t i = 0; i < nodes.size(); ++i) {
-                const auto& n = nodes[i];
-                if (n.kind == BitGraph::Kind::Constant)
-                    localOnly[i] = 1;
-                else if (BitGraph::isLeaf(n))
-                    localOnly[i] = isLocalGuard(uint32_t(i)) ? 1 : 0;
-                else
-                    localOnly[i] = localOnly[n.a >> 1] && localOnly[n.b >> 1] &&
-                                   (n.kind != BitGraph::Kind::Mux || localOnly[n.c >> 1]);
-            }
             // bit 0: required 1 (uninverted); bit 1: required 0 (inverted).
             std::vector<uint8_t> bpol(nodes.size(), 0);
             const auto flipPol = [](uint8_t p) { return uint8_t(((p & 1) << 1) | ((p & 2) >> 1)); };
@@ -2427,71 +2430,8 @@ private:
                 return true;
         }
 
-        // Pass 4: Exact 1-bit payload miter (payload=0 vs payload=1) when every active
-        // leaf is the payload itself, a local guard FF, or a receiver async-control leaf.
-        // Catches reconvergent cancellations such as symmetric pin-swap filters.
-        if (payload.size() == 1) {
-            std::unordered_set<Bit> ctrlBits;
-            for (const Bit c : clock.controls)
-                for (const Bit lf : leavesOf(c))
-                    ctrlBits.insert(lf & ~Bit(1));
-            std::vector<uint32_t> detLeaves;
-            bool allDet = true;
-            for (size_t i = 0; i < nodes.size(); ++i) {
-                if (!role[i])
-                    continue;
-                const auto& n = nodes[i];
-                if (!BitGraph::isLeaf(n) || payload.contains(n.a))
-                    continue;
-                if (isLocalGuard(uint32_t(i)) || ctrlBits.contains(n.a & ~Bit(1))) {
-                    detLeaves.push_back(uint32_t(i));
-                    if (detLeaves.size() > MaxExactGuards) {
-                        allDet = false;
-                        break;
-                    }
-                } else {
-                    allDet = false;
-                    break;
-                }
-            }
-            if (allDet && !detLeaves.empty()) {
-                try {
-                    Bdd bdd(effort_, MaxMaskNodes);
-                    std::vector<Fn> f0(nodes.size(), False), f1(nodes.size(), False);
-                    for (uint32_t idx = 0; idx < detLeaves.size(); ++idx)
-                        f0[detLeaves[idx]] = f1[detLeaves[idx]] = bdd.variable(idx);
-                    const auto eval = [&](const std::vector<Fn>& f, Bit x) { return f[x >> 1] ^ (x & 1); };
-                    for (size_t i = 0; i < nodes.size(); ++i) {
-                        if (!role[i])
-                            continue;
-                        const auto& n = nodes[i];
-                        if (n.kind == BitGraph::Kind::Constant) {
-                            f0[i] = f1[i] = False;
-                        } else if (BitGraph::isLeaf(n)) {
-                            if (payload.contains(n.a)) {
-                                f0[i] = False;
-                                f1[i] = True;
-                            }
-                        } else if (n.kind == BitGraph::Kind::And) {
-                            f0[i] = bdd.both(eval(f0, n.a), eval(f0, n.b));
-                            f1[i] = bdd.both(eval(f1, n.a), eval(f1, n.b));
-                        } else if (n.kind == BitGraph::Kind::Xor) {
-                            f0[i] = bdd.differ(eval(f0, n.a), eval(f0, n.b));
-                            f1[i] = bdd.differ(eval(f1, n.a), eval(f1, n.b));
-                        } else {
-                            f0[i] = bdd.ite(eval(f0, n.a), eval(f0, n.b), eval(f0, n.c));
-                            f1[i] = bdd.ite(eval(f1, n.a), eval(f1, n.b), eval(f1, n.c));
-                        }
-                    }
-                    if (std::ranges::all_of(cone.outputs,
-                                            [&](Bit x) { return !role[x >> 1] || eval(f0, x) == eval(f1, x); }))
-                        return true;
-                } catch (const GiveUp& e) {
-                    if (e.requested != 0)
-                        throw;
-                }
-            }
-        }
+        // A coherent 0/1 substitution misses reconverging paths that can
+        // sample different values of the same asynchronous select.
         return false;
     }
 

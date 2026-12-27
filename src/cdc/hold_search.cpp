@@ -198,7 +198,7 @@ public:
         }
     }
 
-    std::optional<HoldCheck> resetInvariant(bool useCases = false) {
+    std::optional<HoldCheck> resetInvariant() {
         if (query_.payload.empty() || query_.declared_resets.empty())
             return {};
         const Bit first = query_.payload.front();
@@ -216,11 +216,7 @@ public:
         // Leave clocks, hardware updates, and all unrelated state free.
         const Held asserted{{reset >> 1, !(reset & 1)}};
         Held running{{reset >> 1, bool(reset & 1)}};
-        if (useCases) {
-            if (case_nodes_.empty() || case_nodes_.contains(reset >> 1))
-                return {};
-            running.insert(case_nodes_.begin(), case_nodes_.end());
-        }
+        bool useCases = false;
         auto initial = [&](Bit bit) -> std::optional<bool> {
             const auto& clock = model_.clocking(bit);
             if (clock.problem || clock.controls.size() != 1 || clock.controls[0] != reset)
@@ -237,7 +233,14 @@ public:
                 return {};
             const Bit d = model_.ungated(bit);
             known.emplace(bit, *start);
-            const auto value = constantOf(d, running, known);
+            auto value = constantOf(d, running, known);
+            // Apply mode bits before expanding unrelated register cones.
+            // The reset base above remains independent of these conditions.
+            if (!value && !useCases && !case_nodes_.empty() && !case_nodes_.contains(reset >> 1)) {
+                running.insert(case_nodes_.begin(), case_nodes_.end());
+                useCases = true;
+                value = constantOf(d, running, known);
+            }
             if (value == start)
                 continue;
             if (value)
@@ -5715,9 +5718,7 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         Search probe(model, query, inputs);
         if (auto retained = probe.sourceInvariant())
             return retained;
-        if (auto retained = probe.resetInvariant())
-            return retained;
-        return probe.resetInvariant(true);
+        return probe.resetInvariant();
     } catch (const GiveUp&) {
         return {};
     }

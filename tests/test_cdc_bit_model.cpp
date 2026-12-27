@@ -262,6 +262,37 @@ TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flo
     CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: a fixed word enable is shared only within one mode", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic clk, input logic [1:0] mode, input logic [127:0] data);
+            logic [127:0] payload;
+            always_ff @(posedge clk)
+                if (mode[1]) payload <= ~data;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    REQUIRE(query.payload.size() == 128);
+    query.case_assumptions.push_back({model.value(design["mode"])[1], false, "mode[1]"});
+
+    // Budget one decision per lane and one evaluation of the common selector.
+    query.effort = 129;
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->source_invariant);
+    CHECK(proof->assumptions.size() == 1);
+    query.case_assumptions.front().high = true;
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.case_assumptions.front().high = false;
+    query.effort = 128;
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.effort = 4096;
+    query.case_assumptions.front().bit = query.payload[0];
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, enable, input logic [511:0] data);

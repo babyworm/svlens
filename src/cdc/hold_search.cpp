@@ -101,21 +101,38 @@ public:
         if (query_.payload.empty())
             return {};
         bool usedCases = false;
+        std::unordered_map<Bit, std::optional<bool>> selects;
         for (Bit bit : query_.payload) {
             if (!isRegister(bit))
                 return {};
             const auto& clock = model_.clocking(bit);
             if (clock.problem || !std::ranges::all_of(clock.controls, [](Bit ctrl) { return ctrl == BitGraph::False; }))
                 return {};
-            const Bit d = model_.ungated(bit);
+            Bit d = model_.ungated(bit);
+            if (d == bit)
+                continue;
+            if (case_nodes_.empty())
+                return {};
+            usedCases = true;
+            // The same write enable can feed thousands of lanes. Cache
+            // only selectors evaluated without assuming any payload value.
+            while (g_.node(d).kind == BitGraph::Kind::Mux) {
+                effort_.spend(1);
+                const auto& n = g_.node(d);
+                auto [it, added] = selects.try_emplace(n.a);
+                if (added)
+                    it->second = constantOf(n.a, case_nodes_, {});
+                if (!it->second)
+                    break;
+                d = (*it->second ? n.b : n.c) ^ (d & 1);
+            }
             if (d == bit)
                 continue;
             // For each present value the next bit must agree, even with
             // every other payload bit and all unspecified inputs unknown.
-            if (case_nodes_.empty() || constantOf(d, case_nodes_, {{bit, false}}) != false ||
+            if (constantOf(d, case_nodes_, {{bit, false}}) != false ||
                 constantOf(d, case_nodes_, {{bit, true}}) != true)
                 return {};
-            usedCases = true;
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;

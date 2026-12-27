@@ -620,6 +620,10 @@ has the path of that port: `top.bus.tx.valid`.
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
+  * `reset_held: true` -- an asserted asynchronous control forces every
+    sender bit to a constant value throughout the interval. The reset
+    must have taken effect before the interval. Recheck operation after
+    release. The structural finding remains.
   * `reset_invariant: true` -- the sender starts at its declared asynchronous
     reset value and retains it on every source edge under the reported
     conditions. A control FF can supply a constant only after the checker

@@ -466,7 +466,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
                 for (const auto& name : *names)
                     result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
-        if (result.check.source_invariant || result.check.reset_invariant) {
+        if (result.check.source_invariant || result.check.reset_invariant || result.check.reset_held) {
             // A stable source cannot establish a synchronizer or remove a structural warning.
             row.hold_check = std::move(result.check);
             continue;

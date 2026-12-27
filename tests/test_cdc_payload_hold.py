@@ -1615,6 +1615,39 @@ endmodule
                 if blocked:
                     self.assertIn("scan[0] to 0", " ".join(check["assumptions"]))
 
+    def test_held_reset_requires_constant_async_load_on_every_source_bit(self):
+        design = """
+module transfer(input logic a, b, csb, scan, rst_n, sample, input logic [1:0] d,
+                input logic [15:0] addr, output logic [1:0] data_b);
+    logic [1:0] data_a;
+    logic [1:0] mem [65536];
+    wire local_n = scan ? rst_n : (rst_n & !csb);
+    always_ff @(posedge a EVENT)
+        if (!local_n) data_a <= LOAD;
+        else data_a <= d;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        event = "or negedge local_n"
+        cases = ((0, 1, event, "2'b10", True), (1, 1, event, "2'b10", False),
+                 (0, 0, event, "2'b10", False), (0, 1, "", "2'b10", False),
+                 (0, 1, event, "{1'b1, d[0]}", False))
+        for scan, csb, edge, load, stable in cases:
+            with self.subTest(scan=scan, csb=csb, edge=edge, load=load), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("EVENT", edge).replace("LOAD", load))
+                mode = f"set_case_analysis -name scan -value {scan}\nset_case_analysis -name csb -value {csb}\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_held", False), stable, row)
+                self.assertEqual(row["category"], "VIOLATION")
+                if stable:
+                    self.assertIn("csb to 1", " ".join(check["assumptions"]))
+                    self.assertNotIn("reset_invariant", check)
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

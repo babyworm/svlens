@@ -198,6 +198,26 @@ public:
         }
     }
 
+    std::optional<HoldCheck> heldReset() {
+        if (query_.payload.empty())
+            return {};
+        for (const Bit bit : query_.payload) {
+            if (!isRegister(bit))
+                return {};
+            const auto& clock = model_.clocking(bit);
+            if (clock.problem || clock.controls.size() != 1 || clock.controls.front() != BitGraph::True ||
+                !BitGraph::isConstant(model_.ungated(bit)))
+                return {};
+        }
+        HoldCheck check;
+        check.status = HoldCheck::Status::Proven;
+        check.reset_held = true;
+        check.reason = nameOf(query_.payload) + " is held in asynchronous reset with a constant load on every bit.";
+        check.assumptions.push_back(
+            "The asynchronous reset has taken effect and stays asserted throughout the interval.");
+        return check;
+    }
+
     std::optional<HoldCheck> resetInvariant() {
         if (query_.payload.empty() || query_.declared_resets.empty())
             return {};
@@ -5718,6 +5738,8 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         Search probe(model, query, inputs);
         if (auto retained = probe.sourceInvariant())
             return retained;
+        if (auto held = probe.heldReset())
+            return held;
         return probe.resetInvariant();
     } catch (const GiveUp&) {
         return {};

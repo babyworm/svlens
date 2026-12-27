@@ -117,10 +117,12 @@ def usb_sensitivity(crossings):
         key = row["source"], row["dest"]
         if key in labels:
             observed.add(key)
-    result = dict.fromkeys(("tp", "tn", "fp", "fn"), 0)
+    result = {"tp": 0, "tn": 0, "fp": 0, "fn": 0}
     for key, expected in labels.items():
-        present = key in observed
-        result[("t" if present == expected else "f") + ("p" if present else "n")] += 1
+        if key in observed:
+            result["tp" if expected else "fp"] += 1
+        else:
+            result["fn" if expected else "tn"] += 1
     return result
 
 

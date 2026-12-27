@@ -405,6 +405,12 @@ public:
                 if ((bit >> 1) == (cause->root->bit >> 1) || ctrl == BitGraph::False ||
                     case_nodes_.contains(ctrl >> 1) || !assertedBy(bit, *cause))
                     return false;
+            } else if (ctrl == BitGraph::True) {
+                // A writer held in reset can feed a running reader. Keep
+                // this distinct from the payload's own released reset.
+                if (contains(query_.payload, bit) || !query_.original_model ||
+                    !BitGraph::isConstant(model_.ungated(bit)))
+                    return false;
             } else if ((!isInput(ctrl) && !isRegister(ctrl)) || case_nodes_.contains(ctrl >> 1) || !r) {
                 return false;
             }
@@ -533,12 +539,19 @@ public:
         } while (changed);
 
         std::set<std::string> resets;
+        std::set<std::string> asserted;
         for (const auto [bit, ctrl] : controls) {
             if (!visited.contains(bit))
                 continue;
+            if (!cause && ctrl == BitGraph::True) {
+                asserted.insert(nameOf(bit));
+                continue;
+            }
             const auto& r = cause ? *cause->root : *declaredReset(ctrl);
             resets.insert(r.name + (r.active_high ? " high" : " low"));
         }
+        if (resets.empty())
+            return {};
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
         check.reset_masked = request.has_value();
@@ -559,6 +572,12 @@ public:
             check.assumptions.push_back(
                 condition + ". External mode pins hold during reset and the declared mode holds from release.");
         } else {
+            if (!asserted.empty()) {
+                condition += ". Asynchronous reset of ";
+                for (const auto& name : asserted)
+                    condition += (name == *asserted.begin() ? "" : ", ") + name;
+                condition += " has already taken effect before the first release and stays asserted";
+            }
             check.assumptions.push_back(condition + ". The declared mode holds from the first release onward.");
         }
         recordCases(check);

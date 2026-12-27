@@ -573,6 +573,49 @@ TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cd
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: induction follows a FIFO writer held in reset", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, c, writer_n, reader_n, write, next);
+            logic pointer, first, second, data, sample;
+            always_ff @(posedge a or negedge writer_n)
+                if (!writer_n) pointer <= 0;
+                else pointer <= write;
+            always_ff @(posedge b or negedge reader_n)
+                if (!reader_n) begin first <= 0; second <= 0; data <= 0; end
+                else begin
+                    first <= pointer;
+                    second <= first;
+                    if (second) data <= next;
+                end
+            always_ff @(posedge c) sample <= data;
+        endmodule
+    )");
+    auto probe = [&](bool asserted, bool reader) {
+        BitModel raw(*design.result.compilation);
+        BitModel::ScalarLevels levels{{&design["writer_n"], !asserted}};
+        BitModel model(*design.result.compilation, levels);
+        HoldInputs inputs;
+        HoldQuery query;
+        query.payload = model.value(design["data"]);
+        query.capture = model.value(design["sample"]);
+        auto reset = raw.value(design["reader_n"]);
+        query.original_model = [&]() -> BitModel& { return raw; };
+        const std::map<uint32_t, bool> pins;
+        query.original_inputs = [&]() -> const auto& { return pins; };
+        query.original_reset = [&](const auto&) -> const Word& { return reset; };
+        if (reader)
+            query.declared_resets.push_back({model.value(design["reader_n"])[0], false, false, "reader_n"});
+        return sourceInvariant(model, query, inputs);
+    };
+    CHECK_FALSE(probe(false, true));
+    CHECK_FALSE(probe(true, false));
+    const auto proof = probe(true, true);
+    REQUIRE(proof);
+    CHECK(proof->reset_invariant);
+    CHECK(proof->assumptions.front().find("reader_n low") != std::string::npos);
+    CHECK(proof->assumptions.back().find("pointer") != std::string::npos);
+}
+
 TEST_CASE("Payload hold: induction follows the live supports of a disabled write", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, rn_n, enable);

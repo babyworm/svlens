@@ -30,7 +30,7 @@ public:
 
     /// After analyze(), search whether the source holds each payload that is
     /// captured under a condition, and grade those rows by the result.
-    void reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms = false);
+    void reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms = false, size_t extraSteps = 0);
 
     bool matchedAuxiliarySignal(const std::string& pattern) const { return auxiliary_patterns_.contains(pattern); }
 

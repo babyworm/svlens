@@ -885,7 +885,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setOutputRoutes(outputRoutes);
     verifier.setRequiredStages(opts.syncStages);
     verifier.analyze(&compilation);
-    verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty());
+    verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps);
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration
     // must not make a crossing disappear from the connectivity graph.

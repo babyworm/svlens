@@ -1805,6 +1805,17 @@ endmodule
                     for part in ("transfer.phase to 1", "transfer.aux_n", "transfer.rst_n", "together"):
                         self.assertIn(part, " ".join(check["assumptions"]))
 
+    def test_optional_hold_effort_preserves_a_completed_check(self):
+        top = "run_flush"
+        extra = "--hold-extra-steps"
+        self.assertEqual(self.crossings(top, extra, "500000000"), self.crossings(top))
+        for args in (("0",), ("-2",), ("12ms",), ("2147483648",), ("1", extra, "2"), ()):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                proc = subprocess.run([BINARY, "cdc", "--top", top, *RTL, "-q", extra, *args],
+                                      cwd=tmp, text=True, capture_output=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(extra, proc.stderr + proc.stdout)
+
     def test_receiver_invariant_keeps_clear_only_crossings_visible(self):
         design = """
 module transfer(input logic a, b, rst_n, we, event_i, d, output logic data_b);

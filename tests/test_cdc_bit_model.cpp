@@ -273,6 +273,15 @@ TEST_CASE("Payload hold: share a bounded retry among inconclusive rows", "[cdc][
     CHECK(holdRetryEffort(2000, 137) * 137 <= total);
 }
 
+TEST_CASE("Payload hold: extra steps are opt-in and respect both limits", "[cdc][bit_model]") {
+    CHECK(holdExtraEffort(0, 3, 100) == 0);
+    CHECK(holdExtraEffort(300, 0, 100) == 0);
+    CHECK(holdExtraEffort(300, 3, 100) == 0);
+    CHECK(holdExtraEffort(305, 3, 100) == 101);
+    CHECK(holdExtraEffort(MaxHoldEffort * 5, 3, 100) == MaxHoldEffort);
+    CHECK(holdExtraEffort(MaxHoldEffort * 5, 3, MaxHoldEffort) == 0);
+}
+
 TEST_CASE("Payload hold: a fixed word enable is shared only within one mode", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic clk, input logic [1:0] mode, input logic [127:0] data);

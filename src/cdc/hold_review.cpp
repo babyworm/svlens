@@ -194,6 +194,11 @@ size_t holdRetryEffort(size_t total, size_t pending) {
     return next > TotalEffort / total ? next : 0;
 }
 
+size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous) {
+    const auto next = pending ? std::min(MaxHoldEffort, extraSteps / pending) : 0;
+    return next > previous ? next : 0;
+}
+
 // What analyze() asks about pointers and synchronizers.
 struct SyncVerifier::PointerLogic : Logic {
     // For all the pointers, for the storage of all the FIFOs and for all the first stages: a few seconds each.
@@ -301,7 +306,7 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
     });
 }
 
-void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms) {
+void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms, size_t extraSteps) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
     collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels);
@@ -491,10 +496,15 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult first;
     };
     std::vector<Pending> pending;
+    size_t retrySteps = 0, deepSteps = 0;
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
-        if (i == rows.size())
-            query.effort = holdRetryEffort(rows.size(), pending.size());
+        if (i == rows.size()) {
+            retrySteps = holdRetryEffort(rows.size(), pending.size());
+            // Freeze shares before revisiting any row. An earlier proof cannot
+            // change how much work an unrelated crossing is allowed.
+            deepSteps = holdExtraEffort(extraSteps, pending.size(), std::max(query.effort, retrySteps));
+        }
         auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
         query.classify_direct = !claimed;
@@ -505,10 +515,18 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult result;
         if (retry) {
             result = std::move(pending[i - rows.size()].first);
-            if (query.effort) {
-                auto second = search(*source->second, *dest->second, true);
-                if (second.check.status != HoldCheck::Status::Unproven || second.check.step_limit)
-                    result = std::move(second);
+            for (const size_t budget : {retrySteps, deepSteps}) {
+                if (!budget)
+                    continue;
+                query.effort = budget;
+                auto next = search(*source->second, *dest->second, true);
+                if (next.check.status != HoldCheck::Status::Unproven) {
+                    result = std::move(next);
+                    break;
+                }
+                if (!next.check.step_limit)
+                    break;
+                result = std::move(next);
             }
         } else if (named) {
             result = search(*source->second, *dest->second);

@@ -22,6 +22,7 @@ constexpr size_t MaxHoldEffort = size_t(1) << 24;
 
 // Per-row cap for one additional pass, zero if the share cannot grow.
 size_t holdRetryEffort(size_t total, size_t pending);
+size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous);
 
 struct HoldQuery {
     Word payload; // the launching flop

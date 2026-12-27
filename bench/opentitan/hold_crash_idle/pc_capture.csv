@@ -1,0 +1,7 @@
+case,cpu_step,event_step,ready,take_new,pc,stored
+pc_prior,2,3,1,00000000,256,256
+pc_old,3,3,1,00000000,256,252
+pc_new,3,3,1,ffffffff,256,256
+pc_mix,3,3,1,00000100,256,508
+pc_stall,3,3,0,ffffffff,252,252
+pc_early,3,1,1,00000000,256,0

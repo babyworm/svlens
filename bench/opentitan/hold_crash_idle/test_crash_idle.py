@@ -56,6 +56,32 @@ class ReceiverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             crash_idle.pc_data({**drivers, 5: drivers[6]}, bits, 99, lambda b: b)
 
+    def test_pc_case_substitution(self):
+        with (crash_idle.HERE / "pc_capture.csv").open(newline="") as stream:
+            cases = list(csv.DictReader(stream))
+        crash_idle.validate_pc_cases(cases)
+        old = next(row for row in cases if row["case"] == "pc_old")
+        for target in ("pc_prior", "pc_new", "pc_mix", "pc_early", "pc_stall"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                crash_idle.validate_pc_cases([
+                    {**old, "case": target} if row["case"] == target else row for row in cases
+                ])
+        with self.assertRaises(ValueError):
+            crash_idle.validate_pc_cases(cases[:-1])
+
+    def check_pc_capture(self, out):
+        with (crash_idle.HERE / "pc_capture.csv").open(newline="") as stream:
+            cases = list(csv.DictReader(stream))
+        for row in cases:
+            name = row["case"]
+            with self.subTest(case=name):
+                self.assertGreater((out / f"{name}.vcd").stat().st_size, 0)
+                signals = json.loads((out / f"{name}.json").read_bytes())["signal"]
+                crash_idle.check_pc_schedule(row, signals)
+                with self.assertRaisesRegex(ValueError, "Unexpected stored"):
+                    crash_idle.check_pc_schedule({**row, "stored": "1"}, signals)
+        self.assertEqual((out / "pc_capture.log").read_text().count("no model found: SUCCESS!"), 6)
+
     def test_timing_labels(self):
         with (crash_idle.HERE / "timing.csv").open(newline="") as stream:
             cases = list(csv.DictReader(stream))
@@ -108,6 +134,7 @@ class ReceiverTest(unittest.TestCase):
                 (out / "lanes.csv").read_bytes(), (crash_idle.HERE / "lanes.csv").read_bytes()
             )
             self.check_timing(out)
+            self.check_pc_capture(out)
             self.check_traffic(out, "nextpc.csv", 6, skid_valid_q=0)
             self.assertEqual((out / "nextpc.log").read_text().count("no model found: SUCCESS!"), 3)
             self.check_traffic(out, "cpu.csv", 5, rst_reg_we=1, dump_event=1, en=0, capture=0, changed=0)

@@ -114,6 +114,31 @@ transitions, write transaction and dump event are free stimuli.
 The check does not establish that Ibex can produce those four words
 together or that a system reset can coincide with that write history.
 
+### I-cache to slot 2
+
+The [composed miter](pc_capture.sv) connects the extracted I-cache FF
+update to the [same receiver](timing.sv) at dump bits [95:64].
+The first step redirects to 252 and writes CPU_INFO_CTRL.EN.
+The receiver starts at its verified reset values. The source PC
+can start at any address. Every [schedule](pc_capture.csv) has a
+four-step SAT proof of the final PC and stored word for all such
+starts. One example per schedule selects initial PC zero for VCD
+and WaveJSON replay. Values are decimal except `take_new`, the
+hexadecimal mask selecting new bits on step 3.
+
+With a valid uncompressed word, no error, an empty skid buffer and
+readiness, the next CPU tick advances 252 to 256. Capture at the
+subsequent system tick stores 256. Coincident ticks can instead
+store the old 252 or the new 256. Selecting only the new bit 8
+produces 508, which is neither endpoint. The stall case keeps PC
+and slot 2 at 252 after the capture. In the early case, an event
+at the enable write leaves storage at zero and arms a future dump.
+
+These examples constrain the local fetch, redirect, CSR and dump
+event inputs. They verify the sender and receiver D cones under
+these inputs. They do not establish a complete program, CSR bus
+history, clock phase relationship or physical failure.
+
 ## Wake recording
 
 The two Ibex paths from fetch enable and the synchronized enable enter via

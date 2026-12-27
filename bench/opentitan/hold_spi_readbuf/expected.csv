@@ -1,0 +1,4 @@
+bank,lsb,width,reset
+top_earlgrey.u_spi_device.u_readcmd.readbuf_idx,0,1,u_spi_device.rst_ni
+top_earlgrey.u_spi_device.u_readcmd.main_st,1,4,u_spi_device.rst_spi_n
+top_earlgrey.u_spi_device.u_readcmd.addr_q,5,32,u_spi_device.rst_spi_n

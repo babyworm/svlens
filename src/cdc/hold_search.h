@@ -10,6 +10,7 @@
 // and metastability.
 
 #include "bit_model.h"
+#include "hold_schedule.h"
 #include "sv-cdccheck/types.h"
 
 #include <functional>
@@ -67,6 +68,7 @@ struct HoldQuery {
     std::vector<CaseAssumption> case_assumptions;
     /// Whether a register bit is declared quasi_static in SGDC (used only for auxiliary dependencies).
     std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_quasi_static;
+    bool collect_order = false;
     bool collect_waveform = false;
     bool classify_direct = false; // only for structural findings without a claimed hold
     size_t max_depth = 4096;      // main reachability rings and startup replay
@@ -75,6 +77,7 @@ struct HoldQuery {
 
 struct HoldResult {
     HoldCheck check;
+    std::string edge_order;
     bool every_edge = false;   // the payload changes at each edge of its clock, whatever the inputs do
     bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
     std::string caveat;        // Proven: why the capture can still be unsafe

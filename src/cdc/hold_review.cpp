@@ -26,6 +26,42 @@ namespace {
 
 using slang::ast::ValueSymbol;
 
+void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& query, const FFNode& source,
+                    const FFNode& dest, const std::string& order) {
+    p.original_edges = order;
+    const auto period = [](const FFNode& ff) {
+        const auto* root = ff.domain ? ff.domain->source : nullptr;
+        if (!root || root->type != ClockSource::Type::Primary || root->is_unsafe_comb_clock || root->master ||
+            root->declaration == ClockSource::Declaration::Inferred)
+            return 0.0;
+        return root->period_ns.value_or(0);
+    };
+    const auto src = period(source), dst = period(dest);
+    const auto schedule = holdSchedule(src, dst);
+    if (!schedule) {
+        p.reason = "Requires two declared primary clock periods in integer fs with at most 128 edges per cycle.";
+        return;
+    }
+    const auto primary = [&](Bit bit) {
+        const auto& c = model.clocking(bit);
+        return !c.problem && c.gate == BitGraph::True && c.runs == BitGraph::True && c.latches.empty() &&
+               model.graph.node(c.edge).kind == BitGraph::Kind::Input;
+    };
+    if (!std::ranges::all_of(query.payload, primary) || !std::ranges::all_of(query.capture, primary) || order.empty() ||
+        order.find('?') != std::string::npos) {
+        p.reason = "Requires a trace on two ungated primary clocks.";
+        return;
+    }
+    p.source_period_ns = src;
+    p.dest_period_ns = dst;
+    p.cycle_edges = schedule->size();
+    p.original_order_possible = schedule->admits(order);
+    p.assumptions.emplace_back(
+        "Both clocks run continuously at their declared periods with arbitrary initial phase and no coincident active edges.");
+    p.status = "unproven";
+    p.reason = "The edge order alone does not decide data-hold.";
+}
+
 // The register bits of a flop: those of its variable that its writes reach and its always
 // block clocks. A bit that is not modelled stays, as this block may write it.
 Word registerBits(BitModel& model, const FFNode& ff) {
@@ -424,6 +460,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return it == nodes.end() ? nullptr : it->second;
     };
     HoldQuery query;
+    query.collect_order = hold_periodic_;
     query.max_depth = hold_depth_;
     query.bdd_nodes = hold_bdd_nodes_;
     std::optional<BitModel> original;
@@ -564,6 +601,16 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     answer.check.reason = path + " cannot be modelled: it is too wide, or not a flop.";
                 } else {
                     answer = searchHold(model, query, logic.inputs);
+                    if (hold_periodic_ && answer.check.status == HoldCheck::Status::Violated) {
+                        auto& p = answer.check.periodic;
+                        p = std::make_shared<HoldCheck::Periodic>();
+                        try {
+                            reviewPeriodic(*p, model, query, source, dest, answer.edge_order);
+                        } catch (const std::exception& e) {
+                            p->status = "unproven";
+                            p->reason = e.what();
+                        }
+                    }
                 }
                 if (memory && !query.declared_resets.empty() && answer.check.status == HoldCheck::Status::Unproven) {
                     for (const auto* port : {&source, &dest}) {

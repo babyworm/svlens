@@ -49,6 +49,7 @@ public:
 
     void setHoldDepth(size_t rounds) { hold_depth_ = rounds; }
     void setHoldBddNodes(size_t nodes) { hold_bdd_nodes_ = nodes; }
+    void setHoldPeriodic(bool enabled) { hold_periodic_ = enabled; }
 
     /// Check actual synchronizer fan-in and bit paths instead of domain pairs.
     void setExtendedChecks(bool enabled) { extended_checks_ = enabled; }
@@ -309,6 +310,7 @@ private:
     int required_stages_ = 2;
     size_t hold_depth_ = 4096;
     size_t hold_bdd_nodes_ = 1 << 20;
+    bool hold_periodic_ = false;
     bool extended_checks_ = false;
     std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
     std::vector<SyncCellInstance> sync_cell_instances_;

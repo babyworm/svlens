@@ -115,6 +115,8 @@ void cdccli::printCdcUsage() {
         "  --data-hold-depth <n>   Limit data-hold reachability rounds (default 4096)\n"
         "  --data-hold-bdd-nodes <n>\n"
         "                          Limit nodes per large data-hold decision diagram (default 1048576)\n"
+        "  --data-hold-periodic    Recheck violations at declared periods (diagnostic only)\n"
+        "                          Assume noncoincident, continuously running clocks\n"
         "  --data-hold-vcd <dir>   Dump data-hold violations as VCD (logical steps only)\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
@@ -265,6 +267,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             flag(opts.groupBySource, true);
         else if (arg == "--extended-checks")
             flag(opts.extendedChecks, true);
+        else if (arg == "--data-hold-periodic")
+            flag(opts.holdPeriodic, true);
         else if (arg == "--ignore-gated")
             flag(opts.ignoreGated, true);
         else if (arg == "--auto-clocks")

@@ -1729,6 +1729,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
+            if (hold.periodic) {
+                const auto& p = *hold.periodic;
+                out << ", \"periodic\": {\"status\": \"" << p.status << "\", \"reason\": \"" << jsonEscape(p.reason)
+                    << "\", \"original_edges\": \"" << p.original_edges << "\"";
+                if (p.original_order_possible) {
+                    const auto precision = out.precision(17);
+                    out << ", \"source_period_ns\": " << p.source_period_ns
+                        << ", \"dest_period_ns\": " << p.dest_period_ns << ", \"cycle_edges\": " << p.cycle_edges
+                        << ", \"original_order_possible\": " << (*p.original_order_possible ? "true" : "false");
+                    out.precision(precision);
+                    list("assumptions", p.assumptions);
+                }
+                out << "}";
+            }
             if (hold.async_control_cut)
                 out << ", \"async_control_cut\": true";
             if (hold.mode_masked)

@@ -23,6 +23,7 @@ struct CdcCliOptions {
     int holdExtraSteps = 0;
     int holdDepth = 0; // Zero keeps the verifier default.
     int holdBddNodes = 0;
+    bool holdPeriodic = false;
     int syncStages = 2;
     bool strict = false;
     bool groupBySource = false;

@@ -28,6 +28,34 @@ class PayloadHold(unittest.TestCase):
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
         return proc.returncode, report["crossings"]
 
+    def periodic_staged(self, period, *args, extra="", early=1):
+        top = "staged"
+        clocks = ("current_design staged\nclock -name clk_a -period 10 -domain A\n"
+                  f"clock -name clk_b -period {period} -domain B\n")
+        _, (row,) = self.payload(top, "-G", f"Early={early}", "--data-hold-periodic", *args,
+                                sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
+        return row["hold_check"]
+
+    def test_periodic_original_edge_order(self):
+        for period, possible in [(13, False), (4, True), (2, False)]:
+            with self.subTest(period=period):
+                hold = self.periodic_staged(period)
+                self.assertEqual(hold["status"], "violated")
+                p = hold["periodic"]
+                self.assertEqual(p["original_edges"], "SDDSD")
+                self.assertIs(p["original_order_possible"], possible)
+                self.assertEqual((p["source_period_ns"], p["dest_period_ns"]), (10, period))
+        self.assertNotIn("periodic", self.periodic_staged(13, early=0))
+
+    def test_periodic_does_not_override_free_clocks(self):
+        code, (base,) = self.payload("run_bit")
+        actual, (row,) = self.payload("run_bit", "--data-hold-periodic")
+        self.assertEqual(code, actual)
+        result = row["hold_check"].pop("periodic")
+        self.assertEqual(row, base)
+        self.assertEqual(result["status"], "unsupported")
+        self.assertIn("period", result["reason"])
+
     def payload(self, top, *args, **kwargs):
         """The exit code and the rows from the payload of a design to its receiver."""
         code, crossings = self.crossings(top, *args, **kwargs)

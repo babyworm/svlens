@@ -53,7 +53,14 @@ run hold_limits 0 "${TWO[@]}" -o "$W/limits" --format json --data-hold-depth=1 -
     --data-hold-vcd "$W/waves"
 has hold_limits out "Data-hold waveforms: $W/waves/hold-index.md"
 run hold_bounds 0 "${TWO[@]}" -o "$W/bounds" --format json --hold-depth 2147483647 --hold-bdd-nodes=1
+run periodic 0 "${TWO[@]}" --data-hold-periodic --hold-depth 8 --data-hold-bdd-nodes=512 -o "$W/periodic" --format json
+file_has "$W/periodic/cdc_report.json" "two_ff_sync"
+run periodic_value 255 "${TWO[@]}" --data-hold-periodic=false -o "$W/invalid"
+has periodic_value err "--data-hold-periodic does not take a value"
 run hold_help 0 --help
+has hold_help out "--data-hold-periodic"
+has hold_help out "noncoincident, continuously running clocks"
+has hold_help out "diagnostic only"
 for suffix in depth bdd-nodes extra-steps vcd; do
     has hold_help out "--data-hold-$suffix"
     run hold_alias_dup 255 "${TWO[@]}" --hold-"$suffix" 1 --data-hold-"$suffix"=2
@@ -78,7 +85,7 @@ done
 file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
 "$BIN" all "${TWO[@]}" -o "$W/data_limits_all" -q --cdc-format json --conn-format json \
     --cdc-data-hold-depth 8192 --cdc-data-hold-bdd-nodes=2097152 --cdc-data-hold-extra-steps 500000000 \
-    --cdc-data-hold-vcd "$W/data_waves"
+    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic
 file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
 [ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
 

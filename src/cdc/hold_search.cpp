@@ -1574,8 +1574,10 @@ public:
             witness.effort_.left = remaining;
             witness.open_gate_ = gate;
             auto replay = witness.run();
-            if (replay.check.status == HoldCheck::Status::Violated)
+            if (replay.check.status == HoldCheck::Status::Violated) {
                 result.check = std::move(replay.check);
+                result.edge_order = std::move(replay.edge_order);
+            }
         }
         if (result.check.status == HoldCheck::Status::Unproven && query.classify_direct && !result.no_condition &&
             !result.direct_copy) {
@@ -1646,6 +1648,7 @@ private:
                 out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock + " edge before " +
                                    nameOf(transfer.capture) + " captures it.";
                 out.check.trace = trace_;
+                out.edge_order = edge_order_;
                 out.check.waveform = std::move(waveform_);
                 out.every_edge = everyEdge;
             } else {
@@ -6177,6 +6180,7 @@ private:
     void writeTrace(const std::vector<Fn>& rings, Fn from, const std::vector<Delay>& delays,
                     const std::vector<std::vector<Fn>>& searchSteps) {
         trace_.clear();
+        edge_order_.clear();
         doubt_.clear();
         ticks_.clear();
         joined_.clear();
@@ -6318,6 +6322,8 @@ private:
                     wave.change_step = trace_.size() + 1;
                 record(clock, changed, std::move(values));
             }
+            if (query_.collect_order)
+                edge_order_ += clocks_[c] == from_ ? 'S' : clocks_[c] == to_ ? 'D' : '?';
             trace_.push_back(describeStep(clocks_[c], state, next, picked));
             state = next;
         }
@@ -6334,6 +6340,8 @@ private:
                          clockName(to_) + " edge");
         if (waveform_)
             record(to_, false, {});
+        if (query_.collect_order)
+            edge_order_ += 'D';
         trace_.push_back(clockName(to_) + " edge: " + out);
     }
 
@@ -7044,6 +7052,7 @@ private:
     bool no_condition_ = false, initial_values_ = false;
     std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,
         start_names_, trace_;
+    std::string edge_order_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::string unused_, doubt_;

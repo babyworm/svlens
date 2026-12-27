@@ -1245,6 +1245,10 @@ struct BitModel::Impl {
                 otherwise = arms[i].second;
                 arms.resize(i);
             }
+        // Only the inner true arm can overwrite a variable the outer arm leaves alone.
+        const auto* nested =
+            !full && arms.size() == 1 && otherwise ? otherwise->as_if<ConditionalStatement>() : nullptr;
+        const bool loneElseIf = nested && !nested->ifFalse && nested->check == UniquePriorityCheck::None;
         Env result{&env};
         if (otherwise)
             exec(*otherwise, result);
@@ -1261,8 +1265,8 @@ struct BitModel::Impl {
                 loosen(arm, result, &Env::later, others);
                 others = g.either(others, arms[i].first);
             }
-            merge(arms[i].first, arm, result, &Env::now);
-            merge(arms[i].first, arm, result, &Env::later);
+            merge(arms[i].first, arm, result, &Env::now, loneElseIf);
+            merge(arms[i].first, arm, result, &Env::later, loneElseIf);
             result.returned = g.choose(arms[i].first, arm.returned, result.returned);
         }
         keep(result, env);
@@ -1282,12 +1286,31 @@ struct BitModel::Impl {
     }
 
     // `no` becomes `when ? yes : no`; both are layers over the same values.
-    void merge(Bit when, const Env& yes, Env& no, Vars Env::*part) {
+    void merge(Bit when, const Env& yes, Env& no, Vars Env::* part, bool loneElseIf) {
         for (const auto& [s, w] : (yes.*part).all())
             (no.*part).set(*s, choose(when, w, current(no, part, *s)));
         for (const auto& [s, w] : (no.*part).all())
-            if (!(yes.*part).find(*s))
-                (no.*part).set(*s, choose(when, current(yes, part, *s), w));
+            if (!(yes.*part).find(*s)) {
+                Word previous = current(yes, part, *s);
+                if (!loneElseIf || previous.size() != w.size()) {
+                    (no.*part).set(*s, choose(when, previous, w));
+                    continue;
+                }
+                // The default has one use in RTL. Preserve that single use by folding
+                // the branch priority into the enable instead of duplicating its data.
+                for (size_t i = 0; i < w.size(); ++i) {
+                    const auto n = g.node(w[i]);
+                    const Bit flip = w[i] & 1;
+                    if (n.kind == Kind::Mux && (n.b == (previous[i] ^ flip) || n.c == (previous[i] ^ flip))) {
+                        const bool keep = n.b == (previous[i] ^ flip);
+                        const Bit enable = g.both(when ^ 1, n.a ^ Bit(keep));
+                        previous[i] = g.choose(enable, (keep ? n.c : n.b) ^ flip, previous[i]);
+                    } else {
+                        previous[i] = g.choose(when, previous[i], w[i]);
+                    }
+                }
+                (no.*part).set(*s, std::move(previous));
+            }
     }
 
     // Frees the bits that an arm writes and `rest` leaves to a latch, except where one of the `others` runs.

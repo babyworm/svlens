@@ -1644,17 +1644,28 @@ module transfer(input logic clk_a, clk_b, rst_n, d, load_in,
         if (!rst_n) shift_q <= 8'd0; else shift_q <= shift_d;
 endmodule
 """
-        for phase_clk, overlap, hold, blocked in (
-            ("clk_b", "1'b0", "shift_q", True),
-            ("clk_b", "(phase_q == 2'd1)", "shift_q", False),
-            ("clk_a", "1'b0", "shift_q", False),
-            ("clk_b", "1'b0", "x[7:0]", False),
-            ("clk_b", "1'b0", "{8{cfg_q}}", False),
+        # An inherited default is one read. Explicit assignments in two
+        # separate branches can observe different copies of an outside bus.
+        for phase_clk, overlap, hold, write, blocked in (
+            ("clk_b", "1'b0", "shift_q", "", True),
+            ("clk_b", "(phase_q == 2'd1)", "shift_q", "", False),
+            ("clk_a", "1'b0", "shift_q", "", False),
+            ("clk_b", "1'b0", "x[7:0]", "", True),
+            ("clk_b", "(phase_q == 2'd1)", "x[7:0]", "", False),
+            ("clk_b", "1'b0", "x[7:0]", "first", False),
+            ("clk_b", "1'b0", "x[7:0]", "last", False),
+            ("clk_b", "1'b0", "{8{cfg_q}}", "", False),
         ):
-            with self.subTest(clock=phase_clk, overlap=overlap, hold=hold), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(clock=phase_clk, hold=hold, write=write), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp, "transfer.sv")
                 src = design.replace("PHASE_CLK", phase_clk).replace("OVERLAP", overlap)
-                path.write_text(src.replace("shift_d = shift_q;", f"shift_d = {hold};"))
+                src = src.replace("shift_d = shift_q;", f"shift_d = {hold};")
+                if write == "first":
+                    src = src.replace("if (pkt_start) begin", f"if (pkt_start) begin shift_d = {hold};")
+                if write == "last":
+                    src = src.replace("end\n    end\n", f"end else shift_d = {hold};\n    end\n")
+                self.assertEqual(src.count(f"shift_d = {hold};"), 2 if write else 1)
+                path.write_text(src)
                 _, rows = self.crossings("transfer", rtl=[path])
                 row, = (
                     r

@@ -1,0 +1,9 @@
+early,period_a_ps,period_b_ps,ready,rotations,data_hold,delivery
+0,10000,13000,free,23,proven,proven
+1,10000,13000,free,23,proven,proven
+0,10000,4000,free,7,proven,proven
+1,10000,4000,free,7,violated,violated
+0,10000,2000,free,6,proven,proven
+1,10000,2000,free,6,violated,violated
+0,10000,2000,high,6,proven,proven
+1,10000,2000,high,6,proven,violated

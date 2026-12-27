@@ -39,3 +39,41 @@ verilator --binary --timing --trace --top replay --timescale 1ps/1ps \
   --Mdir "$out/obj" "$PWD/staged.sv" "$PWD/replay.sv"
 (cd "$out" && obj/Vreplay +period_a_ps=10000 +period_b_ps=4000 +phase_b_ps=1000 +waves)
 ```
+
+## All-phase proof
+
+[formal.csv](formal.csv) lists separate unbounded safety checks for each
+clock pair and variant. [monitor.sv](monitor.sv) applies four common reset
+steps. It then advances one rising edge per step, starting at an arbitrary
+rotation of the joint period. These rotations cover all initial phase
+offsets for uninterrupted clocks with distinct edges. Coincident edges
+and jitter are excluded. `send` and `d` are unconstrained. `ready` is
+unconstrained for `free` and tied to 1 for `high`.
+
+The data-hold check remembers every change since the last B edge, including
+pulses that return to the old value. Delivery checks that each consumption
+has an outstanding offer, that the offer was never overwritten, and that
+B captured the accepted bit. Eventual delivery is outside the proof.
+Each check also requires a reachable capture of 1 after reset.
+
+A violation means that at least one trace fails. The two columns may have
+different witnesses. At 10/2 ns with `Early=1` and `ready` high, the data-hold
+check passes for every phase even though B can consume stale data.
+
+Run with Python 3.9+, SymbiYosys (`sby`), Yosys with
+`formalff -declockgate`, `yosys-abc` and Z3 on PATH. ABC PDR checks safety
+and SMTBMC checks reachability within 36 steps. Tests skip missing tools.
+The standalone script requires all tools and prints the computed labels.
+
+```sh
+python3 -B -m unittest test_formal -v
+python3 -B formal.py | diff -u formal.csv -
+```
+
+To retain proofs and counterexamples, pass an empty directory to `run`.
+Failed properties include a `check_prove/engine_0/trace.vcd` file.
+
+```sh
+out=$(mktemp -d)
+python3 -B -c 'import formal, sys; formal.run(formal.Path(sys.argv[1]))' "$out"
+```

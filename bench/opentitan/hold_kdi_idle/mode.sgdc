@@ -1,0 +1,6 @@
+# Response-free observation window, excluding reset and active transfers.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+reset -name u_otp_ctrl.rst_ni -value 0 -async
+set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.scrmbl_valid_i -value 0
+set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i -value 0

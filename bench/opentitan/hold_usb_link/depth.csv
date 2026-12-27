@@ -1,0 +1,6 @@
+timer_q,ns_q,steps,sampling,result,wave
+3000,0,50,independent,no_mix_in_prefix,
+3000,0,51,independent,mixed,depth51.vcd
+3000,0,51,coherent,no_mix_in_prefix,
+3000,48,2,independent,no_mix_in_prefix,
+3000,48,3,independent,mixed,depth3.vcd

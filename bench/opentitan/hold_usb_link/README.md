@@ -225,3 +225,23 @@ WaveJSON traces start from the checked reset values. The `write`,
 edge. A software write can program the address, a hardware clear can
 change an already programmed address, and an incoming reset event can
 make the first synchronizer stage high.
+
+## Optional depth regression
+
+After running `usb_link.py`, use its existing output directory to replay
+the [timing cone](timing.sv) with the [two receiving stages](depth.sv).
+
+```sh
+python3 -B bench/opentitan/hold_usb_link/depth.py --output build/usb-link
+```
+
+The powered-link induction supplies stable history through USB edge
+147,000 or 147,048. Both stages initially hold 001. The model passes
+one system edge with each USB edge. Every first-stage bit can select the
+old or new source value independently. At USB edge 147,049 the source
+changes from 001 to 010. The second stage can show 000 or 011 two
+observations later. [Expected results](depth.csv) exclude mixing through
+step 50 or 2 and require a witness at step 51 or 3. Both VCDs accompany
+the generated CSV. With coherent sampling the 51-step check excludes
+mixing. A bounded pass covers only that prefix. Actual clock alignment,
+analog timing and downstream use remain outside this local experiment.

@@ -56,3 +56,30 @@ checked to have no source support on Q, clock, or reset) are held equal
 across both copies. Reachability from reset, later cycles, physical
 timing, and asynchronous reset changes between observations are outside
 this experiment.
+
+## Optional three-bit state check
+
+Use the same pinned filelist to generate both checks in one elaboration.
+Replay the second SAT script directly from the generated directory.
+
+```sh
+python3 -B bench/opentitan/hold_keymgr_guard/guard.py --cross-state --output build/keymgr-state
+(cd build/keymgr-state && yosys -Q -T -s cross_state.ys)
+```
+
+[The second miter](cross_state.sv) compares two independent pre-edge
+valuations of the same extracted combinational logic. The extractor finds
+the three lanes of `u_keymgr.u_kmac_if.state_q` from the actual FF output.
+Every other input, including RTL don't-care bits, can differ between the
+two valuations. The second copy connects the real KMAC completion and
+invalid signals to the controller without forcing early completion.
+
+* Sharing the three state bits excludes simultaneous `valid_a` and
+  `ack_b`. The two SAT controls show each signal can separately be high.
+* Splitting those bits permits overlap. `split.json` records one pair of
+  different state values. `cross_state.log` contains the proof and all
+  three satisfying assignments.
+
+This checks a Boolean exclusion at a single observation. The two
+valuations have no temporal ordering. It establishes neither reset
+reachability nor data-hold timing, and adds no whole-chip verdicts.

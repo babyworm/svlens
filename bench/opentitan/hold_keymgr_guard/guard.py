@@ -364,7 +364,8 @@ def extract(top, out):
         ),
     }
     (out / "guard.json").write_text(json.dumps({"modules": modules}))
-    return rows, len(shared)
+    # Use lane positions from this elaboration. Bit IDs can change across Yosys versions.
+    return rows, len(shared), [shared.index(bit) for bit in state_bits]
 
 
 def compare(rows, crossings):
@@ -400,7 +401,7 @@ def write(path, rows):
 
 
 def clear(out):
-    for name in ("endpoints.csv", "observations.csv", "overlap.json"):
+    for name in ("endpoints.csv", "observations.csv", "overlap.json", "split.json", "cross_state.log"):
         (out / name).unlink(missing_ok=True)
 
 
@@ -434,7 +435,30 @@ def prove(out, width):
     )
 
 
-def generate(out):
+def prove_cross_state(out, width, positions):
+    require(len(set(positions)) == len(positions) == 3, "Expected three distinct KMAC state lanes")
+    defines = [f"-D WIDTH={width}", *(f"-D S{i}={pos}" for i, pos in enumerate(positions))]
+    script = (ROOT / "cross_state.ys").read_text().replace("__DEFINES__", " ".join(defines))
+    (out / "cross_state.ys").write_text(script)
+    (out / "cross_state.sv").write_bytes((ROOT / "cross_state.sv").read_bytes())
+    with (out / "cross_state.log").open("w") as log:
+        subprocess.run(
+            ["yosys", "-Q", "-T", "-s", "cross_state.ys"],
+            cwd=out,
+            check=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+    text = (out / "cross_state.log").read_text()
+    require(
+        text.count("SAT proof finished - no model found: SUCCESS!") == 1
+        and text.count("SAT solving finished - model found:") == 3,
+        "Missing shared-state exclusion, single-output controls or split-state overlap",
+    )
+
+
+def generate(out, *, cross_state=False):
     out.mkdir(exist_ok=True, parents=True)
     clear(out)
     files = FILELIST.read_text().splitlines()
@@ -456,9 +480,11 @@ def generate(out):
             timeout=180,
         )
         top = json.loads((work / "net.json").read_bytes())["modules"][TOP]
-        rows, width = extract(top, out)
+        rows, width, positions = extract(top, out)
         del top
     prove(out, width)
+    if cross_state:
+        prove_cross_state(out, width, positions)
     write(out / "endpoints.csv", rows)
     return rows
 
@@ -467,8 +493,9 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--report", type=Path)
+    cli.add_argument("--cross-state", action="store_true", help="Test sharing only KMAC's three state bits")
     args = cli.parse_args()
-    rows = generate(args.output)
+    rows = generate(args.output, cross_state=args.cross_state)
     print(Counter(r["proof"] for r in rows))
     if args.report:
         matches = compare(rows, json.loads(args.report.read_bytes())["crossings"])

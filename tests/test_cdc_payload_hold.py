@@ -36,6 +36,19 @@ class PayloadHold(unittest.TestCase):
                                 sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
         return row["hold_check"]
 
+    def test_periodic_phase_search(self):
+        for period, expected in [(13, "proven"), (4, "violated"), (2, "violated")]:
+            with self.subTest(period=period):
+                p = self.periodic_staged(period)["periodic"]
+                self.assertEqual(p["status"], expected)
+                if expected == "violated":
+                    self.assertEqual(len(p["edges"]), len(p["trace"]))
+                    self.assertTrue(p["edges"].endswith("SD"))
+                    if period == 2:
+                        self.assertIn("SDDDDDSD", p["edges"])
+                else:
+                    self.assertNotIn("trace", p)
+
     def test_periodic_original_edge_order(self):
         for period, possible in [(13, False), (4, True), (2, False)]:
             with self.subTest(period=period):

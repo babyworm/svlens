@@ -59,7 +59,25 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
     p.assumptions.emplace_back(
         "Both clocks run continuously at their declared periods with arbitrary initial phase and no coincident active edges.");
     p.status = "unproven";
-    p.reason = "The edge order alone does not decide data-hold.";
+    auto bounded = query;
+    bounded.schedule = schedule;
+    HoldInputs scratch;
+    auto alt = searchHold(model, bounded, scratch);
+    auto& check = alt.check;
+    p.reason = check.reason + alt.caveat;
+    p.assumptions.insert(p.assumptions.end(), check.assumptions.begin(), check.assumptions.end());
+    if (check.status == HoldCheck::Status::Proven && !alt.no_condition) {
+        p.status = "proven";
+    } else if (check.status == HoldCheck::Status::Violated) {
+        if (alt.edge_order.empty() || alt.edge_order.size() != check.trace.size() ||
+            !schedule->admits(alt.edge_order)) {
+            p.reason = "Could not replay the counterexample at the declared periods.";
+            return;
+        }
+        p.edges = std::move(alt.edge_order);
+        p.trace = std::move(check.trace);
+        p.status = "violated";
+    }
 }
 
 // The register bits of a flop: those of its variable that its writes reach and its always

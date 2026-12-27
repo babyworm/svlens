@@ -1740,6 +1740,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                         << ", \"original_order_possible\": " << (*p.original_order_possible ? "true" : "false");
                     out.precision(precision);
                     list("assumptions", p.assumptions);
+                    if (!p.trace.empty()) {
+                        out << ", \"edges\": \"" << p.edges << "\"";
+                        list("trace", p.trace);
+                    }
                 }
                 out << "}";
             }

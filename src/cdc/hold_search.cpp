@@ -1536,6 +1536,8 @@ public:
             result = search.run();
             if ((result.direct_copy && result.no_condition) || result.check.status != HoldCheck::Status::Unproven)
                 return result;
+            if (query.schedule)
+                return result;
             remaining = search.effort_.left;
             if (search.start_dependent_ && !search.held_in_reset_.empty() && remaining) {
                 // Keep the initial diagnostic unless a longer reset proves the hold.
@@ -1718,7 +1720,7 @@ private:
         Word payload, capture;
     };
 
-    enum class Kind : uint8_t { State, Fresh, Dirty, Choice, Input, Register, Unknown, Probe };
+    enum class Kind : uint8_t { State, Fresh, Dirty, Phase, Choice, Input, Register, Unknown, Probe };
     struct Variable {
         Kind kind;
         Bit leaf = 0;       // the register, input or Opaque leaf it stands for
@@ -1727,7 +1729,7 @@ private:
         auto operator<=>(const Variable&) const = default;
     };
     static bool isState(const Variable& v) {
-        return v.kind == Kind::State || v.kind == Kind::Fresh || v.kind == Kind::Dirty;
+        return v.kind == Kind::State || v.kind == Kind::Fresh || v.kind == Kind::Dirty || v.kind == Kind::Phase;
     }
     // Chosen by the environment. The other variables hide a part of the design.
     static bool isFree(const Variable& v) { return v.kind == Kind::Choice || v.kind == Kind::Input; }
@@ -4337,6 +4339,36 @@ private:
         }
     }
 
+    // Phases 1..N are free at reset release. A disallowed edge enters
+    // state zero, which can never reach a capture, even after a full cycle.
+    void restrictPeriods(const HoldSchedule& schedule) {
+        if (clocks_.size() != 2 || from_ == to_)
+            throw GiveUp{"The data-hold cone has steps beyond two primary clocks."};
+        const auto n = schedule.size();
+        const auto first = variables_.size();
+        std::vector<Fn> phase;
+        for (unsigned j = 0; j < std::bit_width(n); ++j)
+            phase.push_back(variable({Kind::Phase, 0, j}));
+        for (auto& step : steps_)
+            step.resize(variables_.size(), False);
+        source_turn_ = dest_turn_ = False;
+        for (size_t i = 0; i < n; ++i) {
+            Fn at = True;
+            for (size_t j = 0; j < phase.size(); ++j)
+                at = bdd_->both(at, phase[j] ^ (1 - (((i + 1) >> j) & 1)));
+            const bool launch = schedule.launch(i);
+            Fn& turn = launch ? source_turn_ : dest_turn_;
+            turn = bdd_->either(turn, at);
+            auto& step = steps_[launch ? 0 : 1];
+            const auto next = (i + 1) % n + 1;
+            for (size_t j = 0; j < phase.size(); ++j)
+                if ((next >> j) & 1)
+                    step[first + j] = bdd_->either(step[first + j], at);
+        }
+        may_capture_ = bdd_->both(may_capture_, dest_turn_);
+        must_capture_ = bdd_->both(must_capture_, dest_turn_);
+    }
+
     void buildSteps() {
         phase_ = "transition";
         steps_.assign(clocks_.size(), {});
@@ -4347,6 +4379,9 @@ private:
                 const auto v = variables_[level];
                 steps_[c].push_back(isState(v) ? after(v, clocks_[c]) : None);
             }
+        source_turn_ = dest_turn_ = True;
+        if (query_.schedule && !nested_)
+            restrictPeriods(*query_.schedule);
         may_ = bdd_->both(dirty, may_capture_);
         must_ = bdd_->both(dirty, must_capture_);
     }
@@ -4377,7 +4412,7 @@ private:
         std::vector<Fn> terms;
         for (uint32_t level = 0; level < variables_.size(); ++level) {
             const auto v = variables_[level];
-            if (!isState(v) || isInput(v.leaf))
+            if (!isState(v) || v.kind == Kind::Phase || isInput(v.leaf))
                 continue;
             std::optional<bool> value;
             if (v.kind == Kind::State)
@@ -5507,7 +5542,8 @@ private:
             buildSteps();
             if (std::exchange(again_, false))
                 continue;
-            if (!expanded && allow_delay_ && !nested_ && tracked_.size() >= MinDelay && (tried_delay_ || hasCopies())) {
+            if (!expanded && allow_delay_ && !query_.schedule && !nested_ && tracked_.size() >= MinDelay &&
+                (tried_delay_ || hasCopies())) {
                 tried_delay_ = true;
                 auto cone = delayCone();
                 if (cone.empty())
@@ -5609,7 +5645,7 @@ private:
         }
         Fn changes = False;
         for (const Bit clock : clocks_)
-            changes = bdd_->either(changes, changeAt(clock));
+            changes = bdd_->either(changes, bdd_->both(clock == from_ ? source_turn_ : dest_turn_, changeAt(clock)));
         if (!reach(changes, from, false, rings)) {
             unused_ = nameOf(payload_[0]) + " never changes after the start.";
             return false;
@@ -7043,6 +7079,7 @@ private:
         Fn load, when; // what it loads, and when that surely depends on the payload
     };
     std::vector<Capture> captures_;
+    Fn source_turn_ = True, dest_turn_ = True;
     Fn may_capture_ = False, must_capture_ = False, may_ = False, must_ = False;
     Fn delay_domain_ = True;
 

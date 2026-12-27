@@ -6181,12 +6181,12 @@ private:
         for (size_t i = first; i < transfers_.size(); ++i) {
             const auto transfer = transfers_[i]; // decide can append more transfers
             if (i > 0 && query_.is_quasi_static && !transfer.payload.empty() &&
-                std::ranges::all_of(transfer.payload, [&](Bit bit) {
-                    if (!isRegister(bit) || contains(query_.payload, bit) || contains(query_.capture, bit))
-                        return false;
-                    const auto& leaf = g_.leafOf(bit);
-                    return leaf.symbol && query_.is_quasi_static(*leaf.symbol, leaf.bit);
-                })) {
+                std::ranges::all_of(transfer.payload,
+                                    [&](Bit bit) {
+                                        return isRegister(bit) && !contains(query_.payload, bit) &&
+                                               !contains(query_.capture, bit);
+                                    }) &&
+                query_.is_quasi_static(g_, transfer.payload)) {
                 // One clock pair can group several independent CSR symbols.
                 for (const Bit bit : transfer.payload) {
                     const auto& symbol = *g_.leafOf(bit).symbol;

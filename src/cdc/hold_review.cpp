@@ -555,7 +555,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     };
     auxiliary_patterns_.clear();
     if (clock_db_ && !clock_db_->sgdc_quasi_statics.empty()) {
-        query.is_quasi_static = [this](const ValueSymbol& sym, uint32_t bit) {
+        const auto match = [this](const ValueSymbol& sym, uint32_t bit, auto& patterns) {
             const auto path = sym.getHierarchicalPath();
             const auto select = BitModel::selectOf(sym, bit);
             const auto leaf = path + select;
@@ -580,10 +580,22 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     if (lane < std::min(a, b) || lane > std::max(a, b))
                         continue;
                 }
-                auxiliary_patterns_.insert(pattern);
+                patterns.insert(pattern);
                 matched = true;
             }
             return matched;
+        };
+        query.is_quasi_static = [this, match](const BitGraph& graph, const Word& payload) {
+            // A partial match cannot discharge the dependency. Keep the
+            // unused declarations independent of bit traversal order.
+            std::unordered_set<std::string> patterns;
+            for (Bit bit : payload) {
+                const auto& leaf = graph.leafOf(bit);
+                if (!leaf.symbol || !match(*leaf.symbol, leaf.bit, patterns))
+                    return false;
+            }
+            auxiliary_patterns_.merge(patterns);
+            return true;
         };
     }
     const auto prepare = [&](BitModel& model, const FFNode& source, const FFNode& dest) {

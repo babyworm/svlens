@@ -18,7 +18,7 @@ def tops(kind):
 
 
 class PayloadHold(unittest.TestCase):
-    def crossings(self, top, *args, rtl=RTL, **files):
+    def run_report(self, top, *args, rtl=RTL, **files):
         with tempfile.TemporaryDirectory() as tmp:
             for name, text in files.items():
                 Path(tmp, name).write_text(text)
@@ -27,7 +27,52 @@ class PayloadHold(unittest.TestCase):
                                   cwd=tmp, text=True, capture_output=True, check=False)
             self.assertIn(proc.returncode, range(255), proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
-        return proc.returncode, report["crossings"]
+        return proc.returncode, report
+
+    def crossings(self, top, *args, **kwargs):
+        code, report = self.run_report(top, *args, **kwargs)
+        return code, report["crossings"]
+
+    def test_quasi_static_needs_every_auxiliary_bit(self):
+        rtl = """
+module top(input logic clk_a, clk_b, rst_n, trig, d, input logic [1:0] wdata, output logic data_b);
+    logic [1:0] mask;
+    logic req, ack, a1, a2, b1, b2, payload_a;
+    always_ff @(posedge clk_a or negedge rst_n)
+        if (!rst_n) begin req <= 0; payload_a <= 0; a1 <= 0; a2 <= 0; end
+        else begin
+            a1 <= ack; a2 <= a1;
+            if (trig && (&mask) && req == a2) begin req <= ~req; payload_a <= d; end
+        end
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) begin mask <= 0; ack <= 0; data_b <= 0; b1 <= 0; b2 <= 0; end
+        else begin
+            mask <= wdata; b1 <= req; b2 <= b1; ack <= b2;
+            if (b2 != ack) data_b <= payload_a;
+        end
+endmodule
+"""
+        clocks = ("clock -name clk_a -domain A\nclock -name clk_b -domain B\n"
+                  "reset -name rst_n -value 0 -async\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "mask.sv")
+            for direction in ("[1:0]", "[0:1]"):
+                source.write_text(rtl.replace("[1:0]", direction))
+                for pattern in ("mask[0]", "mask[1]", "mask[1:0]", "mask[0] mask[1]", "mask[1] mask[0]"):
+                    with self.subTest(direction=direction, pattern=pattern):
+                        sgdc = clocks + f"quasi_static -name {pattern}\n"
+                        _, report = self.run_report("top", rtl=[source], sgdc=sgdc)
+                        hold, = (r["hold_check"] for r in report["crossings"]
+                                 if r["source"] == "top.payload_a" and r["dest"] == "top.data_b")
+                        unused = [d["signal"] for d in report["unused_declarations"]]
+                        if pattern in ("mask[0]", "mask[1]"):
+                            self.assertEqual(hold["status"], "unproven")
+                            self.assertEqual(unused, ["top." + pattern])
+                        else:
+                            self.assertEqual(hold["status"], "proven")
+                            self.assertEqual(unused, [])
+                            for lane in (0, 1):
+                                self.assertIn(f"SGDC quasi_static mask[{lane}]", " ".join(hold["assumptions"]))
 
     def periodic_staged(self, period, *args, extra="", early=1):
         top = "staged"

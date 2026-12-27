@@ -66,8 +66,8 @@ struct HoldQuery {
     std::function<const Word&(const std::string&)> original_reset;
     std::vector<DeclaredReset> declared_resets;
     std::vector<CaseAssumption> case_assumptions;
-    /// Whether a register bit is declared quasi_static in SGDC (used only for auxiliary dependencies).
-    std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_quasi_static;
+    /// Record SGDC usage only when every bit of this auxiliary transfer is covered.
+    std::function<bool(const BitGraph&, const Word&)> is_quasi_static;
     bool collect_order = false;
     std::optional<HoldSchedule> schedule;
     bool collect_waveform = false;

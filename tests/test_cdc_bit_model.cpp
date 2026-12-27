@@ -400,6 +400,56 @@ TEST_CASE("Payload hold: a persistent completion crosses before data is used", "
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: completion through a decoded state needs an absorbing code", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, ra_n, rb_n, finish, next, again);
+            logic [4:0] state, pulse;
+            logic data, changing, early, first, second, p1, p2, out, sampled, unstable;
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) begin
+                    state <= 5'b10010;
+                    pulse <= 5'b10010;
+                    data <= 1;
+                    changing <= 0;
+                    early <= 0;
+                end else begin
+                    if (finish) begin state <= 5'b11001; pulse <= 5'b11001; end
+                    if (again) pulse <= 5'b10010;
+                    if (state != 5'b11001) data <= next;
+                    if (pulse != 5'b11001) changing <= next;
+                    if (again || state != 5'b11001) early <= next;
+                end
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; p1 <= 0; p2 <= 0; end
+                else begin
+                    first <= state == 5'b11001;
+                    second <= first;
+                    p1 <= pulse == 5'b11001;
+                    p2 <= p1;
+                end
+            always_ff @(posedge b) begin
+                if (second) out <= data;
+                if (second) sampled <= early;
+                if (p2) unstable <= changing;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    auto probe = [&](const char* q, const char* dest) {
+        query.payload = model.value(design[q]);
+        query.capture = model.value(design[dest]);
+        const auto result = sourceInvariant(model, query, inputs);
+        return result && result->completion_invariant;
+    };
+    CHECK(probe("data", "out"));
+    CHECK_FALSE(probe("early", "sampled"));
+    CHECK_FALSE(probe("changing", "unstable"));
+}
+
 TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, guard_n, open, d, input logic [4095:0] controls);

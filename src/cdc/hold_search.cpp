@@ -798,6 +798,17 @@ public:
         return {};
     }
 
+    using Code = std::unordered_map<Bit, bool>;
+
+    bool retains(Bit sender, const Held& released, Code state) {
+        const Bit d = model_.ungated(sender);
+        state.emplace(sender, false);
+        if (constantOf(d, released, state) != false)
+            return false;
+        state.at(sender) = true;
+        return constantOf(d, released, state) == true;
+    }
+
     // A sticky source flag sampled by two destination stages makes a
     // stronger claim than "the write was disabled on the capture edge".
     // If the second stage is high, the sender was already frozen at
@@ -863,29 +874,43 @@ public:
                 Bdd bdd(effort_, MaxMaskNodes);
                 if (!blocked(transfer, bdd, false, &disabled))
                     continue;
-                const Word flags = leavesOf(model_.ungated(first));
-                for (Bit flag : flags) {
-                    if (flag == sender || !plain(flag) || model_.clocking(flag).edge != src.edge ||
-                        model_.clocking(flag).controls != src.controls || !copy(first, flag) ||
-                        !starts(flag, sr, source))
+                // A decoded status bit can be a conjunction of either
+                // polarity. Prove every literal necessary, then require the
+                // entire code to be absorbing, including unused encodings.
+                const Bit request = model_.ungated(first);
+                Code done;
+                Word state;
+                bool inactive = false;
+                const Word leaves = leavesOf(request);
+                for (Bit x : leaves) {
+                    if (x == sender || !plain(x) || model_.clocking(x).edge != src.edge ||
+                        model_.clocking(x).controls != src.controls)
                         continue;
-                    const Held running{{sr >> 1, bool(sr & 1)}};
-                    if (constantOf(model_.ungated(flag), running, {{flag, true}}) != true)
+                    const bool high = constantOf(request, released, {{x, false}}) == false;
+                    if (!high && constantOf(request, released, {{x, true}}) != false)
                         continue;
-                    const Bit d = model_.ungated(sender);
-                    if (constantOf(d, running, {{sender, false}, {flag, true}}) != false ||
-                        constantOf(d, running, {{sender, true}, {flag, true}}) != true)
+                    const auto init = constantOf(model_.ungated(x), {{sr >> 1, !(sr & 1)}}, {});
+                    if (!init || !originalLoad(x, source, *init))
                         continue;
-                    HoldCheck check;
-                    check.status = HoldCheck::Status::Proven;
-                    check.completion_invariant = true;
-                    check.reason = bitName(sender) + " holds after " + bitName(flag) + " asserts. " + bitName(first) +
-                                   " and " + bitName(second) + " delay its use until completion.";
-                    check.assumptions.push_back("SGDC asynchronous resets " + source->name + " and " + receiver->name +
-                                                " assert together before either releases and remain "
-                                                "inactive thereafter. Both stages start low.");
-                    return check;
+                    inactive |= high != *init;
+                    state.push_back(x);
+                    done.emplace(x, high);
                 }
+                const Held running{{sr >> 1, bool(sr & 1)}};
+                if (!inactive || constantOf(request, released, done) != true ||
+                    std::ranges::any_of(
+                        state, [&](Bit x) { return constantOf(model_.ungated(x), running, done) != done.at(x); }) ||
+                    !retains(sender, running, done))
+                    continue;
+                HoldCheck check;
+                check.status = HoldCheck::Status::Proven;
+                check.completion_invariant = true;
+                check.reason = bitName(sender) + " holds in the terminal state of " + nameOf(state) + ". " +
+                               bitName(first) + " and " + bitName(second) + " delay its use until completion.";
+                check.assumptions.push_back("SGDC asynchronous resets " + source->name + " and " + receiver->name +
+                                            " assert together before either releases and remain "
+                                            "inactive thereafter. Both stages start low.");
+                return check;
             }
         }
         return {};

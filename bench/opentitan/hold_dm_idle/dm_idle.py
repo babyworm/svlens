@@ -39,6 +39,12 @@ def extract(top):
             bit = cell["connections"]["A"][lane]
         return bit
 
+    # Only a shared RTL net lets the DM reset declaration replace
+    # both Flash levels. Follow buffers only, never a mux or inversion.
+    resets = [bits(pin) for pin in (DM + "rst_ni", "u_flash_ctrl.rst_ni", "u_flash_eflash.rst_ni")]
+    if any(len(net) != 1 for net in resets) or len({root(net[0]) for net in resets}) != 1:
+        raise ValueError("Expected a shared reset for DM and Flash")
+
     def register(bit, clk, rst, initial):
         _, cell, lane = drivers[bit]
         ports = cell["connections"]

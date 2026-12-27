@@ -15,6 +15,12 @@ samples = dm_idle.samples
 
 
 class DMTest(unittest.TestCase):
+    def test_shared_reset_history_rejects_a_split_flash_reset(self):
+        nets = {"u_dm_top.i_dm_csrs.rst_ni": {"bits": [2]}, "u_flash_ctrl.rst_ni": {"bits": [2]},
+                "u_flash_eflash.rst_ni": {"bits": [3]}}
+        with self.assertRaisesRegex(ValueError, "shared reset"):
+            dm_idle.extract({"cells": {}, "netnames": nets})
+
     def test_reader_settling_requires_complete_transition_graph(self):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             dm_idle.settle_reader({"0" * 20})

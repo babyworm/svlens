@@ -32,6 +32,16 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
   This profile leaves 15 open pairs with the extended search.
+* The released profile starts from inferred. It replaces two fixed Flash
+  reset levels with one asynchronous DM reset declaration, giving 57 case
+  levels and 16 reset declarations. The [DM extractor](../hold_dm_idle/dm_idle.py)
+  follows the three aliases through buffers in the pinned RTL. The writer
+  must be in reset before the first release and stay in reset. Under that
+  history the DMCONTROL word retains its reset value, including the
+  ndmreset bit read by the synchronizer. Its Ac_cdc04 caution remains.
+  This closes one of the 15 open pairs. Thirteen previously resolved
+  pairs also change their proof to a reset invariant. Neither the alias
+  check nor the SGDC file establishes that history on a running chip.
 * The window profile has 19 reset declarations and 47 case levels.
   It inhibits writes at 27 CSR banks including both LC interfaces. In
   the reset manager only the CPU_INFO_CTRL.EN write strobe is held low.
@@ -132,11 +142,13 @@ set_case_analysis -name u_clkmgr_aon.clk_main_hmac_hint -value 1
 set_case_analysis -name u_clkmgr_aon.clk_main_kmac_hint -value 1
 set_case_analysis -name u_clkmgr_aon.clk_main_otbn_hint -value 1
 SGDC
-for tag in baseline settled inferred normal low window high; do
+python3 -B "$b/hold_release.py" --emit > "$out/released.sgdc"
+for tag in baseline settled inferred released normal low window high; do
     opts=()
     case "$tag" in
         settled) opts=(--sgdc "$out/settled.sgdc" --hold-extra-steps 2147483647) ;;
         inferred) opts=(--sgdc "$a/top-earlgrey-inferred.sgdc" --hold-extra-steps 2147483647) ;;
+        released) opts=(--sgdc "$out/released.sgdc" --hold-extra-steps 2147483647) ;;
         normal) opts=(--sgdc "$a/top-earlgrey-window.sgdc") ;;
         low) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 67108864) ;;
         high) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 2147483647) ;;
@@ -150,12 +162,13 @@ for tag in baseline settled inferred normal low window high; do
     test "$rc" -eq 254
     if grep -q 'assumptions ignored' "$out/$tag/run.log"; then exit 1; fi
 done
+python3 -B "$b/hold_release.py" --check "$out/inferred/cdc_report.json" "$out/released/cdc_report.json"
 for tag in low window high; do
     python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/$tag/cdc_report.json" \
         --default-window "$out/normal/cdc_report.json"
 done
 python3 -B "$b/hold_lanes.py" "$out/settled/cdc_report.json" --csv "$out/lanes.csv"
-for tag in settled inferred window; do
+for tag in settled inferred released window; do
     python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
         "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
     python3 -B "$b/hold_postreset.py" "$out/$tag/changes.csv" \

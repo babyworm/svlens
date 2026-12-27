@@ -5,6 +5,11 @@ domains use two flip-flops to sample the other domain's toggle. With
 `Early=0` the request and payload are published together. With `Early=1`
 the request is published one source cycle before the payload.
 
+Run `python3 -B -m unittest test_labels` from this directory to check all
+three CSV files using only Python. The test derives the labels from edge
+timing, checks every expected case exactly once and checks the recorded
+cover status. It does not run the proof engines.
+
 ## Directed samples
 
 [samples.csv](samples.csv) labels individual transfers. Clocks run through
@@ -54,7 +59,9 @@ The data-hold check remembers every change since the last B edge, including
 pulses that return to the old value. Delivery checks that each consumption
 has an outstanding offer, that the offer was never overwritten, and that
 B captured the accepted bit. Eventual delivery is outside the proof.
-Each check also requires a reachable capture of 1 after reset.
+Each check also requires at least one trace that captures 1 after reset.
+The cover may use any one initial phase. It does not establish traffic at
+every phase. The `reached` values in `sweep.csv` record this same cover.
 
 A violation means that at least one trace fails. The two columns may have
 different witnesses. At 10/2 ns with `Early=1` and `ready` high, the data-hold

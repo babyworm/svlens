@@ -190,6 +190,8 @@ foreach(check clock_rules clock_constraints reset_rules reconvergence payload_ho
     add_test(NAME cdc_${check}
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_${check}.py $<TARGET_FILE:svlens>)
 endforeach()
+add_test(NAME cdc_data_hold_labels
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/data_hold/test_labels.py)
 add_test(NAME cdc_boundaries
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_boundaries.py $<TARGET_FILE:svlens>)
 

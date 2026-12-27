@@ -6,12 +6,14 @@ import hashlib
 import json
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(HERE.parents[2]))
 
+from bench.opentitan.hold_boot_done.boot import projected_codes
 from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
 
 DM = "u_dm_top.i_dm_csrs."
@@ -131,6 +133,56 @@ def extract(top):
     return {"bank": bank, "request_path": fifo}, rows, ptrs
 
 
+def settle_reader(edges):
+    graph = {}
+    for edge in edges:
+        key = int(edge[0]), int(edge[1:10], 2)
+        if key in graph:
+            raise ValueError("Ambiguous reader transition")
+        graph[key] = int(edge[10]), int(edge[11:], 2)
+    if len(graph) != 1024:
+        raise ValueError("Incomplete reader transitions")
+    if any(graph[ready, 0] != (0, 0) for ready in (0, 1)):
+        raise ValueError("Reader reset state must be absorbing and idle")
+
+    # Zero is the unique fully reset state. Count stale valid samples
+    # on the way there, retaining nonzero cycles as unsettled.
+    counts = Counter()
+    for ready, start in graph:
+        current = start
+        seen = set()
+        pulses = 0
+        while current and current not in seen:
+            seen.add(current)
+            valid, current = graph[ready, current]
+            pulses += valid
+        key = (ready, -1, -1) if current else (ready, len(seen), pulses)
+        counts[key] += 1
+    return counts
+
+
+def prove_settling(out):
+    for name in ("drain.vcd", "stall.vcd", "settling.csv"):
+        (out / name).unlink(missing_ok=True)
+    yosys(out, "settling", (HERE / "settling.ys").read_text())
+    if not all((out / f"{name}.vcd").is_file() for name in ("drain", "stall")):
+        raise ValueError("Missing reader settling control")
+    yosys(out, "reader", """read_json bank.json
+read_verilog -sv dm.sv
+prep -top reader_edge -flatten
+opt -full
+check -assert
+sat -set-def-inputs -all -max 1025 -show vector
+""")
+    codes = projected_codes((out / "reader.log").read_text(), "vector", 20)
+    counts = settle_reader(codes)
+    with (out / "settling.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("constant_ready", "edges_to_zero", "valid_samples", "initial_states"))
+        for key, count in sorted(counts.items()):
+            writer.writerow((*key, count))
+
+
 def prove_lane(out):
     # Pin complete words so a change in stale reserved bits cannot fake activation.
     cases = [("clear", 1, 0, 0), ("activate", 0, 3, 1), ("set", 1, 3, 3)]
@@ -192,6 +244,7 @@ def run(out, net=None):
     if not all((out / f"{name}.vcd").is_file() for name in ("write2", "write3", "stale_read", "stale_write")):
         raise ValueError("Missing DMI witness")
     prove_lane(out)
+    prove_settling(out)
     with (out / "request.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "clock", "reset", "width", "initial"))

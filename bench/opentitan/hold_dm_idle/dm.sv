@@ -49,3 +49,11 @@ module request_history(
     request_path fifo(.ready, .write_gray, .read_state, .valid, .next_read);
     always @(posedge step) read_state <= next_read;
 endmodule
+
+// Enumerate the transition, including validity before the reader edge.
+module reader_edge(input ready, input [8:0] read_state, output [19:0] vector);
+    wire valid;
+    wire [8:0] next_read;
+    request_path fifo(.ready, .write_gray(3'd0), .read_state, .valid, .next_read);
+    assign vector = {ready, read_state, valid, next_read};
+endmodule

@@ -97,3 +97,27 @@ finds a trace where the word changes.
 
 These are digital one-edge results at the DMI boundary. They describe
 neither a constant word nor a protocol guarantee during active traffic.
+
+## Reader startup without DM reset
+
+With the writer held at zero, [the reader projection](settling.csv)
+counts all 512 initial reader words for each constant ready value. Each
+word packs the binary read pointer in bits 2:0, the first sampled Gray
+pointer in 5:3 and the second in 8:6. Yosys enumerates 1,024 transitions
+of the extracted cone. The checker requires one successor per input and
+checks that zero is absorbing for both ready values. Valid samples count
+pre-edge highs. A value of -1 marks a nonzero cycle.
+
+* Reader reset gives the all-zero word immediately. Readiness can vary.
+* Without reader reset the synchronizer clears after two reader edges.
+  Seven further edges with ready high suffice to reach zero. The
+  [bounded proof](settling.ys) leaves ready free on the first two edges.
+  With ready always high, 64 starts require all nine edges.
+* With ready always low, 448 starts never reach zero. A nonzero binary
+  pointer can hold valid high forever even after both stages clear.
+
+The same stale first stage (word 8) yields eight valid samples before
+settling in `drain.vcd` and one transient valid sample with no transfer
+in `stall.vcd`. These starts need not be reachable during chip boot.
+Draining the reader does not undo previous DMCONTROL updates. The
+no-request proof above still requires reader initialization.

@@ -22,6 +22,15 @@ def samples(path, name):
 
 
 class DMTest(unittest.TestCase):
+    def test_reader_settling_requires_complete_transition_graph(self):
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            dm_idle.settle_reader({"0" * 20})
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            dm_idle.settle_reader({"0" * 20, "0" * 19 + "1"})
+
+        with self.assertRaisesRegex(ValueError, "reset state"):
+            dm_idle.settle_reader({f"{i:010b}{1:010b}" for i in range(1024)})
+
     @unittest.skipUnless(dm_idle.FILELIST.exists() and shutil.which("yosys"), "requires Earlgrey and Slang")
     def test_top(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -37,6 +46,16 @@ class DMTest(unittest.TestCase):
             self.assertEqual((out / "request.log").read_text().count("no model found: SUCCESS!"), 1)
             self.assertEqual(samples(out / "stale_read.vcd", "valid"), [1])
             self.assertEqual(samples(out / "stale_write.vcd", "valid"), [0, 0, 1])
+            self.assertEqual((out / "settling.csv").read_bytes(), (dm_idle.HERE / "settling.csv").read_bytes())
+            self.assertEqual((out / "settling.log").read_text().count("no model found: SUCCESS!"), 3)
+            for kind, valid, state in (
+                ("drain", [0] + [1] * 8 + [0], [8, 64, 1, 2, 3, 4, 5, 6, 7, 0]),
+                ("stall", [0, 1, 0], [8, 64, 0]),
+            ):
+                trace = out / f"{kind}.vcd"
+                self.assertEqual(samples(trace, "read_state")[-len(state):], state)
+                self.assertEqual(samples(trace, "valid"), valid)
+                self.assertEqual(samples(trace, "ready"), [int(kind == "drain")] * len(state))
             self.assertEqual((out / "lane.log").read_text().count("no model found: SUCCESS!"), 5)
             self.assertEqual((out / "lane.csv").read_bytes(), (dm_idle.HERE / "lane.csv").read_bytes())
             for kind, prior, payload, after in (

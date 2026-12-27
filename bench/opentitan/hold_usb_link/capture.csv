@@ -1,0 +1,5 @@
+source,dest,source_bits,dest_bits,scenario,scope,result,trace
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,13:11,arbitrary_vbus,steps_1_8,no_late_capture,
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,13:11,five_high_samples,steps_1_13,no_late_capture,
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,13:11,six_high_samples,step_11,late_changed_capture,capture.json
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,13:11,coincident,step_9,late_old_sample,coincident.json

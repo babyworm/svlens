@@ -49,6 +49,40 @@ zero when low. Each stage samples every passing local clock edge when
 out of reset. The connectivity check does not establish that the SoC
 clock gates pass any particular edge or that the word arrives coherently.
 
+## Local capture windows
+
+The [capture labels](capture.csv) ask a separate temporal question for
+the three link bits. After the first passed system tick, a later one is
+`late_capture` if the link state changed since the last such tick,
+including a simultaneous USB transition. The monitor remembers a
+change even if the source returns to its old value. `changed_capture`
+checks whether the value entering stage 1 differs from its previous
+sample. With coincident edges both FFs sample pre-edge values.
+
+Each run starts at the checked zero loads with no further reset. The
+system and USB clocks can stutter independently. The ingress conditions
+above hold. These are local clock events. Clock-gate scheduling, clock
+ratios, analog effects and reachability from a whole-chip boot are
+outside this test. The observed transition changes a single bit. It
+demonstrates a digital hold-window violation in this cut and gives no
+evidence of multibit tearing, metastability or a chip defect.
+
+* With both ticks and VBUS arbitrary, SAT excludes a late capture in
+  steps 1 through 8 and a changed sample in steps 1 through 9.
+* In the two pulse cases USB ticks at steps 1 through 10, the system at
+  9, 11 and 12. Step 13 observes the last update. VBUS is low except at
+  steps 2 through 6 or 2 through 7. Five high samples leave both stages
+  and the source zero through step 13. Six force a late, changed capture
+  at step 11. The source becomes 001 on step 10. The new sample reaches
+  stage 2 on step 12.
+* With VBUS high and continuous USB ticks, system ticks 1 and 9 show
+  a late capture at step 9. Stage 1 still samples 000 on that edge.
+
+The runner writes WaveJSON and VCD witnesses as `capture` and
+`coincident`. The Yosys VCD places step 1 at timestamp 0, followed by
+timestamps 2, 3 and so on. A register update first appears at the
+next pre-edge observation.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan
@@ -61,7 +95,7 @@ python3 -B -m unittest discover -s bench/opentitan/hold_usb_link
 ```
 
 The output includes `usb_link.csv`, the prerequisite proofs under
-`ingress/`, the extracted circuit, and seven local SAT proofs. Replay
+`ingress/`, the extracted circuit, and twelve local SAT proofs. Replay
 `yosys -s prove.ys` in the output directory. The `power` and `disconnect`
 WaveJSON traces start from the checked reset values. The `write`,
 `clear` and `link_reset` controls exercise individual interfaces at one

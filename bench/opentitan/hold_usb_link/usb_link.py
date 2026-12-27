@@ -130,11 +130,25 @@ def prove(out, dut):
     run = "sat -set-init-zero -set-def-inputs -set reg_we 0 -set link_reset_o 0"
     power = run + " -set cio_sense_i 1 -set usb_tick 1"
     disconnect = run + " -set cio_sense_i 0 -set sys_tick 1"
+    # Symbolic time 1 is the first pre-edge observation. USB ticks
+    # through step 10. Steps 11 and 12 only advance the status pipeline.
+    schedule = (run + " -set usb_tick 1 -set sys_tick 0 -set cio_sense_i 0"
+                + "".join(f" -set-at {i} usb_tick 0" for i in (11, 12, 13))
+                + "".join(f" -set-at {i} sys_tick 1" for i in (9, 11, 12)))
+
+    def pulse(length):
+        return schedule + "".join(f" -set-at {i} cio_sense_i 1" for i in range(2, length + 2))
+
+    collision = (power + " -set sys_tick 0 -set-at 1 sys_tick 1 -set-at 9 sys_tick 1")
     controls = {
         "write": one + " -set address_q 0 -set reg_we 1 -set clear 0 -set address_d 127",
         "clear": one + " -set address_q 127 -set reg_we 0 -set clear 1 -set address_d 0",
         "link_reset": one + " -set quiet 1 -set link_reset_o 1 -set quiet_d 0",
         "power": power + " -seq 10 -set-at 9 link_q 0 -set-at 10 link_q 1",
+        "capture": (pulse(6) + " -seq 13 -set-at 11 changed_capture 1 -set-at 11 late_capture 1"
+                    " -set-at 12 status1_q 1 -set-at 12 status2_q 0 -set-at 13 status2_q 1"),
+        "coincident": (collision + " -seq 10 -set-at 9 late_capture 1 -set-at 9 changed_capture 0"
+                       " -set-at 10 link_q 1 -set-at 10 status1_q 0 -set-at 10 status2_q 0"),
         "disconnect": disconnect + " -seq 4 -set-at 3 sync2_q 16 -set-at 4 delay_q 16",
     }
     commands = [
@@ -144,16 +158,25 @@ def prove(out, dut):
         one + " -prove exact 1 -verify",
         one + " -set quiet 1 -set link_reset_o 0 -prove quiet_d 1 -prove pulse 0 -verify",
         one + " -set detached 1 -set reg_we 0 -set cio_sense_i 0 -prove detached_d 1 -verify",
+        # Both clocks and VBUS are free in the two earliest-capture bounds.
+        run + " -seq 8 -prove late_capture 0 -verify",
+        run + " -seq 9 -prove link_q 0 -prove changed_capture 0 -verify",
+        pulse(5) + " -seq 13 -prove link_q 0 -prove status1_q 0 -prove status2_q 0 -prove late_capture 0 -verify",
+        pulse(6) + " -seq 11 -prove-skip 10 -prove late_capture 1 -prove changed_capture 1 -verify",
+        pulse(6) + " -seq 13 -prove-skip 12 -prove status2_q 1 -verify",
         power + " -seq 9 -prove link_q 0 -verify",
         power + " -seq 10 -prove-skip 9 -prove link_q 1 -verify",
         disconnect + " -seq 4 -prove-skip 3 -prove disconnect_seen 1 -verify",
     ]
     for tag, test in controls.items():
         (out / f"{tag}.json").unlink(missing_ok=True)
+        if tag in ("capture", "coincident"):
+            (out / f"{tag}.vcd").unlink(missing_ok=True)
+            test += f" -dump_vcd {tag}.vcd"
         commands.append(test + f" -show-inputs -show-outputs -dump_json {tag}.json")
     yosys(out, "prove", "\n".join(commands) + "\n")
     report = (out / "prove.log").read_text()
-    require(report.count("SAT proof finished - no model found: SUCCESS!") == 7
+    require(report.count("SAT proof finished - no model found: SUCCESS!") == 12
             and report.count("SAT solving finished - model found:") == len(controls), "Incomplete USB proofs")
 
 
@@ -173,6 +196,7 @@ def generate(out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "usb_link.csv").unlink(missing_ok=True)
     (out / "status.csv").unlink(missing_ok=True)
+    (out / "capture.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():
@@ -193,6 +217,16 @@ def generate(out):
     prove(out, dut)
     write_status(out)
     prefix = TOP + "." + ROOT
+    with (out / "capture.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["source", "dest", "source_bits", "dest_bits", "scenario", "scope", "result", "trace"])
+        for mode, scope, label, trace in (
+            ("arbitrary_vbus", "steps_1_8", "no_late_capture", ""),
+            ("five_high_samples", "steps_1_13", "no_late_capture", ""),
+            ("six_high_samples", "step_11", "late_changed_capture", "capture.json"),
+            ("coincident", "step_9", "late_old_sample", "coincident.json"),
+        ):
+            writer.writerow([prefix + BANKS["link"][0], prefix + STATUS, "2:0", "13:11", mode, scope, label, trace])
     with (out / "usb_link.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["source", "dest", "bits", "mode", "result"])

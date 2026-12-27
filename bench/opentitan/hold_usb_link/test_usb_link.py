@@ -62,6 +62,24 @@ class UsbLinkTest(unittest.TestCase):
             self.assertEqual((reset["quiet"], reset["quiet_d"], reset["link_reset_o"]), ([1], [0], [1]))
             link = witness("power")["link_q"]
             self.assertEqual((link[0], link[-1]), (0, 1))
+            self.assertEqual((out / "prove.log").read_text().count("SAT proof finished - no model found: SUCCESS!"), 12)
+            for tag in ("capture", "coincident"):
+                vcd = (out / f"{tag}.vcd").read_text()
+                for name in ("sys_tick", "usb_tick", "late_capture", "status1_q", "status2_q"):
+                    self.assertIn(name, vcd)
+            capture = witness("capture")
+            self.assertEqual(capture["cio_sense_i"], [0, 1, 0])
+            self.assertEqual(capture["changed_capture"], [0, 1, 0])
+            self.assertEqual(capture["late_capture"], [0, 1, 0])
+            for stage in ("link_q", "status1_q", "status2_q"):
+                self.assertEqual(capture[stage], [0, 1])
+            collision = witness("coincident")
+            self.assertEqual(collision["link_q"], [0, 1])
+            self.assertEqual(collision["status1_q"], [0])
+            self.assertEqual(collision["late_capture"], [0, 1, 0])
+            self.assertEqual(collision["changed_capture"], [0])
+            self.assertEqual((out / "capture.csv").read_bytes(), (usb_link.HERE / "capture.csv").read_bytes())
+
             seen = witness("disconnect")
             for word in ("sync2_q", "delay_q"):
                 self.assertEqual(seen[word][0], 0)

@@ -1562,7 +1562,7 @@ endmodule
                     self.assertIn("transfer.we", " ".join(check["assumptions"]))
                     self.assertIn("mask", check["reason"])
 
-    def test_reset_invariant_uses_the_selected_vector_bit_after_release(self):
+    def test_source_invariant_uses_the_selected_vector_bit_after_release(self):
         design = """
 module transfer(input logic a, b, reset, d, sample, input logic [1:0] mode,
                 input logic [15:0] addr, output logic [1:0] data_b);
@@ -1584,8 +1584,10 @@ endmodule
                 _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc)
                 row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
                 check = row["hold_check"]
-                self.assertEqual(check.get("reset_invariant", False), stable, row)
+                self.assertEqual(check.get("source_invariant", False), stable, row)
                 if stable:
+                    self.assertNotIn("reset_invariant", check)
+                    self.assertIn("transfer.reset", " ".join(check["assumptions"]))
                     self.assertIn("mode[1] to 0", " ".join(check["assumptions"]))
 
     def test_source_retention_under_a_selected_controller_state(self):

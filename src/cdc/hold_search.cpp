@@ -91,6 +91,20 @@ public:
         }
     }
 
+    const HoldQuery::DeclaredReset* declaredReset(Bit reset) const {
+        if (contains(query_.payload, reset & ~Bit(1)) || contains(query_.capture, reset & ~Bit(1)))
+            return {};
+        const HoldQuery::DeclaredReset* declaration = nullptr;
+        for (const auto& r : query_.declared_resets) {
+            if ((r.bit >> 1) != (reset >> 1))
+                continue;
+            if (r.synchronous || (r.bit ^ Bit(!r.active_high)) != reset)
+                return {};
+            declaration = &r;
+        }
+        return declaration;
+    }
+
     std::optional<HoldCheck> sourceInvariant() {
         // The constructor removes conflicting assignments and both endpoints.
         // Only independent inputs and state bits can constrain the sender.
@@ -100,18 +114,29 @@ public:
         });
         if (query_.payload.empty())
             return {};
+        const HoldQuery::DeclaredReset* inactive = nullptr;
+        Held mode = case_nodes_;
         bool usedCases = false;
         std::unordered_map<Bit, std::optional<bool>> selects;
         for (Bit bit : query_.payload) {
             if (!isRegister(bit))
                 return {};
             const auto& clock = model_.clocking(bit);
-            if (clock.problem || !std::ranges::all_of(clock.controls, [](Bit ctrl) { return ctrl == BitGraph::False; }))
+            if (clock.problem)
                 return {};
+            for (Bit ctrl : clock.controls) {
+                if (ctrl == BitGraph::False)
+                    continue;
+                const auto* r = declaredReset(ctrl);
+                if (!r || (inactive && inactive != r) || case_nodes_.contains(ctrl >> 1))
+                    return {};
+                inactive = r;
+                mode.emplace(ctrl >> 1, bool(ctrl & 1));
+            }
             Bit d = model_.ungated(bit);
             if (d == bit)
                 continue;
-            if (case_nodes_.empty())
+            if (mode.empty())
                 return {};
             usedCases = true;
             // The same write enable can feed thousands of lanes. Cache
@@ -121,7 +146,7 @@ public:
                 const auto& n = g_.node(d);
                 auto [it, added] = selects.try_emplace(n.a);
                 if (added)
-                    it->second = constantOf(n.a, case_nodes_, {});
+                    it->second = constantOf(n.a, mode, {});
                 if (!it->second)
                     break;
                 d = (*it->second ? n.b : n.c) ^ (d & 1);
@@ -130,8 +155,7 @@ public:
                 continue;
             // For each present value the next bit must agree, even with
             // every other payload bit and all unspecified inputs unknown.
-            if (constantOf(d, case_nodes_, {{bit, false}}) != false ||
-                constantOf(d, case_nodes_, {{bit, true}}) != true)
+            if (constantOf(d, mode, {{bit, false}}) != false || constantOf(d, mode, {{bit, true}}) != true)
                 return {};
         }
         HoldCheck check;
@@ -142,6 +166,8 @@ public:
                        "Check mode entry, exit and receiver synchronization separately.";
         if (query_.capture.empty())
             check.reason += " The receiver could not be modeled.";
+        if (inactive)
+            check.assumptions.push_back("SGDC reset " + inactive->name + " stays inactive throughout the interval.");
         if (usedCases)
             recordCases(check);
         return check;
@@ -164,16 +190,7 @@ public:
         if (controls.size() != 1 || BitGraph::isConstant(controls[0]))
             return {};
         const Bit reset = controls[0];
-        if (contains(query_.payload, reset & ~Bit(1)) || contains(query_.capture, reset & ~Bit(1)))
-            return {};
-        const HoldQuery::DeclaredReset* declaration = nullptr;
-        for (const auto& r : query_.declared_resets) {
-            if ((r.bit >> 1) != (reset >> 1))
-                continue;
-            if (r.synchronous || (r.bit ^ Bit(!r.active_high)) != reset)
-                return {};
-            declaration = &r;
-        }
+        const auto* declaration = declaredReset(reset);
         if (!declaration)
             return {};
 

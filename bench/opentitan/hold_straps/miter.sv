@@ -28,3 +28,21 @@ module reset_check (
     route b (.root_rst(1'b1), .loads(high), .*);
     assign delta = low ^ high;
 endmodule
+
+// Re-evaluate both TAP reset routes after an actual selector update.
+module postreset_check (
+    input wire [4:0] state,
+    input wire sampled, hold, pad, root_rst, scan_rst,
+    input wire [3:0] dft, debug, scan,
+    input wire [1:0] q,
+    output wire rst_n, alias_error, strap, continuous,
+    output wire [1:0] updated,
+    output wire [25:0] loads, next_loads
+);
+    wire pin_n, sys_n;
+    resets select_reset (.*);
+    assign alias_error = |({rst_n, pin_n, sys_n} ^ {3{root_rst}});
+    strap_check selector (.changed(), .*);
+    route current (.pin_scan(scan), .*);
+    route next_state (.pin_scan(scan), .q(updated), .loads(next_loads), .*);
+endmodule

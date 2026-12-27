@@ -1,6 +1,6 @@
 # Earlgrey TAP straps and JTAG reset paths
 
-This optional Yosys SAT regression checks two distinct properties of
+This optional Yosys SAT regression checks three properties of
 OpenTitan `ed044fc9760bdf9fc075d0015ba1db07fa075355` at `top_earlgrey`.
 It discovers the receiving FFs from the elaborated design without reading
 a CDC report. The 26 receivers share one two-bit TAP selector and one
@@ -15,7 +15,7 @@ and Yosys with Slang. From the repository root run
 b=bench/opentitan/hold_straps
 python3 -B "$b/test_straps.py" -v
 python3 -B "$b/straps.py" --output build/strap-check
-(cd build/strap-check && yosys -Q -s strap.ys && yosys -Q -s reset.ys)
+(cd build/strap-check && yosys -Q -s strap.ys && yosys -Q -s reset.ys && yosys -Q -s postreset.ys)
 ```
 
 The generator verifies the reviewed files in `sources.sha256`. For a
@@ -54,6 +54,8 @@ The miter varies the final FF in `u_rstmgr_aon.u_aon_sys_io_div4` and
 compares all 26 asynchronous load pins. Its two copies share every other
 input and state. With the original scan connection, SAT proves equal
 loads for all scan codes without strap or reset assumptions.
+This `reset_blocked` check holds the TAP selector fixed. It leaves
+open the indirect path through the selector's own asynchronous reset.
 
 * In scan mode the reset manager selects `scan_rst_ni`. Both JTAG
   receivers also bypass their JTAG request in favor of `scan_rst_ni`.
@@ -65,6 +67,39 @@ remain Off. `split_rv.json` and `split_lc.json` each expose all 13 reset
 loads of the selected TAP. This models inconsistent selects. The digital
 proof cannot exclude glitches while select signals propagate or establish
 safe reset release, clock timing or data capture.
+
+## Both TAPs in reset
+
+`postreset.ys` follows the indirect path on the same 26 receivers.
+With scan Off (0101), SAT proves that the reset-manager output drives
+the selector reset, `u_pinmux_aon.rst_ni` and `u_sysrst_ctrl_aon.rst_ni`
+at the same level. These are aliases in this mode. Asserting that reset
+low establishes selector 00 (`FuncSel`) and drives all 26 active-low
+load pins low. If both sampling enables stay low from release onward,
+every selector edge preserves 00. Both TAPs then stay in reset, even
+if the reset-manager output changes again.
+
+For a separate SGDC experiment, use these conditions from the pinmux
+reset onward. The reset declaration identifies the initialization
+event. Neither the selector nor the reset-manager FF is tied off.
+
+```text
+reset -name u_pinmux_aon.rst_ni -value 0 -async
+set_case_analysis -name scanmode_i[0] -value 1
+set_case_analysis -name scanmode_i[1] -value 0
+set_case_analysis -name scanmode_i[2] -value 1
+set_case_analysis -name scanmode_i[3] -value 0
+set_case_analysis -name u_pinmux_aon.u_pinmux_strap_sampling.strap_en_i -value 0
+set_case_analysis -name u_pinmux_aon.u_pinmux_strap_sampling.dft_sampling_en -value 0
+```
+
+An idle window after sampling is insufficient. With an arbitrary prior
+selection, `warm_lc.json` and `warm_rv.json` release the selected TAP's
+13 loads. From 00, either boot sampling (`boot_lc.json`) or continuous
+DFT sampling (`dft_lc.json`) can select the lifecycle TAP in one step.
+`scan_bypass.json` releases all 26 loads with scan On. These witnesses
+use local state and input cuts. They do not establish which strap
+settings the full boot sequence reaches.
 
 The pinned top uses `pinmux_pkg::DefaultTargetCfg`. Both straps and
 the JTAG pins use pad index zero. A chip wrapper can assign distinct

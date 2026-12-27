@@ -98,7 +98,12 @@ def extract(top):
             clock, reset_pin, load = names[name]
             endpoints.append((name, clock, reset_pin))
             loads.append(load)
-    return {"sampling": sampling, "route": cut(inputs, {"loads": loads})}, endpoints
+    # The reset manager can clear the selector itself. Keep that path
+    # separate from the two-copy miter, which holds the selector fixed.
+    resets = cut({k: inputs[k] for k in ("root_rst", "scan", "scan_rst")},
+                 {"rst_n": sample["ALOAD"], "pin_n": bits("u_pinmux_aon.rst_ni"),
+                  "sys_n": bits("u_sysrst_ctrl_aon.rst_ni")})
+    return {"sampling": sampling, "route": cut(inputs, {"loads": loads}), "resets": resets}, endpoints
 
 
 def check(top, out):
@@ -107,6 +112,8 @@ def check(top, out):
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
     sat = "sat -set-def-inputs"
     show = "-show-inputs -show-outputs -dump_json"
+    functional = "-set scan 5 -set root_rst 1"
+    idle = "-set strap 0 -set continuous 0"
     checks = {
         "strap": [
             "-set strap 0 -set continuous 0 -set rst_n 1 -verify -prove changed 0",
@@ -119,6 +126,17 @@ def check(top, out):
             "-set split 0 -verify -prove delta 0",
             f"-set split 1 -set scan 5 -set q 2 -set delta 8191 {show} split_rv.json",
             f"-set split 1 -set scan 5 -set q 1 -set debug 5 -set delta {8191 << 13} {show} split_lc.json",
+        ],
+        "postreset": [
+            "-set scan 5 -verify -prove alias_error 0",
+            "-set scan 5 -set root_rst 0 -verify -prove updated 0 -prove next_loads 0",
+            (f"-set scan 5 -set q 0 {idle} "
+             "-verify -prove updated 0 -prove loads 0 -prove next_loads 0"),
+            f"{functional} {idle} -set q 2 -set debug 10 -set dft 5 -set pad 1 {show} warm_rv.json",
+            f"{functional} {idle} -set q 1 -set debug 5 -set dft 5 -set pad 1 {show} warm_lc.json",
+            f"{functional} -set q 0 -set debug 5 -set dft 5 -set pad 1 -set strap 1 {show} boot_lc.json",
+            f"{functional} -set q 0 -set debug 5 -set pad 1 -set strap 0 -set continuous 1 {show} dft_lc.json",
+            f"-set scan 10 -set scan_rst 1 -set q 0 {idle} -set debug 5 -set dft 5 {show} scan_bypass.json",
         ],
     }
     for kind, rules in checks.items():

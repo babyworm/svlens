@@ -41,6 +41,17 @@ class StrapProof(unittest.TestCase):
             for name, q, mask in (("rv", 2, 8191), ("lc", 1, 8191 << 13)):
                 w = read_witness(out / f"split_{name}.json")
                 self.assertEqual((w["scan"], w["pin_scan"], w["q"], w["delta"]), (5, 10, q, mask))
+                w = read_witness(out / f"warm_{name}.json")
+                self.assertEqual((w["scan"], w["rst_n"], w["strap"], w["continuous"]), (5, 1, 0, 0))
+                self.assertEqual((w["q"], w["updated"], w["loads"], w["next_loads"]), (q, q, mask, mask))
+            for name, enables in (("boot", (1, 0)), ("dft", (0, 1))):
+                w = read_witness(out / f"{name}_lc.json")
+                self.assertEqual((w["strap"], w["continuous"]), enables)
+                self.assertEqual((w["scan"], w["rst_n"], w["q"], w["updated"]), (5, 1, 0, 1))
+                self.assertEqual((w["loads"], w["next_loads"]), (0, 8191 << 13))
+            w = read_witness(out / "scan_bypass.json")
+            self.assertEqual((w["scan"], w["q"], w["loads"]), (10, 0, (1 << 26) - 1))
+            self.assertEqual((out / "postreset.log").read_text().count("no model found: SUCCESS!"), 3)
 
 
 if __name__ == "__main__":

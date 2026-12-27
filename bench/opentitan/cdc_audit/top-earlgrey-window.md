@@ -154,6 +154,7 @@ for tag in low window high; do
     python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/$tag/cdc_report.json" \
         --default-window "$out/normal/cdc_report.json"
 done
+python3 -B "$b/hold_lanes.py" "$out/settled/cdc_report.json" --csv "$out/lanes.csv"
 for tag in settled inferred window; do
     python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
         "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
@@ -204,6 +205,18 @@ It requires agreement on the result, rule and severity of each directed
 pair across budgets and checks the 46 references in both reports.
 The independent post-reset regression checks 526 results and separately
 scores 108 free-start USB sensitivity pairs, including 36 negative cases.
+
+## Bit identities on open transfers
+
+The [lane comparison](../hold_lanes.py) uses the settled profile. Six
+open checks have 131 independently identified copy paths. The [CPU
+dump](../hold_crash_idle/lanes.csv) accounts for 127. Slot 2 bit 0
+is a constant and must not be attributed to a sender. Three [link
+state bits](../hold_usb_link/status.csv) enter status lanes 11 to 13.
+The [DM request](../hold_dm_idle/README.md) contributes the single
+`.ndmreset` field. Missing rows and extra or duplicated lanes fail
+the comparison. This measures data-arm mapping on these six pairs.
+Neither a missing arm nor a correct match establishes payload hold.
 
 ## Remove one operating condition
 

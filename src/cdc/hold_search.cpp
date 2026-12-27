@@ -727,8 +727,39 @@ public:
             std::ranges::any_of(transfer.capture, [&](Bit x) { return controlMayRead(x); }))
             return {};
         Bdd bdd(effort_, MaxMaskNodes);
-        if (!blocked(transfer, bdd, false, &fixed))
+        if (!blocked(transfer, bdd, false, &fixed)) {
+            // A completed pipeline can close the receiver's data path
+            // without a case assignment on the pipeline output itself.
+            if (query_.declared_resets.empty())
+                return {};
+            auto guard = query_;
+            guard.capture.insert(guard.capture.end(), query_.payload.begin(), query_.payload.end());
+            std::unordered_set<Bit> tried;
+            for (const auto& group : inputs_.groups) {
+                for (Bit x : group.leaves) {
+                    if (!isRegister(x) || fixed.contains(x) || contains(guard.capture, x) || !tried.insert(x).second)
+                        continue;
+                    guard.payload = {x};
+                    guard.effort = effort_.left;
+                    Search stage(model_, guard, inputs_);
+                    auto settled = stage.settledInvariant();
+                    effort_.left = stage.effort_.left;
+                    if (!settled)
+                        continue;
+                    fixed.emplace(x, true);
+                    const bool closed = blocked(transfer, bdd, false, &fixed);
+                    fixed.erase(x);
+                    if (!closed)
+                        continue;
+                    settled->settled_invariant = false;
+                    settled->mode_masked = true;
+                    settled->reason += " This level blocks the sender at the receiver.";
+                    recordCases(*settled);
+                    return settled;
+                }
+            }
             return {};
+        }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
         check.mode_masked = true;

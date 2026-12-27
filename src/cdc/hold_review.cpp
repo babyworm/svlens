@@ -521,6 +521,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     if (auto check = sourceInvariant(model, query, logic.inputs))
                         return HoldResult{.check = std::move(*check)};
                 }
+                if (answer.check.status == HoldCheck::Status::Proven && !answer.caveat.empty() &&
+                    !query.case_assumptions.empty() && !answer.no_condition && !answer.direct_copy) {
+                    if (auto check = receiverInvariant(model, query, logic.inputs); check && check->mode_masked)
+                        return HoldResult{.check = std::move(*check)};
+                }
                 // An unconditional copy of a single lane can still
                 // have a word-level invariant under the operating mode.
                 const bool directLane = answer.no_condition && !answer.direct_copy && query.payload.size() > 1;

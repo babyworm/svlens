@@ -2083,6 +2083,35 @@ endmodule
                 self.assertNotIn("reset_invariant", payload["hold_check"])
                 self.assertTrue(payload["hold_check"].get("source_invariant"), payload)
 
+    def test_settled_gate_excludes_a_live_source_only_after_two_edges(self):
+        design = """
+module transfer(input logic a, b, c, rst_n, write, d, run, we, local_data, bypass, output logic data_b);
+    logic data_a, cfg, first, second, enable, active;
+    always_ff @(posedge a) data_a <= data_a && d;
+    always_ff @(posedge b or negedge rst_n)
+        if (!rst_n) cfg <= 1;
+        else if (write) cfg <= d;
+    always_ff @(posedge c or negedge rst_n)
+        if (!rst_n) {active,enable,second,first} <= 0;
+        else {active,enable,second,first} <= {enable,run,first,cfg};
+    always_ff @(posedge b) if (we) data_b <= (!second || BYPASS) ? data_a : local_data;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        base += "set_case_analysis -name write -value 0\n"
+        for observation, bypass, expected in (("active", "0", True), ("enable", "0", False), ("active", "bypass", False)):
+            with self.subTest(observation=observation, bypass=bypass), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("BYPASS", bypass))
+                mode = base + f"set_case_analysis -name {observation} -value 1\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("mode_masked", False), expected, row)
+                if expected:
+                    self.assertIn("active", " ".join(check["assumptions"]))
+                    self.assertEqual(row["category"], "VIOLATION")
+
     def test_mode_mask_is_distinct_from_a_constant_receiver(self):
         design = """
 module transfer(input logic a, b, d, s, we, local_data, bypass, output logic data_b);

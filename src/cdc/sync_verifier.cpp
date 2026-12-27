@@ -741,9 +741,12 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             }
             const auto* ff = it->second;
             const auto* reset = clock_db_->declaredReset(*ff);
-            if (reset && reset->path == source) {
-                allProtected = false;
-                continue;
+            if (reset) {
+                const auto root = resetRoot(ff->async_guard, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+                if (reset->path == source || (root && root->path == source)) {
+                    allProtected = false;
+                    continue;
+                }
             }
             if (protectedInputs.contains(ff)) {
                 // Other listeners may split a whole-port capture into subranges.
@@ -1388,7 +1391,9 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     // Phase 5b: Recognize async-FIFO structures (annotation only). Needs
     // reset_predecessors_ for gray proof, so it runs before the clear.
     detectAsyncFifoStructures();
-    reset_predecessors_.clear();
+    // SGDC port review also needs the physical driver of a local reset.
+    if (!extended_checks_ || !clock_db_ || clock_db_->sgdc_reset_pins.empty())
+        reset_predecessors_.clear();
     detectHandshakePattern();
     detectPulseSyncPattern();
 

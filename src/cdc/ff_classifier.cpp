@@ -4614,12 +4614,22 @@ std::unordered_map<std::string, FFClassifier::ResetUse> FFClassifier::bindSgdcRe
         const auto pin = clock_db_.sgdc_reset_pins.find(guard.path);
         if (pin == clock_db_.sgdc_reset_pins.end())
             continue;
-        auto& use = uses[pin->second.path];
-        if (guard.high != pin->second.high) {
-            use.polarity_conflict = true;
+        const bool conflict = guard.high != pin->second.high;
+        const auto record = [&](const std::string& name) {
+            auto& use = uses[name];
+            if (conflict)
+                use.polarity_conflict = true;
+            else
+                ++use.matches;
+        };
+        record(pin->second.path);
+        // A sibling of an alias must not count as a use of that alias.
+        const auto& parents = clock_db_.sgdc_reset_parent;
+        for (auto it = parents.find(guard.path); it != parents.end(); it = parents.find(it->second))
+            if (clock_db_.sgdc_resets.contains(it->first) && !clock_db_.sgdc_reset_sync.at(it->first))
+                record(it->first);
+        if (conflict)
             continue;
-        }
-        ++use.matches;
         if (!ff->reset) {
             auto reset = std::make_unique<ResetSignal>();
             reset->hier_path = reset->declared_path = guard.path;

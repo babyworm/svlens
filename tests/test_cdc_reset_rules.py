@@ -375,7 +375,9 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
                     + ff("r", "e", "pin", "clk_b", high))
             with self.subTest(high=high):
                 rules = ASYNC + f"reset -name pin -value {int(high)} -async\n"
-                rows = self.findings("Reset_release", body, sgdc=rules)
+                report = self.run_case(body, sgdc=rules)
+                self.assertFalse([r for r in report if r["rule"] == "Port_unsync"])
+                rows = [r for r in report if r["rule"] == "Reset_release"]
                 self.assertCountEqual([(r["category"], r["path"]) for r in rows],
                                       [("VIOLATION", ["top.q"]), ("VIOLATION", ["top.r"])])
                 source = "top.pin" if high else "top.rst_a_n"
@@ -389,7 +391,7 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
         for rules in (RESET + alias, alias + RESET):
             with self.subTest(rules=rules):
                 rows = self.run_case(body, sgdc=rules + model)
-                self.assertFalse([r for r in rows if r["rule"] == "Setup_constraint"])
+                self.assertFalse([r for r in rows if r["rule"] in ("Setup_constraint", "Setup_port")])
                 self.assertCountEqual([(r["category"], r["path"]) for r in rows if r["rule"] == "Reset_release"],
                                       [("INFO", ["top.q"]), ("VIOLATION", ["top.r"]), ("VIOLATION", ["top.other"])])
 

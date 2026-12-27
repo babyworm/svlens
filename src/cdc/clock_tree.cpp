@@ -2017,13 +2017,19 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             follow(clock_db_.reset_selected_aliases, false, true);
         }
         if (!upstream.empty()) {
-            for (auto& [_, pin] : clock_db_.sgdc_reset_pins) {
+            for (auto& [path, pin] : clock_db_.sgdc_reset_pins) {
                 auto root = upstream.find(pin.path);
-                for (size_t hops = 0; root != upstream.end() && hops < upstream.size(); ++hops) {
-                    const auto parent = upstream.find(root->second);
-                    if (parent == upstream.end())
+                if (root == upstream.end())
+                    continue;
+                const auto& parent = pin.path == path ? root->second : pin.path;
+                for (size_t hops = 0; hops < upstream.size(); ++hops) {
+                    const auto next = upstream.find(root->second);
+                    if (next == upstream.end()) {
+                        clock_db_.sgdc_reset_parent.emplace(path, parent);
                         pin.path = root->second;
-                    root = parent;
+                        break;
+                    }
+                    root = next;
                 }
             }
         }

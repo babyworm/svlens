@@ -692,6 +692,8 @@ struct ClockDatabase {
     std::unordered_map<std::string, bool> sgdc_resets;
     std::unordered_map<std::string, bool> sgdc_reset_sync;
     std::unordered_map<std::string, SignalLevel> sgdc_reset_pins;
+    // Only overlapping declarations need a path back to each local assumption.
+    std::unordered_map<std::string, std::string> sgdc_reset_parent;
     std::map<std::string, bool> sgdc_case_analysis;
     std::vector<std::string> sgdc_quasi_statics;
     const SignalLevel* declaredReset(const FFNode& ff) const {

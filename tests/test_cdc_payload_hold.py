@@ -1565,6 +1565,40 @@ endmodule
                     self.assertIn("transfer.we", " ".join(check["assumptions"]))
                     self.assertIn("mask", check["reason"])
 
+    def test_shared_source_excludes_its_mode_register_as_reader(self):
+        design = """
+module transfer(input logic a, b, c, rst_n, sample, input logic [7:0] data,
+                output logic [7:0] x,y, output logic [1:0] mode);
+    logic [7:0] sender;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) sender <= 0;
+        else if (mode[1]) sender <= data;
+    always_ff @(posedge b) if (sample) x <= sender;
+    always_ff @(posedge c) if (sample) y <= sender;
+    always_ff @(posedge b) if (sample) mode <= sender[1:0];
+endmodule
+"""
+        mode = """
+current_design transfer
+clock -name a -domain A
+clock -name b -domain B
+clock -name c -domain C
+reset -name rst_n -value 0 -async
+set_case_analysis -name mode[1] -value 0
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            for args, status in ((("--hold-depth", "1"), "unproven"), ((), "conditional")):
+                _, rows = self.crossings("transfer", *args, rtl=[path], sgdc=mode)
+                checks = {r["dest"]: r["hold_check"] for r in rows if r["source"] == "transfer.sender"}
+                self.assertTrue(checks["transfer.x"]["source_invariant"])
+                self.assertEqual(checks["transfer.x"], checks["transfer.y"])
+                # The third reader supplies the write mode. Its own value
+                # cannot be an independent assumption for this transfer.
+                self.assertEqual(checks["transfer.mode"]["status"], status)
+                self.assertNotIn("source_invariant", checks["transfer.mode"])
+
     def test_source_invariant_uses_the_selected_vector_bit_after_release(self):
         design = """
 module transfer(input logic a, b, reset, d, sample, input logic [1:0] mode,

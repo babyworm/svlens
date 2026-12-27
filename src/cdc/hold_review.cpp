@@ -201,6 +201,26 @@ struct Logic {
     std::vector<HoldQuery::CaseAssumption> case_assumptions{};
     HoldInputs inputs{};
 
+    // Only the arbitrary-state sender proof is independent of the reader.
+    // All SGDC bindings live as long as this bit model. A receiver sharing
+    // a binding loses that assumption in Search, so it must be rechecked.
+    std::unordered_set<uint32_t> bound_nodes{};
+    std::unordered_map<const FFNode*, std::pair<size_t, HoldCheck>> retained{};
+
+    std::optional<HoldCheck> checkSource(const FFNode& source, const HoldQuery& query, HoldCheck& failure) {
+        const bool reusable = !query.capture.empty() &&
+                              std::ranges::none_of(query.capture, [&](Bit x) { return bound_nodes.contains(x >> 1); });
+        if (reusable) {
+            const auto it = retained.find(&source);
+            if (it != retained.end() && it->second.first == query.effort)
+                return it->second.second;
+        }
+        auto check = sourceInvariant(*model, query, inputs, &failure);
+        if (reusable && check && check->source_invariant && retained.size() < 256)
+            retained.insert_or_assign(&source, std::pair{query.effort, *check});
+        return check;
+    }
+
     // `models` counts those that the questions of one kind had made.
     template <typename Question> auto ask(int& models, const Question& question) {
         while (true) {
@@ -220,10 +240,16 @@ struct Logic {
                     case_assumptions.clear();
                     is_reset = resetPins(*model, compilation, clock_db, &declared_resets, &case_assumptions,
                                          &scalar_levels);
+                    for (const auto& r : declared_resets)
+                        bound_nodes.insert(r.bit >> 1);
+                    for (const auto& c : case_assumptions)
+                        bound_nodes.insert(c.bit >> 1);
                 }
                 return question(*model);
             } catch (const std::exception&) { // too large, or a defect here, which must not cost the whole report
                 model.reset();
+                retained.clear();
+                bound_nodes.clear();
                 inputs = {};
                 declared_resets.clear();
                 case_assumptions.clear();
@@ -575,7 +601,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && (!answer.no_condition || directLane)) {
                     answer.word_probe = directLane && query.capture.size() == 1;
-                    auto check = sourceInvariant(model, query, logic.inputs, &answer.check);
+                    auto check = logic.checkSource(source, query, answer.check);
                     // A reachable counterexample takes priority over a receiver invariant.
                     if (!check && !answer.direct_copy && !directLane &&
                         (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))

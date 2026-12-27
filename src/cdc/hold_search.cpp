@@ -2911,6 +2911,13 @@ private:
         if (isInput(leaf)) {
             if (const auto it = running_.find(leaf); it != running_.end())
                 return Fn(it->second);
+            if (query_.schedule) {
+                // Clock levels are correlated across samples. The edge
+                // schedule constrains ticks only, not duty cycles.
+                const auto& pin = g_.leafOf(leaf);
+                if (isClock(leaf) || query_.is_clock(*pin.symbol, pin.bit))
+                    throw GiveUp{"A clock is sampled as a data or control input."};
+            }
             if (selects_.contains(leaf))
                 return variable({Kind::State, leaf});
             const Variable v{isClock(leaf) ? Kind::Unknown : Kind::Input, leaf, 0, after};

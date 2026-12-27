@@ -95,6 +95,23 @@ class PayloadHold(unittest.TestCase):
                 else:
                     self.assertNotIn("trace", p)
 
+    def test_periodic_rejects_clock_as_enable(self):
+        # C and B run at the same period. Sampling C at B edges cannot
+        # produce the 0,0,0,1 pattern of a freely chosen ready signal.
+        for name in ("ready", "clk_c"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                rtl = Path(tmp, "staged.sv")
+                rtl.write_text((HOLD.parents[2] / "bench/data_hold/staged.sv").read_text().replace("ready", name))
+                clocks = ("current_design staged\nclock -name clk_a -period 10 -domain A\n"
+                          "clock -name clk_b -period 2 -domain B\n"
+                          f"clock -name {name} -period 2 -domain C\n")
+                _, (row,) = self.payload("staged", "-G", "Early=1", "--data-hold-periodic", sgdc=clocks, rtl=[rtl])
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "violated")
+                self.assertEqual(hold["periodic"]["status"], "unproven")
+                self.assertIn("clock", hold["periodic"]["reason"])
+                self.assertNotIn("trace", hold["periodic"])
+
     def test_periodic_sdc_ratios(self):
         for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
                                  (1.0000001, "unsupported")]:

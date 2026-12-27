@@ -606,6 +606,15 @@ has the path of that port: `top.bus.tx.valid`.
   at every edge of its clock or has a path that names several flops. A search
   that stops before it can tell such a load leaves the key as `unproven`. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
+  * Optional `copy_lanes` gives partial structural evidence for an
+    unresolved check with at most 256 bits at each endpoint. Append
+    `source_select` and `dest_select` to the reported endpoints.
+    An empty selector denotes a scalar. `guarded` means the normal
+    data arm is paired with destination feedback in a mux. Otherwise
+    the normal input copies the source directly. This field ignores
+    clock gating and describes operation with asynchronous reset
+    inactive. It does not establish an enabled capture, payload
+    stability or the absence of paths on any unlisted bits.
   * `async_control_cut: true` -- the sender reaches a compound asynchronous
     control. With all other FF outputs fixed, cutting that control removes
     every route from the sender into the receiver update logic. The sender

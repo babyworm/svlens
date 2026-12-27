@@ -567,6 +567,11 @@ struct HoldCheck {
         std::vector<std::string> assumptions, trace;
     };
     std::shared_ptr<const FanoutCheck> fanout_check;
+    struct CopyLane {
+        std::string source_select, dest_select;
+        bool guarded;
+    };
+    std::vector<CopyLane> copy_lanes;        // structural data arms, independent of temporal proof
     std::vector<std::string> invariant_bits; // sender subset when other lanes may change
     bool async_control_cut = false;          // no independent D or clock route at fixed FF outputs
     bool mode_masked = false;        // an independent SGDC selection blocks the sender's data

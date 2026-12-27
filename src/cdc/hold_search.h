@@ -102,6 +102,9 @@ struct HoldInputs {
 /// Throws BitGraph::TooLarge when the design outgrows the model.
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
+/// Identify direct and feedback-mux data arms. This is a partial diagnostic.
+std::vector<HoldCheck::CopyLane> captureCopies(BitModel& model, const HoldQuery& query);
+
 /// Check arbitrary-state source retention independently of the receiver.
 std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs,
                                          HoldCheck* failure = nullptr);

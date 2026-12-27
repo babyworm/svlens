@@ -358,6 +358,36 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload review: identify copied lanes through reset and feedback", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, rn, en, input logic [5:0] x);
+            logic [0:5] source;
+            logic [6:0] dest;
+            always_ff @(posedge a) source <= x;
+            always_ff @(posedge b or negedge rn)
+                if (!rn) dest <= 7'b0000010;
+                else if (en) dest <= {source[5], source[0], 1'b0, ~source[3],
+                                      source[1] ^ source[2], source[4], source[0]};
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldQuery query;
+    query.payload = model.value(design["source"]);
+    query.capture = model.value(design["dest"]);
+    const auto lanes = captureCopies(model, query);
+    REQUIRE(lanes.size() == 4);
+    for (const auto& lane : lanes)
+        CHECK(lane.guarded);
+    CHECK(lanes[0].source_select == "[0]");
+    CHECK(lanes[0].dest_select == "[0]");
+    CHECK(lanes[1].source_select == "[4]");
+    CHECK(lanes[1].dest_select == "[1]");
+    CHECK(lanes[2].source_select == "[0]");
+    CHECK(lanes[2].dest_select == "[5]");
+    CHECK(lanes[3].source_select == "[5]");
+    CHECK(lanes[3].dest_select == "[6]");
+}
+
 TEST_CASE("Payload hold: a persistent completion crosses before data is used", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, finish, next, bypass);

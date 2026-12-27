@@ -1744,6 +1744,19 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"settled_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
+            if (!hold.copy_lanes.empty()) {
+                out << ", \"copy_lanes\": [";
+                bool first = true;
+                for (const auto& lane : hold.copy_lanes) {
+                    if (!first)
+                        out << ", ";
+                    first = false;
+                    out << "{\"source_select\": \"" << jsonEscape(lane.source_select) << "\", \"dest_select\": \""
+                        << jsonEscape(lane.dest_select) << "\", \"guarded\": " << (lane.guarded ? "true" : "false")
+                        << "}";
+                }
+                out << "]";
+            }
             if (!hold.invariant_bits.empty())
                 list("invariant_bits", hold.invariant_bits);
             list("assumptions", hold.assumptions);

@@ -66,6 +66,8 @@ def hold_result(c):
         return "reset_invariant"
     if status == "proven" and check.get("invariant_bits"):
         return "lane_invariant"
+    if status == "proven" and check.get("completion_invariant"):
+        return "completion_invariant"
     if status == "proven" and check.get("settled_invariant"):
         return "settled_invariant"
     if status == "proven" and check.get("source_invariant"):
@@ -553,6 +555,9 @@ def generate_report(evals: list) -> str:
     if any((ev["cdc"]["payload_hold"] or {}).get("lane_invariant") for ev in evals):
         lines.append("Only sender bits reaching this receiver are invariant. Other bits can change.")
         columns.append(("lane_invariant", "Invariant lanes"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("completion_invariant") for ev in evals):
+        lines.append("A synchronized completion signal prevents use before the sender has settled.")
+        columns.append(("completion_invariant", "After completion"))
     if any((ev["cdc"]["payload_hold"] or {}).get("settled_invariant") for ev in evals):
         lines.append("A separate two-stage pipeline establishes the settling interval after reset.")
         columns.append(("settled_invariant", "Settled sender"))

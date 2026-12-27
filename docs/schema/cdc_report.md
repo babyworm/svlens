@@ -666,6 +666,11 @@ has the path of that port: `top.bus.tx.valid`.
     sender bit to a constant value throughout the interval. The reset
     must have taken effect before the interval. Recheck operation after
     release. The structural finding remains.
+  * `completion_invariant: true` means that the receiver can use the
+    payload only after a two-stage completion signal has propagated.
+    The sender can change before completion. The proof requires overlapping
+    resets and the declared mode from release. It leaves structural
+    warnings in place and makes no claim about eventual completion.
   * `settled_invariant: true` applies only after a second two-stage
     pipeline on the same clock and reset witnesses two completed edges.
     A configuration bit must stay high from reset release, and both

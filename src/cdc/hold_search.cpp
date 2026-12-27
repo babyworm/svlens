@@ -441,6 +441,38 @@ public:
         return check;
     }
 
+    std::optional<HoldCheck> selectedInvariant() {
+        if (query_.payload.size() < 2 || query_.capture.empty() ||
+            !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
+            return {};
+        const auto transfer = connected();
+        if (transfer.payload.empty() || transfer.payload.size() == query_.payload.size() ||
+            transfer.payload.size() > MaxInvariantBits || transfer.capture.size() != query_.capture.size() ||
+            std::ranges::any_of(transfer.capture, [&](Bit x) { return controlMayRead(x); }))
+            return {};
+
+        // A sibling lane cannot become an independent assumption just
+        // because this receiver does not directly sample it.
+        auto subset = query_;
+        subset.payload = transfer.payload;
+        auto endpoint = [&](const auto& item) { return contains(query_.payload, item.bit & ~Bit(1)); };
+        std::erase_if(subset.case_assumptions, endpoint);
+        std::erase_if(subset.declared_resets, endpoint);
+        Search sender(model_, subset, inputs_);
+        auto check = sender.sourceInvariant();
+        if (!check) {
+            bool clipped = false;
+            const auto requested = sender.case_nodes_;
+            check = sender.resetInvariant(requested, clipped, MaxInvariantBits);
+        }
+        if (!check)
+            return {};
+        for (Bit bit : transfer.payload)
+            check->invariant_bits.push_back(bitName(bit));
+        check->reason = "Only the listed sender bits reach this receiver. " + check->reason;
+        return check;
+    }
+
     std::optional<HoldCheck> modeMasked() {
         // Use only independent mode variables. A selected wire can be
         // the sender or receiver itself, even through an inversion.
@@ -6105,10 +6137,16 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
     } catch (const GiveUp&) {
         // A common reset may avoid exploring a large unconstrained cone.
     }
-    if (query.declared_resets.empty())
-        return {};
+    if (!query.declared_resets.empty()) {
+        try {
+            if (auto retained = Search(model, query, inputs).derivedReset())
+                return retained;
+        } catch (const GiveUp&) {
+            // A receiver may use only a small part of the sender.
+        }
+    }
     try {
-        return Search(model, query, inputs).derivedReset();
+        return Search(model, query, inputs).selectedInvariant();
     } catch (const GiveUp&) {
         return {};
     }

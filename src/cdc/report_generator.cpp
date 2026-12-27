@@ -1738,6 +1738,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"reset_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
+            if (!hold.invariant_bits.empty())
+                list("invariant_bits", hold.invariant_bits);
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
             if (const auto& wave = hold.waveform; wave && !wave->file.empty()) {

@@ -628,6 +628,10 @@ has the path of that port: `top.bus.tx.valid`.
     See `reason` and `assumptions` for the interval. An asynchronous
     enable or clock can still toggle. Keep the structural warning and
     check other modes, reset release and metastability separately.
+  * `invariant_bits` lists the selected sender bits when a source or
+    reset invariant covers only the lanes reaching this receiver.
+    Other lanes can change. Names use RTL selects relative to the top.
+    A sender-dependent clock or asynchronous control prevents this proof.
   * `mode_masked: true` means an independent SGDC selection prevents
     this sender from affecting any modeled receiver data bit in the
     selected mode. Other inputs can still update the receiver. A mode

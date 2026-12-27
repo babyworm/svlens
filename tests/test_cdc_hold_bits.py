@@ -1,0 +1,80 @@
+"""Check whether an invariant event lane is the sender's only path into a receiver."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BIN = Path(sys.argv.pop(1)).resolve()
+BASE = """current_design usb_bits
+clock -name tx -domain TX
+clock -name rx -domain RX
+reset -name rst_n -value 0 -async
+"""
+IDLE = "set_case_analysis -name request -value 0\n"
+RTL = """
+module usb_bits(input logic tx, rx, rst_n, request, select_i, other, load,
+                input logic [2:0] events, output logic received);
+    logic [4:0] sender;
+    always_ff @(posedge tx or negedge rst_n)
+        if (!rst_n) sender <= '0;
+        else sender <= {~sender[4], request, events};
+
+    always_ff @(posedge rx or posedge load)
+        if (load) received <= ASYNC_DATA;
+        else received <= ENABLE ? DATA : other;
+endmodule
+"""
+
+
+class HoldBits(unittest.TestCase):
+    def observe(self, data="sender[3]", enable="select_i", async_data="1'b0", mode=IDLE):
+        rtl = RTL.replace("ASYNC_DATA", async_data).replace("ENABLE", enable).replace("DATA", data)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "event.sv").write_text(rtl)
+            (root / "event.sgdc").write_text(BASE + mode)
+            proc = subprocess.run(
+                [BIN, "cdc", "--top", "usb_bits", "event.sv", "--sgdc", "event.sgdc",
+                 "--format", "json", "-q", "-o", "out"],
+                cwd=root, text=True, capture_output=True, check=False,
+            )
+            self.assertIn(proc.returncode, range(255), proc.stderr)
+            rows = json.loads((root / "out/cdc_report.json").read_bytes())["crossings"]
+        row, = [r for r in rows if r["source"] == "usb_bits.sender" and r["dest"] == "usb_bits.received"
+                and r["rule"] == "Ac_cdc01"]
+        self.assertEqual(row["category"], "VIOLATION", row)
+        return row["hold_check"]
+
+    def test_only_bit_three_reaches_receiver(self):
+        check = self.observe()
+        self.assertTrue(check.get("reset_invariant"), check)
+        self.assertEqual(check["status"], "proven")
+        self.assertEqual(check["invariant_bits"], ["sender[3]"])
+        for name in ("usb_bits.rst_n", "usb_bits.request"):
+            self.assertIn(name, " ".join(check["assumptions"]))
+
+    def test_changing_bit_is_observable(self):
+        for variant in (
+            {"data": "sender[3] ^ sender[4]"},
+            {"enable": "sender[4]"},
+            {"async_data": "sender[4]"},
+            {"mode": ""},
+            {"mode": "set_case_analysis -name sender[3] -value 0\n"},
+            {"data": "sender[3] ^ sender[4]", "mode": IDLE + "set_case_analysis -name sender[4] -value 0\n"},
+        ):
+            with self.subTest(**variant):
+                check = self.observe(**variant)
+                if "async_data" in variant:
+                    self.assertIn(check["status"], ("unproven", "violated"), check)
+                else:
+                    self.assertEqual(check["status"], "violated", check)
+                    self.assertTrue(check["trace"], check)
+                self.assertNotIn("reset_invariant", check)
+                self.assertNotIn("source_invariant", check)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -514,6 +514,13 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 } else {
                     answer = searchHold(model, query, logic.inputs);
                 }
+                // Closing a read port can also erase other inputs of the
+                // reader. Keep an independent source proof and its warning.
+                if (answer.no_condition && answer.check.status == HoldCheck::Status::Proven &&
+                    !logic.scalar_levels.empty() && disabledPort(dest, logic.scalar_levels)) {
+                    if (auto check = sourceInvariant(model, query, logic.inputs))
+                        return HoldResult{.check = std::move(*check)};
+                }
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && !answer.no_condition) {

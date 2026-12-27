@@ -31,7 +31,7 @@ endmodule
 
 
 class HoldRam(unittest.TestCase):
-    def report(self, level, rtl=RTL, extra=""):
+    def report(self, level, rtl=RTL, extra="", *, other=()):
         sgdc = "current_design ram\nclock -name clk_a -domain A\nclock -name clk_b -domain B\n"
         if level is not None:
             sgdc += f"set_case_analysis -name req_b -value {level}\n"
@@ -46,7 +46,7 @@ class HoldRam(unittest.TestCase):
             self.assertIn(proc.returncode, range(1, 255), proc.stderr)
             rows = json.loads((root / "out/cdc_report.json").read_bytes())["crossings"]
         pairs = [(r["source"], r["dest"]) for r in rows]
-        self.assertCountEqual(pairs, [A_TO_B, B_TO_A])
+        self.assertCountEqual(pairs, [A_TO_B, B_TO_A, *other])
         return dict(zip(pairs, rows, strict=True))
 
     def check_pair(self, row, masked):
@@ -74,6 +74,18 @@ class HoldRam(unittest.TestCase):
             for pair, row in rows.items():
                 with self.subTest(loop=rtl == lanes, pair=pair):
                     self.check_pair(row, True)
+
+    def test_disabled_read_preserves_a_reset_held_producer(self):
+        rtl = RTL.replace("logic [7:0] mem", """
+    logic payload;
+    always_ff @(posedge clk_a or negedge req_b)
+        if (!req_b) payload <= 0;
+        else payload <= bypass;
+    logic [7:0] mem""").replace("<= mem[b_addr_i];", "<= mem[b_addr_i] ^ {8{payload}};")
+        pair = ("ram.payload", "ram.b_rdata_o")
+        row = self.report(0, rtl, other=[pair])[pair]
+        self.assertEqual(row["category"], "VIOLATION", row)
+        self.assertTrue(row["hold_check"].get("reset_held"), row)
 
     def test_active_or_unconstrained_port(self):
         for level in (1, None):

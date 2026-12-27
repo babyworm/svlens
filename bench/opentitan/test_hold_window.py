@@ -11,12 +11,21 @@ from hold_window import check_budget, check_labels, check_mode, reference
 class Window(unittest.TestCase):
     def test_internal_controls_must_be_derived(self):
         profile = Path(__file__).with_name("cdc_audit") / "top-earlgrey-window.sgdc"
-        fixed = {line.split()[2] for line in profile.read_text().splitlines()
-                 if line.startswith("set_case_analysis ")}
+        levels = {line.split()[2]: line.split()[4] for line in profile.read_text().splitlines()
+                  if line.startswith("set_case_analysis ")}
+        fixed = levels.keys()
+        self.assertEqual(len(fixed), 47)
+        self.assertEqual(levels["u_rstmgr_aon.u_reg.cpu_info_ctrl_en_we"], "0")
+        self.assertEqual(levels["u_dm_top.trst_n_muxed"], "0")
+        for part in (2, 5):
+            prefix = f"u_otp_ctrl.gen_partitions[{part}].gen_buffered.u_part_buf.state_raw_q"
+            self.assertEqual({x: levels[x] for x in fixed if x.startswith(prefix)}, {prefix + "[4]": "0"})
+        self.assertFalse(any(x.startswith("u_rom_ctrl.") for x in fixed))
         for bit in range(4):
             self.assertNotIn(f"u_flash_ctrl.u_flash_hw_if.rma_req[0][{bit}]", fixed)
         self.assertFalse(fixed & {
             "u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i",
+            "u_dm_top.i_dm_csrs.dmi_req_valid_i", "u_rstmgr_aon.u_reg.reg_we",
             "u_pwrmgr_aon.low_power_hint", "u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q",
             "u_usbdev.usbdev_impl.sof_valid", "u_usbdev.usbdev_impl.link_reset_o",
             "u_spi_device.u_memory_2p.u_mem.b_req_i", "u_usbdev.u_memory_2p.u_mem.b_req_i",
@@ -47,7 +56,7 @@ class Window(unittest.TestCase):
         labels = reference()
         self.assertEqual(len(labels), 46)
         self.assertEqual(Counter(row["expected"] for row in labels.values()), {
-            "reset_invariant": 21, "source_invariant": 9, "reset_masked": 10,
+            "reset_invariant": 21, "source_invariant": 8, "completion_invariant": 1, "reset_masked": 10,
             "settled_invariant": 4, "lane_invariant": 2,
         })
 

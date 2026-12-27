@@ -31,11 +31,14 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   of the local histories, including closed RAM B ports, no USB frame
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
-  This profile leaves 16 open pairs with the extended search.
-* The window profile has 19 reset declarations and 75 case levels.
-  The 28 individual CSR write restrictions cover both LC interfaces
-  and the reset manager. Require no DMI
-  requests from debug reset release and VBUS sense low from USB reset
+  This profile leaves 15 open pairs with the extended search.
+* The window profile has 19 reset declarations and 47 case levels.
+  It inhibits writes at 27 CSR banks including both LC interfaces. In
+  the reset manager only the CPU_INFO_CTRL.EN write strobe is held low.
+  The [DMI FIFO proof](../hold_dm_idle/README.md) requires the writer
+  to be in reset before the first release and throughout observation.
+  The reader and DM registers start at reset. This derives an idle
+  request without fixing DMI valid. Keep VBUS sense low from USB reset
   release. The debug and Flash reset pins share a net. The window uses
   its reset declaration in place of the earlier inactive case levels.
   Assert the resets used by each proof together. This includes LC and
@@ -45,8 +48,8 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   checks the command inputs, two LC state bits and both pipeline stages.
 * The window also derives six internal signals. The
   [CPU dump and wake checks](../hold_crash_idle/README.md) derive
-  `CPU_INFO_CTRL.EN` and `low_power_hint` from reset and the lack of
-  CSR writes. The [USB ingress proof](../hold_usb_idle/README.md)
+  `CPU_INFO_CTRL.EN` and `low_power_hint` from reset and their
+  respective write restrictions. The [USB ingress proof](../hold_usb_idle/README.md)
   derives the absence of SOF and link reset from the device pins.
   Hold D+ high, D− low and D high from the first release. D+ takes
   two USB edges to propagate. The SE0 filter requires six consecutive
@@ -60,8 +63,16 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   writes disabled from the first release. The 14 control bits and 256
   sender bits establish three nonce holds. The separate KDI valid
   response still requires a case level.
-* Observe both OTP partitions 2 and 5 in IdleSt, the ROM comparator
-  in Done, and KDI `scrmbl_valid_i` low. These are observation conditions.
+* Keep `state_raw_q[4]=0` in each of [partition 2](../hold_otp_idle/README.md)
+  and [partition 5](../hold_boot_done/README.md) at every observed source
+  edge with reset inactive. The two masks are independent. One sample
+  cannot ensure the output gates remain stable. Keep KDI
+  `scrmbl_valid_i` low during observation.
+* The ROM comparator can change before completion. The two destination
+  stages delay use until the comparator is stable. Both asynchronous
+  resets must first assert together. No ROM state bits are fixed.
+  The [71 RTL transitions](../hold_boot_done/rom_edges.csv) include
+  unused states and allow independent old or new samples of every bit.
   Boot, software programming, packet traffic, response edges, a prior
   RMA transaction, partial resets, and phase changes need separate checks.
   Recheck asynchronous fanout and physical timing separately.
@@ -121,12 +132,14 @@ set_case_analysis -name u_clkmgr_aon.clk_main_hmac_hint -value 1
 set_case_analysis -name u_clkmgr_aon.clk_main_kmac_hint -value 1
 set_case_analysis -name u_clkmgr_aon.clk_main_otbn_hint -value 1
 SGDC
-for tag in baseline settled inferred normal window; do
+for tag in baseline settled inferred normal low window high; do
     opts=()
     case "$tag" in
         settled) opts=(--sgdc "$out/settled.sgdc" --hold-extra-steps 2147483647) ;;
         inferred) opts=(--sgdc "$a/top-earlgrey-inferred.sgdc" --hold-extra-steps 2147483647) ;;
         normal) opts=(--sgdc "$a/top-earlgrey-window.sgdc") ;;
+        low) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 67108864) ;;
+        high) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 2147483647) ;;
         window) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 100663296) ;;
     esac
     mkdir -p "$out/$tag"
@@ -137,8 +150,10 @@ for tag in baseline settled inferred normal window; do
     test "$rc" -eq 254
     if grep -q 'assumptions ignored' "$out/$tag/run.log"; then exit 1; fi
 done
-python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/window/cdc_report.json" \
-    --default-window "$out/normal/cdc_report.json"
+for tag in low window high; do
+    python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/$tag/cdc_report.json" \
+        --default-window "$out/normal/cdc_report.json"
+done
 for tag in settled inferred window; do
     python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
         "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
@@ -146,7 +161,7 @@ for tag in settled inferred window; do
         --usb-report "$out/$tag/cdc_report.json" --csv "$out/$tag/checks.csv"
 done
 for group in spi_fifo spi_readbuf dual_port usb_link clock_hints crash_idle \
-             kdi_idle edn_idle kdi_response boot_done lc_token_idle dm_idle; do
+             kdi_idle edn_idle kdi_response boot_done otp_idle lc_token_idle dm_idle; do
     python3 -B -m unittest discover -s "$b/hold_$group"
 done
 ```
@@ -163,7 +178,7 @@ the settled and inferred profiles. The three additional decisions concern
 the KDI nonce word sent to Flash and SRAM. Each remains a structural
 violation.
 
-With the same 75 case levels and 19 reset declarations, revision
+With the earlier 75 case levels and 19 reset declarations, revision
 `fdf4228` leaves 16 open at the default budget and four with
 100,663,296 extra steps. At `13f7d64`, all four budget settings
 (default, 67,108,864, 100,663,296 and 2,147,483,647 extra steps)
@@ -173,6 +188,16 @@ step-limited checks. Each search is capped at 16,777,216 steps.
 The [power-up cause](../hold_cause/README.md) changes from a structural
 violation to INFO with a digital hold proof. The other 15 newly
 classified pairs retain their warnings.
+
+At `0dd3c26` the unchanged settled and inferred profiles each leave
+15 open at 2,147,483,647 extra steps. Only the ROM transfer gains
+a decision. It remains a structural violation. The 47-level window
+removes 22 OTP state pins, five ROM pins and the DMI valid pin.
+It also narrows the CPU write restriction. In an ablation the power
+manager's field-only restriction reopened 15 other checks. Its bank-wide
+restriction stays in place. All four budgets agree across the 2,799
+pairs with the 47-level profile, including 148 direct captures and 892
+path exclusions. The structural warning counts are unchanged.
 
 The checker compares all 172,220 raw endpoint rows with multiplicity.
 It requires agreement on the result, rule and severity of each directed

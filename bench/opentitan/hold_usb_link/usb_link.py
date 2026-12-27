@@ -145,12 +145,12 @@ def check_capture(tag, signals):
     high: dict[str, range | tuple[int, ...]]
     if tag == "coincident":
         steps = range(1, 11)
-        high = dict(cio_sense_i=steps, usb_tick=steps, sys_tick=(1, 9), link_q=(10,),
-                    status1_q=(), status2_q=(), late_capture=(9,), changed_capture=())
+        high = {"cio_sense_i": steps, "usb_tick": steps, "sys_tick": (1, 9), "link_q": (10,),
+                "status1_q": (), "status2_q": (), "late_capture": (9,), "changed_capture": ()}
     else:
         steps = range(1, 14)
-        high = dict(cio_sense_i=range(2, 7), usb_tick=range(1, 11), sys_tick=(9, 11, 12),
-                    link_q=(), status1_q=(), status2_q=(), late_capture=(), changed_capture=())
+        high = {"cio_sense_i": range(2, 7), "usb_tick": range(1, 11), "sys_tick": (9, 11, 12),
+                "link_q": (), "status1_q": (), "status2_q": (), "late_capture": (), "changed_capture": ()}
         if tag == "capture":
             high.update(cio_sense_i=range(2, 8), link_q=(11, 12, 13), status1_q=(12, 13),
                         status2_q=(13,), late_capture=(11,), changed_capture=(11,))

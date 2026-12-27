@@ -14,12 +14,33 @@ else:
 
 
 class UsbLinkTest(unittest.TestCase):
+    def test_status_chain_rejects_swapped_lanes_and_bypasses(self):
+        words = [list(range(n, n + 14)) for n in (0, 14, 28)]
+        source, first, second = words
+        good = [source, source, first, first, second, second]
+        usb_link.check_status(*good)
+        for i in (1, 3, 5):
+            with self.subTest(word=i), self.assertRaises(ValueError):
+                changed = good.copy()
+                changed[i] = good[i][:10] + [good[i][11], good[i][10]] + good[i][12:]
+                usb_link.check_status(*changed)
+        with self.assertRaises(ValueError):
+            usb_link.check_status(source, source, first, source, second, second)
+        with self.assertRaises(ValueError):
+            usb_link.check_status(source, source, first, first, first, first)
+
     @unittest.skipUnless(shutil.which("yosys") and usb_link.FILELIST.exists(), "requires Earlgrey and Yosys/Slang")
     def test_earlgrey(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             usb_link.generate(out)
             self.assertEqual((out / "usb_link.csv").read_bytes(), (usb_link.HERE / "expected.csv").read_bytes())
+            inventory = out / "status.csv"
+            self.assertEqual(inventory.read_bytes(), (usb_link.HERE / "status.csv").read_bytes())
+            with inventory.open() as f:
+                lanes = list(csv.DictReader(f))
+            self.assertEqual(len(lanes), 14)
+            self.assertEqual([r["lane"] for r in lanes if "link_state_q" in r["source"]], ["11", "12", "13"])
             with (out / "usb_link.csv").open() as f:
                 labels = list(csv.DictReader(f))
             self.assertEqual(len({r["source"] for r in labels}), 5)

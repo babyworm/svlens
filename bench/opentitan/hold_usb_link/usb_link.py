@@ -21,6 +21,8 @@ SYNC = "syncevent.prim_flop_2sync."
 ADDRESS = "u_reg.u_usbctrl_device_address.q"
 FRAME = "usbdev_impl.frame_o"
 STATUS = "cdc_usb_to_sys.u_sync_1.q_o"
+STAGE2 = "cdc_usb_to_sys.u_sync_2.q_o"
+FIELDS = ((FRAME, "u_reg.usbstat_frame_qs", 11), (LINK + "link_state_q", "u_reg.usbstat_link_state_qs", 3))
 CONFIG = "cdc_sys_to_usb.u_sync_1.q_o"
 EVENT = "event_link_reset_q"
 BANKS = {
@@ -35,6 +37,13 @@ BANKS = {
     "sync2": (SYNC + "u_sync_2.q_o", 5, True),
     "delay": ("syncevent.d_sync_q", 5, True),
 }
+
+
+def check_status(source, first_d, first_q, second_d, second_q, fields):
+    # A duplicated stage or a bypass must not look like two independent FFs.
+    pins = source + first_q + second_q
+    require(len(set(pins)) == 42 and all(isinstance(bit, int) for bit in pins), "Aliased USB status lanes")
+    require(source == first_d and first_q == second_d and second_q == fields, "USB status lane mapping")
 
 
 def extract(top):
@@ -67,7 +76,16 @@ def extract(top):
                 and [stem(b) for b in pins["ALOAD"]] == net(rst), f"Unexpected USB register {name}")
         return [stem(b) for b in pins["D"]]
 
-    require(ff(STATUS, 14, True) == net(FRAME) + net(BANKS["link"][0]), "Status lane mapping")
+    require(net("rst_ni") == [stem(b) for b in top["netnames"]["u_rv_timer.rst_ni"]["bits"]]
+            and net("rst_ni") != net("rst_usb_48mhz_ni") and net("clk_i") != net("clk_usb_48mhz_i"),
+            "USB clock or reset alias changed")
+    source, fields = [], []
+    for name, field, width in FIELDS:
+        ff(name, width, False)
+        require(len(net(field)) == width, "Unexpected USB status field width")
+        source.extend(net(name))
+        fields.extend(net(field))
+    check_status(source, ff(STATUS, 14, True), net(STATUS), ff(STAGE2, 14, True), net(STAGE2), fields)
     require(ff(CONFIG, 8, False)[:7] == net(ADDRESS), "Address lane mapping")
     pins = {"reg_we": nets["u_reg.reg_we"], "cio_sense_i": net("cio_sense_i"),
             "clear": net("usbdev_devclr.dst_pulse_o"), "link_reset_o": net("usbdev_impl.link_reset_o")}
@@ -139,9 +157,22 @@ def prove(out, dut):
             and report.count("SAT solving finished - model found:") == len(controls), "Incomplete USB proofs")
 
 
+def write_status(out):
+    prefix = TOP + "." + ROOT
+    with (out / "status.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["source", "source_bit", "first", "second", "lane", "field", "field_bit"])
+        lane = 0
+        for source, field, width in FIELDS:
+            for i in range(width):
+                writer.writerow([prefix + source, i, prefix + STATUS, prefix + STAGE2, lane, prefix + field, i])
+                lane += 1
+
+
 def generate(out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "usb_link.csv").unlink(missing_ok=True)
+    (out / "status.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():
@@ -160,6 +191,7 @@ def generate(out):
     ingress.mkdir(exist_ok=True)
     usb_idle.prove(ingress, idle)
     prove(out, dut)
+    write_status(out)
     prefix = TOP + "." + ROOT
     with (out / "usb_link.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")

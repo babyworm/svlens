@@ -34,6 +34,21 @@ sample the sense input, six more update the filter, and the next updates
 the FSM. System clock ticks remain arbitrary. The `changes` label denotes
 a possible sender transition. It makes no claim about capture timing.
 
+## Status sampling lanes
+
+The [14 status lanes](status.csv) come from the pinned RTL. Each lane
+goes directly through two distinct positive-edge FFs to a USBSTAT
+field. Frame occupies bits 0 through 10, link state bits 11 through 13.
+The CSV indexes the local field bits, not the full CSR read data.
+The extractor rejects aliases, bypasses, swapped lanes and data muxes.
+
+Both source banks use `clk_usb_48mhz_i` and `rst_usb_48mhz_ni`. Both
+destination stages use `clk_i` and `rst_ni`. The latter reset aliases
+`u_rv_timer.rst_ni` in the flattened top. These asynchronous resets load
+zero when low. Each stage samples every passing local clock edge when
+out of reset. The connectivity check does not establish that the SoC
+clock gates pass any particular edge or that the word arrives coherently.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan

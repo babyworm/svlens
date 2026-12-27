@@ -57,10 +57,10 @@ TEST_CASE("Data-hold schedule: all reduced ratios match sorted edge timestamps",
             REQUIRE(schedule);
             const auto edges = ordered(s, d);
             REQUIRE(schedule->size() == edges.size());
-            std::string actual;
-            for (size_t phase = 0; phase < schedule->size(); ++phase)
-                actual += schedule->launch(phase) ? 'S' : 'D';
-            REQUIRE((edges + edges).find(actual) != std::string::npos);
+            REQUIRE(schedule->admits(edges + edges));
+            auto wrong = edges;
+            wrong.back() = edges.back() == 'S' ? 'D' : 'S';
+            REQUIRE_FALSE(schedule->admits(wrong));
         }
     }
 }
@@ -88,7 +88,14 @@ TEST_CASE("Data-hold schedule: reject inexact and unsupported inputs", "[cdc][sc
         CHECK_FALSE(holdSchedule(period, 1));
         CHECK_FALSE(holdSchedule(1, period));
     }
-    CHECK_FALSE(holdSchedule(128, 1));
-    CHECK_FALSE(holdSchedule(1, 128));
+    CHECK_FALSE(holdSchedule(MaxScheduleEdges, 1));
+    CHECK_FALSE(holdSchedule(1, MaxScheduleEdges));
+    for (auto [a, b] : {std::pair{79, 9500}, {16383, 1}, {1, 16383}}) {
+        const auto schedule = holdSchedule(a, b);
+        REQUIRE(schedule);
+        const auto edges = ordered(a, b);
+        REQUIRE(schedule->admits(edges + edges));
+        CHECK_FALSE(schedule->admits(edges + (edges.front() == 'S' ? "D" : "S")));
+    }
     CHECK_FALSE(holdSchedule(0.1 + 0.2, 0.3));
 }

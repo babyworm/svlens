@@ -1634,7 +1634,7 @@ jitter, coincident edges and metastability. The check does not verify delivery.
   counterexample at the declared periods.
 - `source_period_ns`, `dest_period_ns` and `cycle_edges` describe the repeating
   clock schedule. Both periods must round-trip through integer femtoseconds.
-  The sum of the reduced period terms must be at most 128.
+  The sum of the reduced period terms must be at most 16,384.
 - `status` is `unsupported` when the clocks or original events cannot define a
   schedule. These rows omit the schedule and feasibility fields. A search
   that stops without a verdict returns `unproven` and can include its own

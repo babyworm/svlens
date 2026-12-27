@@ -39,7 +39,8 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
     const auto src = period(source), dst = period(dest);
     const auto schedule = holdSchedule(src, dst);
     if (!schedule) {
-        p.reason = "Requires two declared primary clock periods in integer fs with at most 128 edges per cycle.";
+        p.reason = "Requires two declared primary clock periods in integer fs with at most " +
+                   std::to_string(MaxScheduleEdges) + " edges per cycle.";
         return;
     }
     const auto primary = [&](Bit bit) {

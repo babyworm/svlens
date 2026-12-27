@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -16,27 +17,30 @@ struct HoldSchedule {
 
     size_t size() const { return launch_count + capture_count; }
 
-    bool launch(size_t phase) const {
-        // Advance by the source period after S or subtract the destination
-        // period after D. Both updates are identical modulo their sum.
-        return phase * capture_count % size() < launch_count;
-    }
-
+    // All starting residues are possible because the periods are coprime.
+    // Each observed edge intersects and translates one interval [lo, hi).
     bool admits(std::string_view edges) const {
-        const auto n = size();
-        if (edges.size() > n && edges.substr(n) != edges.substr(0, edges.size() - n))
-            return false;
-        edges = edges.substr(0, n);
-        for (size_t phase = 0; phase < n; ++phase) {
-            size_t i = 0;
-            while (i < edges.size() && edges[i] == (launch(phase + i) ? 'S' : 'D'))
-                ++i;
-            if (i == edges.size())
-                return true;
+        size_t lo = 0, hi = size();
+        for (char edge : edges) {
+            if (edge == 'S') {
+                if (lo >= launch_count)
+                    return false;
+                lo += capture_count;
+                hi = std::min(hi, launch_count) + capture_count;
+            } else if (edge == 'D') {
+                if (hi <= launch_count)
+                    return false;
+                lo = std::max(lo, launch_count) - launch_count;
+                hi -= launch_count;
+            } else {
+                return false;
+            }
         }
-        return false;
+        return true;
     }
 };
+
+constexpr size_t MaxScheduleEdges = 16384;
 
 inline std::optional<HoldSchedule> holdSchedule(double source_ns, double dest_ns) {
     // A rounded ratio can forbid a real transfer. Require an exact
@@ -52,7 +56,7 @@ inline std::optional<HoldSchedule> holdSchedule(double source_ns, double dest_ns
     if (!s || !d)
         return std::nullopt;
     const auto unit = std::gcd(s, d);
-    if (s / unit + d / unit > 128)
+    if (s / unit + d / unit > MaxScheduleEdges)
         return std::nullopt;
     return HoldSchedule{static_cast<size_t>(d / unit), static_cast<size_t>(s / unit)};
 }

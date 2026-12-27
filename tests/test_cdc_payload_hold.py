@@ -154,6 +154,20 @@ endmodule
             self.assertIn("req", result["reason"])
             self.assertRegex(result["reason"], "no synchronizer|control synchronization")
 
+    def test_periodic_long_clock_cycle(self):
+        # Two declared periods from the pwrmgr comparison, on a small RTL fixture.
+        sdc = (HOLD.parents[2] / "bench/data_hold/staged.sdc").read_text()
+        sdc = sdc.replace("-period 10 ", "-period 39.5 ").replace("-period 13 ", "-period 4750 ")
+        _, (row,) = self.payload("staged", "-G", "Early=1", "--data-hold-periodic", sdc=sdc,
+                                rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
+        p = row["hold_check"]["periodic"]
+        self.assertEqual(p["status"], "proven")
+        self.assertEqual(p["cycle_edges"], 9579)
+        self.assertIs(p["original_order_possible"], False)
+        fast = self.periodic_staged(0.05)["periodic"]
+        self.assertEqual(fast["edges"], "S" + "D" * 200 + "SD")
+        self.assertEqual(self.periodic_staged(0.05, "--data-hold-depth", "128")["periodic"]["status"], "unproven")
+
     def test_periodic_sdc_ratios(self):
         for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
                                  (1.0000001, "unsupported")]:

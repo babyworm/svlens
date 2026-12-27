@@ -4359,8 +4359,9 @@ private:
         }
     }
 
-    // Phases 1..N are free at reset release. A disallowed edge enters
-    // state zero, which can never reach a capture, even after a full cycle.
+    // A phase is a residue x in [0, S+D), where S and D count edges.
+    // Source edges advance x by D, destination edges reduce x by S.
+    // An invalid move sets all bits, outside the valid range forever.
     void restrictPeriods(const HoldSchedule& schedule) {
         if (clocks_.size() != 2 || from_ == to_)
             throw GiveUp{"The data-hold cone has steps beyond two primary clocks."};
@@ -4369,21 +4370,28 @@ private:
         std::vector<Fn> phase;
         for (unsigned j = 0; j < std::bit_width(n); ++j)
             phase.push_back(variable({Kind::Phase, 0, j}));
-        for (auto& step : steps_)
-            step.resize(variables_.size(), False);
-        source_turn_ = dest_turn_ = False;
-        for (size_t i = 0; i < n; ++i) {
-            Fn at = True;
-            for (size_t j = 0; j < phase.size(); ++j)
-                at = bdd_->both(at, phase[j] ^ (1 - (((i + 1) >> j) & 1)));
-            const bool launch = schedule.launch(i);
-            Fn& turn = launch ? source_turn_ : dest_turn_;
-            turn = bdd_->either(turn, at);
-            auto& step = steps_[launch ? 0 : 1];
-            const auto next = (i + 1) % n + 1;
-            for (size_t j = 0; j < phase.size(); ++j)
-                if ((next >> j) & 1)
-                    step[first + j] = bdd_->either(step[first + j], at);
+        // Adding 2^width - k carries exactly when x >= k. Reuse the
+        // subtraction for the destination transition and its guard.
+        const auto add = [&](size_t delta, std::vector<Fn>* step) {
+            Fn carry = False;
+            for (const Fn bit : phase) {
+                const bool one = delta & 1;
+                if (step)
+                    step->push_back(bdd_->differ(bit, carry) ^ Fn(one));
+                carry = one ? bdd_->either(bit, carry) : bdd_->both(bit, carry);
+                delta >>= 1;
+            }
+            return carry;
+        };
+        const auto modulus = size_t(1) << phase.size();
+        const Fn invalid = add(modulus - n, nullptr);
+        const Fn atDest = add(modulus - schedule.launch_count, &steps_[1]);
+        add(schedule.capture_count, &steps_[0]);
+        source_turn_ = atDest ^ 1;
+        dest_turn_ = bdd_->both(atDest, invalid ^ 1);
+        for (size_t i = first; i < variables_.size(); ++i) {
+            steps_[0][i] = bdd_->either(steps_[0][i], source_turn_ ^ 1);
+            steps_[1][i] = bdd_->either(steps_[1][i], dest_turn_ ^ 1);
         }
         may_capture_ = bdd_->both(may_capture_, dest_turn_);
         must_capture_ = bdd_->both(must_capture_, dest_turn_);

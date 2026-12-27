@@ -585,6 +585,12 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             return matched;
         };
     }
+    const auto prepare = [&](BitModel& model, const FFNode& source, const FFNode& dest) {
+        query.payload = registerBits(model, source);
+        query.capture = registerBits(model, dest);
+        query.declared_resets = logic.declared_resets;
+        query.case_assumptions = logic.case_assumptions;
+    };
     auto search = [&](const FFNode& source, const FFNode& dest, bool retry = false) {
         HoldResult result;
         for (const auto* ff : {&source, &dest})
@@ -613,26 +619,13 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         }
         try {
             return logic.ask(models, [&](BitModel& model) {
-                query.payload = registerBits(model, source);
-                query.capture = registerBits(model, dest);
-                query.declared_resets = logic.declared_resets;
-                query.case_assumptions = logic.case_assumptions;
+                prepare(model, source, dest);
                 HoldResult answer;
                 if (query.payload.empty() || query.capture.empty()) {
                     const auto& path = query.payload.empty() ? source.hier_path : dest.hier_path;
                     answer.check.reason = path + " cannot be modelled: it is too wide, or not a flop.";
                 } else {
                     answer = searchHold(model, query, logic.inputs);
-                    if (hold_periodic_ && answer.check.status == HoldCheck::Status::Violated) {
-                        auto& p = answer.check.periodic;
-                        p = std::make_shared<HoldCheck::Periodic>();
-                        try {
-                            reviewPeriodic(*p, model, query, source, dest, answer.edge_order);
-                        } catch (const std::exception& e) {
-                            p->status = "unproven";
-                            p->reason = e.what();
-                        }
-                    }
                 }
                 if (memory && !query.declared_resets.empty() && answer.check.status == HoldCheck::Status::Unproven) {
                     for (const auto* port : {&source, &dest}) {
@@ -732,6 +725,14 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult first;
     };
     std::vector<Pending> pending;
+    struct Recheck {
+        CrossingReport* row;
+        const FFNode *source, *dest;
+        size_t effort;
+        bool direct;
+        std::string order;
+    };
+    std::vector<Recheck> rechecks;
     size_t retrySteps = 0, nextPass = 0, reserve = 0;
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
@@ -811,12 +812,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         // exclusions and retries must carry the model's operating conditions.
         if (status != HoldCheck::Status::Unproven)
             for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
-                for (const auto& name : *names) {
-                    auto& conditions = result.check.assumptions;
-                    conditions.push_back("SGDC set_case_analysis fixes " + name + ".");
-                    if (auto& p = result.check.periodic; p && p->original_order_possible)
-                        p->assumptions.push_back(conditions.back());
-                }
+                for (const auto& name : *names)
+                    result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+        if (hold_periodic_ && named && status == HoldCheck::Status::Violated)
+            rechecks.push_back(
+                {&row, source->second, dest->second, query.effort, !claimed, std::move(result.edge_order)});
         if (!result.check.invariant_bits.empty() || result.check.completion_invariant ||
             result.check.settled_invariant || result.check.source_invariant || result.check.reset_invariant ||
             result.check.reset_held || result.check.reset_masked || result.check.receiver_invariant ||
@@ -894,6 +894,34 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             continue;
         }
         row.hold_check = std::move(result.check);
+    }
+
+    // Finish every ordinary retry before a diagnostic can grow the graph.
+    // Let Logic::ask discard a partial model on failure, just as in the main pass.
+    for (const auto& item : rechecks) {
+        auto& hold = item.row->hold_check;
+        if (!hold || hold->status != HoldCheck::Status::Violated)
+            continue;
+        query.effort = item.effort;
+        query.classify_direct = item.direct;
+        try {
+            hold->periodic = logic.ask(models, [&](BitModel& model) {
+                prepare(model, *item.source, *item.dest);
+                auto p = std::make_shared<HoldCheck::Periodic>();
+                reviewPeriodic(*p, model, query, *item.source, *item.dest, item.order);
+                if (p->original_order_possible)
+                    for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
+                        for (const auto& name : *names)
+                            p->assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+                return p;
+            });
+        } catch (const std::exception& e) {
+            auto& p = hold->periodic;
+            p = std::make_shared<HoldCheck::Periodic>();
+            p->status = "unproven";
+            p->original_edges = item.order;
+            p->reason = e.what();
+        }
     }
 }
 

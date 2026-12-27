@@ -105,6 +105,26 @@ class PayloadHold(unittest.TestCase):
                 else:
                     self.assertNotIn("trace", p)
 
+    def test_periodic_isolates_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp, "pair.sv")
+            top.write_text("""
+module pair(input logic a, b, c, rst_n, send, d, ready, output logic x, y);
+    staged #(.Early(1)) u(.clk_a(a), .clk_b(b), .ready(c), .rst_n, .send, .d, .data_b(x));
+    staged #(.Early(1)) v(.clk_a(a), .clk_b(b), .ready, .rst_n, .send, .d, .data_b(y));
+endmodule
+""")
+            rtl = [top, HOLD.parents[2] / "bench/data_hold/staged.sv"]
+            sgdc = ("current_design pair\nclock -name a -period 10 -domain A\nclock -name b -period 2 -domain B\n"
+                    "clock -name c -period 2 -domain C\n")
+            expected = self.crossings("pair", rtl=rtl, sgdc=sgdc)
+            code, rows = self.crossings("pair", "--data-hold-periodic", rtl=rtl, sgdc=sgdc)
+            checks = {row["source"]: row["hold_check"].pop("periodic") for row in rows
+                      if "periodic" in row.get("hold_check", {})}
+            self.assertEqual((code, rows), expected)
+            self.assertEqual(checks["pair.u.data_a"]["status"], "unproven")
+            self.assertEqual(checks["pair.v.data_a"]["edges"], "SDDDDDSD")
+
     def test_periodic_rejects_clock_as_enable(self):
         # C and B run at the same period. Sampling C at B edges cannot
         # produce the 0,0,0,1 pattern of a freely chosen ready signal.

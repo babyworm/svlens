@@ -580,8 +580,6 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     if (check)
                         answer = HoldResult{.check = std::move(*check), .direct_copy = answer.direct_copy};
                 }
-                if (answer.check.status == HoldCheck::Status::Unproven && !answer.no_condition)
-                    answer.check.copy_lanes = captureCopies(model, query);
                 return answer;
             });
         } catch (const BitGraph::TooLarge& e) {
@@ -689,6 +687,18 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         }
         result.check.reason += result.caveat;
         const auto status = result.check.status;
+        // Only the final diagnostic needs lane names. A retry with no
+        // allocated steps may have left query pointing at another pair.
+        if (status == HoldCheck::Status::Unproven && named && !result.no_condition && logic.model) {
+            try {
+                HoldQuery lanes;
+                lanes.payload = registerBits(*logic.model, *source->second);
+                lanes.capture = registerBits(*logic.model, *dest->second);
+                result.check.copy_lanes = captureCopies(*logic.model, lanes);
+            } catch (const std::exception&) {
+                // Optional evidence must not displace the original stop.
+            }
+        }
         // Scalar modes simplify the graph before the search. Even early
         // exclusions and retries must carry the model's operating conditions.
         if (status != HoldCheck::Status::Unproven)

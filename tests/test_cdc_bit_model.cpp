@@ -386,6 +386,8 @@ TEST_CASE("Payload review: identify copied lanes through reset and feedback", "[
     CHECK(lanes[2].dest_select == "[5]");
     CHECK(lanes[3].source_select == "[5]");
     CHECK(lanes[3].dest_select == "[6]");
+    query.effort = 1;
+    CHECK(captureCopies(model, query).empty());
 }
 
 TEST_CASE("Payload review: ignore data copied only by an asynchronous load", "[cdc][bit_model]") {

@@ -3287,6 +3287,8 @@ private:
         }
         // A failed walk must not publish a partial summary.
         std::vector<HoldInputs::Group> groups;
+        Word previousRoots;
+        std::vector<uint64_t> previousReaders;
         const size_t before = effort_.left;
         for (size_t first = 0; first < capture.size(); first += 64) {
             Word roots;
@@ -3296,6 +3298,13 @@ private:
                     roots.push_back(x);
                     readers.push_back(uint64_t(1) << (i - first));
                 }
+            // Broadcast data can repeat across adjacent 64-bit groups.
+            // Never reuse a mask when even one root moves to another lane.
+            if (!groups.empty() && previousRoots == roots && previousReaders == readers) {
+                effort_.spend(1 + groups.back().leaves.size());
+                groups.push_back(groups.back());
+                continue;
+            }
             const auto& cone = coneOf(roots);
             std::vector<uint64_t> reach(cone.size());
             for (size_t i = 0; i < roots.size(); ++i)
@@ -3313,6 +3322,8 @@ private:
                         reach[place_.at(x >> 1)] |= reach[i];
                 }
             }
+            previousRoots = std::move(roots);
+            previousReaders = std::move(readers);
         }
         inputs_.capture = capture;
         inputs_.groups = std::move(groups);

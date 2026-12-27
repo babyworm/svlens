@@ -358,6 +358,47 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload review: share a broadcast cone but keep the last reader distinct", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a,b,d, input logic [127:0] flags);
+            logic payload, delayed;
+            logic [128:0] dest;
+            always_ff @(posedge a) begin
+                payload <= d;
+                delayed <= payload;
+            end
+            always_ff @(posedge b) dest <= {payload, {128{delayed ^ (^flags)}}};
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["dest"]);
+    REQUIRE(query.capture.size() == 129);
+    query.is_reset = [](const ValueSymbol&, uint32_t, bool) { return false; };
+    query.is_clock = query.is_test = [](const ValueSymbol&, uint32_t) { return false; };
+    query.same_clock = query.synchronous = [](const auto&, const auto&) { return false; };
+    query.effort = 300;
+    const auto answer = searchHold(model, query, inputs);
+    REQUIRE(inputs.groups.size() == 3);
+    CHECK(inputs.groups[0].leaves == model.value(design["delayed"]));
+    CHECK(inputs.groups[1].leaves == inputs.groups[0].leaves);
+    CHECK(inputs.groups[1].readers == std::vector<uint64_t>{~uint64_t(0)});
+    CHECK(inputs.groups[2].leaves == query.payload);
+    CHECK(inputs.groups[2].readers == std::vector<uint64_t>{1});
+    CHECK_FALSE(answer.check.status == HoldCheck::Status::Proven);
+    query.effort = inputs.steps - 1;
+    REQUIRE(searchHold(model, query, inputs).check.step_limit);
+
+    // Removing only the last bit removes the path from payload to dest.
+    query.capture.pop_back();
+    query.effort = 300;
+    const auto isolated = searchHold(model, query, inputs);
+    CHECK(isolated.check.status == HoldCheck::Status::Proven);
+    CHECK(isolated.check.reason.starts_with("No bit of "));
+}
+
 TEST_CASE("Payload review: retain sparse reads of a wide source", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a,b,en,input logic [703:0] x);

@@ -315,6 +315,18 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     if (!logic.scalar_levels.empty()) {
         for (const auto& ff : ff_nodes_)
             logic.scalar_levels.erase(ff->variable);
+        // Resolve aliases before folding any levels. A wire (including
+        // an inverted one) can name the exact register being checked.
+        // Leave those cases to the per-query endpoint and reset checks.
+        try {
+            BitModel raw(compilation);
+            std::erase_if(logic.scalar_levels, [&](const auto& level) {
+                const auto bits = raw.value(*level.first);
+                return bits.size() != 1 || raw.graph.node(bits.front()).kind == BitGraph::Kind::Register;
+            });
+        } catch (const BitGraph::TooLarge&) {
+            logic.scalar_levels.clear();
+        }
         for (const auto& [signal, high] : logic.scalar_levels)
             logic.model_case_names.push_back(signal->getHierarchicalPath() + " to " + (high ? "1" : "0"));
         std::ranges::sort(logic.model_case_names);

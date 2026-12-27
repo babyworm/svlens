@@ -1812,9 +1812,38 @@ endmodule
         for args in (("0",), ("-2",), ("12ms",), ("2147483648",), ("1", extra, "2"), ()):
             with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
                 proc = subprocess.run([BINARY, "cdc", "--top", top, *RTL, "-q", extra, *args],
-                                      cwd=tmp, text=True, capture_output=True)
+                                      cwd=tmp, text=True, capture_output=True, check=False)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(extra, proc.stderr + proc.stdout)
+
+    def test_case_alias_cannot_remove_its_own_sender_or_override_reset(self):
+        design = """
+module transfer(input logic a, b, d, sample, rst_n, input logic [15:0] addr,
+                output logic data_b, sampled);
+    logic data_a, mode;
+    logic mem [65536];
+    wire selected = INVERT mode;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) begin mode <= 0; data_a <= 0; end
+        else begin mode <= d; data_a <= mode ? data_a : d; end
+    always_ff @(posedge b) if (sample) sampled <= selected;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        for inv, level in (("", 1), ("~", 0)):
+            with self.subTest(inv=inv), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("INVERT", inv))
+                _, rows = self.crossings("transfer", rtl=[path],
+                                         sgdc=base + f"set_case_analysis -name selected -value {level}\n")
+                row, = [r for r in rows if r["source"] == "transfer.mode" and r["dest"] == "transfer.sampled"]
+                self.assertEqual(row["category"], "VIOLATION", row)
+                self.assertNotEqual(row.get("hold_check", {}).get("status"), "proven", row)
+                payload, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                self.assertNotIn("reset_invariant", payload["hold_check"])
+                self.assertTrue(payload["hold_check"].get("source_invariant"), payload)
 
     def test_receiver_held_in_reset_with_a_live_clock_control(self):
         design = """

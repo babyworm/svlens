@@ -358,6 +358,44 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload review: isolate reset guards across receiver groups", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, por_n, clear, local_data, bypass, input logic [1023:0] data);
+            logic payload, armed, noise;
+            logic [64:0] sample, mixed;
+            always_ff @(posedge a) payload <= local_data;
+            always_ff @(posedge b or negedge por_n) begin
+                if (!por_n) begin
+                    noise <= 0;
+                    armed <= 0;
+                end else begin
+                    noise <= &data;
+                    if (clear) armed <= 0;
+                end
+            end
+            always_ff @(posedge b) begin
+                sample <= {armed ? payload : local_data, {64{noise}}};
+                mixed <= {armed ? payload : local_data, {63{noise}}, bypass ? payload : local_data};
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["sample"]);
+    query.declared_resets.push_back({model.value(design["por_n"])[0], false, false, "por_n"});
+    // Only bit 64 reads the payload. The reduction feeding bits 0..63
+    // cannot enable this transfer and exceeds the proof budget by itself.
+    query.effort = 128;
+    const auto check = receiverInvariant(model, query, inputs);
+    CHECK((check && check->reset_masked));
+    query.capture = model.value(design["mixed"]);
+    CHECK_FALSE(receiverInvariant(model, query, inputs));
+    query.effort = 4096;
+    CHECK_FALSE(receiverInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload review: share a broadcast cone but keep the last reader distinct", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a,b,d, input logic [127:0] flags);

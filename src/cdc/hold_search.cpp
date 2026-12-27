@@ -1478,10 +1478,18 @@ public:
         // bypasses, or unrelated state in the receiving logic.
         std::map<Bit, std::unordered_map<Bit, bool>> fixed;
         std::unordered_set<Bit> seen;
+        const std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
         for (const auto& group : inputs_.groups) {
-            for (Bit bit : group.leaves) {
-                if (!isRegister(bit) || !seen.insert(bit).second || contains(query_.payload, bit) ||
-                    contains(query_.capture, bit) || case_nodes_.contains(bit >> 1))
+            // Skip reset proofs for unrelated data lanes. Opaque logic
+            // may read the payload. The final check still covers every lane.
+            uint64_t readers = 0;
+            for (size_t i = 0; i < group.leaves.size(); ++i)
+                if (payload.contains(group.leaves[i]) || isOpaque(group.leaves[i]))
+                    readers |= group.readers[i];
+            for (size_t i = 0; i < group.leaves.size(); ++i) {
+                const Bit bit = group.leaves[i];
+                if (!(readers & group.readers[i]) || !isRegister(bit) || !seen.insert(bit).second ||
+                    payload.contains(bit) || contains(query_.capture, bit) || case_nodes_.contains(bit >> 1))
                     continue;
                 const auto& clock = model_.clocking(bit);
                 if (clock.problem || clock.controls.size() != 1)

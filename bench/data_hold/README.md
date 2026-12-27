@@ -102,3 +102,18 @@ also excludes SDDSD. With ready free, SDDDDDSD gives a violation.
 [sweep.csv](sweep.csv) covers 13 B periods with and without backpressure.
 Run `DATA_HOLD_SWEEP=1 python3 -B -m unittest test_sweep` to regenerate
 the proofs and compare all 26 labels. These are variants of one design.
+
+## Score data-hold against the fixed-period reference
+
+```sh
+python3 -B score.py /path/to/svlens > score.json
+```
+
+Each of the 26 sweep rows contributes one expected data_a to data_b path.
+The two score sections use the same fixed-period PDR labels. The free-clock
+section measures the effect of applying a broader model to that specific
+reference. Its false positives need not be false under free clocks.
+A missing path, duplicate match or unresolved result is counted separately.
+Detection rate includes every reference violation in the denominator.
+False-positive rate and precision use only decided paths. A zero denominator
+gives JSON null. These scores say nothing about delivery or other designs.

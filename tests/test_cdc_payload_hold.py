@@ -1,4 +1,5 @@
 """Check that the source holds a payload captured under a synchronized request."""
+import csv
 import json
 import re
 import subprocess
@@ -35,6 +36,18 @@ class PayloadHold(unittest.TestCase):
         _, (row,) = self.payload(top, "-G", f"Early={early}", "--data-hold-periodic", *args,
                                 sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
         return row["hold_check"]
+
+    def test_periodic_pdr_sweep(self):
+        with (HOLD.parents[2] / "bench/data_hold/sweep.csv").open() as f:
+            labels = list(csv.DictReader(f))
+        self.assertEqual(len(labels), 26)
+        for row in labels:
+            period = int(row["period_b_ps"]) / 1000
+            extra = "set_case_analysis -name ready -value 1\n" if row["ready"] == "high" else ""
+            with self.subTest(period=period, ready=row["ready"]):
+                result = self.periodic_staged(period, extra=extra)["periodic"]
+                self.assertEqual(result["cycle_edges"], int(row["rotations"]))
+                self.assertEqual(result["status"], row["data_hold"])
 
     def test_periodic_phase_search(self):
         for period, expected in [(13, "proven"), (4, "violated"), (2, "violated")]:

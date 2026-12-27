@@ -58,6 +58,7 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
     p.original_order_possible = schedule->admits(order);
     p.assumptions.emplace_back(
         "Both clocks run continuously at their declared periods with arbitrary initial phase and no coincident active edges.");
+    p.assumptions.emplace_back("Clocked updates settle before the next edge. No metastability is modeled.");
     p.status = "unproven";
     auto bounded = query;
     bounded.schedule = schedule;

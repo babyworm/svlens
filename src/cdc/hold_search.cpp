@@ -2942,6 +2942,10 @@ private:
                 return currentOf(leaf);
             if (!isTracked(leaf))
                 return variable({Kind::Register, leaf, view.reader});
+            // Distinct edges in the periodic RTL model see each completed
+            // register update. Keep the free-clock model for asynchronous loads.
+            if (query_.schedule && !nested_ && !late)
+                return currentOf(leaf);
             const Fn fresh = variable({Kind::Fresh, leaf, view.clock});
             const Fn choice = variable({Kind::Choice, leaf, view.reader});
             return bdd_->ite(fresh, choice, currentOf(leaf));

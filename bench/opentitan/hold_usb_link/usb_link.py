@@ -122,6 +122,46 @@ def extract(top):
     return module(cells, pins, outputs)
 
 
+def check_capture(tag, signals):
+    # Yosys emits an initial register column before pre-edge observations.
+    # A dot repeats the previous sample, including across the first edge.
+    def timeline(signal):
+        data = iter(signal.get("data", ()))
+        values = []
+        for i, marker in enumerate(signal["wave"]):
+            if marker == "=":
+                value = int(next(data), 2)
+            elif marker == "." and i:
+                value = values[-1]
+            elif marker == "4" and not i:
+                value = None
+            else:
+                require(marker in ("0", "1"), f"Unexpected WaveJSON marker {marker}")
+                value = int(marker)
+            values.append(value)
+        return values[1:]
+
+    # List the steps where each signal is one. All remaining samples are zero.
+    high: dict[str, range | tuple[int, ...]]
+    if tag == "coincident":
+        steps = range(1, 11)
+        high = dict(cio_sense_i=steps, usb_tick=steps, sys_tick=(1, 9), link_q=(10,),
+                    status1_q=(), status2_q=(), late_capture=(9,), changed_capture=())
+    else:
+        steps = range(1, 14)
+        high = dict(cio_sense_i=range(2, 7), usb_tick=range(1, 11), sys_tick=(9, 11, 12),
+                    link_q=(), status1_q=(), status2_q=(), late_capture=(), changed_capture=())
+        if tag == "capture":
+            high.update(cio_sense_i=range(2, 8), link_q=(11, 12, 13), status1_q=(12, 13),
+                        status2_q=(13,), late_capture=(11,), changed_capture=(11,))
+
+    high.update(reg_we=(), link_reset_o=())
+    by_name = {s["name"]: s for s in signals}
+    for name, indices in high.items():
+        expected = [int(step in indices) for step in steps]
+        require(timeline(by_name[name]) == expected, f"Unexpected {tag} waveform for {name}")
+
+
 def prove(out, dut):
     (out / "dut.json").write_text(json.dumps({"modules": {"link_dut": dut}}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
@@ -145,6 +185,7 @@ def prove(out, dut):
         "clear": one + " -set address_q 127 -set reg_we 0 -set clear 1 -set address_d 0",
         "link_reset": one + " -set quiet 1 -set link_reset_o 1 -set quiet_d 0",
         "power": power + " -seq 10 -set-at 9 link_q 0 -set-at 10 link_q 1",
+        "five_high": pulse(5) + " -seq 13",
         "capture": (pulse(6) + " -seq 13 -set-at 11 changed_capture 1 -set-at 11 late_capture 1"
                     " -set-at 12 status1_q 1 -set-at 12 status2_q 0 -set-at 13 status2_q 1"),
         "coincident": (collision + " -seq 10 -set-at 9 late_capture 1 -set-at 9 changed_capture 0"
@@ -168,9 +209,10 @@ def prove(out, dut):
         power + " -seq 10 -prove-skip 9 -prove link_q 1 -verify",
         disconnect + " -seq 4 -prove-skip 3 -prove disconnect_seen 1 -verify",
     ]
+    captures = ("five_high", "capture", "coincident")
     for tag, test in controls.items():
         (out / f"{tag}.json").unlink(missing_ok=True)
-        if tag in ("capture", "coincident"):
+        if tag in captures:
             (out / f"{tag}.vcd").unlink(missing_ok=True)
             test += f" -dump_vcd {tag}.vcd"
         commands.append(test + f" -show-inputs -show-outputs -dump_json {tag}.json")
@@ -178,6 +220,8 @@ def prove(out, dut):
     report = (out / "prove.log").read_text()
     require(report.count("SAT proof finished - no model found: SUCCESS!") == 12
             and report.count("SAT solving finished - model found:") == len(controls), "Incomplete USB proofs")
+    for tag in captures:
+        check_capture(tag, json.loads((out / f"{tag}.json").read_bytes())["signal"])
 
 
 def write_status(out):
@@ -222,7 +266,7 @@ def generate(out):
         writer.writerow(["source", "dest", "source_bits", "dest_bits", "scenario", "scope", "result", "trace"])
         for mode, scope, label, trace in (
             ("arbitrary_vbus", "steps_1_8", "no_late_capture", ""),
-            ("five_high_samples", "steps_1_13", "no_late_capture", ""),
+            ("five_high_samples", "steps_1_13", "no_late_capture", "five_high.json"),
             ("six_high_samples", "step_11", "late_changed_capture", "capture.json"),
             ("coincident", "step_9", "late_old_sample", "coincident.json"),
         ):

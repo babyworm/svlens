@@ -78,8 +78,12 @@ evidence of multibit tearing, metastability or a chip defect.
 * With VBUS high and continuous USB ticks, system ticks 1 and 9 show
   a late capture at step 9. Stage 1 still samples 000 on that edge.
 
-The runner writes WaveJSON and VCD witnesses as `capture` and
-`coincident`. The Yosys VCD places step 1 at timestamp 0, followed by
+The runner writes WaveJSON and VCD witnesses as `five_high`, `capture`
+and `coincident`. Before writing labels it checks every pre-edge sample
+of VBUS, write enable, link reset, both ticks, link state, both status
+stages and both capture flags. This distinguishes pulse widths with
+the same sequence of transitions.
+The Yosys VCD places step 1 at timestamp 0, followed by
 timestamps 2, 3 and so on. A register update first appears at the
 next pre-edge observation.
 

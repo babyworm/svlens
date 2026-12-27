@@ -2979,17 +2979,39 @@ private:
             } else if (BitGraph::isLeaf(n)) {
                 out = leafValue(x & ~Bit(1), view, own);
             } else if (n.kind != BitGraph::Kind::Constant) {
-                const auto height = stack.size();
-                for (const Bit operand : {n.c, n.b, n.a})
-                    if (!find(operand))
-                        stack.push_back(operand);
-                if (stack.size() > height)
+                // Resolve the guard in this reader's view before building a
+                // wide operand. A constant guard can itself be reader-local.
+                if (!find(n.a)) {
+                    stack.push_back(n.a);
                     continue;
-                for (const Bit operand : {n.a, n.b, n.c})
-                    own |= view.memo.contains(operand >> 1);
-                out = n.kind == BitGraph::Kind::And   ? bdd_->both(get(n.a), get(n.b))
-                      : n.kind == BitGraph::Kind::Xor ? bdd_->differ(get(n.a), get(n.b))
-                                                      : bdd_->ite(get(n.a), get(n.b), get(n.c));
+                }
+                const Fn a = get(n.a);
+                own = view.memo.contains(n.a >> 1);
+                if (n.kind == BitGraph::Kind::And && a == False) {
+                    out = False;
+                } else if (n.kind == BitGraph::Kind::Mux && (a == False || a == True)) {
+                    const Bit selected = a == True ? n.b : n.c;
+                    if (!find(selected)) {
+                        stack.push_back(selected);
+                        continue;
+                    }
+                    own |= view.memo.contains(selected >> 1);
+                    out = get(selected);
+                } else {
+                    const auto height = stack.size();
+                    if (n.kind == BitGraph::Kind::Mux && !find(n.c))
+                        stack.push_back(n.c);
+                    if (!find(n.b))
+                        stack.push_back(n.b);
+                    if (stack.size() > height)
+                        continue;
+                    own |= view.memo.contains(n.b >> 1);
+                    if (n.kind == BitGraph::Kind::Mux)
+                        own |= view.memo.contains(n.c >> 1);
+                    out = n.kind == BitGraph::Kind::And   ? bdd_->both(a, get(n.b))
+                          : n.kind == BitGraph::Kind::Xor ? bdd_->differ(a, get(n.b))
+                                                          : bdd_->ite(a, get(n.b), get(n.c));
+                }
             }
             (own ? view.memo : shared).emplace(x >> 1, out);
             stack.pop_back();

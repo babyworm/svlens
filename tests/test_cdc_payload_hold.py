@@ -1924,6 +1924,22 @@ endmodule
                                      [{"source_select": "[1]", "dest_select": "", "guarded": False}])
                     self.assertNotIn("direct_capture", row)
 
+    def test_data_hold_skips_only_inactive_launch_logic(self):
+        def check(mask, bypass, nodes):
+            _, (row,) = self.payload("data_hold_guard", "-G", f"Mask={mask}", "-G", f"Bypass={bypass}",
+                                     "--data-hold-bdd-nodes", str(nodes), rtl=[HOLD / "data_hold_guard.sv"])
+            return row["hold_check"]
+
+        for mask in (0, 1):
+            with self.subTest(mask=mask):
+                full = check(mask, 0, 1048576)
+                self.assertEqual(full["status"], "violated")
+                self.assertEqual(check(mask, 0, 128), full)
+                limited = check(mask, 1, 128)
+                self.assertEqual(limited["status"], "unproven")
+                self.assertEqual(limited["resource_limit"]["kind"], "bdd_nodes")
+                self.assertEqual(check(mask, 1, 1048576)["status"], "violated")
+
     def test_temporal_depth_and_diagram_limits(self):
         def check(*args):
             _, rows = self.payload("run_bit", *args)

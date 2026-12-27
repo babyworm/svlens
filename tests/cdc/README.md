@@ -126,6 +126,14 @@ The labels were checked in RTL simulation with random inputs, clock ratios from
     `run_early_pin`.
 - Every trace of `run_*` was repeated edge by edge, from several start states.
 
+[data_hold_guard.sv](hold/data_hold_guard.sv) checks whether a decoded
+grant and its mutually exclusive idle condition let a wide input affect
+a launch. With `Bypass=0`, both the mux and the mask reduce to `d`.
+A capture can still see an update to `d`. At 128 BDD nodes the expected
+data-hold verdict is `violated`. With `Bypass=1` the wide input is live,
+so the same budget leaves the check `unproven`. Both variants have a
+counterexample at the default node limit.
+
 ## Golden file keys
 
 Every `golden/<name>.json` holds:

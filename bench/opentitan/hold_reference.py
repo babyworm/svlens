@@ -94,13 +94,29 @@ def observe(pairs, crossings):
 
 
 def edge_proof(group, row):
-    if group == "ibex":
+    if group == "usb_se0":
+        if row["proof"] == "split_sensitive" and row["structural"] == "True":
+            return "split_sensitive"
+    elif group == "word":
+        if (
+            row["width"] == "10"
+            and row["edge_diff"] == "unsat"
+            and all(row[k] == "sat" for k in ("advance", "clear", "bypass"))
+        ):
+            return "blocked"
+    elif group == "flash_ctrl":
+        if row["proof"] == "blocked" and row["mechanism"] in (
+            "rd_erase_prog_gates",
+            "lcmgr_direct",
+        ):
+            return "blocked"
+    elif group in ("ibex", "keymgr", "usb_tx"):
         label = row["proof"]
         if label in ("open", "blocked", "absent") and row["structural"] == str(
             label != "absent"
         ):
             return label
-    else:
+    elif group in ("mask", "fifo"):
         slots = ("",) if group == "mask" else ("_0", "_1")
         expected = {
             "width": str(64 * len(slots)),
@@ -114,28 +130,51 @@ def edge_proof(group, row):
     raise ValueError(f"Incomplete or inconsistent {group} edge labels: {row}")
 
 
-def edge_reference(root):
+def edge_reference(root, *, guards=False):
+    if guards:
+        files = {
+            "keymgr": "keymgr/endpoints.csv",
+            "usb": "usb/endpoints.csv",
+            "word": "word/labels.csv",
+            "flash_ctrl": "flash_ctrl/labels.csv",
+        }
+        expected = {
+            ("keymgr", "blocked"): 72,
+            ("keymgr", "open"): 3,
+            ("keymgr", "absent"): 495,
+            ("usb_tx", "blocked"): 78,
+            ("usb_tx", "open"): 104,
+            ("usb_tx", "absent"): 78,
+            ("usb_se0", "split_sensitive"): 2,
+            ("word", "blocked"): 1,
+            ("flash_ctrl", "blocked"): 17,
+        }
+    else:
+        files = {
+            "ibex": "ibex/endpoints.csv",
+            "mask": "mask/labels.csv",
+            "fifo": "fifo/labels.csv",
+        }
+        expected = {
+            ("ibex", "blocked"): 180,
+            ("ibex", "absent"): 12,
+            ("ibex", "open"): 6,
+            ("mask", "blocked"): 2,
+            ("fifo", "blocked"): 2,
+        }
     labels = {}
-    files = {
-        "ibex": "ibex/endpoints.csv",
-        "mask": "mask/labels.csv",
-        "fifo": "fifo/labels.csv",
-    }
-    for group, path in files.items():
+    seen = set()
+    for suite, path in files.items():
         with (root / path).open(newline="") as f:
             for row in csv.DictReader(f):
-                key = group, row["source"], row["dest"]
-                if not all(key) or key in labels:
-                    raise ValueError(f"Invalid or duplicate reference {key}")
-                labels[key] = edge_proof(group, row)
+                group = row["group"] if suite == "usb" else suite
+                pair = row["source"], row["dest"]
+                if not all(pair) or pair in seen:
+                    raise ValueError(f"Invalid or duplicate reference {pair}")
+                seen.add(pair)
+                labels[(group, *pair)] = edge_proof(group, row)
     counts = Counter((k[0], proof) for k, proof in labels.items())
-    if counts != {
-        ("ibex", "blocked"): 180,
-        ("ibex", "absent"): 12,
-        ("ibex", "open"): 6,
-        ("mask", "blocked"): 2,
-        ("fifo", "blocked"): 2,
-    }:
+    if counts != expected:
         raise ValueError(f"Unexpected one-edge population {counts}")
     return labels
 
@@ -145,6 +184,8 @@ def observe_edges(labels, crossings):
     pairs = {k: "disjoint" if v == "absent" else "connected" for k, v in labels.items()}
     for row in observe(pairs, crossings):
         row["proof"] = labels[row["group"], row["source"], row["dest"]]
+        if row["proof"] == "split_sensitive" and row["result"] == "excluded":
+            row["result"] = "false_exclusion"
         yield row
 
 
@@ -173,11 +214,16 @@ def main():
         help="score only the Ibex and flash guard references",
     )
     mode.add_argument(
+        "--guards",
+        action="store_true",
+        help="score USB, keymgr and flash control guards",
+    )
+    mode.add_argument(
         "--gateway", action="store_true", help="include PLIC pending and active state"
     )
     args = cli.parse_args()
-    if args.one_edge:
-        proof = edge_reference(args.root)
+    if args.one_edge or args.guards:
+        proof = edge_reference(args.root, guards=args.guards)
         rows = list(
             observe_edges(proof, json.loads(args.report.read_bytes())["crossings"])
         )
@@ -190,7 +236,9 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     fields = (
-        ("group", "proof", "result", "hold") if args.one_edge else ("group", "result")
+        ("group", "proof", "result", "hold")
+        if args.one_edge or args.guards
+        else ("group", "result")
     )
     for key, n in sorted(Counter(tuple(r[f] for f in fields) for r in rows).items()):
         print(*key, n)

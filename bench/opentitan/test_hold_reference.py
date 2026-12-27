@@ -27,6 +27,47 @@ class ReferenceTest(unittest.TestCase):
         rows = list(observe_edges(proof, [crossing, crossing]))
         self.assertEqual(rows[0]["result"], "ambiguous")
 
+    def test_guard_labels_require_controls_and_consistent_support(self):
+        word = {
+            "width": "10",
+            "edge_diff": "unsat",
+            "advance": "sat",
+            "clear": "sat",
+            "bypass": "sat",
+        }
+        self.assertEqual(edge_proof("word", word), "blocked")
+        for field in word:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                edge_proof("word", {**word, field: "unknown"})
+        for group in ("usb_tx", "keymgr"):
+            with self.subTest(group=group), self.assertRaises(ValueError):
+                edge_proof(group, {"proof": "absent", "structural": "True"})
+        with self.assertRaises(ValueError):
+            edge_proof("usb_se0", {"proof": "blocked", "structural": "True"})
+
+    def test_coherent_no_path_is_unsafe_under_a_split(self):
+        label = edge_proof(
+            "usb_se0", {"proof": "split_sensitive", "structural": "True"}
+        )
+        labels = {("usb_se0", "a", "b"): label}
+        bad = {
+            "source": "a",
+            "dest": "b",
+            "category": "INFO",
+            "rule": "Ac_cdc01",
+            "sync_type": "none",
+            "hold_check": {"status": "proven"},
+        }
+        for report, expected in (
+            ([], "miss"),
+            ([bad], "false_exclusion"),
+            ([bad, bad], "ambiguous"),
+            ([{**bad, "hold_check": {"status": "unproven"}}], "hit"),
+        ):
+            with self.subTest(expected=expected):
+                (row,) = observe_edges(labels, report)
+                self.assertEqual(row["result"], expected)
+
     def test_flash_labels_require_both_phases_and_each_positive_control(self):
         row = {
             "phase0_diff": "unsat",
@@ -111,3 +152,7 @@ class ReferenceTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "population"):
             check_population(reference([("pwm", {"source": "a", "dest": "b"})]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -421,6 +421,33 @@ A `hit` can still have `hold=unproven`. Keep the FIFO reset assumption
 separate and do not use these targeted samples to estimate chip-wide
 violation rates.
 
+### Score the 850 USB, keymgr and flash guard pairs
+
+Run the four pinned extractors independently of the detector. Keep their
+output separate from the 202-pair sample above.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-guards
+python3 -B "$b/hold_keymgr_guard/guard.py" --output "$out/keymgr"
+python3 -B "$b/hold_usb_guard/guard.py" --output "$out/usb"
+python3 -B "$b/hold_flash/word_count.py" "$out/word"
+python3 -B "$b/hold_flash/ctrl_guard.py" "$out/flash_ctrl"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --guards --csv "$out/results.csv"
+```
+
+The independent labels include 168 blocked pairs, 107 open paths,
+573 absent paths and 2 [split-sensitive USB pairs](hold_usb_guard/README.md).
+The latter have equal outputs for coherent selects but a SAT witness
+when the selects differ. A no-path verdict on either is a
+`false_exclusion`. The witness alone does not establish reset reachability.
+
+Keep `miss` and `ambiguous` in the output. For absent controls, count a
+missing pair as `absent` only if the report includes the source and
+destination in their respective roles somewhere in the design. Otherwise
+the result is `unknown`. A structural hit can be INFO under a declaration.
+Inspect the original report for warning severity and assumptions.
+
 ### Replay unresolved holds in the containing IP
 
 With the same filelist, run each supported IP once and keep the complete

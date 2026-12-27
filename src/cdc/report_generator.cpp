@@ -345,7 +345,7 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
             << ", assume " << escape(fan->delayed_sampler) << "=" << int(fan->delayedValue()) << " and "
             << escape(fan->other_sampler) << "=" << int(fan->otherValue()) << " at edge " << fan->split_edge << ".\n"
             << prefix
-            << "This hold failure disappears when both samplers take the old value or both take the new value.\n";
+            << "This data-hold failure disappears when both samplers take the old value or both take the new value.\n";
     } else if (hold.initial_state_reachability)
         out << prefix << "Initial State Reachability\n";
     if (const auto* reach = fan ? &fan->startup : hold.initial_state_reachability.get()) {
@@ -1040,8 +1040,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.direct_capture)
             out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
         if (c.hold_check) {
-            out << "- Payload Hold: " << holdStatusToString(c.hold_check->status) << ". "
-                << mdEscape(c.hold_check->reason) << "\n";
+            out << "- Data-hold: " << holdStatusToString(c.hold_check->status) << ". " << mdEscape(c.hold_check->reason)
+                << "\n";
             if (const auto& limit = c.hold_check->step_limit)
                 out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
                     << " steps. The next operation needed " << limit->requested
@@ -1159,7 +1159,7 @@ std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::pa
     std::ofstream list(manifest);
     if (!list.is_open())
         return manifest;
-    list << "# Violated payload holds\n\n"
+    list << "# Data-hold violations\n\n"
             "Open a waveform and locate late_change and hold_violation. "
             "Step N occurs at tick 10 × N. Timing is illustrative.\n\n";
     std::optional<ReportIndex> index;
@@ -1212,7 +1212,7 @@ std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::pa
              << "    Destination  " << row.dest_signal << "  " << dest << "\n\n";
     }
     if (!index)
-        list << "No violated payload holds in this run.\n";
+        list << "No data-hold violations in this run.\n";
     list.close();
     return list ? std::filesystem::path{} : manifest;
 }
@@ -1923,7 +1923,7 @@ bool ReportGenerator::generateSDC(const std::filesystem::path& output_path) cons
                 << c.declaration->kind << " by " << c.declaration->id
                 << "; a CDC declaration is not a timing exception.\n";
         } else if (c.rule == "Ac_cdc15") {
-            out << "# WARNING: payload hold not verified " << c.id << " " << c.source_signal << " -> " << c.dest_signal
+            out << "# WARNING: data-hold not verified " << c.id << " " << c.source_signal << " -> " << c.dest_signal
                 << "; a delay limit does not keep the payload unchanged.\n";
         } else if (c.category == ViolationCategory::Violation) {
             out << "# WARNING: unsynchronized crossing " << c.id << " " << c.source_signal << " -> " << c.dest_signal
@@ -2300,7 +2300,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";
-    out << "//       prim_sync_reqack_data hold assertions check caller data stability.\n";
+    out << "//       prim_sync_reqack_data data-hold assertions check caller data stability.\n";
     out << "//       They do not prove metastability resolution or CDC safety.\n";
     out << "//       Bind scope and hierarchical references must be reviewed.\n";
     out << "// =====================================================================\n\n";
@@ -2328,7 +2328,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Dest      : " << c.dest_signal   << "  (" << dst_clk << ")\n";
         out << "// Sync type : " << sync_type << "\n";
         if (c.hold_check) {
-            out << "// Hold      : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
+            out << "// Data-hold : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
                 << "\n";
             if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check)
                 writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);
@@ -2426,7 +2426,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                 out << reqAckAssertion->label << ": assert property (p_" << reqAckAssertion->label << ");\n";
             }
             if (dataHoldAssertion) {
-                out << "// Mirrors prim_sync_reqack_data's caller hold contract; not a CDC safety proof.\n";
+                out << "// Mirrors prim_sync_reqack_data's caller data-hold contract; not a CDC safety proof.\n";
                 out << "property p_" << dataHoldAssertion->label << ";\n";
                 out << "    @(posedge " << dataHoldAssertion->clock << ") disable iff ((!" << dataHoldAssertion->reset
                     << ") !== '0)\n";

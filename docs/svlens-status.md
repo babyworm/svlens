@@ -426,11 +426,11 @@ Dependency bootstrap:
   enabled flop and does not count. A synchronous reset or clear to a
   constant in the stage's own writes is allowed. Flops written only inside
   case items or loop bodies are detected as flops.
-- Payload hold (`hold_check`, rule `Ac_cdc15`): for data that a synchronized
+- Data-hold (`hold_check`, rule `Ac_cdc15`): for data that a synchronized
   condition captures, svlens searches the registers of both clock domains for a
   capture whose data changed after the previous edge of the capturing clock. It
   proves that there is none, prints the clock edges that lead to one, or says
-  why it cannot decide. The [schema](schema/cdc_report.md#payload-hold) lists
+  why it cannot decide. The [schema](schema/cdc_report.md#data-hold) lists
   the assumptions and limits, and the
   [comparison](benchmarks/payload-hold-2026-12-23.md) the results. A run of the
   whole OpenTitan chip leaves 2,775 of 2,799 rows undecided, so run a block as

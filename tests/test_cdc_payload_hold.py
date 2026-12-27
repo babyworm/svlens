@@ -3187,15 +3187,15 @@ endmodule
                 hold, = (c["hold_check"] for c in json.loads(text["out/cdc_report.json"])["crossings"]
                          if "hold_check" in c)
                 self.assertEqual(hold["status"], verdict)
-                self.assertIn(f"- Payload Hold: {verdict}. ", text["out/cdc_report.md"])
-                self.assertIn(f"// Hold      : {verdict}. {hold['reason']}", text["a.sva"])
-                self.assertEqual("payload hold not verified" in text["out/cdc_constraints.sdc"], verdict == "violated")
+                self.assertIn(f"- Data-hold: {verdict}. ", text["out/cdc_report.md"])
+                self.assertIn(f"// Data-hold : {verdict}. {hold['reason']}", text["a.sva"])
+                self.assertEqual("data-hold not verified" in text["out/cdc_constraints.sdc"], verdict == "violated")
                 for step in hold["trace"]:
                     self.assertIn(f". {step}\n", text["out/cdc_report.md"])
                 # The page carries the JSON, and its script writes the verdict from there.
                 page = re.split(r'<script id="report-data".*?</script>', text["out/cdc_report.html"], flags=re.DOTALL)
                 self.assertEqual(len(page), 2)
-                for code in ("crossing.hold_check", "hold.reason", "hold.assumptions", "hold?.trace"):
+                for code in ("'Data-hold ' + hold.status", "crossing.hold_check", "hold.reason", "hold.assumptions", "hold?.trace"):
                     self.assertIn(code, page[1])
 
     def test_sva_file_asserts_nothing_for_a_row_without_a_crossing(self):
@@ -3204,7 +3204,7 @@ endmodule
                             "a.dot", "-o", "out", "-q"], cwd=tmp, check=True, capture_output=True)
             self.assertIn('label="no path"', Path(tmp, "a.dot").read_text())
             text = Path(tmp, "a.sva").read_text()
-            self.assertIn("// Hold      : proven. No bit of data_a reaches data_b.\n", text)
+            self.assertIn("// Data-hold : proven. No bit of data_a reaches data_b.\n", text)
             self.assertIn("\n// INFO: no assertion for this record.\n", text)
             self.assertNotIn("review manually", text)
 

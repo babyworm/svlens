@@ -847,7 +847,7 @@ payload that the source is not proven to hold until it is captured
 changes at every edge of its clock and the known clock periods leave its enable
 no time to arrive.
 
-`Ac_cdc15` comes from a [search of both domains](schema/cdc_report.md#payload-hold).
+`Ac_cdc15` comes from a [search of both domains](schema/cdc_report.md#data-hold).
 The report says whether the payload can change, with the clock edges that lead
 there, or what stopped the search. If the environment holds the payload,
 declare the crossing as `protocol-assumed`.
@@ -857,33 +857,43 @@ count (the summary warns when CAUTIONs pass ungated); then fix or waive
 the CAUTIONs and switch the gate to `--strict -q`
 (`--cdc-strict` in `svlens all`).
 
-### Payload hold search limits
+<a id="payload-hold-search-limits"></a>
+
+### Data-hold search limits
+
+The CDC data-hold check tests whether data stays stable through capture.
+Static timing analysis checks the physical hold time separately.
+The earlier `--hold-*` and `--cdc-hold-*` spellings remain aliases for
+`depth`, `bdd-nodes`, `extra-steps` and `vcd`. Use one spelling per option.
 
 Choose the limit that stopped the search. These options take a positive
 integer through 2147483647. A larger allowance can cost more time and
-memory. An exhausted search leaves the hold unproven.
+memory. An exhausted search leaves the data-hold check unproven.
 
-- `--hold-depth N` limits the number of clock-edge rounds in temporal
+- `--data-hold-depth N` limits the number of clock-edge rounds in temporal
   reachability and startup replay. The default is 4096. Raising it can
   expose longer traces after the checker has built the transition model.
-- `--hold-bdd-nodes N` limits how many nodes each hold binary decision
+- `--data-hold-bdd-nodes N` limits how many nodes each data-hold binary decision
   diagram (BDD) may contain, including the terminal. The default is
   1048576. Word and auxiliary diagrams retain smaller local limits.
   This count does not bound the process's memory use in bytes.
 
-To allow up to 8192 rounds and 2097152 nodes per large BDD, add
-`--hold-depth 8192 --hold-bdd-nodes 2097152` to `svlens cdc`. With
-`svlens all`, use `--cdc-hold-depth` and `--cdc-hold-bdd-nodes`.
+Use [`--data-hold-vcd DIR`](schema/cdc_report.md#data-hold-waveforms)
+to save logical counterexamples. With `svlens all`, use `--cdc-data-hold-vcd`.
 
-Use `svlens cdc --hold-extra-steps 500000000` with the usual design
-arguments for one optional pass on budget-limited hold checks.
+To allow up to 8192 rounds and 2097152 nodes per large BDD, add
+`--data-hold-depth 8192 --data-hold-bdd-nodes 2097152` to `svlens cdc`. With
+`svlens all`, use `--cdc-data-hold-depth` and `--cdc-data-hold-bdd-nodes`.
+
+Use `svlens cdc --data-hold-extra-steps 500000000` with the usual design
+arguments for one optional pass on budget-limited data-hold checks.
 Only checks still at the step limit
 after the default passes share this allowance. Each receives the same
 number of search steps, capped at 16777216. Settled checks keep their verdicts.
 By default, the checker can split its retry budget between two passes
 when the first half still doubles the initial per-row allowance and
 the full share would be below the cap. With `svlens all` use
-`--cdc-hold-extra-steps`.
+`--cdc-data-hold-extra-steps`.
 
 ### Synchronizer and clock-mux cells
 
@@ -1127,8 +1137,8 @@ An SGDC rule narrows an implicit built-in cell name. An explicit
 an elaborated receiving FF below the top. The report cites the SGDC line
 when the model supplies the synchronization assumption. A visible
 `Ac_cdc01` capture still receives direct-copy or payload review. A
-hold counterexample remains a VIOLATION with its trace. The model
-does not prove data hold or establish a stage count.
+data-hold counterexample remains a VIOLATION with its trace. The model
+does not prove data-hold or establish a stage count.
 
 An optional `reset -name <signal> -value 0|1 [-async|-sync]` states the asserted
 level and optional reset style (default `-async`). The same path syntax applies.
@@ -1137,7 +1147,7 @@ constant assignment on assertion are required for each structurally bound
 register. Direct aliases preserve polarity and a one-bit inverter reverses it.
 An unmatched target or conflicting polarity emits a warning (skipped for
 explicit `-sync` resets, which have no asynchronous edge guard). The
-[payload hold check](schema/cdc_report.md#payload-hold) uses both top-level and
+[data-hold check](schema/cdc_report.md#data-hold) uses both top-level and
 internal SGDC reset declarations (including `-sync` resets) as explicit
 assumptions — active during reset, inactive after start — and records every used
 internal reset in `hold_check.assumptions`. The proof that a pointer is
@@ -1161,7 +1171,7 @@ timing guarantee or data-hold assumption follows from this model.
 An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
 port, internal net, or indexed/struct bit to a constant operating-mode level
 (for example, opening a root clock gate enable after reset). Active entries
-appear in `clock_case_analysis`. Each resolved hold result records the
+appear in `clock_case_analysis`. Each resolved data-hold result records the
 scalar and indexed top input levels used to build the graph, even when
 simplification removes the path before the temporal search. Other indexed
 and struct assumptions are recorded as the search encounters them. Fixing a crossing's own endpoint cannot
@@ -1179,7 +1189,7 @@ either its earlier value or a constant asynchronous reset value. The
 sender and receiver enable may still change. Read the stated reset
 history and mode. The checker resolves direct and inverted register
 aliases before simplifying the graph. A level on an endpoint cannot
-prove its own hold through an alias.
+prove its own data-hold through an alias.
 
 The checker validates the mode against the original circuit before folding
 signals. If a target is missing, names several bits, aliases a declared
@@ -1194,7 +1204,7 @@ top-relative paths) as quasi-static. Each entry is applied as a `quasi-static`
 signal declaration (ID `SGDC-QUASI-STATIC-<line>`, or `-<index>` for
 lists): matching eligible asynchronous VIOLATION or CAUTION crossings downgrade
 to INFO with a `declaration` record resting on designer intent rather than
-structural or payload-hold proof. When another crossing's payload-hold proof
+structural or data-hold proof. When another crossing's data-hold proof
 depends on an auxiliary transfer from a declared `quasi_static` register, that
 auxiliary dependency is satisfied under the explicit assumption recorded in
 `hold_check.assumptions` (a declared `quasi_static` crossing itself is never
@@ -1203,7 +1213,7 @@ clock-mux rules) are not hidden, and unmatched patterns warn on stderr and
 appear in `unused_declarations`.
 
 A bit or terminal part select such as `u_reg.q[2]` or `u_reg.q[7:4]`
-can satisfy an auxiliary dependency. The hold check uses the RTL index
+can satisfy an auxiliary dependency. The data-hold check uses the RTL index
 direction, records the individual bits it relied on and requires every
 bit in that dependency to be covered. A selected bit never exempts a
 whole-word crossing. The range uses nonnegative 32-bit signed indices.

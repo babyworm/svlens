@@ -243,12 +243,12 @@ for top in en_capture_if en_capture_ternary en_capture_reqack; do
 done
 # The SVA file calls a mux_sync capture verified only if the data is proven to hold.
 run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
-file_has "$W/en_sva.sva" "// Hold      : proven. "
+file_has "$W/en_sva.sva" "// Data-hold : proven. "
 file_has "$W/en_sva.sva" "Verified mux_sync"
 HR="$F/../hold/payload_hold.sv"
 run en_free_sva 1 --top run_ack_output "$HR" -o "$W/en_free" --format json --strict --emit-sva "$W/en_free.sva" -q
 has en_free_sva out "CAUTION-1 [Ac_cdc15] run_ack_output.data_a"
-file_has "$W/en_free.sva" "// Hold      : violated. "
+file_has "$W/en_free.sva" "// Data-hold : violated. "
 file_lacks "$W/en_free.sva" "Verified mux_sync"
 # A declaration accepts the capture, but does not verify it.
 cat > "$W/hold.yaml" <<'YAML'

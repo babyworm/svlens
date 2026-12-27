@@ -792,7 +792,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 text += "The payload changes at every edge of its clock, whatever the inputs do. ";
             }
             if (status == HoldCheck::Status::Unproven)
-                text += "Payload hold is not verified. " + reason;
+                text += "Data-hold is not verified. " + reason;
             else if (status == HoldCheck::Status::Conditional)
                 text += reason + " Check the power-up, reset and first transfer conditions.";
             else
@@ -806,7 +806,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 row.category = ViolationCategory::Violation;
                 row.id = "VIOLATION-" + std::to_string(++violation_counter_);
                 row.severity = Severity::High;
-                row.recommendation = reason + " Check the payload hold independently of the declared synchronizer.";
+                row.recommendation = reason + " Check data-hold independently of the declared synchronizer.";
             }
             row.hold_check = std::move(result.check);
             continue;

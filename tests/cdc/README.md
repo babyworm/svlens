@@ -93,9 +93,9 @@ and 198 retained cautions, including 144 unresolved paths monitored for
 changes. Replay an undeclared top_earlgrey JSON report with
 `python3 bench/opentitan/cdc_audit/test_spi_paths.py --report PATH`.
 
-## Payload hold
+## Data-hold
 
-`hold/` has transfers for the [payload hold check](../../docs/schema/cdc_report.md#payload-hold).
+`hold/` has transfers for the [data-hold check](../../docs/schema/cdc_report.md#data-hold).
 [test_cdc_payload_hold.py](../test_cdc_payload_hold.py) (ctest
 `cdc_payload_hold`) reads the expected verdict from the module name:
 

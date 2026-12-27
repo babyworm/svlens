@@ -215,7 +215,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const fan = hold?.fanout_check;
     const reach = fan?.startup ?? hold?.initial_state_reachability;
     $('detail-hold').textContent = hold
-      ? ['Payload hold ' + hold.status + '.', hold.reason,
+      ? ['Data-hold ' + hold.status + '.', hold.reason,
          ...(hold.vcd ? ['VCD ' + hold.vcd + ' · ' +
            (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
@@ -225,7 +225,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
            ', assume ' + fan.delayed_sampler + '=' + Number(fan.delayed_value ?? fan.old_value) + ' and ' +
            fan.other_sampler + '=' + Number(fan.other_value ?? !fan.old_value) + ' at edge ' + fan.split_edge + '.',
-           'This hold failure disappears when both samplers take the old value or both take the new value.'] : []),
+           'This data-hold failure disappears when both samplers take the old value or both take the new value.'] : []),
          ...(reach ? [(fan ? '' : 'Initial State Reachability · ') + 'Power-up: ' + (reach.power_up.join(', ') || 'none'),
            '· Reset inputs: ' + (reach.reset_inputs.join(', ') || 'none'),
            '· Reset edges: ' + (reach.reset_edges.join(', ') || 'none'),

@@ -41,7 +41,7 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
                          const std::string& dest) const {
     const auto& hold = *row.hold_check;
     out << "$version svlens CDC $end\n$timescale 1 ns $end\n"
-        << "$comment Logical witness only. Step N occurs at tick 10*N. Pulses mark events, not clock levels. $end\n"
+        << "$comment Data-hold violation. Logical witness only. Step N occurs at tick 10*N. Pulses mark events, not clock levels. $end\n"
         << "$comment " << clean(row.id + " " + row.rule + " " + hold.reason) << " $end\n"
         << "$comment Source " << clean(row.source_signal + " " + source) << " $end\n"
         << "$comment Destination " << clean(row.dest_signal + " " + dest) << " $end\n";

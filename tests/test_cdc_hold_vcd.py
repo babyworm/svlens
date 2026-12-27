@@ -64,7 +64,7 @@ class HoldVcd(unittest.TestCase):
             any("vcd" in (row.get("hold_check") or {}) for row in original)
         )
         directory = Path("wave files/holds")
-        option = "--cdc-hold-vcd" if mode == "all" else "--hold-vcd"
+        option = "--cdc-data-hold-vcd" if mode == "all" else "--data-hold-vcd"
         after = self.run_case(root, option, directory, mode=mode)
         self.assertEqual(after.returncode, before.returncode, after.stderr)
         rows = json.loads(report.read_text())["crossings"]
@@ -89,6 +89,7 @@ class HoldVcd(unittest.TestCase):
         self.assertCountEqual(root.rglob("*.vcd"), expected)
         self.assertEqual(rows, original)
         index_text = (root / directory / "hold-index.md").read_text()
+        self.assertIn("# Data-hold violations", index_text)
         for path in expected:
             self.assertIn(f"]({path.name})", index_text)
         self.assertIn("top.bad.data_a", index_text)
@@ -97,6 +98,7 @@ class HoldVcd(unittest.TestCase):
 
     def check_wave(self, wave, row):
         header, body = wave.split("$enddefinitions", 1)
+        self.assertIn("Data-hold violation.", header)
         for key in ("source", "dest"):
             self.assertIn(row[key], header)
             self.assertIn(f"{row[key + '_file']}:{row[key + '_line']}", header)

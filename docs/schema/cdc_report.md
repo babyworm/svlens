@@ -11,7 +11,7 @@ modules in the sources are not reported.
 CDC classifies registers by clock and reset, follows data and control
 dependencies between them, and checks the clock relationship at each
 crossing. The default pass inspects synchronizer structure and checks
-payload hold and FIFO protocols on eligible paths. A hold result of
+data-hold and FIFO protocols on eligible paths. A data-hold result of
 `conditional` identifies a replayable failure under the reported startup
 conditions. A result of `unproven` leaves stability open. `--extended-checks` adds structural
 clock, reset and setup rules. The port graph used by
@@ -41,7 +41,7 @@ registers without identifying the clock boundary.
   present; `[]` when none)
 - `unused_clock_phases` lists unmatched divided-clock declarations.
 - `unused_declarations` -- signal declaration entries that matched no eligible
-  asynchronous VIOLATION/CAUTION and no SGDC auxiliary bit in a hold
+  asynchronous VIOLATION/CAUTION and no SGDC auxiliary bit in a data-hold
   review (always present, `[]` when none)
 
 ## `summary`
@@ -599,7 +599,7 @@ has the path of that port: `top.bus.tx.valid`.
   data input only. It establishes neither safe clock gating nor payload
   stability. Clock gates remain load enables and retain their `hold_check`.
 - optional `hold_check` -- whether the source keeps a payload unchanged while
-  the other domain captures it; see [Payload hold](#payload-hold). Present on
+  the other domain captures it; see [Data-hold](#data-hold). Present on
   every `mux_sync` crossing, but not on the `Ac_cdc12` hint that repeats one.
   Also on an `Ac_cdc01` or `Ac_cdc05` VIOLATION, and on an `Ac_cdc04` CAUTION
   where another flop copies the capture, unless the destination loads the data
@@ -624,7 +624,7 @@ has the path of that port: `top.bus.tx.valid`.
     every route from the sender into the receiver update logic. The sender
     has no independent clock or gate route in this one-edge model. This
     includes asynchronous load data in the update check. Between edges,
-    the control can change other FFs, including clock selectors. The hold
+    the control can change other FFs, including clock selectors. The data-hold
     stays `unproven` and the structural warning remains. Analyze reset
     assertion, release and sampling timing separately.
   * `reason` -- how the payload can change, that it cannot or does not reach
@@ -637,7 +637,7 @@ has the path of that port: `top.bus.tx.valid`.
   * `source_invariant: true` -- the temporal search was inconclusive,
     but every modeled source bit feeds back unchanged for all initial
     values and its asynchronous controls are inactive in this fixed mode.
-    The hold status is `proven` only within the interval. The path remains,
+    The data-hold status is `proven` only within the interval. The path remains,
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
@@ -753,8 +753,8 @@ has the path of that port: `top.bus.tx.valid`.
     `bdd_nodes` counts nodes in one decision diagram, including its terminal.
     `variables` counts variable levels in that diagram. `depth` counts
     reachability rounds including the initial target set. A depth stop
-    leaves the hold unresolved unless a separate check settles it.
-    The [search options](../cli-help.md#payload-hold-search-limits) control
+    leaves the data-hold check unresolved unless a separate check settles it.
+    The [search options](../cli-help.md#data-hold-search-limits) control
     depth and per-diagram node limits independently. `budget`, `spent`
     and `tracked_bits` describe the attempt that hit this limit. If a
     larger retry reached a resource limit, the earlier `step_limit` stays
@@ -765,7 +765,7 @@ has the path of that port: `top.bus.tx.valid`.
     Startup replay reports the depth of the stopped lane in this field.
     A refinement can restart from the first round. The count is neither
     the number of transitions checked nor a physical clock duration.
-  * `step_limit` is present when the next operation would exceed a hold
+  * `step_limit` is present when the next operation would exceed a data-hold
     search's work budget. The initial pass divides 67,108,864 steps equally
     among eligible rows, up to 16,777,216 per row. The default retry has
     another 67,108,864 steps for unresolved conditional captures that hit
@@ -774,7 +774,7 @@ has the path of that port: `top.bus.tx.valid`.
     gives each pending row a positive allowance at least twice its initial
     share, the checker uses two equal pools of 33,554,432 steps. Only rows
     still at the step limit share the second pool. Otherwise the checker
-    uses one retry pool. `--hold-extra-steps N` allows one further
+    uses one retry pool. `--data-hold-extra-steps N` allows one further
     pass with N steps shared equally among rows still at the step limit
     after the default passes. The eligible set is frozen before that pass.
     Rows already settled or stopped for another reason keep their results. Shares
@@ -799,11 +799,11 @@ has the path of that port: `top.bus.tx.valid`.
   * `trace` -- for `violated` and `conditional`, the clock edges leading to
     a changed capture (see [Reading a trace](#reading-a-trace)). The trace
     starts at release for `conditional`. It is empty for other statuses.
-  * With `--hold-vcd <dir>`, a `violated` check also has `vcd` (the path as
+  * With `--data-hold-vcd <dir>`, a `violated` check also has `vcd` (the path as
     written, relative to the working directory if the option was relative)
     and `vcd_capture_step` (the last entry in `trace`, numbered from 1).
     `vcd_change_step` identifies the first confirmed source change in that
-    capture window when known. See [Hold waveforms](#hold-waveforms).
+    capture window when known. See [Data-hold waveforms](#data-hold-waveforms).
 - `fifo_structure` -- nullable object; present when the crossing
   belongs to a recognized async-FIFO structure: one storage memory
   plus equal-width gray pointers (1-bit toggles for a depth-1 memory) synchronized in both directions
@@ -1069,7 +1069,7 @@ or a waiver handled it.
   may load the reflected Gray bits in a fixed permutation, as in a lookup
   table with reversed output bits. Outside reset each output must match
   a distinct Gray bit of the current counter for every input. The verifier
-  then checks the reordered register for the same startup, reset, hold
+  then checks the reordered register for the same startup, reset, data-hold
   and unit-step transitions, including wraparound. This does not establish
   physical skew bounds or verify how the receiver decodes the word.
   A reset can change several bits at once. That is an asynchronous control,
@@ -1125,7 +1125,7 @@ or a waiver handled it.
   data until it is captured, and an `Ac_cdc15` CAUTION otherwise. A conditional
   capture that does not fit this pattern keeps its VIOLATION unless the same
   check proves it. Then it is `mux_sync` as well (see
-  [Payload hold](#payload-hold)). The crossing has no `sync_stages` and is not
+  [Data-hold](#data-hold)). The crossing has no `sync_stages` and is not
   counted for `Ac_cdc03` reconvergence, except where the structure looked like
   a synchronizer before the proof (an `Ac_cdc03` CAUTION on the enable can then
   remain); the enable's own crossing carries the
@@ -1191,7 +1191,12 @@ or a waiver handled it.
   verdicts; the encoding values, the leg skew bound, and the
   handshake protocol are not checked
 
-### Payload hold
+<a id="payload-hold"></a>
+
+### Data-hold
+
+This is a CDC protocol check. Physical hold time belongs to static timing
+analysis. The JSON key remains `hold_check` for existing report readers.
 A synchronized enable tells when the destination loads a payload. It does not
 tell that the source still holds it. svlens therefore searches the states of
 both sides for a capture whose payload changed after the previous edge of the
@@ -1204,9 +1209,9 @@ that requirement separately.
 The search walks backwards from up to 64 destination bits at a time. Within a
 group, it visits shared logic once and records which bits each source flop or
 unmodelled expression can reach. Wider words use additional groups. This
-summary selects the bits to examine. The hold proof still evaluates capture
+summary selects the bits to examine. The data-hold proof still evaluates capture
 conditions, clock gates and resets. Exhausting the temporal search budget
-leaves the hold unresolved. A separate structural check below can still
+leaves the data-hold check unresolved. A separate structural check below can still
 exclude a path at one edge.
 
 The search can represent a long chain of copies by the position of a change in
@@ -1251,7 +1256,7 @@ A proof requires all destination bits to block the payload
 and checks the clock, gate enables and asynchronous controls separately.
 This rules out a direct dependency at one edge in the bit model. It makes
 no timing guarantee and does not rule out effects through later registers.
-If this bounded check is inconclusive the hold search continues.
+If this bounded check is inconclusive the data-hold search continues.
 
 A structural finding that remains undecided can receive a separate check
 for wide cones after any search phase. Direct copies and unconditional
@@ -1308,11 +1313,11 @@ What a verdict means:
   When two or more registers directly sample an early stage on the same
   clock edge, `reason` names up to four of them. For example, `ack_b` and
   `r2` can sample `r1` in parallel and resolve differently even if only
-  `r2` enables the capture. This explains the open hold check without
+  `r2` enables the capture. This explains the open data-hold check without
   adding a second finding for the fanout. For a pair of first-stage
   readers, [Fanout Sensitivity](#fanout-sensitivity) can also show how
   one disagreement affects the payload.
-- Early use of a synchronizer on one payload bit leaves the hold check
+- Early use of a synchronizer on one payload bit leaves the data-hold check
   open while the search checks the remaining bits. A changed capture on
   another bit under ordinary sampling takes priority. The result is then
   `violated`, with that bit in the main trace and no `fanout_check`.
@@ -1321,7 +1326,7 @@ What a verdict means:
   enables such as `sel` and `!sel`, one register loads on each clock edge
   and each register still has a conditional capture. A direct reader that
   loads on every edge does not suppress a violation on a conditional reader.
-  A hold proof for the conditional reader cannot clear the direct path.
+  A data-hold proof for the conditional reader cannot clear the direct path.
 - Asynchronous resets are active before the start and inactive after it. A pin
   is such a reset if it is named like one or if an SGDC file declares it, its
   field or its bit, or a net or child port that has its value or the inverse. The
@@ -1369,7 +1374,7 @@ What a verdict means:
   keep its clock gate closed. It is undefined as well if the gate needs a pin that
   selects a reset, or a pin that also decides when that clock runs. A divider
   without a reset has to toggle within 1,024 edges of its own clock.
-- When a hold depends on an unknown start value, the checker can retry
+- When a data-hold check depends on an unknown start value, the checker can retry
   with a longer reset. It follows up to 32 register bits on the same
   ungated input edge for up to 1,024 edges. Only pins held during reset
   and registers forced by active asynchronous controls start fixed.
@@ -1480,7 +1485,7 @@ can have any value, but it is no latch. Assertions are ignored.
 
 #### Initial State Reachability
 
-This phase runs automatically when the hold search leaves a transfer
+This phase runs automatically when the data-hold search leaves a transfer
 `unproven` because of an unknown start value. A longer-reset proof still
 takes priority. If early use of a synchronizer prevents a proof after
 reset settles, the checker also compares the reset release states below.
@@ -1530,7 +1535,7 @@ are outside this check.
 
 #### Fanout Sensitivity
 
-When an early synchronizer stage leaves a payload hold `unproven`, this
+When an early synchronizer stage leaves a data-hold check `unproven`, this
 phase looks for two registers that directly copy the first stage on the
 receiving clock. The first stage must directly copy a sending register.
 Each copy may invert its input. The experiment respects these inversions
@@ -1552,13 +1557,13 @@ It keeps declared initial values and sets free power-up bits to zero.
    the checker discards the candidate.
 
 The checker reports a surviving trace in `hold_check.fanout_check`.
-The main `trace` stays empty. The experiment leaves the hold status, rule
+The main `trace` stays empty. The experiment leaves the data-hold status, rule
 and severity unchanged. It tests the consequence of a hypothetical sample
 difference. It cannot establish physical metastability or its probability.
 If a packed word contains independent handshakes, the checker tries the
 first sampler pair across the word, then any additional pairs identified
 on their own lanes under the same clock and reset assumptions. It reports
-one witness and names the corresponding stage in the hold reason.
+one witness and names the corresponding stage in the data-hold reason.
 
 The search first tests one shortest candidate per distinct release state
 and payload-bit/receiver pair. If none survives, it revisits the releases
@@ -1613,11 +1618,13 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
   so it can differ there. Before the first entry, a register has the value of its
   reset even if its other control is active.
 
-#### Hold waveforms
+<a id="hold-waveforms"></a>
+
+#### Data-hold waveforms
 
 ```sh
-svlens cdc --top top design.sv --hold-vcd waves
-svlens all --top top design.sv --cdc-hold-vcd waves
+svlens cdc --top top design.sv --data-hold-vcd waves
+svlens all --top top design.sv --cdc-data-hold-vcd waves
 ```
 
 Open `waves/hold-index.md` for the current run. It links each waveform to
@@ -1645,14 +1652,14 @@ step 4 at tick 40 and `hold_violation` marks step 5 at tick 50.
   No simulation of the receiver output or physical timing is implied.
 
 ## Versions
-- `1.8` adds the `conditional` hold status, its `initial_state_reachability`
+- `1.8` adds the `conditional` data-hold status, its `initial_state_reachability`
   evidence and a step-limit phase with the same name. Readers that only
   support three statuses should map `conditional` to `unproven`. Severity
   and exit thresholds are unchanged. Newer builds also emit optional
   `fanout_check` evidence and the `fanout_sensitivity` step-limit phase.
 - `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
   payload captured under a synchronized enable was always INFO `mux_sync`
-  before. It is now an `Ac_cdc15` CAUTION unless the hold is proven, and a
+  before. It is now an `Ac_cdc15` CAUTION unless the data-hold is proven, and a
   proof can turn an `Ac_cdc01` or `Ac_cdc05` VIOLATION or an `Ac_cdc04` CAUTION
   into INFO `mux_sync`, or into INFO `none` if the payload does not reach the
   destination. Some registers in unpacked arrays have a longer path (see

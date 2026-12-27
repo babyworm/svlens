@@ -1,9 +1,9 @@
-# Payload hold check, 2026-12-23
+# Data-hold check, 2026-12-23
 
 svlens passed a handshake whose data can change before the acknowledge.
 checkrtl and rtl-buddy-cdc reported it
 ([comparison of 2026-12-22](open-cdc-2026-12-22.md)). svlens now
-[searches both clock domains](../schema/cdc_report.md#payload-hold) for such a
+[searches both clock domains](../schema/cdc_report.md#data-hold) for such a
 change and prints the clock edges that lead to it. The numbers below compare
 c452e28, the commit before the check, with the check.
 
@@ -282,7 +282,7 @@ of the receiving block has none of these paths either
   clock ratios up to 12 in both directions. Designs whose mistake only
   metastability can show were left out.
 * svlens relates a gated clock to its source only for an AND or OR gate with a
-  latch, as the [schema](../schema/cdc_report.md#payload-hold) describes. If only
+  latch, as the [schema](../schema/cdc_report.md#data-hold) describes. If only
   some flops of a side are behind another gate, such as one with a flop, or behind
   a clock mux, the transfer stays `unproven`.
 * A proof does not cover the delay of the payload against its enable, glitches

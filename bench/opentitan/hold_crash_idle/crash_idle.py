@@ -20,6 +20,61 @@ W = P + "i_wake_info."
 F = P + "i_fsm."
 
 
+def source_lanes(top, drivers, root, dump):
+    """Trace the complete FF bank through transparent buffers, preserving RTL indices."""
+    nets = top["netnames"]
+    clk = root(nets["u_rv_core_ibex.u_core.u_ibex_core.clk_i"]["bits"][0])
+    if len(dump) != 128 or clk == root(nets[R + "clk_i"]["bits"][0]):
+        raise ValueError("Unexpected CPU dump width or clock")
+    rows = []
+    dest = TOP + "." + R + "u_cpu_info.slots_q"
+    seen = set()
+    for slot, pin in enumerate(dump):
+        bit = root(pin)
+        if bit == "0":
+            rows.append({"source": "", "first": 0, "dest": dest, "slot": slot, "width": 1})
+            continue
+        if not drivers.get(bit) or bit in seen:
+            raise ValueError(f"Missing or aliased CPU dump bit {slot}")
+        seen.add(bit)
+        name, cell, lane = drivers[bit]
+        path = name.removeprefix("$driver$")
+        net = nets[path]
+        ports = cell["connections"]
+        if not (
+            cell["type"] in {"$aldff", "$dff"}
+            and int(cell["parameters"]["CLK_POLARITY"], 2)
+            and root(ports["CLK"][0]) == clk
+            and ports["Q"][lane] == net["bits"][lane] == bit
+            and not net.get("upto")
+        ):
+            raise ValueError(f"Unexpected source of CPU dump bit {slot}")
+        source = TOP + "." + path
+        first = lane + net.get("offset", 0)
+        if rows and source == rows[-1]["source"] and first == rows[-1]["first"] + rows[-1]["width"]:
+            rows[-1]["width"] += 1
+        else:
+            rows.append({"source": source, "first": first, "dest": dest, "slot": slot, "width": 1})
+    return rows
+
+
+def compare(labels, crossings):
+    scores = {(r["source"], r["dest"]): {"source": r["source"], "dest": r["dest"], "matches": 0, "checks": 0}
+              for r in labels if r["source"]}
+    for row in crossings:
+        if key := scores.get((row["source"], row["dest"])):
+            key["matches"] += 1
+            key["checks"] += int(bool(row.get("hold_check")))
+    return list(scores.values())
+
+
+def write_rows(path, rows):
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def extract(top):
     drivers = index(top)
 
@@ -104,7 +159,7 @@ def extract(top):
     cells, other = cone(drivers, set(cut), [b for word in outputs.values() for b in word], None)
     if other:
         raise ValueError(f"Unexpected registers in receiver cuts: {sorted(other)[:10]}")
-    return module(cells, pins, outputs), rows
+    return module(cells, pins, outputs), rows, source_lanes(top, drivers, root, pins["dump"])
 
 
 def witnesses(filename, fixed, inputs):
@@ -117,7 +172,7 @@ def witnesses(filename, fixed, inputs):
                          f"-show-inputs -show-outputs -dump_json {name}.json\n")
 
 
-def run(out, net=None):
+def run(out, net=None, report=None):
     out.mkdir(parents=True, exist_ok=True)
     traffic = dict(witnesses("cpu.csv", "-set rst_reg_we 1 -set dump_event 1 -set en 0",
                              ("rst_reg_addr", "rst_reg_wdata", "unlocked", "rst_reg_error")))
@@ -125,7 +180,7 @@ def run(out, net=None):
                              ("pwr_reg_addr", "pwr_reg_wdata", "cfg", "pwr_reg_error",
                               "previous", "low_power", "record_dis_i")))
     controls = ("enable", "capture", "hint_write", "cpu0", "cpu1", "reentry", *traffic)
-    for name in ("banks.csv", *(f"{label}.json" for label in controls)):
+    for name in ("banks.csv", "lanes.csv", "coverage.csv", *(f"{label}.json" for label in controls)):
         (out / name).unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
     for line in (HERE / "sources.sha256").read_text().splitlines():
@@ -144,12 +199,15 @@ def run(out, net=None):
                 "flatten\nwrite_json -noscopeinfo net.json\n",
             )
             net = work / "net.json"
-        dut, rows = extract(json.loads(net.read_bytes())["modules"][TOP])
+        dut, rows, lanes = extract(json.loads(net.read_bytes())["modules"][TOP])
     (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
     yosys(out, "prove", (HERE / "prove.ys").read_text() + "\n" + "".join(traffic.values()))
     if not all((out / f"{name}.json").is_file() for name in controls):
         raise ValueError("Missing witness")
+    write_rows(out / "lanes.csv", lanes)
+    if report is not None:
+        write_rows(out / "coverage.csv", compare(lanes, json.loads(report.read_bytes())["crossings"]))
     with (out / "banks.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "width", "reset", "initial"))
@@ -160,5 +218,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--net", type=Path, help="Trusted, flattened Slang JSON for the pinned top")
+    cli.add_argument("--report", type=Path, help="Optional CDC JSON for FF bank coverage")
     args = cli.parse_args()
-    run(args.output, args.net)
+    run(args.output, args.net, args.report)

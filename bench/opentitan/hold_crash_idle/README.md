@@ -18,7 +18,26 @@ inactive. The reset values in the CSV establish their bases.
 ## CPU dump
 
 The four Ibex sources are MEPC, the I-cache output address, the ID-stage PC
-and the last load/store address. The entire 128-bit dump stays free in SAT.
+and the last load/store address. The [lane map](lanes.csv) comes from
+tracing each dump pin back through buffers to a positive-edge FF on the
+Ibex core clock. `first` and `slot` are the starting RTL source bit and
+flattened destination bit. Both increase by one for `width` positions.
+The empty source denotes a constant zero. In particular the instruction
+cache address is indexed [31:1] and slot bit 64 has no FF source.
+
+With no CSR restrictions SAT checks the complete receiver equation
+`slots_d = (en && dump_event) ? dump : slots`. All 128 dump inputs
+are independent for this check, even the position tied low upstream.
+Composing the equation with the lane map gives 127 sensitive FF pairs
+and 16,129 insensitive pairs in the 127 by 128 data matrix. These are
+single-edge dependencies at the cut. The controls stay fixed when a
+source bit changes.
+
+Pass `--report PATH` to compare an optional svlens CDC JSON against the
+four independently extracted bank pairs in `coverage.csv`. Each row
+counts structural matches and entries carrying a hold check. An absent
+bank scores zero, and duplicate rows remain visible. These counts do
+not evaluate bit coverage, hold safety or reachability.
 
 ```text
 reset -name u_rstmgr_aon.local_rst_n -value 0 -async

@@ -11,10 +11,13 @@ module miter(
     output capture, start, fall, entry, sw_hint, en_d, hint_d, record_d, previous_d,
     output [127:0] slots_d,
     output [6:0] info_d,
-    output changed, fall_error, cpu_we, cpu_error, hint_we, hint_error, record_error
+    output changed, lane_error, fall_error, cpu_we, cpu_error, hint_we, hint_error, record_error
 );
     bank dut(.*);
     assign changed = slots != slots_d;
+    // Prove the entire transfer function with independent dump and slot bits.
+    assign lane_error = (capture != (en && dump_event)) ||
+                        (slots_d != (capture ? dump : slots));
     // Starting from EN=0, a simultaneous dump cannot mask a software write of one.
     wire cpu_write = rst_reg_we && !rst_reg_error && rst_reg_addr == 6'h18;
     assign cpu_error = (cpu_we != cpu_write) ||

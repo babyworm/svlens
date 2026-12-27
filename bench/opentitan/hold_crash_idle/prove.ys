@@ -6,6 +6,7 @@ opt -full
 check -assert
 
 # Each obligation uses current FF values at an edge with reset inactive.
+sat -set-def-inputs -prove lane_error 0 -verify
 sat -set-def-inputs -set en 0 -prove cpu_error 0 -prove capture 0 -prove changed 0 -verify
 sat -set-def-inputs -set cpu_we 0 -set en 0 -prove en_d 0 -verify
 sat -set-def-inputs -set hint 0 -prove hint_error 0 -prove sw_hint 0 -prove entry 0 -prove fall_error 0 -verify

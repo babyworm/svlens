@@ -33,6 +33,16 @@ class ReceiverTest(unittest.TestCase):
                 expected = {**fixed, **{k: int(v) for k, v in row.items()}}
                 self.assertEqual({k: values[k] for k in expected}, expected)
 
+    def test_bank_recall_keeps_absent_sources(self):
+        with (crash_idle.HERE / "lanes.csv").open(newline="") as stream:
+            labels = list(csv.DictReader(stream))
+        reports = [{"source": r["source"], "dest": r["dest"]} for r in labels if r["source"]]
+        reports[0]["hold_check"] = {"status": "unproven"}
+        # Duplicates must not compensate for a missing bank or missing check.
+        scores = crash_idle.compare(labels, reports[:-1] + [reports[1]])
+        self.assertEqual([r["matches"] for r in scores], [1, 2, 1, 0])
+        self.assertEqual([r["checks"] for r in scores], [1, 0, 0, 0])
+
     @unittest.skipUnless(
         crash_idle.FILELIST.exists() and shutil.which("yosys"), "requires Earlgrey and Yosys/Slang"
     )
@@ -43,9 +53,12 @@ class ReceiverTest(unittest.TestCase):
             self.assertEqual(
                 (out / "banks.csv").read_text(), (crash_idle.HERE / "expected.csv").read_text()
             )
+            self.assertEqual(
+                (out / "lanes.csv").read_bytes(), (crash_idle.HERE / "lanes.csv").read_bytes()
+            )
             self.check_traffic(out, "cpu.csv", 5, rst_reg_we=1, dump_event=1, en=0, capture=0, changed=0)
             self.check_traffic(out, "wake.csv", 6, pwr_reg_we=1, hint=0, record=0, info=0, info_d=0, entry=0)
-            self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 5)
+            self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 6)
             self.assertEqual(sample(out / "enable.json")["en_d"], 1)
             self.assertEqual(sample(out / "capture.json")["slots_d"], (1 << 128) - 1)
             self.assertEqual(sample(out / "hint_write.json")["hint_d"], 1)

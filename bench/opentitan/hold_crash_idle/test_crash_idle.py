@@ -43,12 +43,30 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual([r["matches"] for r in scores], [1, 2, 1, 0])
         self.assertEqual([r["checks"] for r in scores], [1, 0, 0, 0])
 
+    def test_timing_labels(self):
+        with (crash_idle.HERE / "timing.csv").open(newline="") as stream:
+            cases = list(csv.DictReader(stream))
+        old = next(row for row in cases if row["case"] == "coincident_old")
+        for name, change in (
+            ("locked", {**old, "case": "locked"}),
+            ("coincident_mix", {**old, "case": "coincident_mix"}),
+            ("prior", {"cpu_step": "3"}),
+            ("locked", {"unlocked": "1"}),
+            ("coincident_new", {"take_new": "ffffffff" * 3 + "fffffffe"}),
+            ("coincident_mix", {"stored": "00000004" * 3 + "00000000"}),
+            ("coincident_old", {"case": "unknown"}),
+        ):
+            with self.subTest(case=name, change=change), self.assertRaises(ValueError):
+                crash_idle.validate_timing([{**r, **change} if r["case"] == name else r for r in cases])
+        for altered in (cases + [old], cases[:-1]):
+            with self.assertRaises(ValueError):
+                crash_idle.validate_timing(altered)
+        crash_idle.validate_timing(cases)
+
     def check_timing(self, out):
         with (crash_idle.HERE / "timing.csv").open(newline="") as stream:
             cases = list(csv.DictReader(stream))
-        self.assertEqual({row["case"] for row in cases}, {
-            "prior", "coincident_old", "coincident_new", "coincident_mix", "locked",
-        })
+        crash_idle.validate_timing(cases)
         for row in cases:
             name = row["case"]
             with self.subTest(case=name):

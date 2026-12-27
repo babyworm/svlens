@@ -210,10 +210,31 @@ def check_schedule(row, signals):
         raise ValueError(f"Missing trace signals {sorted(expected)}")
 
 
+def validate_timing(cases):
+    """Pin each named experiment independently of the CSV used to drive SAT."""
+    # CPU edge, write permission, new-data mask and captured value per 32-bit word.
+    expected = {
+        "prior": (2, 1, 0, 12),
+        "coincident_old": (3, 1, 0, 0),
+        "coincident_new": (3, 1, 0xffffffff, 12),
+        "coincident_mix": (3, 1, 4, 4),
+        "locked": (3, 0, 0xffffffff, 0),
+    }
+    if len(cases) != len(expected) or {row["case"] for row in cases} != set(expected):
+        raise ValueError("Expected exactly one row per CPU timing case")
+    for row in cases:
+        step, unlocked, mask, stored = expected[row["case"]]
+        if (row["cpu_step"], row["unlocked"], row["take_new"], row["stored"]) != (
+            str(step), str(unlocked), f"{mask:08x}" * 4, f"{stored:08x}" * 4
+        ):
+            raise ValueError(f"Invalid CPU timing schedule or label for {row['case']}")
+
+
 def timing(out):
-    (out / "timing.sv").write_bytes((HERE / "timing.sv").read_bytes())
     with (HERE / "timing.csv").open(newline="") as stream:
         cases = list(csv.DictReader(stream))
+    validate_timing(cases)
+    (out / "timing.sv").write_bytes((HERE / "timing.sv").read_bytes())
     sat = "sat -seq 4 -set-init-zero -set-def-inputs"
     schedule = (sat + " -set sys_tick 0 -set-at 1 sys_tick 1 -set-at 3 sys_tick 1"
                 " -set arm 0 -set-at 1 arm 1 -set dump_event 0 -set-at 3 dump_event 1 -set cpu_tick 0")

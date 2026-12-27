@@ -1,0 +1,4 @@
+pin,assumption,property,result
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i,both_resets_no_writes,ack_low_and_14_reset_bits_preserved,proved
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i,no_otp_reset,ack_high,sat
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i,allow_write,enable_d_high,sat

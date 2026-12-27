@@ -6491,6 +6491,16 @@ std::optional<HoldCheck> receiverInvariant(BitModel& model, const HoldQuery& que
     } catch (const GiveUp&) {
         // Data dependence can be much smaller than a full receiver proof.
     }
+    // The sender may have exhausted its search before reaching the
+    // receiver's small reset-stable guard. Check it with a fresh cone.
+    if (!query.declared_resets.empty()) {
+        try {
+            if (auto guard = Search(model, query, inputs).resetMasked())
+                return guard;
+        } catch (const GiveUp&) {
+            // Explicit mode levels can still isolate the receiver.
+        }
+    }
     if (query.case_assumptions.empty())
         return {};
     try {

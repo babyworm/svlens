@@ -313,6 +313,41 @@ TEST_CASE("Payload hold: a fixed word enable is shared only within one mode", "[
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts its budget", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, por_n, clear, local_data, bypass, input logic [1023:0] data);
+            logic payload, armed, sample, mixed;
+            always_ff @(posedge a or negedge por_n)
+                if (!por_n) payload <= 0;
+                else payload <= &data;
+            always_ff @(posedge b or negedge por_n)
+                if (!por_n) armed <= 0;
+                else if (clear) armed <= 0;
+            always_ff @(posedge b) begin
+                sample <= armed ? payload : local_data;
+                mixed <= (armed || bypass) ? payload : local_data;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["sample"]);
+    query.declared_resets.push_back({model.value(design["por_n"])[0], false, false, "por_n"});
+    query.effort = 128;
+    const auto check = receiverInvariant(model, query, inputs);
+    REQUIRE(check);
+    CHECK(check->reset_masked);
+    CHECK_FALSE(check->receiver_invariant);
+    CHECK_FALSE(check->source_invariant);
+    query.capture = model.value(design["mixed"]);
+    CHECK_FALSE(receiverInvariant(model, query, inputs));
+    query.capture = model.value(design["sample"]);
+    query.declared_resets.clear();
+    CHECK_FALSE(receiverInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: a direct capture needs no launch next-state expansion", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, enable, input logic [511:0] data);

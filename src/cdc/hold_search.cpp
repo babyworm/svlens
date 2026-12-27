@@ -132,8 +132,14 @@ public:
             for (Bit ctrl : clock.controls) {
                 if (ctrl == BitGraph::False)
                     continue;
+                if (auto level = case_nodes_.find(ctrl >> 1); level != case_nodes_.end()) {
+                    if (level->second != bool(ctrl & 1))
+                        return {};
+                    usedCases = true;
+                    continue;
+                }
                 const auto* r = declaredReset(ctrl);
-                if (!r || (inactive && inactive != r) || case_nodes_.contains(ctrl >> 1))
+                if (!r || (inactive && inactive != r))
                     return {};
                 inactive = r;
                 mode.emplace(ctrl >> 1, bool(ctrl & 1));
@@ -367,6 +373,13 @@ public:
             fixed->receiver_invariant = true;
             fixed->reason = "Receiver " + fixed->reason;
             return fixed;
+        }
+        // A disabled write enable can leave arbitrary earlier data intact.
+        // Prove feedback for both starting values before assuming reset.
+        if (auto retained = sourceInvariant()) {
+            retained->source_invariant = false;
+            retained->receiver_invariant = true;
+            return retained;
         }
         std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
         bool clipped = false;

@@ -1845,6 +1845,36 @@ endmodule
                 self.assertNotIn("reset_invariant", payload["hold_check"])
                 self.assertTrue(payload["hold_check"].get("source_invariant"), payload)
 
+    def test_receiver_retains_arbitrary_state_under_a_sleep_alias(self):
+        design = """
+module transfer(input logic a, b, d, s, n, bypass, output logic data_b);
+    logic data_a, sleep, release_n;
+    always_ff @(posedge a) begin data_a <= d; sleep <= s; release_n <= n; end
+    wire sleep_i = sleep;
+    wire reset_ni = release_n;
+    always_ff @(posedge b or negedge reset_ni)
+        if (!reset_ni) data_b <= 0;
+        else if (sleep_i || BYPASS) data_b <= data_a;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        idle = "set_case_analysis -name sleep_i -value 0\n"
+        released = "set_case_analysis -name reset_ni -value 1\n"
+        for mode, other, expected in ((idle + released, "0", True), (idle, "0", False),
+                                      (released, "0", False), (idle + released, "bypass", False)):
+            with self.subTest(mode=mode, other=other), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("BYPASS", other))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("receiver_invariant", False), expected, row)
+                if expected:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertIn("any initial value", check["reason"])
+                    for name in ("sleep_i", "reset_ni"):
+                        self.assertIn(name, " ".join(check["assumptions"]))
+
     def test_receiver_held_in_reset_with_a_live_clock_control(self):
         design = """
 module transfer(input logic a, b, d, reset_n, load, sample, output logic data_b);

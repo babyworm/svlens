@@ -1146,10 +1146,12 @@ For selected control-state bits it checks both present values of each
 payload bit with the rest unspecified. The proof applies throughout
 the fixed mode. Structural warnings remain in the report.
 
-A `hold_check.receiver_invariant` result means a constant asynchronous
-load holds the receiver in reset or the receiver preserves its reset
-value after release. The sender and the receiver enable may still change.
-Inspect the original crossing and the listed conditions.
+A `hold_check.receiver_invariant` result means a receiver retains
+either its earlier value or a constant asynchronous reset value. The
+sender and receiver enable may still change. Read the stated reset
+history and mode. The checker resolves direct and inverted register
+aliases before simplifying the graph. A level on an endpoint cannot
+prove its own hold through an alias.
 
 Use `svlens cdc --hold-extra-steps 500000000` with the usual design
 arguments for one optional pass on budget-limited hold checks. Supply a

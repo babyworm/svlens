@@ -620,10 +620,11 @@ has the path of that port: `top.bus.tx.valid`.
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
-  * `receiver_invariant: true` means every destination bit retains its
-    reset value for arbitrary transmitter activity. The original circuit
-    must provide a constant asynchronous load. Either the load stays
-    asserted or the receiver preserves that value from release onward.
+  * `receiver_invariant: true` means every destination bit keeps a
+    constant value for arbitrary transmitter activity under the stated
+    conditions. A receiver with inactive reset can hold any earlier value
+    by feedback. A constant asynchronous load can instead hold the receiver
+    in reset or establish the base value for induction after release.
     See `reason` and `assumptions` for the interval. An asynchronous
     enable or clock can still toggle. Keep the structural warning and
     check other modes, reset release and metastability separately.

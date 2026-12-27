@@ -91,6 +91,49 @@ public:
         }
     }
 
+    std::optional<HoldCheck> sourceInvariant() {
+        // The constructor removes conflicting assignments and both endpoints.
+        // Only independent inputs and state bits can constrain the sender.
+        std::erase_if(case_nodes_, [&](const auto& item) {
+            const Bit x = item.first << 1;
+            return !isRegister(x) && !isInput(x);
+        });
+        if (query_.payload.empty())
+            return {};
+        bool usedCases = false;
+        for (Bit bit : query_.payload) {
+            if (!isRegister(bit))
+                return {};
+            const auto& clock = model_.clocking(bit);
+            if (clock.problem || !std::ranges::all_of(clock.controls, [](Bit ctrl) { return ctrl == BitGraph::False; }))
+                return {};
+            const Bit d = model_.ungated(bit);
+            if (d == bit)
+                continue;
+            // For each present value the next bit must agree, even with
+            // every other payload bit and all unspecified inputs unknown.
+            if (case_nodes_.empty() || constantOf(d, case_nodes_, {{bit, false}}) != false ||
+                constantOf(d, case_nodes_, {{bit, true}}) != true)
+                return {};
+            usedCases = true;
+        }
+        HoldCheck check;
+        check.status = HoldCheck::Status::Proven;
+        check.source_invariant = true;
+        check.reason = "All bits of " + nameOf(query_.payload) +
+                       " retain any initial value throughout the declared SGDC mode. "
+                       "Check mode entry, exit and receiver synchronization separately.";
+        if (query_.capture.empty())
+            check.reason += " The receiver could not be modeled.";
+        if (usedCases)
+            for (const auto& [node, level] : case_nodes_) {
+                const auto& c = query_.case_assumptions[case_node_index_.at(node)];
+                check.assumptions.push_back("SGDC set_case_analysis fixes " + c.name + " to " + (c.high ? "1" : "0") +
+                                            ".");
+            }
+        return check;
+    }
+
     // Rebuild the register, clock and reset assumptions on a retry. All
     // attempts draw on the same work budget.
     static HoldResult check(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
@@ -5521,6 +5564,14 @@ private:
 
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
     return Search::check(model, query, inputs);
+}
+
+std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
+    try {
+        return Search(model, query, inputs).sourceInvariant();
+    } catch (const GiveUp&) {
+        return {};
+    }
 }
 
 } // namespace sv_cdccheck

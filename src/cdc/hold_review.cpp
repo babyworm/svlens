@@ -390,29 +390,10 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 } else {
                     answer = searchHold(model, query, logic.inputs);
                 }
-                if (query.payload.empty() || logic.scalar_levels.empty() ||
-                    answer.check.status != HoldCheck::Status::Unproven || answer.direct_copy || answer.no_condition)
-                    return answer;
-
-                // No startup or receiver state is needed if every possible
-                // source edge is an identity. Check every lane, even those
-                // that did not fit into the temporal search.
-                if (std::ranges::all_of(query.payload, [&](Bit bit) {
-                        if (model.graph.node(bit).kind != BitGraph::Kind::Register)
-                            return false;
-                        const auto& clock = model.clocking(bit);
-                        return !clock.problem &&
-                               std::ranges::all_of(clock.controls, [](Bit ctrl) { return ctrl == BitGraph::False; }) &&
-                               model.ungated(bit) == bit;
-                    })) {
-                    answer = {};
-                    answer.check.status = HoldCheck::Status::Proven;
-                    answer.check.source_invariant = true;
-                    answer.check.reason = "All bits of " + source.hier_path +
-                                          " retain any initial value throughout the declared SGDC mode. "
-                                          "Check mode entry, exit and receiver synchronization separately.";
-                    if (query.capture.empty())
-                        answer.check.reason += " The receiver could not be modeled.";
+                if ((!logic.scalar_levels.empty() || !query.case_assumptions.empty()) &&
+                    answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
+                    if (auto check = sourceInvariant(model, query, logic.inputs))
+                        answer = HoldResult{.check = std::move(*check)};
                 }
                 return answer;
             });

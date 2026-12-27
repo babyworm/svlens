@@ -1516,6 +1516,36 @@ endmodule
                 if not freeze:
                     self.assertIn("cannot be modelled", check["reason"])
 
+    def test_source_retention_under_a_selected_controller_state(self):
+        design = """
+module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);
+    logic [1:0] phase;
+    logic data_a;
+    always_ff @(posedge a) phase <= next;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else case (phase)
+            2'b10: data_a <= data_a;
+            default: data_a <= d;
+        endcase
+    always_ff @(posedge b) if (sample) data_b <= data_a;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nset_case_analysis -name rst_n -value 1\n"
+        high = "set_case_analysis -name phase[1] -value 1\n"
+        low = "set_case_analysis -name phase[0] -value 0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            for state in (high + low, high, low, high + low.replace("value 0", "value 1")):
+                with self.subTest(state=state):
+                    _, (row,) = self.payload("transfer", rtl=[path], sgdc=base + state)
+                    check = row["hold_check"]
+                    self.assertEqual(check.get("source_invariant", False), state == high + low, row)
+                    if state == high + low:
+                        self.assertIn("SGDC set_case_analysis fixes transfer.phase[1] to 1.", check["assumptions"])
+                        self.assertIn("SGDC set_case_analysis fixes transfer.phase[0] to 0.", check["assumptions"])
+
     def test_wide_unreset_receiver_needs_inactive_guard_reset(self):
         design = """
 module transfer(input logic a, b, d, req, phase_d, rst_n, aux_n,

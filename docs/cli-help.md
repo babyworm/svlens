@@ -1121,6 +1121,13 @@ path before the temporal search. The search records indexed and struct
 assumptions as it encounters them. Fixing a crossing's own endpoint cannot
 prove that crossing.
 
+An inconclusive transfer can still have a sender that retains every bit
+for arbitrary initial values. A `hold_check.source_invariant` proof
+checks the actual next-state logic and inactive asynchronous controls.
+For selected control-state bits it checks both present values of each
+payload bit with the rest unspecified. The proof applies throughout
+the fixed mode. Structural warnings remain in the report.
+
 The checker validates the mode against the original circuit before folding
 signals. If a target is missing, names several bits, aliases a declared
 reset, or the checker finds a contradiction with the RTL or another level,

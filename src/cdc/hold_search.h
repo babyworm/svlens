@@ -90,4 +90,7 @@ struct HoldInputs {
 /// Throws BitGraph::TooLarge when the design outgrows the model.
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
+/// Check arbitrary-state source retention independently of the receiver.
+std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
+
 } // namespace sv_cdccheck

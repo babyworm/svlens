@@ -620,6 +620,13 @@ has the path of that port: `top.bus.tx.valid`.
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
+  * `receiver_invariant: true` means every destination bit retains its
+    reset value for arbitrary transmitter activity. The original circuit
+    must provide a constant asynchronous load. Either the load stays
+    asserted or the receiver preserves that value from release onward.
+    See `reason` and `assumptions` for the interval. An asynchronous
+    enable or clock can still toggle. Keep the structural warning and
+    check other modes, reset release and metastability separately.
   * `reset_masked: true` -- the sender can change, but other registers
     keep their reset values and block every modeled data path into this
     receiver. The mode must hold from reset release onward. The structural
@@ -666,11 +673,15 @@ has the path of that port: `top.bus.tx.valid`.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
   * `step_limit` is present when the next operation would exceed a hold
-    search's work budget. Each pass divides 67,108,864 steps equally
+    search's work budget. Each default pass divides 67,108,864 steps equally
     among its eligible rows, up to 16,777,216 per row. If a larger share
     is available, a second pass retries rows that stopped at the step
     limit with an unresolved conditional capture. Direct and unconditional
-    captures skip that pass. `budget` counts steps allocated in the
+    captures skip that pass. `--hold-extra-steps N` allows one further
+    pass with N steps shared over the original retry set. Rows already
+    settled or stopped for a different reason keep their results. Shares
+    that would not increase the prior limit are skipped. The per-search
+    cap stays at 16,777,216. `budget` counts steps allocated in the
     reported attempt. `spent` counts steps before the refused operation, and
     `requested` is the cost of that operation. It may exceed the remaining
     allowance even when `spent` is below `budget`. `tracked_bits` counts

@@ -362,6 +362,12 @@ public:
         // reset domain suffices for clear-only and sticky CSR inputs.
         if (query_.capture.empty() || query_.payload.empty())
             return {};
+        if (auto fixed = heldReset()) {
+            fixed->reset_held = false;
+            fixed->receiver_invariant = true;
+            fixed->reason = "Receiver " + fixed->reason;
+            return fixed;
+        }
         std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
         bool clipped = false;
         const auto requested = case_nodes_;

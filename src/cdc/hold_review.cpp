@@ -436,8 +436,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
                     auto check = sourceInvariant(model, query, logic.inputs);
                     // A reachable counterexample takes priority over a receiver invariant.
-                    if (!check && !query.declared_resets.empty() &&
-                        (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
+                    if (!check && (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
                         check = receiverInvariant(model, query, logic.inputs);
                     if (check)
                         answer = HoldResult{.check = std::move(*check)};

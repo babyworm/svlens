@@ -1146,6 +1146,19 @@ For selected control-state bits it checks both present values of each
 payload bit with the rest unspecified. The proof applies throughout
 the fixed mode. Structural warnings remain in the report.
 
+A `hold_check.receiver_invariant` result means a constant asynchronous
+load holds the receiver in reset or the receiver preserves its reset
+value after release. The sender and the receiver enable may still change.
+Inspect the original crossing and the listed conditions.
+
+Use `svlens cdc --hold-extra-steps 500000000` with the usual design
+arguments for one optional pass on budget-limited hold checks. Supply a
+positive integer through 2147483647. The allowance is shared over the
+original set of retries, capped at 16777216 steps per search. It counts
+search operations, not clocks. Settled checks keep their verdicts.
+Omit the option for the two default passes. With `svlens all` use
+`--cdc-hold-extra-steps`.
+
 The checker validates the mode against the original circuit before folding
 signals. If a target is missing, names several bits, aliases a declared
 reset, or the checker finds a contradiction with the RTL or another level,

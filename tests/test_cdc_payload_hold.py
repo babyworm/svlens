@@ -1816,6 +1816,36 @@ endmodule
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(extra, proc.stderr + proc.stdout)
 
+    def test_receiver_held_in_reset_with_a_live_clock_control(self):
+        design = """
+module transfer(input logic a, b, d, reset_n, load, sample, output logic data_b);
+    logic data_a, strap;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge b or negedge data_a)
+        if (!data_a) strap <= 0; else strap <= sample;
+    wire tck = b & strap;
+    always_ff @(posedge tck or negedge reset_n)
+        if (!reset_n) data_b <= LOAD;
+        else if (sample) data_b <= data_a;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        for reset, load, expected in ((0, "0", True), (1, "0", False), (0, "load", False)):
+            with self.subTest(reset=reset, load=load), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("LOAD", load))
+                mode = base + f"set_case_analysis -name reset_n -value {reset}\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and
+                        r["dest"] == "transfer.data_b" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("receiver_invariant", False), expected, row)
+                if expected:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertIn("held in asynchronous reset", check["reason"])
+                    self.assertIn("reset_n", " ".join(check["assumptions"]))
+                    self.assertNotIn("reset_held", check)
+
     def test_receiver_invariant_keeps_clear_only_crossings_visible(self):
         design = """
 module transfer(input logic a, b, rst_n, we, event_i, d, output logic data_b);

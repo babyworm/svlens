@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(HERE.parents[2]))
 
+from bench.opentitan.hold_boot_done.boot import control_distances, projected_codes
 from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
 from bench.opentitan.hold_usb_idle import usb_idle
 from bench.opentitan.hold_usb_idle.usb_idle import ROOT, require
@@ -119,7 +120,38 @@ def extract(top):
     roots = [bit for bits in outputs.values() for bit in bits]
     cells, other = cone(drivers, csr.union(leaves), roots, None)
     pins["free_bits"] = sorted(other | csr)
-    return module(cells, pins, outputs)
+    # Keep the reset detector and link word explicit. Every other FF
+    # becomes a free input again at each edge in this projection.
+    ff(LINK + "link_rst_state_q", 2, False)
+    detector = net(LINK + "link_rst_state_q")
+    state = pins["link_q"]
+    edge_cells, free = cone(drivers, set(state + detector), outputs["link_d"], None)
+    graph = module(edge_cells, {"link_q": state, "detector_q": detector, "free_bits": sorted(free)},
+                   {"link_edge": outputs["link_d"] + state})
+    return module(cells, pins, outputs), graph
+
+
+def edge_rows(scope, edges):
+    distance = control_distances(edges, "000")
+    for pair in sorted(edges):
+        q, d = pair[:3], pair[3:]
+        yield scope, q, d, distance.get(q, "unreachable"), (int(q, 2) ^ int(d, 2)).bit_count()
+
+
+def project(out, graph):
+    (out / "graph.json").write_text(json.dumps({"modules": {"graph": graph}}))
+    setup = "read_json graph.json\nprep -top graph\nsetundef -anyseq\nopt -full\ncheck -assert\n"
+    # The ingress induction establishes detector_q=00 from external J.
+    rows = []
+    for scope, premise in (("free", ""), ("j", " -set detector_q 0")):
+        name = "edges_" + scope
+        yosys(out, name, setup + f"sat -set-def-inputs{premise} -show link_edge -all -max 65\n")
+        edges = projected_codes((out / f"{name}.log").read_text(), "link_edge", 6)
+        rows.extend(edge_rows(scope, edges))
+    with (out / "edges.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["scope", "link_q", "link_d", "min_edges_to_q", "changing_bits"])
+        writer.writerows(rows)
 
 
 def check_capture(tag, signals):
@@ -241,6 +273,7 @@ def generate(out):
     (out / "usb_link.csv").unlink(missing_ok=True)
     (out / "status.csv").unlink(missing_ok=True)
     (out / "capture.csv").unlink(missing_ok=True)
+    (out / "edges.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():
@@ -253,12 +286,13 @@ def generate(out):
         yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
               "flatten\nwrite_json -noscopeinfo net.json\n")
         top = json.loads((work / "net.json").read_bytes())["modules"][TOP]
-        idle, dut = usb_idle.extract(top), extract(top)
+        idle, (dut, graph) = usb_idle.extract(top), extract(top)
         del top
     ingress = out / "ingress"
     ingress.mkdir(exist_ok=True)
     usb_idle.prove(ingress, idle)
     prove(out, dut)
+    project(out, graph)
     write_status(out)
     prefix = TOP + "." + ROOT
     with (out / "capture.csv").open("w", newline="") as f:

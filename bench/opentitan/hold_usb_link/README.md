@@ -87,6 +87,28 @@ The Yosys VCD places step 1 at timestamp 0, followed by
 timestamps 2, 3 and so on. A register update first appears at the
 next pre-edge observation.
 
+## Link state transitions
+
+[Transition labels](edges.csv) enumerate all eight pre-edge link codes
+and their joint next values from the actual three D cones. The free
+projection allows every other FF to vary at each step. The J projection
+additionally requires the two reset detector FFs to be zero, as proven
+by the ingress induction. VBUS can change in both projections.
+
+| Scope | SAT pairs | Pairs from the reset component | Two or more bits change in that component |
+| --- | ---: | ---: | ---: |
+| Free | 24 | 22 | 9 |
+| J detector | 20 | 8 | 2 |
+
+`min_edges_to_q` counts steps from disconnected (000) to the source
+in this graph. A missing route rules out the transition from reset in
+the given scope. A route is a lower bound on the number of USB edges.
+The projection drops the VBUS filter and inactivity timer histories.
+For example, it permits 000 to 001 in one edge although the timed
+model requires at least nine. Under J only 000, 001 and 010 appear
+in the reset component. Both directions between 001 and 010 change
+two bits. No simultaneous bit-arrival assumption enters this count.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan
@@ -98,7 +120,8 @@ python3 -B bench/opentitan/hold_usb_link/usb_link.py --output build/usb-link
 python3 -B -m unittest discover -s bench/opentitan/hold_usb_link
 ```
 
-The output includes `usb_link.csv`, the prerequisite proofs under
+Run `yosys -s edges_free.ys` and `yosys -s edges_j.ys` in the output
+directory to replay the projections. The output includes `usb_link.csv`, the prerequisite proofs under
 `ingress/`, the extracted circuit, and twelve local SAT proofs. Replay
 `yosys -s prove.ys` in the output directory. The `power` and `disconnect`
 WaveJSON traces start from the checked reset values. The `write`,

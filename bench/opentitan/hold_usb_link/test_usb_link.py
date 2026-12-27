@@ -29,6 +29,14 @@ class UsbLinkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             usb_link.check_status(source, source, first, first, first, first)
 
+    def test_projection_requires_all_encodings_and_preserves_reset_scope(self):
+        free = {f"{n:03b}000" for n in range(8)} | {"000001", "001010", "110111"}
+        rows = list(usb_link.edge_rows("free", free))
+        self.assertIn(("free", "001", "010", 1, 2), rows)
+        self.assertIn(("free", "110", "111", "unreachable", 1), rows)
+        with self.assertRaises(ValueError):
+            list(usb_link.edge_rows("free", free - {"111000"}))
+
     @unittest.skipUnless(shutil.which("yosys") and usb_link.FILELIST.exists(), "requires Earlgrey and Yosys/Slang")
     def test_earlgrey(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,6 +55,16 @@ class UsbLinkTest(unittest.TestCase):
             self.assertEqual([r["bits"] for r in labels if ".syncevent." in r["source"]], ["3", "3"])
             self.assertEqual([r["result"] for r in labels if "link_state_q" in r["source"]],
                              ["changes", "reset_invariant"])
+
+            self.assertEqual((out / "edges.csv").read_bytes(), (usb_link.HERE / "edges.csv").read_bytes())
+            with (out / "edges.csv").open() as f:
+                edges = list(csv.DictReader(f))
+            for scope, reachable in (("free", set(range(6))), ("j", {0, 1, 2})):
+                group = [r for r in edges if r["scope"] == scope and r["min_edges_to_q"] != "unreachable"]
+                self.assertEqual({int(r["link_q"], 2) for r in group}, reachable)
+                self.assertEqual({int(r["link_d"], 2) for r in group}, reachable)
+                self.assertTrue(any(r["link_q"] == "001" and r["link_d"] == "010"
+                                    and r["changing_bits"] == "2" for r in group))
 
             def witness(name):
                 data = json.loads((out / (name + ".json")).read_bytes())

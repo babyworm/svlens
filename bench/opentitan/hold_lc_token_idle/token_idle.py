@@ -92,18 +92,34 @@ def prove(out, dut):
         f"{quiet} -set lc_safe 1 -set request 5 -verify -prove lc_safe_d 1 -prove request_d 5",
         (f"{quiet} -set request 5 -set first 5 -set second 5 -set flash_safe 1 "
          "-verify -prove first_d 5 -prove second_d 5 -prove flash_safe_d 1 -prove ack_d 5"),
+        f"{quiet} -set lc_mask 1 -set request 5 -verify -prove lc_mask_d 1 -prove request_d 5",
+        f"{quiet} -set projected 1 -verify -prove projected_d 1 -prove ack_d 5",
         (f"{quiet} -set request 5 -set first 5 -set second 5 -set state 7 -set ack_d 10 "
          "-set valid_change 1 -show request -show state -show ack -show ack_d -dump_json prior.json"),
+        # Omit LC reset, then omit Flash reset. Each breaks a different stage.
+        (f"{quiet} -set request 10 -set first 5 -set second 5 -set state 0 -set ack 5 -set first_d 10 "
+         "-show request -show first -show first_d -dump_json prior_request.json"),
+        (f"{quiet} -set fsm 16'hc07b -set request 5 -set first 5 -set second 10 -set state 4 -set state_d 5 "
+         "-show request -show second -show state -show state_d -dump_json prior_stage.json"),
+        # CntIncrSt can leave bit 15 clear. FlashRmaSt can raise a request.
+        (f"{quiet} -set fsm 16'hcec9 -set request 5 -set fsm_d[15] 0 "
+         "-show fsm -show fsm_d -dump_json msb_only.json"),
+        (f"{quiet} -set fsm 16'h6eb0 -set request 5 -set request_d 10 "
+         "-show fsm -show request -show request_d -dump_json low_only.json"),
     ]
     for tag, other in (("sw", "tap"), ("tap", "sw")):
         pins = f"sat -set-def-inputs -set {other}_we 0"
         for lane in range(4):
             commands.append(f"{pins} -set changed {1 << lane} {show} {tag}_{lane}.json")
         commands.append(f"{pins} -set command 1 {show} {tag}_command.json")
+        commands.append(
+            f"{pins} -set fsm 16'hf6bc -set command 1 -set projected 1 -set projected_d 0 "
+            f"-show sw_we -show tap_we -show fsm -show command -show projected -show projected_d "
+            f"-dump_json {tag}_dispatch.json")
     yosys(out, "prove", "\n".join(commands) + "\n")
     log = (out / "prove.log").read_text()
-    require(log.count("SAT proof finished - no model found: SUCCESS!") == 3
-            and log.count("SAT solving finished - model found:") == 11, "Missing proof or witness")
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 5
+            and log.count("SAT solving finished - model found:") == 17, "Missing proof or witness")
 
 
 def run(out, net=None):

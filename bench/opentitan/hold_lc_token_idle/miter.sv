@@ -8,6 +8,7 @@ module miter (
     input [3:0] request, first, second, state, ack,
     input [`FREE-1:0] free,
     output command, valid_change, lc_safe, lc_safe_d, flash_safe, flash_safe_d,
+    output lc_mask, lc_mask_d, projected, projected_d,
     output [3:0] changed, request_d, first_d, second_d, state_d, ack_d
 );
     wire [127:0] token_d;
@@ -28,4 +29,11 @@ module miter (
     assign lc_safe_d = safe(fsm_d);
     assign flash_safe = state <= 4;  // StIdle through StWait
     assign flash_safe_d = state_d <= 4;
+
+    // The four LC states share these ones. Other LC bits are left free.
+    assign lc_mask = (fsm & 16'h8010) == 16'h8010;
+    assign lc_mask_d = (fsm_d & 16'h8010) == 16'h8010;
+    // Off is 0101. A high bit 0 alone excludes the On comparison (1010).
+    assign projected = lc_mask && request[0] && first[0] && second[0] && flash_safe;
+    assign projected_d = lc_mask_d && request_d[0] && first_d[0] && second_d[0] && flash_safe_d;
 endmodule

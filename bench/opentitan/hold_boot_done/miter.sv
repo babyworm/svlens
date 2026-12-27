@@ -11,6 +11,10 @@ module miter (
     input [`ROM_BITS-1:0] rom_free,
     input [`PWR_BITS-1:0] pwr_free,
     output [11:0] rom_edge,
+    input [5:0] take_new,
+    output [5:0] sampled_q,
+    output [12:0] sampled_edge,
+    output sampled_first, decode_ok, early_done, mixed_next_invariant,
     output [4:0] cmp_d,
     output compare_done, matches_changed, matches_d, invariant, next_invariant, settled, receiver_changed
 );
@@ -39,6 +43,17 @@ module miter (
                                    pwr_tick ? first_d : first_q, pwr_tick ? second_d : second_q);
     assign matches_changed = matches_d != matches_q;
     assign settled = compare_done && (cmp_d == 5'b11001) && (matches_q == matches_d);
+
+    // Each bit may independently present its old or new value to the first stage.
+    assign sampled_q = (rom_q & ~take_new) | (rom_d & take_new);
+    rom u_sample (.free_bits(rom_free), .rom_q(sampled_q), .cmp_q, .matches_q, .first_q, .second_q,
+                  .first_d(sampled_first));
+    assign sampled_edge = {rom_edge, sampled_first};
+    assign decode_ok = (first_d == (rom_q == 6'b001100)) && (second_d == first_q);
+    assign early_done = sampled_first && (rom_d != 6'b001100);
+    wire first_next = rom_tick ? sampled_first : first_d;
+    assign mixed_next_invariant = ordered(rom_tick ? rom_d : rom_q, rom_tick ? cmp_d : cmp_q,
+                                         pwr_tick ? first_next : first_q, pwr_tick ? second_d : second_q);
 
     // Hold all other FFs and pins equal while changing the unsynchronized payload.
     wire [4:0] lo_d, hi_d;

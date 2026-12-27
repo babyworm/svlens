@@ -149,17 +149,57 @@ def control_distances(edges, reset):
     return distance
 
 
+def mixed_levels(old, new):
+    done = 0b001100
+    a, b = int(old, 2) ^ done, int(new, 2) ^ done
+    # A shared mismatch blocks Done for every old/new choice.
+    return "0" if a & b else "01" if a or b else "1"
+
+
+def project_samples(out, setup, edges):
+    checks = [
+        "-prove decode_ok 1",
+        "-prove early_done 0",
+        "-set invariant 1 -prove mixed_next_invariant 1",
+        "-set invariant 1 -set sampled_first 1 -prove settled 1",
+    ]
+    entry = "-set rom_q 16 -set rom_d 12 -set invariant 1"
+    controls = {
+        "mixed_entry": entry + " -set sampled_first 1",
+        "mixed_miss": entry + " -set sampled_q 0",
+        "unordered": "-set rom_q 12 -set sampled_first 1 -set matches_changed 1",
+    }
+    commands = setup + ["sat -set-def-inputs -verify " + q for q in checks]
+    signals = "rom_q,rom_d,cmp_q,cmp_d,take_new,sampled_q,sampled_first,settled,matches_changed,invariant"
+    for name, premise in controls.items():
+        (out / f"{name}.json").unlink(missing_ok=True)
+        commands.append(f"sat -set-def-inputs {premise} -show {signals} -dump_json {name}.json")
+    yosys(out, "mixed", "\n".join(commands) + "\n")
+    log = (out / "mixed.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == len(checks)
+            and log.count("SAT solving finished - model found:") == len(controls), "Missing mixed proof or control")
+
+    query = "sat -set-def-inputs -show sampled_edge -all -max 8193"
+    yosys(out, "rom_samples", "\n".join([*setup, query]) + "\n")
+    samples = projected_codes((out / "rom_samples.log").read_text(), "sampled_edge", 13)
+    levels = {pair: mixed_levels(pair[:6], pair[6:]) for pair in edges}
+    require(samples == {pair + bit for pair, bits in levels.items() for bit in bits},
+            "Mixed sampling disagrees with the RTL first stage")
+    return levels
+
+
 def project_rom_edges(out, setup):
     # Project the pair together. Projecting old and new separately would invent transitions.
     query = "sat -set-def-inputs -show rom_edge -all -max 4097"
     yosys(out, "rom_edges", "\n".join([*setup, query]) + "\n")
     edges = projected_codes((out / "rom_edges.log").read_text(), "rom_edge", 12)
     distance = control_distances(edges, "111101")
+    levels = project_samples(out, setup, edges)
     with (out / "rom_edges.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(("rom_q", "rom_d", "min_edges_to_q"))
+        writer.writerow(("rom_q", "rom_d", "min_edges_to_q", "possible_first_d"))
         for pair in sorted(edges):
-            writer.writerow((pair[:6], pair[6:], distance.get(pair[:6], "unreachable")))
+            writer.writerow((pair[:6], pair[6:], distance.get(pair[:6], "unreachable"), levels[pair]))
 
 
 def minimum_masks(reference, changing):

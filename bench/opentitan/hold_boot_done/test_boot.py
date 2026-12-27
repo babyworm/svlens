@@ -19,6 +19,13 @@ class BootGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot.control_distances(edges - {"1010"}, "00")
 
+    def test_mixed_samples_detect_spurious_completions(self):
+        self.assertEqual(boot.mixed_levels("010000", "001100"), "01")
+        self.assertEqual(boot.mixed_levels("001100", "001100"), "1")
+        self.assertEqual(boot.mixed_levels("110110", "000011"), "0")
+        # Neither end of this artificial edge is Done. Mixing can produce 001100.
+        self.assertEqual(boot.mixed_levels("010000", "001101"), "01")
+
     def test_minimum_masks_must_exclude_all_changing_encodings(self):
         self.assertEqual(boot.minimum_masks("11001", {"10010"}), ["00001", "00010", "01000"])
         # No individual bit excludes all three hazards.
@@ -52,6 +59,9 @@ class BootGuards(unittest.TestCase):
                 values = {r["name"]: int(r["data"][0], 2) if "data" in r else int(r["wave"][0]) for r in rows}
                 self.assertEqual({k: values[k] for k in expected}, expected)
 
+            check("mixed_entry", rom_q=16, rom_d=12, sampled_first=1, settled=1)
+            check("mixed_miss", rom_q=16, rom_d=12, sampled_first=0, settled=1)
+            check("unordered", rom_q=12, sampled_first=1, matches_changed=1, invariant=0)
             check("write", buffer_reg_en=1, data_changed=1)
             check("lock", gate_changed=1)
             check("leave", otp_d=0b111111101110)

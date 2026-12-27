@@ -75,6 +75,18 @@ other FFs can take different free values at successive edges, so this
 is a lower bound on the actual RTL boot latency. A row marked
 `unreachable` cannot occur after reset under these control transitions.
 
+`possible_first_d` lists all bits the first stage can sample if each of
+the six state bits independently presents its pre-edge or post-edge
+level. Only Checking to Done allows both values (`01`). Done to Done
+forces high and all other pairs force low. Yosys projects the first
+stage together with each transition and the runner cross-checks these
+sets against every bit mismatch shared by both encodings.
+
+The mixed-sample miter rechecks the induction above. It also requires a
+stable result whenever the first stage samples high under that ordering.
+The `unordered` control permits a changing result if ordering is absent.
+Arbitrary digital sampling does not model analog glitches or timing.
+
 ## Smallest masks for a single source edge
 
 The [mask labels](masks.csv) give the smallest subsets of a reference
@@ -125,7 +137,8 @@ python3 -B "$b/boot.py" --output build/boot-done
 diff -u "$b/expected.csv" build/boot-done/results.csv
 diff -u "$b/masks.csv" build/boot-done/masks.csv
 diff -u "$b/rom_edges.csv" build/boot-done/rom_edges.csv
-(cd build/boot-done && yosys -Q -s prove.ys && yosys -Q -s masks.ys && yosys -Q -s rom_edges.ys)
+(cd build/boot-done && yosys -Q -s prove.ys && yosys -Q -s masks.ys && yosys -Q -s rom_edges.ys \
+  && yosys -Q -s mixed.ys && yosys -Q -s rom_samples.ys)
 ```
 
 The runner checks `sources.sha256` and elaborates the full RTL. Optional

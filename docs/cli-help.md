@@ -1103,8 +1103,8 @@ can add violations even without `--strict`.
 With `--extended-checks`, `reset_synchronizer -name u_cpu.rst_n -reset por_n -clock CPU -value 0`
 models an externally synchronized release. Declare the asynchronous top
 input with `reset` and the receiving clock with `clock` or `sync_clock`.
-Use its physical path or tag. The literal output may be the input itself
-or a transparent alias. Supply the asserted level at that output, after
+Use its physical path or tag. The literal output must be a distinct
+transparent alias of the input. Supply its asserted level after
 any inversion. Only rising-edge receivers on that clock whose reset
 passes through the output get an assumed `Reset_release` INFO. Other
 branches and visible logic or faulty chains still need review. An

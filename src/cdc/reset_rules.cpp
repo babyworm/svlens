@@ -707,6 +707,8 @@ struct ExternalReleases {
             }
         }
         for (const auto& rule : db.sgdc_reset_synchronizers) {
+            if (rule.path == rule.reset)
+                continue; // A source cannot be its own synchronization point.
             const auto clock = clocks.find(rule.clock);
             const auto output = db.sgdc_reset_pins.find(rule.path);
             if (clock != clocks.end() && clock->second && inputs.contains(rule.reset) &&
@@ -1201,8 +1203,11 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         warning.source_signal = rule.reset;
         warning.dest_signal = rule.path;
         warning.relationship = "not_applicable";
-        warning.rationale = "SGDC reset_synchronizer at line " + std::to_string(rule.line) +
-                            " matched no external reset release on the rising edge of " + rule.clock + ".";
+        warning.rationale = "SGDC reset_synchronizer at line " + std::to_string(rule.line);
+        if (rule.path == rule.reset)
+            warning.rationale += " requires distinct source and output signals.";
+        else
+            warning.rationale += " matched no external reset release on the rising edge of " + rule.clock + ".";
         warning.recommendation = "Check the declared asynchronous input, output polarity, alias path and clock.";
     }
     usage(graph, nodes, stages, reports);

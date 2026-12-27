@@ -370,10 +370,10 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
         self.assertFalse(self.findings("Reset_duplicate", body, sgdc=ASYNC))
 
     def test_external_reset_synchronizer_is_scoped_to_the_capture_clock(self):
-        body = ff("q", "d") + ff("r", "e", clock="clk_b")
+        body = "wire pin_n=rst_a_n;\n" + ff("q", "d", "pin_n") + ff("r", "e", "pin_n", "clk_b")
         for clock in ("A", "clk_a"):
             with self.subTest(clock=clock):
-                rules = RESET + f"reset_synchronizer -name rst_a_n -reset rst_a_n -clock {clock} -value 0\n"
+                rules = RESET + f"reset_synchronizer -name pin_n -reset rst_a_n -clock {clock} -value 0\n"
                 rows = self.run_case(body, sgdc=rules)
                 self.assertFalse([c for c in rows if c["rule"] == "Setup_constraint"])
                 pins = {r["dest"]: r for r in rows if r["rule"] == "Reset_release"}
@@ -429,19 +429,29 @@ leaf v(clk_a, inv, e, r);
                 self.assertEqual(any(c["rule"] == "Setup_constraint" for c in rows), not matches)
 
     def test_unmatched_external_reset_synchronizer_cannot_mask_a_release(self):
-        rules = RESET + "reset_synchronizer -name rst_a_n -reset rst_a_n -clock A -value 0\n"
-        body = ff("q", "d") + ff("r", "e", clock="clk_b")
-        for change, changed in (("-name rst_a_n", "-name rst_b_n"), ("-reset rst_a_n", "-reset rst_b_n"),
+        decl = "reset_synchronizer -name pin_n -reset rst_a_n -clock A -value 0\n"
+        body = "wire pin_n=rst_a_n;\n" + ff("q", "d", "pin_n") + ff("r", "e", clock="clk_b")
+        for change, changed in (("-name pin_n", "-name rst_b_n"), ("-reset rst_a_n", "-reset rst_b_n"),
                                 ("-value 0", "-value 1"), ("-clock A", "-clock missing"),
                                 ("posedge clk_a", "negedge clk_a")):
             with self.subTest(change=change):
-                before, decl = rules.rsplit("reset_synchronizer", 1)
-                rows = self.run_case(body.replace(change, changed),
-                                     sgdc=before + "reset_synchronizer" + decl.replace(change, changed))
+                rows = self.run_case(body.replace(change, changed), sgdc=RESET + decl.replace(change, changed))
                 self.assertEqual(sum(c["category"] == "VIOLATION" and c["rule"] == "Reset_release"
                                      for c in rows), 2)
                 self.assertTrue(any(c["rule"] == "Setup_constraint" and c["category"] == "CAUTION"
                                     and "reset_synchronizer" in c["rationale"] for c in rows))
+
+    def test_external_reset_synchronizer_requires_a_distinct_output(self):
+        body = "wire pin_n=rst_a_n;\n" + ff("q", "d") + ff("r", "e", "pin_n", "clk_b")
+        for clock in ("A", "B"):
+            with self.subTest(clock=clock):
+                rule = f"reset_synchronizer -name top.rst_a_n -reset rst_a_n -clock {clock} -value 0\n"
+                rows = self.run_case(body, sgdc=RESET + rule)
+                self.assertCountEqual([r["dest"] for r in rows if r["rule"] == "Reset_release"
+                                       and r["category"] == "VIOLATION"], ["top.q", "top.r"])
+                warning, = (c for c in rows if c["rule"] == "Setup_constraint")
+                self.assertEqual(warning["category"], "CAUTION")
+                self.assertIn("distinct", warning["rationale"])
 
     def test_external_reset_synchronizer_preserves_visible_design_faults(self):
         rules = RESET + "reset_synchronizer -name rst_x -reset rst_a_n -clock A -value 0\n"

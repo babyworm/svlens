@@ -265,6 +265,20 @@ module top(input logic clk_a, clk_b, d, req, input config_t cfg, input logic [1:
 endmodule"""
     SGDC_CLOCKS = "current_design top\nclock -name clk_a -domain A -period 10\nclock -name clk_b -domain B -period 13\n"
 
+    def test_sgdc_case_assumption_survives_early_exclusion(self):
+        for combined in (False, True):
+            for level, status in ((0, "proven"), (1, "violated")):
+                with self.subTest(combined=combined, level=level):
+                    sgdc = self.SGDC_CLOCKS + f"set_case_analysis -name req -value {level}\n"
+                    result = self.run_case(self.SGDC_TRANSFER, sgdc, sgdc=True, combined=combined)
+                    row, = [r for r in result["crossings"] if r["source"] == "top.data_a" and r["dest"] == "top.data_b"]
+                    hold = row["hold_check"]
+                    self.assertEqual(hold["status"], status)
+                    assumption = f"SGDC set_case_analysis fixes top.req to {level}."
+                    self.assertEqual(hold["assumptions"].count(assumption), 1)
+                    if not level:
+                        self.assertIn("mode", row["recommendation"].lower())
+
     def test_sgdc_case_requires_a_real_single_bit(self):
         for path in ("missing", "req.missing", "mode", "mode[2]", "cfg.missing", "cfg.mode", "cfg.mode[4]"):
             with self.subTest(path=path):

@@ -154,6 +154,35 @@ class CauseRegression(unittest.TestCase):
         self.assertTrue(config["hold_check"]["trace"])
         self.assertNotIn("dependency_check", config["hold_check"])
 
+    def test_quasi_static_lists_every_mask_and_keeps_its_own_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            sgdc = work / "masks.sgdc"
+            sgdc.write_text(
+                "current_design pwrmgr\n"
+                "clock -name clk_i -domain FAST -period 10\n"
+                "clock -name clk_slow_i -domain SLOW -period 50\n"
+                "quasi_static -name {u_reg.u_wakeup_en_en_*.q u_reg.u_reset_en_en_*.q}\n"
+            )
+            rows = hold_ip.run(BINARY, "pwrmgr", work, sgdc=sgdc)
+        hold = self.cause(rows)["hold_check"]
+        self.assertEqual(hold["status"], "proven")
+        masks = [
+            r for r in rows
+            if r["dest"] in ("pwrmgr.i_cdc.slow_wakeup_en_o", "pwrmgr.i_cdc.slow_reset_en_o")
+            and r["source"].startswith("pwrmgr.u_reg.")
+        ]
+        self.assertEqual(len(masks), 7)
+        expected = {r["source"].removeprefix("pwrmgr.") for r in masks}
+        self.assertCountEqual(
+            [s.split()[2] for s in hold["assumptions"] if s.startswith("SGDC quasi_static ")],
+            expected,
+        )
+        for row in masks:
+            self.assertEqual(row["declaration"]["kind"], "quasi-static")
+            self.assertEqual(hold_result(row), "violated")
+            self.assertTrue(row["hold_check"]["trace"])
+
     def test_independent_triggers_stable(self):
         row = self.cause(self.reports["independent"])
         self.assertEqual(hold_result(row), "stable", row.get("hold_check"))

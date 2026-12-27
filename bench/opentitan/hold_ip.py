@@ -78,7 +78,7 @@ def compare(pairs, reports):
         }
 
 
-def run(binary, top, out):
+def run(binary, top, out, *, sgdc=None):
     out.mkdir(parents=True, exist_ok=True)
     # A failed elaboration must never reuse an older report.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -90,6 +90,7 @@ def run(binary, top, out):
             top,
             "-F",
             str(ROOT / "filelists/top_earlgrey.f"),
+            *(["--sgdc", str(sgdc)] if sgdc else []),
             "--format",
             "json",
             "-q",

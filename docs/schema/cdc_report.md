@@ -22,7 +22,7 @@ registers without identifying the clock boundary.
 - `version` -- report format version, `"1.8"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
-- `clock_case_analysis` (only for a valid fixed SDC mode) maps exact
+- `clock_case_analysis` (for an accepted fixed SDC or SGDC mode) maps exact
   elaborated port, pin or internal signal paths to assumed levels 0 or 1.
   Clock relationships
   apply while these levels hold. Switching between modes is unchecked.
@@ -604,7 +604,9 @@ has the path of that port: `top.bus.tx.valid`.
     the destination, or what stopped the search. It names a payload by its
     variable, with the indices that all of the checked bits share
   * `assumptions` -- conditions of the proof or counterexample, such as a
-    reset that stays inactive during operation
+    reset that stays inactive during operation. SGDC scalar mode levels
+    also apply to paths eliminated during graph construction. A grouped
+    prerequisite can list multiple `quasi_static` registers.
   * `initial_state_reachability` -- present only for `conditional`. Four
     string arrays describe the [startup sequence](#initial-state-reachability).
     `power_up` and `release_state` list register bits as `name=value` before
@@ -1103,7 +1105,8 @@ no timing guarantee and does not rule out effects through later registers.
 If this bounded check is inconclusive the hold search continues.
 
 A structural finding that remains undecided can receive a separate check
-for wide cones when `step_limit` is absent or names the connectivity phase.
+for wide cones after any search phase. Direct copies and unconditional
+loads do not enter this check.
 The check gets three times the per-crossing step allowance, capped at
 65,536 steps. Reusing a receiver walk incurs the same step charge. Only
 the receiver structure is shared across senders. The checker recomputes
@@ -1114,7 +1117,13 @@ It tracks conditions necessary for each node to be zero, be one
 or carry the payload. Only conditions shared by all alternatives survive a
 merge. Up to 64 receiver-clock register bits with matching gates may act as
 guards. Each must have the receiver's asynchronous controls or none of its
-own. The check must exclude payload influence on the clock, gates and
+own. A bounded decision diagram can retain combinations of up to 24 local
+guards or intermediate expressions built solely from them and constants.
+An inherited default in an `if` / `else if` update can be represented as
+one read with a combined write enable. Explicit reads in separate branches
+can see different values of a foreign signal. Equal outputs under coherent
+0 and 1 substitutions alone cannot exclude such paths.
+The check must exclude payload influence on the clock, gates and
 asynchronous controls as well as every D bit. This is also a single-edge
 exclusion. If the check fails, the original diagnostic remains.
 

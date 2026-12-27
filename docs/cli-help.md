@@ -1085,9 +1085,18 @@ can add violations even without `--strict`.
 An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
 port, internal net, or indexed/struct bit to a constant operating-mode level
 (for example, opening a root clock gate enable after reset). Active entries
-appear in `clock_case_analysis` and in `hold_check.assumptions` for any hold
-verdict decided under the mode assumption. Unresolved targets warn on stderr and
-report `Setup_port` with `--extended-checks`.
+appear in `clock_case_analysis`. Each resolved hold result records the
+scalar mode used to build the graph, even when simplification removes the
+path before the temporal search. The search records indexed and struct
+assumptions as it encounters them. Fixing a crossing's own endpoint cannot
+prove that crossing.
+
+The checker validates the mode against the original circuit before folding
+signals. If a target is missing, names several bits, aliases a declared
+reset, or the checker finds a contradiction with the RTL or another level,
+it ignores the entire SGDC mode group. Check stderr for diagnostics or
+`Setup_port` with `--extended-checks`. The bounded consistency check may
+miss contradictions in complex logic.
 
 An optional `quasi_static -name <signal or {signals}>` declares one or more
 source signals (or `*`/`?` glob patterns, with dots or slashes and optional

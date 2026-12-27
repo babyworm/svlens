@@ -344,9 +344,14 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             });
         };
     }
-    query.model_case_names = logic.model_case_names;
     auto search = [&](const FFNode& source, const FFNode& dest) {
         HoldResult result;
+        for (const auto* ff : {&source, &dest})
+            if (logic.scalar_levels.contains(ff->variable)) {
+                result.check.reason = "SGDC set_case_analysis fixes the endpoint " + ff->hier_path +
+                                      ". Its own crossing cannot be proved under that assumption.";
+                return result;
+            }
         try {
             return logic.ask(models, [&](BitModel& model) {
                 query.payload = registerBits(model, source);
@@ -413,6 +418,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                             : HoldResult{{.reason = "Several always blocks drive one of the registers."}};
         result.check.reason += result.caveat;
         const auto status = result.check.status;
+        // Scalar modes simplify the graph before the search. Even early
+        // exclusions and retries must carry the model's operating conditions.
+        if (status != HoldCheck::Status::Unproven)
+            for (const auto& name : logic.model_case_names)
+                result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
         const auto reason = result.check.reason;
         if (status == HoldCheck::Status::Proven && result.no_condition) {
             row.sync_type = SyncType::None;
@@ -426,6 +436,10 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     "The structural path does not tell all the bits of an array or word apart, and it follows "
                     "logic that a constant blocks. A model of the single bits finds no path.";
                 row.recommendation = reason + " There is no crossing to synchronize.";
+            }
+            if (!logic.model_case_names.empty()) {
+                row.rationale += " This exclusion assumes the declared SGDC mode.";
+                row.recommendation = reason + " Check the listed SGDC mode assumptions before excluding this path.";
             }
             applyHoldCheck(row, std::move(result.check));
             continue;

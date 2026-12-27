@@ -57,3 +57,9 @@ On the original IP, the cause check stays open. The dependency search
 isolates the write from `u_wakeup_en_en_0.q[0]` to `slow_wakeup_en_o[0]`.
 The regression joins the reported registers to their own violation and
 trace. The cause check itself has no counterexample.
+
+The SGDC control fixes the five wakeup and two reset masks as
+`quasi_static` during transfers. The conditional proof of the cause
+transfer must identify all seven assumptions. Each mask keeps its own
+counterexample and its declaration. These assumptions apply only to
+this comparison.

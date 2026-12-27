@@ -1051,8 +1051,9 @@ private:
         running_.clear();
         by_name_.clear();
         running_nodes_ = case_nodes_;
-        used_internal_resets_.clear();
-        used_case_nodes_.clear();
+        // Evidence is cumulative over all lanes and prerequisite checks.
+        // The reset phase itself belongs only to this search.
+        bool hasInternalReset = false;
         const auto selected = std::exchange(selects_, {});
         late_.clear();
         settled_.clear();
@@ -1083,6 +1084,7 @@ private:
                 effort_.spend(1);
                 bool cut = false;
                 if (const auto it = internal_reset_index_.find(node); it != internal_reset_index_.end()) {
+                    hasInternalReset = true;
                     used_internal_resets_.insert(it->second);
                     held[node] = internal_reset_active_.at(node);
                     running_nodes_[node] = internal_reset_inactive_.at(node);
@@ -1228,7 +1230,7 @@ private:
         }
         const bool hasInputReset = !std::ranges::all_of(
             running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; });
-        if (!hasInputReset && used_internal_resets_.empty())
+        if (!hasInputReset && !hasInternalReset)
             held.clear(); // only test pins or mode assumptions, which define no reset phase
         if (held != held_in_reset_ || selects_ != selected) {
             held_in_reset_ = std::move(held);
@@ -1422,8 +1424,6 @@ private:
             out.push_back(std::string("SGDC ") + (r.synchronous ? "synchronous " : "") + "reset " + r.name +
                           " is active during reset and stays inactive after the start.");
         }
-        for (const auto& name : query_.model_case_names)
-            out.push_back("SGDC set_case_analysis fixes " + name + ".");
         for (const size_t idx : used_case_nodes_) {
             const auto& c = query_.case_assumptions[idx];
             out.push_back("SGDC set_case_analysis fixes " + c.name + " to " + (c.high ? "1" : "0") + ".");
@@ -4507,12 +4507,14 @@ private:
             const auto transfer = transfers_[i]; // decide can append more transfers
             if (i > 0 && query_.is_quasi_static && !transfer.payload.empty() &&
                 std::ranges::all_of(transfer.payload, [&](Bit bit) {
-                    if (!isRegister(bit))
+                    if (!isRegister(bit) || contains(query_.payload, bit) || contains(query_.capture, bit))
                         return false;
                     const auto& leaf = g_.leafOf(bit);
                     return leaf.symbol && query_.is_quasi_static(*leaf.symbol, leaf.bit);
                 })) {
-                addName(quasi_static_assumed_, nameOf(transfer.payload));
+                // One clock pair can group several independent CSR symbols.
+                for (const Bit bit : transfer.payload)
+                    addName(quasi_static_assumed_, nameOf(bit));
                 continue;
             }
             bool changed = false;

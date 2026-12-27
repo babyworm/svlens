@@ -53,7 +53,6 @@ struct HoldQuery {
     };
     std::vector<DeclaredReset> declared_resets;
     std::vector<CaseAssumption> case_assumptions;
-    std::vector<std::string> model_case_names;
     /// Whether a register bit is declared quasi_static in SGDC (used only for auxiliary dependencies).
     std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_quasi_static;
     bool collect_waveform = false;

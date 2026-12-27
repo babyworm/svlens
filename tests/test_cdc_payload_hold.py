@@ -1453,6 +1453,42 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 self.assertEqual(row["hold_check"]["reason"].startswith("No bit of "), guard == "!phase", row)
 
+    def test_wide_unreset_receiver_needs_inactive_guard_reset(self):
+        design = """
+module transfer(input logic a, b, d, req, phase_d, rst_n, aux_n,
+                input logic [2047:0] x, y, output logic [63:0] data_b);
+    logic phase, data_a;
+    wire guard_n = RESET;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge CLK or negedge guard_n)
+        if (!guard_n) phase <= 0; else phase <= phase_d;
+    wire [63:0] masked = phase ? x[63:0] : {64{(x < y) ^ data_a}};
+    always_ff @(posedge b) if (req && phase) data_b <= masked;
+endmodule
+"""
+        inactive = "set_case_analysis -name rst_n -value 1\n"
+        aux = "set_case_analysis -name aux_n -value 1\n"
+        declared = "reset -name rst_n -value 0 -async\n"
+        for reset, clk, mode, blocked in (
+            ("rst_n", "b", "", False),
+            ("rst_n", "b", declared, False),
+            ("rst_n", "b", aux, False),
+            ("rst_n", "b", inactive, True),
+            ("rst_n", "a", inactive, False),
+            ("rst_n & aux_n", "b", inactive, False),
+            ("rst_n & aux_n", "b", inactive + aux, True),
+        ):
+            with self.subTest(reset=reset, clock=clk, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("RESET", reset).replace("CLK", clk))
+                sgdc = "current_design transfer\nclock -name b -domain B\n" + mode
+                _, (row,) = self.payload("transfer", rtl=[path], sgdc=sgdc)
+                check = row["hold_check"]
+                self.assertEqual(check["status"] == "proven", blocked, row)
+                if blocked:
+                    self.assertIn("at this edge", check["reason"])
+                    self.assertIn("SGDC set_case_analysis fixes transfer.rst_n to 1.", check["assumptions"])
+
     def test_wide_phase_exclusion_preserves_real_routes(self):
         # Same gate as the two flash mask banks, with an arbitrary wide live
         # data computation. Its size defeats ordinary BDD construction.

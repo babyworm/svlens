@@ -2130,18 +2130,27 @@ private:
         };
         const Guard any{}, never{1, 1};
         std::vector<Values> values(nodes.size(), {any, any, never});
-        uint64_t mask = 1;
-        for (const auto slot : cone.candidates) {
+        const auto isLocalGuard = [&](uint32_t slot) {
+            if (nodes[slot].kind != BitGraph::Kind::Register)
+                return false;
             const Bit x = nodes[slot].a;
             if (payload.contains(x) || !canTrack(x))
-                continue;
+                return false;
             const auto& c = model_.clocking(x);
-            if (c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) && c.gate == clock.gate) {
-                values[slot] = {{0, mask}, {mask, 0}, never};
-                mask <<= 1;
-                if (!mask)
-                    break;
-            }
+            // An unreset receiver can rely on this guard only when every
+            // asynchronous control is inactive in the elaborated model.
+            return c.edge == clock.edge && c.gate == clock.gate &&
+                   (c.controls == clock.controls ||
+                    std::ranges::all_of(c.controls, [](Bit b) { return b == BitGraph::False; }));
+        };
+        uint64_t mask = 1;
+        for (const auto slot : cone.candidates) {
+            if (!isLocalGuard(slot))
+                continue;
+            values[slot] = {{0, mask}, {mask, 0}, never};
+            mask <<= 1;
+            if (!mask)
+                break;
         }
         const auto get = [&](Bit x) {
             auto v = values[x >> 1];
@@ -2231,15 +2240,6 @@ private:
                 }
             }
         }
-        const auto isLocalGuard = [&](uint32_t slot) {
-            if (nodes[slot].kind != BitGraph::Kind::Register)
-                return false;
-            const Bit x = nodes[slot].a;
-            if (payload.contains(x) || !canTrack(x))
-                return false;
-            const auto& c = model_.clocking(x);
-            return c.edge == clock.edge && (c.controls.empty() || c.controls == clock.controls) && c.gate == clock.gate;
-        };
 
         // Equal wire IDs at two mux inputs imply one sampled value only
         // for logic made entirely of settled receiver state and constants.

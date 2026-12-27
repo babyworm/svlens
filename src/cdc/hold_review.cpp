@@ -343,11 +343,31 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     HoldQuery query;
     std::optional<BitModel> original;
     std::map<std::string, Word> originalResets;
+    std::optional<std::map<uint32_t, bool>> originalInputs;
     if (clock_db_ && !clock_db_->sgdc_case_analysis.empty()) {
         query.original_model = [&]() -> BitModel& {
             if (!original)
                 original.emplace(compilation);
             return *original;
+        };
+        query.original_inputs = [&]() -> const std::map<uint32_t, bool>& {
+            if (!originalInputs) {
+                auto& raw = query.original_model();
+                std::map<uint32_t, bool> levels;
+                // Only external input pins can constrain the reset sequence.
+                // Never assume a downstream mux output or a later register value.
+                for (const auto& [path, high] : clock_db_->sgdc_case_analysis) {
+                    const auto signal = resolveSignalBits(raw, compilation, path);
+                    if (signal.bits.size() != 1)
+                        continue;
+                    const auto bit = signal.bits.front();
+                    if (raw.graph.node(bit).kind == BitGraph::Kind::Input &&
+                        raw.graph.leafOf(bit).symbol == signal.symbol)
+                        levels.emplace(bit >> 1, high != bool(bit & 1));
+                }
+                originalInputs = std::move(levels);
+            }
+            return *originalInputs;
         };
         query.original_reset = [&](const std::string& path) -> const Word& {
             auto [it, added] = originalResets.try_emplace(path);

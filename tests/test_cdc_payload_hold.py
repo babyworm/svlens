@@ -1648,6 +1648,66 @@ endmodule
                     self.assertIn("csb to 1", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_reset_invariant_requires_a_shared_cause_of_derived_resets(self):
+        design = """
+module transfer(input logic a, b, por_n, clear, sel, scan_rst_n, inject, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic data_a, busy;
+    logic mem [65536];
+    wire local_n = CONTROL;
+    wire aux_n = AUX;
+    always_ff @(posedge a or negedge local_n)
+        if (!local_n) data_a <= LOAD;
+        else data_a <= busy;
+    always_ff @(posedge b or negedge aux_n)
+        if (!aux_n) busy <= 0;
+        else busy <= data_a | inject;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name por_n -value 0 -async\n"
+        quiet = "set_case_analysis -name inject -value 0\n"
+        functional = "set_case_analysis -name sel -value 0\n"
+        nested = "sel ? scan_rst_n : (por_n & ~clear)"
+        cases = (
+            ("por_n & ~clear", "por_n & clear", "0", quiet, True),
+            (nested, "por_n", "0", quiet + functional, True),
+            (nested, "por_n", "0", quiet, False),
+            ("por_n | clear", "por_n", "0", quiet, False),
+            ("por_n & ~clear", "por_n", "inject", quiet, False),
+            ("por_n & ~clear", "por_n", "0", "", False),
+            ("por_n & ~clear", "~por_n", "0", quiet, False),
+        )
+        for control, aux, load, mode, expected in cases:
+            with self.subTest(control=control, aux=aux, load=load, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("CONTROL", control).replace("AUX", aux).replace("LOAD", load))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["dest"].startswith("transfer.mem")]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), expected, row)
+                if expected:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertIn("transfer.por_n", " ".join(check["assumptions"]))
+                    self.assertIn("derived", check["reason"])
+
+        # The declared reset can pulse with por_n high if an internal
+        # mode changes before release. Neither local reset then asserts.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            body = design.replace("CONTROL", "por_n & ~clear").replace("AUX", "por_n").replace("LOAD", "0")
+            path.write_text(body.replace("endmodule", """
+    logic q;
+    always_ff @(posedge b) q <= sel;
+    wire mode = q | scan_rst_n;
+    wire reset_alias = por_n & mode;
+endmodule"""))
+            mode = base.replace("-name por_n", "-name reset_alias") + quiet + "set_case_analysis -name mode -value 1\n"
+            _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+            row, = [r for r in rows if r["source"] == "transfer.data_a" and r["dest"].startswith("transfer.mem")]
+            self.assertEqual(row["hold_check"]["status"], "unproven", row)
+
     def test_reset_invariant_closes_a_feedback_loop_across_two_resets(self):
         design = """
 module transfer(input logic a, b, c, rst_n, aux_n, request, sample,

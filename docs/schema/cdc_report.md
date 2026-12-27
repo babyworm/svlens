@@ -650,6 +650,10 @@ has the path of that port: `top.bus.tx.valid`.
     before the first release. Each register must preserve its value on
     every independent clock edge. The checker verifies the asynchronous
     load in the original graph before applying operating mode levels.
+    A single declared reset can establish several derived controls
+    if its assertion forces every load in the original graph. In that
+    case external mode pins must also hold during reset. Internal mode
+    constraints cannot select the reset path until release.
     A write before entering an idle mode can invalidate
     the conclusion. The original structural finding remains. Receiver
     synchronization, reset release and mode transitions need separate checks.

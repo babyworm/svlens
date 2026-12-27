@@ -13,6 +13,7 @@
 #include "sv-cdccheck/types.h"
 
 #include <functional>
+#include <map>
 
 namespace sv_cdccheck {
 
@@ -57,6 +58,7 @@ struct HoldQuery {
     };
     // Evaluate the original asynchronous control and load before operating mode folding.
     std::function<BitModel&()> original_model;
+    std::function<const std::map<uint32_t, bool>&()> original_inputs;
     std::function<const Word&(const std::string&)> original_reset;
     std::vector<DeclaredReset> declared_resets;
     std::vector<CaseAssumption> case_assumptions;

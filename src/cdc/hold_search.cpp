@@ -255,10 +255,76 @@ public:
         return check;
     }
 
+    // Establish a single feasible assertion in the original graph. A
+    // derived control may release independently or assert again later.
+    struct ResetCause {
+        const HoldQuery::DeclaredReset* root;
+        Held assertion;
+    };
+
+    std::optional<HoldCheck> derivedReset() {
+        if (query_.payload.empty() || !isRegister(query_.payload.front()))
+            return {};
+        const auto& clock = model_.clocking(query_.payload.front());
+        if (clock.problem || clock.controls.size() != 1 || BitGraph::isConstant(clock.controls.front()))
+            return {};
+        const Bit control = clock.controls.front();
+        const auto requested = case_nodes_;
+        std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
+        for (const auto& reset : query_.declared_resets) {
+            const Bit pin = reset.bit;
+            if ((!isInput(pin) && !isRegister(pin)) || requested.contains(pin >> 1) ||
+                declaredReset(pin ^ Bit(!reset.active_high)) != &reset ||
+                constantOf(control, {{pin >> 1, reset.active_high != bool(pin & 1)}}, {}) != true)
+                continue;
+            ResetCause cause{&reset, {}};
+            if (query_.original_model) {
+                auto& raw = query_.original_model();
+                const auto& leaf = g_.leafOf(pin);
+                const auto word = raw.value(*leaf.symbol);
+                if (leaf.bit >= word.size())
+                    continue;
+                const Bit before = word[leaf.bit];
+                if (raw.graph.node(before).kind != g_.node(pin).kind)
+                    continue;
+                cause.assertion = query_.original_inputs();
+                if (!cause.assertion.emplace(before >> 1, reset.active_high != bool((pin ^ before) & 1)).second)
+                    continue;
+                const auto& original = query_.original_reset(reset.name);
+                if (original.size() != 1 ||
+                    constantOf(original.front(), cause.assertion, {}, &raw.graph) != reset.active_high)
+                    continue;
+                // A pulse on the declared net must imply a pulse on the
+                // chosen pin even before internal mode constraints hold.
+                auto released = cause.assertion;
+                released.at(before >> 1) ^= true;
+                if (constantOf(original.front(), released, {}, &raw.graph) != !reset.active_high)
+                    continue;
+            } else {
+                cause.assertion.emplace(pin >> 1, reset.active_high != bool(pin & 1));
+            }
+            bool clipped = false;
+            return jointResetInvariant({}, MaxInvariantBits, clipped, &cause);
+        }
+        return {};
+    }
+
+    bool assertedBy(Bit bit, const ResetCause& cause) {
+        const auto& leaf = g_.leafOf(bit);
+        auto& raw = query_.original_model ? query_.original_model() : model_;
+        const auto word = raw.value(*leaf.symbol);
+        if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
+            return false;
+        const auto& clock = raw.clocking(word[leaf.bit]);
+        return !clock.problem && clock.controls.size() == 1 &&
+               constantOf(clock.controls.front(), cause.assertion, {}, &raw.graph) == true;
+    }
+
     // Start from actual reset values. A register can support a cyclic
     // proof only if its own update preserves that value on every edge.
     // Drop failed hypotheses and recheck all remaining dependencies.
-    std::optional<HoldCheck> jointResetInvariant(const Held& requested, size_t limit, bool& clipped) {
+    std::optional<HoldCheck> jointResetInvariant(const Held& requested, size_t limit, bool& clipped,
+                                                 const ResetCause* cause = nullptr) {
         std::map<Bit, Bit> controls;
         std::unordered_set<Bit> tried;
         std::unordered_map<Bit, bool> known;
@@ -272,10 +338,16 @@ public:
             const auto* r = declaredReset(ctrl);
             // A combinational reset can make simultaneous assertion
             // impossible even if each reset is individually feasible.
-            if ((!isInput(ctrl) && !isRegister(ctrl)) || case_nodes_.contains(ctrl >> 1) || !r)
+            if (cause) {
+                if ((bit >> 1) == (cause->root->bit >> 1) || ctrl == BitGraph::False ||
+                    case_nodes_.contains(ctrl >> 1) || !assertedBy(bit, *cause))
+                    return false;
+            } else if ((!isInput(ctrl) && !isRegister(ctrl)) || case_nodes_.contains(ctrl >> 1) || !r) {
                 return false;
-            const auto base = constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {});
-            if (!base || !originalLoad(bit, r, *base))
+            }
+            const auto base = ctrl == BitGraph::True ? constantOf(model_.ungated(bit), {}, {})
+                                                     : constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {});
+            if (!base || !originalLoad(bit, cause ? nullptr : r, *base))
                 return false;
             // An auxiliary domain can supply a mode only after its own
             // reset has established that value. Record both prerequisites.
@@ -303,7 +375,7 @@ public:
             Word remove;
             for (const auto [bit, ctrl] : controls) {
                 effort_.spend(1);
-                if (case_nodes_.contains(bit >> 1))
+                if (case_nodes_.contains(bit >> 1) || ctrl == BitGraph::True)
                     continue;
                 // Check just this register's update. Other clocks may stutter,
                 // and the other resets need not release in a particular order.
@@ -344,7 +416,7 @@ public:
 
         std::set<std::string> resets;
         for (const auto [bit, ctrl] : controls) {
-            const auto& r = *declaredReset(ctrl);
+            const auto& r = cause ? *cause->root : *declaredReset(ctrl);
             resets.insert(r.name + (r.active_high ? " high" : " low"));
         }
         HoldCheck check;
@@ -358,7 +430,13 @@ public:
         condition += resets.size() > 1 ? "s asserted together: " : " asserted: ";
         for (const auto& name : resets)
             condition += (name == *resets.begin() ? "" : ", ") + name;
-        check.assumptions.push_back(condition + ". The declared mode holds from the first release onward.");
+        if (cause) {
+            check.reason += " One reset assertion establishes the derived asynchronous loads.";
+            check.assumptions.push_back(
+                condition + ". External mode pins hold during reset and the declared mode holds from release.");
+        } else {
+            check.assumptions.push_back(condition + ". The declared mode holds from the first release onward.");
+        }
         recordCases(check);
         return check;
     }
@@ -6022,7 +6100,15 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
             return retained;
         if (auto held = probe.heldReset())
             return held;
-        return probe.resetProofs();
+        if (auto retained = probe.resetProofs())
+            return retained;
+    } catch (const GiveUp&) {
+        // A common reset may avoid exploring a large unconstrained cone.
+    }
+    if (query.declared_resets.empty())
+        return {};
+    try {
+        return Search(model, query, inputs).derivedReset();
     } catch (const GiveUp&) {
         return {};
     }

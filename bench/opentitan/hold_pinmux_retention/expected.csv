@@ -1,0 +1,5 @@
+dest,lsb,width,active
+top_earlgrey.u_pinmux_aon.mio_out_retreg_q,0,47,held
+top_earlgrey.u_pinmux_aon.mio_oe_retreg_q,47,47,held
+top_earlgrey.u_pinmux_aon.dio_out_retreg_q,94,24,held
+top_earlgrey.u_pinmux_aon.dio_oe_retreg_q,118,24,held

@@ -10,6 +10,7 @@ module miter (
     input first_q, second_q, matches_q, rom_tick, pwr_tick,
     input [`ROM_BITS-1:0] rom_free,
     input [`PWR_BITS-1:0] pwr_free,
+    output [11:0] rom_edge,
     output [4:0] cmp_d,
     output compare_done, matches_changed, matches_d, invariant, next_invariant, settled, receiver_changed
 );
@@ -25,6 +26,8 @@ module miter (
     wire first_d, second_d;
     rom u_rom (.free_bits(rom_free), .rom_q, .cmp_q, .matches_q, .first_q, .second_q,
                .rom_d, .cmp_d, .matches_d, .first_d, .second_d, .compare_done);
+
+    assign rom_edge = {rom_q, rom_d};
 
     // After overlapping resets, each downstream done implies upstream completion.
     function automatic logic ordered(input logic [5:0] r, input logic [4:0] c, input logic f, s);

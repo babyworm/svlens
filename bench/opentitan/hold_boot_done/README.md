@@ -60,6 +60,21 @@ These are digital local proofs and free-state controls. They do not
 establish chip boot reachability, metastability tolerance or timing.
 A later independent reset invalidates the ROM transfer argument.
 
+## ROM control transitions
+
+[ROM transition labels](rom_edges.csv) come from a complete SAT projection
+of the joint six-bit checker state and its six-bit next value. The query
+leaves the upstream controller, other FFs and external controls free on
+each edge. It includes all 64 starting codes. Starting at the verified
+reset code `111101`, six codes and 13 of the 71 pairs are reachable in
+this projection. Each of the 58 unused codes can only stay put.
+
+`min_edges_to_q` counts the shortest path to the old code in this graph.
+For example, three edges suffice to reach Done in the projection. The
+other FFs can take different free values at successive edges, so this
+is a lower bound on the actual RTL boot latency. A row marked
+`unreachable` cannot occur after reset under these control transitions.
+
 ## Smallest masks for a single source edge
 
 The [mask labels](masks.csv) give the smallest subsets of a reference
@@ -109,7 +124,8 @@ python3 -B "$b/test_boot.py" -v
 python3 -B "$b/boot.py" --output build/boot-done
 diff -u "$b/expected.csv" build/boot-done/results.csv
 diff -u "$b/masks.csv" build/boot-done/masks.csv
-(cd build/boot-done && yosys -Q -s prove.ys && yosys -Q -s masks.ys)
+diff -u "$b/rom_edges.csv" build/boot-done/rom_edges.csv
+(cd build/boot-done && yosys -Q -s prove.ys && yosys -Q -s masks.ys && yosys -Q -s rom_edges.ys)
 ```
 
 The runner checks `sources.sha256` and elaborates the full RTL. Optional

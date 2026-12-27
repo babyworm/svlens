@@ -12,6 +12,13 @@ else:
 
 
 class BootGuards(unittest.TestCase):
+    def test_control_reachability_does_not_promote_unreachable_traps(self):
+        edges = {"0000", "0001", "0111", "1010", "1111"}
+        self.assertEqual(boot.control_distances(edges, "00"), {"00": 0, "01": 1, "11": 2})
+        # A missing old code can hide an outgoing transition.
+        with self.assertRaises(ValueError):
+            boot.control_distances(edges - {"1010"}, "00")
+
     def test_minimum_masks_must_exclude_all_changing_encodings(self):
         self.assertEqual(boot.minimum_masks("11001", {"10010"}), ["00001", "00010", "01000"])
         # No individual bit excludes all three hazards.
@@ -37,6 +44,8 @@ class BootGuards(unittest.TestCase):
             self.assertEqual((out / "results.csv").read_bytes(), (boot.HERE / "expected.csv").read_bytes())
 
             self.assertEqual((out / "masks.csv").read_bytes(), (boot.HERE / "masks.csv").read_bytes())
+
+            self.assertEqual((out / "rom_edges.csv").read_bytes(), (boot.HERE / "rom_edges.csv").read_bytes())
 
             def check(name, **expected):
                 rows = json.loads((out / f"{name}.json").read_text())["signal"]

@@ -133,6 +133,35 @@ def projected_codes(log, state, width):
     return set(rows)
 
 
+def control_distances(edges, reset):
+    width = len(reset)
+    successors = {}
+    for pair in edges:
+        successors.setdefault(pair[:width], set()).add(pair[width:])
+    require(len(successors) == 1 << width, "Missing source encoding in ROM transition relation")
+    distance = {reset: 0}
+    pending = [reset]
+    for old in pending:
+        for new in successors[old]:
+            if new not in distance:
+                distance[new] = distance[old] + 1
+                pending.append(new)
+    return distance
+
+
+def project_rom_edges(out, setup):
+    # Project the pair together. Projecting old and new separately would invent transitions.
+    query = "sat -set-def-inputs -show rom_edge -all -max 4097"
+    yosys(out, "rom_edges", "\n".join([*setup, query]) + "\n")
+    edges = projected_codes((out / "rom_edges.log").read_text(), "rom_edge", 12)
+    distance = control_distances(edges, "111101")
+    with (out / "rom_edges.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(("rom_q", "rom_d", "min_edges_to_q"))
+        for pair in sorted(edges):
+            writer.writerow((pair[:6], pair[6:], distance.get(pair[:6], "unreachable")))
+
+
 def minimum_masks(reference, changing):
     # A mask retains the reference levels. Each changing code must disagree on a fixed bit.
     diffs = [int(reference, 2) ^ int(code, 2) for code in changing]
@@ -223,11 +252,13 @@ def prove(out, modules):
     log = (out / "prove.log").read_text()
     require(log.count("SAT proof finished - no model found: SUCCESS!") == len(proofs)
             and log.count("SAT solving finished - model found:") == len(controls), "Missing proof or witness")
+    project_rom_edges(out, setup)
     prove_masks(out, setup)
 
 
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
+    (out / "rom_edges.csv").unlink(missing_ok=True)
     (out / "masks.csv").unlink(missing_ok=True)
     (out / "results.csv").unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()

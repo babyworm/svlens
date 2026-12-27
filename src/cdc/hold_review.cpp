@@ -406,7 +406,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                             (row.rule == "Ac_cdc05" || (row.rule == "Ac_cdc01" && row.sync_type == SyncType::None));
         const bool copied =
             row.category == ViolationCategory::Caution && row.rule == "Ac_cdc04" && isFlopChainSync(row.sync_type);
-        if (row.hold_check || ((unsafe || copied) && row.source_domain && row.dest_domain))
+        // A modeled synchronizer makes a structural claim only. Keep the
+        // visible payload in scope, including any counterexample.
+        const auto* cell =
+            row.sync_type == SyncType::SyncCell && row.rule == "Ac_cdc01" ? enclosingSyncCell(row) : nullptr;
+        if (row.hold_check || ((unsafe || copied || (cell && cell->rule)) && row.source_domain && row.dest_domain))
             rows.push_back(&row);
     }
     // A count, not a time, so that a verdict never depends on the machine.
@@ -496,6 +500,16 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             continue;
         }
         row.direct_capture = result.direct_copy;
+        if (row.sync_type == SyncType::SyncCell && !result.no_condition) {
+            if (status == HoldCheck::Status::Violated) {
+                row.category = ViolationCategory::Violation;
+                row.id = "VIOLATION-" + std::to_string(++violation_counter_);
+                row.severity = Severity::High;
+                row.recommendation = reason + " Check the payload hold independently of the declared synchronizer.";
+            }
+            row.hold_check = std::move(result.check);
+            continue;
+        }
         if (result.no_condition)
             continue;
         if (status == HoldCheck::Status::Proven && result.caveat.empty()) {

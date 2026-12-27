@@ -1864,6 +1864,30 @@ clock -name c -domain C -period 30
                     '-to_clk b -to_clk c', '-to_clk', '-x 1', '-name trusted'):
             self.run_case(rtl, clocks + 'sync_cell -name trusted ' + bad, sgdc=True, invalid=True)
 
+    def test_sgdc_sync_cell_does_not_replace_hold_or_direct_capture_review(self):
+        rtl = """module sampler(input logic b, rst_n, en, d, output logic q);
+always_ff @(posedge b or negedge rst_n) if (!rst_n) q<=0; else if (en) q<=d;
+endmodule
+module top(input logic a, b, rst_n, d, en, output logic q);
+logic x;
+always_ff @(posedge a or negedge rst_n) if (!rst_n) x<=0; else x<=d;
+sampler u(b, rst_n, ENABLE, x, q);
+endmodule"""
+        clocks = 'clock -name a -domain A\nclock -name b -domain B\n'
+        model = 'sync_cell -name sampler -from_clk a -to_clk b\n'
+        for enable in ("1'b1", 'en'):
+            with self.subTest(enable=enable):
+                out = self.run_case(rtl.replace('ENABLE', enable), clocks + model, sgdc=True, extended=False)
+                row, = [r for r in out['crossings'] if r['source'] == 'top.x' and r['dest'] == 'top.u.q']
+                self.assertIn('SGDC', row['rationale'])
+                if enable == 'en':
+                    self.assertEqual(row['category'], 'VIOLATION')
+                    self.assertEqual(row['hold_check']['status'], 'violated')
+                    self.assertTrue(row['hold_check']['trace'])
+                else:
+                    self.assertTrue(row['direct_capture'])
+                    self.assertNotIn('hold_check', row)
+
     def test_sgdc_domain_requires_explicit_grouping(self):
         for combined in (True, False):
             for domain in ('D', 'OTHER', ''):

@@ -1078,8 +1078,10 @@ to trust all pairs. Multiple lines add matches. Module names are literal.
 An SGDC rule narrows an implicit built-in cell name. An explicit
 `--sync-cell` or YAML registration still covers all pairs. A match needs
 an elaborated receiving FF below the top. The report cites the SGDC line
-when the model supplies the synchronization assumption. This does not
-prove data hold or establish a stage count.
+when the model supplies the synchronization assumption. A visible
+`Ac_cdc01` capture still receives direct-copy or payload review. A
+hold counterexample remains a VIOLATION with its trace. The model
+does not prove data hold or establish a stage count.
 
 An optional `reset -name <signal> -value 0|1 [-async|-sync]` states the asserted
 level and optional reset style (default `-async`). The same path syntax applies.

@@ -1651,6 +1651,42 @@ endmodule
                     self.assertIn("csb to 1", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_reset_invariant_tracks_reachable_control_encodings(self):
+        design = """
+module transfer(input logic a, b, rst_n, request, step, error, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic [3:0] state;
+    logic [3:0] ack;
+    logic [3:0] mem [65536];
+    always_ff @(posedge a or negedge rst_n) begin
+        if (!rst_n) begin state <= 0; ack <= 5; end
+        else begin
+            case (state)
+                0,1,2,3: if (step) state <= state + 1'b1;
+                4: if (request) state <= 7;
+                default: state <= 0;
+            endcase
+            ack <= state == RESPONSE && !error ? 10 : 5;
+        end
+    end
+    always_ff @(posedge b) if (sample) mem[addr] <= ack;
+    assign data_b = ^mem[addr];
+endmodule
+"""
+        sgdc = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        for response, mode, expected in ((7, True, True), (7, False, False), (4, True, False)):
+            with self.subTest(response=response, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("RESPONSE", str(response)))
+                idle = "set_case_analysis -name request -value 0\n" if mode else ""
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc + idle)
+                row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), expected, row)
+                if expected:
+                    self.assertIn("5 reachable", check["reason"])
+                    self.assertEqual(row["category"], "VIOLATION")
+
     def test_settled_sender_needs_two_completed_shared_edges(self):
         design = """
 module transfer(input logic main, csr, other, rst_n, cfg_n, write, data, run, sample,

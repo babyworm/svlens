@@ -441,6 +441,121 @@ public:
         return check;
     }
 
+    // A control word can advance while the sender stays at reset.
+    // Track only the controller's encodings. Other inputs are free
+    // again on each edge, including state omitted from this projection.
+    std::optional<HoldCheck> controllerInvariant() {
+        if (query_.payload.empty() || query_.payload.size() > MaxTracked || query_.declared_resets.empty() ||
+            !isRegister(query_.payload.front()))
+            return {};
+        const auto clk = model_.clocking(query_.payload.front());
+        if (clk.problem || clk.controls.size() != 1)
+            return {};
+        const Bit reset = clk.controls.front();
+        const auto* root = declaredReset(reset);
+        if (!root || (!isInput(reset) && !isRegister(reset)) || case_nodes_.contains(reset >> 1))
+            return {};
+        auto base = [&](Bit x) -> std::optional<bool> {
+            if (!isRegister(x))
+                return {};
+            const auto& c = model_.clocking(x);
+            if (c.problem || c.controls != clk.controls)
+                return {};
+            const auto v = constantOf(model_.ungated(x), {{reset >> 1, !(reset & 1)}}, {});
+            if (!v || !originalLoad(x, root, *v))
+                return {};
+            return v;
+        };
+        std::unordered_map<Bit, bool> initial;
+        for (Bit x : query_.payload) {
+            const auto v = base(x);
+            if (!v)
+                return {};
+            initial.emplace(x, *v);
+        }
+        std::erase_if(case_nodes_, [&](const auto& item) {
+            const Bit x = item.first << 1;
+            return !isInput(x) && base(x) != item.second;
+        });
+        Held running = case_nodes_;
+        running.emplace(reset >> 1, bool(reset & 1));
+        const Word candidates = leavesOf(model_.ungated(query_.payload.front()));
+        std::unordered_set<const slang::ast::ValueSymbol*> seen;
+        for (Bit candidate : candidates) {
+            if (!isRegister(candidate) || contains(query_.payload, candidate))
+                continue;
+            const auto* symbol = g_.leafOf(candidate).symbol;
+            if (!symbol || !seen.insert(symbol).second)
+                continue;
+            const auto state = model_.value(*symbol);
+            if (state.size() < 2 || state.size() > 4)
+                continue;
+            unsigned start = 0;
+            bool valid = true;
+            for (size_t i = 0; i < state.size(); ++i) {
+                const Bit x = state[i];
+                const auto v = base(x);
+                if (!v || running.contains(x >> 1) || contains(query_.payload, x) || contains(query_.capture, x) ||
+                    model_.clocking(x).block != model_.clocking(candidate).block) {
+                    valid = false;
+                    break;
+                }
+                start |= unsigned(*v) << i;
+            }
+            if (!valid)
+                continue;
+            const unsigned count = 1u << state.size();
+            std::vector<unsigned> reached{start};
+            for (size_t i = 0; valid && i < reached.size(); ++i) {
+                auto known = initial;
+                for (size_t j = 0; j < state.size(); ++j)
+                    known.emplace(state[j], (reached[i] >> j) & 1u);
+                for (Bit x : query_.payload)
+                    if (constantOf(model_.ungated(x), running, known) != known.at(x))
+                        valid = false;
+                if (!valid)
+                    break;
+
+                // Compute a joint successor. Independent don't-care bits
+                // could turn a 3 -> 4 transition into a spurious 7.
+                Bdd bdd(effort_, MaxGateNodes);
+                std::vector<Fn> next;
+                for (Bit x : state) {
+                    next.push_back(functionOf(bdd, model_.ungated(x), [&](Bit leaf) {
+                        if (const auto it = running.find(leaf >> 1); it != running.end())
+                            return Fn(it->second);
+                        if (const auto it = known.find(leaf); it != known.end())
+                            return Fn(it->second);
+                        return bdd.variable(leaf >> 1);
+                    }));
+                }
+                for (unsigned code = 0; code < count; ++code) {
+                    if (contains(reached, code))
+                        continue;
+                    Fn possible = True;
+                    for (size_t j = 0; j < state.size(); ++j)
+                        possible = bdd.both(possible, next[j] ^ Fn(!((code >> j) & 1u)));
+                    if (possible != False)
+                        reached.push_back(code);
+                }
+            }
+            if (!valid)
+                continue;
+            HoldCheck check;
+            check.status = HoldCheck::Status::Proven;
+            check.reset_invariant = true;
+            check.reason = nameOf(query_.payload) + " retains its reset value across " +
+                           std::to_string(reached.size()) + " reachable encodings in the abstraction of " +
+                           nameOf(state) + ".";
+            check.assumptions.push_back("SGDC asynchronous reset " + root->name +
+                                        " asserts before the interval. The declared mode holds from release. "
+                                        "Controller bits sample a common digital input valuation at each edge.");
+            recordCases(check);
+            return check;
+        }
+        return {};
+    }
+
     // A second, independently observed pipeline can witness elapsed
     // edges. Its request alone, or just its first stage, cannot.
     std::optional<HoldCheck> settledInvariant() {
@@ -6250,9 +6365,13 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
     }
     try {
         Search probe(model, query, inputs);
-        if (query.payload.size() == 1)
-            return probe.settledInvariant();
-        return probe.selectedInvariant();
+        if (auto selected = query.payload.size() == 1 ? probe.settledInvariant() : probe.selectedInvariant())
+            return selected;
+    } catch (const GiveUp&) {
+        // The sender proof can proceed without the entire receiver model.
+    }
+    try {
+        return Search(model, query, inputs).controllerInvariant();
     } catch (const GiveUp&) {
         return {};
     }

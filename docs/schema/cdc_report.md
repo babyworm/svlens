@@ -667,6 +667,10 @@ has the path of that port: `top.bus.tx.valid`.
     if its assertion forces every load in the original graph. In that
     case external mode pins must also hold during reset. Internal mode
     constraints cannot select the reset path until release.
+    A projected controller proof enumerates the encodings of one
+    two- to four-bit state register from reset. Untracked inputs can
+    vary on every step. All controller bits sample one digital input
+    valuation per clock edge. Check asynchronous fanout separately.
     A write before entering an idle mode can invalidate
     the conclusion. The original structural finding remains. Receiver
     synchronization, reset release and mode transitions need separate checks.

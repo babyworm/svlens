@@ -1,0 +1,14 @@
+current_design top_earlgrey
+reset -name u_spi_device.rst_ni -value 0 -async
+reset -name u_rv_timer.rst_ni -value 0 -async
+reset -name u_usbdev.rst_usb_48mhz_ni -value 0 -async
+set_case_analysis -name u_spi_device.u_reg.reg_we -value 0
+set_case_analysis -name u_usbdev.u_reg.reg_we -value 0
+set_case_analysis -name dio_in_i[12] -value 1
+set_case_analysis -name scanmode_i[0] -value 1
+set_case_analysis -name scanmode_i[1] -value 0
+set_case_analysis -name scanmode_i[2] -value 1
+set_case_analysis -name scanmode_i[3] -value 0
+set_case_analysis -name u_usbdev.cio_dp_i -value 1
+set_case_analysis -name u_usbdev.cio_dn_i -value 0
+set_case_analysis -name u_usbdev.cio_d_i -value 1

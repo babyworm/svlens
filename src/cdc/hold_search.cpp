@@ -365,6 +365,12 @@ public:
                 return {};
             return base;
         };
+        // A later idle state is useful for arbitrary-state retention, but
+        // cannot serve as a premise from release if reset selects another state.
+        std::erase_if(case_nodes_, [&](const auto& item) {
+            const Bit bit = item.first << 1;
+            return isRegister(bit) && initial(bit) != item.second;
+        });
         std::unordered_map<Bit, bool> known;
         std::vector<std::string> guards;
         for (const Bit bit : query_.payload) {

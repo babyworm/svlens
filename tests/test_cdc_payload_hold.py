@@ -1742,6 +1742,38 @@ endmodule
                     self.assertIn("transfer.rst_n", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_reset_invariant_cannot_start_in_a_later_mode(self):
+        design = """
+module transfer(input logic a, b, rst_n, we, event_i, sample, input logic [15:0] addr,
+                output logic data_b);
+    logic data_a;
+    logic [1:0] phase;
+    logic mem [65536];
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) phase <= INIT;
+        else if (we) phase <= 2'b11;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else data_a <= !phase[1] & event_i;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        mode = ("current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+                "set_case_analysis -name phase[1] -value 1\n")
+        for init, valid in ((0, False), (2, True)):
+            for scalar in (True, False):
+                with self.subTest(init=init, scalar=scalar), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "transfer.sv")
+                    rtl, constraints = design, mode
+                    if scalar:
+                        rtl = rtl.replace("[1:0] phase", "phase").replace("phase[1]", "phase")
+                        constraints = mode.replace("phase[1]", "phase")
+                    path.write_text(rtl.replace("INIT", str(int(bool(init)) if scalar else init)))
+                    _, rows = self.crossings("transfer", rtl=[path], sgdc=constraints)
+                    row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                    self.assertEqual(row["hold_check"].get("reset_invariant", False), valid, row)
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

@@ -71,7 +71,7 @@ using sgdc_detail::resolveSignalBits;
 // Resolve 1-bit scalar SGDC set_case_analysis targets directly to ValueSymbols
 // so BitModel simplifies clock gates and muxes before hold search runs.
 void collectScalarCaseLevels(slang::ast::Compilation& compilation, const ClockDatabase* db,
-                             BitModel::ScalarLevels& scalarLevels, std::vector<std::string>& modelCaseNames) {
+                             BitModel::ScalarLevels& scalarLevels) {
     if (!db || db->sgdc_case_analysis.empty())
         return;
     for (const auto& [path, high] : db->sgdc_case_analysis) {
@@ -81,7 +81,6 @@ void collectScalarCaseLevels(slang::ast::Compilation& compilation, const ClockDa
         if (!signal->getType().isIntegral() || signal->getType().getBitWidth() != 1)
             continue;
         scalarLevels.emplace(signal, high);
-        modelCaseNames.push_back(path + " to " + (high ? "1" : "0"));
     }
 }
 
@@ -298,7 +297,16 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
 void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
-    collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels, logic.model_case_names);
+    collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels);
+    // A selected state register can describe a later mode. Keep it as a
+    // leaf so the reset proof can check whether that mode starts at release.
+    if (!logic.scalar_levels.empty()) {
+        for (const auto& ff : ff_nodes_)
+            logic.scalar_levels.erase(ff->variable);
+        for (const auto& [signal, high] : logic.scalar_levels)
+            logic.model_case_names.push_back(signal->getHierarchicalPath() + " to " + (high ? "1" : "0"));
+        std::ranges::sort(logic.model_case_names);
+    }
     int models = 0;
     std::unordered_map<const Block*, const FFNode*> nodes; // any flop of the block, for its clock
     for (const auto& ff : ff_nodes_)
@@ -392,7 +400,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     auto search = [&](const FFNode& source, const FFNode& dest) {
         HoldResult result;
         for (const auto* ff : {&source, &dest})
-            if (logic.scalar_levels.contains(ff->variable)) {
+            if (logic.scalar_levels.contains(ff->variable) ||
+                (clock_db_ && clock_db_->sgdc_case_analysis.contains(ff->hier_path))) {
                 result.check.reason = "SGDC set_case_analysis fixes the endpoint " + ff->hier_path +
                                       ". Its own crossing cannot be proved under that assumption.";
                 return result;

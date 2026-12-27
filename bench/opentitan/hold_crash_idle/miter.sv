@@ -11,10 +11,14 @@ module miter(
     output capture, start, fall, entry, sw_hint, en_d, hint_d, record_d, previous_d,
     output [127:0] slots_d,
     output [6:0] info_d,
-    output changed, fall_error
+    output changed, fall_error, cpu_we, cpu_error
 );
     bank dut(.*);
     assign changed = slots != slots_d;
+    // Starting from EN=0, a simultaneous dump cannot mask a software write of one.
+    wire cpu_write = rst_reg_we && !rst_reg_error && rst_reg_addr == 6'h18;
+    assign cpu_error = (cpu_we != cpu_write) ||
+                       (en_d != (cpu_write && unlocked && rst_reg_wdata[0]));
     // FastPwrStateFallThrough from pwrmgr_pkg.sv in the pinned file list.
     assign fall_error = fall != (fsm == 5'd10);
 endmodule

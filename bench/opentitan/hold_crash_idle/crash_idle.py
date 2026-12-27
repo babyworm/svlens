@@ -51,6 +51,7 @@ def extract(top):
         pins[name] = bits(W + name)
     outputs = {
         "capture": bits(R + "u_cpu_info.dump_capture_i"),
+        "cpu_we": bits(R + "u_reg.cpu_info_ctrl_en_we"),
         "start": bits(W + "start_capture"),
         "fall": bits(W + "fall_through_i"),
         "entry": bits(F + "low_power_entry_i"),
@@ -105,9 +106,21 @@ def extract(top):
     return module(cells, pins, outputs), rows
 
 
+def witnesses(filename, fixed, inputs):
+    # Only constrain the stimulus columns. The tests compare the other columns with SAT.
+    with (HERE / filename).open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            name = row["case"]
+            stimulus = " ".join(f"-set {key} {int(row[key])}" for key in inputs)
+            yield name, (f"sat -set-def-inputs {fixed} {stimulus} "
+                         f"-show-inputs -show-outputs -dump_json {name}.json\n")
+
+
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
-    controls = ("enable", "capture", "hint_write", "cpu0", "cpu1", "reentry")
+    traffic = dict(witnesses("cpu.csv", "-set rst_reg_we 1 -set dump_event 1 -set en 0",
+                             ("rst_reg_addr", "rst_reg_wdata", "unlocked", "rst_reg_error")))
+    controls = ("enable", "capture", "hint_write", "cpu0", "cpu1", "reentry", *traffic)
     for name in ("banks.csv", *(f"{label}.json" for label in controls)):
         (out / name).unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
@@ -130,7 +143,7 @@ def run(out, net=None):
         dut, rows = extract(json.loads(net.read_bytes())["modules"][TOP])
     (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
-    yosys(out, "prove", (HERE / "prove.ys").read_text())
+    yosys(out, "prove", (HERE / "prove.ys").read_text() + "\n" + "".join(traffic.values()))
     if not all((out / f"{name}.json").is_file() for name in controls):
         raise ValueError("Missing witness")
     with (out / "banks.csv").open("w", newline="") as stream:

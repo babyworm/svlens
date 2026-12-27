@@ -6,7 +6,8 @@ opt -full
 check -assert
 
 # Each obligation uses current FF values at an edge with reset inactive.
-sat -set-def-inputs -set rst_reg_we 0 -set en 0 -prove capture 0 -prove en_d 0 -prove changed 0 -verify
+sat -set-def-inputs -set en 0 -prove cpu_error 0 -prove capture 0 -prove changed 0 -verify
+sat -set-def-inputs -set cpu_we 0 -set en 0 -prove en_d 0 -verify
 sat -set-def-inputs -set pwr_reg_we 0 -set hint 0 -prove hint_d 0 -prove sw_hint 0 -prove entry 0 -prove fall_error 0 -verify
 sat -set-def-inputs -set start 0 -set record 0 -set info 0 -prove record_d 0 -prove info_d 0 -verify
 

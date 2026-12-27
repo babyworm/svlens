@@ -144,7 +144,38 @@ def extract(top):
     if extra:
         raise ValueError("Missing state in request FIFO")
     fifo = module(cells, pins, {"valid": inputs["valid"], "next_read": updates})
-    return {"bank": bank, "request_path": fifo, "receiver": receiver}, rows, ptrs
+
+    # Keep the return synchronizer and the registered full comparison.
+    # Cutting only rready/wready would permit a spurious FIFO launch.
+    def port(writing):
+        if writing:
+            names = ("fifo_wptr_q", "fifo_wptr_gray_q", "sync_rptr.u_sync_1.q_o",
+                     "sync_rptr.u_sync_2.q_o", "fifo_rptr_sync_q")
+            clk, rst = "u_dm_top.tck_muxed", "u_dm_top.trst_n_muxed"
+            incoming, outgoing, peer = "wvalid_i", "wready_o", "fifo_rptr_gray_q"
+        else:
+            names = ("fifo_rptr_q", "fifo_rptr_gray_q", "sync_wptr.u_sync_1.q_o", "sync_wptr.u_sync_2.q_o")
+            clk, rst = DM + "clk_i", DM + "rst_ni"
+            incoming, outgoing, peer = "rready_i", "rvalid_o", "fifo_wptr_gray_q"
+        state, update = [], []
+        for name in names:
+            q = bits(REQUEST + name)
+            if len(q) != 3:
+                raise ValueError(f"Unexpected pointer width at {name}")
+            state.extend(q)
+            update.extend(register(x, clk, rst, "0")[0] for x in q)
+        pins = {"q": state, "peer": bits(REQUEST + peer), "enable": bits(REQUEST + incoming)}
+        status = bits(REQUEST + outgoing)
+        boundary = {x for group in pins.values() for x in group}
+        if len(boundary) != len(state) + 4 or len(status) != 1 or not all(isinstance(x, int) for x in boundary):
+            raise ValueError("Invalid pointer cone boundary")
+        gates, other = cone(drivers, boundary, update + status, None)
+        if other:
+            raise ValueError("Unaccounted FIFO pointer registers")
+        return module(gates, pins, {"d": update, "status": status})
+
+    return {"bank": bank, "request_path": fifo, "receiver": receiver,
+            "wr_port": port(True), "rd_port": port(False)}, rows, ptrs
 
 
 def settle_reader(edges):
@@ -284,6 +315,51 @@ def prove_capture(out):
         writer.writerows(rows)
 
 
+def replay_fifo(out, tag, top, checks, scenarios):
+    (out / f"{tag}.csv").unlink(missing_ok=True)
+    (out / "fifo.sv").write_bytes((HERE / "fifo.sv").read_bytes())
+    commands = [
+        "read_json bank.json", "read_verilog -sv fifo.sv", f"prep -top {top} -flatten",
+        "opt -full", "check -assert", *checks,
+    ]
+    inputs = ["wr_tick", "rd_tick", "offer", "ready", "take_new"]
+    if top == "fifo_trace":
+        inputs.extend(("wr_rst", "rd_rst"))
+    observed = inputs + ["launch", "valid", "consume"]
+    for name, n, *events in scenarios:
+        (out / f"{name}.vcd").unlink(missing_ok=True)
+        cmd = f"sat -seq {n} -set-init-zero -set-def-inputs"
+        for pin, ticks in zip(inputs, events, strict=True):
+            cmd += f" -set {pin} 0" + "".join(f" -set-at {t} {pin} 1" for t in ticks)
+        commands.append(f"{cmd} -show {','.join(observed)} -dump_vcd {name}.vcd")
+    yosys(out, tag, "\n".join(commands) + "\n")
+    rows = []
+    for name, n, *events in scenarios:
+        traces = [samples(out / f"{name}.vcd", pin) for pin in observed]
+        expected = [[int(t in ticks) for t in range(1, n + 1)] for ticks in events]
+        if traces[:len(inputs)] != expected or any(len(values) != n for values in traces):
+            raise ValueError(f"Wrong or incomplete FIFO schedule for {name}")
+        rows.extend([name, i, *values] for i, values in enumerate(zip(*traces, strict=True), 1))
+    with (out / f"{tag}.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("case", "step", *observed))
+        writer.writerows(rows)
+
+
+def prove_latency(out):
+    proof = "sat -set-init-zero -set-def-inputs -seq 1 -tempinduct -maxsteps 2 -prove matches 1 -verify"
+    ticks = range(1, 6)
+    # Steps, writer edges, reader edges, offers, readiness and new samples.
+    replay_fifo(out, "latency", "latency", [proof], [
+        ("new", 5, (1,), ticks, (1,), ticks, (1,)),
+        ("old", 5, (1,), ticks, (1,), ticks, ()),
+        ("pause", 10, (1,), (3, 6, 9), (1,), (3, 6, 9), ()),
+        ("wait", 7, (1,), range(2, 7), (1,), (6,), ()),
+        ("no_launch", 5, (), ticks, (1,), ticks, ()),
+        ("no_reader", 5, ticks, (), (1,), ticks, ()),
+    ])
+
+
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
     for name in (
@@ -317,6 +393,7 @@ def run(out, net=None):
     prove_lane(out)
     prove_settling(out)
     prove_capture(out)
+    prove_latency(out)
     with (out / "request.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "clock", "reset", "width", "initial"))

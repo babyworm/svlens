@@ -151,3 +151,28 @@ Each VCD also shows DMCONTROL changing from 0 to 1 with both stages
 remaining low. Sampling choices are digital overapproximations. The
 checks leave physical clock alignment, pulse widths, system reset
 feedback and reachability from external traffic open.
+
+## First request after both pointer resets
+
+[Latency schedules](latency.csv) use all 27 pointer FFs, including the
+return synchronizer and registered read pointer on the write side.
+The extractor checks their clock, active-low reset and zero reset load
+and retains the actual D, ready and valid cones. A step advances either
+clock, both or neither. The tables show pre-step samples. On coincident
+edges, the first read-side stage can sample either the old or new
+write pointer. Return samples use the pre-edge read pointer.
+
+The [one-transfer model](fifo.sv) starts with both sides reset, then
+leaves resets inactive. Offers stop at the first accepted write.
+Yosys proves by temporal induction that valid appears after exactly
+two reader edges starting with the first sampling the updated pointer.
+A coincident receiver edge can count as the first or can miss the
+update. Thus the second or third reader edge counting that coincident
+edge asserts valid. Consumption then needs a further reader edge with
+ready high. There is no bound on elapsed time if either clock stalls.
+
+Each case produces a VCD. `new` and `old` attain the two bounds,
+`pause` and `wait` distinguish missing clock edges from backpressure,
+and `no_launch` and `no_reader` are negative controls. These checks
+use a free offer at the FIFO boundary and make no claim about transfer
+data or simultaneous operation elsewhere on the chip.

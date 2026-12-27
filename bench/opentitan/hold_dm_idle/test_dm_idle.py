@@ -49,6 +49,16 @@ class DMTest(unittest.TestCase):
                 self.assertEqual(samples(trace, "read_state")[-len(state):], state)
                 self.assertEqual(samples(trace, "valid"), valid)
                 self.assertEqual(samples(trace, "ready"), [int(kind == "drain")] * len(state))
+            self.assertEqual((out / "latency.csv").read_bytes(), (dm_idle.HERE / "latency.csv").read_bytes())
+            self.assertIn("Induction step proven: SUCCESS!", (out / "latency.log").read_text())
+            for name, valid, read_count in (
+                ("new", "00100", 1), ("old", "00010", 1), ("pause", "0000001110", 1),
+                ("wait", "0001110", 1), ("no_launch", "00000", 0), ("no_reader", "00000", 0),
+            ):
+                trace = out / f"{name}.vcd"
+                self.assertEqual(samples(trace, "valid"), list(map(int, valid)))
+                self.assertEqual(sum(samples(trace, "consume")), read_count)
+                self.assertEqual(sum(samples(trace, "launch")), int(name != "no_launch"))
             self.assertEqual((out / "lane.log").read_text().count("no model found: SUCCESS!"), 5)
             self.assertEqual((out / "lane.csv").read_bytes(), (dm_idle.HERE / "lane.csv").read_bytes())
             for kind, prior, payload, after in (

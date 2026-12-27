@@ -1851,6 +1851,10 @@ module transfer(input logic a, b, d, input logic [WIDTH:0] x, y, output logic da
 endmodule
 """
         self.check_wide_decode(design)
+        wide = (design.replace("output logic data_b", "output logic [31:0] data_b")
+                .replace("data_b <= csr_write", "data_b <= {32{csr_write")
+                .replace("(~|flags));", "(~|flags))}};"))
+        self.check_wide_decode(wide, widths=(12000,))
 
     def test_wide_mux_selector_preserves_branch_correlation(self):
         # Both arms can read data_a. Only a settled selector aligns the two muxes.
@@ -1873,8 +1877,8 @@ endmodule
 """
         self.check_wide_decode(design)
 
-    def check_wide_decode(self, design):
-        for width in (4096, 8192):
+    def check_wide_decode(self, design, widths=(4096, 8192)):
+        for width in widths:
             for clk, overlap, blocked in (("b", 0, True), ("b", 1, False), ("a", 0, False)):
                 with self.subTest(width=width, clock=clk, overlap=overlap), tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp, "transfer.sv")

@@ -147,18 +147,26 @@ public:
         }
         if (result.check.status == HoldCheck::Status::Unproven && query.classify_direct && !result.no_condition &&
             !result.direct_copy) {
-            Search probe(model, query, inputs);
-            probe.effort_.left = std::min(MaxGuardSteps, query.effort * 3);
-            try {
-                if (probe.wideMasked()) {
-                    result = {};
-                    result.masked = result.no_condition = true;
-                    result.check.status = HoldCheck::Status::Proven;
-                    result.check.reason = "No bit of " + probe.nameOf(query.payload) + " reaches " +
-                                          probe.nameOf(query.capture) + " through an enabled path at this edge.";
+            // Keep compact exclusions. Retry only when this reader actually
+            // lost guard depth, never on the size of a previous cached cone.
+            for (const auto steps : {std::min(MaxGuardSteps, query.effort * 3), 2 * MaxGuardSteps}) {
+                Search probe(model, query, inputs);
+                probe.effort_.left = steps;
+                bool truncated = false;
+                try {
+                    if (probe.wideMasked(truncated)) {
+                        result = {};
+                        result.masked = result.no_condition = true;
+                        result.check.status = HoldCheck::Status::Proven;
+                        result.check.reason = "No bit of " + probe.nameOf(query.payload) + " reaches " +
+                                              probe.nameOf(query.capture) + " through an enabled path at this edge.";
+                        break;
+                    }
+                } catch (const GiveUp&) {
+                    // Preserve the temporal diagnostic if the guard check is inconclusive.
                 }
-            } catch (const GiveUp&) {
-                // Preserve the temporal diagnostic when the guard check is inconclusive.
+                if (!truncated)
+                    break;
             }
         }
         return result;
@@ -2106,7 +2114,7 @@ private:
         return true;
     }
 
-    bool wideMasked() {
+    bool wideMasked(bool& truncated) {
         if (query_.capture.empty() || query_.payload.empty() ||
             !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
             return false;
@@ -2203,6 +2211,7 @@ private:
         // Keep a short prefix in cones that cannot afford even half a second walk.
         const uint8_t guardPrefix = effort_.left < nodes.size() / 2 ? 4 : 8;
         const bool compact = nodes.size() > effort_.left;
+        truncated = compact && query_.capture.size() >= 32 && nodes.size() >= MaxGuardSteps / 2;
         std::vector<uint8_t> depth(compact ? nodes.size() : 0);
         std::vector<uint8_t> role(nodes.size(), 0);
         for (const Bit outBit : cone.outputs)

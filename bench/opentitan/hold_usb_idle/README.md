@@ -56,6 +56,37 @@ link detector is clear. With a pending USB reset, `stale_usb` can load
 system stage 1 while D+ is already high. These witnesses start from
 arbitrary state at the interval boundary.
 
+## Cold start at the USB device pins
+
+The [ingress proof](ingress.sv) starts before the I/O synchronizer and
+pin-swap mux. Assert both local resets together. From the first release
+hold `u_usbdev.cio_dp_i=1`, `cio_dn_i=0`, `cio_d_i=1` and
+`u_usbdev.u_reg.reg_we=0`. The extractor also checks that the system
+reset is the same net as `u_rv_timer.rst_ni`. The USB and system clocks
+may advance independently. The model allows either reset to release first.
+
+The reset values of `pinflip` and `rx_differential_mode` are zero. The
+actual CSR logic keeps both zero without software writes. The receiver
+uses the single-ended pins. D− stays low through both input stages,
+so the receive history cannot contain a K symbol. The differential
+sample history is unrestricted.
+
+D+ at the receiver is still low on the first two sampling edges. The two
+synchronizer stages start at zero and capture the external J in order.
+Before the first stage rises, the SE0 filter history is empty. Until the
+second stage rises, only the newest sample can be set. Once D+ is high
+the filter cannot receive another SE0 sample. It needs six consecutive
+samples to report SE0. The induction covers the receiver history,
+synchronizer stages, filter and link reset state together.
+
+These checks prove `usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_rx.pkt_end_o=0`
+and `usbdev_impl.link_reset_o=0`. Both are derived outputs. No internal
+PHY input or pin-swap select is fixed. Keep the separate
+[split pinflip checks](../hold_usb_guard/README.md) when using these
+results. A pin-swap write can change the mux select (`write_pinflip`).
+An uncleared filter can report SE0 during synchronizer startup
+(`stale_filter`). Both controls are local one-edge witnesses.
+
 ## Replay
 
 Prepare the [Earlgrey filelist](../README.md) at OpenTitan
@@ -71,5 +102,5 @@ The [extractor](usb_idle.py) checks the [RTL hashes](sources.sha256),
 flattens Earlgrey, verifies the clocks, resets and receiver boundary,
 and keeps the real D and asynchronous load values. The test uses no
 svlens report. The output contains `usb_idle.csv`, `dut.json`, the miter,
-six WaveJSON witnesses and a Yosys log. Run `yosys -s prove.ys` from
+eight WaveJSON witnesses and a Yosys log. Run `yosys -s prove.ys` from
 that directory to repeat the checks.

@@ -12,3 +12,9 @@ event_base,top_earlgrey.u_usbdev.event_link_reset_q,proven,
 event_step,top_earlgrey.u_usbdev.event_link_reset_q,proven,
 stale_system,top_earlgrey.u_usbdev.event_link_reset_q,witness,stale_system.json
 stale_usb,top_earlgrey.u_usbdev.event_link_reset_q,witness,stale_usb.json
+ingress_base,top_earlgrey.u_usbdev.i_usbdev_iomux,proven,
+ingress_step,top_earlgrey.u_usbdev.i_usbdev_iomux,proven,
+first_sample,top_earlgrey.u_usbdev.i_usbdev_iomux,proven,
+second_sample,top_earlgrey.u_usbdev.i_usbdev_iomux,proven,
+write_pinflip,top_earlgrey.u_usbdev.i_usbdev_iomux,witness,write_pinflip.json
+stale_filter,top_earlgrey.u_usbdev.i_usbdev_iomux,witness,stale_filter.json

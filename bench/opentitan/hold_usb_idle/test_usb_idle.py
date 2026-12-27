@@ -28,7 +28,7 @@ class UsbIdleTest(unittest.TestCase):
             with (out / "usb_idle.csv").open() as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual([r["result"] for r in rows], ["proven"] * 5 + ["witness"] * 4
-                             + ["proven"] * 2 + ["witness"] * 2)
+                             + ["proven"] * 2 + ["witness"] * 2 + ["proven"] * 4 + ["witness"] * 2)
             for tag in ("in_ep", "out_ep", "frame"):
                 obs = witness(out / f"pending_{tag}.json")
                 self.assertEqual((obs["usb_dp_i"], obs["usb_dn_i"], obs["usb_d_i"]), (1, 0, 1))
@@ -45,3 +45,8 @@ class UsbIdleTest(unittest.TestCase):
             obs = witness(out / "stale_usb.json")
             self.assertEqual((obs["usb_dp_i"], obs["link_reset"], obs["pulse"]), (1, 1, 0))
             self.assertEqual((obs["state"], obs["step"]), (0b0000100, 0b0001000))
+            obs = witness(out / "write_pinflip.json")
+            self.assertEqual((obs["safe"], obs["reg_we"], obs["pinflip_q"], obs["pinflip_next"]), (1, 1, 0, 1))
+            obs = witness(out / "stale_filter.json")
+            self.assertEqual((obs["cio_dp_i"], obs["rx_dp"], obs["seen_q"], obs["seen_next"]), (1, 0, 0, 1))
+            self.assertEqual((obs["safe"], obs["se0_q"] & 31), (0, 31))

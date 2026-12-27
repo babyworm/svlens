@@ -1751,6 +1751,37 @@ endmodule
                 row, = [r for r in rows if r["source"] == "transfer.second" and r["dest"].startswith("transfer.mem")]
                 self.assertNotIn("settled_invariant", row["hold_check"])
 
+    def test_direct_lane_preserves_a_word_proof_on_a_synchronizer(self):
+        design = """
+module transfer(input logic a,b,rst_n,write, input logic [7:0] din, output logic value);
+ logic [7:0] payload;
+ logic q,qq;
+ always_ff @(posedge a or negedge rst_n) begin
+     if(!rst_n) payload<=0;
+     else if(write) payload<=din;
+     else if(!payload[0]) payload[7:1]<=0;
+ end
+ always_ff @(posedge b or negedge rst_n)
+    if(!rst_n) q<=0;
+    else q<=payload[1];
+ always_ff @(posedge b or negedge rst_n)
+    if(!rst_n) qq<=0;
+    else qq<=q;
+ assign value=qq;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nclock -name b -domain B\n"
+        base += "reset -name rst_n -value 0 -async\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            for idle in (True, False):
+                mode = "set_case_analysis -name write -value 0\n" if idle else ""
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.payload" and r["dest"] == "transfer.q"]
+                self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
+                self.assertEqual(row.get("hold_check", {}).get("reset_invariant", False), idle, row)
+
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """
 module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);

@@ -1,0 +1,183 @@
+"""Prove USB link and address retention at actual Earlgrey sender lanes."""
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(HERE.parents[2]))
+
+from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
+from bench.opentitan.hold_usb_idle import usb_idle
+from bench.opentitan.hold_usb_idle.usb_idle import ROOT, require
+
+LINK = "usbdev_impl.u_usbdev_linkstate."
+SYNC = "syncevent.prim_flop_2sync."
+ADDRESS = "u_reg.u_usbctrl_device_address.q"
+FRAME = "usbdev_impl.frame_o"
+STATUS = "cdc_usb_to_sys.u_sync_1.q_o"
+CONFIG = "cdc_sys_to_usb.u_sync_1.q_o"
+EVENT = "event_link_reset_q"
+BANKS = {
+    "address": (ADDRESS, 7, True),
+    "override_en": ("u_reg.u_phy_config_override_pwr_sense_en.q", 1, True),
+    "first": ("i_usbdev_iomux.cdc_io_to_usb.u_sync_1.q_o", 4, False),
+    "second": ("i_usbdev_iomux.cdc_io_to_usb.u_sync_2.q_o", 4, False),
+    "history": (LINK + "filter_pwr_sense.stored_vector_q", 6, False),
+    "power": (LINK + "filter_pwr_sense.stored_value_q", 1, False),
+    "link": (LINK + "link_state_q", 3, False),
+    "sync1": (SYNC + "u_sync_1.q_o", 5, True),
+    "sync2": (SYNC + "u_sync_2.q_o", 5, True),
+    "delay": ("syncevent.d_sync_q", 5, True),
+}
+
+
+def extract(top):
+    drivers = index(top)
+    nets = {k[len(ROOT):]: v["bits"] for k, v in top["netnames"].items() if k.startswith(ROOT)}
+
+    def stem(bit):
+        seen = set()
+        while drivers.get(bit):
+            _, cell, i = drivers[bit]
+            if cell["type"] != "$buf":
+                break
+            require(bit not in seen, "Buffer loop")
+            seen.add(bit)
+            bit = cell["connections"]["A"][i]
+        return bit
+
+    def net(name):
+        return [stem(bit) for bit in nets[name]]
+
+    def ff(name, width, system):
+        q = net(name)
+        _, cell, lane = drivers[q[0]]
+        pins, params = cell["connections"], cell["parameters"]
+        clk, rst = ("clk_i", "rst_ni") if system else ("clk_usb_48mhz_i", "rst_usb_48mhz_ni")
+        require(cell["type"] == "$aldff" and lane == 0 and pins["Q"] == q
+                and len(q) == len(pins["D"]) == width and pins["AD"] == ["0"] * width
+                and int(params["CLK_POLARITY"], 2) == 1 and int(params["ALOAD_POLARITY"], 2) == 0
+                and [stem(b) for b in pins["CLK"]] == net(clk)
+                and [stem(b) for b in pins["ALOAD"]] == net(rst), f"Unexpected USB register {name}")
+        return [stem(b) for b in pins["D"]]
+
+    require(ff(STATUS, 14, True) == net(FRAME) + net(BANKS["link"][0]), "Status lane mapping")
+    require(ff(CONFIG, 8, False)[:7] == net(ADDRESS), "Address lane mapping")
+    pins = {"reg_we": nets["u_reg.reg_we"], "cio_sense_i": net("cio_sense_i"),
+            "clear": net("usbdev_devclr.dst_pulse_o"), "link_reset_o": net("usbdev_impl.link_reset_o")}
+    outputs = {"pulse": ff(EVENT, 1, False)}
+    for tag, (name, width, system) in BANKS.items():
+        d, q = ff(name, width, system), net(name)
+        # The USB I/O synchronizer packs VBUS sense below the data pins.
+        if tag in ("first", "second"):
+            q, d = q[:1], d[:1]
+        pins[tag + "_q"], outputs[tag + "_d"] = q, d
+    require(outputs["second_d"] == pins["first_q"]
+            and pins["second_q"] == net(LINK + "usb_sense_i"), "VBUS synchronizer lane")
+    require(outputs["sync1_d"][3:4] == pins["link_reset_o"]
+            and outputs["sync1_d"][4:5] == net(LINK + "link_disconnect_o")
+            and outputs["sync2_d"] == pins["sync1_q"] and outputs["delay_d"] == pins["sync2_q"],
+            "Event synchronizer lanes")
+
+    # Check physical bit selection as well as the SAT equation. A Boolean
+    # equality could otherwise conceal reconvergent paths from other lanes.
+    _, gate, lane = drivers[outputs["pulse"][0]]
+    require(gate["type"] == "$and" and lane == 3, "Unexpected reset event gate")
+    _, inv, neg_lane = drivers[stem(gate["connections"]["B"][lane])]
+    require(stem(gate["connections"]["A"][lane]) == pins["sync2_q"][3]
+            and inv["type"] == "$not" and neg_lane == 3
+            and stem(inv["connections"]["A"][neg_lane]) == pins["delay_q"][3], "Wrong pulse inputs")
+
+    leaves = [bit for bits in pins.values() for bit in bits]
+    require(len(set(leaves)) == len(leaves) and all(isinstance(b, int) for b in leaves), "Shared cut input")
+    csr = {b for k in ("reg_wdata", "reg_error", "reg_addr") for b in nets["u_reg." + k]}
+    require(not csr.intersection(leaves), "Aliased CSR input")
+    roots = [bit for bits in outputs.values() for bit in bits]
+    cells, other = cone(drivers, csr.union(leaves), roots, None)
+    pins["free_bits"] = sorted(other | csr)
+    return module(cells, pins, outputs)
+
+
+def prove(out, dut):
+    (out / "dut.json").write_text(json.dumps({"modules": {"link_dut": dut}}))
+    (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
+    width = len(dut["ports"]["free_bits"]["bits"])
+    one = "sat -seq 1 -set-init-def -set-def-inputs"
+    run = "sat -set-init-zero -set-def-inputs -set reg_we 0 -set link_reset_o 0"
+    power = run + " -set cio_sense_i 1 -set usb_tick 1"
+    disconnect = run + " -set cio_sense_i 0 -set sys_tick 1"
+    controls = {
+        "write": one + " -set address_q 0 -set reg_we 1 -set clear 0 -set address_d 127",
+        "clear": one + " -set address_q 127 -set reg_we 0 -set clear 1 -set address_d 0",
+        "link_reset": one + " -set quiet 1 -set link_reset_o 1 -set quiet_d 0",
+        "power": power + " -seq 10 -set-at 9 link_q 0 -set-at 10 link_q 1",
+        "disconnect": disconnect + " -seq 4 -set-at 3 sync2_q 16 -set-at 4 delay_q 16",
+    }
+    commands = [
+        "read_json dut.json", f"read_verilog -sv -D FREE_BITS={width} miter.sv",
+        "prep -top miter -flatten", "setundef -anyseq", "opt -full", "check -assert",
+        one + " -set address_q 0 -set reg_we 0 -prove address_d 0 -verify",
+        one + " -prove exact 1 -verify",
+        one + " -set quiet 1 -set link_reset_o 0 -prove quiet_d 1 -prove pulse 0 -verify",
+        one + " -set detached 1 -set reg_we 0 -set cio_sense_i 0 -prove detached_d 1 -verify",
+        power + " -seq 9 -prove link_q 0 -verify",
+        power + " -seq 10 -prove-skip 9 -prove link_q 1 -verify",
+        disconnect + " -seq 4 -prove-skip 3 -prove disconnect_seen 1 -verify",
+    ]
+    for tag, test in controls.items():
+        (out / f"{tag}.json").unlink(missing_ok=True)
+        commands.append(test + f" -show-inputs -show-outputs -dump_json {tag}.json")
+    yosys(out, "prove", "\n".join(commands) + "\n")
+    report = (out / "prove.log").read_text()
+    require(report.count("SAT proof finished - no model found: SUCCESS!") == 7
+            and report.count("SAT solving finished - model found:") == len(controls), "Incomplete USB proofs")
+
+
+def generate(out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "usb_link.csv").unlink(missing_ok=True)
+    # One elaboration for the ingress proof and the dependent link checks.
+    files = FILELIST.read_text().splitlines()
+    for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():
+        digest, suffix = line.split()
+        path, = [Path(f) for f in files if f.endswith("/" + suffix)]
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"Unexpected RTL {suffix}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        work = Path(tmp)
+        (work / "earlgrey.f").write_text(FILELIST.read_text())
+        yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
+              "flatten\nwrite_json -noscopeinfo net.json\n")
+        top = json.loads((work / "net.json").read_bytes())["modules"][TOP]
+        idle, dut = usb_idle.extract(top), extract(top)
+        del top
+    ingress = out / "ingress"
+    ingress.mkdir(exist_ok=True)
+    usb_idle.prove(ingress, idle)
+    prove(out, dut)
+    prefix = TOP + "." + ROOT
+    with (out / "usb_link.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["source", "dest", "bits", "mode", "result"])
+        for source, dest, bits, mode, result in (
+            (FRAME, STATUS, "10:0", "settled", "source_invariant"),
+            (ADDRESS, CONFIG, "6:0", "settled", "reset_invariant"),
+            (BANKS["sync2"][0], EVENT, "3", "settled", "reset_invariant"),
+            (BANKS["delay"][0], EVENT, "3", "settled", "reset_invariant"),
+            (BANKS["link"][0], STATUS, "2:0", "settled", "changes"),
+            (BANKS["link"][0], STATUS, "2:0", "vbus_low", "reset_invariant"),
+        ):
+            writer.writerow([prefix + source, prefix + dest, bits, mode, result])
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    directory = cli.parse_args().output
+    generate(directory)
+    print((directory / "usb_link.csv").read_text(), end="")

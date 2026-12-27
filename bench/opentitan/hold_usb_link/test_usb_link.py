@@ -1,0 +1,47 @@
+"""Replay the five USB sender cases and require non-vacuous controls."""
+
+import csv
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from . import usb_link
+else:
+    import usb_link
+
+
+class UsbLinkTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("yosys") and usb_link.FILELIST.exists(), "requires Earlgrey and Yosys/Slang")
+    def test_earlgrey(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            usb_link.generate(out)
+            self.assertEqual((out / "usb_link.csv").read_bytes(), (usb_link.HERE / "expected.csv").read_bytes())
+            with (out / "usb_link.csv").open() as f:
+                labels = list(csv.DictReader(f))
+            self.assertEqual(len({r["source"] for r in labels}), 5)
+            self.assertEqual([r["bits"] for r in labels if ".syncevent." in r["source"]], ["3", "3"])
+            self.assertEqual([r["result"] for r in labels if "link_state_q" in r["source"]],
+                             ["changes", "reset_invariant"])
+
+            def witness(name):
+                data = json.loads((out / (name + ".json")).read_bytes())
+                return {
+                    v["name"]: [int(x, 2) for x in v.get("data", v["wave"]) if x and set(x) <= {"0", "1"}]
+                    for v in data["signal"]
+                }
+
+            write, clear = witness("write"), witness("clear")
+            self.assertEqual((write["address_q"], write["address_d"]), ([0], [127]))
+            self.assertEqual((clear["address_q"], clear["address_d"]), ([127], [0]))
+            reset = witness("link_reset")
+            self.assertEqual((reset["quiet"], reset["quiet_d"], reset["link_reset_o"]), ([1], [0], [1]))
+            link = witness("power")["link_q"]
+            self.assertEqual((link[0], link[-1]), (0, 1))
+            seen = witness("disconnect")
+            for word in ("sync2_q", "delay_q"):
+                self.assertEqual(seen[word][0], 0)
+                self.assertEqual(seen[word][-1] & 0b11000, 0b10000)

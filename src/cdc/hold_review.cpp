@@ -898,11 +898,13 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
 
     // Finish every ordinary retry before a diagnostic can grow the graph.
     // Let Logic::ask discard a partial model on failure, just as in the main pass.
-    for (const auto& item : rechecks) {
+    // Hundreds of already proven paths should not dilute the optional
+    // diagnostic budget. Redistribute one bounded retry across step stops.
+    const auto recheck = [&](const Recheck& item, size_t effort) {
         auto& hold = item.row->hold_check;
         if (!hold || hold->status != HoldCheck::Status::Violated)
-            continue;
-        query.effort = item.effort;
+            return;
+        query.effort = effort;
         query.classify_direct = item.direct;
         try {
             hold->periodic = logic.ask(models, [&](BitModel& model) {
@@ -922,6 +924,19 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             p->original_edges = item.order;
             p->reason = e.what();
         }
+    };
+    if (!rechecks.empty()) {
+        const auto share = std::min(MaxHoldEffort, TotalEffort / rechecks.size());
+        std::vector<const Recheck*> limited;
+        for (const auto& item : rechecks) {
+            recheck(item, std::max(share, item.effort));
+            const auto& hold = item.row->hold_check;
+            if (hold && hold->periodic && hold->periodic->step_limit)
+                limited.push_back(&item);
+        }
+        for (const auto* item : limited)
+            if (const auto more = holdExtraEffort(TotalEffort, limited.size(), std::max(share, item->effort)))
+                recheck(*item, more);
     }
 }
 

@@ -1639,7 +1639,10 @@ jitter, coincident edges and metastability. The check does not verify delivery.
   schedule. These rows omit the schedule and feasibility fields. A search
   that stops without a verdict returns `unproven` and can include its own
   `resource_limit` or `step_limit`. The diagnostic uses the depth and BDD
-  limits and a fresh copy of the triggering attempt's step budget.
+  limits. Each violation receives the larger of its original allowance
+  and an equal share of 67,108,864 steps. Rows still at the step limit
+  share one further pool of that size when it increases the allowance.
+  Each attempt remains capped at 16,777,216 steps.
 - `proven` applies only under the listed `assumptions`. A `violated` result
   includes `edges` and `trace` for the scheduled counterexample. Each result
   has a `reason`. The primary trace remains in `hold_check.trace`.

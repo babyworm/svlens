@@ -358,6 +358,40 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, rst_n, guard_n, open, d, input logic [4095:0] controls);
+            logic [127:0] payload;
+            logic first, second, sample;
+            always_ff @(posedge b or negedge guard_n)
+                if (!guard_n) begin first <= 0; second <= 0; end
+                else begin first <= open; second <= first; end
+            always_ff @(posedge a or negedge rst_n)
+                if (!rst_n) payload <= 0;
+                else if (second) payload <= {128{d}};
+            always_ff @(posedge b) sample <= ^controls ^ ^payload;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["sample"]);
+    query.declared_resets.push_back({model.value(design["rst_n"])[0], false, false, "rst_n"});
+    query.declared_resets.push_back({model.value(design["guard_n"])[0], false, false, "guard_n"});
+    query.case_assumptions.push_back({model.value(design["open"])[0], false, "open"});
+    // Full sender induction needs 130 bits. Walking the receiver first
+    // consumes this budget before the wide sender pass can start.
+    query.effort = 6000;
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->reset_invariant);
+    CHECK(proof->reason.find("130 register bits") != std::string::npos);
+    query.case_assumptions.clear();
+    query.effort = MaxHoldEffort;
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: induction follows the live supports of a disabled write", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, rn_n, enable);

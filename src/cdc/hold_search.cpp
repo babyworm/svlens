@@ -1027,18 +1027,20 @@ public:
     }
 
     std::optional<HoldCheck> resetProofs() {
-        // Keep the small proof and the receiver mask ahead of wider
-        // feedback cones. All three share the same effort budget.
+        // Finish a clipped sender proof before spending its remaining
+        // budget tracing a potentially much wider receiver.
         const auto requested = case_nodes_;
         bool clipped = false;
         if (auto retained = resetInvariant(requested, clipped))
             return retained;
-        if (auto masked = resetMasked())
-            return masked;
-        if (!clipped)
-            return {};
-        case_nodes_ = requested;
-        return resetInvariant(requested, clipped, MaxInvariantBits);
+        if (clipped) {
+            auto filtered = std::move(case_nodes_);
+            case_nodes_ = requested;
+            if (auto proof = resetInvariant(requested, clipped, MaxInvariantBits))
+                return proof;
+            case_nodes_ = std::move(filtered);
+        }
+        return resetMasked();
     }
 
     std::optional<HoldCheck> resetInvariant(const Held& requested, bool& clipped, size_t limit = MaxTracked) {

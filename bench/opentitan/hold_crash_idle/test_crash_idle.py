@@ -43,6 +43,26 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual([r["matches"] for r in scores], [1, 2, 1, 0])
         self.assertEqual([r["checks"] for r in scores], [1, 0, 0, 0])
 
+    def check_timing(self, out):
+        with (crash_idle.HERE / "timing.csv").open(newline="") as stream:
+            cases = list(csv.DictReader(stream))
+        self.assertEqual({row["case"] for row in cases}, {
+            "prior", "coincident_old", "coincident_new", "coincident_mix", "locked",
+        })
+        for row in cases:
+            name = row["case"]
+            with self.subTest(case=name):
+                self.assertGreater((out / f"{name}.vcd").stat().st_size, 0)
+                signals = json.loads((out / f"{name}.json").read_bytes())["signal"]
+                crash_idle.check_schedule(row, signals)
+                with self.assertRaisesRegex(ValueError, "Unexpected slots"):
+                    crash_idle.check_schedule({**row, "stored": "1"}, signals)
+                if name == "prior":
+                    tick = next(s for s in signals if s["name"] == "cpu_tick")
+                    tick["wave"] = "40.10"
+                    with self.assertRaisesRegex(ValueError, "Unexpected cpu_tick"):
+                        crash_idle.check_schedule(row, signals)
+
     @unittest.skipUnless(
         crash_idle.FILELIST.exists() and shutil.which("yosys"), "requires Earlgrey and Yosys/Slang"
     )
@@ -56,6 +76,7 @@ class ReceiverTest(unittest.TestCase):
             self.assertEqual(
                 (out / "lanes.csv").read_bytes(), (crash_idle.HERE / "lanes.csv").read_bytes()
             )
+            self.check_timing(out)
             self.check_traffic(out, "cpu.csv", 5, rst_reg_we=1, dump_event=1, en=0, capture=0, changed=0)
             self.check_traffic(out, "wake.csv", 6, pwr_reg_we=1, hint=0, record=0, info=0, info_d=0, entry=0)
             self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 6)

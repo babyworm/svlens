@@ -172,6 +172,74 @@ def witnesses(filename, fixed, inputs):
                          f"-show-inputs -show-outputs -dump_json {name}.json\n")
 
 
+def check_schedule(row, signals):
+    """Replay the receiver and compare each sample, including repeated values."""
+    active = int(row["unlocked"])
+    step = int(row["cpu_step"])
+    value = int("0000000c" * 4, 16)
+    mask = int(row["take_new"], 16)
+    expected = {
+        "arm": [1, 0, 0, 0], "unlocked": [active] * 4,
+        "next_dump": [value] * 4, "take_new": [mask] * 4,
+        "sys_tick": [1, 0, 1, 0], "dump_event": [0, 0, 1, 0],
+        "cpu_tick": [int(k == step) for k in range(1, 5)],
+        "en": [0, active, active, 0], "capture": [0, 0, active, 0],
+        "source_q": [0] * step + [value] * (4 - step),
+        "sampled": [0] * (step - 1) + [value & mask] + [value] * (4 - step),
+        "slots": [0, 0, 0, int(row["stored"], 16)],
+    }
+    for signal in signals:
+        name = signal["name"]
+        if name not in expected:
+            continue
+        values = []
+        # The leading unsampled vector marker may have its own empty data field.
+        data = iter(v for v in signal.get("data", ()) if v)
+        for i, token in enumerate(signal["wave"]):
+            if token == "=":
+                values.append(int(next(data), 2))
+            elif token == "." and i:
+                values.append(values[-1])
+            elif token == "4" and not i:
+                values.append(None)
+            else:
+                values.append(int(token, 2))
+        if values[1:] != expected.pop(name):
+            raise ValueError(f"Unexpected {name} trace for {row['case']}")
+    if expected:
+        raise ValueError(f"Missing trace signals {sorted(expected)}")
+
+
+def timing(out):
+    (out / "timing.sv").write_bytes((HERE / "timing.sv").read_bytes())
+    with (HERE / "timing.csv").open(newline="") as stream:
+        cases = list(csv.DictReader(stream))
+    sat = "sat -seq 4 -set-init-zero -set-def-inputs"
+    schedule = (sat + " -set sys_tick 0 -set-at 1 sys_tick 1 -set-at 3 sys_tick 1"
+                " -set arm 0 -set-at 1 arm 1 -set dump_event 0 -set-at 3 dump_event 1 -set cpu_tick 0")
+    commands = [
+        "read_json bank.json", "read_verilog -sv timing.sv", "prep -top timing -flatten", "opt -full",
+        "check -assert",
+        sat + " -set unlocked 0 -prove slots 0 -prove en 0 -verify",
+        schedule + " -set unlocked 1 -set-at 2 cpu_tick 1 -prove-skip 3 -prove consistent 1 -prove en 0 -verify",
+    ]
+    for row in cases:
+        name = row["case"]
+        for suffix in ("vcd", "json"):
+            (out / f"{name}.{suffix}").unlink(missing_ok=True)
+        commands.append(
+            schedule + f" -set unlocked {row['unlocked']} -set-at {row['cpu_step']} cpu_tick 1"
+            f" -set take_new 128'h{row['take_new']} -set next_dump 128'h{'0000000c' * 4}"
+            f" -show-inputs -show-outputs -dump_json {name}.json -dump_vcd {name}.vcd"
+        )
+    yosys(out, "timing", "\n".join(commands) + "\n")
+    log = (out / "timing.log").read_text()
+    if log.count("no model found: SUCCESS!") != 2 or log.count("SAT solving finished - model found:") != len(cases):
+        raise ValueError("Missing timing proof or witness")
+    for row in cases:
+        check_schedule(row, json.loads((out / f"{row['case']}.json").read_bytes())["signal"])
+
+
 def run(out, net=None, report=None):
     out.mkdir(parents=True, exist_ok=True)
     traffic = dict(witnesses("cpu.csv", "-set rst_reg_we 1 -set dump_event 1 -set en 0",
@@ -205,6 +273,7 @@ def run(out, net=None, report=None):
     yosys(out, "prove", (HERE / "prove.ys").read_text() + "\n" + "".join(traffic.values()))
     if not all((out / f"{name}.json").is_file() for name in controls):
         raise ValueError("Missing witness")
+    timing(out)
     write_rows(out / "lanes.csv", lanes)
     if report is not None:
         write_rows(out / "coverage.csv", compare(lanes, json.loads(report.read_bytes())["crossings"]))

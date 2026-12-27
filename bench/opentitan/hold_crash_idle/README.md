@@ -66,6 +66,36 @@ at zero additionally requires that reset to have acted. The two local controls
 show a write of 1 to offset 0x18 with the bank unlocked, followed by an event
 capturing all 128 ones.
 
+### Write and capture across time
+
+The [timing miter](timing.sv) feeds back the extracted EN and slot D
+inputs to their own Q pins, starting at the verified reset values.
+A free local data source starts at zero. Its 127 lanes can change on
+a CPU tick, and the alignment bit stays zero. At a coincident edge
+each lane can independently present the old or new value. The model
+allows skew digitally and does not predict physical resolution.
+
+The [five schedules](timing.csv) each generate a WaveJSON trace and
+a VCD named after the case. `take_new` and `stored` are hexadecimal.
+Use `sys_tick` and `cpu_tick` for the actual model events. The VCD
+clock pin is a placeholder for the SAT step. The four pre-edge samples
+cover the following sequence.
+
+1. Write one to CPU_INFO_CTRL at offset 0x18.
+2. The prior case changes all four local input words to 12.
+3. Request a dump. All other cases change the words on this step.
+4. Observe the stored words and the cleared EN bit.
+
+With the write unlocked and the source already changed by step 2,
+SAT proves capture agrees with the source for every input value.
+For a locked bank SAT proves that EN and the slots remain zero
+over four steps even with arbitrary tick and event sequences.
+The coincident witnesses can store 0, 12 or a mix of 4 in every
+word. These traces start at the local reset values. The source
+transitions, write transaction and dump event are free stimuli.
+The check does not establish that Ibex can produce those four words
+together or that a system reset can coincide with that write history.
+
 ## Wake recording
 
 The two Ibex paths from fetch enable and the synchronized enable enter via

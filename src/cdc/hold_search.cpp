@@ -24,26 +24,29 @@ namespace sv_cdccheck {
 namespace {
 
 // Limits are counts, so that a verdict never depends on the speed of the machine.
-constexpr size_t MaxNodes = size_t(1) << 20;     // of the decision diagram, for one payload bit
-constexpr size_t MaxWordNodes = size_t(1) << 16; // for several bits at once
-constexpr size_t MaxMaskNodes = size_t(1) << 12; // to check mutually exclusive paths before a temporal search
+constexpr size_t MaxNodes = size_t(1) << 20;      // of the decision diagram, for one payload bit
+constexpr size_t MaxWordNodes = size_t(1) << 16;  // for several bits at once
+constexpr size_t MaxMaskNodes = size_t(1) << 12;  // to check mutually exclusive paths before a temporal search
 constexpr size_t MaxGuardSteps = size_t(1) << 16; // for the single-edge check after an inconclusive search
-constexpr size_t MaxGarbage = size_t(1) << 13;   // before the intermediate results are dropped
-constexpr size_t MinDelay = 16;                  // shorter runs cost less to refine directly
-constexpr size_t MaxDelayCone = 1024;            // bound speculative register expansion before checking the encoding
-constexpr size_t MaxTracked = 96;                // register bits after encoding delays
-constexpr size_t MaxVariables = size_t(1) << 13; // the diagrams recurse once for each
-constexpr size_t MaxRings = 4096;                // clock edges from the start to a bad capture
-constexpr size_t MaxRetryItems = 1 << 16;        // queued triples and their input assignments
+constexpr size_t MaxGarbage = size_t(1) << 13;    // before the intermediate results are dropped
+constexpr size_t MinDelay = 16;                   // shorter runs cost less to refine directly
+constexpr size_t MaxDelayCone = 1024;             // bound speculative register expansion before checking the encoding
+// Constants in an inductive proof occupy one map entry each. They do not
+// become dimensions in the temporal search or its encoded traces.
+constexpr size_t MaxInvariantBits = 512;
+constexpr size_t MaxTracked = 96;                   // register bits after encoding delays
+constexpr size_t MaxVariables = size_t(1) << 13;    // the diagrams recurse once for each
+constexpr size_t MaxRings = 4096;                   // clock edges from the start to a bad capture
+constexpr size_t MaxRetryItems = 1 << 16;           // queued triples and their input assignments
 constexpr size_t MaxStartupSteps = size_t(1) << 16; // at most this many steps reserved for the startup trace
-constexpr size_t MaxResetReads = 128;            // registers that one without a reset can take its start value from
-constexpr size_t MaxResetProbe = size_t(1) << 14; // steps for a local reset check before ordinary settlement
-constexpr size_t MaxProbeFlops = 32;              // two bits per flop in a 64-bit mask
-constexpr size_t MaxStages = 1000;               // flops from an input to a register that only follows it
-constexpr size_t MaxOrderNodes = 2048;           // bound the optional BDD ordering pass on a wide load
-constexpr size_t MaxGateNodes = size_t(1) << 12; // of the decision diagram of a clock or what opens its gate
-constexpr size_t MaxGateReads = 32;              // signals that decide when a clock runs or its gate opens
-constexpr size_t MaxGateSteps = 1024;            // clock edges until that happens
+constexpr size_t MaxResetReads = 128;               // registers that one without a reset can take its start value from
+constexpr size_t MaxResetProbe = size_t(1) << 14;   // steps for a local reset check before ordinary settlement
+constexpr size_t MaxProbeFlops = 32;                // two bits per flop in a 64-bit mask
+constexpr size_t MaxStages = 1000;                  // flops from an input to a register that only follows it
+constexpr size_t MaxOrderNodes = 2048;              // bound the optional BDD ordering pass on a wide load
+constexpr size_t MaxGateNodes = size_t(1) << 12;    // of the decision diagram of a clock or what opens its gate
+constexpr size_t MaxGateReads = 32;                 // signals that decide when a clock runs or its gate opens
+constexpr size_t MaxGateSteps = 1024;               // clock edges until that happens
 
 constexpr const char* NoTrace =
     "The payload seems to change too late, but no order of clock edges that shows it was found.";
@@ -51,6 +54,8 @@ constexpr const char* NoTrace =
 // ── Search ──────────────────────────────────────────────────────────────────
 
 class Search {
+    using Held = std::map<uint32_t, bool>; // nodes that keep one value
+
 public:
     Search(BitModel& model, const HoldQuery& query, HoldInputs& inputs)
         : model_(model), g_(model.graph), query_(query), inputs_(inputs),
@@ -247,7 +252,7 @@ public:
     // Start from actual reset values. A register can support a cyclic
     // proof only if its own update preserves that value on every edge.
     // Drop failed hypotheses and recheck all remaining dependencies.
-    std::optional<HoldCheck> jointResetInvariant(const std::map<uint32_t, bool>& requested) {
+    std::optional<HoldCheck> jointResetInvariant(const Held& requested, size_t limit, bool& clipped) {
         std::map<Bit, Bit> controls;
         std::unordered_set<Bit> tried;
         std::unordered_map<Bit, bool> known;
@@ -301,7 +306,7 @@ public:
                 running.erase(ctrl >> 1);
                 if (next == known.at(bit))
                     continue;
-                if (!next && controls.size() < MaxTracked) {
+                if (!next) {
                     Word leaves;
                     for (const auto& [node, value] : place_)
                         if (isRegister(node << 1) && !tried.contains(node << 1))
@@ -309,8 +314,10 @@ public:
                     std::ranges::sort(leaves);
                     bool added = false;
                     for (Bit leaf : leaves) {
-                        if (controls.size() == MaxTracked)
+                        if (controls.size() >= limit) {
+                            clipped = true;
                             break;
+                        }
                         added |= include(leaf);
                     }
                     if (added) {
@@ -350,7 +357,22 @@ public:
         return check;
     }
 
-    std::optional<HoldCheck> resetInvariant() {
+    std::optional<HoldCheck> resetProofs() {
+        // Keep the small proof and the receiver mask ahead of wider
+        // feedback cones. All three share the same effort budget.
+        const auto requested = case_nodes_;
+        bool clipped = false;
+        if (auto retained = resetInvariant(requested, clipped))
+            return retained;
+        if (auto masked = resetMasked())
+            return masked;
+        if (!clipped)
+            return {};
+        case_nodes_ = requested;
+        return resetInvariant(requested, clipped, MaxInvariantBits);
+    }
+
+    std::optional<HoldCheck> resetInvariant(const Held& requested, bool& clipped, size_t limit = MaxTracked) {
         if (query_.payload.empty() || query_.declared_resets.empty())
             return {};
         const Bit first = query_.payload.front();
@@ -380,7 +402,6 @@ public:
         };
         // A later idle state is useful for arbitrary-state retention, but
         // cannot serve as a premise from release if reset selects another state.
-        const auto requested = case_nodes_;
         std::erase_if(case_nodes_, [&](const auto& item) {
             const Bit bit = item.first << 1;
             return isRegister(bit) && initial(bit) != item.second;
@@ -425,7 +446,7 @@ public:
                 addName(guards, nameOf(leaf));
             }
             if (constantOf(d, running, known) != start)
-                return jointResetInvariant(requested);
+                return jointResetInvariant(requested, limit, clipped);
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
@@ -946,7 +967,6 @@ private:
 
     // ── Resets and start values ──
 
-    using Held = std::map<uint32_t, bool>; // nodes that keep one value
     struct Settled {
         std::unordered_map<Bit, bool> known;
         std::unordered_map<Bit, bool> seen; // whether for its value, not only for when a clock runs
@@ -5940,9 +5960,7 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
             return retained;
         if (auto held = probe.heldReset())
             return held;
-        if (auto retained = probe.resetInvariant())
-            return retained;
-        return probe.resetMasked();
+        return probe.resetProofs();
     } catch (const GiveUp&) {
         return {};
     }

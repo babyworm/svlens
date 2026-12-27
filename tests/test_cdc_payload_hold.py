@@ -1805,6 +1805,30 @@ endmodule
                     for part in ("transfer.phase to 1", "transfer.aux_n", "transfer.rst_n", "together"):
                         self.assertIn(part, " ".join(check["assumptions"]))
 
+    def test_reset_invariant_ring_does_not_consume_timed_state_slots(self):
+        design = """
+module transfer(input logic a, b, rst_n, request, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic [127:0] ring;
+    logic data_a;
+    logic mem [65536];
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) begin ring <= '0; data_a <= 0; end
+        else begin ring <= {ring[126:0], ring[127] | request}; data_a <= ring[127]; end
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            for disabled in (True, False):
+                mode = base + ("set_case_analysis -name request -value 0\n" if disabled else "")
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                self.assertEqual(row["hold_check"].get("reset_invariant", False), disabled, row)
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

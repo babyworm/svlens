@@ -67,13 +67,13 @@ def extract(top):
     def net(name):
         return [stem(bit) for bit in nets[name]]
 
-    def ff(name, width, system):
+    def ff(name, width, system, reset=0):
         q = net(name)
         _, cell, lane = drivers[q[0]]
         pins, params = cell["connections"], cell["parameters"]
         clk, rst = ("clk_i", "rst_ni") if system else ("clk_usb_48mhz_i", "rst_usb_48mhz_ni")
         require(cell["type"] == "$aldff" and lane == 0 and pins["Q"] == q
-                and len(q) == len(pins["D"]) == width and pins["AD"] == ["0"] * width
+                and len(q) == len(pins["D"]) == width and pins["AD"] == list(f"{reset:0{width}b}"[::-1])
                 and int(params["CLK_POLARITY"], 2) == 1 and int(params["ALOAD_POLARITY"], 2) == 0
                 and [stem(b) for b in pins["CLK"]] == net(clk)
                 and [stem(b) for b in pins["ALOAD"]] == net(rst), f"Unexpected USB register {name}")
@@ -130,7 +130,59 @@ def extract(top):
     edge_cells, free = cone(drivers, set(state + detector), outputs["link_d"], None)
     graph = module(edge_cells, {"link_q": state, "detector_q": detector, "free_bits": sorted(free)},
                    {"link_edge": outputs["link_d"] + state})
-    return module(cells, pins, outputs), graph
+    rx = usb_idle.RX
+    timing_in = {"vbus": pins["cio_sense_i"], "dp": net("cio_dp_i"), "dn": net("cio_dn_i"),
+                 "pad": net("cio_d_i"), "override_en": pins["override_en_q"], "detector": detector,
+                 "pinflip": net("u_reg.u_phy_config_pinflip.q"), "diff": net(rx + "cfg_rx_differential_i"),
+                 "tx": net(rx + "tx_en_i"), "rx_reset": net(rx + "link_reset_i")}
+    timing_out = {"jjj": net(LINK + "rx_jjj_det_i"), "tick": net(LINK + "us_tick_i")}
+    for tag, name, width in (
+        ("io1", BANKS["first"][0], 4), ("io2", BANKS["second"][0], 4),
+        ("history", BANKS["history"][0], 6), ("power", BANKS["power"][0], 1), ("link", BANKS["link"][0], 3),
+        ("line", rx + "line_state_q", 3), ("phase", rx + "bit_phase_q", 2), ("symbols", rx + "line_history_q", 12),
+        ("ns", "usbdev_impl.ns_cnt", 6), ("idle", LINK + "link_inac_state_q", 2),
+        ("timer", LINK + "link_inac_timer_q", 12),
+    ):
+        timing_in[tag + "_q"] = net(name)
+        timing_out[tag + "_d"] = ff(name, width, False, 0xAAA if tag == "symbols" else 0)
+    require(timing_in["rx_reset"] == pins["link_reset_o"], "Unexpected USB link reset net")
+    retained = [b for bits in timing_in.values() for b in bits]
+    require(len(set(retained)) == len(retained) and all(isinstance(b, int) for b in retained),
+            "Aliased USB timing input")
+    timing_cells, free = cone(drivers, set(retained), [b for bits in timing_out.values() for b in bits], None)
+    timing_in["free_bits"] = sorted(free)
+    return module(cells, pins, outputs), graph, module(timing_cells, timing_in, timing_out)
+
+
+def powered(out, timing):
+    (out / "timing.json").write_text(json.dumps({"modules": {"timing_dut": timing}}))
+    (out / "timing.sv").write_bytes((HERE / "timing.sv").read_bytes())
+    width = len(timing["ports"]["free_bits"]["bits"])
+    setup = ["read_json timing.json", f"read_verilog -sv -D FREE_BITS={width} timing.sv",
+             "prep -top timing -flatten", "setundef -anyseq", "opt -full", "check -assert"]
+    # The receiver history starts at 0xaaa. Every other retained register resets to zero.
+    reset = "sat -set-def-inputs -set-init-zero -set-init symbols_q 2730"
+    one = "sat -set-def-inputs -seq 1 -set-init-def"
+    commands = setup + [
+        one + " -prove divider 1 -verify",
+        reset + " -set vbus 1 -seq 21 -prove startup 1 -verify",
+        reset + " -set vbus 1 -seq 21 -prove-skip 20 -prove ready 1 -verify",
+        one + " -set vbus 1 -set counting 1 -prove advance 1 -verify",
+        one + " -set vbus 1 -set suspended 1 -prove hold 1 -verify",
+        one + " -set vbus 1 -set counting 1 -set expired 1 -set link_d 2 -show-outputs -dump_json expiry.json",
+    ]
+    yosys(out, "powered", "\n".join(commands) + "\n")
+    log = (out / "powered.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 5
+            and log.count("SAT solving finished - model found:") == 1, "Incomplete powered link induction")
+    # Starting at (timer_q, ns_q) = (0, 20), the certified counter rank
+    # 49 * timer_q + ns_q increases by one until the terminal edge.
+    timeout = 49 * 3001
+    with (out / "powered.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["link_q", "link_d", "first_edge", "last_edge"])
+        writer.writerows([("000", "000", 1, 8), ("000", "001", 9, 9), ("001", "001", 10, timeout - 1),
+                          ("001", "010", timeout, timeout), ("010", "010", timeout + 1, "forever")])
 
 
 def edge_rows(scope, edges):
@@ -292,6 +344,7 @@ def prove(out, dut):
         "prep -top miter -flatten", "setundef -anyseq", "opt -full", "check -assert",
         one + " -set address_q 0 -set reg_we 0 -prove address_d 0 -verify",
         one + " -prove exact 1 -verify",
+        one + " -set reg_we 0 -set override_en_q 0 -prove override_en_d 0 -verify",
         one + " -set quiet 1 -set link_reset_o 0 -prove quiet_d 1 -prove pulse 0 -verify",
         one + " -set detached 1 -set reg_we 0 -set cio_sense_i 0 -prove detached_d 1 -verify",
         # Both clocks and VBUS are free in the two earliest-capture bounds.
@@ -313,7 +366,7 @@ def prove(out, dut):
         commands.append(test + f" -show-inputs -show-outputs -dump_json {tag}.json")
     yosys(out, "prove", "\n".join(commands) + "\n")
     report = (out / "prove.log").read_text()
-    require(report.count("SAT proof finished - no model found: SUCCESS!") == 12
+    require(report.count("SAT proof finished - no model found: SUCCESS!") == 13
             and report.count("SAT solving finished - model found:") == len(controls), "Incomplete USB proofs")
     for tag in captures:
         check_capture(tag, json.loads((out / f"{tag}.json").read_bytes())["signal"])
@@ -338,6 +391,7 @@ def generate(out):
     (out / "capture.csv").unlink(missing_ok=True)
     (out / "edges.csv").unlink(missing_ok=True)
     (out / "samples.csv").unlink(missing_ok=True)
+    (out / "powered.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():
@@ -350,13 +404,14 @@ def generate(out):
         yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
               "flatten\nwrite_json -noscopeinfo net.json\n")
         top = json.loads((work / "net.json").read_bytes())["modules"][TOP]
-        idle, (dut, graph) = usb_idle.extract(top), extract(top)
+        idle, (dut, graph, timing) = usb_idle.extract(top), extract(top)
         del top
     ingress = out / "ingress"
     ingress.mkdir(exist_ok=True)
     usb_idle.prove(ingress, idle)
     prove(out, dut)
     project(out, graph)
+    powered(out, timing)
     write_status(out)
     prefix = TOP + "." + ROOT
     with (out / "capture.csv").open("w", newline="") as f:

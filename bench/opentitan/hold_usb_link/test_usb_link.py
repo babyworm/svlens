@@ -82,6 +82,13 @@ class UsbLinkTest(unittest.TestCase):
                 for name in ("status1_q", "status2_q", "take_new", "pair_q"):
                     self.assertIn(name, vcd)
 
+            with (out / "powered.csv").open() as f:
+                powered = list(csv.DictReader(f))
+            self.assertEqual([(r["link_q"], r["link_d"], int(r["first_edge"])) for r in powered], [
+                ("000", "000", 1), ("000", "001", 9), ("001", "001", 10),
+                ("001", "010", 147049), ("010", "010", 147050)])
+            self.assertEqual((out / "powered.csv").read_bytes(), (usb_link.HERE / "powered.csv").read_bytes())
+
             def witness(name):
                 data = json.loads((out / (name + ".json")).read_bytes())
                 return {
@@ -96,7 +103,7 @@ class UsbLinkTest(unittest.TestCase):
             self.assertEqual((reset["quiet"], reset["quiet_d"], reset["link_reset_o"]), ([1], [0], [1]))
             link = witness("power")["link_q"]
             self.assertEqual((link[0], link[-1]), (0, 1))
-            self.assertEqual((out / "prove.log").read_text().count("SAT proof finished - no model found: SUCCESS!"), 12)
+            self.assertEqual((out / "prove.log").read_text().count("SAT proof finished - no model found: SUCCESS!"), 13)
             for tag in ("five_high", "capture", "coincident"):
                 vcd = (out / f"{tag}.vcd").read_text()
                 for name in ("sys_tick", "usb_tick", "late_capture", "status1_q", "status2_q"):

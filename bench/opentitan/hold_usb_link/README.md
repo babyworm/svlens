@@ -141,6 +141,33 @@ the first stage, step 3 the second and step 4 recovery. This experiment
 models a local coincidence with freely chosen lane delays. Counts do
 not measure probabilities, analog behavior or full-chip reachability.
 
+## Continuous VBUS from reset
+
+[Powered link edges](powered.csv) cover the [timing model](timing.sv)
+from simultaneous USB and system reset through an indefinitely long
+powered interval. Require J at the pins, no register writes, VBUS high,
+no subsequent reset and an inactive transmitter at the RX input.
+The last condition is additional. The ingress proofs fix the reset
+detector, pin swap and receiver mode. A separate induction keeps the
+power override disabled. One step advances one USB edge.
+
+The timing cut retains both input stages, the VBUS filter, line state,
+sampling phase, symbol history, tick divider, inactivity FSM and timer.
+Yosys verifies the first 20 edges from the actual loads. All retained
+bits start at zero except the 12-bit symbol history at 0xaaa. By the
+20th edge the receiver sees three J symbols and inactivity counting
+is enabled with timer zero and divider 20.
+
+The divider visits 0 through 48 inclusive. The timer tests 3,000 before
+incrementing. While counting, SAT verifies one step of both counters,
+continued J detection and the link update for every remaining FF input.
+Thus `49 * timer + divider` advances by one up to 147,048. USB edge
+147,049 enters powered suspend (001 to 010). SAT separately proves
+that this state persists and emits a local expiry witness in
+`expiry.json`. This proves one two-bit transition from reset. A reverse
+transition is absent. The mixed words 000 and 011 still require the
+coincidence and lane delay model above.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan
@@ -157,8 +184,10 @@ directory to replay the projections. Run `yosys -s samples.ys` for the
 witnesses and `yosys -s samples_free.ys`, `yosys -s samples_j.ys`
 for the sample sets.
 
+Run `yosys -s powered.ys` to check the timing induction.
+
 The output includes `usb_link.csv`, the prerequisite proofs under
-`ingress/`, the extracted circuit, and twelve local SAT proofs. Replay
+`ingress/`, the extracted circuit, and thirteen local SAT proofs. Replay
 `yosys -s prove.ys` in the output directory. The `power` and `disconnect`
 WaveJSON traces start from the checked reset values. The `write`,
 `clear` and `link_reset` controls exercise individual interfaces at one

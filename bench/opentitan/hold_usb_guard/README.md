@@ -9,7 +9,9 @@ python3 -B bench/opentitan/hold_usb_guard/guard.py --output build/usb-guard \
     --report bench/opentitan/results/top_earlgrey/cdc/cdc_report.json
 ```
 
-Omit `--report` to generate the independent reference only.
+Omit `--report` to generate the independent reference only. Use a fresh
+output directory for a new RTL revision. The extractor reuses an existing
+`net.json` there.
 
 ## Population
 
@@ -28,9 +30,9 @@ checker report:
 | Group | Proof | Pairs | Interpretation |
 | --- | --- | ---: | --- |
 | usb_tx | blocked | 78 | All 6 banks (`byte_strobe_q`, `data_shift_reg_q`, `oe_q`, `oe_shift_reg_q`, `se0_shift_reg_q`, `usb_se0_q`) agree at this edge. |
-| usb_tx | open | 104 | 8 banks (`bit_count_q`, `bit_history_q`, `crc16_q`, `dp_eop_q`, `out_state_q`, `pid_q`, `state_q`, `usb_d_q`) can sample live changes. |
+| usb_tx | open | 104 | 8 banks have structural paths. The SAT control witnesses a change at `state_q` for the source group. |
 | usb_tx | absent | 78 | 6 banks have no structural path from these 13 sources. |
-| usb_se0 | blocked | 2 | `stored_value_q` and `stored_vector_q` are invariant under pin swap (`~dp & ~dn`). |
+| usb_se0 | split_sensitive | 2 | Both `stored_value_q` and `stored_vector_q` can change if DP and DN observe different pinflip selects. |
 
 ## Proof boundary
 
@@ -51,3 +53,17 @@ be a local `clk_48mhz` `$aldff` with matching clock and asynchronous load.
 [se0_miter.sv](se0_miter.sv) proves `diff_any == 0` across `pinflip = 0`
 and `pinflip = 1` while witnessing `diff_dp == 1` on `usb_dp_i`
 (`se0_pinflip_sens.json`).
+
+The same miter compares a third copy with both coherent observations.
+The extractor checks that two scalar muxes swap DP and DN using the
+same pinflip FF. Only the DN select in the third copy gets a separate
+sample. The pre-edge FF state and any don't-care choices stay shared.
+For each select pair, `01` and `10`, SAT finds a state where both
+receiver D values differ from both coherent observations. The witnesses
+are `se0_split_01.json` and `se0_split_10.json`. Each has
+`diff_any = 0` and `split_both = 1`.
+
+`--report` flags a single-edge exclusion of either split-sensitive
+pair as `false_exclusion` under this arrival model. The witnesses
+establish sensitivity at one edge. They do not establish that the state
+is reachable from reset or that the routed design has this skew.

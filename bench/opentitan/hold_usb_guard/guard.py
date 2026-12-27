@@ -44,7 +44,7 @@ TX_OPEN = (
     "usb_d_q",
 )
 PINFLIP_SOURCE = USB + "u_reg.u_phy_config_pinflip.q"
-SE0_BLOCKED = ("stored_value_q", "stored_vector_q")
+SE0_BANKS = ("stored_value_q", "stored_vector_q")
 
 
 def require(ok, message):
@@ -299,7 +299,7 @@ def extract_and_prove(top, out):
     # Enumerate both named FF banks under filter_se0.
     pf_raw = reach({pinflip_q[0]: PINFLIP_SOURCE}, {})
     se0_ff_map = {}
-    for short in SE0_BLOCKED:
+    for short in SE0_BANKS:
         full = SE0 + short
         cell = top["cells"]["$driver$" + full]
         p = cell["connections"]
@@ -321,7 +321,7 @@ def extract_and_prove(top, out):
                 "group": "usb_se0",
                 "source": f"{TOP}.{PINFLIP_SOURCE}",
                 "dest": f"{TOP}.{full}",
-                "proof": "blocked",
+                "proof": "split_sensitive",
                 "structural": True,
                 "controls": "line_se0_raw",
                 "width": len(p["Q"]),
@@ -334,7 +334,7 @@ def extract_and_prove(top, out):
             ("usb_tx", "blocked"): 78,
             ("usb_tx", "open"): 104,
             ("usb_tx", "absent"): 78,
-            ("usb_se0", "blocked"): 2,
+            ("usb_se0", "split_sensitive"): 2,
         },
         f"Unexpected USB guard population: {Counter((r['group'], r['proof']) for r in rows)}",
     )
@@ -494,11 +494,40 @@ sat -set-def-inputs -set force_strobe 1 -falsify -prove diff_all_blocked 0 -dump
     se0_mods, se0_shared = share_undef(
         {"se0_cone": se0_cells}, sorted(se0_sh), next_bit + 10000
     )
+    # Split only the select at the DN mux, after the last shared buffer.
+    def pin_mux(pin):
+        (output,) = names[LINK + pin]
+        name, _ = drivers[stem(output)]
+        cell = se0_mods["se0_cone"][name]
+        pins = cell["connections"]
+        require(
+            cell["type"] == "$mux"
+            and len(pins["Y"]) == 1
+            and [stem(bit) for bit in pins["S"]] == pinflip_q,
+            f"Expected pinflip mux on {pin}",
+        )
+        return name, cell
+
+    _, dp = pin_mux("usb_dp_i")
+    dn_name, dn = pin_mux("usb_dn_i")
+    require(
+        dp["connections"]["A"] == dn["connections"]["B"]
+        and dp["connections"]["B"] == dn["connections"]["A"],
+        "Expected complementary DP and DN routes",
+    )
+    dn_select = [max(next_bit, *se0_shared) + 1]
+    split_cells = se0_mods["se0_cone"].copy()
+    split_cells[dn_name] = dict(dn, connections=dict(dn["connections"], S=dn_select))
     se0_dut = {
         "modules": {
             "se0_cone": make_module(
                 se0_mods["se0_cone"],
                 {"shared": se0_shared, "pinflip": pinflip_q},
+                se0_outs,
+            ),
+            "se0_split": make_module(
+                split_cells,
+                {"shared": se0_shared, "pinflip": pinflip_q, "pinflip_dn": dn_select},
                 se0_outs,
             )
         }
@@ -516,12 +545,14 @@ opt -full
 check -assert
 sat -set-def-inputs -verify -prove diff_any 0
 sat -set-def-inputs -falsify -prove diff_dp 0 -dump_json se0_pinflip_sens.json
+sat -set-def-inputs -set pinflip_a 0 -set pinflip_b 1 -falsify -prove split_both 0 -show-inputs -show-outputs -dump_json se0_split_01.json
+sat -set-def-inputs -set pinflip_a 1 -set pinflip_b 0 -falsify -prove split_both 0 -show-inputs -show-outputs -dump_json se0_split_10.json
 """,
     )
     se0_log = (out / "se0_proof.log").read_text()
     require(
         se0_log.count("SAT proof finished - no model found: SUCCESS!") == 1
-        and se0_log.count("SAT proof finished - model found: FAIL!") == 1,
+        and se0_log.count("SAT proof finished - model found: FAIL!") == 3,
         "Incomplete USB SE0 SAT proof results",
     )
     require(
@@ -531,6 +562,16 @@ sat -set-def-inputs -falsify -prove diff_dp 0 -dump_json se0_pinflip_sens.json
         ),
         "Missing pinflip sensitivity witness on usb_dp_i",
     )
+    for a, b in ("01", "10"):
+        witness = out / f"se0_split_{a}{b}.json"
+        signals = json.loads(witness.read_bytes())["signal"]
+        bits = {s["name"]: s["wave"][0] for s in signals}
+        require(
+            (bits["pinflip_a"], bits["pinflip_b"]) == (a, b)
+            and bits["split_both"] == "1"
+            and bits["diff_any"] == "0",
+            f"Invalid split-arrival witness in {witness.name}",
+        )
 
     with (out / "endpoints.csv").open("w", newline="") as f:
         writer = csv.DictWriter(
@@ -545,6 +586,7 @@ sat -set-def-inputs -falsify -prove diff_dp 0 -dump_json se0_pinflip_sens.json
 
 def generate(out, filelist=FILELIST):
     out.mkdir(parents=True, exist_ok=True)
+    (out / "endpoints.csv").unlink(missing_ok=True)
     top = elaborate(out, filelist)
     return extract_and_prove(top, out)
 
@@ -563,12 +605,9 @@ def compare(rows, report_path):
             outcome = "miss" if not matches else "ambiguous"
         else:
             hc = matches[0].get("hold_check") or {}
-            outcome = (
-                "excluded"
-                if hc.get("status") == "proven"
-                and "at this edge" in hc.get("reason", "")
-                else "reported"
-            )
+            outcome = "reported"
+            if hc.get("status") == "proven" and "at this edge" in hc.get("reason", ""):
+                outcome = "false_exclusion" if row["proof"] == "split_sensitive" else "excluded"
         counts[(row["group"], row["proof"], outcome)] += 1
     return counts
 

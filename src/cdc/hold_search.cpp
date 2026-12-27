@@ -739,17 +739,19 @@ public:
                 for (Bit x : group.leaves) {
                     if (!isRegister(x) || fixed.contains(x) || contains(guard.capture, x) || !tried.insert(x).second)
                         continue;
+                    // Only inspect a guard's upstream clock and reset
+                    // logic if a high level would actually close the path.
+                    fixed.emplace(x, true);
+                    const bool closed = blocked(transfer, bdd, false, &fixed);
+                    fixed.erase(x);
+                    if (!closed)
+                        continue;
                     guard.payload = {x};
                     guard.effort = effort_.left;
                     Search stage(model_, guard, inputs_);
                     auto settled = stage.settledInvariant();
                     effort_.left = stage.effort_.left;
                     if (!settled)
-                        continue;
-                    fixed.emplace(x, true);
-                    const bool closed = blocked(transfer, bdd, false, &fixed);
-                    fixed.erase(x);
-                    if (!closed)
                         continue;
                     settled->settled_invariant = false;
                     settled->mode_masked = true;

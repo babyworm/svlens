@@ -106,7 +106,7 @@ done
 ```
 
 The baseline has 2,343 unresolved pairs. With the window conditions
-and the default search budget, 22 remain. The extra budget is shared
+and the default search budget, 12 remain. The extra budget is shared
 across eligible retries. The maximum per pair is 16,777,216 steps.
 The checker compares all 172,220 raw endpoint rows with multiplicity.
 The independent post-reset regression checks 526 results and separately

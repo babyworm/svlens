@@ -1648,6 +1648,33 @@ endmodule
                     self.assertIn("csb to 1", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
+        design = """
+module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);
+    logic [7:0] data_a;
+    wire local_n = por_n & ~clear;
+    logic held;
+    always_latch if (!b) held <= gate;
+    wire capture = b & held;
+    always_ff @(posedge a or negedge local_n)
+        if (!local_n) data_a <= 0;
+        else data_a <= {data_a[6:0], inject};
+    always_ff @(posedge capture) data_b <= data_a;
+endmodule
+"""
+        sgdc = "current_design transfer\nclock -name a -domain A\nclock -name b -domain B\n"
+        sgdc += "reset -name por_n -value 0 -async\n"
+        for idle in (True, False):
+            with self.subTest(idle=idle), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design)
+                mode = "set_case_analysis -name inject -value 0\n" if idle else ""
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b"]
+                self.assertTrue(row.get("direct_capture"), row)
+                self.assertEqual(row["category"], "VIOLATION", row)
+                self.assertEqual(row["hold_check"].get("reset_invariant", False), idle, row)
+
     def test_reset_invariant_requires_a_shared_cause_of_derived_resets(self):
         design = """
 module transfer(input logic a, b, por_n, clear, sel, scan_rst_n, inject, sample,

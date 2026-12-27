@@ -465,13 +465,14 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 }
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
-                    answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
+                    answer.check.status == HoldCheck::Status::Unproven && !answer.no_condition) {
                     auto check = sourceInvariant(model, query, logic.inputs);
                     // A reachable counterexample takes priority over a receiver invariant.
-                    if (!check && (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
+                    if (!check && !answer.direct_copy &&
+                        (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
                         check = receiverInvariant(model, query, logic.inputs);
                     if (check)
-                        answer = HoldResult{.check = std::move(*check)};
+                        answer = HoldResult{.check = std::move(*check), .direct_copy = answer.direct_copy};
                 }
                 return answer;
             });
@@ -580,6 +581,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         if (result.check.source_invariant || result.check.reset_invariant || result.check.reset_held ||
             result.check.reset_masked || result.check.receiver_invariant || result.check.mode_masked) {
             // A stable source or a closed gate cannot establish a synchronizer or remove a structural warning.
+            row.direct_capture = result.direct_copy;
             row.hold_check = std::move(result.check);
             continue;
         }

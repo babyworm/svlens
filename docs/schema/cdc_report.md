@@ -1620,6 +1620,35 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
 
 <a id="hold-waveforms"></a>
 
+#### Periodic data-hold
+
+With `--data-hold-periodic`, a violated data-hold check can include
+`hold_check.periodic`. The primary finding, structural rule, exit code and
+timing warnings still follow the free-clock search. The second search assumes
+two ungated primary clocks, running continuously at their declared periods.
+It considers arbitrary initial offsets with distinct active edges. A completed
+clocked update is visible on the next edge, as in digital RTL. This excludes
+jitter, coincident edges and metastability. The check does not verify delivery.
+
+- `original_edges` lists the original events. S means a source edge, D a
+  destination edge and ? an unsupported step. `original_order_possible`
+  checks only the event order. Even an impossible order can have a different
+  counterexample at the declared periods.
+- `source_period_ns`, `dest_period_ns` and `cycle_edges` describe the repeating
+  clock schedule. Both periods must round-trip through integer femtoseconds.
+  The sum of the reduced period terms must be at most 128.
+- `status` is `unsupported` when the clocks or original events cannot define a
+  schedule. These rows omit the schedule and feasibility fields. A search
+  that stops without a verdict returns `unproven` and can include its own
+  `resource_limit` or `step_limit`. The diagnostic uses the depth and BDD
+  limits and a fresh copy of the triggering attempt's step budget.
+- `proven` applies only under the listed `assumptions`. A `violated` result
+  includes `edges` and `trace` for the scheduled counterexample. Each result
+  has a `reason`. The primary trace remains in `hold_check.trace`.
+
+See the [phase and delivery benchmark](../../bench/data_hold/README.md)
+for a reproducible example and independent formal checks.
+
 #### Data-hold waveforms
 
 ```sh

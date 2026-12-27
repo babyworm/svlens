@@ -859,6 +859,14 @@ the CAUTIONs and switch the gate to `--strict -q`
 
 <a id="payload-hold-search-limits"></a>
 
+### Periodic data-hold
+
+Use [`--data-hold-periodic`](schema/cdc_report.md#periodic-data-hold)
+to recheck data-hold violations at declared primary clock periods.
+For `svlens all`, use `--cdc-data-hold-periodic`. This optional diagnostic
+assumes continuous, noncoincident edges and digital sampling. It adds
+evidence to the report and keeps the original verdict and exit code.
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

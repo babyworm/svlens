@@ -77,3 +77,21 @@ Failed properties include a `check_prove/engine_0/trace.vcd` file.
 out=$(mktemp -d)
 python3 -B -c 'import formal, sys; formal.run(formal.Path(sys.argv[1]))' "$out"
 ```
+
+## Reproduce the two data-hold results
+
+From this directory, run the early request with the declared 10 ns and 13 ns clocks.
+
+```sh
+svlens cdc --top staged -G Early=1 staged.sv --sdc staged.sdc \
+  --data-hold-periodic --format json -o out
+```
+
+Expect exit code 1. For the data_a to data_b crossing the free-clock
+`hold_check.status` is `violated`. Its SDDSD order cannot occur at these
+periods and `hold_check.periodic.status` is `proven`. Changing B to 2 ns
+also excludes SDDSD. With ready free, SDDDDDSD gives a violation.
+
+[sweep.csv](sweep.csv) covers 13 B periods with and without backpressure.
+Run `DATA_HOLD_SWEEP=1 python3 -B -m unittest test_sweep` to regenerate
+the proofs and compare all 26 labels. These are variants of one design.

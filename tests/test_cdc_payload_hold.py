@@ -95,6 +95,19 @@ class PayloadHold(unittest.TestCase):
                 else:
                     self.assertNotIn("trace", p)
 
+    def test_periodic_sdc_ratios(self):
+        for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
+                                 (1.0000001, "unsupported")]:
+            with self.subTest(period=period):
+                sdc = (HOLD.parents[2] / "bench/data_hold/staged.sdc").read_text()
+                sdc = sdc.replace("-period 13 ", f"-period {period} ")
+                code, (row,) = self.payload("staged", "-G", "Early=1", "--data-hold-periodic", sdc=sdc,
+                                            rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
+                self.assertEqual(code, 1)
+                p = row["hold_check"]["periodic"]
+                self.assertEqual(p["status"], expected)
+                self.assertEqual("original_order_possible" in p, expected != "unsupported")
+
     def test_periodic_original_edge_order(self):
         for period, possible in [(13, False), (4, True), (2, False)]:
             with self.subTest(period=period):

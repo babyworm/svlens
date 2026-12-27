@@ -1760,7 +1760,13 @@ endmodule
         ):
             with self.subTest(mode=mode, init=init, bypass=bypass), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp, "transfer.sv")
-                path.write_text(rtl.replace("INIT", init).replace("BYPASS", bypass))
+                variant = rtl
+                if bypass == "step":
+                    # The shorter guarded path must fail first. After proving
+                    # the guard, the search must still find the longer bypass.
+                    variant = rtl.replace("if (second) state <= 5", "if (second) state <= 6")
+                    variant = variant.replace("if (BYPASS) state <= 6", "if (BYPASS) state <= 5")
+                path.write_text(variant.replace("INIT", init).replace("BYPASS", bypass))
                 _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
                 row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")
                         and r["rule"] == "Ac_cdc01"]

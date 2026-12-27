@@ -141,9 +141,11 @@ public:
             usedCases = true;
             // The same write enable can feed thousands of lanes. Cache
             // only selectors evaluated without assuming any payload value.
-            while (!mode.contains(d >> 1)) {
-                effort_.spend(1);
+            while (d != bit && !mode.contains(d >> 1)) {
                 const auto& n = g_.node(d);
+                if (n.kind != BitGraph::Kind::And && n.kind != BitGraph::Kind::Mux)
+                    break;
+                effort_.spend(1);
                 // Reset-to-zero and reset-to-one muxes reduce to an AND
                 // with a possibly complemented output. Peel the inactive
                 // control so the write selector cache still serves wide banks.
@@ -160,8 +162,6 @@ public:
                         break;
                     continue;
                 }
-                if (n.kind != BitGraph::Kind::Mux)
-                    break;
                 auto [it, added] = selects.try_emplace(n.a);
                 if (added)
                     it->second = constantOf(n.a, mode, {});

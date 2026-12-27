@@ -33,7 +33,7 @@ def samples(trace, signal):
     identifier = re.search(r"\$var wire \d+ (\S+) \\" + signal + " ", trace)
     if not identifier:
         raise ValueError(f"Missing VCD signal {signal}")
-    return re.findall(rf"^b([01]+) {re.escape(identifier[1])}$", trace, re.M)
+    return re.findall(rf"^b([01]+) {re.escape(identifier[1])}$", trace, re.MULTILINE)
 
 
 def run(out):
@@ -52,10 +52,10 @@ def run(out):
         "opt_clean",
         "check -assert",
         "sat -seq 1 -set rst_ni 0 -prove lc_state_raw_q[144] 1 -prove lc_hw_debug_en_o 5 -verify",
-        "sat -seq 2 -set rst_ni 1 -set-at 1 lc_state_raw_q[144] 1 "
-        "-prove-skip 1 -prove lc_hw_debug_en_o 5 -verify",
-        "sat -seq 2 -set rst_ni 1 -set-at 1 lc_state_raw_q[144] 1 -set-at 1 lc_state_i[144] 1 "
-        "-prove-skip 1 -prove lc_state_raw_q[144] 1 -verify",
+        ("sat -seq 2 -set rst_ni 1 -set-at 1 lc_state_raw_q[144] 1 "
+         "-prove-skip 1 -prove lc_hw_debug_en_o 5 -verify"),
+        ("sat -seq 2 -set rst_ni 1 -set-at 1 lc_state_raw_q[144] 1 -set-at 1 lc_state_i[144] 1 "
+         "-prove-skip 1 -prove lc_state_raw_q[144] 1 -verify"),
     ]
     for row in rows:
         name = row["state"]

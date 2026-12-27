@@ -35,7 +35,12 @@ class SysrstTest(unittest.TestCase):
             for name in ("original", "mutant", "two"):
                 self.assertGreater((out / f"{name}.vcd").stat().st_size, 0)
             for name in ("original", "mutant"):
-                self.assertNotIn(str(fifo.HERE.parent), (out / f"{name}.f").read_text())
+                for line in (out / f"{name}.f").read_text().splitlines():
+                    # A relative path from /tmp can contain the whole checkout path.
+                    if line and not line.startswith("+define+"):
+                        path = Path(line.removeprefix("+incdir+"))
+                        self.assertFalse(path.is_absolute(), line)
+                        self.assertTrue((out / path).exists(), line)
             self.assertEqual((out / "proof.log").read_text().count("no model found: SUCCESS!"), 2)
             self.assertEqual((out / "proof.log").read_text().count("model found: FAIL!"), 2)
 

@@ -54,11 +54,11 @@ def extract(top):
             and sample["CLK"] == bits(PIN + "clk_i") and sample["D"] == bits(PIN + "tap_strap_d")
             and int(drivers[sample["Q"][0]][1]["parameters"]["CLK_POLARITY"], 2), "TAP selector FF")
     # DefaultTargetCfg uses pad zero for both straps and TRST.
-    shared = dict(q=sample["Q"], debug=sync("rv"), pad=bits("mio_in_i")[:1])
+    shared = {"q": sample["Q"], "debug": sync("rv"), "pad": bits("mio_in_i")[:1]}
     controls = dict(**shared, dft=sync("dft"), state=ff(FSM + "state_q")["Q"],
                     sampled=ff(FSM + "strap_sampled")["Q"], hold=bits("dft_hold_tap_sel_i"))
-    outputs = dict(d=sample["D"], ad=sample["AD"], strap=bits(PIN + "strap_en_i"),
-                   continuous=bits(PIN + "dft_sampling_en"))
+    outputs = {"d": sample["D"], "ad": sample["AD"], "strap": bits(PIN + "strap_en_i"),
+               "continuous": bits(PIN + "dft_sampling_en")}
     sampling = cut(controls, outputs)
 
     # Verify the wire before splitting it for an intentionally broken control.

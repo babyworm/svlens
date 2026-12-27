@@ -1,5 +1,6 @@
 """A smaller report alone cannot establish that more transfers are safe."""
 
+import csv
 import json
 import subprocess
 import sys
@@ -28,6 +29,49 @@ def crossing(source, status, **extra):
 
 
 class HoldDiff(unittest.TestCase):
+    def test_last_resource_wins_over_previous_step_phase(self):
+        old = crossing("a", "unproven")
+        new = crossing("a", "unproven")
+        old["hold_check"]["resource_limit"] = {"phase": "transition", "kind": "depth"}
+        new["hold_check"] = {"status": "unproven", "resource_limit": {"phase": "capture", "kind": "bdd_nodes"}}
+        row, = compare(index([old]), index([new]))
+        self.assertEqual((row["before_phase"], row["after_phase"]), ("transition", "capture"))
+        self.assertEqual(len(row), 10)
+
+    def test_stops_are_joined_by_pair_without_mixing_attempts(self):
+        old = crossing("a", "unproven")
+        old["hold_check"]["step_limit"].update(budget=11, spent=10, requested=2, peak_rings=4)
+        new = crossing("a", "unproven")
+        new["hold_check"].update(
+            step_limit=old["hold_check"]["step_limit"],
+            resource_limit={"phase": "capture", "kind": "bdd_nodes", "limit": 64, "budget": 121,
+                            "spent": 67, "tracked_bits": 0, "peak_rings": 0})
+        before = [old, crossing("b", "proven"), crossing("c", "unproven"), crossing("d", "proven")]
+        after = [crossing("c", "proven"), crossing("b", "unproven"), new, crossing("d", "proven")]
+        after[1]["hold_check"] = {"status": "unproven"}
+        for items in (before, after):
+            items += [crossing("e", "unproven"), crossing("e", "proven")]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for file, rows in (("old", before), ("new", after)):
+                (root / file).write_text(json.dumps({"crossings": rows}))
+            args = [sys.executable, "-B", str(Path(__file__).with_name("hold_diff.py")),
+                    str(root / "old"), str(root / "new"), "--csv", str(root / "diff.csv"), "--stops-csv"]
+            stops = root / "stops.csv"
+            run = subprocess.run([*args, str(stops)], capture_output=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            with stops.open() as stream:
+                a, b, c = csv.DictReader(stream)
+            self.assertEqual([x["source"] for x in (a, b, c)], ["a", "b", "c"])
+            self.assertEqual((a["before_kind"], a["before_requested"], a["before_limit"]), ("steps", "2", "11"))
+            self.assertEqual((a["after_kind"], a["after_limit"], a["after_phase"]), ("bdd_nodes", "64", "capture"))
+            self.assertEqual((a["after_budget"], a["after_spent"], a["after_requested"]), ("121", "67", ""))
+            self.assertEqual((a["after_peak_rings"], a["after_tracked_bits"]), ("0", "0"))
+            self.assertEqual((b["before_kind"], b["after_kind"], b["after"]), ("", "", "unproven"))
+            self.assertEqual((c["before_peak_rings"], c["after_peak_rings"]), ("", ""))
+            collision = subprocess.run([*args, str(root / "diff.csv")], capture_output=True, check=False)
+            self.assertEqual(collision.returncode, 2)
+
     def test_source_invariant_keeps_the_path_and_is_not_a_mux_proof(self):
         row = crossing("held", "proven")
         for proof in ("source_invariant", "reset_invariant", "reset_held", "reset_masked", "receiver_invariant",

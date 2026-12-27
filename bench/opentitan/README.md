@@ -333,6 +333,14 @@ Use the same top, RTL, filelist, and declarations for both reports.
 python3 -B bench/opentitan/hold_diff.py before/cdc_report.json after/cdc_report.json --csv transitions.csv
 ```
 
+Add `--stops-csv stops.csv` for one row per endpoint pair with an unproven
+data-hold check in either report. Both CSVs use the final `resource_limit`
+in preference to an earlier `step_limit`. For each side, `kind` names the
+limiting resource and `limit` uses its units (e.g. depth, BDD nodes or steps).
+`budget`, `spent` and `requested` are search steps. `peak_rings` and
+`tracked_bits` describe that same attempt. Blank fields mean unavailable,
+including ambiguous matches. Zero is a reported value.
+
 Use `--require-same-pairs` for controlled experiments. The command writes
 the CSV and then fails if the multiset of all raw endpoint pairs changes,
 or a checked pair goes missing, becomes ambiguous, gains or loses a check.

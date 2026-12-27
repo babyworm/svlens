@@ -8,8 +8,10 @@ from pathlib import Path
 
 from evaluate import hold_result
 
+STOP_FIELDS = ("kind", "phase", "limit", "budget", "spent", "requested", "tracked_bits", "peak_rings")
 
-def index(rows):
+
+def index(rows, *, stops=None):
     # Keep only the projection, so the full chip reports do not coexist in memory.
     found = {}
     for row in rows:
@@ -30,8 +32,14 @@ def index(rows):
             found[key] = ("ambiguous", "", "", "")
             continue
         check = row.get("hold_check") or {}
-        phase = check.get("step_limit", {}).get("phase", "")
-        found[key] = kind, phase, row["rule"], row["category"]
+        # A retry can hit a different limit. Keep all fields from the same attempt.
+        resource = check.get("resource_limit")
+        stop = resource or check.get("step_limit") or {}
+        if stops is not None and kind == "unproven" and stop:
+            stops[key] = {field: stop.get(field, "") for field in STOP_FIELDS}
+            if not resource:
+                stops[key].update(kind="steps", limit=stop.get("budget", ""))
+        found[key] = kind, stop.get("phase", ""), row["rule"], row["category"]
     return found
 
 
@@ -54,6 +62,25 @@ def compare(before, after):
             "before_category": left[3],
             "after_category": right[3],
         }
+
+
+def write_stops(path, rows, before, after):
+    fields = ["source", "dest", "before", "after"]
+    sides = (("before", before), ("after", after))
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields + [
+            f"{side}_{field}" for side, _ in sides for field in STOP_FIELDS
+        ])
+        writer.writeheader()
+        for row in rows:
+            if "unproven" not in (row["before"], row["after"]):
+                continue
+            key = row["source"], row["dest"]
+            record = {k: row[k] for k in fields}
+            for side, stops in sides:
+                if row[side] == "unproven":
+                    record.update({f"{side}_{k}": v for k, v in stops.get(key, {}).items()})
+            writer.writerow(record)
 
 
 def population_errors(before, after, transitions):
@@ -101,13 +128,13 @@ def validate_ablation(report, mode):
     return versions
 
 
-def load_with_mode(path, strict, *, ablation=False):
+def load_with_mode(path, strict, *, ablation=False, stops=None):
     report = json.loads(path.read_bytes())
     rows = report["crossings"]
     counts = Counter((r["source"], r["dest"]) for r in rows) if strict else None
     mode = report.get("clock_case_analysis", {}), report.get("sgdc_reset_declarations", {})
     versions = validate_ablation(report, mode) if ablation else None
-    return index(rows), counts, mode, versions
+    return index(rows, stops=stops), counts, mode, versions
 
 
 def load(path, strict):
@@ -119,6 +146,8 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument("--stops-csv", type=Path,
+                        help="export final data-hold limits for pairs unproven in either report")
     parser.add_argument(
         "--require-same-pairs", action="store_true",
         help="fail on changes in raw endpoint multiplicity or missing, new or ambiguous checks",
@@ -126,11 +155,14 @@ def main():
     parser.add_argument("--without-case", action="append", metavar="PIN",
                         help="require exactly these case levels removed, same reset declarations and pairs")
     args = parser.parse_args()
+    if args.stops_csv and args.stops_csv.resolve() in {p.resolve() for p in (args.csv, args.before, args.after)}:
+        parser.error("--stops-csv must be separate from --csv and both reports")
+    old_stops, new_stops = ({}, {}) if args.stops_csv else (None, None)
     ablation = bool(args.without_case)
     strict = args.require_same_pairs or ablation
     try:
-        old, before, mode, versions = load_with_mode(args.before, strict, ablation=ablation)
-        new, after, other, current = load_with_mode(args.after, strict, ablation=ablation)
+        old, before, mode, versions = load_with_mode(args.before, strict, ablation=ablation, stops=old_stops)
+        new, after, other, current = load_with_mode(args.after, strict, ablation=ablation, stops=new_stops)
         if ablation:
             if versions != current:
                 raise ValueError("Case removal requires identical schema and tool versions")
@@ -144,6 +176,8 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    if args.stops_csv:
+        write_stops(args.stops_csv, rows, old_stops, new_stops)
     if before is not None and after is not None:
         errors = population_errors(before, after, rows)
         if errors:

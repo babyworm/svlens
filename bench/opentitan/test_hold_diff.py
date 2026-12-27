@@ -36,6 +36,20 @@ class HoldDiff(unittest.TestCase):
         row["hold_check"]["invariant_bits"] = ["event[3]"]
         self.assertEqual(index([row])[("event", "out")][0], "lane_invariant")
 
+    def test_missing_check_keeps_its_structural_evidence(self):
+        checked = crossing("dmcontrol", "unproven")
+        raw = dict(crossing("dmcontrol", None), rule="Ac_cdc04", category="CAUTION")
+        row, = compare(index([checked]), index([raw]))
+        self.assertEqual((row["after"], row["after_rule"], row["after_category"]),
+                         ("no_check", "Ac_cdc04", "CAUTION"))
+        self.assertTrue(population_errors(Counter(), Counter(), [row]))
+        # Conflicting tags have no unique attribution, even with duplicate rows.
+        other = dict(raw, rule="Ac_cdc05", category="VIOLATION")
+        for rows in ([raw, raw, other], [other, raw, raw]):
+            self.assertEqual(index(rows)[("dmcontrol", "out")], ("no_check", "", "", ""))
+            self.assertEqual(index([*rows, checked]), index([checked]))
+            self.assertEqual(index([checked, *rows]), index([checked]))
+
     def test_keep_absent_and_new_endpoints_separate(self):
         first = [
             crossing(src, "unproven")

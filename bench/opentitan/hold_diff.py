@@ -19,7 +19,12 @@ def index(rows):
             kind = "direct"
         # Other rules may report the same pair without evaluating the transfer.
         if kind == "no_check":
-            found.setdefault(key, ("no_check", "", "", ""))
+            # A missing hold can still have a structural finding. Attribute
+            # it only if all raw rows agree, independent of report order.
+            raw = ("no_check", "", row.get("rule", ""), row.get("category", ""))
+            previous = found.setdefault(key, raw)
+            if previous[0] == "no_check" and previous != raw:
+                found[key] = ("no_check", "", "", "")
             continue
         if key in found and found[key][0] != "no_check":
             found[key] = ("ambiguous", "", "", "")

@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from collections import Counter
@@ -88,12 +89,25 @@ def extract(top):
     for name in (DM + "ndmreset_o", "u_dm_top.ndmreset_o", SYNC + "1.d_i"):
         if root(bits(name)[0]) != previous:
             raise ValueError(f"Unexpected ndmreset alias {name}")
+    stages, updates, loads = [], [], []
     for stage in ("1", "2"):
-        q = bits(SYNC + stage + ".q_o")[0]
-        _, cell, lane = drivers[q]
-        if cell["type"] != "$aldff" or root(cell["connections"]["D"][lane]) != previous:
+        q, = bits(SYNC + stage + ".q_o")
+        update, load = register(q, "u_rstmgr_aon.clk_i", "u_rstmgr_aon.local_rst_n", "0")
+        if root(update) != previous:
             raise ValueError(f"Unexpected synchronizer input at stage {stage}")
         previous = q
+        stages.append(q)
+        updates.append(update)
+        loads.append(load)
+    observed, = bits("u_rstmgr_aon.ndmreset_req_q")
+    word = inputs["state"][:32]
+    if root(observed) != previous or len(set(word + stages)) != 34:
+        raise ValueError("Aliased or bypassed receiver")
+    cells, extra = cone(drivers, set(word + stages), updates + [observed], None)
+    if extra:
+        raise ValueError("Missing synchronizer state")
+    receiver = module(cells, {"word": word, "stages": stages},
+                      {"d": updates, "ad": loads, "observed": [observed]})
 
     cut = [bit for group in inputs.values() for bit in group]
     if len(set(cut)) != len(cut) or not all(isinstance(bit, int) for bit in cut):
@@ -130,7 +144,7 @@ def extract(top):
     if extra:
         raise ValueError("Missing state in request FIFO")
     fifo = module(cells, pins, {"valid": inputs["valid"], "next_read": updates})
-    return {"bank": bank, "request_path": fifo}, rows, ptrs
+    return {"bank": bank, "request_path": fifo, "receiver": receiver}, rows, ptrs
 
 
 def settle_reader(edges):
@@ -213,6 +227,63 @@ def prove_lane(out):
                              prior, payload, after))
 
 
+def samples(path, name):
+    trace = path.read_text()
+    key = re.search(r"\$var wire \d+ (\S+) \\" + name + " ", trace)
+    if not key:
+        raise ValueError(f"Missing signal {name} in {path}")
+    return [
+        int(v or single, 2)
+        for v, single in re.findall(rf"^(?:b([01]+) |([01])){re.escape(key[1])}$", trace, re.MULTILINE)
+    ]
+
+
+def prove_capture(out):
+    # Receiver edge at step 6, and old (0) or new (1) at steps 5 and 6.
+    modes = [
+        ("pulse", 1, 0, 0), ("miss", 0, 0, 0), ("early", 0, 1, 0),
+        ("lost", 1, 0, 1), ("double", 1, 1, 0), ("advanced", 1, 1, 1),
+    ]
+    for name in ("capture.csv", *(f"{tag}.vcd" for tag, *_ in modes)):
+        (out / name).unlink(missing_ok=True)
+    commands = [
+        "read_json bank.json", "read_verilog -sv dm.sv", "design -save raw",
+        "prep -top receiver_check -flatten", "opt -full", "check -assert",
+        "sat -set-def-inputs -prove matches 1 -verify",
+        "design -load raw", "prep -top transfer -flatten", "opt -full", "check -assert",
+    ]
+    for tag, tick, rise, fall in modes:
+        premise = (
+            "sat -set-def-inputs -set-init-def -set rst_n 1 -set-at 1 rst_n 0 "
+            "-set valid 0 -set-at 3 valid 1 -set-at 5 valid 1 "
+            "-set data 0 -set-at 3 data 1 -set-at 5 data 2 "
+            f"-set tick 1 -set-at 1 tick 0 -set-at 2 tick 0 -set-at 6 tick {tick} "
+            f"-set take_new 0 -set-at 5 take_new {rise} -set-at 6 take_new {fall}"
+        )
+        # A missing edge at step 6 keeps the first sample for step 7.
+        after_six = rise if tick else 0
+        after_seven = 1 - fall if tick else rise
+        commands += [
+            f"{premise} -seq 7 -prove-skip 6 -prove observed {after_six} -verify",
+            f"{premise} -seq 8 -prove-skip 7 -prove observed {after_seven} -verify",
+            f"{premise} -seq 9 -set-at 9 tick 0 -show-inputs -show-outputs -dump_vcd {tag}.vcd",
+        ]
+    yosys(out, "capture", "\n".join(commands) + "\n")
+    rows = []
+    for tag, *_ in modes:
+        path = out / f"{tag}.vcd"
+        for signal in ("control", "ready", "take_new", "tick", "first", "observed"):
+            values = samples(path, signal)
+            if len(values) != 9:
+                raise ValueError(f"Incomplete {signal} samples in {path}")
+            # Step one is before the common reset load.
+            rows.append([tag, signal, *values[1:]])
+    with (out / "capture.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("case", "signal", *(f"step_{i}" for i in range(2, 10))))
+        writer.writerows(rows)
+
+
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
     for name in (
@@ -245,6 +316,7 @@ def run(out, net=None):
         raise ValueError("Missing DMI witness")
     prove_lane(out)
     prove_settling(out)
+    prove_capture(out)
     with (out / "request.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "clock", "reset", "width", "initial"))

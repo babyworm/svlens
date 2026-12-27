@@ -1,6 +1,5 @@
 """Replay the no-write induction and the two earlier-DMI histories."""
 
-import re
 import shutil
 import tempfile
 import unittest
@@ -12,13 +11,7 @@ else:
     import dm_idle
 
 
-def samples(path, name):
-    trace = path.read_text()
-    key = re.search(r"\$var wire \d+ (\S+) \\" + name + " ", trace)[1]
-    return [
-        int(v or single, 2)
-        for v, single in re.findall(rf"^(?:b([01]+) |([01])){re.escape(key)}$", trace, re.MULTILINE)
-    ]
+samples = dm_idle.samples
 
 
 class DMTest(unittest.TestCase):
@@ -71,6 +64,24 @@ class DMTest(unittest.TestCase):
                     signals = ("sampled", "active", "accepted_write", "data_bit", "sampled_d", "changed")
                     self.assertEqual([samples(trace, signal)[-1] for signal in signals],
                                      [0, prior & 1, 1, payload >> 1, after >> 1, 1])
+            self.assertEqual((out / "capture.csv").read_bytes(), (dm_idle.HERE / "capture.csv").read_bytes())
+            self.assertEqual((out / "capture.log").read_text().count("no model found: SUCCESS!"), 13)
+            for kind, tick, sample, first, second in (
+                ("pulse", "001111110", "000000000", "000000100", "000000010"),
+                ("miss", "001110110", "000000000", "000000000", "000000000"),
+                ("early", "001110110", "000010000", "000001100", "000000010"),
+                ("lost", "001111110", "000001000", "000000000", "000000000"),
+                ("double", "001111110", "000010000", "000001100", "000000110"),
+                ("advanced", "001111110", "000011000", "000001000", "000000100"),
+            ):
+                with self.subTest(kind=kind):
+                    trace = out / f"{kind}.vcd"
+                    self.assertEqual(samples(trace, "control")[1:], [0, 0, 1, 1, 2, 0, 0, 0])
+                    self.assertEqual(samples(trace, "ready")[2:5:2], [1, 1])
+                    self.assertEqual(samples(trace, "take_new"), list(map(int, sample)))
+                    self.assertEqual(samples(trace, "tick"), list(map(int, tick)))
+                    self.assertEqual(samples(trace, "first")[1:], list(map(int, first[1:])))
+                    self.assertEqual(samples(trace, "observed")[1:], list(map(int, second[1:])))
             for data, result in ((3, 3), (2, 0)):
                 trace = out / f"write{data}.vcd"
                 self.assertEqual(samples(trace, "control")[-5:], [0, 1, 1, data, result])

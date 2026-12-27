@@ -28,7 +28,7 @@ module history(
     input step, rst_n, valid,
     input [31:0] data,
     output ready, sampled,
-    output [31:0] control
+    output [31:0] control, next_control
 );
     reg [36:0] state;
     wire [36:0] d, ad;
@@ -36,6 +36,7 @@ module history(
              .resume_ack(1'b0), .ready, .sampled, .d, .ad);
     always @(posedge step) state <= rst_n ? d : ad;
     assign control = state[31:0];
+    assign next_control = d[31:0];
 endmodule
 
 // One step per DM clock. The inactive write side has its async reset held.
@@ -56,4 +57,32 @@ module reader_edge(input ready, input [8:0] read_state, output [19:0] vector);
     wire [8:0] next_read;
     request_path fifo(.ready, .write_gray(3'd0), .read_state, .valid, .next_read);
     assign vector = {ready, read_state, valid, next_read};
+endmodule
+
+// Both D inputs, the reset loads and the destination alias come from RTL.
+module receiver_check(input [31:0] word, input [1:0] stages, output matches);
+    wire [1:0] d, ad;
+    wire observed;
+    receiver dut(.word, .stages, .d, .ad, .observed);
+    assign matches = d == {stages[0], word[1]} && ad == 0 && observed == stages[1];
+endmodule
+
+// One DM edge per step. A coincident receiver can sample the old or new bit.
+module transfer(
+    input step, rst_n, valid, tick, take_new,
+    input [31:0] data,
+    output ready, first, observed,
+    output [31:0] control
+);
+    wire [31:0] next_control;
+    history tx(.step, .rst_n, .valid, .data, .ready, .control, .next_control, .sampled());
+    wire [31:0] word = take_new ? next_control : control;
+    reg [1:0] stages;
+    wire [1:0] d, ad;
+    receiver rx(.word, .stages, .d, .ad, .observed);
+    always @(posedge step) begin
+        if (!rst_n) stages <= ad;
+        else if (tick) stages <= d;
+    end
+    assign first = stages[0];
 endmodule

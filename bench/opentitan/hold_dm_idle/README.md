@@ -121,3 +121,33 @@ settling in `drain.vcd` and one transient valid sample with no transfer
 in `stall.vcd`. These starts need not be reachable during chip boot.
 Draining the reader does not undo previous DMCONTROL updates. The
 no-request proof above still requires reader initialization.
+
+## DM pulse at the two receiver stages
+
+The extractor checks the actual clock and asynchronous reset on both
+receiver FFs (`u_rstmgr_aon.clk_i` and `u_rstmgr_aon.local_rst_n`).
+SAT proves the first D samples exactly DMCONTROL bit 1, the second D
+samples the prior first stage and the reset manager observes stage two.
+Every other bit is free in this check. Both FFs reset to zero.
+
+[Six schedules](capture.csv) use the same local writes as `write2.vcd`.
+Step 1 loads both reset values. Each step advances the DM once. The
+receiver ticks on steps 3 through 8, optionally skipping step 6. Samples
+in the CSV precede the step. The source rises at step 5 and falls at
+step 6. When an edge coincides, `take_new=1` selects the post-edge level.
+The receiver always uses the previous first stage at its second D input.
+
+| First-stage choice at rise | Choice at fall | Stage two at steps 7 and 8 | VCD |
+| --- | --- | --- | --- |
+| Old | Old | 01 | `pulse.vcd` |
+| Old | New | 00 | `lost.vcd` |
+| New | Old | 11 | `double.vcd` |
+| New | New | 10 | `advanced.vcd` |
+| Old | No tick | 00 | `miss.vcd` |
+| New | No tick | 01 | `early.vcd` |
+
+Separate SAT checks prove each of the two output samples per schedule.
+Each VCD also shows DMCONTROL changing from 0 to 1 with both stages
+remaining low. Sampling choices are digital overapproximations. The
+checks leave physical clock alignment, pulse widths, system reset
+feedback and reachability from external traffic open.

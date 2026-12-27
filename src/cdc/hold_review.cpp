@@ -7,6 +7,10 @@
 #include "sv-cdccheck/waiver.h"
 
 #include "slang/ast/Compilation.h"
+#include "slang/ast/TimingControl.h"
+#include "slang/ast/expressions/MiscExpressions.h"
+#include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/ValueSymbol.h"
@@ -43,6 +47,37 @@ Word registerBits(BitModel& model, const FFNode& ff) {
             out.push_back(word[i]);
     }
     return out;
+}
+
+// Check the complete clocked body. The load list alone omits writes
+// of constants, and a second statement may bypass the port request.
+const ValueSymbol* disabledPort(const FFNode& ff, const BitModel::ScalarLevels& levels) {
+    using namespace slang::ast;
+    if (!ff.block || (ff.block->procedureKind != ProceduralBlockKind::Always &&
+                      ff.block->procedureKind != ProceduralBlockKind::AlwaysFF))
+        return nullptr;
+    const auto* body = ff.block->getBody().as_if<TimedStatement>();
+    const auto* event = body ? body->timing.as_if<SignalEventControl>() : nullptr;
+    if (!event || event->edge == EdgeKind::None || event->iffCondition)
+        return nullptr;
+    const Statement* stmt = &body->stmt;
+    while (true) {
+        if (const auto* block = stmt->as_if<BlockStatement>();
+            block && block->blockKind == StatementBlockKind::Sequential)
+            stmt = &block->body;
+        else if (const auto* list = stmt->as_if<StatementList>(); list && list->list.size() == 1)
+            stmt = list->list.front();
+        else
+            break;
+    }
+    const auto* branch = stmt->as_if<ConditionalStatement>();
+    if (!branch || branch->ifFalse || branch->conditions.size() != 1 || branch->conditions.front().pattern)
+        return nullptr;
+    const auto* req = branch->conditions.front().expr->as_if<NamedValueExpression>();
+    if (!req)
+        return nullptr;
+    const auto it = levels.find(&req->symbol);
+    return it != levels.end() && !it->second ? it->first : nullptr;
 }
 
 std::string lowerCase(std::string name) {
@@ -450,6 +485,22 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                                       ". Its own crossing cannot be proved under that assumption.";
                 return result;
             }
+        // A disabled memory port excludes this directed transfer only.
+        // The other clocked writer can still change the shared storage.
+        if (!logic.scalar_levels.empty() && source.variable && source.variable->getType().isUnpackedArray() &&
+            source.block != dest.block) {
+            for (const auto* port : {&source, &dest}) {
+                if (const auto* request = disabledPort(*port, logic.scalar_levels)) {
+                    result.check.status = HoldCheck::Status::Proven;
+                    result.check.mode_masked = true;
+                    result.check.reason =
+                        request->getHierarchicalPath() +
+                        (port == &source ? " disables this memory write port." : " disables this memory read port.") +
+                        " Other ports may still change the memory.";
+                    return result;
+                }
+            }
+        }
         try {
             return logic.ask(models, [&](BitModel& model) {
                 query.payload = registerBits(model, source);

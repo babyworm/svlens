@@ -636,7 +636,9 @@ has the path of that port: `top.bus.tx.valid`.
     this sender from affecting any modeled receiver data bit in the
     selected mode. Other inputs can still update the receiver. A mode
     on the sender or receiver itself cannot justify the exclusion.
-    The structural warning remains visible.
+    For an unpacked memory a disabled request can exclude the named
+    write port or the receiving read port. This says nothing about
+    writes from other ports. The structural warning remains visible.
   * `reset_masked: true` -- the sender can change, but other registers
     keep their reset values and block every modeled data path into this
     receiver. The mode must hold from reset release onward. The structural

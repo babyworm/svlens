@@ -50,36 +50,6 @@ Word registerBits(BitModel& model, const FFNode& ff) {
     return out;
 }
 
-// Strip only the actual asynchronous reset and a feedback mux. Other
-// expressions, including inversion and conditional constants, are not copies.
-Bit copyArm(BitModel& model, Bit dest, bool& guarded) {
-    using Kind = BitGraph::Kind;
-    const auto& clock = model.clocking(dest);
-    if (clock.problem || clock.controls.size() > 1)
-        return BitGraph::False;
-    Bit d = model.ungated(dest);
-    if (!clock.controls.empty()) {
-        const auto active = clock.controls.front();
-        const auto& n = model.graph.node(d);
-        if (active == BitGraph::True)
-            return BitGraph::False;
-        if (n.kind == Kind::And) {
-            const Bit normal = active ^ 1;
-            if (n.a == normal || n.b == normal)
-                d = (n.a == normal ? n.b : n.a) ^ (d & 1);
-        }
-    }
-    const auto& n = model.graph.node(d);
-    if (n.kind == Kind::Mux) {
-        const Bit flip = d & 1;
-        if ((n.b ^ flip) == dest || (n.c ^ flip) == dest) {
-            guarded = true;
-            d = ((n.b ^ flip) == dest ? n.c : n.b) ^ flip;
-        }
-    }
-    return d;
-}
-
 // Check the complete clocked body. The load list alone omits writes
 // of constants, and a second statement may bypass the port request.
 const ValueSymbol* portRequest(const FFNode& ff) {
@@ -265,29 +235,6 @@ struct Logic {
 };
 
 } // namespace
-
-std::vector<HoldCheck::CopyLane> captureCopies(BitModel& model, const HoldQuery& query) {
-    constexpr size_t MaxLanes = 256;
-    if (query.payload.empty() || query.payload.size() > MaxLanes || query.capture.size() > MaxLanes)
-        return {};
-    auto reg = [&](Bit x) {
-        return model.graph.node(x).kind == BitGraph::Kind::Register && model.graph.leafOf(x).symbol;
-    };
-    auto select = [&](Bit x) {
-        const auto& leaf = model.graph.leafOf(x);
-        return BitModel::selectOf(*leaf.symbol, leaf.bit);
-    };
-    std::vector<HoldCheck::CopyLane> lanes;
-    for (Bit dest : query.capture) {
-        if (!reg(dest))
-            continue;
-        bool guarded = false;
-        const Bit src = copyArm(model, dest, guarded);
-        if (reg(src) && std::ranges::find(query.payload, src) != query.payload.end())
-            lanes.push_back({select(src), select(dest), guarded});
-    }
-    return lanes;
-}
 
 HoldRetryPlan holdRetryEffort(size_t total, size_t pending) {
     if (!pending || pending >= total)

@@ -388,6 +388,38 @@ TEST_CASE("Payload review: identify copied lanes through reset and feedback", "[
     CHECK(lanes[3].dest_select == "[6]");
 }
 
+TEST_CASE("Payload review: ignore data copied only by an asynchronous load", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, reset, en, input logic [1:0] x);
+            logic [1:0] source, high, low, nested;
+            always_ff @(posedge a) source <= x;
+            always_ff @(posedge b or posedge reset)
+                if (reset) high <= {source[1], source[1]};
+                else if (en) high[0] <= source[0];
+            always_ff @(posedge b or negedge reset)
+                if (!reset) low <= {source[1], ~source[1]};
+                else low[0] <= source[0];
+            always_ff @(posedge b or negedge reset)
+                if (!reset) nested <= 0;
+                else begin
+                    if (!reset && en) nested[1] <= source[1];
+                    if (en) nested[0] <= source[0];
+                end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldQuery query;
+    query.payload = model.value(design["source"]);
+    for (const auto& [name, gated] : {std::pair{"high", true}, std::pair{"low", false}, std::pair{"nested", true}}) {
+        query.capture = model.value(design[name]);
+        const auto lanes = captureCopies(model, query);
+        REQUIRE(lanes.size() == 1);
+        CHECK(lanes.front().guarded == gated);
+        CHECK(lanes.front().source_select == "[0]");
+        CHECK(lanes.front().dest_select == "[0]");
+    }
+}
+
 TEST_CASE("Payload hold: a persistent completion crosses before data is used", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, finish, next, bypass);

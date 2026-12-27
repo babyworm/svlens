@@ -950,6 +950,67 @@ public:
         return {};
     }
 
+    // The asynchronous load may itself copy data. Select the normal
+    // arm before looking for feedback, also inside a redundant reset test.
+    std::vector<HoldCheck::CopyLane> captureCopies() {
+        using Kind = BitGraph::Kind;
+        std::vector<HoldCheck::CopyLane> lanes;
+        const std::unordered_set<Bit> sources(query_.payload.begin(), query_.payload.end());
+        auto select = [&](Bit x) {
+            const auto& leaf = g_.leafOf(x);
+            return BitModel::selectOf(*leaf.symbol, leaf.bit);
+        };
+        std::map<Bit, std::optional<bool>> tests;
+        Bit previous = BitGraph::False;
+        for (Bit dest : query_.capture) {
+            if (!isRegister(dest) || !g_.leafOf(dest).symbol)
+                continue;
+            const auto& c = model_.clocking(dest);
+            if (c.problem || c.controls.size() > 1)
+                continue;
+            const Bit reset = c.controls.empty() ? BitGraph::False : c.controls.front();
+            if (reset == BitGraph::True)
+                continue;
+            if (previous != reset) {
+                previous = reset;
+                tests.clear();
+            }
+            auto released = [&](Bit x) -> std::optional<bool> {
+                if (reset == BitGraph::False)
+                    return {};
+                auto [it, added] = tests.try_emplace(x);
+                if (added)
+                    it->second = constantOf(x, {{reset >> 1, bool(reset & 1)}}, {});
+                return it->second;
+            };
+            Bit d = model_.ungated(dest);
+            bool guarded = false;
+            while (!sources.contains(d)) {
+                effort_.spend(1);
+                const auto n = g_.node(d);
+                const Bit flip = d & 1;
+                if (n.kind == Kind::And && (n.a == (reset ^ 1) || n.b == (reset ^ 1))) {
+                    d = (n.a == (reset ^ 1) ? n.b : n.a) ^ flip;
+                } else if (n.kind == Kind::Mux) {
+                    const Bit yes = n.b ^ flip, no = n.c ^ flip;
+                    if (auto value = released(n.a)) {
+                        d = *value ? yes : no;
+                    } else if (yes == dest || no == dest) {
+                        guarded = true;
+                        d = yes == dest ? no : yes;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if (sources.contains(d) && isRegister(d) && g_.leafOf(d).symbol)
+                lanes.push_back({select(d), select(dest), guarded});
+        }
+        return lanes;
+    }
+
     size_t spent() const { return query_.effort - effort_.left; }
 
     // A sticky source flag sampled by two destination stages makes a
@@ -6939,6 +7000,24 @@ private:
 };
 
 } // namespace
+
+std::vector<HoldCheck::CopyLane> captureCopies(BitModel& model, const HoldQuery& query) {
+    constexpr size_t MaxLanes = 256;
+    if (query.payload.empty() || query.payload.size() > MaxLanes || query.capture.size() > MaxLanes)
+        return {};
+    HoldInputs inputs;
+    HoldQuery probe;
+    probe.effort = std::min(query.effort, MaxResetProbe);
+    probe.payload = query.payload;
+    probe.capture = query.capture;
+    try {
+        return Search(model, probe, inputs).captureCopies();
+    } catch (const GiveUp&) {
+        return {};
+    } catch (const BitGraph::TooLarge&) {
+        return {};
+    }
+}
 
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
     return Search::check(model, query, inputs);

@@ -703,8 +703,8 @@ has the path of that port: `top.bus.tx.valid`.
     search's work budget. Each default pass divides 67,108,864 steps equally
     among its eligible rows, up to 16,777,216 per row. If a larger share
     is available, a second pass retries rows that stopped at the step
-    limit with an unresolved conditional capture. Direct and unconditional
-    captures skip that pass. `--hold-extra-steps N` allows one further
+    limit with an unresolved conditional capture. Gated copies can retry.
+    Unconditional captures skip that pass. `--hold-extra-steps N` allows one further
     pass with N steps shared equally among rows still at the step limit
     after the default passes. The eligible set is frozen before that pass.
     Rows already settled or stopped for another reason keep their results. Shares

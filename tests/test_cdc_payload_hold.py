@@ -1799,6 +1799,42 @@ endmodule
                 self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
                 self.assertEqual(row.get("hold_check", {}).get("reset_invariant", False), idle, row)
 
+    def test_gated_copy_retries_after_a_step_limit(self):
+        # Plain copies share the first budget but have no conditional capture.
+        # The parity sender needs a larger search to replay the gated sample.
+        design = """
+module transfer(input logic a, b, rst_n, en, input logic [4095:0] data,
+                output logic sample, output logic [2047:0] pad);
+    logic q, held;
+    always_latch if (!b) held <= en;
+    wire gated = held & b;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) q <= 0;
+        else q <= ^data;
+    always_ff @(posedge gated or negedge rst_n)
+        if (!rst_n) sample <= 0;
+        else sample <= q;
+    for (genvar i = 0; i < 2048; i++) begin : padding
+        logic src, dst;
+        always_ff @(posedge a) src <= data[0];
+        always_ff @(posedge b) dst <= src;
+        assign pad[i] = dst;
+    end
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            _, rows = self.crossings("transfer", rtl=[path])
+        samples = [r for r in rows if r["dest"] == "transfer.sample"]
+        self.assertEqual(len(samples), 1)
+        row, = samples
+        self.assertTrue(row.get("direct_capture"))
+        self.assertEqual(row["category"], "VIOLATION")
+        self.assertEqual(row["hold_check"]["status"], "violated")
+        self.assertTrue(row["hold_check"]["trace"])
+        self.assertEqual(sum(bool(r.get("direct_capture")) and "hold_check" not in r for r in rows), 2048)
+
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """
 module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);

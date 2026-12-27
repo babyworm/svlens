@@ -630,7 +630,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         } else if (named) {
             result = search(*source->second, *dest->second);
             if (query.effort < MaxHoldEffort && result.check.status == HoldCheck::Status::Unproven &&
-                result.check.step_limit && !result.direct_copy && !result.no_condition) {
+                result.check.step_limit && !result.no_condition) {
                 pending.push_back({&row, std::move(result)});
                 continue;
             }

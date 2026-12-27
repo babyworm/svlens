@@ -1,0 +1,145 @@
+"""Prove USB receiver quiescence and endpoint retention on pinned Earlgrey RTL."""
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(HERE.parents[2]))
+
+from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
+
+ROOT = "u_usbdev."
+PE = "usbdev_impl.u_usb_fs_nb_pe."
+RX = PE + "u_usb_fs_rx."
+SENDERS = {
+    "in_ep": (PE + "u_usb_fs_nb_in_pe.in_ep_current_o", 4),
+    "out_ep": (PE + "u_usb_fs_nb_out_pe.out_ep_current_o", 4),
+    "frame": ("usbdev_impl.frame_o", 11),
+}
+J = "-set usb_dp_i 1 -set usb_dn_i 0 -set usb_d_i 1"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def extract(top):
+    drivers = index(top)
+    nets = {k[len(ROOT):]: v["bits"] for k, v in top["netnames"].items() if k.startswith(ROOT)}
+
+    def stem(bit):
+        seen = set()
+        while drivers.get(bit):
+            _, cell, lane = drivers[bit]
+            if cell["type"] != "$buf":
+                break
+            require(bit not in seen, "Buffer loop")
+            seen.add(bit)
+            bit = cell["connections"]["A"][lane]
+        return bit
+
+    def net(name):
+        return [stem(bit) for bit in nets[name]]
+
+    inputs, outputs = {}, {"pkt_end_o": net(RX + "pkt_end_o")}
+    for pin in ("usb_dp_i", "usb_dn_i", "usb_d_i"):
+        inputs[pin] = net("usbdev_impl." + pin)
+        require(inputs[pin] == net(RX + pin), f"Unexpected PHY input {pin}")
+    for name in ("in", "out"):
+        require(net(PE + f"u_usb_fs_nb_{name}_pe.rx_pkt_end_i") == outputs["pkt_end_o"],
+                f"Unexpected {name} receiver boundary")
+
+    banks = {
+        "line": (RX + "line_state_q", 3), "diff": (RX + "diff_state_q", 3),
+        "history": (RX + "line_history_q", 12), "valid": (RX + "packet_valid_q", 1),
+        **SENDERS,
+    }
+    for tag, (name, width) in banks.items():
+        q = net(name)
+        _, cell, lane = drivers[q[0]]
+        pins, params = cell["connections"], cell["parameters"]
+        require(cell["type"] == "$aldff" and lane == 0 and pins["Q"] == q
+                and len(q) == len(pins["D"]) == len(pins["AD"]) == width
+                and all(b in ("0", "1") for b in pins["AD"])
+                and int(params["CLK_POLARITY"], 2) == 1 and int(params["ALOAD_POLARITY"], 2) == 0
+                and [stem(b) for b in pins["CLK"]] == net("clk_usb_48mhz_i")
+                and [stem(b) for b in pins["ALOAD"]] == net("rst_usb_48mhz_ni"),
+                f"Unexpected USB register {name}")
+        inputs[tag + "_q"] = q
+        outputs[tag + "_d"] = pins["D"]
+        outputs[tag + "_ad"] = pins["AD"]
+
+    cut = [bit for bits in inputs.values() for bit in bits]
+    require(len(set(cut)) == len(cut) and all(isinstance(b, int) for b in cut), "Aliased inputs")
+    roots = [bit for bits in outputs.values() for bit in bits]
+    cells, free = cone(drivers, set(cut), roots, None)
+    inputs["free_bits"] = sorted(free)
+    return module(cells, inputs, outputs)
+
+
+def prove(out, dut):
+    (out / "dut.json").write_text(json.dumps({"modules": {"usb_dut": dut}}))
+    (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
+    count = len(dut["ports"]["free_bits"]["bits"])
+    commands = ["read_json dut.json", f"read_verilog -sv -D FREE_BITS={count} miter.sv",
+                "hierarchy -check -top miter", "flatten", "setundef -anyseq", "opt -full", "check -assert"]
+    rows = []
+
+    def check(name, scope, pins, goal, witness=False):
+        trace = name + ".json" if witness else ""
+        if witness:
+            (out / trace).unlink(missing_ok=True)
+            goal += f" -show-inputs -show-outputs -dump_json {trace}"
+        else:
+            goal += " -verify"
+        commands.append(f"sat -set-def-inputs {pins} {goal}")
+        rows.append([name, TOP + "." + ROOT + scope, "witness" if witness else "proven", trace])
+
+    check("base", RX[:-1], "-set rst_ni 0", "-prove idle_next 1")
+    check("step", RX[:-1], f"-set rst_ni 1 {J} -set idle 1", "-prove idle_next 1 -prove pkt_end_o 0")
+    for tag, (name, _) in SENDERS.items():
+        check("hold_" + tag, name, "-set rst_ni 1 -set pkt_end_o 0", f"-prove {tag}_hold 1")
+    for tag, (name, _) in SENDERS.items():
+        check("pending_" + tag, name, f"-set rst_ni 1 {J}", f"-set {tag}_hold 0", True)
+    check("reset", "usbdev_impl", "-set rst_ni 0 -set pkt_end_o 0",
+          "-set in_ep_hold 0 -set out_ep_hold 0 -set frame_hold 0", True)
+    yosys(out, "prove", "\n".join(commands) + "\n")
+    log = (out / "prove.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 5
+            and log.count("SAT solving finished - model found:") == 4, "Missing proof or negative control")
+    with (out / "usb_idle.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["case", "scope", "result", "witness"])
+        writer.writerows(rows)
+
+
+def generate(out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "usb_idle.csv").unlink(missing_ok=True)
+    files = FILELIST.read_text().splitlines()
+    for line in (HERE / "sources.sha256").read_text().splitlines():
+        digest, suffix = line.split()
+        path, = [Path(f) for f in files if f.endswith("/" + suffix)]
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"Unexpected RTL {suffix}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        work = Path(tmp)
+        (work / "earlgrey.f").write_text(FILELIST.read_text())
+        yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
+              "flatten\nwrite_json -noscopeinfo net.json\n")
+        dut = extract(json.loads((work / "net.json").read_bytes())["modules"][TOP])
+    prove(out, dut)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    dest = cli.parse_args().output
+    generate(dest)
+    print((dest / "usb_idle.csv").read_text(), end="")

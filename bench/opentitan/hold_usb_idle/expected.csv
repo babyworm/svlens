@@ -1,0 +1,10 @@
+case,scope,result,witness
+base,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_rx,proven,
+step,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_rx,proven,
+hold_in_ep,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_nb_in_pe.in_ep_current_o,proven,
+hold_out_ep,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_nb_out_pe.out_ep_current_o,proven,
+hold_frame,top_earlgrey.u_usbdev.usbdev_impl.frame_o,proven,
+pending_in_ep,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_nb_in_pe.in_ep_current_o,witness,pending_in_ep.json
+pending_out_ep,top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.u_usb_fs_nb_out_pe.out_ep_current_o,witness,pending_out_ep.json
+pending_frame,top_earlgrey.u_usbdev.usbdev_impl.frame_o,witness,pending_frame.json
+reset,top_earlgrey.u_usbdev.usbdev_impl,witness,reset.json

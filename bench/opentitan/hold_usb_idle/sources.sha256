@@ -1,0 +1,7 @@
+e387d95eb211b121016533e46c842d4895b7f44a0a13f4f2a48d11497823e665  hw/ip/usb_fs_nb_pe/rtl/usb_consts_pkg.sv
+c7af5c4b83d9d0a1e039544cc109acf4829b572cfcedb9d6c9fb0f3c8ae3f330  hw/ip/usb_fs_nb_pe/rtl/usb_fs_nb_in_pe.sv
+bc420b4dd749240c084cd56129f5267dae3585fb6e260ee87bf252eb2f1812aa  hw/ip/usb_fs_nb_pe/rtl/usb_fs_nb_out_pe.sv
+153f6256961e0d4cf3473d1c1befaa3725aa5801fdedc8df832b436aa834cf68  hw/ip/usb_fs_nb_pe/rtl/usb_fs_nb_pe.sv
+d6be1b764db6bdbf6b6f7690496007d508a85b611d747163f1d800904184b194  hw/ip/usb_fs_nb_pe/rtl/usb_fs_rx.sv
+ef23a192174c531bd86cf99d5a9f7f5b7cf2c6008bfe21f45e84b9dd3f076579  hw/ip/usbdev/rtl/usbdev_usbif.sv
+370492b673d6eaa63a8c722cd84205e67dd9afe4b9128e00cf6ef27ca4a873a2  hw/ip/usbdev/rtl/usbdev.sv

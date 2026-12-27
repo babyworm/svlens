@@ -2,12 +2,22 @@
 
 import unittest
 from collections import Counter
+from pathlib import Path
 
 from hold_diff import compare
 from hold_window import check_budget, check_labels, check_mode, reference
 
 
 class Window(unittest.TestCase):
+    def test_internal_controls_must_be_derived(self):
+        profile = Path(__file__).with_name("cdc_audit") / "top-earlgrey-window.sgdc"
+        fixed = {line.split()[2] for line in profile.read_text().splitlines()
+                 if line.startswith("set_case_analysis ")}
+        self.assertFalse(fixed & {
+            "u_pwrmgr_aon.low_power_hint", "u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q",
+            "u_usbdev.usbdev_impl.sof_valid", "u_usbdev.usbdev_impl.link_reset_o",
+        })
+
     def test_missing_or_conflicting_operating_levels(self):
         profile = ["reset -name rst -value 0 -async", "set_case_analysis -name enable -value 1"]
         report = {"clock_case_analysis": {"top_earlgrey.enable": 1},
@@ -33,8 +43,8 @@ class Window(unittest.TestCase):
         labels = reference()
         self.assertEqual(len(labels), 46)
         self.assertEqual(Counter(row["expected"] for row in labels.values()), {
-            "reset_invariant": 17, "source_invariant": 13, "mode_masked": 6,
-            "receiver_invariant": 4, "settled_invariant": 4, "lane_invariant": 2,
+            "reset_invariant": 18, "source_invariant": 12, "mode_masked": 4, "reset_masked": 6,
+            "settled_invariant": 4, "lane_invariant": 2,
         })
 
     def test_omitted_duplicate_or_wrong_lane_fails(self):

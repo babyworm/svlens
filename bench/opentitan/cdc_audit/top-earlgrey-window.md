@@ -3,7 +3,7 @@
 The [window profile](top-earlgrey-window.sgdc) exercises local digital
 conditions at OpenTitan revision `ed044fc9760bdf9fc075d0015ba1db07fa075355`.
 With the extended search it yields zero `unproven` results among 2,799
-directed pairs. This count includes 148 direct captures and 896 path
+directed pairs. This count includes 148 direct captures and 892 path
 exclusions. Neither result proves a transfer protocol. The structural
 report still contains 442 violations and 1,477 cautions.
 
@@ -32,13 +32,22 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
   This profile leaves 19 open pairs with the extended search.
-* The window profile includes 28 individual CSR write restrictions,
+* The window profile has 19 reset declarations and 82 case levels.
+  These include 28 individual CSR write restrictions,
   including both LC interfaces and the reset manager. Require no DMI
   requests from debug reset release and VBUS sense low from USB reset
   release. The debug and Flash reset pins share a net. The window uses
   its reset declaration in place of the earlier inactive case levels.
   Assert LC and Flash reset together. The synchronized RMA request remains
   Off under this history.
+* The window leaves four internal signals unconstrained. The
+  [CPU dump and wake checks](../hold_crash_idle/README.md) derive
+  `CPU_INFO_CTRL.EN` and `low_power_hint` from reset and the lack of
+  CSR writes. The [USB ingress proof](../hold_usb_idle/README.md)
+  derives the absence of SOF and link reset from the device pins.
+  Hold D+ high, D− low and D high from the first release. D+ takes
+  two USB edges to propagate. The SE0 filter requires six consecutive
+  samples, so it stays clear even during those two edges.
 * Observe both OTP partitions 2 and 5 in IdleSt, the ROM comparator
   in Done, and both KDI responses low. These are observation conditions.
   Boot, software programming, packet traffic, response edges, a prior
@@ -57,7 +66,7 @@ instructions to replay proofs and counterexamples with Yosys and Slang.
 | 4 | [Two-port RAMs](../hold_dual_port/README.md) | B writes and B reads separately, A remains live |
 | 5 | [USB link](../hold_usb_link/README.md) | Frame, address, two event lanes and link state |
 | 4 | [Clock hints](../hold_clock_hints/README.md) | Two completed edges before observing the second stage |
-| 6 | [Crash and wake capture](../hold_crash_idle/README.md) | Four retained receivers and two masked inputs |
+| 6 | [Crash and wake capture](../hold_crash_idle/README.md) | Four dump paths and two wake paths masked from reset |
 | 7 | [OTP KDI](../hold_kdi_idle/README.md) | Arbitrary payloads between responses |
 | 3 | [OTP and ROM](../hold_boot_done/README.md) | Partition 5 retention and synchronized ROM completion |
 | 3 | [Lifecycle and Flash](../hold_lc_token_idle/README.md) | Two token paths and a five-state ACK proof |
@@ -79,9 +88,24 @@ set -eu
 b=bench/opentitan
 a=$b/cdc_audit
 out=build/earlgrey-window
-for tag in baseline inferred normal window; do
+mkdir -p "$out"
+cp "$a/top-earlgrey-postreset.sgdc" "$out/settled.sgdc"
+cat >> "$out/settled.sgdc" <<'SGDC'
+
+# Derived from pinmux reset with sampling disabled and scan Off.
+set_case_analysis -name u_dm_top.trst_n_muxed -value 0
+set_case_analysis -name u_lc_ctrl.trst_n_muxed -value 0
+
+# Further test: wait for both main edges before sampling status.
+set_case_analysis -name u_clkmgr_aon.clk_main_aes_hint -value 1
+set_case_analysis -name u_clkmgr_aon.clk_main_hmac_hint -value 1
+set_case_analysis -name u_clkmgr_aon.clk_main_kmac_hint -value 1
+set_case_analysis -name u_clkmgr_aon.clk_main_otbn_hint -value 1
+SGDC
+for tag in baseline settled inferred normal window; do
     opts=()
     case "$tag" in
+        settled) opts=(--sgdc "$out/settled.sgdc" --hold-extra-steps 2147483647) ;;
         inferred) opts=(--sgdc "$a/top-earlgrey-inferred.sgdc" --hold-extra-steps 2147483647) ;;
         normal) opts=(--sgdc "$a/top-earlgrey-window.sgdc") ;;
         window) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 100663296) ;;
@@ -96,7 +120,7 @@ for tag in baseline inferred normal window; do
 done
 python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/window/cdc_report.json" \
     --default-window "$out/normal/cdc_report.json"
-for tag in inferred window; do
+for tag in settled inferred window; do
     python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
         "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
     python3 -B "$b/hold_postreset.py" "$out/$tag/changes.csv" \
@@ -108,17 +132,26 @@ for group in spi_fifo spi_readbuf dual_port usb_link clock_hints crash_idle \
 done
 ```
 
-The baseline has 2,343 unresolved pairs. With the window conditions,
-112 pairs hit the first step limit and 12 still need work after the
-default retry. Sharing 67,108,864 extra steps among those 12 leaves
-one open. With 100,663,296 extra steps each gets 8,388,608 steps.
-All results match the run at 2,147,483,647 extra steps. The per-pair
+The baseline has 2,343 unresolved pairs. The settled comparison adds the
+two TAP reset levels and four clock hints to the post-reset profile.
+Observe after the two shared clock edges required by the hint pipelines.
+With this same file and 2,147,483,647 extra steps, revision `6141f39`
+leaves 28 open and `16c0e78` leaves 23. The five newly classified pairs
+are the USB frame, two USB event lanes and two wake inputs. Their rules
+and severities stay unchanged.
+
+With the window conditions, 130 pairs hit the first step limit and
+12 still need work after the default retry. Sharing 67,108,864 extra
+steps among those 12 leaves the hashed token open. For the error flag
+that run proves only sender bit 128. With 100,663,296 extra steps each
+gets 8,388,608 steps and the proof covers the whole token word.
+All classifications match the run at 2,147,483,647 extra steps. The per-pair
 cap is 16,777,216 steps. These counts depend on the circuit and mode.
 Of the 12, eleven retain structural warnings. The remaining pair is the
 [power-up cause](../hold_cause/README.md) with a separate digital proof.
 
 The checker compares all 172,220 raw endpoint rows with multiplicity.
-It rejects a change in classification, rule or severity for a completed
-check when the only difference is the extra budget.
+It rejects a change in classification, rule or severity for a check
+completed at the default budget when compared to the extended run.
 The independent post-reset regression checks 526 results and separately
 scores 108 free-start USB sensitivity pairs, including 36 negative cases.

@@ -452,6 +452,11 @@ public:
         Held running = case_nodes_;
         bool changed;
         bool usedStartup;
+        // Startup traces can read additional registers. Only slice the
+        // ordinary induction, whose reads are all captured by constantOf.
+        const bool followReads = !startup && !request;
+        std::unordered_set<Bit> visited;
+        Word pending;
         do {
             usedStartup = false;
             changed = false;
@@ -466,8 +471,24 @@ public:
                 if (level != false || known.empty())
                     return {};
             }
+            // Rebuild the dependency closure on each pass. A dropped
+            // selector can expose an entirely different arm of a mux.
+            visited.clear();
+            pending.clear();
+            auto visit = [&](Bit bit) {
+                if (known.contains(bit) && visited.insert(bit).second)
+                    pending.push_back(bit);
+            };
+            if (followReads) {
+                for (Bit bit : query_.payload)
+                    visit(bit);
+            } else {
+                for (const auto [bit, ctrl] : controls)
+                    visit(bit);
+            }
             Word remove;
-            for (const auto [bit, ctrl] : controls) {
+            for (size_t i = 0; i < pending.size(); ++i) {
+                const Bit bit = pending[i], ctrl = controls.at(bit);
                 effort_.spend(1);
                 if (case_nodes_.contains(bit >> 1) || ctrl == BitGraph::True)
                     continue;
@@ -476,6 +497,13 @@ public:
                 running.emplace(ctrl >> 1, bool(ctrl & 1));
                 const auto next = constantOf(model_.ungated(bit), running, known);
                 running.erase(ctrl >> 1);
+                if (followReads) {
+                    const auto first = pending.size();
+                    for (const auto [node, level] : place_)
+                        if (level != UnknownLevel)
+                            visit(node << 1);
+                    std::sort(pending.begin() + first, pending.end());
+                }
                 if (next == known.at(bit))
                     continue;
                 if (!next && expand()) {
@@ -506,6 +534,8 @@ public:
 
         std::set<std::string> resets;
         for (const auto [bit, ctrl] : controls) {
+            if (!visited.contains(bit))
+                continue;
             const auto& r = cause ? *cause->root : *declaredReset(ctrl);
             resets.insert(r.name + (r.active_high ? " high" : " low"));
         }
@@ -514,7 +544,7 @@ public:
         check.reset_masked = request.has_value();
         check.reset_invariant = !request;
         check.reason = (request ? "The request stays low" : nameOf(query_.payload) + " retains its reset value") +
-                       " by induction over " + std::to_string(known.size()) +
+                       " by induction over " + std::to_string(visited.size()) +
                        " register bits across independently advancing clocks.";
         if (usedStartup)
             check.reason += " Startup transitions of registers sharing a clock and reset reach a fixed point.";

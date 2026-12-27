@@ -348,6 +348,48 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: induction follows the live supports of a disabled write", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, ra_n, rb_n, rn_n, enable);
+            logic [63:0] noise;
+            logic first, second, payload, sample;
+            always_ff @(posedge a or negedge rn_n)
+                if (!rn_n) noise <= '1;
+                else noise <= {noise[62:0], noise[63]};
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; end
+                else begin first <= enable; second <= first; end
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) payload <= 0;
+                else if (second) payload <= |noise;
+            always_ff @(posedge b) sample <= payload;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["payload"]);
+    query.capture = model.value(design["sample"]);
+    for (auto name : {"ra_n", "rb_n", "rn_n"})
+        query.declared_resets.push_back({model.value(design[name])[0], false, false, name});
+    query.case_assumptions.push_back({model.value(design["enable"])[0], false, "enable"});
+    query.effort = 1800;
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    REQUIRE(proof->reset_invariant);
+    CHECK(proof->reason.find("3 register bits") != std::string::npos);
+    CHECK(proof->assumptions.front().find("ra_n low, rb_n low") != std::string::npos);
+    CHECK(proof->assumptions.front().find("rn_n") == std::string::npos);
+
+    // A dropped predecessor must invalidate the next stage and the sender.
+    query.effort = MaxHoldEffort;
+    query.case_assumptions.clear();
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.case_assumptions.push_back({model.value(design["enable"])[0], false, "enable"});
+    query.declared_resets.erase(query.declared_resets.begin() + 1);
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: an input pipeline can settle before an event filter fills", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic usb, sys, slow, por_n, sys_n, pin, data);

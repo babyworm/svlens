@@ -450,6 +450,53 @@ TEST_CASE("Payload hold: completion through a decoded state needs an absorbing c
     CHECK_FALSE(probe("changing", "unstable"));
 }
 
+TEST_CASE("Payload hold: completion through a second controller excludes premature entry", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, ra_n, rb_n, finish, next, bypass);
+            logic [4:0] inner;
+            logic [5:0] outer, unsafe;
+            logic data, first, second, p1, p2, out, bad;
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) begin
+                    inner <= 5'b10010;
+                    outer <= 6'b010000;
+                    unsafe <= 6'b010000;
+                    data <= 1;
+                end else begin
+                    if (finish) inner <= 5'b11001;
+                    if (inner != 5'b11001) data <= next;
+                    if (inner == 5'b11001) outer <= 6'b001100;
+                    if (inner == 5'b11001 || bypass) unsafe <= 6'b001100;
+                end
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; p1 <= 0; p2 <= 0; end
+                else begin
+                    first <= outer == 6'b001100;
+                    second <= first;
+                    p1 <= unsafe == 6'b001100;
+                    p2 <= p1;
+                end
+            always_ff @(posedge b) begin
+                if (second) out <= data;
+                if (p2) bad <= data;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["data"]);
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    query.capture = model.value(design["out"]);
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->completion_invariant);
+    CHECK(proof->reason.find("inner") != std::string::npos);
+    query.capture = model.value(design["bad"]);
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, guard_n, open, d, input logic [4095:0] controls);

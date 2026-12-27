@@ -809,6 +809,78 @@ public:
         return constantOf(d, released, state) == true;
     }
 
+    // The synchronizer can observe an outer controller whose terminal
+    // state is entered only after a separate controller has frozen the
+    // sender. Overapproximate the entry edges, including illegal codes.
+    std::optional<std::string> upstreamCompletion(Bit sender, const Held& running, const Word& state,
+                                                  const Code& done) {
+        constexpr size_t MaxCodeBits = 6;
+        if (state.empty() || state.size() > MaxCodeBits)
+            return {};
+        auto assign = [](Code& code, const Word& bits, unsigned n) {
+            for (size_t j = 0; j < bits.size(); ++j)
+                code[bits[j]] = (n >> j) & 1u;
+        };
+        auto mayEnter = [&](const Code& prior) {
+            for (Bit bit : state)
+                if (constantOf(model_.ungated(bit), running, prior) == !done.at(bit))
+                    return false;
+            return true;
+        };
+        std::vector<Code> entries;
+        for (unsigned i = 0; i < (1u << state.size()); ++i) {
+            Code prior;
+            assign(prior, state, i);
+            if (prior != done && mayEnter(prior))
+                entries.push_back(std::move(prior));
+        }
+        if (entries.empty())
+            return {};
+        const auto src = model_.clocking(sender);
+        std::unordered_set<const slang::ast::ValueSymbol*> seen;
+        const Word leaves = leavesOf(model_.ungated(sender));
+        for (Bit candidate : leaves) {
+            if (candidate == sender || !isRegister(candidate) || done.contains(candidate))
+                continue;
+            const auto* symbol = g_.leafOf(candidate).symbol;
+            if (!symbol || !seen.insert(symbol).second)
+                continue;
+            const auto inner = model_.value(*symbol);
+            if (inner.empty() || inner.size() > MaxCodeBits || std::ranges::any_of(inner, [&](Bit x) {
+                    if (x == sender || done.contains(x) || !isRegister(x) || !canTrack(x))
+                        return true;
+                    const auto& c = model_.clocking(x);
+                    return c.edge != src.edge || c.controls != src.controls || c.gate != BitGraph::True ||
+                           c.runs != BitGraph::True || !c.latches.empty();
+                }))
+                continue;
+            bool valid = true;
+            for (unsigned i = 0; valid && i < (1u << inner.size()); ++i) {
+                Code values;
+                assign(values, inner, i);
+                if (retains(sender, running, values) && std::ranges::all_of(inner, [&](Bit x) {
+                        return constantOf(model_.ungated(x), running, values) == values.at(x);
+                    }))
+                    continue;
+                // This inner code is not known to hold forever. No outer
+                // transition to done may be possible from it.
+                for (auto& prior : entries) {
+                    assign(prior, inner, i);
+                    if (mayEnter(prior)) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            for (auto& prior : entries)
+                for (Bit x : inner)
+                    prior.erase(x);
+            if (valid)
+                return nameOf(inner);
+        }
+        return {};
+    }
+
     // A sticky source flag sampled by two destination stages makes a
     // stronger claim than "the write was disabled on the capture edge".
     // If the second stage is high, the sender was already frozen at
@@ -897,16 +969,22 @@ public:
                     done.emplace(x, high);
                 }
                 const Held running{{sr >> 1, bool(sr & 1)}};
-                if (!inactive || constantOf(request, released, done) != true ||
-                    std::ranges::any_of(
-                        state, [&](Bit x) { return constantOf(model_.ungated(x), running, done) != done.at(x); }) ||
-                    !retains(sender, running, done))
+                if (!inactive || constantOf(request, released, done) != true || std::ranges::any_of(state, [&](Bit x) {
+                        return constantOf(model_.ungated(x), running, done) != done.at(x);
+                    }))
                     continue;
+                std::string driver = bitName(state.front());
+                if (!retains(sender, running, done)) {
+                    auto prior = upstreamCompletion(sender, running, state, done);
+                    if (!prior)
+                        continue;
+                    driver = *prior + " before completion of " + driver;
+                }
                 HoldCheck check;
                 check.status = HoldCheck::Status::Proven;
                 check.completion_invariant = true;
-                check.reason = bitName(sender) + " holds in the terminal state of " + nameOf(state) + ". " +
-                               bitName(first) + " and " + bitName(second) + " delay its use until completion.";
+                check.reason = bitName(sender) + " holds in the terminal state of " + driver + ". " + bitName(first) +
+                               " and " + bitName(second) + " delay its use until completion.";
                 check.assumptions.push_back("SGDC asynchronous resets " + source->name + " and " + receiver->name +
                                             " assert together before either releases and remain "
                                             "inactive thereafter. Both stages start low.");

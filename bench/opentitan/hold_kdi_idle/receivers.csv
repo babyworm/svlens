@@ -1,0 +1,11 @@
+source,dest,clock,data_lanes,control_lanes
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.key_out_q,top_earlgrey.u_flash_ctrl.u_flash_hw_if.addr_key_o,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.key_out_q,top_earlgrey.u_flash_ctrl.u_flash_hw_if.data_key_o,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.key_out_q,top_earlgrey.u_sram_ctrl_main.key_q,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.key_out_q,top_earlgrey.u_sram_ctrl_ret_aon.key_q,u_clkmgr_aon.u_clk_io_div4_peri_cg.clk_o,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.nonce_out_q,top_earlgrey.u_flash_ctrl.u_flash_hw_if.rand_addr_key_o,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.nonce_out_q,top_earlgrey.u_flash_ctrl.u_flash_hw_if.rand_data_key_o,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.nonce_out_q,top_earlgrey.u_sram_ctrl_main.nonce_q,u_clkmgr_aon.clk_main_root,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.nonce_out_q,top_earlgrey.u_sram_ctrl_ret_aon.nonce_q,u_clkmgr_aon.u_clk_io_div4_peri_cg.clk_o,128,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.seed_valid_q,top_earlgrey.u_sram_ctrl_main.key_seed_valid_q,u_clkmgr_aon.clk_main_root,1,0
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.seed_valid_q,top_earlgrey.u_sram_ctrl_ret_aon.key_seed_valid_q,u_clkmgr_aon.u_clk_io_div4_peri_cg.clk_o,1,0

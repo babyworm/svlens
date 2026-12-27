@@ -1123,6 +1123,8 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                 hit.category = ViolationCategory::Violation;
                 hit.severity = Severity::High;
                 hit.source_signal = group.localPin;
+                // The first physical load may be an undeclared sibling.
+                hit.dest_signal = group.receivers.front();
                 hit.path = group.receivers;
                 hit.rationale = prefix + "The declared reset reaches multiple clock domains without a proven "
                                          "synchronized release for these receivers.";

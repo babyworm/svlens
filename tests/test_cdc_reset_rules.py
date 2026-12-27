@@ -383,6 +383,16 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
                 source = "top.pin" if high else "top.rst_a_n"
                 self.assertTrue(all(r["source"] == source for r in rows))
 
+    def test_local_reset_release_names_a_receiver_on_the_declared_branch(self):
+        for first in (True, False):
+            sibling = ff("other", "d")
+            local = ff("q", "d", "pin_n") + ff("r", "e", "pin_n", "clk_b")
+            body = "logic other; wire pin_n = rst_a_n;\n" + (sibling + local if first else local + sibling)
+            with self.subTest(sibling_first=first):
+                rows = self.findings("Reset_release", body, sgdc=ASYNC + "reset -name pin_n -value 0 -async\n")
+                self.assertCountEqual([(r["dest"], r["path"]) for r in rows if r["category"] == "VIOLATION"],
+                                      [("top.q", ["top.q"]), ("top.r", ["top.r"])])
+
     def test_redeclared_reset_preserves_only_the_named_external_branch(self):
         body = ("wire inv = ~rst_a_n, pin_n = ~inv; logic other;\n" + ff("q", "d", "pin_n")
                 + ff("r", "e") + ff("other", "sel", clock="clk_b"))

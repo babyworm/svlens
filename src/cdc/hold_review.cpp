@@ -133,8 +133,8 @@ ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const
     };
 }
 
-// Shared by all the rows of a run: about ten seconds each of searching and of modelling at
-// worst. Half as many steps lose the proofs of PULP's Gray-code FIFOs.
+// Shared by all rows in a pass. Keep the initial share large enough for
+// PULP's Gray-code FIFOs. Only budget-limited cases get a second pass.
 constexpr size_t TotalEffort = size_t(1) << 26;
 constexpr int MaxModels = 16;
 
@@ -186,6 +186,13 @@ struct Logic {
 };
 
 } // namespace
+
+size_t holdRetryEffort(size_t total, size_t pending) {
+    if (!pending || pending >= total)
+        return 0;
+    const size_t next = std::min(MaxHoldEffort, TotalEffort / pending);
+    return next > TotalEffort / total ? next : 0;
+}
 
 // What analyze() asks about pointers and synchronizers.
 struct SyncVerifier::PointerLogic : Logic {
@@ -472,16 +479,42 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return it != ff_by_path_.end() && !ambiguous_ff_paths_.contains(path) &&
                !confused.contains(it->second->variable);
     };
-    for (auto* const each : rows) {
-        auto& row = *each;
+    // Defer committing the first diagnostic. Retrying a row that already
+    // owns a hold result would incorrectly treat it as a claimed synchronizer.
+    struct Pending {
+        CrossingReport* row;
+        HoldResult first;
+    };
+    std::vector<Pending> pending;
+    for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
+        const bool retry = i >= rows.size();
+        if (i == rows.size())
+            query.effort = holdRetryEffort(rows.size(), pending.size());
+        auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
         query.classify_direct = !claimed;
         const auto source = ff_by_path_.find(row.source_signal), dest = ff_by_path_.find(row.dest_signal);
         const bool named = isNamed(row.source_signal) && isNamed(row.dest_signal);
         if (!named && !claimed)
             continue;
-        auto result = named ? search(*source->second, *dest->second)
-                            : HoldResult{{.reason = "Several always blocks drive one of the registers."}};
+        HoldResult result;
+        if (retry) {
+            result = std::move(pending[i - rows.size()].first);
+            if (query.effort) {
+                auto second = search(*source->second, *dest->second);
+                if (second.check.status != HoldCheck::Status::Unproven || second.check.step_limit)
+                    result = std::move(second);
+            }
+        } else if (named) {
+            result = search(*source->second, *dest->second);
+            if (query.effort < MaxHoldEffort && result.check.status == HoldCheck::Status::Unproven &&
+                result.check.step_limit && !result.direct_copy && !result.no_condition) {
+                pending.push_back({&row, std::move(result)});
+                continue;
+            }
+        } else {
+            result.check.reason = "Several always blocks drive one of the registers.";
+        }
         result.check.reason += result.caveat;
         const auto status = result.check.status;
         // Scalar modes simplify the graph before the search. Even early

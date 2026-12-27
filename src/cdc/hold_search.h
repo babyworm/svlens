@@ -20,6 +20,9 @@ namespace sv_cdccheck {
 /// PULP that a search can decide need fewer.
 constexpr size_t MaxHoldEffort = size_t(1) << 24;
 
+// Per-row cap for one additional pass, zero if the share cannot grow.
+size_t holdRetryEffort(size_t total, size_t pending);
+
 struct HoldQuery {
     Word payload; // the launching flop
     Word capture; // the capturing flop

@@ -262,6 +262,17 @@ TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flo
     CHECK(searchHold(model, query, inputs).check.status == HoldCheck::Status::Unproven);
 }
 
+TEST_CASE("Payload hold: share a bounded retry among inconclusive rows", "[cdc][bit_model]") {
+    constexpr size_t total = size_t(1) << 26;
+    CHECK(holdRetryEffort(0, 0) == 0);
+    CHECK(holdRetryEffort(2000, 0) == 0);
+    CHECK(holdRetryEffort(2000, 2000) == 0);
+    CHECK(holdRetryEffort(3, 1) == 0);
+    CHECK(holdRetryEffort(2000, 1) == MaxHoldEffort);
+    CHECK(holdRetryEffort(2000, 137) == total / 137);
+    CHECK(holdRetryEffort(2000, 137) * 137 <= total);
+}
+
 TEST_CASE("Payload hold: a fixed word enable is shared only within one mode", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic clk, input logic [1:0] mode, input logic [127:0] data);

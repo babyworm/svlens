@@ -666,8 +666,12 @@ has the path of that port: `top.bus.tx.valid`.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
   * `step_limit` is present when the next operation would exceed a hold
-    search's work budget. `budget` counts steps allocated to this crossing,
-    `spent` counts charged steps before the refused operation, and
+    search's work budget. Each pass divides 67,108,864 steps equally
+    among its eligible rows, up to 16,777,216 per row. If a larger share
+    is available, a second pass retries rows that stopped at the step
+    limit with an unresolved conditional capture. Direct and unconditional
+    captures skip that pass. `budget` counts steps allocated in the
+    reported attempt. `spent` counts steps before the refused operation, and
     `requested` is the cost of that operation. It may exceed the remaining
     allowance even when `spent` is below `budget`. `tracked_bits` counts
     the register bits tracked at the stop. These counts do not measure

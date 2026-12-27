@@ -675,6 +675,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 }
                 if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit)
                     result = std::move(next);
+                else
+                    result.check.resource_limit = std::move(next.check.resource_limit);
             }
         } else if (named) {
             result = search(*source->second, *dest->second);

@@ -21,6 +21,8 @@ struct GiveUp {
     std::string reason;
     bool final = false; // for the whole payload, not only for the bits that were searched
     size_t requested = 0; // nonzero only when the next operation exceeded the step budget
+    const char* resource = nullptr;
+    size_t limit = 0;
 };
 inline constexpr const char* TooManyStates = "The registers that control the transfer have too many states to search.";
 
@@ -222,7 +224,7 @@ private:
                 return table_[i] << 1 | flip;
         }
         if (nodes_.size() >= limit_)
-            throw GiveUp{TooManyStates};
+            throw GiveUp{TooManyStates, false, 0, "bdd_nodes", limit_};
         table_[i] = uint32_t(nodes_.size());
         nodes_.push_back({level, low, high});
         return Fn(nodes_.size() - 1) << 1 | flip;

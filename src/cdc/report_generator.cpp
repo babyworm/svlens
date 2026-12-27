@@ -1046,6 +1046,9 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
                     << " steps. The next operation needed " << limit->requested
                     << " more. Tracked register bits: " << limit->tracked_bits << "\n";
+            if (const auto& limit = c.hold_check->resource_limit)
+                out << "- Search stopped during " << limit->phase << " at the " << limit->kind << " limit of "
+                    << limit->limit << " after " << limit->spent << " of " << limit->budget << " steps.\n";
             writeHoldEvidence(out, *c.hold_check, "- ", "  ", mdEscape);
         }
         if (!c.recommendation.empty())
@@ -1795,6 +1798,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"dependency_check\": {\"source\": \"" << jsonEscape(dep->source)
                     << "\", \"source_select\": \"" << jsonEscape(dep->source_select) << "\", \"dest\": \""
                     << jsonEscape(dep->dest) << "\", \"dest_select\": \"" << jsonEscape(dep->dest_select) << "\"}";
+            if (const auto& stop = hold.resource_limit)
+                out << ", \"resource_limit\": {\"kind\": \"" << stop->kind << "\", \"phase\": \"" << stop->phase
+                    << "\", \"limit\": " << stop->limit << ", \"budget\": " << stop->budget
+                    << ", \"spent\": " << stop->spent << ", \"tracked_bits\": " << stop->tracked_bits << "}";
             if (const auto& limit = hold.step_limit)
                 out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
                     << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested

@@ -545,6 +545,12 @@ struct HoldCheck {
         size_t budget, spent, requested, tracked_bits;
     };
     std::shared_ptr<const StepLimit> step_limit;
+    struct ResourceLimit {
+        const char *kind, *phase;
+        size_t limit, budget, spent, tracked_bits;
+    };
+    // An earlier step limit can coexist with a different stop on retry.
+    std::shared_ptr<const ResourceLimit> resource_limit;
     // A possible change in a prerequisite transfer leaves the payload unproven.
     struct DependencyCheck {
         std::string source, source_select, dest, dest_select;

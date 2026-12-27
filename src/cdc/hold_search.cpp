@@ -1691,6 +1691,9 @@ private:
                 out.check.reason += " With other FF outputs fixed, every data route passes through that control "
                                     "and the clock is independent. Check asynchronous changes and reset timing.";
             }
+            if (e.resource)
+                out.check.resource_limit = std::make_shared<HoldCheck::ResourceLimit>(
+                    e.resource, phase_, e.limit, query_.effort, spent(), tracked_.size());
             if (e.requested)
                 out.check.step_limit = std::make_shared<HoldCheck::StepLimit>(
                     phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size());
@@ -2880,7 +2883,7 @@ private:
         const auto [it, added] = levels_.try_emplace(v, uint32_t(variables_.size()));
         if (added) {
             if (variables_.size() >= MaxVariables)
-                throw GiveUp{TooManyStates};
+                throw GiveUp{TooManyStates, false, 0, "variables", MaxVariables};
             variables_.push_back(v);
         }
         return bdd_->variable(it->second);
@@ -3056,7 +3059,7 @@ private:
             if (levels_.contains({Kind::Input, x}) || levels_.contains({Kind::Unknown, x}))
                 continue;
             if (variables_.size() >= MaxVariables)
-                throw GiveUp{TooManyStates};
+                throw GiveUp{TooManyStates, false, 0, "variables", MaxVariables};
             view.input_levels.emplace(x, uint32_t(variables_.size()));
             variables_.push_back({Kind::Input, x});
         }

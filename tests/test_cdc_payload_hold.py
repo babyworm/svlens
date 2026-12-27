@@ -1916,6 +1916,20 @@ endmodule
         self.assertTrue(row["hold_check"]["trace"])
         self.assertEqual(sum(bool(r.get("direct_capture")) and "hold_check" not in r for r in rows), 2048)
 
+        # A wider parity fan-in first runs out of steps, then crosses
+        # the variable limit on retry. Both decisions must be visible.
+        wider = design.replace("4095", "8191").replace("2047", "8191").replace("2048", "8192")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(wider)
+            _, rows = self.crossings("transfer", rtl=[path])
+        check, = [r["hold_check"] for r in rows if r["dest"] == "transfer.sample"]
+        self.assertEqual(check["status"], "unproven")
+        stop = check["resource_limit"]
+        self.assertEqual((stop["kind"], stop["limit"]), ("variables", 8192))
+        self.assertGreater(stop["budget"], check["step_limit"]["budget"])
+        self.assertLess(stop["spent"], stop["budget"])
+
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """
 module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);

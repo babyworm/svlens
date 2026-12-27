@@ -746,6 +746,13 @@ has the path of that port: `top.bus.tx.valid`.
     respectively for the exact bits. A scalar select is an empty string.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
+  * `resource_limit` reports a hard limit on the main search. Its fields
+    `kind`, `limit` and `phase` identify the resource and operation.
+    `bdd_nodes` counts nodes in one decision diagram, including its terminal.
+    `variables` counts variable levels in that diagram. `budget`, `spent`
+    and `tracked_bits` describe the attempt that hit this limit. If a
+    larger retry reached a resource limit, the earlier `step_limit` stays
+    visible alongside it. Neither limit is a verdict about the circuit.
   * `step_limit` is present when the next operation would exceed a hold
     search's work budget. The initial pass divides 67,108,864 steps equally
     among eligible rows, up to 16,777,216 per row. The default retry has

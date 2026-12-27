@@ -344,6 +344,9 @@ budget. These counts measure changes in the tool's evidence. Independent
 labels and an independently selected population are needed to measure
 accuracy and missed paths.
 
+See the [timer counterexample](hold_timer/README.md) before classifying
+an interrupt as quasi-static during a write-free interval.
+
 ### Operating-mode experiments
 
 The [main clock enabled](cdc_audit/top-earlgrey-main-on.md),

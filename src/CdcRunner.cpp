@@ -13,8 +13,7 @@ namespace {
 // may appear only once: a second --sdc or --waiver used to replace the first
 // silently, which made the gate depend on argument order.
 const std::unordered_set<std::string>& cdcValueOptions() {
-    static const std::unordered_set<std::string> kOptions = {"-o",
-                                                             "--output",
+    static const std::unordered_set<std::string> kOptions = {"--output",
                                                              "--top",
                                                              "--format",
                                                              "--sdc",
@@ -27,10 +26,10 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--sync-cell",
                                                              "--glitch-free-mux-cell",
                                                              "--cdc-config",
-                                                             "--hold-vcd",
-                                                             "--hold-extra-steps",
-                                                             "--hold-depth",
-                                                             "--hold-bdd-nodes",
+                                                             "--data-hold-vcd",
+                                                             "--data-hold-extra-steps",
+                                                             "--data-hold-depth",
+                                                             "--data-hold-bdd-nodes",
                                                              "--emit-sva"};
     return kOptions;
 }
@@ -111,10 +110,12 @@ void cdccli::printCdcUsage() {
         "                          (repeatable); other clock muxes, including 'sel ? a : b'\n"
         "                          inside submodules, are Ac_cdc05 VIOLATIONs\n"
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
-        "  --hold-extra-steps <n>   Share an optional extra pass across budget-limited holds\n"
-        "  --hold-depth <n>        Limit payload hold reachability rounds (default 4096)\n"
-        "  --hold-bdd-nodes <n>    Limit nodes per large hold decision diagram (default 1048576)\n"
-        "  --hold-vcd <dir>        Dump violated payload holds as VCD (logical steps, not physical time)\n"
+        "  --data-hold-extra-steps <n>\n"
+        "                          Share an extra pass across budget-limited data-hold checks\n"
+        "  --data-hold-depth <n>   Limit data-hold reachability rounds (default 4096)\n"
+        "  --data-hold-bdd-nodes <n>\n"
+        "                          Limit nodes per large data-hold decision diagram (default 1048576)\n"
+        "  --data-hold-vcd <dir>   Dump data-hold violations as VCD (logical steps only)\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
         "                          stage-transfer asserts for verified flop chains)\n"
@@ -186,8 +187,11 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             continue;
         }
 
-        if (cdcValueOptions().contains(arg)) {
-            const std::string name = arg == "-o" ? "--output" : arg;
+        // Use one name for duplicate checks and keep the user's spelling for errors.
+        std::string name = arg == "-o" ? "--output" : arg;
+        if (name.starts_with("--hold-"))
+            name.insert(2, "data-");
+        if (cdcValueOptions().contains(name)) {
             std::string value;
             // The next argument is the value unless it is an option itself
             // ("--sync-stages --help" must still show the help).
@@ -239,14 +243,15 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 opts.userGlitchFreeMuxCells.push_back(value);
             } else if (name == "--cdc-config") {
                 opts.cdcConfigFile = value;
-            } else if (name == "--hold-extra-steps" || name == "--hold-depth" || name == "--hold-bdd-nodes") {
-                int& limit = name == "--hold-depth"       ? opts.holdDepth
-                             : name == "--hold-bdd-nodes" ? opts.holdBddNodes
-                                                          : opts.holdExtraSteps;
+            } else if (name == "--data-hold-extra-steps" || name == "--data-hold-depth" ||
+                       name == "--data-hold-bdd-nodes") {
+                int& limit = name == "--data-hold-depth"       ? opts.holdDepth
+                             : name == "--data-hold-bdd-nodes" ? opts.holdBddNodes
+                                                               : opts.holdExtraSteps;
                 auto error = commoncli::parseIntValue(arg, value, 1, limit);
                 if (!error.empty() && valueError.empty())
                     valueError = std::move(error);
-            } else if (name == "--hold-vcd") {
+            } else if (name == "--data-hold-vcd") {
                 opts.holdVcdDir = value;
             } else if (name == "--emit-sva") {
                 opts.svaOutputFile = value;

@@ -48,12 +48,20 @@ one_error_line() {
 MS=(--top missing_sync "$F/02_missing_sync.sv")
 TWO=(--top two_ff_sync "$F/03_two_ff_sync.sv")
 
-# The hold limits take independent values and share the positive integer parser.
-run hold_limits 0 "${TWO[@]}" -o "$W/limits" --format json --hold-depth=1 --hold-bdd-nodes 2147483647
+# Each data-hold option and its old spelling identify one setting.
+run hold_limits 0 "${TWO[@]}" -o "$W/limits" --format json --data-hold-depth=1 --data-hold-bdd-nodes 2147483647 \
+    --data-hold-vcd "$W/waves"
+has hold_limits out "Data-hold waveforms: $W/waves/hold-index.md"
 run hold_bounds 0 "${TWO[@]}" -o "$W/bounds" --format json --hold-depth 2147483647 --hold-bdd-nodes=1
 run hold_help 0 --help
-for flag in --hold-depth --hold-bdd-nodes; do
-    has hold_help out "$flag"
+for suffix in depth bdd-nodes extra-steps vcd; do
+    has hold_help out "--data-hold-$suffix"
+    run hold_alias_dup 255 "${TWO[@]}" --hold-"$suffix" 1 --data-hold-"$suffix"=2
+    has hold_alias_dup err "--data-hold-$suffix given more than once"
+    run hold_alias_dup 255 "${TWO[@]}" --data-hold-"$suffix" 1 --hold-"$suffix"=2
+    has hold_alias_dup err "--hold-$suffix given more than once"
+done
+for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --hold-depth --hold-bdd-nodes; do
     run hold_missing 255 "${TWO[@]}" -o "$W/o" "$flag"
     has hold_missing err "$flag requires a value"
     run hold_dup 255 "${TWO[@]}" -o "$W/o" "$flag" 1 "$flag=2"
@@ -68,6 +76,11 @@ done
 "$BIN" all "${TWO[@]}" -o "$W/limits_all" -q --cdc-format json --conn-format json \
     --cdc-hold-depth 8192 --cdc-hold-bdd-nodes=2097152 --cdc-hold-extra-steps 500000000
 file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
+"$BIN" all "${TWO[@]}" -o "$W/data_limits_all" -q --cdc-format json --conn-format json \
+    --cdc-data-hold-depth 8192 --cdc-data-hold-bdd-nodes=2097152 --cdc-data-hold-extra-steps 500000000 \
+    --cdc-data-hold-vcd "$W/data_waves"
+file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
+[ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
 
 # --- root-11 / cdc-17: missing values and typos name the command and option
 run missing_format 255 "${MS[@]}" -o "$W/o" --format

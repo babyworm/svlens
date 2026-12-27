@@ -658,7 +658,7 @@ bool prepareCdcOutputs(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << error << "\n";
         return false;
     }
-    if (!opts.holdVcdDir.empty() && !ensureDirectory(opts.holdVcdDir, "--hold-vcd directory"))
+    if (!opts.holdVcdDir.empty() && !ensureDirectory(opts.holdVcdDir, "--data-hold-vcd directory"))
         return false;
     if (!opts.dumpGraphFile.empty() &&
         !ensureDirectory(fs::path(opts.dumpGraphFile).parent_path(), "--dump-graph directory"))
@@ -907,7 +907,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                 continue;
             auto message = label + (use.polarity_conflict ? ": polarity conflicts with an asynchronous reset edge"
                                                           : ": no matching asynchronous reset guard, so only the "
-                                                            "payload hold check and the proof of Gray codes can "
+                                                            "data-hold check and the proof of Gray codes can "
                                                             "use it, if a top input or its inverse drives it");
             unresolvedTargets.push_back({reset.line, message});
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << reset.line << ": " << message << "\n";
@@ -1194,7 +1194,7 @@ void printCdcSummary(const CdcCliOptions& opts,
     if (cautionsNotGating)
         std::cout << "  WARNING:    " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
     if (!opts.holdVcdDir.empty())
-        std::cout << "  Hold waveforms: " << (fs::path(opts.holdVcdDir) / "hold-index.md").string() << "\n";
+        std::cout << "  Data-hold waveforms: " << (fs::path(opts.holdVcdDir) / "hold-index.md").string() << "\n";
     std::cout << "\n  Reports written to: " << opts.outputDir << "/\n";
 }
 

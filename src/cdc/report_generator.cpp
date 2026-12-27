@@ -1729,6 +1729,21 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
+            const auto limits = [&](const auto& result) {
+                if (const auto& stop = result.resource_limit)
+                    out << ", \"resource_limit\": {\"kind\": \"" << stop->kind << "\", \"phase\": \"" << stop->phase
+                        << "\", \"limit\": " << stop->limit << ", \"budget\": " << stop->budget
+                        << ", \"spent\": " << stop->spent << ", \"tracked_bits\": " << stop->tracked_bits
+                        << ", \"peak_rings\": " << stop->peak_rings << "}";
+                if (const auto& limit = result.step_limit) {
+                    out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
+                        << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
+                        << ", \"tracked_bits\": " << limit->tracked_bits;
+                    if (limit->peak_rings)
+                        out << ", \"peak_rings\": " << *limit->peak_rings;
+                    out << "}";
+                }
+            };
             if (hold.periodic) {
                 const auto& p = *hold.periodic;
                 out << ", \"periodic\": {\"status\": \"" << p.status << "\", \"reason\": \"" << jsonEscape(p.reason)
@@ -1739,6 +1754,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                         << ", \"dest_period_ns\": " << p.dest_period_ns << ", \"cycle_edges\": " << p.cycle_edges
                         << ", \"original_order_possible\": " << (*p.original_order_possible ? "true" : "false");
                     out.precision(precision);
+                    limits(p);
                     list("assumptions", p.assumptions);
                     if (!p.trace.empty()) {
                         out << ", \"edges\": \"" << p.edges << "\"";
@@ -1816,19 +1832,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"dependency_check\": {\"source\": \"" << jsonEscape(dep->source)
                     << "\", \"source_select\": \"" << jsonEscape(dep->source_select) << "\", \"dest\": \""
                     << jsonEscape(dep->dest) << "\", \"dest_select\": \"" << jsonEscape(dep->dest_select) << "\"}";
-            if (const auto& stop = hold.resource_limit)
-                out << ", \"resource_limit\": {\"kind\": \"" << stop->kind << "\", \"phase\": \"" << stop->phase
-                    << "\", \"limit\": " << stop->limit << ", \"budget\": " << stop->budget
-                    << ", \"spent\": " << stop->spent << ", \"tracked_bits\": " << stop->tracked_bits
-                    << ", \"peak_rings\": " << stop->peak_rings << "}";
-            if (const auto& limit = hold.step_limit) {
-                out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
-                    << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
-                    << ", \"tracked_bits\": " << limit->tracked_bits;
-                if (limit->peak_rings)
-                    out << ", \"peak_rings\": " << *limit->peak_rings;
-                out << "}";
-            }
+            limits(hold);
             out << "}";
         }
         if (c.fifo_structure) {

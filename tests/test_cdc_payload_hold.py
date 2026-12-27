@@ -37,6 +37,23 @@ class PayloadHold(unittest.TestCase):
                                 sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
         return row["hold_check"]
 
+    def test_periodic_reports_its_own_limits(self):
+        for kind, n in [("depth", 5), ("bdd_nodes", 1024)]:
+            flag = "--data-hold-" + kind.replace("_", "-")
+            with self.subTest(kind=kind):
+                hold = self.periodic_staged(13, flag, str(n))
+                self.assertEqual(hold["status"], "violated")
+                self.assertNotIn("resource_limit", hold)
+                p = hold["periodic"]
+                self.assertEqual(p["status"], "unproven")
+                stop = p["resource_limit"]
+                self.assertEqual((stop["kind"], stop["limit"]), (kind, n))
+
+    def test_periodic_carries_case_assumptions(self):
+        hold = self.periodic_staged(2, extra="set_case_analysis -name ready -value 1\n")
+        self.assertEqual(hold["periodic"]["status"], "proven")
+        self.assertIn("SGDC set_case_analysis fixes staged.ready to 1.", hold["periodic"]["assumptions"])
+
     def test_periodic_pdr_sweep(self):
         with (HOLD.parents[2] / "bench/data_hold/sweep.csv").open() as f:
             labels = list(csv.DictReader(f))

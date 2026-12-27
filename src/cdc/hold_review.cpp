@@ -66,6 +66,8 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
     auto alt = searchHold(model, bounded, scratch);
     auto& check = alt.check;
     p.reason = check.reason + alt.caveat;
+    p.resource_limit = check.resource_limit;
+    p.step_limit = check.step_limit;
     p.assumptions.insert(p.assumptions.end(), check.assumptions.begin(), check.assumptions.end());
     if (check.status == HoldCheck::Status::Proven && !alt.no_condition) {
         p.status = "proven";
@@ -808,8 +810,12 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         // exclusions and retries must carry the model's operating conditions.
         if (status != HoldCheck::Status::Unproven)
             for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
-                for (const auto& name : *names)
-                    result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+                for (const auto& name : *names) {
+                    auto& conditions = result.check.assumptions;
+                    conditions.push_back("SGDC set_case_analysis fixes " + name + ".");
+                    if (auto& p = result.check.periodic; p && p->original_order_possible)
+                        p->assumptions.push_back(conditions.back());
+                }
         if (!result.check.invariant_bits.empty() || result.check.completion_invariant ||
             result.check.settled_invariant || result.check.source_invariant || result.check.reset_invariant ||
             result.check.reset_held || result.check.reset_masked || result.check.receiver_invariant ||

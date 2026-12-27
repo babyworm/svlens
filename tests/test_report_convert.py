@@ -176,6 +176,22 @@ class AgentReviewTests(unittest.TestCase):
             self.cdc.write_text(json.dumps(report))
             self.assertEqual(self.run_agent("--match", key)["match_status"], "not_observed")
 
+    def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
+        early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
+                     hold_check={"status": "violated"})
+        self.write([early], [])
+        key = self.run_agent("--finding", early["id"])["findings"][0]["key"]
+        held = dict(early, id="INFO-3", category="INFO", rule="Ac_cdc01",
+                    hold_check={"status": "proven"})
+        other = dict(held, id="INFO-4")
+        del other["hold_check"]
+        self.write([held, other], [])
+        result = self.run_agent("--match", key, "--include-info")
+        self.assertEqual([(r["id"], r["rule"]) for r in result["findings"]], [("INFO-3", "Ac_cdc01")])
+        self.write([dict(early, rule="Ac_cdc01", sync_type="none")], [])
+        result = self.run_agent("--match", key)
+        self.assertEqual(result["findings"][0]["evidence"]["hold_check"]["status"], "violated")
+
     def test_bad_selections_and_repeated_id(self):
         for args in [("--finding", "absent"), ("--finding", "WAIVED-1"), ("--offset", -1),
                      ("--group", "absent"), ("--match", "bogus"), ("--max-items", 0)]:

@@ -514,8 +514,12 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             identity = (row.get("type"), row.get("sgdc_to"), target, report.get("top"))
         if not all(isinstance(x, str) and x for x in (rule, finding, source, target if cdc else row.get("type"))):
             raise ValueError(f"missing {kind} finding identity at row {i}")
-        group = (kind, rule, source, *domains)
-        yield (level, *group), (i, finding, (*group, *identity), row)
+        # applyHoldCheck changes the mux rule when the same data-hold check
+        # succeeds. Keep the native rule in the group and the returned row.
+        hold = cdc and rule in ("Ac_cdc01", "Ac_cdc15") and row.get("hold_check")
+        key_rule = ("hold_check",) if hold else rule
+        key_parts = (kind, key_rule, source, *domains, *identity)
+        yield (level, kind, rule, source, *domains), (i, finding, key_parts, row)
 
 
 def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: argparse.Namespace) -> dict:

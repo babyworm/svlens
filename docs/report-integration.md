@@ -50,6 +50,9 @@ Pass either report alone when running one check.
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis and reset declarations,
 and the bindings and clock model of a named delivery check when present.
+When both rows carry a data-hold check, it follows that check between
+`Ac_cdc15` and `Ac_cdc01` even if the recognized synchronizer changes.
+The returned row always shows the rule and status reported for that revision.
 It cannot establish equivalent RTL or constraints. A rename, filter,
 waiver or change of rule can give `not_observed` even if the bug remains.
 Multiple rows may have the same key. A group ID includes severity and is

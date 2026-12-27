@@ -1930,6 +1930,15 @@ endmodule
                 self.assertEqual(limited["resource_limit"]["kind"], kind)
                 self.assertEqual(limited["resource_limit"]["limit"], 1)
                 self.assertEqual(limited["resource_limit"]["peak_rings"], 1 if kind == "depth" else 0)
+        # The counterexample takes five rounds. A truncated search
+        # cannot certify the sender, even at the preceding round.
+        at_four = check("--hold-depth", "4")
+        self.assertEqual(at_four["status"], "unproven")
+        self.assertEqual(at_four["resource_limit"]["peak_rings"], 4)
+        self.assertEqual(len(full["trace"]), 5)
+        self.assertEqual(check("--hold-depth", "5"), full)
+        self.assertEqual(check("--hold-bdd-nodes", "64")["status"], "unproven")
+        self.assertEqual(check("--hold-bdd-nodes", "128"), full)
         self.assertEqual(check("--hold-depth", "8192", "--hold-bdd-nodes", "2097152"), full)
 
     def test_gated_copy_retries_after_a_step_limit(self):

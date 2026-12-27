@@ -1,0 +1,12 @@
+read_json bank.json
+read_verilog -sv miter.sv
+hierarchy -check -top miter
+flatten
+opt -full
+check -assert
+sat -set-def-inputs -set csb 1 -set scan 5 -set rst 0 -prove pin 1 -prove all_reset 1 -prove retained 1 -verify
+sat -set-def-inputs -set csb 1 -set scan 5 -set rst 1 -set reg_we 0 -set at_reset 1 -prove retained 1 -prove rst_spi_n 0 -prove sram_rst_n 1 -prove rst_rxfifo_n 1 -prove rst_txfifo_n 1 -prove rx_empty 1 -prove tx_empty 1 -prove rx_valid 0 -verify
+sat -set-def-inputs -set csb 1 -set scan 5 -set rst 1 -set reg_we 0 -set state[85:80] 0 -set state[50:48] 7 -set state[47:32] 4 -set state[79:67] 4 -set rx 0 -set tx 0 -set rx_next 4 -set tx_next 4 -show-inputs -show-outputs -dump_json warm.json
+sat -set-def-inputs -set csb 1 -set scan 5 -set rst 1 -set reg_we 1 -set at_reset 1 -set reg_addr 40 -set reg_error 0 -set reg_wdata 262144 -set csr_next 4 -show-inputs -show-outputs -dump_json write.json
+sat -set-def-inputs -set csb 0 -set scan 5 -set rst 1 -set reg_we 0 -set at_reset 1 -set cnt_next 6 -show-inputs -show-outputs -dump_json selected.json
+sat -set-def-inputs -set csb 1 -set scan 10 -set scan_rst 1 -set rst 0 -set all_reset 0 -show-inputs -show-outputs -dump_json scan.json

@@ -1,0 +1,7 @@
+read_json bank.json
+read_verilog -sv history.sv
+prep -top history -flatten
+opt -full
+check -assert
+sat -seq 12 -set aux 80'b@AUX@ -set rst 1 -set-at 1 rst 0 -set reg_we 0 -set-at 2 reg_we 1 -set csb 1 -set tx_sram_gnt 0 -set-at 5 tx_sram_gnt 1 -set tx_sram_rvalid 0 -set-at 6 tx_sram_rvalid 1 -set rx_sram_gnt 0 -prove-skip 11 -prove tx 0 -falsify -show-inputs -show-outputs -dump_vcd tx.vcd
+sat -seq 40 -set aux 80'b@AUX@ -set rst 1 -set-at 1 rst 0 -set reg_we 0 -set csb 0 -set-at 1 csb 1 -set-at 34 csb 1 -set-at 35 csb 1 -set-at 36 csb 1 -set-at 37 csb 1 -set-at 38 csb 1 -set-at 39 csb 1 -set-at 40 csb 1 -set tx_sram_gnt 0 -set tx_sram_rvalid 0 -set rx_sram_gnt 0 -set-at 38 rx_sram_gnt 1 -prove-skip 39 -prove rx 0 -falsify -show-inputs -show-outputs -dump_vcd rx.vcd

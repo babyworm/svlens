@@ -21,8 +21,11 @@ namespace sv_cdccheck {
 /// PULP that a search can decide need fewer.
 constexpr size_t MaxHoldEffort = size_t(1) << 24;
 
-// Per-row cap for one additional pass, zero if the share cannot grow.
-size_t holdRetryEffort(size_t total, size_t pending);
+struct HoldRetryPlan {
+    size_t steps = 0;   // per row in the next pass
+    size_t reserve = 0; // shared by the rows that still hit the limit
+};
+HoldRetryPlan holdRetryEffort(size_t total, size_t pending);
 size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous);
 
 struct HoldQuery {

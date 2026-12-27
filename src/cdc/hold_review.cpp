@@ -236,11 +236,19 @@ struct Logic {
 
 } // namespace
 
-size_t holdRetryEffort(size_t total, size_t pending) {
+HoldRetryPlan holdRetryEffort(size_t total, size_t pending) {
     if (!pending || pending >= total)
-        return 0;
+        return {};
+    const size_t previous = TotalEffort / total;
     const size_t next = std::min(MaxHoldEffort, TotalEffort / pending);
-    return next > TotalEffort / total ? next : 0;
+    if (next <= previous)
+        return {};
+    // Reserve half only if the first retry can still double the original
+    // share. Equal halves prevent rounding from triggering an identical pass.
+    const size_t half = TotalEffort / 2 / pending;
+    if (next < MaxHoldEffort && half && half >= 2 * previous)
+        return {half, TotalEffort / 2};
+    return {next, 0};
 }
 
 size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous) {
@@ -626,18 +634,26 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult first;
     };
     std::vector<Pending> pending;
-    size_t retrySteps = 0, extraStart = 0;
+    size_t retrySteps = 0, nextPass = 0, reserve = 0;
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
         if (i == rows.size()) {
-            retrySteps = holdRetryEffort(rows.size(), pending.size());
-            extraStart = i + (retrySteps ? pending.size() : 0);
+            const auto plan = holdRetryEffort(rows.size(), pending.size());
+            retrySteps = plan.steps;
+            reserve = plan.reserve;
+            nextPass = i + (retrySteps ? pending.size() : 0);
         }
-        if (retry && i == extraStart) {
-            // Freeze the share once per pass. Only unresolved step limits
-            // survive the default retry, independent of traversal order.
+        // Freeze a share only after the preceding pass is complete.
+        // Any user-supplied budget is independent of the default reserve.
+        if (retry && i == nextPass && reserve) {
+            const auto left = rows.size() + pending.size() - i;
+            retrySteps = holdExtraEffort(reserve, left, query.effort);
+            reserve = 0;
+            if (retrySteps)
+                nextPass += left;
+        }
+        if (retry && i == nextPass)
             retrySteps = holdExtraEffort(extraSteps, rows.size() + pending.size() - i, query.effort);
-        }
         auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
         query.classify_direct = !claimed;
@@ -651,7 +667,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             if (retrySteps) {
                 query.effort = retrySteps;
                 auto next = search(*source->second, *dest->second, true);
-                if (extraSteps && i < extraStart && next.check.status == HoldCheck::Status::Unproven &&
+                if ((reserve || extraSteps) && i < nextPass && next.check.status == HoldCheck::Status::Unproven &&
                     next.check.step_limit) {
                     pending.push_back({&row, std::move(next)});
                     continue;

@@ -264,13 +264,23 @@ TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flo
 
 TEST_CASE("Payload hold: share a bounded retry among inconclusive rows", "[cdc][bit_model]") {
     constexpr size_t total = size_t(1) << 26;
-    CHECK(holdRetryEffort(0, 0) == 0);
-    CHECK(holdRetryEffort(2000, 0) == 0);
-    CHECK(holdRetryEffort(2000, 2000) == 0);
-    CHECK(holdRetryEffort(3, 1) == 0);
-    CHECK(holdRetryEffort(2000, 1) == MaxHoldEffort);
-    CHECK(holdRetryEffort(2000, 137) == total / 137);
-    CHECK(holdRetryEffort(2000, 137) * 137 <= total);
+    CHECK(holdRetryEffort(0, 0).steps == 0);
+    CHECK(holdRetryEffort(2000, 0).steps == 0);
+    CHECK(holdRetryEffort(2000, 2000).steps == 0);
+    CHECK(holdRetryEffort(3, 1).steps == 0);
+    CHECK(holdRetryEffort(2000, 1).steps == MaxHoldEffort);
+    // A dense retry set still needs the full budget to gain a useful step.
+    CHECK(holdRetryEffort(2000, 750).steps == total / 750);
+    CHECK(holdRetryEffort(2000, 750).reserve == 0);
+    CHECK(holdRetryEffort(2000, 1).reserve == 0);
+    const auto [first, reserve] = holdRetryEffort(2000, 137);
+    REQUIRE(first == total / 2 / 137);
+    REQUIRE(reserve == total / 2);
+    const auto second = holdExtraEffort(reserve, 18, first);
+    CHECK(second > first);
+    CHECK(first * 137 + second * 18 <= total);
+    CHECK(holdExtraEffort(reserve, 137, first) == 0);
+    CHECK(holdExtraEffort(reserve, 1, first) == MaxHoldEffort);
 }
 
 TEST_CASE("Payload hold: extra steps are opt-in and respect both limits", "[cdc][bit_model]") {

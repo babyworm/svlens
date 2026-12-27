@@ -26,22 +26,31 @@ namespace {
 
 using slang::ast::ValueSymbol;
 
-// A mode can make a latch-gated branch pass every edge. Check its original
-// enable pin as well so an internal mode assumption cannot hide a stopped clock.
-const ClockSource* openGateRoot(BitModel& model, const HoldQuery& query, const ClockDatabase& db, const FFNode& ff,
-                                const Word& word) {
+// Schedule primary edges. The existing FF equations decide which edges
+// pass the latch. Check the raw enable before accepting a mode simplification.
+const ClockSource* gateRoot(BitModel& model, const HoldQuery& query, const ClockDatabase& db, const FFNode& ff,
+                            const Word& word, bool& fixed) {
     const auto branch = db.gate_branches.find(ff.clock_path);
-    if (word.empty() || branch == db.gate_branches.end() || !branch->second.gated || !query.original_model)
+    if (word.empty() || branch == db.gate_branches.end() || !branch->second.gated)
         return nullptr;
     const auto& path = branch->second.origin;
     const auto root = db.root_by_path.find(path);
     if (root == db.root_by_path.end() || !root->second)
         return nullptr;
 
-    auto& raw = query.original_model();
-    const auto& pins = query.original_inputs();
+    auto& raw = query.original_model ? query.original_model() : model;
+    const auto localEnable = [](BitModel& m, const BitModel::Clocking& gate) -> const BitGraph::Leaf* {
+        const auto en = gate.latches.front().second;
+        if ((en & 1) || m.graph.node(en).kind != BitGraph::Kind::Register)
+            return nullptr;
+        const auto& c = m.clocking(en);
+        if (c.problem || c.edge != gate.edge || c.runs != BitGraph::True || c.gate != BitGraph::True ||
+            !c.latches.empty())
+            return nullptr;
+        return &m.graph.leafOf(en);
+    };
     for (Bit bit : word) {
-        const auto& leaf = model.graph.leafOf(bit);
+        const auto leaf = model.graph.leafOf(bit);
         if (!leaf.symbol)
             return nullptr;
         const auto original = raw.value(*leaf.symbol);
@@ -51,10 +60,9 @@ const ClockSource* openGateRoot(BitModel& model, const HoldQuery& query, const C
         if (c.problem || c.runs != BitGraph::True || c.latches.size() != 1 || (c.edge & 1) ||
             raw.graph.node(c.edge).kind != BitGraph::Kind::Input)
             return nullptr;
-        const auto& clock = raw.graph.leafOf(c.edge);
+        const auto clock = raw.graph.leafOf(c.edge);
         const auto& folded = model.clocking(bit);
-        if (!clock.symbol || (folded.edge & 1) || folded.latches.size() != 1 ||
-            folded.latches.front().second != BitGraph::True ||
+        if (!clock.symbol || folded.problem || (folded.edge & 1) || folded.latches.size() != 1 ||
             model.graph.node(folded.edge).kind != BitGraph::Kind::Input)
             return nullptr;
         const auto select = BitModel::selectOf(*clock.symbol, clock.bit);
@@ -63,11 +71,25 @@ const ClockSource* openGateRoot(BitModel& model, const HoldQuery& query, const C
              root->second->origin_signal != std::string(clock.symbol->name) + select))
             return nullptr;
         const auto& pin = model.graph.leafOf(folded.edge);
-        const auto enable = c.latches.front().second;
-        const auto level = pins.find(enable >> 1);
-        if (pin.symbol != clock.symbol || pin.bit != clock.bit || level == pins.end() ||
-            level->second == bool(enable & 1))
+        if (pin.symbol != clock.symbol || pin.bit != clock.bit)
             return nullptr;
+        const auto enable = c.latches.front().second;
+        if (raw.graph.node(enable).kind == BitGraph::Kind::Input && query.original_inputs) {
+            const auto& pins = query.original_inputs();
+            const auto level = pins.find(enable >> 1);
+            if (level == pins.end() || level->second == bool(enable & 1) || folded.gate != BitGraph::True)
+                return nullptr;
+            fixed = true;
+        } else {
+            const auto* before = localEnable(raw, c);
+            const auto* after = query.original_model ? localEnable(model, folded) : before;
+            if (!before || !after || !before->symbol || before->symbol != after->symbol || before->bit != after->bit)
+                return nullptr;
+            // An assumed FF value would replace the gate's actual pulse sequence.
+            for (const auto& mode : query.case_assumptions)
+                if ((mode.bit >> 1) == (folded.gate >> 1))
+                    return nullptr;
+        }
     }
     return root->second;
 }
@@ -75,13 +97,13 @@ const ClockSource* openGateRoot(BitModel& model, const HoldQuery& query, const C
 void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& query, const FFNode& source,
                     const FFNode& dest, const std::string& order, const ClockDatabase* db) {
     p.original_edges = order;
-    bool sourceGate = false, destGate = false;
-    const auto period = [&](const FFNode& ff, const Word& word, bool& opened) {
+    bool sourceGate = false, destGate = false, fixed = false;
+    const auto period = [&](const FFNode& ff, const Word& word, bool& gated) {
         const auto* root = ff.domain ? ff.domain->source : nullptr;
         if (db && root && root->declaration == ClockSource::Declaration::Inferred && !root->master &&
             !root->is_unsafe_comb_clock && root->type != ClockSource::Type::Generated) {
-            root = openGateRoot(model, query, *db, ff, word);
-            opened = true;
+            root = gateRoot(model, query, *db, ff, word, fixed);
+            gated = true;
         }
         if (!root || root->type != ClockSource::Type::Primary || root->is_unsafe_comb_clock || root->master ||
             root->declaration == ClockSource::Declaration::Inferred)
@@ -95,19 +117,22 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
                    std::to_string(MaxScheduleEdges) + " edges per cycle.";
         return;
     }
-    const auto primary = [&](const Word& word, bool opened) {
+    const auto primary = [&](const Word& word, bool gated) {
         return std::ranges::all_of(word, [&](Bit bit) {
             const auto& c = model.clocking(bit);
-            return !c.problem && c.gate == BitGraph::True && c.runs == BitGraph::True &&
-                   (opened || c.latches.empty()) && model.graph.node(c.edge).kind == BitGraph::Kind::Input;
+            return !c.problem && c.runs == BitGraph::True &&
+                   (gated || (c.gate == BitGraph::True && c.latches.empty())) &&
+                   model.graph.node(c.edge).kind == BitGraph::Kind::Input;
         });
     };
     if (!primary(query.payload, sourceGate) || !primary(query.capture, destGate) || order.empty() ||
         order.find('?') != std::string::npos) {
-        p.reason = "Requires a trace on two ungated primary clocks.";
+        p.reason = "Requires a trace on two primary clocks with supported clock enables.";
         return;
     }
     if (sourceGate || destGate)
+        p.assumptions.emplace_back("S and D count primary edges. Each latch samples its enable before the edge.");
+    if (fixed)
         p.assumptions.emplace_back(
             "The fixed gate enable is active during the low phase before the first rising edge.");
     p.source_period_ns = src;

@@ -230,6 +230,35 @@ endmodule
                     self.assertTrue(any("en_a" in term for term in check["assumptions"]))
                     self.assertTrue(any("en_b" in term for term in check["assumptions"]))
 
+    def test_periodic_registered_gate_uses_the_actual_enable(self):
+        bench = HOLD.parents[2] / "bench/data_hold"
+        constraints = ("clock -name clk_a -period 10 -domain A\n"
+                       "clock -name clk_b -period 13 -domain B\n"
+                       "set_case_analysis -name en_a -value 1\n")
+        _, (row,) = self.payload("registered_gate", "--data-hold-periodic",
+                                 rtl=[bench / "registered_gate.sv"], sgdc=constraints)
+        p = row["hold_check"]["periodic"]
+        self.assertEqual(p["status"], "violated")
+        # The first destination edge sees ce_b=0. Only even edges reach the FFs.
+        self.assertGreaterEqual(p["edges"].count("D"), 6)
+        self.assertEqual(p["edges"].count("D") % 2, 0)
+        self.assertFalse(any("fixed gate" in term for term in p["assumptions"]))
+
+    def test_periodic_gate_rejects_overridden_or_foreign_enable_ff(self):
+        original = (HOLD.parents[2] / "bench/data_hold/registered_gate.sv").read_text()
+        clocks = ("clock -name clk_a -period 10 -domain A\n"
+                  "clock -name clk_b -period 13 -domain B\n"
+                  "set_case_analysis -name en_a -value 1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp, "gate.sv")
+            for source, extra in [(original, "set_case_analysis -name ce_b -value 1\n"),
+                                  (original.replace("posedge clk_b", "posedge clk_a"), "")]:
+                with self.subTest(extra=extra):
+                    rtl.write_text(source)
+                    _, (row,) = self.payload("registered_gate", "--data-hold-periodic", rtl=[rtl],
+                                             sgdc=clocks + extra)
+                    self.assertEqual(row["hold_check"]["periodic"]["status"], "unsupported")
+
     def test_periodic_sdc_ratios(self):
         for period, expected in [(13, "proven"), (2, "violated"), (12.345678, "unsupported"),
                                  (1.0000001, "unsupported")]:

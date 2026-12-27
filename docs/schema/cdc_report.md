@@ -1630,6 +1630,11 @@ original clock when SGDC fixes the external enable pin active. The enable
 must already be active during the low phase before the first rising edge.
 The original RTL and the constrained bit model must agree on the clock
 input for every lane. An internal case constraint alone cannot open a gate.
+The enable can also come from an ungated FF on the same primary rising
+edge. In this case the search evaluates the FF at each step. Overriding
+that FF or clocking it from a different domain prevents the inference.
+For these gated endpoints S and D count primary edges, including those
+that do not pass through the gate.
 It considers arbitrary initial offsets with distinct active edges.
 SGDC `-edge` pairs participate in structural domain comparisons. They
 do not lock the relative phase of independent clocks in this search.

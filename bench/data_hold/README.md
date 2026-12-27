@@ -172,3 +172,13 @@ latch gates. With both enables held high from the initial low clock phase,
 every primary rising edge passes through. The original sweep applies to
 these gated endpoints. The regression uses 10/2 ns and 10/13 ns with
 `ready` free and checks that releasing either enable removes this inference.
+
+## Registered clock enables
+
+[registered_gate.sv](registered_gate.sv) reduces the RC1 enable cases with
+a source gate that opens after the first edge and a receiver gate that
+passes every second primary edge. The [RTL replay](replay_gate.sv) drives
+10 ns and 13 ns clocks with the first B edge 4.5 ns after the first A edge.
+The source changes at 65 ns, between a B edge at 61.5 ns and capture at
+74.5 ns. Run `python3 -B -m unittest test_replay.ReplayTest.test_registered_gate`
+with Verilator to check these times. This is one concrete data-hold violation.

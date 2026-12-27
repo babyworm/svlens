@@ -12,6 +12,14 @@ HERE = Path(__file__).resolve().parent
 
 @unittest.skipUnless(shutil.which("verilator"), "requires Verilator with --timing")
 class ReplayTest(unittest.TestCase):
+    def test_registered_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["verilator", "--binary", "--timing", "--trace", "-j", "4", "--top", "replay_gate",
+                            "--timescale", "1ps/1ps", HERE / "registered_gate.sv", HERE / "replay_gate.sv"],
+                           cwd=tmp, check=True, stdout=subprocess.DEVNULL, timeout=120)
+            trace = subprocess.check_output(["obj_dir/Vreplay_gate"], cwd=tmp, text=True, timeout=15)
+            self.assertIn("data-hold violation reproduced", trace)
+
     def test_samples(self):
         with (HERE / "samples.csv").open() as f:
             samples = list(csv.DictReader(f))

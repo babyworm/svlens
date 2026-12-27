@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -17,6 +18,7 @@ from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module,
 from bench.opentitan.hold_usb_idle import usb_idle
 from bench.opentitan.hold_usb_idle.usb_idle import ROOT, require
 
+SCOPES = (("free", ""), ("j", " -set detector_q 0"))
 LINK = "usbdev_impl.u_usbdev_linkstate."
 SYNC = "syncevent.prim_flop_2sync."
 ADDRESS = "u_reg.u_usbctrl_device_address.q"
@@ -143,36 +145,97 @@ def project(out, graph):
     setup = "read_json graph.json\nprep -top graph\nsetundef -anyseq\nopt -full\ncheck -assert\n"
     # The ingress induction establishes detector_q=00 from external J.
     rows = []
-    for scope, premise in (("free", ""), ("j", " -set detector_q 0")):
+    for scope, premise in SCOPES:
         name = "edges_" + scope
         yosys(out, name, setup + f"sat -set-def-inputs{premise} -show link_edge -all -max 65\n")
         edges = projected_codes((out / f"{name}.log").read_text(), "link_edge", 6)
         rows.extend(edge_rows(scope, edges))
+    project_samples(out, graph, rows)
     with (out / "edges.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["scope", "link_q", "link_d", "min_edges_to_q", "changing_bits"])
         writer.writerows(rows)
 
 
-def check_capture(tag, signals):
-    # Yosys emits an initial register column before pre-edge observations.
-    # A dot repeats the previous sample, including across the first edge.
-    def timeline(signal):
-        data = iter(signal.get("data", ()))
-        values = []
-        for i, marker in enumerate(signal["wave"]):
-            if marker == "=":
-                value = int(next(data), 2)
-            elif marker == "." and i:
-                value = values[-1]
-            elif marker == "4" and not i:
-                value = None
-            else:
-                require(marker in ("0", "1"), f"Unexpected WaveJSON marker {marker}")
-                value = int(marker)
-            values.append(value)
-        return values[1:]
+def samples(q, d):
+    return {f"{i:03b}" for i in range(8) if ((i ^ int(q, 2)) & (i ^ int(d, 2))) == 0}
 
+
+def project_samples(out, graph, rows):
+    width = len(graph["ports"]["free_bits"]["bits"])
+    (out / "samples.sv").write_bytes((HERE / "samples.sv").read_bytes())
+    setup = ["read_json graph.json", f"read_verilog -sv -D FREE_BITS={width} samples.sv",
+             "prep -top samples -flatten", "setundef -anyseq", "opt -full", "check -assert"]
+    sat = "sat -set-init-zero -set-def-inputs"
+    commands = setup + [
+        sat + " -seq 3 -prove-skip 2 -prove consistent 1 -verify",
+        sat + " -seq 4 -prove-skip 3 -prove caught_up 1 -verify",
+    ]
+    # Both stages already show Powered before the local 001 -> 010 edge.
+    controls = {"mixed_zero": 0, "mixed_active": 3, "intact": 2}
+    for tag, code in controls.items():
+        for suffix in ("json", "vcd"):
+            (out / f"{tag}.{suffix}").unlink(missing_ok=True)
+        commands.append(sat + " -seq 4 -set detector_q 0 -set-init status1_q 1 -set-init status2_q 1"
+                        f" -set-at 1 link_edge 10 -set-at 3 status2_q {code}"
+                        f" -show status1_q,status2_q,pair_q,take_new -dump_json {tag}.json -dump_vcd {tag}.vcd")
+    yosys(out, "samples", "\n".join(commands) + "\n")
+    log = (out / "samples.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 2
+            and log.count("SAT solving finished - model found:") == len(controls), "Missing USB sample control")
+    for tag, code in controls.items():
+        signals = json.loads((out / f"{tag}.json").read_bytes())["signal"]
+        trace = {s["name"]: timeline(s) for s in signals if s["name"] != "seen"}
+        require(trace["pair_q"] == [0, 10, 10, 10] and trace["take_new"][0] & 3 == (code ^ 1)
+                and trace["status1_q"] == [1, code, 2, 2] and trace["status2_q"] == [1, 1, code, 2],
+                "Unexpected two-stage sample " + tag)
+
+    labels = []
+    for scope, premise in SCOPES:
+        name = "samples_" + scope
+        query = sat + " -seq 3" + premise + " -show observed -all -max 513"
+        yosys(out, name, "\n".join([*setup, query]) + "\n")
+        # Only step 3 shows both the first edge and its propagated sample.
+        log = re.sub(r"^[ \t]*3[ \t]+(?=\\observed\s)", "", (out / f"{name}.log").read_text(), flags=re.MULTILINE)
+        observed = projected_codes(log, "observed", 9)
+        expected = set()
+        for mode, q, d, distance, _ in rows:
+            if mode != scope:
+                continue
+            for word in sorted(samples(q, d)):
+                expected.add(q + d + word)
+                if distance != "unreachable":
+                    kind = "steady" if q == d else "old" if word == q else "new" if word == d else "mixed"
+                    labels.append((scope, q, d, word, kind))
+        require(observed == expected, f"Incomplete two-stage USB projection for {scope}")
+    with (out / "samples.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["scope", "link_q", "link_d", "status2", "sample"])
+        writer.writerows(labels)
+
+
+# Yosys emits an initial register column before pre-edge observations.
+# A dot repeats the previous sample, including across the first edge.
+def timeline(signal):
+    data = iter(signal.get("data", ()))
+    values = []
+    for i, marker in enumerate(signal["wave"]):
+        if marker == "=":
+            value = int(next(data), 2)
+        elif marker == "." and i:
+            value = values[-1]
+        elif marker == "4" and not i:
+            if "data" in signal:
+                require(next(data) == "", "Missing initial WaveJSON placeholder")
+            value = None
+        else:
+            require(marker in ("0", "1"), f"Unexpected WaveJSON marker {marker}")
+            value = int(marker)
+        values.append(value)
+    return values[1:]
+
+
+def check_capture(tag, signals):
     # List the steps where each signal is one. All remaining samples are zero.
     high: dict[str, range | tuple[int, ...]]
     if tag == "coincident":
@@ -274,6 +337,7 @@ def generate(out):
     (out / "status.csv").unlink(missing_ok=True)
     (out / "capture.csv").unlink(missing_ok=True)
     (out / "edges.csv").unlink(missing_ok=True)
+    (out / "samples.csv").unlink(missing_ok=True)
     # One elaboration for the ingress proof and the dependent link checks.
     files = FILELIST.read_text().splitlines()
     for line in (usb_idle.HERE / "sources.sha256").read_text().splitlines():

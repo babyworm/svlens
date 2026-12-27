@@ -109,6 +109,38 @@ model requires at least nine. Under J only 000, 001 and 010 appear
 in the reset component. Both directions between 001 and 010 change
 two bits. No simultaneous bit-arrival assumption enters this count.
 
+## Mixed samples at the two-stage output
+
+[Mixed-sample labels](samples.csv) cover one coincident source and
+destination edge followed by two destination edges with stable data.
+The [miter](samples.sv) lets each lane of the first stage take its old
+or new value independently. The second stage reads the previous first
+stage. The status inventory verifies the two Q-to-D aliases and field
+mapping against the RTL before this experiment.
+
+Yosys enumerates the joint old, new and second-stage words after two
+destination edges. The runner checks all 80 free and 64 J tuples against
+the per-bit choices, including starts outside the reset component. The
+CSV retains only starts in the projected reset component.
+
+| Scope | Distinct tuples | Output differs from both endpoints |
+| --- | ---: | ---: |
+| Free | 68 | 30 |
+| J detector | 17 | 4 |
+
+The four J cases are 001 to 010 or the reverse, each sampled as 000
+or 011. The first code reports disconnected. The second reports active,
+which cannot be a sender state in the projected J reset component.
+No single-bit change admits a third word. In all cases the second
+stage reports the new code after the third destination edge.
+
+The WaveJSON and VCD traces start with both stages at 001. For a
+001 to 010 transition, `mixed_zero` and `mixed_active` show the two
+mixed samples and `intact` shows a clean 010 sample. Step 2 observes
+the first stage, step 3 the second and step 4 recovery. This experiment
+models a local coincidence with freely chosen lane delays. Counts do
+not measure probabilities, analog behavior or full-chip reachability.
+
 ## Replay
 
 Prepare the [pinned Earlgrey filelist](../README.md) at OpenTitan
@@ -121,7 +153,11 @@ python3 -B -m unittest discover -s bench/opentitan/hold_usb_link
 ```
 
 Run `yosys -s edges_free.ys` and `yosys -s edges_j.ys` in the output
-directory to replay the projections. The output includes `usb_link.csv`, the prerequisite proofs under
+directory to replay the projections. Run `yosys -s samples.ys` for the
+witnesses and `yosys -s samples_free.ys`, `yosys -s samples_j.ys`
+for the sample sets.
+
+The output includes `usb_link.csv`, the prerequisite proofs under
 `ingress/`, the extracted circuit, and twelve local SAT proofs. Replay
 `yosys -s prove.ys` in the output directory. The `power` and `disconnect`
 WaveJSON traces start from the checked reset values. The `write`,

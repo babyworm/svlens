@@ -37,6 +37,11 @@ class UsbLinkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(usb_link.edge_rows("free", free - {"111000"}))
 
+    def test_mixed_samples_do_not_change_steady_bits(self):
+        self.assertEqual(usb_link.samples("001", "010"), {"000", "001", "010", "011"})
+        self.assertEqual(usb_link.samples("101", "100"), {"100", "101"})
+        self.assertEqual(usb_link.samples("011", "011"), {"011"})
+
     @unittest.skipUnless(shutil.which("yosys") and usb_link.FILELIST.exists(), "requires Earlgrey and Yosys/Slang")
     def test_earlgrey(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +70,17 @@ class UsbLinkTest(unittest.TestCase):
                 self.assertEqual({int(r["link_d"], 2) for r in group}, reachable)
                 self.assertTrue(any(r["link_q"] == "001" and r["link_d"] == "010"
                                     and r["changing_bits"] == "2" for r in group))
+
+            self.assertEqual((out / "samples.csv").read_bytes(), (usb_link.HERE / "samples.csv").read_bytes())
+            with (out / "samples.csv").open() as f:
+                rows = [r for r in csv.DictReader(f) if r["scope"] == "j"]
+            mixed = {(r["link_q"], r["link_d"], r["status2"]) for r in rows if r["sample"] == "mixed"}
+            self.assertEqual(mixed, {(q, d, x) for q, d in (("001", "010"), ("010", "001"))
+                                     for x in ("000", "011")})
+            for tag in ("mixed_zero", "mixed_active", "intact"):
+                vcd = (out / f"{tag}.vcd").read_text()
+                for name in ("status1_q", "status2_q", "take_new", "pair_q"):
+                    self.assertIn(name, vcd)
 
             def witness(name):
                 data = json.loads((out / (name + ".json")).read_bytes())

@@ -18,6 +18,13 @@ SGDC = """current_design top
 clock -name top.clk_a -domain D -period 10
 clock -name aclk -domain D -period 10
 """
+PORT_RTL = """module top(input logic clk_a, aclk, d, output logic q);
+ logic t;
+ always_ff @(posedge aclk) t <= d;
+ assign q = t;
+endmodule"""
+PORT_CLOCKS = SGDC.replace('aclk -domain D', 'aclk -domain R')
+PORT_IO = 'input -name d -clock clk_a; output -name q -clock clk_a'
 
 
 class ClockConstraints(unittest.TestCase):
@@ -1928,6 +1935,89 @@ endmodule"""
                 ports = {p['port']: p['domains'] for p in out['structural']['ports']}
                 self.assertEqual(ports['top.d'], ['aclk', 'clk_a'])
                 self.assertEqual(ports['top.q'], ['aclk', 'clk_a'])
+
+    def test_sgdc_port_clocks_check_both_directions_without_internal_crossings(self):
+        for combined in (True, False):
+            result = self.run_case(PORT_RTL, PORT_CLOCKS + PORT_IO, sgdc=True, combined=combined)
+            self.assertEqual([(c['rule'], c['source'], c['dest'], c['source_domain'], c['dest_domain'])
+                              for c in sorted(result['crossings'], key=lambda c: c['rule'])
+                              if c['category'] == 'VIOLATION'], [
+                                  ('Port_output', 'top.t', 'top.q', 'aclk', 'clk_a'),
+                                  ('Port_unsync', 'top.d', 'top.t', 'clk_a', 'aclk')])
+            self.assertFalse([c for c in result['crossings'] if c['rule'].startswith('Setup_')])
+            ports = {p['port']: p['domains'] for p in result['structural']['ports']}
+            self.assertEqual(ports['top.d'], ['aclk'])
+            self.assertEqual(ports['top.q'], ['aclk'])
+        for text in (PORT_CLOCKS, SGDC + PORT_IO, PORT_CLOCKS + PORT_IO.replace('clk_a', 'aclk')):
+            self.assertEqual(self.run_case(PORT_RTL, text, sgdc=True)['crossings'], [])
+        self.assertEqual(self.run_case(PORT_RTL, PORT_CLOCKS + PORT_IO, extended=False, sgdc=True)['crossings'], [])
+
+    def test_sgdc_port_clocks_require_real_input_and_output_paths(self):
+        for command in ('input -name gone -clock clk_a', 'output -name d -clock aclk',
+                        'input -name q -clock aclk', 'input -name d -clock unknown',
+                        'output -name q -clock D', 'output -name t -clock aclk'):
+            with self.subTest(command=command):
+                result = self.run_case(TWO, PORT_CLOCKS + command, sgdc=True)
+                self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
+                issue, = [c for c in result['crossings'] if c['rule'].startswith('Setup_')]
+                self.assertEqual((issue['rule'], issue['source'], issue['dest']), ('Setup_port', 'SGDC', '4'))
+                self.assertIn(command.split()[2], issue['rationale'])
+        for command in ('input -name d', 'output -name q -clock *', 'input -name {d} -clock aclk',
+                        'input -name d[0] -clock aclk', 'input -name d -name clk_a',
+                        PORT_IO + '; input -name top.d -clock aclk', 'output -name q -clock aclk -sync'):
+            with self.subTest(command=command):
+                self.run_case(TWO, PORT_CLOCKS + command, sgdc=True, invalid=True)
+
+    def test_sgdc_port_clock_uses_the_isolated_input_chain(self):
+        rtl = PORT_RTL.replace('assign q = t;', 'always_ff @(posedge aclk) q <= t;')
+        clocks = PORT_CLOCKS + 'input -name top.d -clock top.clk_a; output -name q -clock aclk'
+        out = self.run_case(rtl, clocks, sgdc=True)
+        stage, = [c for c in out['crossings'] if c['rule'] == 'Port_sync']
+        self.assertEqual((stage['source_domain'], stage['dest_domain']), ('clk_a', 'aclk'))
+        self.assertFalse([c for c in out['crossings'] if c['category'] != 'INFO'])
+        for design in (rtl.replace('output logic q', 'output logic q, tap').replace(
+                'endmodule', 'assign tap = t; endmodule'), PORT_RTL.replace('t <= d;', 'if (d) t <= ~t;')):
+            out = self.run_case(design, clocks, sgdc=True)
+            self.assertEqual([(c['source'], c['dest']) for c in out['crossings'] if c['rule'] == 'Port_unsync'],
+                             [('top.d', 'top.t')])
+
+    def test_sgdc_port_clocks_respect_related_periods_and_explicit_tag_pairs(self):
+        skew = SGDC.replace('aclk -domain D -period 10', 'aclk -domain D -period 15')
+        out = self.run_case(PORT_RTL, skew + PORT_IO, sgdc=True)
+        self.assertCountEqual([(c['rule'], c['category']) for c in out['crossings']],
+                              [('Port_input', 'CAUTION'), ('Port_output', 'CAUTION')])
+        tags = SGDC.replace('clk_a ', 'clk_a -tag A ').replace('aclk ', 'aclk -tag B ')
+        out = self.run_case(PORT_RTL, tags + 'sg_clock_group -group1 A -group2 B\n' + PORT_IO, sgdc=True)
+        self.assertCountEqual([(c['source_domain'], c['dest_domain']) for c in out['crossings']
+                               if c['category'] == 'VIOLATION'], [('A', 'B'), ('B', 'A')])
+
+    def test_sgdc_port_clock_exception_checks_every_driver(self):
+        rtl = PORT_RTL.replace('aclk, d', 'aclk, clk_c, d').replace('logic t;', 'logic t, s;')
+        rtl = rtl.replace('assign q = t;', 'always_ff @(posedge clk_c) s <= d; assign q = s ^ t;')
+        clocks = SGDC.replace('clk_a ', 'clk_a -tag A ').replace('aclk ', 'aclk -tag B ')
+        clocks += 'clock -name clk_c -tag C -domain D -period 10\nsg_clock_group -group1 A -group2 B\n'
+        out = self.run_case(rtl, clocks + PORT_IO, sgdc=True)
+        self.assertCountEqual([(c['source'], c['dest']) for c in out['crossings'] if c['category'] == 'VIOLATION'],
+                              [('top.d', 'top.t'), ('top.t', 'top.q')])
+
+    def test_sgdc_port_clocks_reject_inferred_clocks_and_unobserved_ports(self):
+        unused = PORT_RTL.replace('aclk, d', 'aclk, d, unused')
+        text = 'clock -name aclk -period 10\ninput -name d -clock clk_a; input -name unused -clock aclk'
+        out = self.run_case(unused, text, sgdc=True)
+        self.assertCountEqual([(c['rule'], c['dest']) for c in out['crossings']],
+                              [('Setup_port', '2'), ('Setup_port', '2')])
+        self.assertEqual(len({c['id'] for c in out['crossings']}), 2)
+
+    def test_sgdc_port_clocks_leave_shared_and_ff_checks_intact(self):
+        rtl = TWO.replace('logic s;', 'logic s, t; assign q = s ^ t;').replace('q <= s;', 't <= d;')
+        out = self.run_case(rtl, PORT_CLOCKS + PORT_IO, sgdc=True)
+        self.assertCountEqual([c['rule'] for c in out['crossings']],
+                              ['Port_input', 'Port_output', 'Port_unsync', 'Port_unsync'])
+        text = PORT_CLOCKS + 'input -name d -clock aclk; output -name q -clock clk_a'
+        out = self.run_case(TWO, text, sgdc=True)
+        self.assertEqual(self.data(out), [('asynchronous', 'VIOLATION')])
+        self.assertCountEqual([c['rule'] for c in out['crossings'] if c['category'] == 'VIOLATION'],
+                              ['Ac_cdc01', 'Port_unsync', 'Port_output'])
 
     def test_sgdc_related_edges_and_periods_remain_visible(self):
         text = 'clock -name "clk_a" -domain D -period 10 -edge {"0" "5"}\n'

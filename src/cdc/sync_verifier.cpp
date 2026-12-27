@@ -688,6 +688,9 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         row.id = "INFO-PORT-0";
         row.rule = "Port_sync";
         row.source_signal = ff->input_port;
+        if (const auto src = clock_db_->sgdc_port_clocks.find(ff->input_port.substr(0, ff->input_port.find('[')));
+            src != clock_db_->sgdc_port_clocks.end())
+            row.source_domain = src->second;
         row.dest_signal = ff->hier_path;
         row.dest_domain = ff->domain;
         row.relationship = "port_boundary";
@@ -701,6 +704,8 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
     for (size_t i = 0; i < count; ++i) {
         if (boundaries[i].rule == "Port_output") {
             auto& row = boundaries[i];
+            if (row.dest_domain && !clock_db_->isAsynchronous(row.source_domain, row.dest_domain))
+                continue;
             row.id = "VIOLATION-PORT-0";
             row.category = ViolationCategory::Violation;
             row.severity = Severity::High;
@@ -710,6 +715,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             continue;
         // Copy these before appending records to the same vector.
         const auto source = boundaries[i].source_signal;
+        auto* external = boundaries[i].source_domain;
         const auto destinations = boundaries[i].path;
         bool allProtected = !destinations.empty();
         std::string busReceivers;
@@ -742,7 +748,8 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             }
             allProtected = false;
             // An explicit asynchronous pair need not separate a third clock.
-            if (std::ranges::none_of(destinations, [&](const auto& other) {
+            const bool asyncInput = external && clock_db_->isAsynchronous(external, ff->domain);
+            if (!asyncInput && std::ranges::none_of(destinations, [&](const auto& other) {
                     const auto peer = ff_by_path_.find(other);
                     return peer != ff_by_path_.end() && !sameCaptureDomain(ff->domain, peer->second->domain);
                 }))
@@ -779,12 +786,14 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             hit.severity = Severity::High;
             hit.source_signal = source;
             hit.dest_signal = path;
+            hit.source_domain = asyncInput ? external : nullptr;
             hit.dest_domain = ff->domain;
             hit.relationship = "port_boundary";
             if (const auto it = partial.find(ff); it != partial.end() && ff->input_port == source)
                 describeInputSlices(hit, *it->second);
-            hit.rationale = "The same input bits reach independent domains. This receiver lacks a proven "
-                            "synchronizer with an isolated first stage.";
+            hit.rationale = asyncInput ? "The SGDC input launch clock is asynchronous to this receiver."
+                                       : "The same input bits reach independent domains.";
+            hit.rationale += " This receiver lacks a proven synchronizer with an isolated first stage.";
             if (whole && (whole->operation == "^" || whole->operation == "|" || whole->operation == "&")) {
                 hit.path = {path, whole->dest->hier_path};
                 hit.rationale += " The full-width path to " + whole->dest->hier_path + " includes bitwise " +

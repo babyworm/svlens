@@ -362,6 +362,35 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
     return false;
 }
 
+void bindPortClocks(const slang::ast::InstanceSymbol& top, const sv_cdccheck::SdcConstraints& sdc,
+                    sv_cdccheck::ClockDatabase& db, std::vector<sv_cdccheck::SdcDiagnostic>& issues) {
+    using namespace slang::ast;
+    auto lookup = [&](const std::string& name) {
+        const auto* sym = top.body.findPort(name);
+        return sym ? sym->as_if<PortSymbol>() : nullptr;
+    };
+    for (const auto& rule : sdc.port_clocks) {
+        const auto label = std::string(rule.input ? "input '" : "output '") + rule.name + "'";
+        const auto* port = lookup(rule.name);
+        if (!port || port->direction != (rule.input ? ArgumentDirection::In : ArgumentDirection::Out)) {
+            issues.push_back({rule.line, label + " does not match a top port of this direction."});
+            continue;
+        }
+        // A clock declaration can leave a domain in the database even if
+        // its physical target was missing. Require both the port and source.
+        const auto* clock = lookup(rule.clock);
+        auto* domain = db.domainForSignal(rule.clock);
+        if (!clock || clock->direction != ArgumentDirection::In || !clock->getType().isIntegral() ||
+            clock->getType().getBitWidth() != 1 || !domain || !domain->source ||
+            domain->source->declaration != sv_cdccheck::ClockSource::Declaration::Sgdc ||
+            domain->source->origin_signal != rule.clock) {
+            issues.push_back({rule.line, label + " requires a declared top clock input '" + rule.clock + "'."});
+            continue;
+        }
+        db.sgdc_port_clocks.emplace(std::string(top.name) + "." + rule.name, domain);
+    }
+}
+
 // The parser reports every command it reads: as a constraint, a skip count,
 // or a warning. Nothing at all means the file held no command.
 bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
@@ -698,6 +727,14 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     clockAnalyzer.analyze();
     if (inputs.sdc) {
         unresolvedTargets = clockAnalyzer.checkSdcTargets();
+        if (!inputs.sdc->port_clocks.empty()) {
+            if (!opts.extendedChecks)
+                std::cerr << "svlens cdc: warning: SGDC input/output clock checks require --extended-checks\n";
+            else
+                for (const auto* top : compilation.getRoot().topInstances)
+                    if (top && top->name == opts.topModule)
+                        bindPortClocks(*top, *inputs.sdc, clockDb, unresolvedTargets);
+        }
         for (const auto& warning : unresolvedTargets)
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
                       << "\n";
@@ -755,6 +792,17 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // reset domain findings would otherwise flood the report.
     connectivity.analyzeWithRoutes(outputRoutes, &boundaries,
                                    opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb);
+    if (!clockDb.sgdc_port_clocks.empty()) {
+        std::unordered_set<std::string> used;
+        for (const auto& port : result.structural->ports)
+            if (!port.domains.empty())
+                used.insert(port.port);
+        for (const auto& rule : inputs.sdc->port_clocks) {
+            const auto path = opts.topModule + "." + rule.name;
+            if (clockDb.sgdc_port_clocks.contains(path) && !used.contains(path))
+                unresolvedTargets.push_back({rule.line, "No FF domain found at port '" + path + "'."});
+        }
+    }
 
     if (opts.verbose)
         std::cout << "  FF-to-FF edges: " << connectivity.getEdges().size() << "\n";

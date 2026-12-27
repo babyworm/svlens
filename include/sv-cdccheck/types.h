@@ -651,6 +651,8 @@ struct ClockDatabase {
     std::vector<std::unique_ptr<ClockDomain>> domains;
     std::vector<DomainRelationship> relationships;
     std::vector<std::unique_ptr<ResetSignal>> resets;
+    // External launch/capture contracts, separate from the observed FF domains.
+    std::unordered_map<std::string, ClockDomain*> sgdc_port_clocks;
     // Explicit active levels and their unambiguous direct or inverted aliases.
     // A declaration alone is not evidence of reset use or safe release.
     std::vector<SgdcResetSynchronizer> sgdc_reset_synchronizers;

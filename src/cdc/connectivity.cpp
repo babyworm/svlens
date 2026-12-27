@@ -3501,6 +3501,12 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
         // quasi-static), so Port_input stays an extended review hint.
         if (!g_extended->report_output_boundaries || (port.input && !g_extended->summary))
             continue;
+        ClockDomain* external = nullptr;
+        if (clocks && g_extended->summary) {
+            const auto it = clocks->sgdc_port_clocks.find(port.path);
+            if (it != clocks->sgdc_port_clocks.end())
+                external = it->second;
+        }
         std::set<int64_t> cuts;
         for (auto& use : port.uses) {
             cuts.insert(use.bits.lo);
@@ -3519,14 +3525,27 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                 domains.insert(use.ff->domain);
                 endpoints.emplace(use.ff->hier_path, use.ff);
             }
-            if (domains.size() < 2)
+            if (domains.empty())
                 continue;
             // A tag-pair exception can make only two of three clocks
             // asynchronous. Comparing every clock to one reference misses it.
-            if (g_extended->clocks && std::ranges::all_of(domains, [&](const auto* a) {
-                    return std::ranges::all_of(
-                        domains, [&](const auto* b) { return g_extended->clocks->sameCaptureDomain(*a, *b); });
-                }))
+            const auto differs = [&](const auto* a) {
+                return std::ranges::any_of(domains, [&](const auto* b) { return !clocks->sameCaptureDomain(*a, *b); });
+            };
+            const bool mixed = domains.size() > 1 && (!clocks || std::ranges::any_of(domains, differs));
+            // Prefer an asynchronous driver when only some of the internal
+            // clocks are asynchronous to the external clock.
+            FFNode* mismatch = nullptr;
+            if (!mixed && external && data) {
+                for (const auto& [_, ff] : endpoints) {
+                    if (clocks->sameCaptureDomain(*external, *ff->domain))
+                        continue;
+                    mismatch = ff;
+                    if (clocks->isAsynchronous(external, ff->domain))
+                        break;
+                }
+            }
+            if (!mixed && !mismatch)
                 continue;
             if (!g_extended->summary && std::ranges::none_of(endpoints, [&](const auto& endpoint) {
                     return crossing_sources.contains(endpoint.second);
@@ -3539,7 +3558,11 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             r.category = ViolationCategory::Caution;
             r.severity = Severity::Medium;
             r.relationship = "port_boundary";
-            if (reset)
+            if (!mixed)
+                r.rationale = std::string(port.input ? "SGDC input launch clock " : "SGDC output capture clock ") +
+                              external->canonical_name + " differs from the internal sampling domain. " +
+                              (port.input ? "First captures: " : "Last drivers: ");
+            else if (reset)
                 r.rationale = data ? "Input drives reset pins and data in multiple clock domains. Receivers: "
                                    : "Input drives reset pins in multiple clock domains. Receivers: ";
             else
@@ -3551,11 +3574,11 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
                 r.path.push_back(path);
                 r.rationale += path + " (" + ff->domain->canonical_name + ")";
             }
-            auto* first = endpoints.begin()->second;
+            auto* first = mismatch ? mismatch : endpoints.begin()->second;
             r.source_signal = port.input ? key : first->hier_path;
             r.dest_signal = port.input ? first->hier_path : key;
-            r.source_domain = port.input ? nullptr : first->domain;
-            r.dest_domain = port.input ? first->domain : nullptr;
+            r.source_domain = port.input ? external : first->domain;
+            r.dest_domain = port.input ? first->domain : (mixed ? nullptr : external);
             if (reset)
                 r.recommendation = data ? "[Port_input] Review reset release and data synchronization in each domain."
                                         : "[Port_input] Check reset release in each receiving domain.";

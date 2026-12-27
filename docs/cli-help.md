@@ -1070,6 +1070,24 @@ over a shared domain for pairs across the groups. A chain through a
 third clock cannot override that exception. Each side accepts one
 tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
 
+With `--extended-checks`, `input -name d -clock clk_io` assigns an
+external launch clock and `output -name q -clock clk_io` assigns an
+external capture clock. Use one whole top port per command and a scalar
+top input declared with `clock -name`. The physical name can include the
+top prefix, such as `soc_top.clk_io`. Tags, virtual clocks and bit selects
+are outside this subset. The external edge is rising. Missing ports,
+wrong directions, unresolved clocks and ports without a traced FF domain
+produce `Setup_port`. Duplicate declarations cause exit 255.
+
+The check compares the declared clock with first captures and last
+drivers even when the port reaches only one internal domain.
+`Port_input` lists receivers. An asynchronous unprotected receiver
+produces `Port_unsync`, and an isolated chain retains `Port_sync`.
+An asynchronous output produces `Port_output`. Related clocks with
+different waveforms or edges still require review. The observed
+`structural.ports` domains and existing multi-domain checks stay intact.
+These declarations supply no data-hold or reset-release guarantee.
+
 `sync_cell -name bridge_a bridge_b -from_clk clk_a -to_clk clk_b`
 trusts captures inside the named module types for that clock pair. Use
 physical SGDC clock paths, or use `-to_domain` and `-from_domain` for

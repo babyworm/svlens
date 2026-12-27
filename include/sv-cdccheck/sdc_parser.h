@@ -106,6 +106,12 @@ struct SgdcQuasiStaticDef {
     size_t line;
 };
 
+struct SgdcPortClockDef {
+    std::string name, clock; // top-level port names
+    bool input;
+    size_t line;
+};
+
 struct SgdcPath {
     std::string from;
     std::string to;
@@ -140,6 +146,7 @@ struct SdcConstraints {
     std::vector<SgdcSyncCell> sync_cells;
     std::vector<SgdcCaseAnalysisDef> sgdc_case_analysis;
     std::vector<SgdcQuasiStaticDef> quasi_statics;
+    std::vector<SgdcPortClockDef> port_clocks;
     std::vector<SgdcPath> paths;
 };
 

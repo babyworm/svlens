@@ -178,7 +178,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
     std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
     std::vector<SdcClockDef> syncClocks;
-    std::unordered_set<std::string> resetOutputs;
+    std::unordered_set<std::string> resetOutputs, portNames;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
     };
@@ -195,6 +195,32 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 fail("current_design must match --top " + top);
                 break;
             }
+            continue;
+        }
+        if (words[0] == "input" || words[0] == "output") {
+            SgdcPortClockDef port{{}, {}, words[0] == "input", line};
+            if (words.size() == 5) {
+                for (size_t i = 1; i < 5; i += 2) {
+                    auto value = unquote(words[i + 1]);
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal) || value.find_first_of(".[") != std::string::npos)
+                        break;
+                    if (words[i] == "-name" && port.name.empty())
+                        port.name = value;
+                    else if (words[i] == "-clock" && port.clock.empty())
+                        port.clock = value;
+                }
+            }
+            if (port.name.empty() || port.clock.empty()) {
+                fail("expected " + words[0] + " -name <top port> -clock <top clock input>");
+                break;
+            }
+            if (!portNames.insert(port.name).second) {
+                fail("duplicate port clock for " + port.name);
+                break;
+            }
+            result.port_clocks.push_back(std::move(port));
             continue;
         }
         if (words[0] == "sg_clock_group") {

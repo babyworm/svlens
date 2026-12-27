@@ -1,0 +1,139 @@
+"""Extract the DM control and response FIFO registers feeding the reset manager."""
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(HERE.parents[2]))
+
+from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
+
+DM = "u_dm_top.i_dm_csrs."
+FIFO = DM + "i_fifo.gen_normal_fifo."
+SYNC = "u_rstmgr_aon.u_sync.u_sync_"
+
+
+def extract(top):
+    drivers = index(top)
+
+    def bits(name):
+        return top["netnames"][name]["bits"]
+
+    def root(bit):
+        seen = set()
+        while drivers.get(bit) and drivers[bit][1]["type"] == "$buf":
+            if bit in seen:
+                raise ValueError("Cyclic buffer path")
+            seen.add(bit)
+            _, cell, lane = drivers[bit]
+            bit = cell["connections"]["A"][lane]
+        return bit
+
+    inputs = {
+        "state": [],
+        "valid": bits(DM + "dmi_req_valid_i"),
+        "request": bits(DM + "dmi_req_i"),
+        "response_ready": bits(DM + "dmi_resp_ready_i"),
+        "resume_ack": bits(DM + "resumeack_i"),
+    }
+    outputs = {
+        "d": [],
+        "ad": [],
+        "ready": bits(DM + "dmi_req_ready_o"),
+        "sampled": bits(SYNC + "1.d_i"),
+    }
+    rows = []
+    for name, width, initial in (
+        (DM + "dmcontrol_q", 32, "0"),
+        (FIFO + "fifo_wptr", 2, "0"),
+        (FIFO + "fifo_rptr", 2, "0"),
+        (FIFO + "under_rst", 1, "1"),
+    ):
+        q = bits(name)
+        if len(q) != width:
+            raise ValueError(f"Unexpected width for {name}")
+        rows.append((TOP + "." + name, len(inputs["state"]), width, initial * width))
+        for bit in q:
+            _, cell, lane = drivers[bit]
+            ports = cell["connections"]
+            if not (
+                cell["type"] == "$aldff"
+                and ports["Q"][lane] == bit
+                and ports["AD"][lane] == initial
+                and not int(cell["parameters"]["ALOAD_POLARITY"], 2)
+                and int(cell["parameters"]["CLK_POLARITY"], 2)
+                and root(ports["ALOAD"][0]) == root(bits(DM + "rst_ni")[0])
+                and root(ports["CLK"][0]) == root(bits(DM + "clk_i")[0])
+            ):
+                raise ValueError(f"Unexpected load or clock at {name}")
+            inputs["state"].append(bit)
+            outputs["d"].append(ports["D"][lane])
+            outputs["ad"].append(ports["AD"][lane])
+
+    # The reported crossing uses just bit 1 of the packed control word.
+    previous = inputs["state"][1]
+    for name in (DM + "ndmreset_o", "u_dm_top.ndmreset_o", SYNC + "1.d_i"):
+        if root(bits(name)[0]) != previous:
+            raise ValueError(f"Unexpected ndmreset alias {name}")
+    for stage in ("1", "2"):
+        q = bits(SYNC + stage + ".q_o")[0]
+        _, cell, lane = drivers[q]
+        if cell["type"] != "$aldff" or root(cell["connections"]["D"][lane]) != previous:
+            raise ValueError(f"Unexpected synchronizer input at stage {stage}")
+        previous = q
+
+    cut = [bit for group in inputs.values() for bit in group]
+    if len(set(cut)) != len(cut) or not all(isinstance(bit, int) for bit in cut):
+        raise ValueError("Aliased input in DM cone")
+    cells, other = cone(drivers, set(cut), [b for group in outputs.values() for b in group], None)
+    if other:
+        raise ValueError("Missing state in DM cone")
+    return module(cells, inputs, outputs), rows
+
+
+def run(out, net=None):
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("banks.csv", "write2.vcd", "write3.vcd"):
+        (out / name).unlink(missing_ok=True)
+    files = FILELIST.read_text().splitlines()
+    for line in (HERE / "sources.sha256").read_text().splitlines():
+        digest, name = line.split()
+        path = HERE.parent / name
+        if str(path) not in files or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Missing or changed pinned RTL: {name}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        if net is None:
+            work = Path(tmp)
+            (work / "earlgrey.f").write_text(FILELIST.read_text())
+            yosys(
+                work,
+                "elab",
+                f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
+                "flatten\nwrite_json -noscopeinfo net.json\n",
+            )
+            net = work / "net.json"
+        dut, rows = extract(json.loads(net.read_bytes())["modules"][TOP])
+    (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
+    (out / "dm.sv").write_bytes((HERE / "dm.sv").read_bytes())
+    for name in ("prove", "history"):
+        yosys(out, name, (HERE / f"{name}.ys").read_text())
+    if not all((out / f"write{v}.vcd").is_file() for v in (2, 3)):
+        raise ValueError("Missing DMI witness")
+    with (out / "banks.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("bank", "lsb", "width", "initial"))
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--net", type=Path, help="Trusted, flattened Slang JSON for the pinned top")
+    args = cli.parse_args()
+    run(args.output, args.net)

@@ -1,0 +1,31 @@
+// Address and opcode positions come from dm::dmi_req_t.
+module step_check(
+    input [31:0] control,
+    input [4:0] fifo,
+    input [40:0] request,
+    input valid, response_ready, resume_ack,
+    output sampled, accepted_write,
+    output [31:0] next_control
+);
+    wire ready;
+    wire [36:0] d;
+    bank dut(.state({fifo, control}), .valid, .request, .response_ready,
+             .resume_ack, .ready, .sampled, .d, .ad());
+    assign next_control = d[31:0];
+    assign accepted_write = valid && ready && request[40:32] == {7'h10, 2'd2};
+endmodule
+
+// One step per DM clock edge. The witness starts at the DMI interface.
+module history(
+    input step, rst_n, valid,
+    input [31:0] data,
+    output ready, sampled,
+    output [31:0] control
+);
+    reg [36:0] state;
+    wire [36:0] d, ad;
+    bank dut(.state, .valid, .request({7'h10, 2'd2, data}), .response_ready(1'b1),
+             .resume_ack(1'b0), .ready, .sampled, .d, .ad);
+    always @(posedge step) state <= rst_n ? d : ad;
+    assign control = state[31:0];
+endmodule

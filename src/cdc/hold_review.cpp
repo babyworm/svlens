@@ -109,7 +109,8 @@ ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const
                 const auto [known, added] = declared[{pin.symbol, pin.bit}].try_emplace(resolved.bits.size(), level);
                 if (!added && known->second != level)
                     known->second = std::nullopt;
-            } else if (internalResets && !BitGraph::isConstant(x)) {
+            }
+            if (internalResets && !BitGraph::isConstant(x)) {
                 internalResets->push_back({x, high, synchronous, path});
             }
         }
@@ -390,7 +391,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 } else {
                     answer = searchHold(model, query, logic.inputs);
                 }
-                if ((!logic.scalar_levels.empty() || !query.case_assumptions.empty()) &&
+                if ((!logic.scalar_levels.empty() || !query.case_assumptions.empty() ||
+                     !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
                     if (auto check = sourceInvariant(model, query, logic.inputs))
                         answer = HoldResult{.check = std::move(*check)};
@@ -459,7 +461,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         if (status != HoldCheck::Status::Unproven)
             for (const auto& name : logic.model_case_names)
                 result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
-        if (result.check.source_invariant) {
+        if (result.check.source_invariant || result.check.reset_invariant) {
             // A stable source cannot establish a synchronizer or remove a structural warning.
             row.hold_check = std::move(result.check);
             continue;

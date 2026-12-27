@@ -620,6 +620,14 @@ has the path of that port: `top.bus.tx.valid`.
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
+  * `reset_invariant: true` -- the sender starts at its declared asynchronous
+    reset value and retains it on every source edge under the reported
+    conditions. A control FF can supply a constant only after the checker
+    establishes its reset value and proves it cannot change. This result
+    requires an assertion before the interval and the stated mode from
+    release onward. A write before entering an idle mode can invalidate
+    the conclusion. The original structural finding remains. Receiver
+    synchronization, reset release and mode transitions need separate checks.
   * `initial_state_reachability` -- present only for `conditional`. Four
     string arrays describe the [startup sequence](#initial-state-reachability).
     `power_up` and `release_state` list register bits as `name=value` before

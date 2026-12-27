@@ -1726,6 +1726,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
+            if (hold.reset_invariant)
+                out << ", \"reset_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
             list("assumptions", hold.assumptions);

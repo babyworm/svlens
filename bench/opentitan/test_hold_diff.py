@@ -25,8 +25,10 @@ def crossing(source, status, **extra):
 class HoldDiff(unittest.TestCase):
     def test_source_invariant_keeps_the_path_and_is_not_a_mux_proof(self):
         row = crossing("held", "proven")
-        row["hold_check"]["source_invariant"] = True
-        self.assertEqual(index([row])[("held", "out")][0], "source_invariant")
+        for proof in ("source_invariant", "reset_invariant"):
+            with self.subTest(proof=proof):
+                row["hold_check"] = {"status": "proven", proof: True}
+                self.assertEqual(index([row])[("held", "out")][0], proof)
 
     def test_keep_absent_and_new_endpoints_separate(self):
         first = [

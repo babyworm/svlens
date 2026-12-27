@@ -1518,6 +1518,50 @@ endmodule
                 if not freeze:
                     self.assertIn("cannot be modelled", check["reason"])
 
+    def test_reset_invariant_preserves_software_mask_and_live_event(self):
+        design = """
+module transfer(input logic a, b, rst_n, other_n, we, d, event_i, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic data_a, mask;
+    logic mem [65536];
+    always_ff @(posedge a or negedge CONTROL)
+        if (!CONTROL) mask <= INIT;
+        else if (we) mask <= d;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else data_a <= mask & event_i;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        reset = "reset -name rst_n -value 0 -async\n"
+        locked = "set_case_analysis -name we -value 0\n"
+        for mode, control, init, stable in (
+            (reset + locked, "rst_n", 0, True),
+            (reset, "rst_n", 0, False),
+            (locked, "rst_n", 0, False),
+            (reset + locked, "other_n", 0, False),
+            (reset + locked, "rst_n", 1, False),
+            (reset.replace("-async", "-sync") + locked, "rst_n", 0, False),
+            (reset.replace("value 0", "value 1") + locked, "rst_n", 0, False),
+            (reset + "quasi_static -name mask\n", "rst_n", 0, False),
+        ):
+            with self.subTest(mode=mode, control=control, init=init), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("CONTROL", control).replace("INIT", str(init)))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), stable, row)
+                self.assertEqual(row["category"], "VIOLATION")
+                self.assertNotIn("source_invariant", check)
+                if stable:
+                    self.assertEqual(check["status"], "proven")
+                    self.assertIn("transfer.rst_n", " ".join(check["assumptions"]))
+                    self.assertIn("transfer.we", " ".join(check["assumptions"]))
+                    self.assertIn("mask", check["reason"])
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

@@ -151,6 +151,87 @@ public:
         return check;
     }
 
+    std::optional<HoldCheck> resetInvariant() {
+        if (query_.payload.empty() || query_.declared_resets.empty())
+            return {};
+        const Bit first = query_.payload.front();
+        if (!isRegister(first))
+            return {};
+        const auto& controls = model_.clocking(first).controls;
+        if (controls.size() != 1 || BitGraph::isConstant(controls[0]))
+            return {};
+        const Bit reset = controls[0];
+        if (contains(query_.payload, reset & ~Bit(1)) || contains(query_.capture, reset & ~Bit(1)))
+            return {};
+        const HoldQuery::DeclaredReset* declaration = nullptr;
+        for (const auto& r : query_.declared_resets) {
+            if ((r.bit >> 1) != (reset >> 1))
+                continue;
+            if (r.synchronous || (r.bit ^ Bit(!r.active_high)) != reset)
+                return {};
+            declaration = &r;
+        }
+        if (!declaration)
+            return {};
+
+        // Only the exact asynchronous control can establish the base case.
+        // Leave clocks, hardware updates, and all unrelated state free.
+        const Held asserted{{reset >> 1, !(reset & 1)}}, running{{reset >> 1, bool(reset & 1)}};
+        auto initial = [&](Bit bit) -> std::optional<bool> {
+            const auto& clock = model_.clocking(bit);
+            if (clock.problem || clock.controls.size() != 1 || clock.controls[0] != reset)
+                return {};
+            return constantOf(model_.ungated(bit), asserted, {});
+        };
+        std::unordered_map<Bit, bool> known;
+        std::vector<std::string> guards;
+        for (const Bit bit : query_.payload) {
+            if (!isRegister(bit))
+                return {};
+            const auto start = initial(bit);
+            if (!start)
+                return {};
+            const Bit d = model_.ungated(bit);
+            known.emplace(bit, *start);
+            const auto value = constantOf(d, running, known);
+            if (value == start)
+                continue;
+            if (value)
+                return {};
+
+            // A masked interrupt can depend on a live event. Prove a
+            // control stays at its reset value before using it in the data cone.
+            Word candidates;
+            for (const auto& [node, unused] : place_) {
+                const Bit leaf = node << 1;
+                if (isRegister(leaf) && !known.contains(leaf) && !contains(query_.capture, leaf))
+                    candidates.push_back(leaf);
+            }
+            std::ranges::sort(candidates);
+            for (const Bit leaf : candidates) {
+                const auto v = initial(leaf);
+                if (!v || constantOf(model_.ungated(leaf), running, {{leaf, *v}}) != v)
+                    continue;
+                known.emplace(leaf, *v);
+                addName(guards, nameOf(leaf));
+            }
+            if (constantOf(d, running, known) != start)
+                return {};
+        }
+        HoldCheck check;
+        check.status = HoldCheck::Status::Proven;
+        check.reset_invariant = true;
+        check.reason = nameOf(query_.payload) + " retains its reset value at every source edge after release.";
+        if (!guards.empty())
+            check.reason += " Reset-stable controls include " + list(guards, 4) + ".";
+        if (query_.capture.empty())
+            check.reason += " The receiver could not be modeled.";
+        check.assumptions.push_back("SGDC asynchronous reset " + declaration->name + " asserts " +
+                                    (declaration->active_high ? "high" : "low") +
+                                    " before the interval and stays inactive throughout it.");
+        return check;
+    }
+
     // Rebuild the register, clock and reset assumptions on a retry. All
     // attempts draw on the same work budget.
     static HoldResult check(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
@@ -5585,7 +5666,10 @@ HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& input
 
 std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
     try {
-        return Search(model, query, inputs).sourceInvariant();
+        Search probe(model, query, inputs);
+        if (auto retained = probe.sourceInvariant())
+            return retained;
+        return probe.resetInvariant();
     } catch (const GiveUp&) {
         return {};
     }

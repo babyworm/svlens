@@ -54,6 +54,8 @@ def hold_result(c):
     if not (check := c.get("hold_check")):
         return "no_check"
     status = check.get("status")
+    if status == "proven" and check.get("reset_invariant"):
+        return "reset_invariant"
     if status == "proven" and check.get("source_invariant"):
         return "source_invariant"
     if status == "proven" and c.get("sync_type") == "mux_sync":
@@ -521,6 +523,9 @@ def generate_report(evals: list) -> str:
               "Each row counts crossings with a hold check. A stable payload requires a proven mux transfer.",
               "A ruled-out bit path needs no transfer. Unproven checks leave stability open."]
     columns = [("stable", "Stable payload"), ("no_path", "No bit path"), ("violated", "Violated")]
+    if any((ev["cdc"]["payload_hold"] or {}).get("reset_invariant") for ev in evals):
+        lines.append("A reset invariant holds only from the specified reset sequence under the listed conditions.")
+        columns.append(("reset_invariant", "Holds reset value"))
     if any((ev["cdc"]["payload_hold"] or {}).get("source_invariant") for ev in evals):
         lines.append("An invariant source retains any starting value within the specified operating mode.")
         columns.append(("source_invariant", "Invariant source"))

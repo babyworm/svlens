@@ -2177,7 +2177,11 @@ private:
 
         // Partition active nodes into payload-tainted (bit 0) and masking sibling (bit 1)
         // sub-cones so bounded BDD passes focus on guards shared between them.
-        effort_.spend(nodes.size());
+        // When the entire cone cannot fit twice, spend the remaining work on
+        // possible reads and a short guard prefix. Unexpanded inputs stay unknown.
+        constexpr uint8_t GuardPrefix = 4;
+        const bool compact = nodes.size() > effort_.left;
+        std::vector<uint8_t> depth(compact ? nodes.size() : 0);
         std::vector<uint8_t> role(nodes.size(), 0);
         for (const Bit outBit : cone.outputs)
             if (!values[outBit >> 1].reads.impossible())
@@ -2186,10 +2190,20 @@ private:
             const uint8_t r = role[i];
             if (!r)
                 continue;
+            effort_.spend(1);
+            if (compact && (r & 1))
+                depth[i] = GuardPrefix;
             const auto& n = nodes[i];
             if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
                 continue;
-            const auto prop = [&](Bit op, uint8_t bits) { role[op >> 1] |= bits; };
+            const auto prop = [&](Bit op, uint8_t bits) {
+                if (compact) {
+                    if (!depth[i])
+                        return;
+                    depth[op >> 1] = std::max(depth[op >> 1], uint8_t(depth[i] - 1));
+                }
+                role[op >> 1] |= bits;
+            };
             if (r & 2) {
                 prop(n.a, 2);
                 prop(n.b, 2);
@@ -2267,8 +2281,12 @@ private:
                     return f;
                 };
                 for (size_t i = 0; i < nodes.size(); ++i) {
-                    if (!role[i] || isVar[i])
+                    if (isVar[i])
                         continue;
+                    if (!role[i]) {
+                        exact[i].reads = values[i].reads.impossible() ? False : True;
+                        continue;
+                    }
                     const auto& n = nodes[i];
                     if (n.kind == BitGraph::Kind::Constant) {
                         exact[i] = {True, False, False};
@@ -2391,7 +2409,7 @@ private:
             }
             for (size_t i = nodes.size(); i-- > 0;) {
                 const uint8_t p = bpol[i];
-                if (!p)
+                if (!p || !role[i])
                     continue;
                 const auto& n = nodes[i];
                 if (n.kind == BitGraph::Kind::And) {
@@ -2422,8 +2440,22 @@ private:
                 if (!det[i] && bpol[i] == 3) {
                     cutVars.push_back(uint32_t(i));
                     det[i] = 1;
-                    if (cutVars.size() >= MaxExactGuards)
-                        break;
+                }
+            }
+            // Prefer shared local decodes to unrelated control bits when the cut overflows.
+            if (cutVars.size() > MaxExactGuards) {
+                std::stable_partition(cutVars.begin(), cutVars.end(),
+                                      [&](uint32_t i) { return !BitGraph::isLeaf(nodes[i]); });
+                cutVars.resize(MaxExactGuards);
+            }
+            // A mux selector can settle a reconvergent read even if it only
+            // appears as a selector and carries no explicit blocker polarity.
+            for (const auto slot : cone.candidates) {
+                if (cutVars.size() >= MaxExactGuards)
+                    break;
+                if (localOnly[slot] && values[slot].one.high && role[slot] && !det[slot]) {
+                    cutVars.push_back(slot);
+                    det[slot] = 1;
                 }
             }
             if (runExactBdd(cutVars, false))

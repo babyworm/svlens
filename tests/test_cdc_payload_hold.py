@@ -1736,6 +1736,62 @@ endmodule
                 row, = (r for r in rows if r["source"] == "transfer.timer_q" and r["dest"] == "transfer.rd_cnt_q")
                 self.assertEqual(row.get("hold_check", {}).get("status") == "proven", blocked, row)
 
+    def test_wide_local_decode_survives_unrelated_guards(self):
+        # The 32 local flags outnumber the exact guard slots. The wider
+        # comparator also exceeds the budget for a second full traversal.
+        design = """
+module transfer(input logic a, b, d, arb, hw, sw,
+                input logic [WIDTH:0] x, y, output logic data_b);
+    logic data_a, arb_q, hw_q, sw_q;
+    logic [31:0] flags;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge b) flags <= x[31:0];
+    always_ff @(posedge OP_CLK) begin
+        arb_q <= arb; hw_q <= hw; sw_q <= sw;
+    end
+    wire op = arb_q ? (hw_q ^ (^flags)) : sw_q;
+    wire rd = ((&flags) | (~|flags)) & !op;
+    wire prog = op || OVERLAP;
+    wire rsp = data_a & prog;
+    always_ff @(posedge b) data_b <= rd & ((x < y) | rsp);
+endmodule
+"""
+        self.check_wide_decode(design)
+
+    def test_wide_mux_selector_preserves_branch_correlation(self):
+        # Both arms can read data_a. Only a settled selector aligns the two muxes.
+        design = """
+module transfer(input logic a, b, d, arb, hw, sw, st,
+                input logic [WIDTH:0] x, y, output logic data_b);
+    logic data_a, arb_q, hw_q, sw_q, st_q;
+    logic [31:0] flags;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge b) flags <= x[31:0];
+    always_ff @(posedge OP_CLK) st_q <= st;
+    always_ff @(posedge b) begin
+        arb_q <= arb; hw_q <= hw; sw_q <= sw;
+    end
+    wire op = arb_q ? (hw_q ^ (^flags)) : sw_q;
+    wire done = st_q ? (data_a & op) : (data_a & !op);
+    wire err = st_q ? !op : (op || OVERLAP);
+    always_ff @(posedge b) data_b <= (err & done) | (x < y);
+endmodule
+"""
+        self.check_wide_decode(design)
+
+    def check_wide_decode(self, design):
+        for width in (4096, 8192):
+            for clk, overlap, blocked in (("b", 0, True), ("b", 1, False), ("a", 0, False)):
+                with self.subTest(width=width, clock=clk, overlap=overlap), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "transfer.sv")
+                    src = design.replace("WIDTH", str(width - 1)).replace("OP_CLK", clk)
+                    path.write_text(src.replace("OVERLAP", f"1'b{overlap}"))
+                    _, (row,) = self.payload("transfer", rtl=[path])
+                    check = row["hold_check"]
+                    self.assertEqual(check["status"] == "proven", blocked, row)
+                    if blocked:
+                        self.assertIn("at this edge", check["reason"])
+
     def test_wide_pinflip_copies_may_arrive_separately(self):
         design = """
 module transfer(input logic clk_a, clk_b, rst_n, d, raw_dp, raw_dn, oe_in,

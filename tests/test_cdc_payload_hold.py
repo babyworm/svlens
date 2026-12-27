@@ -1704,6 +1704,75 @@ endmodule
                         and r["rule"] == "Ac_cdc01"]
                 self.assertEqual(row["hold_check"]["status"], "unproven", row)
 
+    def test_controller_with_inductive_guard(self):
+        # The remote request stays low only if both command sources
+        # are idle. The local state can still visit all five wait states.
+        rtl = """
+module transfer(input logic a, b, ra_n, rb_n, sw, tap, step, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic request, first, second, ack, retry;
+    logic [7:0] remote;
+    logic [2:0] state;
+    logic mem [65536];
+    always_ff @(posedge b or negedge rb_n) begin
+        if (!rb_n) begin remote <= 8'ha8; request <= 0; end
+        else case (remote)
+            8'ha8: if (step) remote <= 8'hbf;
+            8'hbf: if (sw || tap) remote <= 8'h45;
+            8'h45: request <= 1;
+            default: remote <= 8'ha8;
+        endcase
+    end
+    always_ff @(posedge a or negedge ra_n) begin
+        if (!ra_n) begin first <= 0; second <= INIT; state <= 0; ack <= 0; retry <= 0; end
+        else begin
+            retry <= sw || tap;
+            first <= request;
+            second <= first;
+            case (state)
+                0: if (step || retry) state <= 1;
+                1,2,3: if (step) state <= state + 1'b1;
+                4: if (second) state <= 5;
+                   else if (BYPASS) state <= 6;
+                5: if (step) state <= 6;
+                6: if (step) state <= 7;
+                default: state <= 0;
+            endcase
+            ack <= state == 7;
+        end
+    end
+    always_ff @(posedge b) if (sample) mem[addr] <= ack;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nclock -name b -domain B\n"
+        base += "reset -name ra_n -value 0 -async\n"
+        reset = "reset -name rb_n -value 0 -async\n"
+        sw = "set_case_analysis -name sw -value 0\n"
+        tap = "set_case_analysis -name tap -value 0\n"
+        for mode, init, bypass, held in (
+            (reset + sw + tap, "0", "0", True),
+            (sw + tap, "0", "0", False),
+            (reset + sw, "0", "0", False),
+            (reset + tap, "0", "0", False),
+            (reset + sw + tap, "1", "0", False),
+            (reset + sw + tap, "0", "step", False),
+        ):
+            with self.subTest(mode=mode, init=init, bypass=bypass), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(rtl.replace("INIT", init).replace("BYPASS", bypass))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")
+                        and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), held, row)
+                if held:
+                    self.assertIn("5 reachable", check["reason"])
+                    self.assertIn("second", check["reason"])
+                    for name in ("ra_n", "rb_n", "together"):
+                        self.assertIn(name, " ".join(check["assumptions"]))
+                    self.assertEqual(row["category"], "VIOLATION")
+
     def test_settled_sender_needs_two_completed_shared_edges(self):
         design = """
 module transfer(input logic main, csr, other, rst_n, cfg_n, write, data, run, sample,

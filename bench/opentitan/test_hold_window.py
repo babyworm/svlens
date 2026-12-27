@@ -13,6 +13,8 @@ class Window(unittest.TestCase):
         profile = Path(__file__).with_name("cdc_audit") / "top-earlgrey-window.sgdc"
         fixed = {line.split()[2] for line in profile.read_text().splitlines()
                  if line.startswith("set_case_analysis ")}
+        for bit in range(4):
+            self.assertNotIn(f"u_flash_ctrl.u_flash_hw_if.rma_req[0][{bit}]", fixed)
         self.assertFalse(fixed & {
             "u_pwrmgr_aon.low_power_hint", "u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q",
             "u_usbdev.usbdev_impl.sof_valid", "u_usbdev.usbdev_impl.link_reset_o",

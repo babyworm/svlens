@@ -560,6 +560,50 @@ public:
         return {};
     }
 
+    // Search the backward path for a register whose reset level
+    // excludes an edge. Prove that level independently of the path.
+    std::optional<HoldCheck> controllerGuard(const Word& state, unsigned successor, const Held& running,
+                                             std::unordered_map<Bit, bool> prior, Bit reset, Bit& held) {
+        std::set<Bit> reads;
+        for (Bit x : state) {
+            if (constantOf(model_.ungated(x), running, prior))
+                continue;
+            for (auto [node, level] : place_)
+                if (level == UnknownLevel && isRegister(node << 1))
+                    reads.insert(node << 1);
+        }
+        for (Bit x : reads) {
+            if (contains(query_.capture, x) || model_.clocking(x).controls != model_.clocking(state.front()).controls)
+                continue;
+            const auto d = model_.ungated(x);
+            const auto v = constantOf(d, {{reset >> 1, !(reset & 1)}}, {});
+            if (!v)
+                continue;
+            prior.emplace(x, *v);
+            bool blocked = false;
+            for (size_t j = 0; j < state.size(); ++j)
+                if (constantOf(model_.ungated(state[j]), running, prior) == !((successor >> j) & 1u)) {
+                    blocked = true;
+                    break;
+                }
+            prior.erase(x);
+            if (!blocked)
+                continue;
+            Search stage(model_, query_, inputs_);
+            stage.effort_.left = effort_.left;
+            std::erase_if(stage.case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
+            bool clipped = false;
+            // A speculative guard must leave room for rechecking the controller.
+            constexpr size_t MaxGuardBits = 32;
+            held = x ^ Bit(*v);
+            auto proof = stage.jointResetInvariant({}, MaxGuardBits, clipped, nullptr, false, held);
+            effort_.left = stage.effort_.left;
+            if (proof)
+                return proof;
+        }
+        return {};
+    }
+
     // A control word can advance while the sender stays at reset.
     // Track only the controller's encodings. Other inputs are free
     // again on each edge, including state omitted from this projection.
@@ -624,16 +668,36 @@ public:
             if (!valid)
                 continue;
             const unsigned count = 1u << state.size();
-            std::vector<unsigned> reached{start};
-            for (size_t i = 0; valid && i < reached.size(); ++i) {
-                auto known = initial;
+            std::vector<unsigned> reached{start}, predecessor(count);
+            std::optional<HoldCheck> guard;
+            Bit held = BitGraph::False;
+            auto seed = initial;
+            auto valuation = [&](unsigned code) {
+                auto known = seed;
                 for (size_t j = 0; j < state.size(); ++j)
-                    known.emplace(state[j], (reached[i] >> j) & 1u);
+                    known.emplace(state[j], (code >> j) & 1u);
+                return known;
+            };
+            for (size_t i = 0; i < reached.size();) {
+                const unsigned current = reached[i++];
+                const auto known = valuation(current);
                 for (Bit x : query_.payload)
                     if (constantOf(model_.ungated(x), running, known) != known.at(x))
                         valid = false;
-                if (!valid)
-                    break;
+                if (!valid) {
+                    if (guard || current == start)
+                        break;
+                    for (unsigned bad = current; !guard && bad != start; bad = predecessor[bad])
+                        guard = controllerGuard(state, bad, running, valuation(predecessor[bad]), reset, held);
+                    if (!guard)
+                        break;
+                    seed.emplace(held & ~Bit(1), bool(held & 1));
+                    // Revisit every path, including other ways to reach this state.
+                    reached.resize(1);
+                    i = 0;
+                    valid = true;
+                    continue;
+                }
 
                 // Resolve shared digital controls together. Independent
                 // don't-care bits could turn a 3 -> 4 step into a spurious
@@ -675,8 +739,10 @@ public:
                     // The depth bound widens the successor set. Every
                     // encoding consistent with the known bits must pass.
                     for (unsigned code = 0; code < count; ++code)
-                        if ((code & fixed) == value && !contains(reached, code))
+                        if ((code & fixed) == value && !contains(reached, code)) {
+                            predecessor[code] = current;
                             reached.push_back(code);
+                        }
                 };
                 advance(advance, 0);
             }
@@ -691,6 +757,11 @@ public:
             check.assumptions.push_back("SGDC asynchronous reset " + root->name +
                                         " asserts before the interval. The declared mode holds from release. "
                                         "Controller bits sample a common digital input valuation at each edge.");
+            if (guard) {
+                check.reason += " " + bitName(held & ~Bit(1)) + " retains its reset value by separate induction.";
+                check.assumptions.push_back(guard->assumptions.front());
+                check.assumptions.push_back("All listed resets must be asserted together before the first release.");
+            }
             recordCases(check);
             return check;
         }

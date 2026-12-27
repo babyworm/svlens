@@ -32,15 +32,18 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
   This profile leaves 19 open pairs with the extended search.
-* The window profile has 19 reset declarations and 80 case levels.
+* The window profile has 19 reset declarations and 76 case levels.
   The 28 individual CSR write restrictions cover both LC interfaces
   and the reset manager. Require no DMI
   requests from debug reset release and VBUS sense low from USB reset
   release. The debug and Flash reset pins share a net. The window uses
   its reset declaration in place of the earlier inactive case levels.
-  Assert LC and Flash reset together. The synchronized RMA request remains
-  Off under this history.
-* The window derives six internal signals. The
+  Assert the resets used by each proof together. This includes LC and
+  Flash for the RMA acknowledgement. No case level fixes the synchronized
+  RMA request. One separately proven lane excludes the transition out of
+  StWait towards RMA. The [independent RTL proof](../hold_lc_token_idle/README.md)
+  checks the command inputs, two LC state bits and both pipeline stages.
+* The window also derives six internal signals. The
   [CPU dump and wake checks](../hold_crash_idle/README.md) derive
   `CPU_INFO_CTRL.EN` and `low_power_hint` from reset and the lack of
   CSR writes. The [USB ingress proof](../hold_usb_idle/README.md)

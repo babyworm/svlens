@@ -128,9 +128,3 @@ set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[1] -value 0
 set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[2] -value 0
 set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[3] -value 1
 set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[4] -value 1
-
-# Synchronized RMA request stays Off after overlapping LC and Flash resets.
-set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][0] -value 1
-set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][1] -value 0
-set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][2] -value 1
-set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][3] -value 0

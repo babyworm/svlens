@@ -894,14 +894,13 @@ public:
         return {};
     }
 
+    size_t spent() const { return query_.effort - effort_.left; }
+
     // A sticky source flag sampled by two destination stages makes a
     // stronger claim than "the write was disabled on the capture edge".
     // If the second stage is high, the sender was already frozen at
     // the preceding destination edge, even for coincident clock ticks.
     std::optional<HoldCheck> completionInvariant() {
-        if (query_.sync_stages > 2 || query_.payload.size() != 1 || query_.capture.empty() ||
-            query_.declared_resets.empty())
-            return {};
         const Bit sender = query_.payload.front();
         auto plain = [&](Bit x) {
             if (!isRegister(x) || !canTrack(x))
@@ -937,9 +936,11 @@ public:
         };
         std::set<Bit> candidates;
         for (const auto& group : inputs_.groups)
-            for (Bit x : group.leaves)
-                if (local(x))
+            for (Bit x : group.leaves) {
+                effort_.spend(1);
+                if (isRegister(x) && !candidates.contains(x) && local(x))
                     candidates.insert(x);
+            }
         for (Bit second : candidates) {
             const Bit dr = model_.clocking(second).controls.front();
             const auto* receiver = root(dr);
@@ -6896,7 +6897,8 @@ std::optional<HoldCheck> inactiveRequest(BitModel& model, const HoldQuery& query
     }
 }
 
-std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
+std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs,
+                                         HoldCheck* failure) {
     try {
         Search probe(model, query, inputs);
         if (auto retained = probe.sourceInvariant())
@@ -6929,9 +6931,17 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
     } catch (const GiveUp&) {
         // A wider, independently clocked controller can still have a sticky output.
     }
+    if (query.payload.size() != 1 || query.capture.empty() || query.declared_resets.empty() || query.sync_stages > 2)
+        return {};
+    Search completion(model, query, inputs);
     try {
-        return Search(model, query, inputs).completionInvariant();
-    } catch (const GiveUp&) {
+        return completion.completionInvariant();
+    } catch (const GiveUp& e) {
+        if (failure && !failure->step_limit && e.requested) {
+            failure->step_limit =
+                std::make_shared<HoldCheck::StepLimit>("completion", query.effort, completion.spent(), e.requested, 0);
+            failure->reason += " The completion proof also ran out of steps.";
+        }
         return {};
     }
 }

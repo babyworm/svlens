@@ -391,6 +391,16 @@ TEST_CASE("Payload hold: a persistent completion crosses before data is used", "
     REQUIRE(proof);
     CHECK(proof->completion_invariant);
     CHECK_FALSE(proof->source_invariant);
+    HoldCheck stopped;
+    query.effort = 1;
+    CHECK_FALSE(sourceInvariant(model, query, inputs, &stopped));
+    REQUIRE(stopped.step_limit);
+    CHECK(std::string_view(stopped.step_limit->phase) == "completion");
+    CHECK(stopped.step_limit->spent + stopped.step_limit->requested > query.effort);
+    const auto initial = stopped.step_limit;
+    CHECK_FALSE(sourceInvariant(model, query, inputs, &stopped));
+    CHECK(stopped.step_limit == initial);
+    query.effort = MaxHoldEffort;
     query.sync_stages = 3;
     CHECK_FALSE(sourceInvariant(model, query, inputs));
     query.sync_stages = 2;

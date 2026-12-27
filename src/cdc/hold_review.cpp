@@ -572,7 +572,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && (!answer.no_condition || directLane)) {
-                    auto check = sourceInvariant(model, query, logic.inputs);
+                    auto check = sourceInvariant(model, query, logic.inputs, &answer.check);
                     // A reachable counterexample takes priority over a receiver invariant.
                     if (!check && !answer.direct_copy && !directLane &&
                         (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))

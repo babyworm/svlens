@@ -103,7 +103,8 @@ struct HoldInputs {
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
 /// Check arbitrary-state source retention independently of the receiver.
-std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
+std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs,
+                                         HoldCheck* failure = nullptr);
 
 /// Prove that a scalar port request stays low from reset release.
 std::optional<HoldCheck> inactiveRequest(BitModel& model, const HoldQuery& query, Bit request);

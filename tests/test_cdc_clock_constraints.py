@@ -1779,6 +1779,46 @@ endmodule"""
                     '-name clk_a -domain D -period 10', '-name * -domain D'):
             self.run_case(TWO, SGDC + 'sync_clock ' + bad, sgdc=True, invalid=True)
 
+    def test_sgdc_sync_cell_applies_only_to_named_clock_pairs(self):
+        rtl = """module trusted(input logic clk, d, output logic q);
+always_ff @(posedge clk) q <= d;
+endmodule
+module top(input logic a, b, c, d, output logic q, r, s);
+logic x, y;
+always_ff @(posedge a) x <= d;
+always_ff @(posedge c) y <= d;
+trusted ab(b, x, q);
+trusted cb(b, y, r);
+trusted ac(c, x, s);
+endmodule"""
+        clocks = """clock -name a -domain A -period 10 -tag SRC
+clock -name b -domain B -period 20
+clock -name c -domain C -period 30
+"""
+        for filters, matched in (('-from_clk top.a -to_clk top/b', {'ab'}),
+                                 ('-to_domain B -from_domain A', {'ab'}),
+                                 ('-from_period 10 -to_period 20', {'ab'}),
+                                 ('-to_clk b', {'ab', 'cb'}), ('-to_domain A', set()),
+                                 ('', {'ab', 'cb', 'ac'})):
+            with self.subTest(filters=filters):
+                text = clocks + 'sync_cell -name unused trusted ' + filters
+                out = self.run_case(rtl, text, sgdc=True)
+                rows = {r['dest'].split('.')[1]: r for r in out['crossings'] if r['rule'] == 'Ac_cdc01'}
+                self.assertEqual(set(rows), {'ab', 'cb', 'ac'})
+                self.assertEqual({k for k, r in rows.items() if r.get('sync_type') == 'sync_cell'}, matched)
+                self.assertEqual({k for k, r in rows.items() if r['category'] == 'VIOLATION'}, rows.keys() - matched)
+                for k in matched:
+                    self.assertIn('SGDC', rows[k]['rationale'])
+                self.assertTrue(any(r['rule'] == 'Setup_cell' and r['source'] == 'unused' for r in out['crossings']))
+        # A built-in name must not widen the explicit filters.
+        model = clocks + 'sync_cell -name sync_2ff -to_clk b -from_clk a\nsync_cell -name sync_2ff -to_clk c'
+        out = self.run_case(rtl.replace('trusted', 'sync_2ff'), model, sgdc=True, combined=True)
+        self.assertEqual([r['dest'] for r in out['crossings']
+                          if r['rule'] == 'Ac_cdc01' and r['category'] == 'VIOLATION'], ['top.cb.q'])
+        for bad in ('-from_clk a', '-from_domain A -to_clk b', '-to_domain B -to_period 20', '-to_period nan',
+                    '-to_clk b -to_clk c', '-to_clk', '-x 1', '-name trusted'):
+            self.run_case(rtl, clocks + 'sync_cell -name trusted ' + bad, sgdc=True, invalid=True)
+
     def test_sgdc_domain_requires_explicit_grouping(self):
         for combined in (True, False):
             for domain in ('D', 'OTHER', ''):

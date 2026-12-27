@@ -230,6 +230,68 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             result.clock_groups.push_back(std::move(group));
             continue;
         }
+        if (words[0] == "sync_cell") {
+            SgdcSyncCell rule;
+            rule.line = line;
+            std::vector<std::string> modules;
+            static const std::regex identifier(R"([a-zA-Z_][a-zA-Z_0-9$]*)");
+            std::string family;
+            for (size_t i = 1; i < words.size();) {
+                const auto& option = words[i++];
+                if (option == "-name" && modules.empty()) {
+                    while (i < words.size() && !words[i].starts_with('-')) {
+                        auto name = unquote(words[i++]);
+                        if (!std::regex_match(name, identifier)) {
+                            fail("expected literal module names for sync_cell");
+                            break;
+                        }
+                        modules.push_back(std::move(name));
+                    }
+                    if (modules.empty() || !result.error.empty())
+                        break;
+                    continue;
+                }
+                const bool from = option.starts_with("-from_");
+                auto& filter = from ? rule.from : rule.to;
+                if ((!from && !option.starts_with("-to_")) || !filter.empty() || i == words.size()) {
+                    fail("invalid or repeated sync_cell option " + option);
+                    break;
+                }
+                const auto kind = option.substr(from ? 6 : 4);
+                if (!family.empty() && family != kind) {
+                    fail("cannot mix sync_cell filter types");
+                    break;
+                }
+                family = kind;
+                auto value = unquote(words[i++]);
+                if (kind == "clk") {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (std::regex_match(value, literal))
+                        filter.clock = value;
+                } else if (kind == "domain" && std::regex_match(value, literal)) {
+                    filter.domain = value;
+                } else if (kind == "period") {
+                    filter.period = parsePositiveNumber(value);
+                }
+                if (filter.empty()) {
+                    fail("invalid sync_cell filter " + option);
+                    break;
+                }
+            }
+            if (!result.error.empty())
+                break;
+            if (modules.empty() || (!rule.from.empty() && rule.to.empty())) {
+                fail("sync_cell needs -name and a destination for each source filter");
+                break;
+            }
+            for (const auto& name : modules) {
+                rule.module = name;
+                result.sync_cells.push_back(rule);
+            }
+            continue;
+        }
         if (words[0] == "reset") {
             std::string name;
             std::optional<bool> high;

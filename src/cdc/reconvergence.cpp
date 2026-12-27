@@ -220,7 +220,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         if (cell) {
             // A trusted cell does not establish an input bit mapping. We can
             // still follow a visible scalar output copied inside that cell.
-            const auto* instance = enclosingSyncCell(c.dest_signal);
+            const auto* instance = enclosingSyncCell(c);
             if (!instance || !edge || !edge->dest || edge->dest->width != 1 || edge->dest->self_shift)
                 continue;
             const auto out = edges_from_.find(edge->dest);
@@ -228,7 +228,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                 continue;
             const auto start = stages.size();
             for (const auto* copy : out->second) {
-                if (!isSyncCopy(*copy, c.source_domain) || !copy->dest->hier_path.starts_with(*instance + "."))
+                if (!isSyncCopy(*copy, c.source_domain) || !copy->dest->hier_path.starts_with(instance->path + "."))
                     continue;
                 for (const auto& route : copy->bit_routes) {
                     const auto bits = project({0, 1}, route);

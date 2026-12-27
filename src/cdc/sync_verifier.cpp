@@ -1,5 +1,6 @@
 #include "sv-cdccheck/sync_verifier.h"
 #include "bit_model.h"
+#include "sv-cdccheck/sdc_parser.h"
 
 #include <algorithm>
 #include <array>
@@ -1315,10 +1316,13 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // when no structural pattern already explains the capture.
         if (crossing.sync_type == SyncType::None && dest_ff &&
             (crossing.category == ViolationCategory::Violation || crossing.category == ViolationCategory::Caution)) {
-            if (const auto* cell = enclosingSyncCell(crossing.dest_signal)) {
+            if (const auto* cell = enclosingSyncCell(crossing)) {
                 crossing.sync_type = SyncType::SyncCell;
-                crossing.rationale = "Destination is captured inside registered synchronizer cell instance " + *cell +
-                                     "; the cell is trusted as an opaque synchronizer.";
+                crossing.rationale = "Destination is captured inside registered synchronizer cell instance " +
+                                     cell->path + "; the cell is trusted as an opaque synchronizer.";
+                if (cell->rule)
+                    crossing.rationale +=
+                        " Assumed by SGDC sync_cell at line " + std::to_string(cell->rule->line) + ".";
             }
         }
 
@@ -1553,10 +1557,24 @@ bool SyncVerifier::hasGrayForm(const FFNode& ff) const {
            (ff.gray_next.empty() || ff.gray_next == counter->counter_next);
 }
 
-const std::string* SyncVerifier::enclosingSyncCell(const std::string& signal) const {
-    for (const auto& path : sync_cell_instances_) {
-        if (signal == path || (signal.size() > path.size() && signal.starts_with(path) && signal[path.size()] == '.'))
-            return &path;
+const SyncVerifier::SyncCellInstance* SyncVerifier::enclosingSyncCell(const CrossingReport& crossing) const {
+    auto matches = [](const SgdcSyncCell::Filter& filter, const ClockDomain* domain) {
+        if (filter.empty())
+            return true;
+        const auto* src = domain ? domain->source : nullptr;
+        return src && src->declaration == ClockSource::Declaration::Sgdc &&
+               (filter.clock.empty() || src->origin_signal == filter.clock) &&
+               (filter.domain.empty() || src->sgdc_domain == filter.domain) &&
+               (!filter.period || src->period_ns == filter.period);
+    };
+    const auto& signal = crossing.dest_signal;
+    for (const auto& cell : sync_cell_instances_) {
+        const auto& path = cell.path;
+        if (signal != path && (!signal.starts_with(path) || signal[path.size()] != '.'))
+            continue;
+        if (!cell.rule ||
+            (matches(cell.rule->from, crossing.source_domain) && matches(cell.rule->to, crossing.dest_domain)))
+            return &cell;
     }
     return nullptr;
 }

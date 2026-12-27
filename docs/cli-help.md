@@ -1069,6 +1069,18 @@ over a shared domain for pairs across the groups. A chain through a
 third clock cannot override that exception. Each side accepts one
 tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
 
+`sync_cell -name bridge_a bridge_b -from_clk clk_a -to_clk clk_b`
+trusts captures inside the named module types for that clock pair. Use
+physical SGDC clock paths, or use `-to_domain` and `-from_domain` for
+domain names, or `-to_period` and `-from_period` for periods in ns. Each
+line accepts one filter family. The source is optional. Omit both sides
+to trust all pairs. Multiple lines add matches. Module names are literal.
+An SGDC rule narrows an implicit built-in cell name. An explicit
+`--sync-cell` or YAML registration still covers all pairs. A match needs
+an elaborated receiving FF below the top. The report cites the SGDC line
+when the model supplies the synchronization assumption. This does not
+prove data hold or establish a stage count.
+
 An optional `reset -name <signal> -value 0|1 [-async|-sync]` states the asserted
 level and optional reset style (default `-async`). The same path syntax applies.
 For asynchronous resets, a matching asynchronous edge and an unconditional

@@ -30,6 +30,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -297,28 +298,25 @@ bool loadCdcConfigFile(const std::string& path, std::unordered_set<std::string>&
 // synchronizer cell. Paths follow FFClassifier naming so destination FF paths
 // can be matched by prefix.
 void collectSyncCellInstances(const slang::ast::Scope& scope, const std::string& parentPath,
-                              const std::unordered_set<std::string>& cells, std::vector<std::string>& out) {
+                              const std::function<bool(const std::string&, const std::string&)>& visit) {
     for (const auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             const auto& child = member.as<slang::ast::InstanceSymbol>();
             const std::string path = parentPath + "." + std::string(child.name);
-            if (cells.contains(std::string(child.getDefinition().name))) {
-                out.push_back(path);
-                continue;
-            }
-            collectSyncCellInstances(child.body, path, cells, out);
+            if (!visit(std::string(child.getDefinition().name), path))
+                collectSyncCellInstances(child.body, path, visit);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
             if (block.isUninstantiated)
                 continue;
             const std::string name = block.getExternalName();
-            collectSyncCellInstances(block, name.empty() ? parentPath : parentPath + "." + name, cells, out);
+            collectSyncCellInstances(block, name.empty() ? parentPath : parentPath + "." + name, visit);
         } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries) {
                 if (!entry || entry->isUninstantiated)
                     continue;
-                collectSyncCellInstances(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), cells, out);
+                collectSyncCellInstances(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), visit);
             }
         }
     }
@@ -555,6 +553,12 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdcche
             std::cerr << "svlens cdc: warning: --sdc '" << opts.sdcFile
                       << "': the file is empty or holds only comments (no SDC command); no SDC constraints "
                          "are applied\n";
+        for (const auto& cell : sdc.sync_cells) {
+            // Explicit filters take precedence over implicit module-name defaults.
+            if (!inputs.declaredCells.contains(cell.module))
+                inputs.safeSyncCells.erase(cell.module);
+            inputs.declaredCells.insert(cell.module);
+        }
         inputs.sdc = std::move(sdc);
     }
 
@@ -803,20 +807,35 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // Only instances below a top qualify: a block-level run whose top happens
     // to be named like a sync cell ('sync', 'sync_2ff', ...) is the design
     // under review, not a trusted synchronizer.
-    std::vector<std::string> syncCellInstances;
+    sv_cdccheck::SyncVerifier verifier(crossings, classifier->getFFNodes(), connectivity.getEdges(), &clockDb);
+    std::unordered_map<std::string, std::vector<const sv_cdccheck::SgdcSyncCell*>> scoped;
+    if (inputs.sdc)
+        for (const auto& cell : inputs.sdc->sync_cells)
+            scoped[cell.module].push_back(&cell);
+    size_t syncCellInstances = 0;
+    auto visitCell = [&](const std::string& name, const std::string& path) {
+        if (inputs.safeSyncCells.contains(name)) {
+            verifier.addSyncCellInstance(path);
+            ++syncCellInstances;
+            return true;
+        }
+        if (auto it = scoped.find(name); it != scoped.end()) {
+            for (const auto* rule : it->second)
+                verifier.addSyncCellInstance(path, rule);
+            ++syncCellInstances;
+        }
+        return false;
+    };
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top)
-            collectSyncCellInstances(top->body, std::string(top->name), inputs.safeSyncCells, syncCellInstances);
+            collectSyncCellInstances(top->body, std::string(top->name), visitCell);
     }
     if (opts.verbose)
-        std::cout << "  Sync cell instances: " << syncCellInstances.size() << "\n";
+        std::cout << "  Sync cell instances: " << syncCellInstances << "\n";
 
-    sv_cdccheck::SyncVerifier verifier(crossings, classifier->getFFNodes(),
-                                       connectivity.getEdges(), &clockDb);
     verifier.setExtendedChecks(opts.extendedChecks);
     verifier.setOutputRoutes(outputRoutes);
     verifier.setRequiredStages(opts.syncStages);
-    verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze(&compilation);
     verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty());
     verifier.reviewFifoProtocols(compilation);

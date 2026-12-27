@@ -9,6 +9,8 @@ class Compilation;
 
 namespace sv_cdccheck {
 
+struct SgdcSyncCell;
+
 /// Pass 5: Synchronizer verification — pattern matching on crossing paths
 ///
 /// For each crossing, examines the destination-domain FFs to detect
@@ -58,7 +60,16 @@ public:
     /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
     /// whose destination FF lies inside one of them, and that no structural
     /// pattern already explains, is treated as synchronized (SyncType::SyncCell).
-    void setSyncCellInstances(std::vector<std::string> paths) { sync_cell_instances_ = std::move(paths); }
+    void setSyncCellInstances(std::vector<std::string> paths) {
+        sync_cell_instances_.clear();
+        for (auto& path : paths)
+            addSyncCellInstance(std::move(path));
+    }
+
+    // SGDC rules are owned by the caller through analyze().
+    void addSyncCellInstance(std::string path, const SgdcSyncCell* rule = nullptr) {
+        sync_cell_instances_.push_back({std::move(path), rule});
+    }
 
 private:
     std::vector<CrossingReport>& crossings_;
@@ -251,7 +262,11 @@ private:
     void enforceRequiredStages();
 
     /// Registered sync-cell instance containing `signal`, or nullptr.
-    const std::string* enclosingSyncCell(const std::string& signal) const;
+    struct SyncCellInstance {
+        std::string path;
+        const SgdcSyncCell* rule;
+    };
+    const SyncCellInstance* enclosingSyncCell(const CrossingReport& crossing) const;
 
     /// True when `ff` holds the gray code of a counter: by the form of the RTL,
     /// or by a proof on the logic when it is written in another way.
@@ -289,7 +304,7 @@ private:
     int required_stages_ = 2;
     bool extended_checks_ = false;
     std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
-    std::vector<std::string> sync_cell_instances_;
+    std::vector<SyncCellInstance> sync_cell_instances_;
 
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;

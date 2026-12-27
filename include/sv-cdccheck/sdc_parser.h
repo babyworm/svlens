@@ -77,6 +77,17 @@ struct SdcDiagnostic {
     std::string message;
 };
 
+struct SgdcSyncCell {
+    struct Filter {
+        std::string clock, domain;
+        std::optional<double> period;
+        bool empty() const { return clock.empty() && domain.empty() && !period; }
+    };
+    std::string module;
+    Filter from, to;
+    size_t line;
+};
+
 struct SgdcResetDef {
     std::string path; // full elaborated path
     bool high;
@@ -125,6 +136,7 @@ struct SdcConstraints {
     size_t skipped_max_delays = 0;       // malformed or non-clock-pair set_max_delay commands
     size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
     std::vector<SgdcResetDef> resets;
+    std::vector<SgdcSyncCell> sync_cells;
     std::vector<SgdcCaseAnalysisDef> sgdc_case_analysis;
     std::vector<SgdcQuasiStaticDef> quasi_statics;
     std::vector<SgdcPath> paths;

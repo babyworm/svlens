@@ -516,28 +516,50 @@ public:
                 if (!valid)
                     break;
 
-                // Compute a joint successor. Independent don't-care bits
-                // could turn a 3 -> 4 transition into a spurious 7.
-                Bdd bdd(effort_, MaxGateNodes);
-                std::vector<Fn> next;
-                for (Bit x : state) {
-                    next.push_back(functionOf(bdd, model_.ungated(x), [&](Bit leaf) {
-                        if (const auto it = running.find(leaf >> 1); it != running.end())
-                            return Fn(it->second);
-                        if (const auto it = known.find(leaf); it != known.end())
-                            return Fn(it->second);
-                        return bdd.variable(leaf >> 1);
-                    }));
-                }
-                for (unsigned code = 0; code < count; ++code) {
-                    if (contains(reached, code))
-                        continue;
-                    Fn possible = True;
-                    for (size_t j = 0; j < state.size(); ++j)
-                        possible = bdd.both(possible, next[j] ^ Fn(!((code >> j) & 1u)));
-                    if (possible != False)
-                        reached.push_back(code);
-                }
+                // Resolve shared digital controls together. Independent
+                // don't-care bits could turn a 3 -> 4 step into a spurious
+                // 7. Never correlate an opaque or asynchronous sample.
+                auto advance = [&](auto&& self, unsigned depth) -> void {
+                    unsigned fixed = 0, value = 0;
+                    std::optional<Bit> split;
+                    for (size_t j = 0; j < state.size(); ++j) {
+                        if (auto v = constantOf(model_.ungated(state[j]), running, known)) {
+                            fixed |= 1u << j;
+                            value |= unsigned(*v) << j;
+                            continue;
+                        }
+                        if (split || depth == 6)
+                            continue;
+                        for (auto [node, level] : place_) {
+                            if (level != UnknownLevel)
+                                continue;
+                            const Bit x = node << 1;
+                            if (isRegister(x)) {
+                                const auto& c = model_.clocking(x);
+                                if (c.problem || c.edge != model_.clocking(state[j]).edge || c.controls != clk.controls)
+                                    continue;
+                            } else if (!isInput(x)) {
+                                continue;
+                            }
+                            if (!split || x < *split)
+                                split = x;
+                        }
+                    }
+                    if (split) {
+                        running.emplace(*split >> 1, false);
+                        self(self, depth + 1);
+                        running.at(*split >> 1) = true;
+                        self(self, depth + 1);
+                        running.erase(*split >> 1);
+                        return;
+                    }
+                    // The depth bound widens the successor set. Every
+                    // encoding consistent with the known bits must pass.
+                    for (unsigned code = 0; code < count; ++code)
+                        if ((code & fixed) == value && !contains(reached, code))
+                            reached.push_back(code);
+                };
+                advance(advance, 0);
             }
             if (!valid)
                 continue;
@@ -1365,9 +1387,10 @@ private:
 
     // Follow only the operands needed for a three-valued result. In
     // particular, a reset mux need not expand its inactive data cone.
+    static constexpr uint32_t UnknownLevel = 2;
     std::optional<bool> constantOf(Bit root, const Held& held, const std::unordered_map<Bit, bool>& known,
                                    const BitGraph* graph = nullptr) {
-        constexpr uint32_t Unknown = 2, Pending = 3;
+        constexpr uint32_t Unknown = UnknownLevel, Pending = 3;
         // Reuse the cone scratch as a DFS stack and a per-call value cache.
         // The caller can change even one register between evaluations.
         place_.clear();
@@ -3334,7 +3357,7 @@ private:
 
     // Leaves of `root` that can still affect its value while `active` holds.
     void asyncLoadLeaves(Bit root, Bit active, Word& out) {
-        constexpr uint32_t Unknown = 2, Pending = 3;
+        constexpr uint32_t Unknown = UnknownLevel, Pending = 3;
         Held forced;
         Word expand{active};
         while (!expand.empty()) {

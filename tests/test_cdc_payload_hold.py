@@ -1680,12 +1680,29 @@ endmodule
                 path.write_text(design.replace("RESPONSE", str(response)))
                 idle = "set_case_analysis -name request -value 0\n" if mode else ""
                 _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc + idle)
-                row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")]
+                row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")
+                        and r["rule"] == "Ac_cdc01"]
                 check = row["hold_check"]
                 self.assertEqual(check.get("reset_invariant", False), expected, row)
                 if expected:
                     self.assertIn("5 reachable", check["reason"])
                     self.assertEqual(row["category"], "VIOLATION")
+
+        # Four-state default arms and independent samples of an
+        # uninitialized asynchronous input can break bit correlation.
+        for expr, declaration in (("1'bx", ""), ("unknown", "wire unknown;"),
+                                  ("unknown", "logic unknown; always_ff @(posedge b) unknown <= step;")):
+            with self.subTest(expr=expr, declaration=declaration), tempfile.TemporaryDirectory() as tmp:
+                rtl = design[:design.index("            case (state)")] + """
+            state <= {4{VALUE}};
+            case (state) 0,15: ack <= 5; default: ack <= 10; endcase
+""" + design[design.index("        end\n    end\n    always_ff @(posedge b)"):]
+                path = Path(tmp, "transfer.sv")
+                path.write_text(rtl.replace("VALUE", expr).replace("logic [3:0] state;", "logic [3:0] state; " + declaration))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc)
+                row, = [r for r in rows if r["source"] == "transfer.ack" and r["dest"].startswith("transfer.mem")
+                        and r["rule"] == "Ac_cdc01"]
+                self.assertEqual(row["hold_check"]["status"], "unproven", row)
 
     def test_settled_sender_needs_two_completed_shared_edges(self):
         design = """

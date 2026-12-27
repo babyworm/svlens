@@ -1,11 +1,11 @@
 """Check that the source holds a payload captured under a synchronized request."""
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 HOLD = Path(__file__).resolve().parent / "cdc/hold"
@@ -13,7 +13,7 @@ RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"
 
 
 def tops(kind):
-    return re.findall(rf"^module ({kind}_\w+)", "".join(f.read_text() for f in RTL), re.M)
+    return re.findall(rf"^module ({kind}_\w+)", "".join(f.read_text() for f in RTL), re.MULTILINE)
 
 
 class PayloadHold(unittest.TestCase):
@@ -23,8 +23,8 @@ class PayloadHold(unittest.TestCase):
                 Path(tmp, name).write_text(text)
                 args = (*args, f"--{name}", name)
             proc = subprocess.run([BINARY, "cdc", "--top", top, *rtl, "--format", "json", "-o", "out", "-q", *args],
-                                  cwd=tmp, text=True, capture_output=True)
-            self.assertNotEqual(proc.returncode, 255, proc.stderr)
+                                  cwd=tmp, text=True, capture_output=True, check=False)
+            self.assertIn(proc.returncode, range(255), proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
         return proc.returncode, report["crossings"]
 
@@ -320,25 +320,25 @@ endmodule
                           ("run_early_pin", "clk_b edge: count[0:1] 01->10, u_open.q 0->1"),
                           ("run_request_pin", "clk_b edge: aux=0, r1 1->0, r2 0->1"),
                           ("run_clock_bits", "clk[1] edge: u_rx.u_sync.m 0->1"),
-                          ("run_soft_reset", "clk_a edge: d[0]=1, send=1, tx_rst=0, busy 0->1, req 1->0, "
-                                             "data_a[0] changes"),
+                          ("run_soft_reset", ("clk_a edge: d[0]=1, send=1, tx_rst=0, busy 0->1, req 1->0, "
+                                             "data_a[0] changes")),
                           ("run_quiet_pin", "clk_a edge: send=0, req 0->1"),
-                          ("run_seen_pin", "clk_a edge: aux=1, d[0]=1, data_a[0] still reads seen=0, "
-                                           "req still reads seen=0, req 1->0, seen 0->1, data_a[0] changes"),
+                          ("run_seen_pin", ("clk_a edge: aux=1, d[0]=1, data_a[0] still reads seen=0, "
+                                           "req still reads seen=0, req 1->0, seen 0->1, data_a[0] changes")),
                           ("run_first_word", "clk_a edge: stop_n=1, req 0->1"),
                           ("run_cleared_twice", "ok still reads live=1"),
                           ("run_mode_race", "clk_a edge: aux=1, req still reads mode=1, req 0->1"),
-                          ("run_set_and_clear", "clk_b edge: aux=0, r1 still reads busy=1, stop_n=0, busy 1->0, "
-                                                "r1 0->1"),
-                          ("run_split_release", "clk_a edge: aux=1, first samples aux=0, send=1, then aux=0, "
-                                                "first 0->1, u_tx.req 0->1"),
+                          ("run_set_and_clear", ("clk_b edge: aux=0, r1 still reads busy=1, stop_n=0, busy 1->0, "
+                                                "r1 0->1")),
+                          ("run_split_release", ("clk_a edge: aux=1, first samples aux=0, send=1, then aux=0, "
+                                                "first 0->1, u_tx.req 0->1")),
                           # The latch of the clock gate and the flop behind it read different values.
-                          ("run_own_gate", "clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
-                                           "which changed since the previous clk_b edge"),
-                          ("run_own_opening", "clk_b edge: data_b still reads data_a=0, data_b captures data_a, "
-                                              "which changed since the previous clk_b edge"),
-                          ("run_opposite_gate", "clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
-                                                "which changed since the previous clk_b edge")):
+                          ("run_own_gate", ("clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
+                                           "which changed since the previous clk_b edge")),
+                          ("run_own_opening", ("clk_b edge: data_b still reads data_a=0, data_b captures data_a, "
+                                              "which changed since the previous clk_b edge")),
+                          ("run_opposite_gate", ("clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
+                                                "which changed since the previous clk_b edge"))):
             with self.subTest(top=top):
                 _, (row,) = self.payload(top)
                 if " edge" in step:
@@ -1055,7 +1055,9 @@ endmodule
             rtl.write_text(RTL[0].read_text().replace("data_a", "data_a_cfg_q"))
             for top, count in (("held_4phase", 0), ("run_ack_output", 1), ("run_counter", 1)):
                 with self.subTest(top=top):
-                    subprocess.run([BINARY, "cdc", "--top", top, rtl, "--format", "json", "-o", "out", "-q"], cwd=tmp)
+                    proc = subprocess.run([BINARY, "cdc", "--top", top, rtl, "--format", "json", "-o", "out", "-q"],
+                                          cwd=tmp, check=False)
+                    self.assertIn(proc.returncode, range(255))
                     report = json.loads(Path(tmp, "out/cdc_report.json").read_text())["crossings"]
                     hint, = (c for c in report if c["rule"] == "Ac_cdc12" and c["source"].endswith("_cfg_q"))
                     self.assertEqual((hint["category"], "hold_check" in hint), ("INFO", False))
@@ -1142,18 +1144,18 @@ endmodule
     def test_assumptions_are_listed(self):
         for top, wanted in (
                 ("held_4phase", ["rst_n stays inactive after the start."]),
-                ("held_two_resets", ["rst_a_n and rst_b_n stay inactive after the start, "
-                                     "and none of them is asserted alone."]),
+                ("held_two_resets", [("rst_a_n and rst_b_n stay inactive after the start, "
+                                     "and none of them is asserted alone.")]),
                 ("held_sync_reset", ["rst_n is a synchronous reset and stays inactive after the start.",
                                      "The reset lasts until r2, ack_b, r1, req_a and others settle."]),
                 ("held_test_mode", ["rst_n stays inactive after the start.",
-                                    "The reset lasts until u_rx.u_sync.q, u_rx.ack_q, u_rx.u_sync.m, u_tx.data_a "
-                                    "and others settle.",
+                                    ("The reset lasts until u_rx.u_sync.q, u_rx.ack_q, u_rx.u_sync.m, u_tx.data_a "
+                                    "and others settle."),
                                     "test_mode selects a reset and does not change."]),
-                ("held_many_resets", ["rst2_n, rst1_n, rst3_n, rst0_n, rst5_n and rst4_n stay inactive after the "
-                                      "start, and none of them is asserted alone."]),
-                ("held_config_reset", ["rst_n and por_n stay inactive after the start, "
-                                       "and none of them is asserted alone."]),
+                ("held_many_resets", [("rst2_n, rst1_n, rst3_n, rst0_n, rst5_n and rst4_n stay inactive after the "
+                                      "start, and none of them is asserted alone.")]),
+                ("held_config_reset", [("rst_n and por_n stay inactive after the start, "
+                                       "and none of them is asserted alone.")]),
                 ("held_gated_reset", ["rst_n stays inactive after the start.", "The reset lasts until req settles."]),
                 ("held_reset_gate", ["rst_n stays inactive after the start.", "The reset lasts until ack settles."]),
                 ("held_free_divider", ["rst_n stays inactive after the start.",
@@ -1165,11 +1167,11 @@ endmodule
                 ("run_test_mode", ["rst_n stays inactive after the start.",
                                    "The reset lasts until data_a, req and u_sync.q settle.",
                                    "test_mode stays at 1."]),
-                ("held_quiet_test", ["rst_n and scan_rst_n stay inactive after the start, "
-                                     "and none of them is asserted alone.",
+                ("held_quiet_test", [("rst_n and scan_rst_n stay inactive after the start, "
+                                     "and none of them is asserted alone."),
                                      "test_mode selects a reset and does not change."]),
-                ("run_quiet_pin", ["rst_n and scan_rst_n stay inactive after the start, "
-                                   "and none of them is asserted alone.",
+                ("run_quiet_pin", [("rst_n and scan_rst_n stay inactive after the start, "
+                                   "and none of them is asserted alone."),
                                    "quiet starts at 1.", "func_n stays at 0."]),
                 ("run_async_load", ["rst_n stays inactive after the start.", "a1 and a2 start at 0."]),
                 ("run_preset_ack", ["rst_n stays inactive after the start.", "live starts at 0.", "ack starts at 1."]),
@@ -1224,8 +1226,8 @@ endmodule
                              f"reset -name {name} -value {1 - value}\n")
                     self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "violated"))
         for top, pins in (("held_clear_both", "aux, which is not named or declared as a reset, stays inactive."),
-                          ("held_unnamed_plain", "pok_b and pok_a, which are not named or declared as resets, "
-                                                 "stay inactive.")):
+                          ("held_unnamed_plain", ("pok_b and pok_a, which are not named or declared as resets, "
+                                                 "stay inactive."))):
             _, (row,) = self.payload(top)
             self.assertIn(pins, row["hold_check"]["reason"])
 
@@ -1723,8 +1725,8 @@ endmodule
         # A reset can move a strap between clock edges. Ordinary data cannot.
         sources = (
             ("always_ff @(posedge b or negedge data_a) if (!data_a) strap <= 0; else strap <= pin;", True),
-            ("logic first; always_ff @(posedge b or negedge data_a) if (!data_a) first <= 0; else first <= pin; "
-             "always_ff @(posedge b or negedge first) if (!first) strap <= 0; else strap <= pin;", True),
+            (("logic first; always_ff @(posedge b or negedge data_a) if (!data_a) first <= 0; else first <= pin; "
+             "always_ff @(posedge b or negedge first) if (!first) strap <= 0; else strap <= pin;"), True),
             ("always_ff @(posedge b or negedge arst_n) if (!arst_n) strap <= data_a; else strap <= pin;", True),
             ("always_ff @(posedge b or negedge arst_n) if (!arst_n) strap <= 0; else strap <= data_a;", False),
         )
@@ -2138,8 +2140,9 @@ endmodule"""
 
     def test_capture_without_a_condition_is_not_judged(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run([BINARY, "cdc", "--top", "plain_unnamed_reset", *RTL, "--format", "json", "-o", tmp, "-q"],
-                           capture_output=True)
+            proc = subprocess.run([BINARY, "cdc", "--top", "plain_unnamed_reset", *RTL, "--format", "json",
+                                   "-o", tmp, "-q"], capture_output=True, check=False)
+            self.assertIn(proc.returncode, range(255), proc.stderr)
             rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
         self.assertEqual([(r["category"], "hold_check" in r) for r in rows], [("VIOLATION", False)])
 
@@ -2199,7 +2202,7 @@ endmodule
                 for step in hold["trace"]:
                     self.assertIn(f". {step}\n", text["out/cdc_report.md"])
                 # The page carries the JSON, and its script writes the verdict from there.
-                page = re.split(r'<script id="report-data".*?</script>', text["out/cdc_report.html"], flags=re.S)
+                page = re.split(r'<script id="report-data".*?</script>', text["out/cdc_report.html"], flags=re.DOTALL)
                 self.assertEqual(len(page), 2)
                 for code in ("crossing.hold_check", "hold.reason", "hold.assumptions", "hold?.trace"):
                     self.assertIn(code, page[1])

@@ -97,6 +97,22 @@ create_generated_clock -name B -source [get_clocks clk_other] -divide_by 2 [get_
             with self.subTest(text=text):
                 self.run_case(TWO, SGDC + text, sgdc=True, invalid=True)
 
+    def test_direct_capture_keeps_the_reset_model_without_a_hold_record(self):
+        rtl = TWO.replace('aclk, d', 'aclk, rst_n, warm_reset, d').replace(
+            'posedge aclk) q <= s;', 'posedge aclk or negedge rst_n) if (!rst_n) q <= 0; else q <= s;')
+        clocks = SGDC.replace('aclk -domain D', 'aclk -domain B')
+        decls = 'reset -name warm_reset -value 1 -sync\nreset -name rst_n -value 0 -async\n'
+        self.assertNotIn('sgdc_reset_declarations', self.run_case(rtl, clocks, sgdc=True))
+        for combined in (False, True):
+            doc = self.run_case(rtl, clocks + decls, sgdc=True, combined=combined, extended=False)
+            row, = [r for r in doc['crossings'] if r['source'] == 'top.s' and r['dest'] == 'top.q']
+            self.assertTrue(row['direct_capture'])
+            self.assertNotIn('hold_check', row)
+            self.assertEqual(doc['sgdc_reset_declarations'], {
+                'top.rst_n': {'active': 0, 'synchronous': False},
+                'top.warm_reset': {'active': 1, 'synchronous': True},
+            })
+
     def test_sgdc_reset_binds_only_the_flops_it_resets(self):
         rtl = """module top(input logic clk_a, por_n, d, output logic q, r);
 always_ff @(posedge clk_a or negedge por_n)

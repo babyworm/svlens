@@ -897,6 +897,14 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         out << "\n";
     }
 
+    if (const auto& db = result_.clock_db; !db.sgdc_resets.empty()) {
+        out << "## SGDC reset declarations\n\nThese are requested reset levels, not proof of synchronized release.\n\n";
+        for (const auto& [path, high] : std::map<std::string, bool>(db.sgdc_resets.begin(), db.sgdc_resets.end()))
+            out << "- `" << path << "` active " << int(high)
+                << (db.sgdc_reset_sync.at(path) ? " (synchronous)" : " (asynchronous)") << "\n";
+        out << "\n";
+    }
+
     // Findings folded by source signal (see collectSourceGroups): the
     // table is a triage index, not a filter -- every crossing is still
     // listed under Crossings below. Omitted when nothing needs review.
@@ -1352,6 +1360,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         bool comma = false;
         for (const auto& [name, high] : result_.clock_db.clock_case_analysis) {
             out << (comma ? ", " : "") << "\"" << jsonEscape(name) << "\": " << int(high);
+            comma = true;
+        }
+        out << "},\n";
+    }
+
+    if (const auto& db = result_.clock_db; !db.sgdc_resets.empty()) {
+        out << "  \"sgdc_reset_declarations\": {";
+        bool comma = false;
+        for (const auto& [path, high] : std::map<std::string, bool>(db.sgdc_resets.begin(), db.sgdc_resets.end())) {
+            out << (comma ? ", " : "") << "\"" << jsonEscape(path) << "\": {\"active\": " << int(high)
+                << ", \"synchronous\": " << (db.sgdc_reset_sync.at(path) ? "true" : "false") << "}";
             comma = true;
         }
         out << "},\n";

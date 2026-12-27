@@ -26,6 +26,11 @@ registers without identifying the clock boundary.
   elaborated port, pin or internal signal paths to assumed levels 0 or 1.
   Clock relationships
   apply while these levels hold. Switching between modes is unchecked.
+- `sgdc_reset_declarations` (when present) maps reset paths to the
+  requested `active` level (0 or 1) and `synchronous` flag. This retains
+  the model even for direct captures with no `hold_check`. It includes
+  unmatched declarations. Use `reset_usage` for observed reset pins and
+  check setup diagnostics before relying on a mode.
 - `source_groups`
 - `divided_clock_pairs` lists open divided CAUTIONs by directed edge pair.
 - `structural` (only with `--extended-checks`)

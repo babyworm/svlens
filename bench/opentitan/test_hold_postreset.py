@@ -28,7 +28,7 @@ def row(source, dest, after, category="INFO"):
 class PostResetTest(unittest.TestCase):
     def test_full_reference_is_independent_of_report(self):
         pairs = audit.reference()
-        self.assertEqual(len(pairs), 454)
+        self.assertEqual(len(pairs), 526)
         self.assertEqual(
             Counter(pairs.values()),
             {
@@ -39,10 +39,23 @@ class PostResetTest(unittest.TestCase):
                 "spi.dest": 5,
                 "spi.source": 17,
                 "spi.neither": 32,
+                "usb": 72,
                 "sysrst": 33,
             },
         )
-        self.assertEqual(Counter(r["result"] for r in audit.compare(pairs, [])), {"missing": 454})
+        self.assertEqual(Counter(r["result"] for r in audit.compare(pairs, [])), {"missing": 526})
+
+    def test_usb_needs_a_reset_proof_and_preserves_the_crossing(self):
+        pairs = {("a", "x"): "usb"}
+        for outcome, category, result in (
+            ("receiver_invariant", "VIOLATION", "match"),
+            ("reset_invariant", "VIOLATION", "match"),
+            ("no_path", "INFO", "mismatch"),
+            ("receiver_invariant", "INFO", "mismatch"),
+            ("unproven", "VIOLATION", "mismatch"),
+        ):
+            found, = audit.compare(pairs, [row("a", "x", outcome, category)])
+            self.assertEqual(found["result"], result)
 
     def test_join_after_only_and_preserve_fifo_violation(self):
         pairs = {("a", "x"): "irq.ia", ("a", "y"): "irq.src_q", ("b", "x"): "sysrst"}
@@ -85,11 +98,12 @@ class PostResetTest(unittest.TestCase):
             "spi.dest": "no_path",
             "spi.source": "reset_held",
             "spi.neither": "unproven",
+            "usb": "receiver_invariant",
             "sysrst": "reset_invariant",
         }
         for (source, dest), group in audit.reference().items():
             rows.append(
-                row(source, dest, expected[group], "VIOLATION" if group == "sysrst" else "INFO")
+                row(source, dest, expected[group], "VIOLATION" if group in {"sysrst", "usb"} else "INFO")
             )
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -111,10 +125,10 @@ class PostResetTest(unittest.TestCase):
                     results = Counter(r["result"] for r in csv.DictReader(stream))
                 if errors:
                     self.assertEqual(
-                        results, {"match": 451, "mismatch": 1, "missing": 1, "duplicate": 1}
+                        results, {"match": 523, "mismatch": 1, "missing": 1, "duplicate": 1}
                     )
                 else:
-                    self.assertEqual(results, {"match": 454})
+                    self.assertEqual(results, {"match": 526})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Check post-reset regression labels in the after column of a strict hold_diff CSV.
 
-Run hold_diff.py --require-same-pairs --csv before this check. The three
+Run hold_diff.py --require-same-pairs --csv before this check. The four
 benchmarks cover conditional retention, direct captures and reset exclusions.
 The SPI sample was selected from a report. This is not a defect recall or
 signoff metric.
@@ -23,6 +23,7 @@ GROUPS = {
     "spi.dest": (5, "no_path", ""),
     "spi.source": (17, "reset_held", ""),
     "spi.neither": (32, "!=reset_held", ""),
+    "usb": (72, "receiver_invariant or reset_invariant", "VIOLATION"),
     "sysrst": (33, "reset_invariant", "VIOLATION"),
 }
 
@@ -47,6 +48,12 @@ def reference():
             add("irq." + end, r["source"], GATEWAY + end)
     for r in read(HERE / "hold_spi_reset/cases.csv"):
         add("spi." + r["expected"], r["source"], r["dest"])
+    for r in read(HERE / "hold_usb_receiver/cases.csv"):
+        # Select from an independent miter, including paths missed by a report.
+        if r["free_start"] == "sensitive":
+            if r["from_reset"] != "receiver_zero":
+                raise ValueError(f"Missing receiver proof for {r['dest']}")
+            add("usb", r["source"], r["dest"])
     for r in read(HERE / "hold_sysrst_fifo/expected.csv"):
         if r["reset_no_write"] != "held":
             raise ValueError(f"Missing FIFO proof for {r['source']}")
@@ -74,6 +81,9 @@ def compare(pairs, rows):
             result = "missing"
         elif category and actual_category != category:
             result = "mismatch"
+        elif group == "usb":
+            # Either endpoint can retain its reset value. The crossing stays live.
+            result = "match" if after in {"receiver_invariant", "reset_invariant"} else "mismatch"
         elif group == "spi.neither":
             # Other proofs can succeed even when CSB holds neither endpoint.
             result = "mismatch" if after == "reset_held" else "match"

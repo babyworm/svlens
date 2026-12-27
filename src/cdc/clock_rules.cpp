@@ -2,6 +2,7 @@
 #include "PackedOperands.h"
 #include "bit_model.h"
 #include "instance_members.h"
+#include "sgdc_signal.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 
@@ -477,6 +478,59 @@ struct ClockRules {
                 if (aliases)
                     aliases->ambiguous.insert(name);
             }
+        }
+    }
+
+    // Validate against the original circuit before any mode can fold a
+    // clock or payload path. A valid parent symbol does not validate a select.
+    void bindSgdcMode(ClockDatabase& clocks, const SdcConstraints& sdc, std::vector<SdcDiagnostic>& diagnostics) {
+        auto& compilation = root.as<RootSymbol>().getCompilation();
+        const auto& cases = sdc.sgdc_case_analysis;
+        try {
+            BitModel model(compilation);
+            // Reset changes level between start and operation. Its aliases
+            // (including inversions) cannot be fixed throughout both phases.
+            std::unordered_set<Bit> resets;
+            for (const auto& reset : sdc.resets) {
+                const auto target = sgdc_detail::resolveSignalBits(model, compilation, reset.path);
+                for (const Bit x : target.bits)
+                    if (!BitGraph::isConstant(x))
+                        resets.insert(x >> 1);
+            }
+            Bit mode = BitGraph::True;
+            for (const auto& c : cases) {
+                const auto target = sgdc_detail::resolveSignalBits(model, compilation, c.path);
+                if (target.bits.size() != 1) {
+                    diagnostics.push_back(
+                        {c.line, "set_case_analysis '" + c.path + "' must match one bit of an elaborated signal"});
+                    continue;
+                }
+                const Bit bit = target.bits.front();
+                if (resets.contains(bit >> 1)) {
+                    diagnostics.push_back({c.line, "set_case_analysis conflicts with reset " + c.path});
+                    continue;
+                }
+                mode = model.graph.both(mode, c.high ? bit : BitGraph::invert(bit));
+                if (mode == BitGraph::False) {
+                    diagnostics.push_back(
+                        {c.line, "set_case_analysis conflicts with the driver or another level at " + c.path});
+                    break;
+                }
+            }
+            if (mode != BitGraph::False && model.graph.alwaysTrue(BitGraph::invert(mode)))
+                diagnostics.push_back(
+                    {cases.front().line, "set_case_analysis levels conflict with one another or their RTL drivers"});
+        } catch (const BitGraph::TooLarge&) {
+            diagnostics.push_back({cases.front().line, "set_case_analysis is too large to validate"});
+        }
+        if (!diagnostics.empty()) {
+            for (auto& d : diagnostics)
+                d.message += ". SGDC mode assumptions ignored.";
+            return;
+        }
+        for (const auto& c : cases) {
+            clocks.sgdc_case_analysis.emplace(c.path, c.high);
+            clocks.clock_case_analysis.emplace(c.path, c.high);
         }
     }
 
@@ -1446,11 +1500,11 @@ clock_detail::ClockAliases clock_detail::clockAliases(
     ClockAliases aliases;
     checks.collect(compilation, &aliases);
     db.clock_case_analysis.clear();
+    db.sgdc_case_analysis.clear();
     if (sdc && !sdc->case_analysis.empty())
         checks.bindMode(db, *sdc, diagnostics);
-    if (sdc)
-        for (const auto& c : sdc->sgdc_case_analysis)
-            db.clock_case_analysis.emplace(c.path, c.high);
+    if (sdc && !sdc->sgdc_case_analysis.empty())
+        checks.bindSgdcMode(db, *sdc, diagnostics);
     checks.fold();
     for (const auto& name : checks.simplified) {
         const auto* driver = checks.driver(name);

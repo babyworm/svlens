@@ -1,19 +1,16 @@
 #include "bdd.h"
 #include "gray_proof.h"
 #include "hold_search.h"
+#include "sgdc_signal.h"
 
 #include "sv-cdccheck/sync_verifier.h"
 #include "sv-cdccheck/waiver.h"
 
-#include "slang/ast/ASTContext.h"
 #include "slang/ast/Compilation.h"
-#include "slang/ast/Lookup.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
-#include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/ValueSymbol.h"
 #include "slang/ast/types/Type.h"
-#include "slang/diagnostics/Diagnostics.h"
 
 #include <algorithm>
 #include <map>
@@ -68,50 +65,8 @@ bool namedLikeReset(std::string name, bool level) {
     return std::regex_search(name, reset) && !(level && std::regex_search(name, low));
 }
 
-// Look up the ValueSymbol and exact bit(s) named by a hierarchical SGDC path,
-// including struct fields (a.b.field) and indexed elements (a.b[0]).
-struct ResolvedSignal {
-    const ValueSymbol* symbol = nullptr;
-    Word bits;
-    bool whole_scalar = false;
-};
-
-const ValueSymbol* lookupValueSymbol(slang::ast::Compilation& compilation, const std::string& candidate) {
-    using namespace slang::ast;
-    slang::Diagnostics ignored;
-    LookupResult name;
-    Lookup::name(compilation.tryParseName(candidate, ignored), ASTContext(compilation.getRoot(), LookupLocation::max),
-                 LookupFlags::AllowUnnamedGenerate, name);
-    if (!name.found)
-        return nullptr;
-    if (const auto* val = name.found->as_if<ValueSymbol>())
-        return val;
-    if (const auto* port = name.found->as_if<PortSymbol>())
-        return port->internalSymbol ? port->internalSymbol->as_if<ValueSymbol>() : nullptr;
-    return nullptr;
-}
-
-ResolvedSignal resolveSignalBits(BitModel& model, slang::ast::Compilation& compilation, const std::string& path) {
-    const ValueSymbol* signal = lookupValueSymbol(compilation, path);
-    for (std::string prefix = path; !signal;) {
-        const auto pos = prefix.find_last_of(".[");
-        if (pos == std::string::npos || pos == 0)
-            break;
-        prefix.resize(pos);
-        signal = lookupValueSymbol(compilation, prefix);
-    }
-    if (!signal)
-        return {};
-    const auto word = model.value(*signal);
-    Word named;
-    for (uint32_t i = 0; i < word.size(); ++i) {
-        const auto bitPath = signal->getHierarchicalPath() + BitModel::selectOf(*signal, i);
-        if (bitPath == path || bitPath.starts_with(path + ".") || bitPath.starts_with(path + "["))
-            named.push_back(word[i]);
-    }
-    const bool wholeScalar = word.size() == 1 && named.size() == 1 && signal->getHierarchicalPath() == path;
-    return {signal, std::move(named), wholeScalar};
-}
+using sgdc_detail::lookupValueSymbol;
+using sgdc_detail::resolveSignalBits;
 
 // Resolve 1-bit scalar SGDC set_case_analysis targets directly to ValueSymbols
 // so BitModel simplifies clock gates and muxes before hold search runs.

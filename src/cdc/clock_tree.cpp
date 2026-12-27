@@ -1999,14 +1999,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             follow(clock_db_.reset_inversions, true);
         }
     }
-    if (sdc_) {
-        for (const auto& c : sdc_->sgdc_case_analysis) {
-            clock_db_.sgdc_case_analysis.emplace(c.path, c.high);
-            clock_db_.clock_case_analysis.emplace(c.path, c.high);
-        }
+    if (sdc_)
         for (const auto& qs : sdc_->quasi_statics)
             clock_db_.sgdc_quasi_statics.push_back(qs.signal);
-    }
 }
 
 void ClockTreeAnalyzer::propagateFromRoot() {

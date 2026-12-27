@@ -255,6 +255,70 @@ endmodule"""
             self.assertEqual(by_src['top.u_reg.val_b']['declaration']['id'], 'SGDC-QUASI-STATIC-4')
             self.assertEqual(doc['unused_declarations'], [])
 
+    SGDC_TRANSFER = """
+typedef struct packed { logic flag; logic [1:0] mode; } config_t;
+module top(input logic clk_a, clk_b, d, req, input config_t cfg, input logic [1:0] mode, output logic data_b);
+  logic data_a;
+  wire enable = 1'b1;
+  always_ff @(posedge clk_a) data_a <= d;
+  always_ff @(posedge clk_b) if (enable && req && mode[1] && cfg.flag) data_b <= data_a;
+endmodule"""
+    SGDC_CLOCKS = "current_design top\nclock -name clk_a -domain A -period 10\nclock -name clk_b -domain B -period 13\n"
+
+    def test_sgdc_case_requires_a_real_single_bit(self):
+        for path in ("missing", "req.missing", "mode", "mode[2]", "cfg.missing", "cfg.mode", "cfg.mode[4]"):
+            with self.subTest(path=path):
+                result = self.run_case(self.SGDC_TRANSFER,
+                                       self.SGDC_CLOCKS + f"set_case_analysis -name {path} -value 0\n", sgdc=True)
+                self.assertNotIn("clock_case_analysis", result)
+                self.assertTrue(any(c["rule"] == "Setup_port" and path in c["rationale"] for c in result["crossings"]))
+                row, = [c for c in result["crossings"] if c["source"] == "top.data_a" and c["dest"] == "top.data_b"]
+                self.assertEqual(row["hold_check"]["status"], "violated")
+
+        for path in ("req", "mode[1]", "cfg.flag", "cfg.mode[1]"):
+            with self.subTest(path=path):
+                result = self.run_case(self.SGDC_TRANSFER,
+                                       self.SGDC_CLOCKS + f"set_case_analysis -name {path} -value 1\n", sgdc=True)
+                self.assertEqual(result.get("clock_case_analysis"), {f"top.{path}": 1})
+                self.assertFalse(any(c["rule"] == "Setup_port" for c in result["crossings"]))
+
+    def test_sgdc_case_rejects_contradictions_before_folding(self):
+        for combined in (False, True):
+            for driver, commands in (
+                ("1'b1", "set_case_analysis -name enable -value 0"),
+                ("~mode[1]", "set_case_analysis -name mode[1] -value 0\nset_case_analysis -name enable -value 0"),
+            ):
+                with self.subTest(combined=combined, driver=driver):
+                    rtl = self.SGDC_TRANSFER.replace("1'b1", driver).replace("&& mode[1]", "")
+                    result = self.run_case(rtl, self.SGDC_CLOCKS + commands, sgdc=True, combined=combined)
+                    self.assertNotIn("clock_case_analysis", result)
+                    self.assertTrue(any(c["rule"] == "Setup_port" and "conflict" in c["rationale"]
+                                        for c in result["crossings"]))
+                    row, = [c for c in result["crossings"] if c["source"] == "top.data_a" and c["dest"] == "top.data_b"]
+                    self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "violated"))
+
+    def test_sgdc_case_cannot_freeze_a_reset_alias_or_field(self):
+        for reset, target in (("req", "req"), ("req", "enable"), ("mode", "mode[1]")):
+            with self.subTest(reset=reset, target=target):
+                rtl = self.SGDC_TRANSFER.replace("1'b1", "~req").replace("&& req", "")
+                case = f"reset -name {reset} -value 0 -sync\nset_case_analysis -name {target} -value 0\n"
+                result = self.run_case(rtl, self.SGDC_CLOCKS + case, sgdc=True)
+                self.assertNotIn("clock_case_analysis", result)
+                self.assertTrue(any(c["rule"] == "Setup_port" and "conflict" in c["rationale"]
+                                    for c in result["crossings"]))
+
+    def test_sgdc_case_cannot_prove_its_own_endpoint(self):
+        for width, select in (("", ""), ("[1:0] ", "[0]")):
+            rtl = self.SGDC_TRANSFER.replace("logic data_a;", f"logic {width}data_a;")
+            rtl = rtl.replace("data_b <= data_a;", f"data_b <= data_a{select};")
+            for target in (f"data_a{select}", "data_b"):
+                with self.subTest(target=target):
+                    result = self.run_case(rtl, self.SGDC_CLOCKS + f"set_case_analysis -name {target} -value 0\n",
+                                           sgdc=True, extended=False)
+                    row, = [c for c in result["crossings"] if c["source"] == "top.data_a" and c["dest"] == "top.data_b"]
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertNotEqual(row["hold_check"]["status"], "proven")
+
     def test_sgdc_internal_reset_and_case_analysis_enable_hold_proof_with_assumptions(self):
         # A handshake transfer whose reset comes from an internal reset controller
         # and whose receiver clock passes through a latched clock gate enabled by

@@ -60,6 +60,25 @@ These are digital local proofs and free-state controls. They do not
 establish chip boot reachability, metastability tolerance or timing.
 A later independent reset invalidates the ROM transfer argument.
 
+## Smallest masks for a single source edge
+
+The [mask labels](masks.csv) give the smallest subsets of a reference
+encoding sufficient for sender retention. A dash leaves that bit free.
+Bits are printed most significant first. Resets must be inactive.
+Yosys enumerates the distinct state codes that can change the selected
+output with all other inputs free, including unused state encodings.
+The script rejects a partial enumeration. It exhaustively checks subsets
+of the reference bits for a disagreement with every changing code, then
+independently asks SAT to prove each minimum pattern sufficient.
+
+For ROM the only code permitting a change is Checking, `10010`.
+Fixing any one of `state_q[0]=1`, `state_q[1]=0` or `state_q[3]=1` to its
+Done level excludes that code. The unmasked Checking witness rules out
+a zero-bit solution. The mask must hold at every observed edge.
+`before_check.json` leaves Waiting for Checking despite bit 1 initially
+being zero. `unused_code.json` has bit 0 high without asserting done.
+Use the separate ordering proof above for captures during boot.
+
 ## Replay
 
 Prepare the [pinned checkout and filelist](../README.md), Python 3.10+
@@ -70,6 +89,7 @@ b=bench/opentitan/hold_boot_done
 python3 -B "$b/test_boot.py" -v
 python3 -B "$b/boot.py" --output build/boot-done
 diff -u "$b/expected.csv" build/boot-done/results.csv
+diff -u "$b/masks.csv" build/boot-done/masks.csv
 (cd build/boot-done && yosys -Q -s prove.ys)
 ```
 

@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -122,11 +123,67 @@ def extract(top):
     return {"otp": otp, "rom": rom, "pwr": pwr}
 
 
+def projected_codes(log, state, width):
+    # Do not trust a truncated enumeration even if its first witnesses look plausible.
+    end = re.findall(r"SAT solving finished - no more models found \(after (\d+) distinct solutions\)\.", log)
+    rows = re.findall(rf"^\s*\\{state}\s+\S+\s+\S+\s+(\S+)\s*$", log, flags=re.MULTILINE)
+    require(end == [str(len(rows))] and rows and len(rows) == len(set(rows))
+            and all(len(row) == width and set(row) <= {"0", "1"} for row in rows),
+            "Incomplete SAT enumeration for " + state)
+    return set(rows)
+
+
+def minimum_masks(reference, changing):
+    # A mask retains the reference levels. Each changing code must disagree on a fixed bit.
+    diffs = [int(reference, 2) ^ int(code, 2) for code in changing]
+    require(0 not in diffs, "Reference state permits a change")
+    masks = [m for m in range(1 << len(reference)) if all(m & d for d in diffs)]
+    cost = min(m.bit_count() for m in masks)
+    return [f"{m:0{len(reference)}b}" for m in masks if m.bit_count() == cost]
+
+
+def prove_masks(out, setup):
+    rows, checks = [], []
+
+    def project(state, flag, width):
+        name = "project_" + flag
+        query = f"sat -set-def-inputs -set {flag} 1 -show {state} -all -max 32"
+        yosys(out, name, "\n".join([*setup, query]) + "\n")
+        return projected_codes((out / f"{name}.log").read_text(), state, width)
+
+    def check(path, state, reference, flag, changing):
+        for mask in minimum_masks(reference, changing):
+            pattern = "".join(v if m == "1" else "-" for m, v in zip(mask, reference))
+            fixed = " ".join(f"-set {state}[{i}] {v}" for i, v in enumerate(reversed(pattern)) if v != "-")
+            checks.append(f"sat -set-def-inputs -verify {fixed} -prove {flag} 0")
+            rows.append((TOP + "." + path, flag, reference, " ".join(sorted(changing)), pattern))
+
+    check(CMP + "state_q", "cmp_q", "11001", "matches_changed", project("cmp_q", "matches_changed", 5))
+    # Neither an arbitrary mask nor a single sample establishes completion.
+    controls = {
+        "before_check": "-set cmp_q 5'b00100 -set cmp_d 5'b10010",
+        "unused_code": "-set cmp_q 5'b00001 -set compare_done 0",
+    }
+    witnesses = []
+    for name, premise in controls.items():
+        (out / f"{name}.json").unlink(missing_ok=True)
+        witnesses.append(f"sat -set-def-inputs {premise} -show cmp_q,cmp_d,compare_done,matches_changed "
+                         f"-dump_json {name}.json")
+    yosys(out, "masks", "\n".join([*setup, *checks, *witnesses]) + "\n")
+    log = (out / "masks.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == len(checks)
+            and log.count("SAT solving finished - model found:") == len(controls), "Missing mask proof or witness")
+    with (out / "masks.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(("state", "change_flag", "reference", "changing_codes", "minimum_pattern"))
+        writer.writerows(rows)
+
+
 def prove(out, modules):
     (out / "dut.json").write_text(json.dumps({"modules": modules}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
     widths = " ".join(f"-D {k.upper()}_BITS={len(m['ports']['free_bits']['bits'])}" for k, m in modules.items())
-    commands = ["read_json dut.json", f"read_verilog -sv {widths} miter.sv",
+    setup = ["read_json dut.json", f"read_verilog -sv {widths} miter.sv",
                 "hierarchy -check -top miter", "flatten", "proc", "setundef -anyseq", "opt -full", "check -assert"]
     proofs = [
         "-set otp_q 12'b100110101000 -prove otp_stable 1",
@@ -145,7 +202,7 @@ def prove(out, modules):
         "stale": checking + " -set second_q 1 -set receiver_changed 1",
         "open": "-set invariant 1 -set second_q 1 -set receiver_changed 1",
     }
-    commands.extend("sat -set-def-inputs -verify " + p for p in proofs)
+    commands = setup + ["sat -set-def-inputs -verify " + p for p in proofs]
     for name, premise in controls.items():
         (out / f"{name}.json").unlink(missing_ok=True)
         commands.append(f"sat -set-def-inputs {premise} -show-inputs -show-outputs -dump_json {name}.json")
@@ -153,10 +210,12 @@ def prove(out, modules):
     log = (out / "prove.log").read_text()
     require(log.count("SAT proof finished - no model found: SUCCESS!") == len(proofs)
             and log.count("SAT solving finished - model found:") == len(controls), "Missing proof or witness")
+    prove_masks(out, setup)
 
 
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
+    (out / "masks.csv").unlink(missing_ok=True)
     (out / "results.csv").unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
     for line in (HERE / "sources.sha256").read_text().splitlines():

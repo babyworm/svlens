@@ -10,7 +10,8 @@ module miter (
     input first_q, second_q, matches_q, rom_tick, pwr_tick,
     input [`ROM_BITS-1:0] rom_free,
     input [`PWR_BITS-1:0] pwr_free,
-    output matches_d, invariant, next_invariant, settled, receiver_changed
+    output [4:0] cmp_d,
+    output compare_done, matches_changed, matches_d, invariant, next_invariant, settled, receiver_changed
 );
     wire [7:0] gate_d;
     wire [703:0] data_d;
@@ -20,8 +21,7 @@ module miter (
     assign otp_stable = !(gate_changed || data_changed || buffer_reg_en);
 
     wire [5:0] rom_d;
-    wire [4:0] cmp_d;
-    wire first_d, second_d, compare_done;
+    wire first_d, second_d;
     rom u_rom (.free_bits(rom_free), .rom_q, .cmp_q, .matches_q, .first_q, .second_q,
                .rom_d, .cmp_d, .matches_d, .first_d, .second_d, .compare_done);
 
@@ -33,6 +33,7 @@ module miter (
     assign invariant = ordered(rom_q, cmp_q, first_q, second_q);
     assign next_invariant = ordered(rom_tick ? rom_d : rom_q, rom_tick ? cmp_d : cmp_q,
                                    pwr_tick ? first_d : first_q, pwr_tick ? second_d : second_q);
+    assign matches_changed = matches_d != matches_q;
     assign settled = compare_done && (cmp_d == 5'b11001) && (matches_q == matches_d);
 
     // Hold all other FFs and pins equal while changing the unsynchronized payload.

@@ -12,12 +12,31 @@ else:
 
 
 class BootGuards(unittest.TestCase):
+    def test_minimum_masks_must_exclude_all_changing_encodings(self):
+        self.assertEqual(boot.minimum_masks("11001", {"10010"}), ["00001", "00010", "01000"])
+        # No individual bit excludes all three hazards.
+        self.assertEqual(boot.minimum_masks("000", {"011", "110", "101"}), ["011", "101", "110"])
+        with self.assertRaises(ValueError):
+            boot.minimum_masks("11001", {"11001"})
+
+    def test_partial_state_projection_is_not_a_proof(self):
+        row = r"  \cmp_q    18    12    10010" + "\n"
+        with self.assertRaises(ValueError):
+            boot.projected_codes(row, "cmp_q", 5)
+        end = "SAT solving finished - no more models found (after 1 distinct solutions)."
+        self.assertEqual(boot.projected_codes(row + end, "cmp_q", 5), {"10010"})
+        for truncated in ("", row + row, row.replace("10010", "1001x")):
+            with self.assertRaises(ValueError):
+                boot.projected_codes(truncated + end, "cmp_q", 5)
+
     @unittest.skipUnless(shutil.which("yosys") and boot.FILELIST.exists(), "requires Earlgrey and Yosys/Slang")
     def test_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             boot.run(out)
             self.assertEqual((out / "results.csv").read_bytes(), (boot.HERE / "expected.csv").read_bytes())
+
+            self.assertEqual((out / "masks.csv").read_bytes(), (boot.HERE / "masks.csv").read_bytes())
 
             def check(name, **expected):
                 rows = json.loads((out / f"{name}.json").read_text())["signal"]
@@ -29,6 +48,8 @@ class BootGuards(unittest.TestCase):
             check("leave", otp_d=0b111111101110)
             check("checking", invariant=1, second_q=0, matches_q=1, matches_d=0)
             check("stale", invariant=0, second_q=1, matches_q=1, matches_d=0, receiver_changed=1)
+            check("before_check", cmp_q=4, cmp_d=18, compare_done=0, matches_changed=0)
+            check("unused_code", cmp_q=1, compare_done=0, matches_changed=0)
             check("open", invariant=1, second_q=1, settled=1, receiver_changed=1)
 
 

@@ -1,0 +1,4 @@
+state,change_flag,reference,changing_codes,minimum_pattern
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,----1
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,---0-
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,-1---

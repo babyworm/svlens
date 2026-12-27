@@ -178,6 +178,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
     std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
     std::vector<SdcClockDef> syncClocks;
+    std::unordered_set<std::string> resetOutputs;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
     };
@@ -290,6 +291,43 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 rule.module = name;
                 result.sync_cells.push_back(rule);
             }
+            continue;
+        }
+        if (words[0] == "reset_synchronizer") {
+            SgdcResetSynchronizer sync{};
+            sync.line = line;
+            std::optional<bool> level;
+            for (size_t i = 1; i + 1 < words.size(); i += 2) {
+                const auto& option = words[i];
+                auto value = unquote(words[i + 1]);
+                if (option == "-value" && !level && (value == "0" || value == "1")) {
+                    level = value == "1";
+                    continue;
+                }
+                std::replace(value.begin(), value.end(), '/', '.');
+                if (value.starts_with(top + "."))
+                    value.erase(0, top.size() + 1);
+                if (!std::regex_match(value, literal))
+                    break;
+                if (option == "-name" && sync.path.empty())
+                    sync.path = top + "." + value;
+                else if (option == "-reset" && sync.reset.empty())
+                    sync.reset = top + "." + value;
+                else if (option == "-clock" && sync.clock.empty())
+                    sync.clock = value;
+                else
+                    break;
+            }
+            if (words.size() != 9 || sync.path.empty() || sync.reset.empty() || sync.clock.empty() || !level) {
+                fail("expected reset_synchronizer -name <output> -reset <source> -clock <clock> -value 0|1");
+                break;
+            }
+            if (!resetOutputs.insert(sync.path).second) {
+                fail("duplicate reset_synchronizer -name " + sync.path);
+                break;
+            }
+            sync.high = *level;
+            result.reset_synchronizers.push_back(std::move(sync));
             continue;
         }
         if (words[0] == "reset") {

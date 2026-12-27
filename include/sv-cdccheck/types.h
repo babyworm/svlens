@@ -637,6 +637,12 @@ struct CrossingReport {
     std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched
 };
 
+struct SgdcResetSynchronizer {
+    std::string path, reset, clock;
+    bool high;
+    size_t line;
+};
+
 // ─── Clock Database: owns all clock-related objects ───
 struct ClockDatabase {
     std::vector<std::unique_ptr<ClockSource>> sources;
@@ -646,6 +652,7 @@ struct ClockDatabase {
     std::vector<std::unique_ptr<ResetSignal>> resets;
     // Explicit active levels and their unambiguous direct or inverted aliases.
     // A declaration alone is not evidence of reset use or safe release.
+    std::vector<SgdcResetSynchronizer> sgdc_reset_synchronizers;
     std::unordered_map<std::string, bool> sgdc_resets;
     std::unordered_map<std::string, bool> sgdc_reset_sync;
     std::unordered_map<std::string, SignalLevel> sgdc_reset_pins;

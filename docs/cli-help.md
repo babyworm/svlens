@@ -1098,6 +1098,17 @@ The declaration cannot establish safe release, clock phase or data stability.
 With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)
 can add violations even without `--strict`.
 
+With `--extended-checks`, `reset_synchronizer -name u_cpu.rst_n -reset por_n -clock CPU -value 0`
+models an externally synchronized release. Declare the asynchronous top
+input with `reset` and the receiving clock with `clock` or `sync_clock`.
+Use its physical path or tag. The literal output may be the input itself
+or a transparent alias. Supply the asserted level at that output, after
+any inversion. Only rising-edge receivers on that clock whose reset
+passes through the output get an assumed `Reset_release` INFO. Other
+branches and visible logic or faulty chains still need review. An
+unmatched declaration produces `Setup_constraint`. No stage count,
+timing guarantee or data-hold assumption follows from this model.
+
 An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
 port, internal net, or indexed/struct bit to a constant operating-mode level
 (for example, opening a root clock gate enable after reset). Active entries

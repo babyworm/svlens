@@ -89,6 +89,14 @@ create_generated_clock -name B -source [get_clocks clk_other] -divide_by 2 [get_
         self.assertNotIn('create_clock', setup['Setup_port']['rationale'])
         self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
 
+    def test_sgdc_reset_synchronizer_rejects_incomplete_or_conflicting_models(self):
+        model = 'reset_synchronizer -name top.u.out_n -reset rst_n -clock aclk -value 0'
+        for text in (model.split(' -clock')[0], model[:-1] + 'x', model + ' -sync', model + ' -clock aclk',
+                     model.replace('top.u.out_n', 'u.*'), model + '\n' + model.replace('top.u.', 'u/'),
+                     model + '\n' + model.replace('aclk', 'clk_a'), model + '\n' + model[:-1] + '1'):
+            with self.subTest(text=text):
+                self.run_case(TWO, SGDC + text, sgdc=True, invalid=True)
+
     def test_sgdc_reset_binds_only_the_flops_it_resets(self):
         rtl = """module top(input logic clk_a, por_n, d, output logic q, r);
 always_ff @(posedge clk_a or negedge por_n)

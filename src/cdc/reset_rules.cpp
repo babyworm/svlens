@@ -27,6 +27,7 @@
 #include <charconv>
 #include <map>
 #include <set>
+#include <string_view>
 #include <unordered_set>
 
 namespace sv_cdccheck {
@@ -677,6 +678,7 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
 
 struct Fanout {
     Level pin;
+    const SgdcResetSynchronizer* external = nullptr;
     const FFNode* dest = nullptr;
     int count = 0;
     Paths receivers;
@@ -685,6 +687,58 @@ struct Fanout {
     std::vector<const FFNode*> localBuses;
     std::vector<const FFNode*> parallelStarts;
     const FFNode* jointStart = nullptr;
+};
+
+// A boundary assumption applies only along a transparent route through
+// the named output. A sibling pin can have the same reset root and level.
+struct ExternalReleases {
+    std::unordered_map<std::string, std::pair<const SgdcResetSynchronizer*, const ClockSource*>> outputs;
+
+    ExternalReleases(const ClockDatabase& db, const std::unordered_set<std::string>& inputs) {
+        if (db.sgdc_reset_synchronizers.empty())
+            return;
+        std::unordered_map<std::string, const ClockSource*> clocks;
+        for (const auto& source : db.sources) {
+            if (source->declaration != ClockSource::Declaration::Sgdc)
+                continue;
+            for (const auto& name : {source->origin_signal, source->name}) {
+                if (auto [it, added] = clocks.emplace(name, source.get()); !added && it->second != source.get())
+                    it->second = nullptr;
+            }
+        }
+        for (const auto& rule : db.sgdc_reset_synchronizers) {
+            const auto clock = clocks.find(rule.clock);
+            const auto output = db.sgdc_reset_pins.find(rule.path);
+            if (clock != clocks.end() && clock->second && inputs.contains(rule.reset) &&
+                output != db.sgdc_reset_pins.end() && output->second.path == rule.reset &&
+                output->second.high == rule.high)
+                outputs.emplace(rule.path, std::pair{&rule, clock->second});
+        }
+    }
+
+    const SgdcResetSynchronizer* match(const ResetGraph& graph, const FFNode& node, const Level& root) const {
+        if (outputs.empty() || node.domain->edge != Edge::Posedge)
+            return nullptr;
+        const auto* reset = graph.clocks.declaredReset(node);
+        if (!reset || reset->path != root.path)
+            return nullptr;
+        auto pin = node.async_guard;
+        for (size_t hops = 0; hops <= graph.drivers.size(); ++hops) {
+            if (graph.clocks.ambiguous_reset_routes.contains(pin.path))
+                return nullptr;
+            if (const auto it = outputs.find(pin.path); it != outputs.end()) {
+                const auto& [rule, clock] = it->second;
+                if (clock == node.domain->source && rule->reset == root.path && rule->high == pin.high)
+                    return rule;
+            }
+            const auto driver = graph.drivers.find(pin.path);
+            if (driver == graph.drivers.end() || driver->second.alias.path.empty())
+                break;
+            const auto& alias = driver->second.alias;
+            pin = {alias.path, pin.high != alias.high};
+        }
+        return nullptr;
+    }
 };
 
 bool logic(const ResetGraph& graph, const Fanout& group, std::vector<CrossingReport>& reports) {
@@ -926,7 +980,8 @@ std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const s
 void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes,
               const std::vector<FFEdge>& edges, int requiredStages, const StructuralSummary& summary,
               std::vector<CrossingReport>& reports, const std::vector<OutputRoute>& outputs) {
-    std::map<std::tuple<std::string, bool, std::string, Edge>, Fanout> pins;
+    std::unordered_set<const SgdcResetSynchronizer*> accepted;
+    std::map<std::tuple<std::string, bool, std::string, Edge, std::string_view>, Fanout> pins;
     std::unordered_map<std::string, Chain> chains;
     std::unordered_set<const FFNode*> stages;
     for (const auto& node : nodes) {
@@ -945,13 +1000,13 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
 
     std::unordered_map<std::string, bool> firstStages;
     std::unordered_set<const FFNode*> protectedStages, localBuses;
+    std::unordered_set<std::string> inputs;
     if (!graph.clocks.sgdc_resets.empty()) {
         localBuses = localBusPairs(graph, edges, outputs);
         for (const auto& c : reports)
             if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
                 c.relationship == "asynchronous")
                 firstStages[c.dest_signal] |= c.parallel_capture || c.rule == "Bus_coherency";
-        std::unordered_set<std::string> inputs;
         for (const auto& port : summary.ports)
             if (port.input)
                 inputs.insert(port.port);
@@ -975,11 +1030,15 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                 protectedStages.insert(chain.stages.begin(), chain.stages.end());
     }
 
+    const ExternalReleases external(graph.clocks, inputs);
     for (const auto& node : nodes) {
         if (!graph.pins.contains(node.get()) || !node->domain)
             continue;
         const auto& pin = graph.pins.at(node.get());
-        auto& group = pins[{pin.path, pin.high, node->domain->canonical_name, node->domain->edge}];
+        const auto* model = stages.contains(node.get()) ? nullptr : external.match(graph, *node, pin);
+        auto& group = pins[{pin.path, pin.high, node->domain->canonical_name, node->domain->edge,
+                            model ? std::string_view(model->path) : std::string_view{}}];
+        group.external = model;
         if (!group.dest || (stages.contains(group.dest) && !stages.contains(node.get()))) {
             group.pin = pin;
             group.dest = node.get();
@@ -1036,6 +1095,15 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         if (!driver) {
             if (logic(graph, group, reports) || stages.contains(&dest))
                 continue;
+            if (const auto* model = group.external) {
+                auto& hit = report(reports, "Reset_release", model->path, dest, nullptr,
+                                   prefix + "External release assumed by SGDC reset_synchronizer at line " +
+                                       std::to_string(model->line) + " for " + model->clock + ".",
+                                   "Verify the external synchronizer and recovery/removal timing.", false);
+                hit.path = group.receivers;
+                accepted.insert(model);
+                continue;
+            }
             auto& hit = report(reports, "Reset_release", pin.path, dest, nullptr,
                                prefix + "Release synchronization is unknown.",
                                "Check the incoming reset contract and recovery/removal timing.", false);
@@ -1121,6 +1189,21 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
                    "Share the final reset stage or check that independently released regions are isolated.");
         }
         previous.push_back(&release);
+    }
+    for (const auto& rule : graph.clocks.sgdc_reset_synchronizers) {
+        if (accepted.contains(&rule))
+            continue;
+        auto& warning = reports.emplace_back();
+        warning.rule = "Setup_constraint";
+        warning.id = "CAUTION-SETUP-0";
+        warning.category = ViolationCategory::Caution;
+        warning.severity = Severity::Medium;
+        warning.source_signal = rule.reset;
+        warning.dest_signal = rule.path;
+        warning.relationship = "not_applicable";
+        warning.rationale = "SGDC reset_synchronizer at line " + std::to_string(rule.line) +
+                            " matched no external reset release on the rising edge of " + rule.clock + ".";
+        warning.recommendation = "Check the declared asynchronous input, output polarity, alias path and clock.";
     }
     usage(graph, nodes, stages, reports);
 }

@@ -1969,6 +1969,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
 
     // Follow only transparent connections. Ports below the top may use
     // different names, and an inverter changes the local asserted level.
+    if (sdc_)
+        clock_db_.sgdc_reset_synchronizers = sdc_->reset_synchronizers;
     if (sdc_ && !sdc_->resets.empty()) {
         std::vector<std::string> pending;
         for (const auto& reset : sdc_->resets) {

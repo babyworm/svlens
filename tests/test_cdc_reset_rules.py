@@ -10,6 +10,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 SGDC = ("clock -name clk_a -period 10 -domain D -tag A\n"
         "clock -name clk_b -period 10 -domain D -tag B\n")
 ASYNC = SGDC + "sg_clock_group -asynchronous -group1 A -group2 B\n"
+RESET = ASYNC + "reset -name rst_a_n -value 0 -async\n"
 
 
 def ff(name, value, reset: str | None = "rst_a_n", clock="clk_a", high=False, init="0"):
@@ -367,6 +368,93 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
         [duplicate] = self.findings("Reset_duplicate", body, sgdc=SGDC)
         self.assertEqual((duplicate["source_domain"], duplicate["dest_domain"]), ("A", "B"))
         self.assertFalse(self.findings("Reset_duplicate", body, sgdc=ASYNC))
+
+    def test_external_reset_synchronizer_is_scoped_to_the_capture_clock(self):
+        body = ff("q", "d") + ff("r", "e", clock="clk_b")
+        for clock in ("A", "clk_a"):
+            with self.subTest(clock=clock):
+                rules = RESET + f"reset_synchronizer -name rst_a_n -reset rst_a_n -clock {clock} -value 0\n"
+                rows = self.run_case(body, sgdc=rules)
+                self.assertFalse([c for c in rows if c["rule"] == "Setup_constraint"])
+                pins = {r["dest"]: r for r in rows if r["rule"] == "Reset_release"}
+                self.assertEqual(pins["top.r"]["category"], "VIOLATION")
+                assumed = pins["top.q"]
+                self.assertEqual(assumed["category"], "INFO")
+                self.assertEqual(assumed["path"], ["top.q"])
+                self.assertIn("reset_synchronizer", assumed["rationale"])
+                self.assertIn("assum", assumed["rationale"])
+                self.assertNotIn("sync_stages", assumed)
+
+    def test_external_reset_synchronizer_stops_at_sibling_branches(self):
+        prefix = """
+module leaf(input logic clk, clear, d, output logic val);
+always_ff @(posedge clk or posedge clear) if (clear) val <= 0; else val <= d;
+endmodule
+"""
+        body = """
+wire inv = ~rst_a_n;
+logic other;
+leaf u(clk_a, inv, d, q);
+leaf v(clk_a, inv, e, r);
+""" + ff("other", "sel", clock="clk_b")
+        rules = RESET + "reset_synchronizer -name top.u.clear -reset rst_a_n -clock A -value 1\n"
+        rows = self.findings("Reset_release", body, prefix=prefix, sgdc=rules)
+        self.assertCountEqual([(c["category"], c["path"]) for c in rows],
+                              [("INFO", ["top.u.val", "top.q"]), ("VIOLATION", ["top.v.val", "top.r"]),
+                               ("VIOLATION", ["top.other"])])
+
+    def test_external_reset_synchronizers_on_one_line_are_independent(self):
+        body = ("wire left_n=rst_a_n, right_n=rst_a_n;\n" + ff("q", "d", "left_n")
+                + ff("r", "e", "right_n"))
+        rules = RESET + "; ".join(f"reset_synchronizer -name {name} -reset rst_a_n -clock A -value 0"
+                                  for name in ("left_n", "right_n", "missing1", "missing2"))
+        rows = self.run_case(body, sgdc=rules)
+        self.assertCountEqual([(c["source"], c["path"]) for c in rows if c["rule"] == "Reset_release"],
+                              [("top.left_n", ["top.q"]), ("top.right_n", ["top.r"])])
+        warnings = [c for c in rows if c["rule"] == "Setup_constraint"]
+        self.assertCountEqual([c["dest"] for c in warnings], ["top.missing1", "top.missing2"])
+        self.assertEqual(len({c["id"] for c in warnings}), 2)
+
+    def test_external_reset_synchronizer_requires_an_unambiguous_alias(self):
+        rules = RESET + "reset_synchronizer -name pin_n -reset rst_a_n -clock A -value 0\n"
+        body = "wire inv = ~pin_n;\n" + ff("q", "d", "inv", high=True) + ff("r", "e", "pin_n", "clk_b")
+        for driver, matches in (("wire pin_n=rst_a_n;", True),
+                                ("wand pin_n=rst_a_n; assign pin_n=d;", False),
+                                ("wire pin_n=rst_a_n; buf(pin_n,d);", False)):
+            with self.subTest(driver=driver):
+                rows = self.run_case(driver + body, sgdc=rules)
+                assumed = [c["path"] for c in rows if c["rule"] == "Reset_release"
+                           and "reset_synchronizer" in c["rationale"]]
+                self.assertEqual(assumed, [["top.q"]] if matches else [])
+                self.assertEqual(any(c["rule"] == "Setup_constraint" for c in rows), not matches)
+
+    def test_unmatched_external_reset_synchronizer_cannot_mask_a_release(self):
+        rules = RESET + "reset_synchronizer -name rst_a_n -reset rst_a_n -clock A -value 0\n"
+        body = ff("q", "d") + ff("r", "e", clock="clk_b")
+        for change, changed in (("-name rst_a_n", "-name rst_b_n"), ("-reset rst_a_n", "-reset rst_b_n"),
+                                ("-value 0", "-value 1"), ("-clock A", "-clock missing"),
+                                ("posedge clk_a", "negedge clk_a")):
+            with self.subTest(change=change):
+                before, decl = rules.rsplit("reset_synchronizer", 1)
+                rows = self.run_case(body.replace(change, changed),
+                                     sgdc=before + "reset_synchronizer" + decl.replace(change, changed))
+                self.assertEqual(sum(c["category"] == "VIOLATION" and c["rule"] == "Reset_release"
+                                     for c in rows), 2)
+                self.assertTrue(any(c["rule"] == "Setup_constraint" and c["category"] == "CAUTION"
+                                    and "reset_synchronizer" in c["rationale"] for c in rows))
+
+    def test_external_reset_synchronizer_preserves_visible_design_faults(self):
+        rules = RESET + "reset_synchronizer -name rst_x -reset rst_a_n -clock A -value 0\n"
+        for driver, rule in (("wire rst_x = rst_a_n & sel;", "Reset_logic"),
+                             ("wire rst_x = 1'b0;", "Reset_constant"),
+                             ("logic rst_x;" + ff("rst_x", "1'b1"), "Reset_release"),
+                             ("logic rst_x;" + ff("rst_x", "e", clock="clk_b"), "Ac_cdc06")):
+            with self.subTest(driver=driver):
+                rows = self.run_case(driver + ff("q", "d", "rst_x"), sgdc=rules)
+                self.assertTrue(any(c["rule"] == rule and c["dest"] == "top.q" and c["category"] != "INFO"
+                                    for c in rows))
+                self.assertTrue(any(c["rule"] == "Setup_constraint" and c["category"] == "CAUTION"
+                                    and "reset_synchronizer" in c["rationale"] for c in rows))
 
     def test_release_domain_exceptions_are_pairwise(self):
         rules = (SGDC + "clock -name sel -period 10 -domain D -tag C\n"

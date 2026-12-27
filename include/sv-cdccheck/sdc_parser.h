@@ -136,6 +136,7 @@ struct SdcConstraints {
     size_t skipped_max_delays = 0;       // malformed or non-clock-pair set_max_delay commands
     size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
     std::vector<SgdcResetDef> resets;
+    std::vector<SgdcResetSynchronizer> reset_synchronizers;
     std::vector<SgdcSyncCell> sync_cells;
     std::vector<SgdcCaseAnalysisDef> sgdc_case_analysis;
     std::vector<SgdcQuasiStaticDef> quasi_statics;

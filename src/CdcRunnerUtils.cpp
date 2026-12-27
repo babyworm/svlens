@@ -728,6 +728,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     clockAnalyzer.analyze();
     if (inputs.sdc) {
         unresolvedTargets = clockAnalyzer.checkSdcTargets();
+        if (!opts.extendedChecks && !inputs.sdc->reset_synchronizers.empty())
+            std::cerr << "svlens cdc: warning: SGDC reset_synchronizer checks require --extended-checks "
+                         "(--cdc-extended-checks with svlens all)\n";
         if (!inputs.sdc->port_clocks.empty()) {
             if (!opts.extendedChecks)
                 std::cerr << "svlens cdc: warning: SGDC input/output clock checks require --extended-checks\n";

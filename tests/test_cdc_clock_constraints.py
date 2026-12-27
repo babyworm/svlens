@@ -1923,6 +1923,20 @@ endmodule"""
                     self.assertTrue(row['direct_capture'])
                     self.assertNotIn('hold_check', row)
 
+    def test_sgdc_disabled_release_check_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'top.sv').write_text(TWO)
+            Path(tmp, 'clocks.sgdc').write_text(
+                SGDC + 'reset_synchronizer -name out_n -reset rst_n -clock clk_a -value 0\n')
+            for command, prefix in (('cdc', '--'), ('all', '--cdc-')):
+                with self.subTest(command=command):
+                    result = subprocess.run([BIN, command, '--top', 'top', 'top.sv', '-o', 'out',
+                                             prefix + 'sgdc', 'clocks.sgdc'], cwd=tmp, text=True,
+                                            capture_output=True, check=False)
+                    self.assertIn(result.returncode, range(255), result.stderr)
+                    self.assertIn('reset_synchronizer', result.stderr)
+                    self.assertIn('extended-checks', result.stderr)
+
     def test_sgdc_domain_requires_explicit_grouping(self):
         for combined in (True, False):
             for domain in ('D', 'OTHER', ''):

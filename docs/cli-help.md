@@ -1134,9 +1134,9 @@ An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
 port, internal net, or indexed/struct bit to a constant operating-mode level
 (for example, opening a root clock gate enable after reset). Active entries
 appear in `clock_case_analysis`. Each resolved hold result records the
-scalar mode used to build the graph, even when simplification removes the
-path before the temporal search. The search records indexed and struct
-assumptions as it encounters them. Fixing a crossing's own endpoint cannot
+scalar and indexed top input levels used to build the graph, even when
+simplification removes the path before the temporal search. Other indexed
+and struct assumptions are recorded as the search encounters them. Fixing a crossing's own endpoint cannot
 prove that crossing.
 
 An inconclusive transfer can still have a sender that retains every bit

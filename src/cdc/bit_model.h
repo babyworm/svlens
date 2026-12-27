@@ -8,6 +8,7 @@
 // An analysis that lets every such leaf take any value covers the real design.
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -85,6 +86,8 @@ public:
     explicit BitModel(slang::ast::Compilation& compilation);
     using ScalarLevels = std::unordered_map<const slang::ast::ValueSymbol*, bool>;
     BitModel(slang::ast::Compilation& compilation, const ScalarLevels& levels);
+    // Bind selected primary input bits before any dependent logic is built.
+    void bindInputBits(const std::map<std::string, bool>& cases, std::vector<std::string>& names);
     ~BitModel();
     BitModel(const BitModel&) = delete;
     BitModel& operator=(const BitModel&) = delete;

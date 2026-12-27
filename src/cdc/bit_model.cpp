@@ -2484,6 +2484,29 @@ BitModel::BitModel(Compilation& compilation, const ScalarLevels& levels) : BitMo
             impl_->values[&canonicalSignal(*symbol)] = {Impl::Value::Done, {Bit(high)}};
 }
 
+void BitModel::bindInputBits(const std::map<std::string, bool>& cases, std::vector<std::string>& names) {
+    for (const auto* symbol : impl_->inputs) {
+        const auto base = symbol->getHierarchicalPath();
+        const auto first = cases.lower_bound(base + "[");
+        if (first == cases.end() || !first->first.starts_with(base + "["))
+            continue;
+        // Preserve the input leaves of every other lane, including ascending ranges.
+        auto word = impl_->value(*symbol);
+        for (uint32_t i = 0; i < word.size(); ++i) {
+            if (graph.node(word[i]).kind != BitGraph::Kind::Input)
+                continue;
+            const auto path = base + selectOf(*symbol, i);
+            if (auto it = cases.find(path); it != cases.end()) {
+                word[i] = Bit(it->second);
+                names.push_back(path + " to " + (it->second ? "1" : "0"));
+            }
+        }
+        if (!word.empty())
+            impl_->values[&canonicalSignal(*symbol)] = {Impl::Value::Done, std::move(word)};
+    }
+    std::ranges::sort(names);
+}
+
 BitModel::~BitModel() = default;
 
 Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expression& expr, const Bindings& bindings,

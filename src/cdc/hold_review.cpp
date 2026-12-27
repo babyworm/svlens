@@ -146,6 +146,7 @@ struct Logic {
     const ClockDatabase* clock_db;
     BitModel::ScalarLevels scalar_levels{};
     std::vector<std::string> model_case_names{};
+    std::vector<std::string> input_case_names{};
     std::optional<BitModel> model = std::nullopt;
     ResetPins is_reset = nullptr;
     std::vector<HoldQuery::DeclaredReset> declared_resets{};
@@ -164,6 +165,9 @@ struct Logic {
                         model.emplace(compilation);
                     else
                         model.emplace(compilation, scalar_levels);
+                    input_case_names.clear();
+                    if (clock_db && !clock_db->sgdc_case_analysis.empty())
+                        model->bindInputBits(clock_db->sgdc_case_analysis, input_case_names);
                     declared_resets.clear();
                     case_assumptions.clear();
                     is_reset = resetPins(*model, compilation, clock_db, &declared_resets, &case_assumptions,
@@ -391,8 +395,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 } else {
                     answer = searchHold(model, query, logic.inputs);
                 }
-                if ((!logic.scalar_levels.empty() || !query.case_assumptions.empty() ||
-                     !query.declared_resets.empty()) &&
+                if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
+                     !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
                     if (auto check = sourceInvariant(model, query, logic.inputs))
                         answer = HoldResult{.check = std::move(*check)};
@@ -459,8 +463,9 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         // Scalar modes simplify the graph before the search. Even early
         // exclusions and retries must carry the model's operating conditions.
         if (status != HoldCheck::Status::Unproven)
-            for (const auto& name : logic.model_case_names)
-                result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+            for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
+                for (const auto& name : *names)
+                    result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
         if (result.check.source_invariant || result.check.reset_invariant) {
             // A stable source cannot establish a synchronizer or remove a structural warning.
             row.hold_check = std::move(result.check);
@@ -480,7 +485,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     "logic that a constant blocks. A model of the single bits finds no path.";
                 row.recommendation = reason + " There is no crossing to synchronize.";
             }
-            if (!logic.model_case_names.empty()) {
+            if (!logic.model_case_names.empty() || !logic.input_case_names.empty()) {
                 row.rationale += " This exclusion assumes the declared SGDC mode.";
                 row.recommendation = reason + " Check the listed SGDC mode assumptions before excluding this path.";
             }

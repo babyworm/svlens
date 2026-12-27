@@ -357,6 +357,24 @@ public:
         return check;
     }
 
+    std::optional<HoldCheck> receiverInvariant() {
+        // The transmitter can change independently at each use. A single
+        // reset domain suffices for clear-only and sticky CSR inputs.
+        if (query_.capture.empty() || query_.payload.empty())
+            return {};
+        std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
+        bool clipped = false;
+        const auto requested = case_nodes_;
+        auto proof = resetInvariant(requested, clipped, 0);
+        if (proof) {
+            proof->reset_invariant = false;
+            proof->receiver_invariant = true;
+            proof->reason =
+                "Receiver " + nameOf(query_.payload) + " retains its reset value even with arbitrary source changes.";
+        }
+        return proof;
+    }
+
     std::optional<HoldCheck> resetProofs() {
         // Keep the small proof and the receiver mask ahead of wider
         // feedback cones. All three share the same effort budget.
@@ -446,7 +464,7 @@ public:
                 addName(guards, nameOf(leaf));
             }
             if (constantOf(d, running, known) != start)
-                return jointResetInvariant(requested, limit, clipped);
+                return limit ? jointResetInvariant(requested, limit, clipped) : std::nullopt;
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
@@ -5961,6 +5979,16 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         if (auto held = probe.heldReset())
             return held;
         return probe.resetProofs();
+    } catch (const GiveUp&) {
+        return {};
+    }
+}
+
+std::optional<HoldCheck> receiverInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
+    try {
+        HoldQuery reversed = query;
+        std::swap(reversed.payload, reversed.capture);
+        return Search(model, reversed, inputs).receiverInvariant();
     } catch (const GiveUp&) {
         return {};
     }

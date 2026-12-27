@@ -1805,6 +1805,37 @@ endmodule
                     for part in ("transfer.phase to 1", "transfer.aux_n", "transfer.rst_n", "together"):
                         self.assertIn(part, " ".join(check["assumptions"]))
 
+    def test_receiver_invariant_keeps_clear_only_crossings_visible(self):
+        design = """
+module transfer(input logic a, b, rst_n, we, event_i, d, output logic data_b);
+    logic data_a;
+    always_ff @(posedge a) data_a <= event_i;
+    always_ff @(posedge b or negedge rst_n)
+        if (!rst_n) data_b <= 0;
+        else if (we) data_b <= d;
+        else if (data_a) data_b <= UPDATE;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        reset = "reset -name rst_n -value 0 -async\n"
+        idle = "set_case_analysis -name we -value 0\n"
+        for mode, update, expected in ((reset + idle, "0", True), (reset, "0", False),
+                                       (idle, "0", False), (reset + idle, "1", False),
+                                       (reset + idle, "d", False)):
+            with self.subTest(mode=mode, update=update), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("UPDATE", update))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("receiver_invariant", False), expected, row)
+                if expected:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertIn("transfer.rst_n", " ".join(check["assumptions"]))
+                    self.assertIn("data_b", check["reason"])
+                    self.assertNotIn("reset_invariant", check)
+                    self.assertNotIn("source_invariant", check)
+
     def test_reset_invariant_ring_does_not_consume_timed_state_slots(self):
         design = """
 module transfer(input logic a, b, rst_n, request, sample,

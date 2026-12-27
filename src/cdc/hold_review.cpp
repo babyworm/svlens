@@ -404,7 +404,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             return matched;
         };
     }
-    auto search = [&](const FFNode& source, const FFNode& dest) {
+    auto search = [&](const FFNode& source, const FFNode& dest, bool retry = false) {
         HoldResult result;
         for (const auto* ff : {&source, &dest})
             if (logic.scalar_levels.contains(ff->variable) ||
@@ -429,7 +429,12 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && !answer.direct_copy && !answer.no_condition) {
-                    if (auto check = sourceInvariant(model, query, logic.inputs))
+                    auto check = sourceInvariant(model, query, logic.inputs);
+                    // A reachable counterexample takes priority over a receiver invariant.
+                    if (!check && !query.declared_resets.empty() &&
+                        (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
+                        check = receiverInvariant(model, query, logic.inputs);
+                    if (check)
                         answer = HoldResult{.check = std::move(*check)};
                 }
                 return answer;
@@ -501,7 +506,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         if (retry) {
             result = std::move(pending[i - rows.size()].first);
             if (query.effort) {
-                auto second = search(*source->second, *dest->second);
+                auto second = search(*source->second, *dest->second, true);
                 if (second.check.status != HoldCheck::Status::Unproven || second.check.step_limit)
                     result = std::move(second);
             }
@@ -524,7 +529,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 for (const auto& name : *names)
                     result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
         if (result.check.source_invariant || result.check.reset_invariant || result.check.reset_held ||
-            result.check.reset_masked) {
+            result.check.reset_masked || result.check.receiver_invariant) {
             // A stable source or a closed gate cannot establish a synchronizer or remove a structural warning.
             row.hold_check = std::move(result.check);
             continue;

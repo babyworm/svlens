@@ -99,4 +99,7 @@ HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& input
 /// Check arbitrary-state source retention independently of the receiver.
 std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
+/// Prove that the receiver retains its reset value for arbitrary transmitter activity.
+std::optional<HoldCheck> receiverInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
+
 } // namespace sv_cdccheck

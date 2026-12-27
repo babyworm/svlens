@@ -234,13 +234,17 @@ mkdir -p "$out/cpu"
 rc=0
 build-release/svlens cdc --single-unit --top top_earlgrey \
     -F "$b/filelists/top_earlgrey.f" --declare "$a/top-earlgrey-declarations.yaml" \
-    --format json -q -o "$out/cpu" --sgdc "$out/cpu.sgdc" --hold-extra-steps 2147483647 || rc=$?
+    --format json -q -o "$out/cpu" --sgdc "$out/cpu.sgdc" --hold-extra-steps 2147483647 \
+    > "$out/cpu/run.log" 2>&1 || rc=$?
 test "$rc" -eq 254
+if grep -q 'assumptions ignored' "$out/cpu/run.log"; then exit 1; fi
 python3 -B "$b/hold_diff.py" "$out/high/cdc_report.json" "$out/cpu/cdc_report.json" \
     --without-case top_earlgrey.u_rstmgr_aon.u_reg.cpu_info_ctrl_en_we --csv "$out/remove-cpu.csv"
 ```
 
 Repeat `--without-case` for each pin removed. The comparison checks
-the reported case maps, reset declarations and the complete population.
-It cannot infer the tool invocation or the design revision from those
-maps. Removing this write restriction reopens four CPU dump pairs.
+the reported case maps, reset declarations, schema and tool versions,
+hold statuses and the complete population. Ordinary diffs can still
+compare reports across versions.
+The reports cannot establish the exact binary, invocation or design
+revision. Removing this write restriction reopens four CPU dump pairs.

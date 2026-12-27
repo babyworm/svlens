@@ -1,7 +1,12 @@
 """A smaller report alone cannot establish that more transfers are safe."""
 
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from collections import Counter
+from pathlib import Path
 
 from hold_diff import check_removal, compare, index, population_errors
 
@@ -49,6 +54,38 @@ class HoldDiff(unittest.TestCase):
                 check_removal(before, other, pins)
         with self.assertRaises(ValueError):
             check_removal(before, after, [*pins, "top.missing"])
+
+    def test_case_removal_requires_compatible_valid_reports(self):
+        report = {"version": "1.8", "tool_version": "0.5.4",
+                  "clock_case_analysis": {"keep": 1},
+                  "sgdc_reset_declarations": {"rst": {"active": 0, "synchronous": False}},
+                  "crossings": [crossing("a", "unproven")]}
+        before = dict(report, clock_case_analysis={"keep": 1, "drop": 0})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / "old.json", root / "new.json"
+            args = [sys.executable, "-B", str(Path(__file__).with_name("hold_diff.py")),
+                    str(old), str(new), "--csv", str(root / "diff.csv")]
+
+            def run(data, removal=True):
+                old.write_text(json.dumps(before))
+                new.write_text(json.dumps(data))
+                opts = ["--without-case", "drop"] if removal else ["--require-same-pairs"]
+                return subprocess.run(args + opts, capture_output=True, check=False).returncode
+
+            self.assertEqual(run(report), 0)
+            self.assertEqual(run(dict(report, tool_version="0.4"), False), 0)
+            for changed in ({"version": "1.7"}, {"tool_version": "0.4"}, {"tool_version": None},
+                            {"clock_case_analysis": {"keep": True}},
+                            {"sgdc_reset_declarations": {"rst": {"active": False, "synchronous": False}}},
+                            {"sgdc_reset_declarations": {"rst": {"active": 0, "synchronous": 0}}},
+                            {"crossings": [crossing("a", "invalid")]}):
+                with self.subTest(changed=changed):
+                    self.assertEqual(run({**report, **changed}), 2)
+            before["clock_case_analysis"] = {"drop": 0}
+            after = report.copy()
+            del after["clock_case_analysis"]
+            self.assertEqual(run(after), 0)
 
     def test_missing_check_keeps_its_structural_evidence(self):
         checked = crossing("dmcontrol", "unproven")

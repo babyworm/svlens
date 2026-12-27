@@ -77,12 +77,37 @@ def check_removal(before, after, pins):
         raise ValueError("Expected only the specified case removals with identical reset declarations")
 
 
-def load_with_mode(path, strict):
+def validate_ablation(report, mode):
+    def level(value):
+        # JSON true compares equal to 1 in Python.
+        return type(value) is int and value in (0, 1)
+
+    versions = report.get("version"), report.get("tool_version")
+    if not all(isinstance(v, str) and v.strip() for v in versions):
+        raise ValueError("Missing schema or tool version")
+    levels, resets = mode
+    if not isinstance(levels, dict) or not all(level(v) for v in levels.values()):
+        raise ValueError("Expected binary case levels")
+    if not isinstance(resets, dict) or not all(
+        isinstance(r, dict) and level(r.get("active")) and isinstance(r.get("synchronous"), bool)
+        for r in resets.values()
+    ):
+        raise ValueError("Invalid SGDC reset declarations")
+    for row in report["crossings"]:
+        check = row.get("hold_check")
+        if check is not None and (not isinstance(check, dict)
+                                  or check.get("status") not in ("unproven", "conditional", "violated", "proven")):
+            raise ValueError("Invalid hold status in case-removal experiment")
+    return versions
+
+
+def load_with_mode(path, strict, *, ablation=False):
     report = json.loads(path.read_bytes())
     rows = report["crossings"]
     counts = Counter((r["source"], r["dest"]) for r in rows) if strict else None
     mode = report.get("clock_case_analysis", {}), report.get("sgdc_reset_declarations", {})
-    return index(rows), counts, mode
+    versions = validate_ablation(report, mode) if ablation else None
+    return index(rows), counts, mode, versions
 
 
 def load(path, strict):
@@ -101,14 +126,17 @@ def main():
     parser.add_argument("--without-case", action="append", metavar="PIN",
                         help="require exactly these case levels removed, same reset declarations and pairs")
     args = parser.parse_args()
-    strict = args.require_same_pairs or bool(args.without_case)
-    old, before, mode = load_with_mode(args.before, strict)
-    new, after, other = load_with_mode(args.after, strict)
-    if args.without_case:
-        try:
+    ablation = bool(args.without_case)
+    strict = args.require_same_pairs or ablation
+    try:
+        old, before, mode, versions = load_with_mode(args.before, strict, ablation=ablation)
+        new, after, other, current = load_with_mode(args.after, strict, ablation=ablation)
+        if ablation:
+            if versions != current:
+                raise ValueError("Case removal requires identical schema and tool versions")
             check_removal(mode, other, args.without_case)
-        except ValueError as error:
-            parser.error(str(error))
+    except ValueError as error:
+        parser.error(str(error))
     rows = list(compare(old, new))
     if not rows:
         parser.error("neither report contains payload checks")

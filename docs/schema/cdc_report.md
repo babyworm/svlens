@@ -718,11 +718,15 @@ has the path of that port: `top.bus.tx.valid`.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
   * `step_limit` is present when the next operation would exceed a hold
-    search's work budget. Each default pass divides 67,108,864 steps equally
-    among its eligible rows, up to 16,777,216 per row. If a larger share
-    is available, a second pass retries rows that stopped at the step
-    limit with an unresolved conditional capture. Gated copies can retry.
-    Unconditional captures skip that pass. `--hold-extra-steps N` allows one further
+    search's work budget. The initial pass divides 67,108,864 steps equally
+    among eligible rows, up to 16,777,216 per row. The default retry has
+    another 67,108,864 steps for unresolved conditional captures that hit
+    the step limit. Gated copies can retry. Unconditional captures skip
+    retries. When the full retry share is below the cap and half the pool
+    gives each pending row a positive allowance at least twice its initial
+    share, the checker uses two equal pools of 33,554,432 steps. Only rows
+    still at the step limit share the second pool. Otherwise the checker
+    uses one retry pool. `--hold-extra-steps N` allows one further
     pass with N steps shared equally among rows still at the step limit
     after the default passes. The eligible set is frozen before that pass.
     Rows already settled or stopped for another reason keep their results. Shares

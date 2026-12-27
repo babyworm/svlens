@@ -109,7 +109,7 @@ void cdccli::printCdcUsage() {
         "                          (repeatable); other clock muxes, including 'sel ? a : b'\n"
         "                          inside submodules, are Ac_cdc05 VIOLATIONs\n"
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
-        "  --hold-extra-steps <n>   Share an optional third search pass across budget-limited holds\n"
+        "  --hold-extra-steps <n>   Share an optional extra pass across budget-limited holds\n"
         "  --hold-vcd <dir>        Dump violated payload holds as VCD (logical steps, not physical time)\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"

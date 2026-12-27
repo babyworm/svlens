@@ -1158,7 +1158,9 @@ arguments for one optional pass on budget-limited hold checks. Supply a
 positive integer through 2147483647. Only checks still at the step limit
 after the default passes share this allowance. Each receives the same
 number of search steps, capped at 16777216. Settled checks keep their verdicts.
-Omit the option for the two default passes. With `svlens all` use
+By default, the checker can split its retry budget between two passes
+when the first half still doubles the initial per-row allowance and
+the full share would be below the cap. With `svlens all` use
 `--cdc-hold-extra-steps`.
 
 The checker validates the mode against the original circuit before folding

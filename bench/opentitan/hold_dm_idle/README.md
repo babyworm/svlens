@@ -85,9 +85,15 @@ Given an initial zero on bit 1, keep
 reads, unrelated writes and even writes to DMCONTROL. Tests leave every
 other DMCONTROL bit free, including the earlier value of dmactive.
 
-The [three witnesses](lane.csv) all accept DMCONTROL writes that change
-the word. With dmactive already high, writing a zero to bit 1 keeps it
-low. With dmactive low, an activation write can carry a one on bit 1 and
-still leave that bit low. With dmactive high, a write of one raises it.
+The [three witnesses](lane.csv) use complete DMCONTROL words. For
+each accepted write SAT proves the full next word and separately
+finds a trace where the word changes.
+
+| Trace | Prior word | Write data | Next word | Effect |
+| --- | --- | --- | --- | --- |
+| `clear.vcd` | 1 | 0 | 0 | Deactivate, keeping ndmreset low. |
+| `activate.vcd` | 0 | 3 | 1 | Activate while ignoring the requested ndmreset. |
+| `set.vcd` | 1 | 3 | 3 | Raise ndmreset while active. |
+
 These are digital one-edge results at the DMI boundary. They describe
 neither a constant word nor a protocol guarantee during active traffic.

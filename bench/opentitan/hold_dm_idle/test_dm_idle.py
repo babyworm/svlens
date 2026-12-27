@@ -37,15 +37,21 @@ class DMTest(unittest.TestCase):
             self.assertEqual((out / "request.log").read_text().count("no model found: SUCCESS!"), 1)
             self.assertEqual(samples(out / "stale_read.vcd", "valid"), [1])
             self.assertEqual(samples(out / "stale_write.vcd", "valid"), [0, 0, 1])
-            self.assertEqual((out / "lane.log").read_text().count("no model found: SUCCESS!"), 2)
+            self.assertEqual((out / "lane.log").read_text().count("no model found: SUCCESS!"), 5)
             self.assertEqual((out / "lane.csv").read_bytes(), (dm_idle.HERE / "lane.csv").read_bytes())
-            for kind, active, data, expected in (
-                ("clear", 1, 0, 0), ("activate", 0, 1, 0), ("set", 1, 1, 1)
+            for kind, prior, payload, after in (
+                ("clear", 1, 0, 0), ("activate", 0, 3, 1), ("set", 1, 3, 3)
             ):
-                trace = out / f"{kind}.vcd"
-                signals = ("sampled", "active", "accepted_write", "data_bit", "sampled_d", "changed")
-                self.assertEqual([samples(trace, signal)[-1] for signal in signals],
-                                 [0, active, 1, data, expected, 1])
+                with self.subTest(kind=kind):
+                    trace = out / f"{kind}.vcd"
+                    # A stale reserved bit can change the word without activating DM.
+                    request = (0x10 << 34) | (2 << 32) | payload
+                    self.assertEqual(samples(trace, "control"), [prior])
+                    self.assertEqual(samples(trace, "request"), [request])
+                    self.assertEqual(samples(trace, "next_control"), [after])
+                    signals = ("sampled", "active", "accepted_write", "data_bit", "sampled_d", "changed")
+                    self.assertEqual([samples(trace, signal)[-1] for signal in signals],
+                                     [0, prior & 1, 1, payload >> 1, after >> 1, 1])
             for data, result in ((3, 3), (2, 0)):
                 trace = out / f"write{data}.vcd"
                 self.assertEqual(samples(trace, "control")[-5:], [0, 1, 1, data, result])

@@ -132,19 +132,22 @@ def extract(top):
 
 
 def prove_lane(out):
-    cases = [("clear", 1, 0, 0), ("activate", 0, 1, 0), ("set", 1, 1, 1)]
+    # Pin complete words so a change in stale reserved bits cannot fake activation.
+    cases = [("clear", 1, 0, 0), ("activate", 0, 3, 1), ("set", 1, 3, 3)]
     commands = [
         "read_json bank.json", "read_verilog -sv dm.sv", "prep -top step_check -flatten",
         "opt -full", "check -assert",
         "sat -set-def-inputs -prove matches_lane 1 -verify",
         "sat -set-def-inputs -set sampled 0 -set raises_reset 0 -prove sampled_d 0 -verify",
     ]
-    for name, active, data, result in cases:
+    for name, prior, payload, after in cases:
         (out / f"{name}.vcd").unlink(missing_ok=True)
+        write = f"sat -set-def-inputs -set control {prior} -set request[31:0] {payload} -set accepted_write 1"
+        commands.append(f"{write} -prove next_control {after} -verify")
         commands.append(
-            f"sat -set-def-inputs -set sampled 0 -set active {active} -set data_bit {data} "
-            f"-set accepted_write 1 -set changed 1 -prove sampled_d {1-result} -falsify "
-            f"-show sampled,active,accepted_write,data_bit,sampled_d,changed -dump_vcd {name}.vcd"
+            f"{write} -prove changed 0 -falsify "
+            "-show control,request,next_control,sampled,active,accepted_write,data_bit,sampled_d,changed "
+            f"-dump_vcd {name}.vcd"
         )
     yosys(out, "lane", "\n".join(commands) + "\n")
     if not all((out / f"{name}.vcd").is_file() for name, *_ in cases):
@@ -152,9 +155,10 @@ def prove_lane(out):
     with (out / "lane.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("witness", "accepted_write", "prior_dmactive", "prior_ndmreset", "write_bit_1",
-                         "next_ndmreset", "word_changed"))
-        for name, active, data, result in cases:
-            writer.writerow((f"{name}.vcd", 1, active, 0, data, result, 1))
+                         "next_ndmreset", "word_changed", "prior_control", "write_data", "next_control"))
+        for name, prior, payload, after in cases:
+            writer.writerow((f"{name}.vcd", 1, prior & 1, prior >> 1 & 1, payload >> 1 & 1, after >> 1 & 1, 1,
+                             prior, payload, after))
 
 
 def run(out, net=None):

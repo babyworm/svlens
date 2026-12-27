@@ -16,6 +16,7 @@ class Window(unittest.TestCase):
         self.assertFalse(fixed & {
             "u_pwrmgr_aon.low_power_hint", "u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q",
             "u_usbdev.usbdev_impl.sof_valid", "u_usbdev.usbdev_impl.link_reset_o",
+            "u_spi_device.u_memory_2p.u_mem.b_req_i", "u_usbdev.u_memory_2p.u_mem.b_req_i",
         })
 
     def test_missing_or_conflicting_operating_levels(self):
@@ -43,7 +44,7 @@ class Window(unittest.TestCase):
         labels = reference()
         self.assertEqual(len(labels), 46)
         self.assertEqual(Counter(row["expected"] for row in labels.values()), {
-            "reset_invariant": 18, "source_invariant": 12, "mode_masked": 4, "reset_masked": 6,
+            "reset_invariant": 18, "source_invariant": 12, "reset_masked": 10,
             "settled_invariant": 4, "lane_invariant": 2,
         })
 

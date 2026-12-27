@@ -32,15 +32,15 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
   This profile leaves 19 open pairs with the extended search.
-* The window profile has 19 reset declarations and 82 case levels.
-  These include 28 individual CSR write restrictions,
-  including both LC interfaces and the reset manager. Require no DMI
+* The window profile has 19 reset declarations and 80 case levels.
+  The 28 individual CSR write restrictions cover both LC interfaces
+  and the reset manager. Require no DMI
   requests from debug reset release and VBUS sense low from USB reset
   release. The debug and Flash reset pins share a net. The window uses
   its reset declaration in place of the earlier inactive case levels.
   Assert LC and Flash reset together. The synchronized RMA request remains
   Off under this history.
-* The window leaves four internal signals unconstrained. The
+* The window derives six internal signals. The
   [CPU dump and wake checks](../hold_crash_idle/README.md) derive
   `CPU_INFO_CTRL.EN` and `low_power_hint` from reset and the lack of
   CSR writes. The [USB ingress proof](../hold_usb_idle/README.md)
@@ -48,6 +48,10 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   Hold D+ high, D− low and D high from the first release. D+ takes
   two USB edges to propagate. The SE0 filter requires six consecutive
   samples, so it stays clear even during those two edges.
+  Both [RAM B port requests](../hold_dual_port/README.md) stay low
+  under the peripheral reset histories. In SPI Device the system
+  reset must also initialize the RX and TX controllers. In USB the
+  proof includes the input synchronizer startup.
 * Observe both OTP partitions 2 and 5 in IdleSt, the ROM comparator
   in Done, and both KDI responses low. These are observation conditions.
   Boot, software programming, packet traffic, response edges, a prior
@@ -136,11 +140,12 @@ The baseline has 2,343 unresolved pairs. The settled comparison adds the
 two TAP reset levels and four clock hints to the post-reset profile.
 Observe after the two shared clock edges required by the hint pipelines.
 With this same file and 2,147,483,647 extra steps, revision `6141f39`
-leaves 28 open and `16c0e78` leaves 23. The five newly classified pairs
-are the USB frame, two USB event lanes and two wake inputs. Their rules
-and severities stay unchanged.
+leaves 28 open, `16c0e78` leaves 23 and `b27a304` leaves 19.
+The nine newly classified pairs cover the USB frame, two USB event
+lanes, two wake inputs and four RAM directions. Their rules and
+severities stay unchanged.
 
-With the window conditions, 130 pairs hit the first step limit and
+With the window conditions, 132 pairs hit the first step limit and
 12 still need work after the default retry. Sharing 67,108,864 extra
 steps among those 12 leaves the hashed token open. For the error flag
 that run proves only sender bit 128. With 100,663,296 extra steps each

@@ -93,10 +93,6 @@ set_case_analysis -name u_rstmgr_aon.u_reg.reg_we -value 0
 set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.scrmbl_valid_i -value 0
 set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i -value 0
 
-# The idle B ports are separate RTL obligations.
-set_case_analysis -name u_usbdev.u_memory_2p.u_mem.b_req_i -value 0
-set_case_analysis -name u_spi_device.u_memory_2p.u_mem.b_req_i -value 0
-
 # VBUS remains low from USB reset release.
 set_case_analysis -name u_usbdev.cio_sense_i -value 0
 

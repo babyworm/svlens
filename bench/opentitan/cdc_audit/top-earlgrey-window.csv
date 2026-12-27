@@ -23,8 +23,8 @@ top_earlgrey.u_dm_top.i_dm_csrs.dmcontrol_q,top_earlgrey.u_rstmgr_aon.u_sync.u_s
 top_earlgrey.u_spi_device.u_fwmode.u_rxf_ctrl.wptr,top_earlgrey.u_spi_device.rxlvl,hold_spi_fifo,reset_invariant,VIOLATION,
 top_earlgrey.u_spi_device.u_fwmode.u_rxf_ctrl.wptr,top_earlgrey.u_spi_device.sram_rxf_full_q,hold_spi_fifo,reset_invariant,VIOLATION,
 top_earlgrey.u_spi_device.u_fwmode.u_txf_ctrl.rptr,top_earlgrey.u_spi_device.txlvl,hold_spi_fifo,reset_invariant,VIOLATION,
-top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.a_rdata_o,hold_dual_port,mode_masked,VIOLATION,
-top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.b_rdata_o,hold_dual_port,mode_masked,VIOLATION,
+top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.a_rdata_o,hold_dual_port,reset_masked,VIOLATION,
+top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.b_rdata_o,hold_dual_port,reset_masked,VIOLATION,
 top_earlgrey.u_spi_device.u_readcmd.readbuf_idx,top_earlgrey.u_spi_device.u_memory_2p.u_mem.b_rdata_o,hold_spi_readbuf,reset_invariant,VIOLATION,
 top_earlgrey.u_spi_device.u_fwmode.u_rxf_ctrl.wptr,top_earlgrey.u_spi_device.u_reg.u_intr_state_rxf.q,hold_spi_fifo,reset_invariant,VIOLATION,
 top_earlgrey.u_spi_device.u_fwmode.u_rxf_ctrl.wptr,top_earlgrey.u_spi_device.u_reg.u_intr_state_rxlvl.q,hold_spi_fifo,reset_invariant,VIOLATION,
@@ -43,5 +43,5 @@ top_earlgrey.u_usbdev.usbdev_impl.frame_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u
 top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,hold_usb_link,reset_invariant,CAUTION,
 top_earlgrey.u_usbdev.syncevent.d_sync_q,top_earlgrey.u_usbdev.event_link_reset_q,hold_usb_link,lane_invariant,VIOLATION,3
 top_earlgrey.u_usbdev.syncevent.prim_flop_2sync.u_sync_2.q_o,top_earlgrey.u_usbdev.event_link_reset_q,hold_usb_link,lane_invariant,VIOLATION,3
-top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.a_rdata_o,hold_dual_port,mode_masked,VIOLATION,
-top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.b_rdata_o,hold_dual_port,mode_masked,VIOLATION,
+top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.a_rdata_o,hold_dual_port,reset_masked,VIOLATION,
+top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.b_rdata_o,hold_dual_port,reset_masked,VIOLATION,

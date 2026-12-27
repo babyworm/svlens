@@ -94,6 +94,7 @@ elaborated design before waiver application and gated-crossing filtering.
 - `clocks` gives each used or declared source, its `origin` (`sdc`, `sgdc`,
   `yaml`, `derived` or `inferred`), signal, master, FF count and nullable period in ns.
   SGDC clocks include `domain` and `edges_ns` (rise and fall times) when specified.
+  JSON preserves the numeric precision used to compare periods and edges.
   A clock tag replaces the source name while `signal` retains the physical path.
 - `clock_matrix` and `reset_matrix` count directed physical FF edges by
   clock domain and by local reset pin respectively. Each entry has `from`,
@@ -1624,9 +1625,12 @@ With `--data-hold-periodic`, a violated data-hold check can include
 `hold_check.periodic`. The primary finding, structural rule, exit code and
 timing warnings still follow the free-clock search. The second search assumes
 two ungated primary clocks, running continuously at their declared periods.
-It considers arbitrary initial offsets with distinct active edges. A completed
-clocked update is visible on the next edge, as in digital RTL. This excludes
-jitter, coincident edges and metastability. The check does not verify delivery.
+It considers arbitrary initial offsets with distinct active edges.
+SGDC `-edge` pairs participate in structural domain comparisons. They
+do not lock the relative phase of independent clocks in this search.
+A completed clocked update is visible on the next edge, as in digital RTL.
+This excludes jitter, coincident edges and metastability. The check does
+not verify delivery.
 
 - `original_edges` lists the original events. S means a source edge, D a
   destination edge and ? an unsupported step. `original_order_possible`

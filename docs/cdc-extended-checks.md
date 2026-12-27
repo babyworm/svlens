@@ -91,7 +91,10 @@ lists the matched sites and the remaining differences.
   no synchronization credit. Check the first stage for glitches.
   A direct expression or wire combining two distinct primary inputs with bitwise
   AND, OR or XOR before a chain can also trigger `Ac_cdc02`. Its `path`
-  lists both inputs. The glitch hazard and an unproven shared input
+  lists both inputs. If SGDC supplies both input clocks, svlens skips
+  this hazard only when both launches and the first capture match
+  pairwise, including clock-group exceptions. The chain remains visible
+  as `Port_logic_chain`. The glitch hazard and an unproven shared input
   can refer to the same receiver.
 * Multiple launch paths feeding combinational logic before the same
   synchronizer raise `Ac_cdc02` to a violation. A packed reduction can

@@ -1141,7 +1141,9 @@ domain names, or `-to_period` and `-from_period` for periods in ns. Each
 line accepts one filter family. The source is optional. Omit both sides
 to trust all pairs. Multiple lines add matches. Module names are literal.
 An SGDC rule narrows an implicit built-in cell name. An explicit
-`--sync-cell` or YAML registration still covers all pairs. A match needs
+`--sync-cell` or YAML `sync_cells` entry still covers other pairs.
+The SGDC rule takes precedence on matching pairs. Registering the same
+module as a glitch-free clock mux never widens the SGDC rule. A match needs
 an elaborated receiving FF below the top. The report cites the SGDC line
 when the model supplies the synchronization assumption. A visible
 `Ac_cdc01` capture still receives direct-copy or payload review. A
@@ -1161,19 +1163,25 @@ assumptions — active during reset, inactive after start — and records every 
 internal reset in `hold_check.assumptions`. The proof that a pointer is
 Gray-coded also uses top-level or aliased reset declarations.
 Use `--verbose` to inspect the number of matched flops per declaration.
+When a root and a transparent alias have compatible declarations, a
+receiver on the alias counts toward both. A sibling branch counts only
+toward the root. Declaring only the alias limits release review under
+that declaration to receivers reached through it.
 The declaration cannot establish safe release, clock phase or data stability.
 With `--extended-checks` the [SGDC review](cdc-extended-checks.md#sgdc-review)
 can add violations even without `--strict`.
 
 With `--extended-checks`, `reset_synchronizer -name u_cpu.rst_n -reset por_n -clock CPU -value 0`
 models an externally synchronized release. Declare the asynchronous top
-input with `reset` and the receiving clock with `clock`.
+input with `reset` and the receiving clock with `clock`. For a packed
+reset input, use the same bit in both declarations, such as `por_n[0]`.
 Use its physical path or tag. The literal output must be a distinct
 transparent alias of the input. Supply its asserted level after
 any inversion. Only rising-edge receivers on that clock whose reset
 passes through the output get an assumed `Reset_release` INFO. Other
 branches and visible logic or faulty chains still need review. An
-unmatched declaration produces `Setup_constraint`. No stage count,
+unmatched declaration produces `Setup_constraint`. Without extended
+checks, svlens warns that the model is inactive. No stage count,
 timing guarantee or data-hold assumption follows from this model.
 
 An optional `set_case_analysis -name <signal> -value 0|1` fixes a literal 1-bit
@@ -1223,7 +1231,8 @@ appear in `unused_declarations`.
 A bit or terminal part select such as `u_reg.q[2]` or `u_reg.q[7:4]`
 can satisfy an auxiliary dependency. The data-hold check uses the RTL index
 direction, records the individual bits it relied on and requires every
-bit in that dependency to be covered. A selected bit never exempts a
+bit in that dependency to be covered. Partial coverage alone leaves
+the patterns unused for that transfer. A selected bit never exempts a
 whole-word crossing. The range uses nonnegative 32-bit signed indices.
 
 There is no Tcl evaluation. Other commands produce warnings. No clock,

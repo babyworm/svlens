@@ -358,6 +358,30 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload review: retain sparse reads of a wide source", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a,b,en,input logic [703:0] x);
+            logic [703:0] source;
+            logic [2:0] dest;
+            always_ff @(posedge a) source <= x;
+            always_ff @(posedge b) if (en) dest <= {source[703], ~source[25], source[2]};
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldQuery query;
+    query.payload = model.value(design["source"]);
+    query.capture = model.value(design["dest"]);
+    const auto lanes = captureCopies(model, query);
+    REQUIRE(lanes.size() == 2);
+    CHECK(lanes[0].source_select == "[2]");
+    CHECK(lanes[0].dest_select == "[0]");
+    CHECK(lanes[1].source_select == "[703]");
+    CHECK(lanes[1].dest_select == "[2]");
+    CHECK(lanes[1].guarded);
+    query.effort = 700;
+    CHECK(captureCopies(model, query).empty());
+}
+
 TEST_CASE("Payload review: identify copied lanes through reset and feedback", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rn, en, input logic [5:0] x);

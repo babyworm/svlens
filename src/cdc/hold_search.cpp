@@ -955,6 +955,7 @@ public:
     std::vector<HoldCheck::CopyLane> captureCopies() {
         using Kind = BitGraph::Kind;
         std::vector<HoldCheck::CopyLane> lanes;
+        effort_.spend(query_.payload.size());
         const std::unordered_set<Bit> sources(query_.payload.begin(), query_.payload.end());
         auto select = [&](Bit x) {
             const auto& leaf = g_.leafOf(x);
@@ -7002,8 +7003,8 @@ private:
 } // namespace
 
 std::vector<HoldCheck::CopyLane> captureCopies(BitModel& model, const HoldQuery& query) {
-    constexpr size_t MaxLanes = 256;
-    if (query.payload.empty() || query.payload.size() > MaxLanes || query.capture.size() > MaxLanes)
+    constexpr size_t MaxReaders = 256;
+    if (query.payload.empty() || query.payload.size() > MaxResetProbe || query.capture.size() > MaxReaders)
         return {};
     HoldInputs inputs;
     HoldQuery probe;

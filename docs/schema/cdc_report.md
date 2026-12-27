@@ -610,7 +610,8 @@ has the path of that port: `top.bus.tx.valid`.
   unresolved checks remain visible. The structural caution stays in place. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
   * Optional `copy_lanes` gives partial structural evidence for an
-    unresolved check with at most 256 bits at each endpoint. Append
+    unresolved check with at most 256 receiver bits. Indexing the source
+    costs one step per bit within the 16,384-step diagnostic limit. Append
     `source_select` and `dest_select` to the reported endpoints.
     An empty selector denotes a scalar. `guarded` means the normal
     data arm is paired with destination feedback in a mux. Otherwise

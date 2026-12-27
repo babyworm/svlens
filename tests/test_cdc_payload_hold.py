@@ -1562,6 +1562,32 @@ endmodule
                     self.assertIn("transfer.we", " ".join(check["assumptions"]))
                     self.assertIn("mask", check["reason"])
 
+    def test_reset_invariant_uses_the_selected_vector_bit_after_release(self):
+        design = """
+module transfer(input logic a, b, reset, d, sample, input logic [1:0] mode,
+                input logic [15:0] addr, output logic [1:0] data_b);
+    logic [1:0] data_a;
+    logic [1:0] mem [65536];
+    always_ff @(posedge a or posedge reset)
+        if (reset) data_a <= 2'b10;
+        else if (mode[1]) data_a <= {d, ~d};
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name reset -value 1 -async\n"
+        for index, level, stable in ((1, 0, True), (1, 1, False), (0, 0, False)):
+            with self.subTest(index=index, level=level), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design)
+                sgdc = base + f"set_case_analysis -name mode[{index}] -value {level}\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=sgdc)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), stable, row)
+                if stable:
+                    self.assertIn("mode[1] to 0", " ".join(check["assumptions"]))
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

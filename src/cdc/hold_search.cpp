@@ -143,15 +143,18 @@ public:
         if (query_.capture.empty())
             check.reason += " The receiver could not be modeled.";
         if (usedCases)
-            for (const auto& [node, level] : case_nodes_) {
-                const auto& c = query_.case_assumptions[case_node_index_.at(node)];
-                check.assumptions.push_back("SGDC set_case_analysis fixes " + c.name + " to " + (c.high ? "1" : "0") +
-                                            ".");
-            }
+            recordCases(check);
         return check;
     }
 
-    std::optional<HoldCheck> resetInvariant() {
+    void recordCases(HoldCheck& check) const {
+        for (const auto& [node, level] : case_nodes_) {
+            const auto& c = query_.case_assumptions[case_node_index_.at(node)];
+            check.assumptions.push_back("SGDC set_case_analysis fixes " + c.name + " to " + (c.high ? "1" : "0") + ".");
+        }
+    }
+
+    std::optional<HoldCheck> resetInvariant(bool useCases = false) {
         if (query_.payload.empty() || query_.declared_resets.empty())
             return {};
         const Bit first = query_.payload.front();
@@ -176,7 +179,13 @@ public:
 
         // Only the exact asynchronous control can establish the base case.
         // Leave clocks, hardware updates, and all unrelated state free.
-        const Held asserted{{reset >> 1, !(reset & 1)}}, running{{reset >> 1, bool(reset & 1)}};
+        const Held asserted{{reset >> 1, !(reset & 1)}};
+        Held running{{reset >> 1, bool(reset & 1)}};
+        if (useCases) {
+            if (case_nodes_.empty() || case_nodes_.contains(reset >> 1))
+                return {};
+            running.insert(case_nodes_.begin(), case_nodes_.end());
+        }
         auto initial = [&](Bit bit) -> std::optional<bool> {
             const auto& clock = model_.clocking(bit);
             if (clock.problem || clock.controls.size() != 1 || clock.controls[0] != reset)
@@ -221,6 +230,8 @@ public:
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
         check.reset_invariant = true;
+        if (useCases)
+            recordCases(check);
         check.reason = nameOf(query_.payload) + " retains its reset value at every source edge after release.";
         if (!guards.empty())
             check.reason += " Reset-stable controls include " + list(guards, 4) + ".";
@@ -5669,7 +5680,9 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         Search probe(model, query, inputs);
         if (auto retained = probe.sourceInvariant())
             return retained;
-        return probe.resetInvariant();
+        if (auto retained = probe.resetInvariant())
+            return retained;
+        return probe.resetInvariant(true);
     } catch (const GiveUp&) {
         return {};
     }

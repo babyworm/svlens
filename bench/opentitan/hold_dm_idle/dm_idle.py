@@ -360,6 +360,33 @@ def prove_latency(out):
     ])
 
 
+def prove_epochs(out):
+    # Inductive components for arbitrary initial state and arbitrary gaps
+    # between assertions. Check the actual valid level at the next step.
+    step = "sat -seq 2 -set-init-def -set-def-inputs -prove-skip 1 -verify"
+    empty = "-prove writer[5:0] 0 -prove reader 0 -prove valid 0"
+    checks = [
+        f"{step} -set-at 1 wr_rst 1 -set-at 1 rd_rst 1 {empty}",
+        f"{step} -set-at 1 wr_rst 1 -prove writer[5:0] 0",
+        f"{step} -set-at 1 rd_rst 1 -prove reader 0",
+        f"{step} -set-at 1 writer[5:0] 0 -set-at 1 launch 0 -prove writer[5:0] 0",
+        f"{step} -set-at 1 reader 0 -set-at 1 rd_tick 0 -prove reader 0",
+        f"{step} -set-at 1 writer[5:0] 0 -set-at 1 reader 0 -set-at 1 launch 0 {empty}",
+    ]
+    # Each trace begins with an old launch. Only fresh accepts another.
+    reads = (3, 5, 6, 7)
+    replay_fifo(out, "epochs", "fifo_trace", checks, [
+        ("stale", 8, (1,), reads, (1,), (), (), (4,), (2,)),
+        ("accepted", 8, (1,), reads, (1,), (6,), (), (4,), (2,)),
+        ("guarded", 8, (1,), (5, 6, 7), (1,), (), (), (4,), (2,)),
+        ("overlap", 8, (1,), reads, (1,), (), (), (4,), (2, 3, 4)),
+        ("ordered", 8, (1,), reads, (1,), (), (), (2,), (4,)),
+        ("fresh", 8, (1, 3), reads, (1, 3), (7,), (), (2,), (2, 3, 4)),
+        ("writer_only", 8, (1,), (2, 3, 4, 6, 7), (1,), (4,), (), (5,), ()),
+        ("reader_only", 8, (1,), (2, 3, 4, 6, 7), (1,), (4,), (), (), (5,)),
+    ])
+
+
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
     for name in (
@@ -394,6 +421,7 @@ def run(out, net=None):
     prove_settling(out)
     prove_capture(out)
     prove_latency(out)
+    prove_epochs(out)
     with (out / "request.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "clock", "reset", "width", "initial"))

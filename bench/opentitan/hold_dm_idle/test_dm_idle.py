@@ -59,6 +59,20 @@ class DMTest(unittest.TestCase):
                 self.assertEqual(samples(trace, "valid"), list(map(int, valid)))
                 self.assertEqual(sum(samples(trace, "consume")), read_count)
                 self.assertEqual(sum(samples(trace, "launch")), int(name != "no_launch"))
+            self.assertEqual((out / "epochs.csv").read_bytes(), (dm_idle.HERE / "epochs.csv").read_bytes())
+            self.assertEqual((out / "epochs.log").read_text().count("no model found: SUCCESS!"), 6)
+            for name, valid, launches, reads in (
+                ("stale", "00000100", 1, 0), ("guarded", "00000000", 1, 0),
+                ("accepted", "00000111", 1, 1),
+                ("overlap", "00000000", 1, 0), ("ordered", "00000000", 1, 0),
+                ("fresh", "00000010", 2, 1), ("writer_only", "00010001", 1, 1),
+                ("reader_only", "00010001", 1, 1),
+            ):
+                with self.subTest(name=name):
+                    trace = out / f"{name}.vcd"
+                    self.assertEqual(samples(trace, "valid"), list(map(int, valid)))
+                    self.assertEqual(sum(samples(trace, "launch")), launches)
+                    self.assertEqual(sum(samples(trace, "consume")), reads)
             self.assertEqual((out / "lane.log").read_text().count("no model found: SUCCESS!"), 5)
             self.assertEqual((out / "lane.csv").read_bytes(), (dm_idle.HERE / "lane.csv").read_bytes())
             for kind, prior, payload, after in (

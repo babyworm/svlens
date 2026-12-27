@@ -176,3 +176,40 @@ Each case produces a VCD. `new` and `old` attain the two bounds,
 and `no_launch` and `no_reader` are negative controls. These checks
 use a free offer at the FIFO boundary and make no claim about transfer
 data or simultaneous operation elsewhere on the chip.
+
+## Reset ordering and stale valid samples
+
+[Eight reset histories](epochs.csv) start with a launch on step 1.
+The harness uses active-high assertion indicators `wr_rst` and `rd_rst`
+for the active-low RTL resets. Assertion loads zero at the step boundary
+even when a clock is stopped. An opposite-side tick on that step
+observes the pre-reset pointer. Release timing is a digital assumption.
+
+[Six SAT checks](dm_idle.py) establish the following from arbitrary
+pointer values. An empty state here requires zero binary and Gray write
+pointers, all reader registers zero, and valid low. The return pipeline
+need not be zero. These conditions guarantee no stale valid after the
+last assertion under any of these histories.
+
+* Overlap the resets for one step.
+* Reset the writer first and admit no write until the reader resets.
+  Zero write pointers persist in the gap.
+* Reset the reader first and inhibit reader ticks through the write
+  reset assertion. This keeps its two pointer samples at zero.
+
+Afterward the empty state is inductive while no write is accepted,
+including across clock stalls. This property gives no guarantee about
+activity before the final assertion. The `ordered`, `guarded` and
+`overlap` controls exercise these histories. In `fresh` the writer
+accepts a new transfer while the reader remains in reset. Valid at step
+7 belongs to that new transfer.
+
+In `stale` the reader resets at step 2, samples the previous write
+pointer at step 3, then the writer resets at step 4. The second stage
+presents this old sample after step 5. Valid pulses at step 6 despite
+no new launch. In `accepted` readiness at step 6 advances the read
+pointer, so valid remains high through step 8. In `reader_only` and
+`writer_only` the first request was already consumed. Resetting only
+one pointer domain can reassert valid at step 8. These are local FIFO
+control counterexamples. Whole-chip reset coordination may rule out
+their schedules.

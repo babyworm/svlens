@@ -110,6 +110,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
         <p class="timing" id="detail-phase"></p>
         <p class="timing" id="timing-review"></p>
         <p id="detail-hold"></p><ol id="detail-hold-trace"></ol>
+        <p id="detail-periodic"></p><ol id="detail-periodic-trace"></ol>
         <p id="detail-rationale"></p><p id="detail-recommendation"></p>
       </section>
       <section class="panel timing" id="unused-phases" hidden>
@@ -231,11 +232,19 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
            '· Reset edges: ' + (reach.reset_edges.join(', ') || 'none'),
            '· Release state: ' + (reach.release_state.join(', ') || 'none') + '.'] : []),
          ...(fan?.assumptions ?? hold.assumptions).map(condition => 'Assumed: ' + condition)].join(' ') : '';
-    $('detail-hold-trace').replaceChildren(...(fan?.trace ?? hold?.trace ?? []).map(step => {
+    const periodic = hold?.periodic;
+    $('detail-periodic').textContent = periodic
+      ? ['Periodic data-hold (diagnostic only)', periodic.status + '.', periodic.reason,
+         ...(periodic.cycle_edges ? [periodic.source_period_ns + ' ns / ' + periodic.dest_period_ns + ' ns.',
+           'Original order ' + periodic.original_edges + (periodic.original_order_possible ? ' fits.' : ' is impossible.')] : []),
+         ...(periodic.assumptions ?? []), periodic.edges ?? ''].join(' ') : '';
+    const renderTrace = (id, steps) => $(id).replaceChildren(...(steps ?? []).map(step => {
       const item = document.createElement('li');
       item.textContent = step;
       return item;
     }));
+    renderTrace('detail-hold-trace', fan?.trace ?? hold?.trace);
+    renderTrace('detail-periodic-trace', periodic?.trace);
     $('detail-rationale').textContent = crossing.rationale || '';
     $('detail-recommendation').textContent = crossing.recommendation || '';
     document.querySelectorAll('#crossing-list tr').forEach(row =>

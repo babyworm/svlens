@@ -37,6 +37,22 @@ class PayloadHold(unittest.TestCase):
                                 sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
         return row["hold_check"]
 
+    def test_periodic_reports_preserve_both_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "clocks.sgdc").write_text("current_design run_bit\nclock -name clk_a -period 10 -domain A\n"
+                                                "clock -name clk_b -period 13 -domain B\n")
+            subprocess.run([BINARY, "cdc", "--top", "run_bit", *RTL, "--format", "all", "--emit-sva", "a.sva",
+                            "-o", "out", "-q", "--sgdc", "clocks.sgdc", "--data-hold-periodic"],
+                           cwd=tmp, check=True, capture_output=True)
+            for name in ("out/cdc_report.md", "a.sva"):
+                text = Path(tmp, name).read_text()
+                self.assertIn("Periodic data-hold", text)
+                self.assertIn("10 ns", text)
+                self.assertIn("13 ns", text)
+                self.assertIn("no coincident active edges", text)
+            self.assertIn("hold?.periodic", Path(tmp, "out/cdc_report.html").read_text())
+            self.assertIn("data-hold not verified", Path(tmp, "out/cdc_constraints.sdc").read_text())
+
     def test_periodic_reports_its_own_limits(self):
         for kind, n in [("depth", 5), ("bdd_nodes", 1024)]:
             flag = "--data-hold-" + kind.replace("_", "-")

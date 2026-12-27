@@ -378,6 +378,21 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
     }
     for (size_t i = 0; i < trace.size(); ++i)
         out << indent << i + 1 << ". " << escape(trace[i]) << "\n";
+    if (const auto& p = hold.periodic) {
+        out << prefix << "Periodic data-hold (diagnostic only)";
+        if (p->original_order_possible)
+            out << " at " << p->source_period_ns << " ns / " << p->dest_period_ns << " ns";
+        out << ": " << p->status << ". " << escape(p->reason) << "\n";
+        if (p->original_order_possible)
+            out << prefix << "Original edge order " << p->original_edges
+                << (*p->original_order_possible ? " fits" : " cannot occur at") << " these periods.\n";
+        for (const auto& condition : p->assumptions)
+            out << prefix << "Assumed: " << escape(condition) << "\n";
+        if (!p->trace.empty())
+            out << prefix << "Periodic counterexample " << p->edges << ":\n";
+        for (size_t i = 0; i < p->trace.size(); ++i)
+            out << indent << i + 1 << ". " << escape(p->trace[i]) << "\n";
+    }
 }
 
 static const char* syncTypeToString(SyncType st) {
@@ -2352,7 +2367,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         if (c.hold_check) {
             out << "// Data-hold : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
                 << "\n";
-            if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check)
+            if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check || c.hold_check->periodic)
                 writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);
         }
         if (c.waiver)

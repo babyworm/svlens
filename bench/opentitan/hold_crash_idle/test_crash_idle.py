@@ -43,6 +43,19 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual([r["matches"] for r in scores], [1, 2, 1, 0])
         self.assertEqual([r["checks"] for r in scores], [1, 0, 0, 0])
 
+    def test_next_pc_rejects_reset_or_lane_changes(self):
+        bits = list(range(31))
+        ff = {"type": "$dff", "parameters": {"CLK_POLARITY": "1"},
+              "connections": {"Q": bits, "CLK": [99], "D": list(range(31, 62))}}
+        drivers = {i: ("ff", ff, i) for i in bits}
+        self.assertEqual(crash_idle.pc_data(drivers, bits, 99, lambda b: b), list(range(31, 62)))
+        for altered in ({"type": "$aldff"}, {"parameters": {"CLK_POLARITY": "0"}},
+                        {"connections": {**ff["connections"], "CLK": [98]}}):
+            with self.assertRaises(ValueError):
+                crash_idle.pc_data({**drivers, 5: ("ff", {**ff, **altered}, 5)}, bits, 99, lambda b: b)
+        with self.assertRaises(ValueError):
+            crash_idle.pc_data({**drivers, 5: drivers[6]}, bits, 99, lambda b: b)
+
     def test_timing_labels(self):
         with (crash_idle.HERE / "timing.csv").open(newline="") as stream:
             cases = list(csv.DictReader(stream))
@@ -95,6 +108,8 @@ class ReceiverTest(unittest.TestCase):
                 (out / "lanes.csv").read_bytes(), (crash_idle.HERE / "lanes.csv").read_bytes()
             )
             self.check_timing(out)
+            self.check_traffic(out, "nextpc.csv", 6, skid_valid_q=0)
+            self.assertEqual((out / "nextpc.log").read_text().count("no model found: SUCCESS!"), 3)
             self.check_traffic(out, "cpu.csv", 5, rst_reg_we=1, dump_event=1, en=0, capture=0, changed=0)
             self.check_traffic(out, "wake.csv", 6, pwr_reg_we=1, hint=0, record=0, info=0, info_d=0, entry=0)
             self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 6)

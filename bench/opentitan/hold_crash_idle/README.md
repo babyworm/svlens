@@ -66,6 +66,24 @@ at zero additionally requires that reset to have acted. The two local controls
 show a write of 1 to offset 0x18 with the bank unlocked, followed by an event
 capturing all 128 ones.
 
+### I-cache next PC
+
+The extractor follows all 31 I-cache `output_addr_q` D inputs, including
+the enable mux and the local valid and increment logic. These are rising
+edge FFs with **no reset**. Their initial address is arbitrary. The
+pinned design ties branch mispredict low and delivers `{output_addr_q, 1'b0}`
+to slot 2. The cut leaves branch, target, readiness, data-valid, output
+data and error plus the skid buffer contents free.
+
+[Three SAT obligations](nextpc.sv) check the complete update equation,
+retention without branch or readiness, and a guaranteed change on
+every accepted non-branch fetch. A branch redirects before the
+increment. Otherwise an accepted fetch advances by two or four bytes
+modulo 2³². The [six edge controls](nextpc.csv) include a stall, no
+valid instruction, both increments, a redirect and a wrap. Addresses
+and instruction words are decimal. No prerequisite fixes the old PC
+in the universal checks.
+
 ### Write and capture across time
 
 The [timing miter](timing.sv) feeds back the extracted EN and slot D

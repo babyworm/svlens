@@ -58,6 +58,44 @@ def source_lanes(top, drivers, root, dump):
     return rows
 
 
+def pc_data(drivers, q, clk, root):
+    """A DFF without reset has no initial PC promise, even when the receiver resets."""
+    data = []
+    for bit in q:
+        _, cell, lane = drivers[bit]
+        ports = cell["connections"]
+        if not (cell["type"] == "$dff" and int(cell["parameters"]["CLK_POLARITY"], 2)
+                and root(ports["CLK"][0]) == clk and ports["Q"][lane] == bit):
+            raise ValueError("Expected positive-edge I-cache address FF without reset")
+        data.append(ports["D"][lane])
+    return data
+
+
+def extract_pc(drivers, root, bits, dump):
+    scope = "u_rv_core_ibex.u_core.u_ibex_core.if_stage_i.gen_icache.icache_i."
+    q = bits(scope + "output_addr_q")
+    if (len(q) != 31 or [root(x) for x in dump[64:96]] != ["0", *q]
+            or root(bits(scope + "branch_mispredict_i")[0]) != "0"):
+        raise ValueError("Unexpected I-cache dump mapping or branch configuration")
+    pins = {name: bits(scope + name) for name in (
+        "branch_i", "addr_i", "ready_i", "data_valid", "skid_valid_q", "skid_data_q", "skid_err_q",
+        "output_data", "output_err",
+    )}
+    pins["q"] = q
+    outputs = {
+        "d": pc_data(drivers, q, root(bits(scope + "clk_i")[0]), root),
+        "enabled": bits(scope + "output_addr_en"), "valid_o": bits(scope + "valid_o"),
+        "addr_o": bits(scope + "addr_o"), "short_step": bits(scope + "addr_incr_two"),
+    }
+    cut = [bit for group in pins.values() for bit in group]
+    if len(set(cut)) != len(cut) or not all(isinstance(bit, int) for bit in cut):
+        raise ValueError("Missing or aliased I-cache control")
+    cells, other = cone(drivers, set(cut), [b for word in outputs.values() for b in word], None)
+    if other:
+        raise ValueError("Unexpected registers in I-cache address cone")
+    return module(cells, pins, outputs)
+
+
 def compare(labels, crossings):
     scores = {(r["source"], r["dest"]): {"source": r["source"], "dest": r["dest"], "matches": 0, "checks": 0}
               for r in labels if r["source"]}
@@ -159,7 +197,8 @@ def extract(top):
     cells, other = cone(drivers, set(cut), [b for word in outputs.values() for b in word], None)
     if other:
         raise ValueError(f"Unexpected registers in receiver cuts: {sorted(other)[:10]}")
-    return module(cells, pins, outputs), rows, source_lanes(top, drivers, root, pins["dump"])
+    lanes = source_lanes(top, drivers, root, pins["dump"])
+    return module(cells, pins, outputs), rows, lanes, extract_pc(drivers, root, bits, pins["dump"])
 
 
 def witnesses(filename, fixed, inputs):
@@ -261,6 +300,26 @@ def timing(out):
         check_schedule(row, json.loads((out / f"{row['case']}.json").read_bytes())["signal"])
 
 
+def next_pc(out, pc):
+    (out / "pc.json").write_text(json.dumps({"modules": {"pc_ff": pc}}))
+    (out / "nextpc.sv").write_bytes((HERE / "nextpc.sv").read_bytes())
+    controls = dict(witnesses("nextpc.csv", "-set skid_valid_q 0", (
+        "addr", "ready_i", "data_valid", "branch_i", "addr_i", "output_data", "output_err",
+    )))
+    for name in controls:
+        (out / f"{name}.json").unlink(missing_ok=True)
+    commands = [
+        "read_json pc.json", "read_verilog -sv nextpc.sv", "prep -top nextpc -flatten", "opt -full",
+        "check -assert",
+        "sat -set-def-inputs -prove update_error 0 -verify",
+        "sat -set-def-inputs -set branch_i 0 -set ready_i 0 -prove changed 0 -verify",
+        "sat -set-def-inputs -set branch_i 0 -set ready_i 1 -set valid_o 1 -prove changed 1 -verify",
+    ]
+    yosys(out, "nextpc", "\n".join(commands) + "\n" + "".join(controls.values()))
+    if not all((out / f"{name}.json").is_file() for name in controls):
+        raise ValueError("Missing I-cache address witness")
+
+
 def run(out, net=None, report=None):
     out.mkdir(parents=True, exist_ok=True)
     traffic = dict(witnesses("cpu.csv", "-set rst_reg_we 1 -set dump_event 1 -set en 0",
@@ -288,13 +347,14 @@ def run(out, net=None, report=None):
                 "flatten\nwrite_json -noscopeinfo net.json\n",
             )
             net = work / "net.json"
-        dut, rows, lanes = extract(json.loads(net.read_bytes())["modules"][TOP])
+        dut, rows, lanes, pc = extract(json.loads(net.read_bytes())["modules"][TOP])
     (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
     yosys(out, "prove", (HERE / "prove.ys").read_text() + "\n" + "".join(traffic.values()))
     if not all((out / f"{name}.json").is_file() for name in controls):
         raise ValueError("Missing witness")
     timing(out)
+    next_pc(out, pc)
     write_rows(out / "lanes.csv", lanes)
     if report is not None:
         write_rows(out / "coverage.csv", compare(lanes, json.loads(report.read_bytes())["crossings"]))

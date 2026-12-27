@@ -1,0 +1,7 @@
+case,addr,ready_i,data_valid,branch_i,addr_i,output_data,output_err,valid_o,enabled,next_addr
+stall,252,0,1,0,512,19,0,1,0,252
+empty,252,1,0,0,512,19,0,0,0,252
+short,252,1,1,0,512,1,0,1,1,254
+long,252,1,1,0,512,19,0,1,1,256
+redirect,252,1,1,1,512,19,0,1,1,512
+wrap,4294967292,1,1,0,512,19,0,1,1,0

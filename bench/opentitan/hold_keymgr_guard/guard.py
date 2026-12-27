@@ -386,6 +386,7 @@ def compare(rows, crossings):
                 and not c["hold_check"].get("source_invariant")
                 and not c["hold_check"].get("reset_invariant")
                 and not c["hold_check"].get("reset_held")
+                and not c["hold_check"].get("reset_masked")
                 and c.get("category") == "INFO"
                 and not c.get("declaration")
                 and c.get("rule") == "Ac_cdc01"

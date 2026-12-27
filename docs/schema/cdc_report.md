@@ -620,6 +620,10 @@ has the path of that port: `top.bus.tx.valid`.
     with the original structural category and synchronizer classification.
     Check entry, exit and absolute timing separately. An endpoint marked
     `quasi_static` alone cannot supply this proof.
+  * `reset_masked: true` -- the sender can change, but other registers
+    keep their reset values and block every modeled data path into this
+    receiver. The mode must hold from reset release onward. The structural
+    finding remains for other modes.
   * `reset_held: true` -- an asserted asynchronous control forces every
     sender bit to a constant value throughout the interval. The reset
     must have taken effect before the interval. Recheck operation after

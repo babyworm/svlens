@@ -567,6 +567,7 @@ struct HoldCheck {
         std::vector<std::string> assumptions, trace;
     };
     std::shared_ptr<const FanoutCheck> fanout_check;
+    bool reset_masked = false;     // reset-stable guards block every data path
     bool reset_held = false;       // asynchronous control keeps all source bits at constant values
     bool reset_invariant = false;  // holds the declared asynchronous reset value after release
     bool source_invariant = false; // retains any starting value throughout the declared mode

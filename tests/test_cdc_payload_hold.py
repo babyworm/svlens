@@ -1714,6 +1714,34 @@ endmodule
                 row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
                 self.assertEqual(row["hold_check"]["status"], "unproven", row)
 
+    def test_reset_masked_preserves_the_warning_and_checks_all_reconverging_paths(self):
+        design = """
+module transfer(input logic a, b, rst_n, we, event_i, sample, bypass, output logic data_b);
+    logic data_a, mask;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) mask <= 0;
+        else if (we) mask <= 1;
+    always_ff @(posedge a) data_a <= event_i;
+    always_ff @(posedge b) if (sample) data_b <= (mask & data_a) | ALTERNATE;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        reset = "reset -name rst_n -value 0 -async\n"
+        idle = "set_case_analysis -name we -value 0\n"
+        for mode, alternate, blocked in ((reset + idle, "bypass", True), (reset, "bypass", False),
+                                         (idle, "bypass", False), (reset + idle, "(bypass & data_a)", False)):
+            with self.subTest(mode=mode, alternate=alternate), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("ALTERNATE", alternate))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("reset_masked", False), blocked, row)
+                if blocked:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertIn("transfer.rst_n", " ".join(check["assumptions"]))
+                    self.assertNotIn("reset_invariant", check)
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

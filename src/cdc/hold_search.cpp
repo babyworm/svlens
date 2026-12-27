@@ -423,6 +423,56 @@ public:
         return check;
     }
 
+    std::optional<HoldCheck> resetMasked() {
+        if (query_.payload.empty() || query_.capture.empty() || query_.declared_resets.empty())
+            return {};
+        const auto transfer = connected();
+        if (transfer.payload.empty() || transfer.capture.empty() ||
+            std::ranges::any_of(transfer.capture, [&](Bit x) { return controlMayRead(x); }))
+            return {};
+
+        // An interrupt state can keep changing while its enable stays
+        // low. Try one reset domain at a time, without constraining data,
+        // bypasses, or unrelated state in the receiving logic.
+        std::map<Bit, std::unordered_map<Bit, bool>> fixed;
+        std::unordered_set<Bit> seen;
+        for (const auto& group : inputs_.groups) {
+            for (Bit bit : group.leaves) {
+                if (!isRegister(bit) || !seen.insert(bit).second || contains(query_.payload, bit) ||
+                    contains(query_.capture, bit) || case_nodes_.contains(bit >> 1))
+                    continue;
+                const auto& clock = model_.clocking(bit);
+                if (clock.problem || clock.controls.size() != 1)
+                    continue;
+                const Bit ctrl = clock.controls.front();
+                const auto* r = declaredReset(ctrl);
+                if (!r || case_nodes_.contains(ctrl >> 1))
+                    continue;
+                const Bit d = model_.ungated(bit);
+                const auto base = constantOf(d, {{ctrl >> 1, !(ctrl & 1)}}, {});
+                if (base && constantOf(d, {{ctrl >> 1, bool(ctrl & 1)}}, {{bit, *base}}) == base &&
+                    originalLoad(bit, r, *base))
+                    fixed[ctrl].emplace(bit, *base);
+            }
+        }
+        for (const auto& [ctrl, bits] : fixed) {
+            Bdd bdd(effort_, MaxMaskNodes);
+            if (!blocked(transfer, bdd, false, &bits))
+                continue;
+            const auto& r = *declaredReset(ctrl);
+            HoldCheck check;
+            check.status = HoldCheck::Status::Proven;
+            check.reset_masked = true;
+            check.reason = "Reset-stable controls block every data path from " + nameOf(query_.payload) + " to " +
+                           nameOf(query_.capture) + ". The source may still change.";
+            check.assumptions.push_back("SGDC asynchronous reset " + r.name + " asserts " +
+                                        (r.active_high ? "high" : "low") +
+                                        " before the interval. The mode holds from release onward.");
+            return check;
+        }
+        return {};
+    }
+
     // Rebuild the register, clock and reset assumptions on a retry. All
     // attempts draw on the same work budget.
     static HoldResult check(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
@@ -2259,7 +2309,8 @@ private:
     // For each receiver state, which values and which payload paths are possible?
     // Inputs and foreign flops may arrive independently at every use. Only
     // guards in the receiver can establish that two paths exclude one another.
-    bool blocked(const Transfer& transfer, Bdd& bdd, bool localOnly) {
+    bool blocked(const Transfer& transfer, Bdd& bdd, bool localOnly,
+                 const std::unordered_map<Bit, bool>* fixed = nullptr) {
         const auto& receiver = model_.clocking(transfer.capture.front());
         Word roots;
         for (const Bit bit : transfer.capture) {
@@ -2311,6 +2362,12 @@ private:
                 if (!isRegister(x) && !isInput(x) && !isOpaque(x))
                     return false;
                 values[i] = {True, True, payload.contains(x) ? True : False};
+                if (fixed) {
+                    if (const auto it = fixed->find(x); it != fixed->end() && !values[i].reads)
+                        values[i] = it->second ? Values{False, True, False} : Values{True, False, False};
+                    // Leave every other occurrence independent, including local FFs.
+                    continue;
+                }
                 if (!values[i].reads && isRegister(x) && (!opaque || polarity[i] == 3) &&
                     (!localOnly || (canTrack(x) && model_.clocking(x).edge == receiver.edge &&
                                     model_.clocking(x).controls == receiver.controls))) {
@@ -5863,7 +5920,9 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
             return retained;
         if (auto held = probe.heldReset())
             return held;
-        return probe.resetInvariant();
+        if (auto retained = probe.resetInvariant())
+            return retained;
+        return probe.resetMasked();
     } catch (const GiveUp&) {
         return {};
     }

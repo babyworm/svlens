@@ -1,0 +1,34 @@
+# Optional operating-mode experiment. See top-earlgrey-csr-idle.md.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+set_case_analysis -name u_clkmgr_aon.u_main_cg.en_o -value 1
+reset -name rstmgr_aon_resets.rst_sys_n[1] -value 0 -async
+set_case_analysis -name pwrmgr_aon_low_power -value 0
+# The lifecycle reset at these boundaries stays inactive across the interval.
+set_case_analysis -name u_flash_ctrl.rst_ni -value 1
+set_case_analysis -name u_flash_eflash.rst_ni -value 1
+# No software writes at these five blocks. Hardware updates remain live.
+set_case_analysis -name u_spi_device.u_reg.reg_we -value 0
+set_case_analysis -name u_spi_device.u_reg.rst_ni -value 1
+set_case_analysis -name u_usbdev.u_reg.reg_we -value 0
+set_case_analysis -name u_usbdev.u_reg.rst_ni -value 1
+set_case_analysis -name u_spi_host0.u_reg.reg_we -value 0
+set_case_analysis -name u_spi_host0.u_reg.rst_ni -value 1
+set_case_analysis -name u_pinmux_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_pinmux_aon.u_reg.rst_ni -value 1
+set_case_analysis -name u_pwrmgr_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_pwrmgr_aon.u_reg.rst_ni -value 1
+# HW_CFG controller in IdleSt (12'b100110101000). No data or gate value is set.
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.rst_ni -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[0] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[1] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[2] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[3] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[4] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[5] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[6] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[7] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[8] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[9] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[10] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[11] -value 1

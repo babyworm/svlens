@@ -347,8 +347,9 @@ accuracy and missed paths.
 ### Operating-mode experiments
 
 The [main clock enabled](cdc_audit/top-earlgrey-main-on.md),
-[steady active](cdc_audit/top-earlgrey-active.md) and
-[reset mode](cdc_audit/top-earlgrey-reset-modes.md) profiles keep the
+[steady active](cdc_audit/top-earlgrey-active.md),
+[reset mode](cdc_audit/top-earlgrey-reset-modes.md) and
+[idle CSR and OTP](cdc_audit/top-earlgrey-csr-idle.md) profiles keep the
 declarations-only run as a control. Compare exact FF pairs and retain the
 SGDC with each result. The [independent retention test](hold_active/README.md)
 uses the pinned RTL to check both active operation and sleep entry.

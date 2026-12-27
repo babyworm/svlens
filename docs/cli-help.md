@@ -1125,10 +1125,10 @@ it ignores the entire SGDC mode group. Check stderr for diagnostics or
 `Setup_port` with `--extended-checks`. The bounded consistency check may
 miss contradictions in complex logic.
 
-An optional `quasi_static -name <signal or {signals}>` declares one or more
+An optional `quasi_static -name a b` or `quasi_static -name {a b}` declares
 source signals (or `*`/`?` glob patterns, with dots or slashes and optional
 top-relative paths) as quasi-static. Each entry is applied as a `quasi-static`
-signal declaration (ID `SGDC-QUASI-STATIC-<line>`, or `-<index>` for brace
+signal declaration (ID `SGDC-QUASI-STATIC-<line>`, or `-<index>` for
 lists): matching eligible asynchronous VIOLATION or CAUTION crossings downgrade
 to INFO with a `declaration` record resting on designer intent rather than
 structural or payload-hold proof. When another crossing's payload-hold proof
@@ -1138,6 +1138,12 @@ auxiliary dependency is satisfied under the explicit assumption recorded in
 claimed `proven`). Non-eligible findings (such as same-domain, reset or
 clock-mux rules) are not hidden, and unmatched patterns warn on stderr and
 appear in `unused_declarations`.
+
+A bit or terminal part select such as `u_reg.q[2]` or `u_reg.q[7:4]`
+can satisfy an auxiliary dependency. The hold check uses the RTL index
+direction, records the individual bits it relied on and requires every
+bit in that dependency to be covered. A selected bit never exempts a
+whole-word crossing. The range uses nonnegative 32-bit signed indices.
 
 There is no Tcl evaluation. Other commands produce warnings. No clock,
 duplicate targets, wildcards in clock, reset or `set_case_analysis` names, and

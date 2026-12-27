@@ -4545,8 +4545,10 @@ private:
                     return leaf.symbol && query_.is_quasi_static(*leaf.symbol, leaf.bit);
                 })) {
                 // One clock pair can group several independent CSR symbols.
-                for (const Bit bit : transfer.payload)
-                    addName(quasi_static_assumed_, nameOf(bit));
+                for (const Bit bit : transfer.payload) {
+                    const auto& symbol = *g_.leafOf(bit).symbol;
+                    addName(quasi_static_assumed_, model_.value(symbol).size() == 1 ? nameOf(bit) : bitName(bit));
+                }
                 continue;
             }
             bool changed = false;

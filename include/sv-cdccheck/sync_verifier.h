@@ -32,6 +32,8 @@ public:
     /// captured under a condition, and grade those rows by the result.
     void reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms = false);
 
+    bool matchedAuxiliarySignal(const std::string& pattern) const { return auxiliary_patterns_.contains(pattern); }
+
     /// After analyze(), attach review hints without granting FIFO recognition.
     void reviewFifoProtocols(slang::ast::Compilation& compilation);
 
@@ -305,6 +307,7 @@ private:
     bool extended_checks_ = false;
     std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
     std::vector<SyncCellInstance> sync_cell_instances_;
+    std::unordered_set<std::string> auxiliary_patterns_;
 
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;

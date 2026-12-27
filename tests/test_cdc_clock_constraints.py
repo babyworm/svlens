@@ -208,6 +208,7 @@ endmodule"""
             'quasi_static -name top.u_reg.val_a\nquasi_static -name u_reg/val_b\n',
             'quasi_static -name "u_reg/val_*"\n',
             'quasi_static -name {u_reg.val_a "top.u_reg.val_b"}\n',
+            'quasi_static -name u_reg.val_a u_reg/val_b\n',
             'quasi_static -name *.u_reg.*\n',
         ):
             with self.subTest(decl=decl):
@@ -237,7 +238,8 @@ endmodule"""
 
         # Invalid quasi_static syntax exits 255.
         for bad in ('quasi_static', 'quasi_static -name', 'quasi_static -name {}',
-                    'quasi_static -name [get_nets a]', 'quasi_static -name u_reg.val_a -value 0',
+                    'quasi_static -name q[1:]', 'quasi_static -name q[2147483648:0]',
+                    'quasi_static -name {q b} c', 'quasi_static -name [get_nets a]', 'quasi_static -name u_reg.val_a -value 0',
                     'quasi_static -name top.u_reg.val_a\nquasi_static -name u_reg/val_a'):
             with self.subTest(bad=bad):
                 self.run_case(rtl, clocks + bad + '\n', sgdc=True, extended=False, invalid=True)
@@ -469,6 +471,25 @@ endmodule"""
             self.assertEqual(crow['category'], 'INFO')
             self.assertEqual(crow['declaration']['kind'], 'quasi-static')
             self.assertNotEqual((crow.get('hold_check') or {}).get('status'), 'proven')
+
+        # Bit positions follow the packed declaration, including ascending ranges.
+        for direction, needed, other in (('[2:0]', 2, 0), ('[0:2]', 0, 2)):
+            vector = (rtl.replace('output logic en_mask_q', f'output logic {direction} en_mask_q')
+                      .replace('  logic en_mask_q;', f'  logic {direction} en_mask_q;')
+                      .replace('<= wdata;', "<= {3{wdata}};")
+                      .replace('&& en_mask_q &&', f'&& en_mask_q[{needed}] &&'))
+            for select, valid in ((f'[{needed}]', True), (f'[{other}]', False),
+                                  (f'[{needed}:1]', True), (f'[1:{other}]', False)):
+                with self.subTest(direction=direction, select=select):
+                    pattern = 'u_reg.en_mask_q' + select
+                    out = self.run_case(vector, clocks + 'quasi_static -name ' + pattern, sgdc=True, extended=False)
+                    row, = [r for r in out['crossings'] if r['dest'] == 'top.data_b' and r['source'] == 'top.payload_a']
+                    self.assertEqual(row['hold_check']['status'], 'proven' if valid else 'unproven')
+                    self.assertEqual(len(out['unused_declarations']), int(not valid))
+                    if valid:
+                        self.assertIn(f'en_mask_q[{needed}]', ' '.join(row['hold_check']['assumptions']))
+                    self.assertFalse(any(r.get('declaration') for r in out['crossings']
+                                         if r['source'] == 'top.u_reg.en_mask_q'))
 
     def test_indexed_clock_exceptions_apply_to_exact_lanes(self):
         rtl = TWO.replace('clk_a, aclk, d', '[1:0] clk, input logic d').replace(

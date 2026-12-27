@@ -998,6 +998,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         if (declarationUsed[i])
             continue;
         const auto& d = declarations[i];
+        if (!d.source_file.empty() && verifier.matchedAuxiliarySignal(d.signal))
+            continue;
         result.unused_declarations.push_back(
             sv_cdccheck::DeclarationRecord{d.id, d.kind, d.signal, d.crossing, d.pattern, d.reason, d.owner, d.date});
         if (!d.source_file.empty()) {

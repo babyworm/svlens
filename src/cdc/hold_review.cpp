@@ -336,12 +336,37 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return clock_db_ && from && to &&
                (clock_db_->sameGateOrigin(*from, *to) || !clock_db_->isAsynchronous(from->domain, to->domain));
     };
+    auxiliary_patterns_.clear();
     if (clock_db_ && !clock_db_->sgdc_quasi_statics.empty()) {
-        query.is_quasi_static = [patterns = clock_db_->sgdc_quasi_statics](const ValueSymbol& sym, uint32_t) {
+        query.is_quasi_static = [this](const ValueSymbol& sym, uint32_t bit) {
             const auto path = sym.getHierarchicalPath();
-            return std::ranges::any_of(patterns, [&](const std::string& p) {
-                return WaiverManager::matchPattern(p, path);
-            });
+            const auto select = BitModel::selectOf(sym, bit);
+            const auto leaf = path + select;
+            bool matched = false;
+            for (const auto& pattern : clock_db_->sgdc_quasi_statics) {
+                const auto colon = pattern.find(':');
+                if (colon == std::string::npos) {
+                    if (!WaiverManager::matchPattern(pattern, path) && !WaiverManager::matchPattern(pattern, leaf))
+                        continue;
+                } else {
+                    // selectOf follows the RTL index direction. A scope index
+                    // must never be mistaken for a packed bit selection.
+                    if (!select.ends_with(']'))
+                        continue;
+                    const auto pos = pattern.rfind('[');
+                    const auto index = leaf.rfind('[');
+                    if (!WaiverManager::matchPattern(pattern.substr(0, pos), leaf.substr(0, index)))
+                        continue;
+                    const auto a = std::stoi(pattern.substr(pos + 1, colon - pos - 1));
+                    const auto b = std::stoi(pattern.substr(colon + 1));
+                    const auto lane = std::stoi(leaf.substr(index + 1));
+                    if (lane < std::min(a, b) || lane > std::max(a, b))
+                        continue;
+                }
+                auxiliary_patterns_.insert(pattern);
+                matched = true;
+            }
+            return matched;
         };
     }
     auto search = [&](const FFNode& source, const FFNode& dest) {

@@ -36,7 +36,8 @@ registers without identifying the clock boundary.
   present; `[]` when none)
 - `unused_clock_phases` lists unmatched divided-clock declarations.
 - `unused_declarations` -- signal declaration entries that matched no eligible
-  asynchronous VIOLATION/CAUTION (always present; `[]` when none)
+  asynchronous VIOLATION/CAUTION and no SGDC auxiliary bit in a hold
+  review (always present, `[]` when none)
 
 ## `summary`
 - `violations` -- crossings with category `VIOLATION`

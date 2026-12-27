@@ -404,7 +404,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             continue;
         }
         if (words[0] == "quasi_static") {
-            if (words.size() != 3 || words[1] != "-name") {
+            if (words.size() < 3 || words[1] != "-name") {
                 fail("expected quasi_static -name <signal or {signals}>");
                 break;
             }
@@ -415,7 +415,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             }
             std::vector<std::string> items;
             if (value.front() == '{' || value.back() == '}') {
-                if (value.size() < 2 || value.front() != '{' || value.back() != '}') {
+                if (words.size() != 3 || value.size() < 2 || value.front() != '{' || value.back() != '}') {
                     fail("invalid quasi_static -name list");
                     break;
                 }
@@ -426,7 +426,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 }
                 items = tokenize(inner);
             } else {
-                items.push_back(value);
+                items.assign(words.begin() + 2, words.end());
             }
             if (items.empty()) {
                 fail("quasi_static -name requires at least one signal");
@@ -435,7 +435,14 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             for (auto& raw : items) {
                 auto signal = unquote(raw);
                 std::replace(signal.begin(), signal.end(), '/', '.');
-                if (signal.empty() || signal.starts_with('[') || !std::regex_match(signal, globPattern)) {
+                // Keep a part select as one declaration. Expanding a large
+                // range can overwhelm the report with unused bit declarations.
+                static const std::regex range(R"(\[([0-9]{1,10}):([0-9]{1,10})\]$)");
+                std::smatch m;
+                const bool sliced = signal.find(':') != std::string::npos && std::regex_search(signal, m, range);
+                const auto base = sliced ? m.prefix().str() : signal;
+                if (!std::regex_match(base, globPattern) ||
+                    (sliced && (std::stoull(m[1]) > INT32_MAX || std::stoull(m[2]) > INT32_MAX))) {
                     fail("invalid quasi_static -name " + raw);
                     break;
                 }

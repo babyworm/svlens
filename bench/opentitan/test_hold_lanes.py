@@ -20,7 +20,7 @@ class CaptureLanes(unittest.TestCase):
         lane = {"source_select": "[1]", "dest_select": "[3]", "guarded": True}
 
         def compare(*lanes):
-            rows = [{"source": "a", "dest": "b", "hold_check": {"copy_lanes": lanes}}]
+            rows = [{"source": "a", "dest": "b", "hold_check": {"status": "unproven", "copy_lanes": list(lanes)}}]
             return Counter(r["result"] for r in compare_lanes(labels, rows))
 
         self.assertEqual(compare(), {"missing": 2})
@@ -31,6 +31,32 @@ class CaptureLanes(unittest.TestCase):
 
     def test_competing_checks_cannot_be_spliced(self):
         labels = {("x", "y"): [("", "", False)]}
-        row = {"source": "x", "dest": "y", "hold_check": {"copy_lanes": []}}
+        row = {"source": "x", "dest": "y", "hold_check": {"status": "unproven", "copy_lanes": []}}
         with self.assertRaises(ValueError):
             list(compare_lanes(labels, [row, row]))
+
+    def test_wrong_origins_count_even_on_the_zero_fill(self):
+        labels = references()
+        cpu = next(dst for _, dst in labels if dst.endswith("slots_q"))
+        usb = next(dst for _, dst in labels if ".u_usbdev." in dst)
+
+        def extras(dest, select):
+            copy = {"source_select": "", "dest_select": select, "guarded": True}
+            row = {"source": "other", "dest": dest,
+                   "hold_check": {"status": "unproven", "copy_lanes": [copy]}}
+            return [r["source"] for r in compare_lanes(labels, [row]) if r["result"] == "extra"]
+
+        self.assertEqual(extras(cpu, "[2][0]"), ["other"])
+        self.assertEqual(extras(cpu, "[2][1]"), ["other"])
+        self.assertEqual(extras(usb, "[11]"), ["other"])
+        self.assertEqual(extras(usb, "[10]"), [])
+
+    def test_reject_wrong_status_and_mistyped_lanes(self):
+        labels = {("x", "y"): [("", "", False)]}
+        lane = {"source_select": "", "dest_select": "", "guarded": False}
+        for check in ({"copy_lanes": [lane]}, {"status": "violated", "copy_lanes": [lane]},
+                      {"status": "unproven", "copy_lanes": [dict(lane, guarded=0)]},
+                      {"status": "unproven", "copy_lanes": [dict(lane, source_select=1)]},
+                      {"status": "unproven", "copy_lanes": {}}):
+            with self.subTest(check=check), self.assertRaises((TypeError, ValueError)):
+                list(compare_lanes(labels, [{"source": "x", "dest": "y", "hold_check": check}]))

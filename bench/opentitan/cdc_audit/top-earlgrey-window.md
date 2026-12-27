@@ -214,8 +214,11 @@ dump](../hold_crash_idle/lanes.csv) accounts for 127. Slot 2 bit 0
 is a constant and must not be attributed to a sender. Three [link
 state bits](../hold_usb_link/status.csv) enter status lanes 11 to 13.
 The [DM request](../hold_dm_idle/README.md) contributes the single
-`.ndmreset` field. Missing rows and extra or duplicated lanes fail
-the comparison. This measures data-arm mapping on these six pairs.
+`.ndmreset` field. The six checks must be unresolved. Missing rows,
+duplicate lanes and extra copies into the reviewed destination bits
+fail the comparison, even from a different sender. The CPU slots
+include the zero fill. USB frame bits 0 to 10 are outside this sample.
+This measures data-arm mapping on these six pairs.
 Neither a missing arm nor a correct match establishes payload hold.
 
 ## Remove one operating condition

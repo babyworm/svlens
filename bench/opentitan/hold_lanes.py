@@ -34,18 +34,38 @@ def references():
 
 
 def compare_lanes(labels, rows):
+    scope = defaultdict(set)
+    for (_, dest), lanes in labels.items():
+        scope[dest].update(dst for _, dst, _ in lanes)
+
     observed = {}
     for row in rows:
         key = row["source"], row["dest"]
+        dest = row["dest"]
         check = row.get("hold_check")
-        if key not in labels or check is None:
+        if dest not in scope or check is None:
             continue
-        if key in observed:
-            raise ValueError(f"Ambiguous checks for {key}")
-        observed[key] = Counter((r["source_select"], r["dest_select"], r["guarded"])
-                                for r in check.get("copy_lanes", []))
-    for key, lanes in sorted(labels.items()):
-        expected = Counter(lanes)
+        if not isinstance(check, dict) or (key in labels and check.get("status") != "unproven"):
+            raise ValueError(f"Expected an open hold check for {key}")
+        lanes = check.get("copy_lanes", [])
+        if not isinstance(lanes, list):
+            raise TypeError(f"Invalid copy_lanes for {key}")
+        copies = Counter()
+        for lane in lanes:
+            if (not isinstance(lane, dict) or not isinstance(lane.get("source_select"), str)
+                    or not isinstance(lane.get("dest_select"), str) or not isinstance(lane.get("guarded"), bool)):
+                raise TypeError(f"Invalid lane for {key}")
+            dst = lane["dest_select"]
+            # Every CPU slot is covered, including the constant fill. The
+            # USB status word also carries frame data outside this sample.
+            if key in labels or dst in scope[dest] or dest.endswith(".u_cpu_info.slots_q"):
+                copies[lane["source_select"], dst, lane["guarded"]] += 1
+        if key in labels or copies:
+            if key in observed:
+                raise ValueError(f"Ambiguous checks for {key}")
+            observed[key] = copies
+    for key in sorted(labels.keys() | observed.keys()):
+        expected = Counter(labels.get(key, []))
         actual = observed.get(key, Counter())
         for result, entries in (("match", expected & actual), ("missing", expected - actual),
                                 ("extra", actual - expected)):
@@ -59,7 +79,10 @@ def main():
     parser.add_argument("report", type=Path, help="Settled profile with these six hold checks unresolved")
     parser.add_argument("--csv", required=True, type=Path)
     args = parser.parse_args()
-    rows = list(compare_lanes(references(), json.loads(args.report.read_bytes())["crossings"]))
+    try:
+        rows = list(compare_lanes(references(), json.loads(args.report.read_bytes())["crossings"]))
+    except (TypeError, ValueError) as error:
+        parser.error(str(error))
     with args.csv.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()

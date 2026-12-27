@@ -48,7 +48,8 @@ class FifoTest(unittest.TestCase):
             for name, steps in (("rx", 40), ("tx", 12)):
                 trace = (out / f"{name}.vcd").read_text()
                 signal = re.search(r"\$var wire 13 (\S+) \\" + name + " ", trace)
-                self.assertIsNotNone(signal)
+                if signal is None:
+                    self.fail(f"Missing {name} pointer in VCD")
                 samples = re.findall(rf"^b([01]+) {re.escape(signal[1])}$", trace, re.MULTILINE)
                 self.assertEqual(len(samples), steps)
                 self.assertEqual([int(v, 2) for v in samples[1:]], [0] * (steps - 2) + [4])

@@ -566,19 +566,14 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         }
         result.clocks.push_back(std::move(def));
     }
-    // Bind by physical target after clock declarations so their waveform,
-    // tags and asynchronous exceptions survive either declaration order.
-    for (auto& def : syncClocks) {
-        if (!result.error.empty())
-            break;
-        auto clk = std::ranges::find(result.clocks, def.target, &SdcClockDef::target);
-        if (clk != result.clocks.end() && (clk->sgdc_domain.empty() || clk->sgdc_domain == def.sgdc_domain)) {
-            clk->sgdc_domain = def.sgdc_domain;
-        } else if (targets.insert(def.target).second && names.insert(def.name).second) {
-            result.clocks.push_back(std::move(def));
-        } else {
-            result.error = "line " + std::to_string(def.line) + ": conflicting sync_clock " + def.target;
-        }
+    // SpyGlass cdc_verify accepts sync_clock but propagates only clock.
+    // Treat mismatches as diagnostics, never as a new exemption.
+    for (const auto& def : syncClocks) {
+        const auto clk = std::ranges::find(result.clocks, def.target, &SdcClockDef::target);
+        if (clk == result.clocks.end() || clk->sgdc_domain != def.sgdc_domain)
+            result.warnings.push_back({def.line, "sync_clock on '" + def.target +
+                                                     "' does not set the CDC domain. Use clock -name " + def.target +
+                                                     " -domain " + def.sgdc_domain + "."});
     }
     // Declarations may follow their groups. An invalid pair must never
     // silently fall back to a common -domain and hide a crossing.

@@ -1045,11 +1045,12 @@ quasi_static -name soc_top.u_cfg.mode_q
 quasi_static -name {u_reg/u_ctrl/* u_otp/hw_cfg_*}
 ```
 
-Declare at least one clock. `sync_clock -name clk_a -domain CORE` can
-supply a domain for a physical signal on its own or alongside a `clock`
-line in either order. Use the signal path here, even for a tagged clock.
-Conflicting domains are errors. A separate `clock` retains its period,
-edges and tag. Paths can start at the top or be relative,
+Declare at least one `clock -name`. In SpyGlass V-2023.12-SP2
+`cdc_verify` experiments, `sync_clock -name clk_a -domain CORE`
+did not propagate a clock or change its domain. svlens checks that
+the corresponding physical `clock` has that domain and warns on a
+missing or mismatched declaration. Only `clock` supplies the domain.
+Paths can start at the top or be relative,
 with dots or slashes and literal indices. Optional `current_design` must
 match `--top`. Periods are positive in ns. The optional edge pair in ns
 must satisfy `0 <= rise < fall` and, when given, `fall < period`.
@@ -1102,7 +1103,7 @@ can add violations even without `--strict`.
 
 With `--extended-checks`, `reset_synchronizer -name u_cpu.rst_n -reset por_n -clock CPU -value 0`
 models an externally synchronized release. Declare the asynchronous top
-input with `reset` and the receiving clock with `clock` or `sync_clock`.
+input with `reset` and the receiving clock with `clock`.
 Use its physical path or tag. The literal output must be a distinct
 transparent alias of the input. Supply its asserted level after
 any inversion. Only rising-edge receivers on that clock whose reset

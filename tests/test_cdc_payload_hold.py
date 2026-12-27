@@ -1484,6 +1484,9 @@ endmodule
                         and r["rule"] == "Ac_cdc01"]
                 check = row.get("hold_check", {})
                 self.assertEqual(check.get("source_invariant", False), expected, row)
+                if "data_a[1]" in update:
+                    self.assertEqual(check.get("invariant_bits"), ["data_a[0]"], row)
+                    self.assertEqual(row["category"], "VIOLATION")
                 if expected:
                     self.assertEqual(check["status"], "proven")
                     self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))

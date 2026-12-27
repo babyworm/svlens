@@ -545,6 +545,9 @@ public:
         }
         if (!check)
             return {};
+        // Whole-word consumers must never treat a partial proof as
+        // retention of every lane, even if they ignore the bit list.
+        check->source_invariant = check->reset_invariant = false;
         for (Bit bit : transfer.payload)
             check->invariant_bits.push_back(bitName(bit));
         check->reason = "Only the listed sender bits reach this receiver. " + check->reason;

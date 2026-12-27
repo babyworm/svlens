@@ -64,6 +64,8 @@ def hold_result(c):
         return "reset_held"
     if status == "proven" and check.get("reset_invariant"):
         return "reset_invariant"
+    if status == "proven" and check.get("invariant_bits"):
+        return "lane_invariant"
     if status == "proven" and check.get("settled_invariant"):
         return "settled_invariant"
     if status == "proven" and check.get("source_invariant"):
@@ -548,6 +550,9 @@ def generate_report(evals: list) -> str:
     if any((ev["cdc"]["payload_hold"] or {}).get("reset_invariant") for ev in evals):
         lines.append("A reset invariant holds only from the specified reset sequence under the listed conditions.")
         columns.append(("reset_invariant", "Holds reset value"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("lane_invariant") for ev in evals):
+        lines.append("Only sender bits reaching this receiver are invariant. Other bits can change.")
+        columns.append(("lane_invariant", "Invariant lanes"))
     if any((ev["cdc"]["payload_hold"] or {}).get("settled_invariant") for ev in evals):
         lines.append("A separate two-stage pipeline establishes the settling interval after reset.")
         columns.append(("settled_invariant", "Settled sender"))

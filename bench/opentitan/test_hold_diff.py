@@ -31,6 +31,11 @@ class HoldDiff(unittest.TestCase):
                 row["hold_check"] = {"status": "proven", proof: True}
                 self.assertEqual(index([row])[("held", "out")][0], proof)
 
+    def test_lane_proof_is_separate_from_whole_word_retention(self):
+        row = crossing("event", "proven")
+        row["hold_check"]["invariant_bits"] = ["event[3]"]
+        self.assertEqual(index([row])[("event", "out")][0], "lane_invariant")
+
     def test_keep_absent_and_new_endpoints_separate(self):
         first = [
             crossing(src, "unproven")

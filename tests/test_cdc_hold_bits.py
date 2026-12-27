@@ -50,7 +50,8 @@ class HoldBits(unittest.TestCase):
 
     def test_only_bit_three_reaches_receiver(self):
         check = self.observe()
-        self.assertTrue(check.get("reset_invariant"), check)
+        self.assertNotIn("reset_invariant", check)
+        self.assertNotIn("source_invariant", check)
         self.assertEqual(check["status"], "proven")
         self.assertEqual(check["invariant_bits"], ["sender[3]"])
         for name in ("usb_bits.rst_n", "usb_bits.request"):

@@ -1301,11 +1301,12 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
             << ", \"master\": " << quote(c->master ? c->master->name : "") << ", \"flops\": " << users[c.get()]
             << ", \"period_ns\": ";
         if (c->period_ns)
-            out << *c->period_ns;
+            out << periodText(*c->period_ns);
         else
             out << "null";
         if (c->sgdc_edges)
-            out << ", \"edges_ns\": [" << c->sgdc_edges->first << ", " << c->sgdc_edges->second << "]";
+            out << ", \"edges_ns\": [" << periodText(c->sgdc_edges->first) << ", " << periodText(c->sgdc_edges->second)
+                << "]";
         if (!c->sgdc_domain.empty())
             out << ", \"domain\": " << quote(c->sgdc_domain);
         out << "}";
@@ -1452,7 +1453,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             << jsonEscape(d->source->name) << "\", \"root_source\": \"" << escapedRoot(d.get())
             << "\", \"period_ns\": ";
         if (d->source->period_ns && std::isfinite(*d->source->period_ns) && *d->source->period_ns > 0)
-            out << *d->source->period_ns;
+            out << periodText(*d->source->period_ns);
         else
             out << "null";
         out << "}";

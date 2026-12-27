@@ -1923,6 +1923,18 @@ endmodule"""
                     self.assertTrue(row['direct_capture'])
                     self.assertNotIn('hold_check', row)
 
+    def test_sgdc_inventory_preserves_period_and_phase(self):
+        # Do not round distinct receiving phases into the same waveform.
+        sgdc = ('clock -name clk_a -domain D -period 1.234567 -edge {0.1234567 1.000001}\n'
+                'clock -name aclk -domain D -period 1.234567 -edge {0.1234568 1.000001}\n')
+        out = self.run_case(TWO, sgdc, sgdc=True)
+        clocks = {c['signal']: c for c in out['structural']['clocks']}
+        self.assertEqual(clocks['clk_a']['edges_ns'], [0.1234567, 1.000001])
+        self.assertEqual(clocks['aclk']['edges_ns'], [0.1234568, 1.000001])
+        self.assertEqual({c['period_ns'] for c in clocks.values()}, {1.234567})
+        self.assertEqual({c['period_ns'] for c in out['domains']}, {1.234567})
+        self.assertTrue(self.data(out))
+
     def test_sgdc_disabled_release_check_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, 'top.sv').write_text(TWO)

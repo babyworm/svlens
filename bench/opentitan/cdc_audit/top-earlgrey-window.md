@@ -204,3 +204,27 @@ It requires agreement on the result, rule and severity of each directed
 pair across budgets and checks the 46 references in both reports.
 The independent post-reset regression checks 526 results and separately
 scores 108 free-start USB sensitivity pairs, including 36 negative cases.
+
+## Remove one operating condition
+
+Use the same design, binary, clock declarations and budget for both runs.
+To test whether unrelated reset-manager writes can stay enabled, start
+with the window and then remove only the CPU dump write restriction.
+After the replay above, run the following commands.
+
+```sh
+sed '/u_rstmgr_aon.u_reg.cpu_info_ctrl_en_we/d' "$a/top-earlgrey-window.sgdc" > "$out/cpu.sgdc"
+mkdir -p "$out/cpu"
+rc=0
+build-release/svlens cdc --single-unit --top top_earlgrey \
+    -F "$b/filelists/top_earlgrey.f" --declare "$a/top-earlgrey-declarations.yaml" \
+    --format json -q -o "$out/cpu" --sgdc "$out/cpu.sgdc" --hold-extra-steps 2147483647 || rc=$?
+test "$rc" -eq 254
+python3 -B "$b/hold_diff.py" "$out/high/cdc_report.json" "$out/cpu/cdc_report.json" \
+    --without-case top_earlgrey.u_rstmgr_aon.u_reg.cpu_info_ctrl_en_we --csv "$out/remove-cpu.csv"
+```
+
+Repeat `--without-case` for each pin removed. The comparison checks
+the reported case maps, reset declarations and the complete population.
+It cannot infer the tool invocation or the design revision from those
+maps. Removing this write restriction reopens four CPU dump pairs.

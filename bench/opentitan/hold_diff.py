@@ -70,10 +70,23 @@ def population_errors(before, after, transitions):
     return errors
 
 
-def load(path, strict):
-    rows = json.loads(path.read_bytes())["crossings"]
+def check_removal(before, after, pins):
+    levels, resets = before
+    expected = {name: value for name, value in levels.items() if name not in pins}
+    if set(pins) - levels.keys() or after != (expected, resets):
+        raise ValueError("Expected only the specified case removals with identical reset declarations")
+
+
+def load_with_mode(path, strict):
+    report = json.loads(path.read_bytes())
+    rows = report["crossings"]
     counts = Counter((r["source"], r["dest"]) for r in rows) if strict else None
-    return index(rows), counts
+    mode = report.get("clock_case_analysis", {}), report.get("sgdc_reset_declarations", {})
+    return index(rows), counts, mode
+
+
+def load(path, strict):
+    return load_with_mode(path, strict)[:2]
 
 
 def main():
@@ -85,9 +98,17 @@ def main():
         "--require-same-pairs", action="store_true",
         help="fail on changes in raw endpoint multiplicity or missing, new or ambiguous checks",
     )
+    parser.add_argument("--without-case", action="append", metavar="PIN",
+                        help="require exactly these case levels removed, same reset declarations and pairs")
     args = parser.parse_args()
-    old, before = load(args.before, args.require_same_pairs)
-    new, after = load(args.after, args.require_same_pairs)
+    strict = args.require_same_pairs or bool(args.without_case)
+    old, before, mode = load_with_mode(args.before, strict)
+    new, after, other = load_with_mode(args.after, strict)
+    if args.without_case:
+        try:
+            check_removal(mode, other, args.without_case)
+        except ValueError as error:
+            parser.error(str(error))
     rows = list(compare(old, new))
     if not rows:
         parser.error("neither report contains payload checks")

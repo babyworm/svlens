@@ -3,7 +3,7 @@
 import unittest
 from collections import Counter
 
-from hold_diff import compare, index, population_errors
+from hold_diff import check_removal, compare, index, population_errors
 
 
 def crossing(source, status, **extra):
@@ -35,6 +35,20 @@ class HoldDiff(unittest.TestCase):
         row = crossing("event", "proven")
         row["hold_check"]["invariant_bits"] = ["event[3]"]
         self.assertEqual(index([row])[("event", "out")][0], "lane_invariant")
+
+    def test_case_removal_is_not_confounded_with_another_mode(self):
+        levels = {"top.en": 0, "top.sel[1]": 1, "top.pin": 1}
+        resets = {"top.rst_n": {"active": 0, "synchronous": False}}
+        before = (levels, resets)
+        after = ({"top.pin": 1}, resets)
+        pins = ["top.en", "top.sel[1]"]
+        check_removal(before, after, pins)
+        for other in (({}, resets), ({"top.pin": 0}, resets), ({"top.pin": 1}, {}),
+                      ({"top.pin": 1, "top.x": 0}, resets), before):
+            with self.assertRaises(ValueError):
+                check_removal(before, other, pins)
+        with self.assertRaises(ValueError):
+            check_removal(before, after, [*pins, "top.missing"])
 
     def test_missing_check_keeps_its_structural_evidence(self):
         checked = crossing("dmcontrol", "unproven")

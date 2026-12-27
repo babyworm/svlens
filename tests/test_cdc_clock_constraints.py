@@ -129,6 +129,22 @@ endmodule"""
                      rtl.replace('if (clear)', 'if (!clear)'), rtl.replace('posedge clear or ', '')):
             self.assertEqual(self.run_case(case, clocks, sgdc=True)['reset_usage'], [])
 
+    def test_sgdc_reset_follows_only_the_selected_struct_bit(self):
+        rtl = """typedef struct packed { logic [0:1] clear; } bundle;
+module leaf(input logic c, pin, d, output logic q);
+always_ff @(posedge c or negedge pin) if (!pin) q<=0; else q<=d;
+endmodule
+module top(input logic clk_a, d, sel, input bundle ctrl, output logic q, r, s);
+leaf a(clk_a, ctrl.clear[0], d, q);
+leaf b(clk_a, ctrl.clear[1], d, r);
+leaf u(clk_a, ctrl.clear[sel], d, s);
+endmodule"""
+        for lane, expected in (("0", "a"), ("1", "b"), ("2", None)):
+            out = self.run_case(rtl, f"clock -name clk_a\nreset -name ctrl.clear[{lane}] -value 0", sgdc=True)
+            self.assertEqual([r['signal'] for r in out['reset_usage']], [f'top.{expected}.pin'] if expected else [])
+            if expected:
+                self.assertFalse(any('no matching asynchronous' in c['rationale'] for c in out['crossings']))
+
     def test_sgdc_reset_uses_hierarchical_paths_and_local_polarity(self):
         rtl = """module leaf(input logic clk_a, clear, d, output logic q);
 always_ff @(posedge clk_a or posedge clear) if (clear) q<=0; else q<=d;

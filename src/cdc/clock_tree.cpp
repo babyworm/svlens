@@ -1985,13 +1985,20 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             auto pin = std::move(pending.back());
             pending.pop_back();
             const auto& origin = clock_db_.sgdc_reset_pins.at(pin);
-            auto follow = [&](const auto& aliases, bool invert) {
+            auto follow = [&](const auto& aliases, bool invert, bool selected = false) {
                 const auto it = aliases.find(pin);
                 if (it == aliases.end())
                     return;
                 for (const auto& dest : it->second) {
                     if (clock_db_.ambiguous_reset_routes.contains(dest))
                         continue;
+                    // The selected-bit table also indexes aggregate FF candidates.
+                    // Only the exact physical driver can propagate a reset.
+                    if (selected) {
+                        const auto driver = branches.parents.find(dest);
+                        if (driver == branches.parents.end() || driver->second.origin != pin || driver->second.gated)
+                            continue;
+                    }
                     if (clock_db_.sgdc_reset_pins.try_emplace(dest, SignalLevel{origin.path, origin.high != invert})
                             .second)
                         pending.push_back(dest);
@@ -1999,6 +2006,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             };
             follow(clock_db_.directed_aliases, false);
             follow(clock_db_.reset_inversions, true);
+            follow(clock_db_.reset_selected_aliases, false, true);
         }
     }
     if (sdc_)

@@ -102,6 +102,9 @@ HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& input
 /// Check arbitrary-state source retention independently of the receiver.
 std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 
+/// Prove that a scalar port request stays low from reset release.
+std::optional<HoldCheck> inactiveRequest(BitModel& model, const HoldQuery& query, Bit request);
+
 /// Check receiver retention and mode-specific data path isolation.
 std::optional<HoldCheck> receiverInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs);
 

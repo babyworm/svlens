@@ -31,8 +31,9 @@ endmodule
 
 
 class HoldRam(unittest.TestCase):
-    def report(self, level, rtl=RTL, extra="", *, other=()):
+    def report(self, level, rtl=RTL, extra="", *, other=(), reset=""):
         sgdc = "current_design ram\nclock -name clk_a -domain A\nclock -name clk_b -domain B\n"
+        sgdc += reset
         if level is not None:
             sgdc += f"set_case_analysis -name req_b -value {level}\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,6 +87,55 @@ class HoldRam(unittest.TestCase):
         row = self.report(0, rtl, other=[pair])[pair]
         self.assertEqual(row["category"], "VIOLATION", row)
         self.assertTrue(row["hold_check"].get("reset_held"), row)
+
+    def test_request_derived_from_reset(self):
+        rtl = RTL.replace("req_a, req_b,", "req_a, rst_n, arm,").replace("logic [7:0] mem", """
+    logic active;
+    always_ff @(posedge clk_b or negedge rst_n)
+        if (!rst_n) active <= 0;
+        else active <= active | arm;
+    wire req_b = active & bypass;
+    logic [7:0] mem""")
+        reset = "reset -name rst_n -value 0 -async\n"
+        off = "set_case_analysis -name arm -value 0\n"
+        for mode, expect in ((reset + off, True), (reset, False), (off, False)):
+            for pair, row in self.report(None, rtl, reset=mode).items():
+                with self.subTest(pair=pair, mode=mode):
+                    check = row["hold_check"]
+                    self.assertEqual(check.get("reset_masked", False), expect, row)
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertEqual(check["status"] == "proven", expect)
+                    if expect:
+                        self.assertIn("rst_n", " ".join(check["assumptions"]))
+                        self.assertIn("memory read port" if pair == A_TO_B else "memory write port", check["reason"])
+                        self.assertIn("Other ports", check["reason"])
+
+        for variant in (
+            rtl.replace("if (req_b)", "if (req_b || bypass)"),
+            rtl.replace("<= b_wdata_i", "<= #10 b_wdata_i"),
+            rtl.replace("if (req_b) begin", "if (req_b) begin wait (bypass);"),
+            rtl.replace("if (req_b) begin", "if (req_b) begin @(posedge clk_b);"),
+            rtl.replace("logic active;", "logic active; initial #100 active = 1;").replace("always_ff", "always"),
+        ):
+            for row in self.report(None, variant, reset=reset + off).values():
+                self.assertFalse(row["hold_check"].get("reset_masked"), row)
+
+    def test_system_reset_must_reach_the_request(self):
+        rtl = RTL.replace("req_a, req_b,", "req_a, rst_n, enable,").replace("logic [7:0] mem", """
+    logic active;
+    wire local_n = rst_n OP enable;
+    always_ff @(posedge clk_b or negedge local_n)
+        if (!local_n) active <= 0;
+        else active <= active;
+    wire req_b = active & bypass;
+    logic [7:0] mem""")
+        reset = "reset -name rst_n -value 0 -async\n"
+        for op in ("&", "|"):
+            for pair, row in self.report(None, rtl.replace(" OP ", f" {op} "), reset=reset).items():
+                with self.subTest(op=op, pair=pair):
+                    check = row["hold_check"]
+                    self.assertEqual(check.get("reset_masked", False), op == "&", row)
+                    self.assertEqual(row["category"], "VIOLATION")
 
     def test_active_or_unconstrained_port(self):
         for level in (1, None):

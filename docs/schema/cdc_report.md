@@ -657,7 +657,10 @@ has the path of that port: `top.bus.tx.valid`.
     writes from other ports. The structural warning remains visible.
   * `reset_masked: true` -- the sender can change, but other registers
     keep their reset values and block every modeled data path into this
-    receiver. The mode must hold from reset release onward. The structural
+    receiver. For a shared array the exclusion covers only the named
+    write or read port. A single request must guard the complete clocked
+    body and stay low by induction. Other ports may still change the
+    storage. The mode must hold from reset release onward. The structural
     finding remains for other modes.
   * `reset_held: true` -- an asserted asynchronous control forces every
     sender bit to a constant value throughout the interval. The reset

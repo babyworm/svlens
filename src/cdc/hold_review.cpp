@@ -6,6 +6,7 @@
 #include "sv-cdccheck/sync_verifier.h"
 #include "sv-cdccheck/waiver.h"
 
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/expressions/MiscExpressions.h"
@@ -51,7 +52,7 @@ Word registerBits(BitModel& model, const FFNode& ff) {
 
 // Check the complete clocked body. The load list alone omits writes
 // of constants, and a second statement may bypass the port request.
-const ValueSymbol* disabledPort(const FFNode& ff, const BitModel::ScalarLevels& levels) {
+const ValueSymbol* portRequest(const FFNode& ff) {
     using namespace slang::ast;
     if (!ff.block || (ff.block->procedureKind != ProceduralBlockKind::Always &&
                       ff.block->procedureKind != ProceduralBlockKind::AlwaysFF))
@@ -76,7 +77,20 @@ const ValueSymbol* disabledPort(const FFNode& ff, const BitModel::ScalarLevels& 
     const auto* req = branch->conditions.front().expr->as_if<NamedValueExpression>();
     if (!req)
         return nullptr;
-    const auto it = levels.find(&req->symbol);
+    // A write scheduled before reset can complete after the port closes.
+    bool timed = false;
+    branch->ifTrue.visit(makeVisitor(
+        [&]<slang::IsAnyOf<TimedStatement, WaitStatement, WaitOrderStatement> T>(auto&, const T&) { timed = true; },
+        [&](auto&, const AssignmentExpression& e) { timed |= e.timingControl != nullptr; },
+        [&](auto&, const CallExpression&) { timed = true; }));
+    return timed ? nullptr : &req->symbol;
+}
+
+const ValueSymbol* disabledPort(const FFNode& ff, const BitModel::ScalarLevels& levels) {
+    const auto* req = portRequest(ff);
+    if (!req)
+        return nullptr;
+    const auto it = levels.find(req);
     return it != levels.end() && !it->second ? it->first : nullptr;
 }
 
@@ -487,8 +501,9 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             }
         // A disabled memory port excludes this directed transfer only.
         // The other clocked writer can still change the shared storage.
-        if (!logic.scalar_levels.empty() && source.variable && source.variable->getType().isUnpackedArray() &&
-            source.block != dest.block) {
+        const bool memory =
+            source.variable && source.variable->getType().isUnpackedArray() && source.block != dest.block;
+        if (!logic.scalar_levels.empty() && memory) {
             for (const auto* port : {&source, &dest}) {
                 if (const auto* request = disabledPort(*port, logic.scalar_levels)) {
                     result.check.status = HoldCheck::Status::Proven;
@@ -513,6 +528,23 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                     answer.check.reason = path + " cannot be modelled: it is too wide, or not a flop.";
                 } else {
                     answer = searchHold(model, query, logic.inputs);
+                }
+                if (memory && !query.declared_resets.empty() && answer.check.status == HoldCheck::Status::Unproven) {
+                    for (const auto* port : {&source, &dest}) {
+                        const auto* req = portRequest(*port);
+                        if (!req)
+                            continue;
+                        const auto bits = model.value(*req);
+                        if (bits.size() != 1)
+                            continue;
+                        if (auto check = inactiveRequest(model, query, bits.front())) {
+                            check->reason = req->getHierarchicalPath() +
+                                            (port == &source ? " disables this memory write port. "
+                                                             : " disables this memory read port. ") +
+                                            check->reason + " Other ports may still change the memory.";
+                            return HoldResult{.check = std::move(*check), .direct_copy = answer.direct_copy};
+                        }
+                    }
                 }
                 // Closing a read port can also erase other inputs of the
                 // reader. Keep an independent source proof and its warning.

@@ -270,7 +270,10 @@ public:
         const auto& clock = model_.clocking(query_.payload.front());
         if (clock.problem || clock.controls.size() != 1 || BitGraph::isConstant(clock.controls.front()))
             return {};
-        const Bit control = clock.controls.front();
+        return derivedResetFor(clock.controls.front());
+    }
+
+    std::optional<HoldCheck> derivedResetFor(Bit control, std::optional<Bit> request = {}) {
         const auto requested = case_nodes_;
         std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
         for (const auto& reset : query_.declared_resets) {
@@ -306,7 +309,7 @@ public:
                 cause.assertion.emplace(pin >> 1, reset.active_high != bool(pin & 1));
             }
             bool clipped = false;
-            return jointResetInvariant({}, MaxInvariantBits, clipped, &cause);
+            return jointResetInvariant({}, MaxInvariantBits, clipped, &cause, false, request);
         }
         return {};
     }
@@ -382,7 +385,8 @@ public:
     // proof only if its own update preserves that value on every edge.
     // Drop failed hypotheses and recheck all remaining dependencies.
     std::optional<HoldCheck> jointResetInvariant(const Held& requested, size_t limit, bool& clipped,
-                                                 const ResetCause* cause = nullptr, bool startup = false) {
+                                                 const ResetCause* cause = nullptr, bool startup = false,
+                                                 std::optional<Bit> request = {}) {
         std::map<Bit, bool> dropped;
         std::map<Bit, Bit> controls;
         std::unordered_set<Bit> tried;
@@ -419,9 +423,27 @@ public:
             known.emplace(bit, *base);
             return true;
         };
-        for (Bit bit : query_.payload)
-            if (!include(bit))
-                return {};
+        auto expand = [&] {
+            Word leaves;
+            for (const auto& [node, value] : place_)
+                if (isRegister(node << 1) && !tried.contains(node << 1))
+                    leaves.push_back(node << 1);
+            std::ranges::sort(leaves);
+            bool added = false;
+            for (Bit leaf : leaves) {
+                if (controls.size() >= limit) {
+                    clipped = true;
+                    break;
+                }
+                added |= include(leaf);
+            }
+            return added;
+        };
+        if (!request) {
+            for (Bit bit : query_.payload)
+                if (!include(bit))
+                    return {};
+        }
 
         // Establish any requested auxiliary state before expanding a wide decoder.
         for (const auto& [node, value] : requested)
@@ -429,8 +451,21 @@ public:
                 include(node << 1);
         Held running = case_nodes_;
         bool changed;
+        bool usedStartup;
         do {
+            usedStartup = false;
             changed = false;
+            if (request) {
+                // Recheck the port after each removal. Never assume
+                // the request itself or the contents of the array.
+                const auto level = constantOf(*request, running, known);
+                if (!level && expand()) {
+                    changed = true;
+                    continue;
+                }
+                if (level != false || known.empty())
+                    return {};
+            }
             Word remove;
             for (const auto [bit, ctrl] : controls) {
                 effort_.spend(1);
@@ -443,31 +478,18 @@ public:
                 running.erase(ctrl >> 1);
                 if (next == known.at(bit))
                     continue;
-                if (!next) {
-                    Word leaves;
-                    for (const auto& [node, value] : place_)
-                        if (isRegister(node << 1) && !tried.contains(node << 1))
-                            leaves.push_back(node << 1);
-                    std::ranges::sort(leaves);
-                    bool added = false;
-                    for (Bit leaf : leaves) {
-                        if (controls.size() >= limit) {
-                            clipped = true;
-                            break;
-                        }
-                        added |= include(leaf);
-                    }
-                    if (added) {
-                        changed = true;
-                        continue;
-                    }
+                if (!next && expand()) {
+                    changed = true;
+                    continue;
                 }
                 if (startup && !next) {
                     running.emplace(ctrl >> 1, bool(ctrl & 1));
                     const bool stable = startupHolds(bit, running, known, dropped);
                     running.erase(ctrl >> 1);
-                    if (stable)
+                    if (stable) {
+                        usedStartup = true;
                         continue;
+                    }
                 }
                 if (contains(query_.payload, bit))
                     return {};
@@ -489,12 +511,14 @@ public:
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
-        check.reset_invariant = true;
-        check.reason = nameOf(query_.payload) + " retains its reset value by induction over " +
-                       std::to_string(known.size()) + " register bits across independently advancing clocks.";
-        if (startup)
+        check.reset_masked = request.has_value();
+        check.reset_invariant = !request;
+        check.reason = (request ? "The request stays low" : nameOf(query_.payload) + " retains its reset value") +
+                       " by induction over " + std::to_string(known.size()) +
+                       " register bits across independently advancing clocks.";
+        if (usedStartup)
             check.reason += " Startup transitions of registers sharing a clock and reset reach a fixed point.";
-        if (query_.capture.empty())
+        if (!request && query_.capture.empty())
             check.reason += " The receiver could not be modeled.";
         std::string condition = "SGDC asynchronous reset";
         condition += resets.size() > 1 ? "s asserted together: " : " asserted: ";
@@ -509,6 +533,31 @@ public:
         }
         recordCases(check);
         return check;
+    }
+
+    std::optional<HoldCheck> inactiveRequest(Bit bit) {
+        std::erase_if(case_nodes_, [&](const auto& item) { return !isInput(item.first << 1); });
+        bool clipped = false;
+        if (auto proof = jointResetInvariant({}, MaxInvariantBits, clipped, nullptr, true, bit))
+            return proof;
+
+        // A single system reset can drive several derived port resets.
+        // Use the request fan-in only to find candidate assertions.
+        // The original graph must establish every load independently.
+        constantOf(bit, case_nodes_, {});
+        std::set<Bit> controls;
+        for (const auto& [node, value] : place_) {
+            const Bit x = node << 1;
+            if (!isRegister(x) || !canTrack(x))
+                continue;
+            const auto& pins = model_.clocking(x).controls;
+            if (pins.size() == 1 && !BitGraph::isConstant(pins.front()))
+                controls.insert(pins.front());
+        }
+        for (Bit control : controls)
+            if (auto proof = derivedResetFor(control, bit))
+                return proof;
+        return {};
     }
 
     // A control word can advance while the sender stays at reset.
@@ -6520,6 +6569,15 @@ private:
 
 HoldResult searchHold(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {
     return Search::check(model, query, inputs);
+}
+
+std::optional<HoldCheck> inactiveRequest(BitModel& model, const HoldQuery& query, Bit request) {
+    HoldInputs inputs;
+    try {
+        return Search(model, query, inputs).inactiveRequest(request);
+    } catch (const GiveUp&) {
+        return {};
+    }
 }
 
 std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query, HoldInputs& inputs) {

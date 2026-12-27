@@ -560,6 +560,16 @@ endmodule
             self.assertEqual(hold["status"], "unproven")
             self.assertIn("data_b[0]", hold["fanout_check"]["trace"][-1])
 
+    def test_fanout_reports_the_replay_diagram_limit(self):
+        _, (row,) = self.payload("fanout_retry", "--hold-bdd-nodes", "8192",
+                                 rtl=[HOLD / "fanout_retry.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "unproven")
+        self.assertNotIn("fanout_check", hold)
+        limit = hold["resource_limit"]
+        self.assertEqual(limit["phase"], "fanout_sensitivity")
+        self.assertEqual((limit["kind"], limit["limit"]), ("bdd_nodes", 8192))
+
     def test_fanout_retries_rejected_control(self):
         # At the first possible capture both-old also fails. A different
         # input or one extra receiving edge can isolate the split.

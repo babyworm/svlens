@@ -746,7 +746,9 @@ has the path of that port: `top.bus.tx.valid`.
     respectively for the exact bits. A scalar select is an empty string.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
-  * `resource_limit` reports a hard limit on the main search. Its fields
+  * `resource_limit` reports a hard limit on the main search or a startup
+    replay. A main search stop takes priority. A local replay limit is
+    reported only when no later candidate yields a witness. Its fields
     `kind`, `limit` and `phase` identify the resource and operation.
     `bdd_nodes` counts nodes in one decision diagram, including its terminal.
     `variables` counts variable levels in that diagram. `depth` counts
@@ -760,6 +762,7 @@ has the path of that port: `top.bus.tx.valid`.
     For the main temporal search, both limits report `peak_rings`. This is
     the largest number of reachability rounds built in that attempt,
     including the initial target set. Zero means no such set was built.
+    Startup replay reports the depth of the stopped lane in this field.
     A refinement can restart from the first round. The count is neither
     the number of transitions checked nor a physical clock duration.
   * `step_limit` is present when the next operation would exceed a hold

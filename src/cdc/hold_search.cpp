@@ -4657,6 +4657,7 @@ private:
         Search& search;
         const Fanout* split_pair;
         Bdd bdd;
+        size_t peak_rings = 0;
         Word regs, pins;
         std::map<Bit, uint32_t> levels;
         std::array<Bit, 2> clocks;
@@ -4870,12 +4871,14 @@ private:
             std::unordered_set<State> seen{initial}; // pointers to elements survive rehash
             std::vector<Node> queue{{&*seen.begin(), 0, 0, {}}};
             size_t stored = 1;
+            bool truncated = false;
             const auto checkpoint = bdd.size();
             std::array<std::vector<Fn>, 3> copies; // split, both new, both old
             for (auto& state : copies)
                 state.resize(width);
             for (size_t n = 0; n < queue.size(); ++n) {
                 const auto depth = queue[n].depth + 1;
+                peak_rings = depth;
                 for (size_t c = 0; c < copies.size(); ++c)
                     for (size_t i = 0; i < width; ++i)
                         copies[c][i] = (*queue[n].state)[c * width + i];
@@ -4888,8 +4891,10 @@ private:
                     bdd.rewind(checkpoint, {});
                     return replay(out, boot, True, {}, path);
                 }
-                if (depth >= search.query_.max_depth)
+                if (depth >= search.query_.max_depth) {
+                    truncated = true;
                     continue;
+                }
                 const bool pending = copies[0][width - 2] && !copies[0].back();
                 for (size_t edge = 0; edge < (pending ? steps.size() : 2); ++edge) {
                     Fn remaining = edge ? clean : True;
@@ -4929,6 +4934,8 @@ private:
                 if (bdd.size() > checkpoint + MaxGarbage)
                     bdd.rewind(checkpoint, {});
             }
+            if (truncated)
+                throw GiveUp{TooManyStates, false, 0, "depth", search.query_.max_depth};
             return false;
         }
 
@@ -5102,7 +5109,8 @@ private:
             // edges. Only a hit composed with an actual release is evidence.
             std::vector<Fn> rings{bdd.exists(bad, inputs)};
             RingStorage storage{bdd.size(), rings.size()};
-            while (rings.size() <= search.query_.max_depth) {
+            while (true) {
+                peak_rings = rings.size();
                 const Fn here = rings.back();
                 for (auto boot = boots.begin(); boot != boots.end();) {
                     if (const Fn possible = bdd.compose(here, boot->state); possible != False) {
@@ -5119,6 +5127,9 @@ private:
                 }
                 if (boots.empty())
                     break;
+                // A truncated search cannot establish an unreachable lane.
+                if (rings.size() >= search.query_.max_depth)
+                    throw GiveUp{TooManyStates, false, 0, "depth", search.query_.max_depth};
                 Fn more = here;
                 for (const auto& step : steps)
                     more = bdd.either(more, bdd.exists(bdd.compose(here, step), inputs));
@@ -5148,6 +5159,7 @@ private:
         std::vector<Startup::Rejected> rejected;
         const Fanout* first = nullptr;
         bool limited = false;
+        std::shared_ptr<const HoldCheck::ResourceLimit> stop;
         const auto tryLane = [&](Bit tx, Bit rx, const LaneFanout* lane, const Startup::Rejected* again = nullptr) {
             effort_.spend(1);
             probe.emplace(*this, tx, rx, lane ? &lane->branch : first);
@@ -5163,6 +5175,10 @@ private:
                 if (e.requested || e.reason != TooManyStates)
                     throw;
                 limited = true;
+                if (e.resource)
+                    stop = std::make_shared<HoldCheck::ResourceLimit>(
+                        e.resource, (lane || first) ? "fanout_sensitivity" : "initial_state_reachability", e.limit,
+                        query_.effort, spent(), probe->regs.size(), probe->peak_rings);
                 return false;
             }
         };
@@ -5194,8 +5210,11 @@ private:
             for (const auto& item : rejected)
                 if (tryLane(item.tx, item.rx, item.lane, &item))
                     return;
-            if (limited)
+            if (limited) {
+                if (!check.resource_limit)
+                    check.resource_limit = std::move(stop);
                 throw GiveUp{TooManyStates};
+            }
         } catch (const GiveUp& e) {
             check.reason +=
                 (first ? " Fanout Sensitivity stopped. " : " Initial State Reachability stopped. ") + e.reason;

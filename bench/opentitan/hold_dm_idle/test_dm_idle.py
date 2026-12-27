@@ -31,6 +31,12 @@ class DMTest(unittest.TestCase):
                 (out / "banks.csv").read_text(), (dm_idle.HERE / "expected.csv").read_text()
             )
             self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 2)
+            self.assertEqual(
+                (out / "request.csv").read_bytes(), (dm_idle.HERE / "request.csv").read_bytes()
+            )
+            self.assertEqual((out / "request.log").read_text().count("no model found: SUCCESS!"), 1)
+            self.assertEqual(samples(out / "stale_read.vcd", "valid"), [1])
+            self.assertEqual(samples(out / "stale_write.vcd", "valid"), [0, 0, 1])
             for data, result in ((3, 3), (2, 0)):
                 trace = out / f"write{data}.vcd"
                 self.assertEqual(samples(trace, "control")[-5:], [0, 1, 1, data, result])

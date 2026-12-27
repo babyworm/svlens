@@ -6,3 +6,6 @@ bcd47440a1713cd938539969969b1b099c8787f8cbf4e93939d09ce280212e5c  .ot-src/hw/ip/
 40a1503672faac228c167a52ad6c8fa940bcf17f8d209c519b3b395458a54c4c  .ot-src/hw/top_earlgrey/rtl/autogen/top_earlgrey.sv
 5a69c177315baa7207bc68abc3d74370ea3f6d5de61fed11db0a03aae959d6cc  filelists/generated/top_earlgrey/prim_flop.sv
 105807ee7d9a0e1dae1ae92f3fbac5a63f50103af534d623cd7ff70d6bb05806  filelists/generated/top_earlgrey/prim_flop_2sync.sv
+59e1b41b8672c0664ccf706fcb08ae8f90d20dff3131d8bbe5e723bdc2c57c41  .ot-src/hw/ip/prim/rtl/prim_fifo_async.sv
+e956a0e2671c4d14e9bc926bbd2f2bf7fae94620fe9956b8687f6aebc42442c2  .ot-src/hw/vendor/pulp_riscv_dbg/src/dmi_cdc.sv
+807cf3fb86fe7060cdb1fa21dfbc843220b09a4d694d23ad4bc1cdd3e7118264  .ot-src/hw/vendor/pulp_riscv_dbg/src/dmi_jtag.sv

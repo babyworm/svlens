@@ -1,0 +1,8 @@
+read_json bank.json
+read_verilog -sv dm.sv
+prep -top request_history -flatten
+opt -full
+check -assert
+sat -set-def-inputs -seq 1 -set-init-zero -set write_gray 0 -prove valid 0 -prove next_read 0 -verify
+sat -set-def-inputs -seq 1 -set read_state 1 -set write_gray 0 -prove valid 0 -falsify -show read_state,write_gray,valid -dump_vcd stale_read.vcd
+sat -set-def-inputs -seq 3 -set-init-zero -set write_gray 1 -prove valid 0 -falsify -show read_state,write_gray,valid -dump_vcd stale_write.vcd

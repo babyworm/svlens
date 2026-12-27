@@ -42,3 +42,29 @@ The request-valid input stays low for the last two steps.
 The latter control exercises a bit pattern accepted by the RTL. It makes
 no claim about debugger protocol compliance. These local witnesses do not
 establish JTAG reachability, lifecycle authorization or receiver timing.
+
+## Deriving inactivity from the TAP reset
+
+The [request inventory](request.csv) follows the asynchronous FIFO
+between JTAG and the DM. The extractor checks the ready and valid aliases
+at the DM pins and the clocks, reset nets and asynchronous loads on all
+four pointer words. Only the valid control cone is needed. FIFO payloads
+are outside this proof.
+
+Hold `u_dm_top.trst_n_muxed` low throughout and assert
+`u_dm_top.i_dm_csrs.rst_ni` low before releasing it. The first condition
+holds the three Gray write pointer bits at their actual reset value of
+zero. The second initializes both synchronization stages and the binary
+read pointer to zero. [One induction step](request.ys) proves all nine
+reader bits stay zero and `dmi_req_valid_i` stays low for arbitrary ready.
+It therefore supplies the no-request premise for DMCONTROL above. A
+constant high DM reset during observation alone leaves its initial state
+unspecified.
+
+* `stale_read.vcd` omits reader initialization. A prior read pointer of
+  one makes valid high immediately despite a zero write pointer.
+* `stale_write.vcd` omits the writer reset. A prior Gray pointer of one
+  gives valid samples 0, 0, 1 across the two synchronization stages.
+
+These controls describe initial states at the FIFO cut. They leave
+earlier system operation and physical reset timing open.

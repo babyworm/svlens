@@ -17,6 +17,7 @@ from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module,
 DM = "u_dm_top.i_dm_csrs."
 FIFO = DM + "i_fifo.gen_normal_fifo."
 SYNC = "u_rstmgr_aon.u_sync.u_sync_"
+REQUEST = "u_dm_top.dap.i_dmi_cdc.i_cdc_req."
 
 
 def extract(top):
@@ -34,6 +35,21 @@ def extract(top):
             _, cell, lane = drivers[bit]
             bit = cell["connections"]["A"][lane]
         return bit
+
+    def register(bit, clk, rst, initial):
+        _, cell, lane = drivers[bit]
+        ports = cell["connections"]
+        if not (
+            cell["type"] == "$aldff"
+            and ports["Q"][lane] == bit
+            and ports["AD"][lane] == initial
+            and not int(cell["parameters"]["ALOAD_POLARITY"], 2)
+            and int(cell["parameters"]["CLK_POLARITY"], 2)
+            and root(ports["ALOAD"][0]) == root(bits(rst)[0])
+            and root(ports["CLK"][0]) == root(bits(clk)[0])
+        ):
+            raise ValueError(f"Unexpected load or clock at bit {bit}")
+        return ports["D"][lane], ports["AD"][lane]
 
     inputs = {
         "state": [],
@@ -60,21 +76,10 @@ def extract(top):
             raise ValueError(f"Unexpected width for {name}")
         rows.append((TOP + "." + name, len(inputs["state"]), width, initial * width))
         for bit in q:
-            _, cell, lane = drivers[bit]
-            ports = cell["connections"]
-            if not (
-                cell["type"] == "$aldff"
-                and ports["Q"][lane] == bit
-                and ports["AD"][lane] == initial
-                and not int(cell["parameters"]["ALOAD_POLARITY"], 2)
-                and int(cell["parameters"]["CLK_POLARITY"], 2)
-                and root(ports["ALOAD"][0]) == root(bits(DM + "rst_ni")[0])
-                and root(ports["CLK"][0]) == root(bits(DM + "clk_i")[0])
-            ):
-                raise ValueError(f"Unexpected load or clock at {name}")
+            d, ad = register(bit, DM + "clk_i", DM + "rst_ni", initial)
             inputs["state"].append(bit)
-            outputs["d"].append(ports["D"][lane])
-            outputs["ad"].append(ports["AD"][lane])
+            outputs["d"].append(d)
+            outputs["ad"].append(ad)
 
     # The reported crossing uses just bit 1 of the packed control word.
     previous = inputs["state"][1]
@@ -94,12 +99,41 @@ def extract(top):
     cells, other = cone(drivers, set(cut), [b for group in outputs.values() for b in group], None)
     if other:
         raise ValueError("Missing state in DM cone")
-    return module(cells, inputs, outputs), rows
+    bank = module(cells, inputs, outputs)
+
+    # Close the valid assumption separately while leaving readiness free.
+    for pin, bus in (("rvalid_o", "dmi_req_valid_i"), ("rready_i", "dmi_req_ready_o")):
+        if root(bits(REQUEST + pin)[0]) != root(bits(DM + bus)[0]):
+            raise ValueError(f"Unexpected DMI request port {pin}")
+    ptrs = []
+    reader, updates = [], []
+    writer = bits(REQUEST + "fifo_wptr_gray_q")
+    for name in ("fifo_wptr_gray_q", "fifo_rptr_q", "sync_wptr.u_sync_1.q_o", "sync_wptr.u_sync_2.q_o"):
+        q = bits(REQUEST + name)
+        writing = name == "fifo_wptr_gray_q"
+        clk, rst = ("u_dm_top.tck_muxed", "u_dm_top.trst_n_muxed") if writing else (DM + "clk_i", DM + "rst_ni")
+        if len(q) != 3:
+            raise ValueError(f"Unexpected pointer width at {name}")
+        ptrs.append((TOP + "." + REQUEST + name, clk, rst, len(q), "000"))
+        for bit in q:
+            d, _ = register(bit, clk, rst, "0")
+            if not writing:
+                reader.append(bit)
+                updates.append(d)
+    pins = {"ready": bits(REQUEST + "rready_i"), "write_gray": writer, "read_state": reader}
+    cut = {bit for group in pins.values() for bit in group}
+    if len(cut) != 13 or not all(isinstance(bit, int) for bit in cut):
+        raise ValueError("Unexpected request FIFO inputs")
+    cells, extra = cone(drivers, cut, updates + inputs["valid"], None)
+    if extra:
+        raise ValueError("Missing state in request FIFO")
+    fifo = module(cells, pins, {"valid": inputs["valid"], "next_read": updates})
+    return {"bank": bank, "request_path": fifo}, rows, ptrs
 
 
 def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
-    for name in ("banks.csv", "write2.vcd", "write3.vcd"):
+    for name in ("banks.csv", "request.csv", "write2.vcd", "write3.vcd", "stale_read.vcd", "stale_write.vcd"):
         (out / name).unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
     for line in (HERE / "sources.sha256").read_text().splitlines():
@@ -118,13 +152,17 @@ def run(out, net=None):
                 "flatten\nwrite_json -noscopeinfo net.json\n",
             )
             net = work / "net.json"
-        dut, rows = extract(json.loads(net.read_bytes())["modules"][TOP])
-    (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
+        modules, rows, ptrs = extract(json.loads(net.read_bytes())["modules"][TOP])
+    (out / "bank.json").write_text(json.dumps({"modules": modules}))
     (out / "dm.sv").write_bytes((HERE / "dm.sv").read_bytes())
-    for name in ("prove", "history"):
+    for name in ("prove", "history", "request"):
         yosys(out, name, (HERE / f"{name}.ys").read_text())
-    if not all((out / f"write{v}.vcd").is_file() for v in (2, 3)):
+    if not all((out / f"{name}.vcd").is_file() for name in ("write2", "write3", "stale_read", "stale_write")):
         raise ValueError("Missing DMI witness")
+    with (out / "request.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("bank", "clock", "reset", "width", "initial"))
+        writer.writerows(ptrs)
     with (out / "banks.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("bank", "lsb", "width", "initial"))

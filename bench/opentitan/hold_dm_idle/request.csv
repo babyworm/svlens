@@ -1,0 +1,5 @@
+bank,clock,reset,width,initial
+top_earlgrey.u_dm_top.dap.i_dmi_cdc.i_cdc_req.fifo_wptr_gray_q,u_dm_top.tck_muxed,u_dm_top.trst_n_muxed,3,000
+top_earlgrey.u_dm_top.dap.i_dmi_cdc.i_cdc_req.fifo_rptr_q,u_dm_top.i_dm_csrs.clk_i,u_dm_top.i_dm_csrs.rst_ni,3,000
+top_earlgrey.u_dm_top.dap.i_dmi_cdc.i_cdc_req.sync_wptr.u_sync_1.q_o,u_dm_top.i_dm_csrs.clk_i,u_dm_top.i_dm_csrs.rst_ni,3,000
+top_earlgrey.u_dm_top.dap.i_dmi_cdc.i_cdc_req.sync_wptr.u_sync_2.q_o,u_dm_top.i_dm_csrs.clk_i,u_dm_top.i_dm_csrs.rst_ni,3,000

@@ -29,3 +29,15 @@ module history(
     always @(posedge step) state <= rst_n ? d : ad;
     assign control = state[31:0];
 endmodule
+
+// One step per DM clock. The inactive write side has its async reset held.
+module request_history(
+    input step, ready,
+    input [2:0] write_gray,
+    output valid,
+    output reg [8:0] read_state,
+    output [8:0] next_read
+);
+    request_path fifo(.ready, .write_gray, .read_state, .valid, .next_read);
+    always @(posedge step) read_state <= next_read;
+endmodule

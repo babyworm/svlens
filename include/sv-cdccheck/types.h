@@ -610,6 +610,21 @@ struct PhaseControl {
 };
 using PhaseControls = std::shared_ptr<const std::vector<PhaseControl>>;
 
+struct DeliveryCheck {
+    struct Step {
+        char edge;
+        std::map<std::string, bool> inputs;
+        bool accept, take;
+        std::string sent, expected, received;
+    };
+    std::string name, clock_model, source_clock, dest_clock, accept, take, reset;
+    bool reset_active = false;
+    std::optional<double> source_period_ns, dest_period_ns;
+    std::string status = "unproven", failure, reason;
+    std::vector<std::string> assumptions;
+    std::vector<Step> trace;
+};
+
 struct CrossingReport {
     std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
@@ -668,6 +683,7 @@ struct CrossingReport {
     };
     std::vector<LaneEvidence> lane_evidence;
     bool direct_capture = false;         // all readers copy the source on passing edges outside reset
+    std::shared_ptr<const DeliveryCheck> delivery_check;
     std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched
 };
 

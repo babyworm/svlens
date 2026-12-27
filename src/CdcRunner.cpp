@@ -26,6 +26,7 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--sync-cell",
                                                              "--glitch-free-mux-cell",
                                                              "--cdc-config",
+                                                             "--data-delivery",
                                                              "--data-hold-vcd",
                                                              "--data-hold-extra-steps",
                                                              "--data-hold-depth",
@@ -118,6 +119,7 @@ void cdccli::printCdcUsage() {
         "  --data-hold-periodic    Recheck violations at declared periods (diagnostic only)\n"
         "                          Assume noncoincident, continuously running clocks\n"
         "  --data-hold-vcd <dir>   Dump data-hold violations as VCD (logical steps only)\n"
+        "  --data-delivery <file>  Check accepted and received values using YAML transfer contracts\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
         "                          stage-transfer asserts for verified flop chains)\n"
@@ -255,6 +257,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                     valueError = std::move(error);
             } else if (name == "--data-hold-vcd") {
                 opts.holdVcdDir = value;
+            } else if (name == "--data-delivery") {
+                opts.deliveryFile = value;
             } else if (name == "--emit-sva") {
                 opts.svaOutputFile = value;
             }
@@ -313,7 +317,8 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
 
 bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
     // In the order they are loaded, before any is read.
-    const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
+    const std::pair<const char*, const std::string*> inputFiles[] = {{"--data-delivery", &opts.deliveryFile},
+                                                                     {"--cdc-config", &opts.cdcConfigFile},
                                                                      {opts.sgdc ? "--sgdc" : "--sdc", &opts.sdcFile},
                                                                      {"--clock-yaml", &opts.clockYamlFile},
                                                                      {"--waiver", &opts.waiverFile},

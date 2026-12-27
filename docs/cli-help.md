@@ -867,6 +867,30 @@ For `svlens all`, use `--cdc-data-hold-periodic`. This optional diagnostic
 assumes continuous, noncoincident edges and digital sampling. It adds
 evidence to the report and keeps the original verdict and exit code.
 
+### Data delivery
+
+Use [`--data-delivery FILE`](schema/cdc_report.md#data-delivery)
+(`--cdc-data-delivery FILE` in `svlens all`) to check the value of a
+single outstanding transfer. Each entry in the [YAML file](../bench/data_hold/delivery.yaml)
+names the clocks, reset, acceptance and consumption signals, and data words.
+The checker samples `sent` when the source accepts a word and compares it
+with the updated destination register when the receiver consumes it.
+
+Run this example from the repository root.
+
+```sh
+svlens cdc --top staged -G Early=1 bench/data_hold/staged.sv \
+  --sgdc bench/data_hold/stale.sgdc --data-delivery bench/data_hold/delivery.yaml \
+  --data-hold-periodic --format all -o out
+```
+
+Expect exit code 2. The original free-clock data-hold violation remains.
+Data-hold passes at the declared 10 ns and 2 ns periods, yet the receiver
+can capture 0 after the sender accepts 1. This adds a `Data_delivery`
+violation. Inspect `delivery_check.status` in `out/cdc_report.json`.
+An unsupported or inconclusive check is a CAUTION and can exit 0.
+The YAML `clock_model` controls delivery independently of `--data-hold-periodic`.
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

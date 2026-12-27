@@ -89,6 +89,46 @@ file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
 file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
 [ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
 
+# A malformed transfer must stop the run, never silently skip the check.
+has hold_help out "--data-delivery"
+run delivery_missing 255 "${TWO[@]}" --data-delivery
+has delivery_missing err "--data-delivery requires a value"
+run delivery_empty 255 "${TWO[@]}" --data-delivery=
+has delivery_empty err "--data-delivery requires a non-empty value"
+run delivery_duplicate 255 "${TWO[@]}" --data-delivery one --data-delivery=two
+has delivery_duplicate err "--data-delivery given more than once"
+run delivery_absent 255 "${TWO[@]}" --data-delivery "$W/missing.yaml"
+has delivery_absent err "$W/missing.yaml"
+bad_delivery() {
+    printf '%s\n' "$2" >"$W/delivery.yaml"
+    run delivery_bad 255 "${TWO[@]}" --data-delivery="$W/delivery.yaml" -o "$W/invalid"
+    one_error_line delivery_bad
+    has delivery_bad err "--data-delivery"
+    has delivery_bad err "$1"
+}
+fields="source_clock: clk_a, dest_clock: clk_b, reset: rst_n, reset_active: 0, clock_model: free"
+transfer="name: tx, accept: a, sent: d, take: b, received: q, $fields"
+bad_delivery "invalid YAML" "transfers: ["
+bad_delivery "single YAML document" $'transfers: []\n---\ntransfers: []'
+bad_delivery "non-empty" "transfers: []"
+bad_delivery "top-level" "{transfers: [{$transfer}], extra: 1}"
+bad_delivery "top-level" $'transfers: []\ntransfers: []'
+bad_delivery "missing" "transfers: [{name: tx, $fields}]"
+bad_delivery "unknown" "transfers: [{$transfer, valid: a}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, take: c}]"
+bad_delivery "duplicate name" "transfers: [{$transfer}, {$transfer}]"
+bad_delivery "name" "transfers: [{${transfer/name: tx/name: null}}]"
+bad_delivery "name" "transfers: [{${transfer/name: tx/name: !!null null}}]"
+bad_delivery "sent" "transfers: [{${transfer/sent: d/sent: [d]}}]"
+bad_delivery "reset_active" "transfers: [{${transfer/active: 0/active: 2}}]"
+bad_delivery "clock_model" "transfers: [{${transfer/free/auto}}]"
+rc=0
+"$BIN" all "${TWO[@]}" -o "$W/delivery_all" --cdc-data-delivery "$W/delivery.yaml" \
+    >"$W/delivery_all.out" 2>"$W/delivery_all.err" || rc=$?
+[ "$rc" -eq 255 ] || fail "all: expected a delivery configuration error"
+has delivery_all err "--cdc-data-delivery"
+has delivery_all err "clock_model"
+
 # --- root-11 / cdc-17: missing values and typos name the command and option
 run missing_format 255 "${MS[@]}" -o "$W/o" --format
 one_error_line missing_format

@@ -1010,6 +1010,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         out << (nested ? "#### " : "### ") << c.id << ": ";
         if (summary) {
             out << "Port_input";
+        } else if (c.delivery_check) {
+            out << "Data delivery " << mdEscape(c.delivery_check->name);
         } else if (c.source_domain && c.dest_domain) {
             out << c.source_domain->canonical_name << " -> " << c.dest_domain->canonical_name;
         } else {
@@ -1052,7 +1054,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         }
         for (const auto* port : receiverOutputs.forGroup(c))
             out << "- Receiver output alias: " << mdEscape(*port) << "\n";
-        if (!nested || c.sync_type != SyncType::None) {
+        if (!c.delivery_check && (!nested || c.sync_type != SyncType::None)) {
             out << "- Synchronizer: ";
             if (c.sync_type == SyncType::None)
                 out << "none recognized";
@@ -1064,6 +1066,24 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         }
         if (c.direct_capture)
             out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
+        if (const auto& d = c.delivery_check) {
+            out << "- Data delivery for " << mdEscape(d->name) << " is " << mdEscape(d->status) << " ("
+                << mdEscape(d->clock_model);
+            if (d->source_period_ns && d->dest_period_ns)
+                out << ", " << periodText(*d->source_period_ns) << " ns / " << periodText(*d->dest_period_ns) << " ns";
+            out << ").";
+            out << "\n- Accept on " << mdEscape(d->source_clock) << " when " << mdEscape(d->accept)
+                << " is high. Consume on " << mdEscape(d->dest_clock) << " when " << mdEscape(d->take) << " is high.\n";
+            for (const auto& assumption : d->assumptions)
+                out << "- " << mdEscape(assumption) << "\n";
+            if (!d->failure.empty() && !d->trace.empty()) {
+                const auto& last = d->trace.back();
+                out << "- Step " << d->trace.size() << " (" << last.edge << ") ended in " << mdEscape(d->failure);
+                if (!last.expected.empty())
+                    out << ", expected " << last.expected;
+                out << (last.take ? ", received " : ", sent ") << (last.take ? last.received : last.sent) << ".\n";
+            }
+        }
         if (c.hold_check) {
             out << "- Data-hold: " << holdStatusToString(c.hold_check->status) << ". " << mdEscape(c.hold_check->reason)
                 << "\n";
@@ -1763,6 +1783,38 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             list("fifo_review", c.fifo_review);
         if (c.direct_capture)
             out << ", \"direct_capture\": true";
+        if (const auto& d = c.delivery_check) {
+            const auto quote = [](const std::string& value) { return "\"" + jsonEscape(value) + "\""; };
+            out << ", \"delivery_check\": {\"name\": " << quote(d->name)
+                << ", \"clock_model\": " << quote(d->clock_model) << ", \"source_clock\": " << quote(d->source_clock)
+                << ", \"dest_clock\": " << quote(d->dest_clock);
+            if (d->source_period_ns)
+                out << ", \"source_period_ns\": " << periodText(*d->source_period_ns);
+            if (d->dest_period_ns)
+                out << ", \"dest_period_ns\": " << periodText(*d->dest_period_ns);
+            out << ", \"accept\": " << quote(d->accept) << ", \"take\": " << quote(d->take)
+                << ", \"reset\": " << quote(d->reset) << ", \"reset_active\": " << int(d->reset_active)
+                << ", \"sent\": " << quote(c.source_signal) << ", \"received\": " << quote(c.dest_signal)
+                << ", \"status\": " << quote(d->status);
+            if (!d->failure.empty())
+                out << ", \"failure\": " << quote(d->failure);
+            out << ", \"reason\": " << quote(d->reason);
+            list("assumptions", d->assumptions);
+            out << ", \"trace\": [";
+            for (size_t j = 0; j < d->trace.size(); ++j) {
+                const auto& step = d->trace[j];
+                out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": {";
+                bool comma = false;
+                for (const auto& [path, high] : step.inputs) {
+                    out << (comma ? ", " : "") << quote(path) << ": " << int(high);
+                    comma = true;
+                }
+                out << "}, \"accept\": " << (step.accept ? "true" : "false")
+                    << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
+                    << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received) << "}";
+            }
+            out << "]}";
+        }
         if (c.hold_check) {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""

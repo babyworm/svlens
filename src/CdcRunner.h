@@ -16,6 +16,7 @@ struct CdcCliOptions {
     std::string clockYamlFile;
     std::string waiverFile;
     std::string declareFile;
+    std::string deliveryFile;
     std::string dumpGraphFile;
     std::string cdcConfigFile; // YAML config for safe-cell registry (--cdc-config)
     std::string svaOutputFile; // --emit-sva: optional SVA output path

@@ -1654,6 +1654,46 @@ not verify delivery.
 See the [phase and delivery benchmark](../../bench/data_hold/README.md)
 for a reproducible example and independent formal checks.
 
+#### Data delivery
+
+`--data-delivery FILE` adds a `Data_delivery` crossing with a
+`delivery_check` object for each entry in the YAML `transfers` list.
+All fields in the [sample contract](../../bench/data_hold/delivery.yaml)
+are required. Each `name` must be unique. Signal paths can be relative
+to the top or fully qualified. The checker uses the specified events
+even when structural analysis finds no corresponding data-hold path.
+
+- On a `source_clock` rising edge with `accept` high, save the pre-edge
+  `sent` word. A second acceptance with a pending word is an `overwrite`.
+- On a `dest_clock` rising edge with `take` high, compare the updated
+  `received` register with the pending word. Different values cause a
+  `mismatch`. Consumption without a pending word causes `unexpected_take`.
+  Both words must have the same width. Eventual consumption is outside
+  this safety check.
+- One common reset edge sets all tracked registers and clears the pending
+  flag. The primary input `reset` is asserted at `reset_active` (0 or 1).
+  Declared SGDC resets follow their own polarities. All stay inactive
+  during operation. Unconstrained inputs can change at every edge.
+- `clock_model` requires two independent ungated rising-edge clocks.
+  `free` allows either clock to advance next. `periodic` uses all possible
+  initial phases under the [periodic data-hold](#periodic-data-hold)
+  schedule and reports `source_period_ns` and `dest_period_ns`.
+  Both models exclude coincident edges, jitter and metastability.
+
+The object includes the resolved contract, `assumptions`, `status`,
+`reason` and `trace`. Read the status even when the process exits 0.
+
+- `proven` (INFO) excludes all three failures and requires at least one
+  reachable correct transfer under the model.
+- `violated` (VIOLATION) includes the `failure` and a counterexample.
+  Each step records `edge` (S or D), primary `inputs`, sampled `accept`
+  and `take` events, `sent`, `expected` and post-edge `received` as bit
+  strings. An empty `expected` means no word was pending before the edge.
+- `unproven` (CAUTION) covers unreachable traffic or a stopped search.
+  The depth and BDD node limits also apply to delivery.
+- `unsupported` (CAUTION) means the checker could not model the contract,
+  such as an ambiguous driver, incompatible clocks or an unresolved reset.
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

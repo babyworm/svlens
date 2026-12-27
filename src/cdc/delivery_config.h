@@ -1,0 +1,101 @@
+#pragma once
+
+#include <yaml-cpp/yaml.h>
+
+#include <fstream>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace sv_cdccheck {
+
+struct DeliveryContract {
+    std::string name;
+    std::string source_clock, dest_clock;
+    std::string accept, sent, take, received;
+    std::string reset;
+    bool reset_active = false;
+    bool periodic = false;
+};
+
+inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& filename) {
+    std::ifstream input(filename);
+    if (!input)
+        throw std::runtime_error("cannot open file");
+    std::vector<YAML::Node> documents;
+    try {
+        documents = YAML::LoadAll(input);
+    } catch (const YAML::Exception& e) {
+        throw std::runtime_error("invalid YAML at line " + std::to_string(e.mark.line + 1) + ": " + e.msg);
+    }
+    if (input.bad())
+        throw std::runtime_error("cannot read file");
+    if (documents.size() != 1)
+        throw std::runtime_error("expected a single YAML document with a 'transfers' list");
+    // yaml-cpp also presents explicitly tagged nulls as scalar text.
+    const auto text = [](const YAML::Node& node) {
+        return node.IsScalar() && (node.Tag() == "?" || node.Tag() == "!" || node.Tag() == "tag:yaml.org,2002:str");
+    };
+    const auto& root = documents.front();
+    if (!root.IsMap() || root.size() != 1 || !text(root.begin()->first) || !root["transfers"])
+        throw std::runtime_error("expected 'transfers' as the only top-level key");
+    const auto entries = root["transfers"];
+    if (!entries.IsSequence() || entries.size() == 0)
+        throw std::runtime_error("'transfers' must be a non-empty list");
+
+    std::vector<DeliveryContract> contracts;
+    std::set<std::string> names;
+    for (const auto& entry : entries) {
+        const auto context = "transfer #" + std::to_string(contracts.size() + 1) + ": ";
+        if (!entry.IsMap())
+            throw std::runtime_error(context + "expected a mapping");
+        DeliveryContract c;
+        std::string active, model;
+        const std::map<std::string, std::string*> fields{{"name", &c.name},
+                                                         {"source_clock", &c.source_clock},
+                                                         {"dest_clock", &c.dest_clock},
+                                                         {"accept", &c.accept},
+                                                         {"sent", &c.sent},
+                                                         {"take", &c.take},
+                                                         {"received", &c.received},
+                                                         {"reset", &c.reset},
+                                                         {"reset_active", &active},
+                                                         {"clock_model", &model}};
+        for (const auto& field : entry) {
+            if (!text(field.first))
+                throw std::runtime_error(context + "expected a string key");
+            const auto& key = field.first.Scalar();
+            const auto it = fields.find(key);
+            if (it == fields.end())
+                throw std::runtime_error(context + "unknown key '" + key + "'");
+            auto& value = *it->second;
+            if (!value.empty())
+                throw std::runtime_error(context + "duplicate key '" + key + "'");
+            if (text(field.second) ||
+                (key == "reset_active" && field.second.IsScalar() && field.second.Tag() == "tag:yaml.org,2002:int"))
+                value = field.second.Scalar();
+            if (value.empty() || value.front() == ' ' || value.back() == ' ' ||
+                value.find_first_of("\t\r\n") != std::string::npos || value.find('\0') != std::string::npos)
+                throw std::runtime_error(context + "'" + key +
+                                         "' requires a non-empty single-line scalar without padding");
+        }
+        for (const auto& [key, value] : fields)
+            if (value->empty())
+                throw std::runtime_error(context + "missing key '" + key + "'");
+        if (!names.insert(c.name).second)
+            throw std::runtime_error(context + "duplicate name '" + c.name + "'");
+        if (active != "0" && active != "1")
+            throw std::runtime_error(context + "'reset_active' must be 0 or 1");
+        if (model != "free" && model != "periodic")
+            throw std::runtime_error(context + "'clock_model' must be 'free' or 'periodic'");
+        c.reset_active = active == "1";
+        c.periodic = model == "periodic";
+        contracts.push_back(std::move(c));
+    }
+    return contracts;
+}
+
+} // namespace sv_cdccheck

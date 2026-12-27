@@ -1,5 +1,6 @@
 #include "CdcRunnerUtils.h"
 #include "cdc/clock_rules.h"
+#include "cdc/delivery.h"
 #include "cdc/port_input_groups.h"
 #include "cdc/reset_rules.h"
 #include "cdc/setup_checks.h"
@@ -536,11 +537,21 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdcche
     for (const auto& name : opts.userSyncCells)
         inputs.safeSyncCells.insert(name);
 
-    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) ||
+    if (!rejectDirectoryInput("--data-delivery", opts.deliveryFile) ||
+        !rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) ||
         !rejectDirectoryInput(opts.sgdc ? "--sgdc" : "--sdc", opts.sdcFile) ||
         !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) ||
         !rejectDirectoryInput("--waiver", opts.waiverFile) || !rejectDirectoryInput("--declare", opts.declareFile))
         return false;
+
+    if (!opts.deliveryFile.empty()) {
+        try {
+            inputs.deliveries = sv_cdccheck::readDeliveryContracts(opts.deliveryFile);
+        } catch (const std::runtime_error& e) {
+            std::cerr << "svlens cdc: error: --data-delivery '" << opts.deliveryFile << "': " << e.what() << "\n";
+            return false;
+        }
+    }
 
     // Emptiness is judged from what the loader read, never by opening the
     // path again: a pipe or process substitution can be read only once.
@@ -943,6 +954,13 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             appendNamedReqackReviews(top->body, std::string(top->name), clockDb, crossings, reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), crossings);
         }
+    }
+
+    if (!inputs.deliveries.empty()) {
+        const bool missingMode = inputs.sdc && clockDb.clock_case_analysis.empty() &&
+                                 (!inputs.sdc->case_analysis.empty() || !inputs.sdc->sgdc_case_analysis.empty());
+        sv_cdccheck::reviewDelivery(compilation, clockDb, inputs.deliveries, opts.topModule, opts.holdDepth,
+                                    opts.holdBddNodes, missingMode, crossings);
     }
 
     // Each phase numbers the records it makes or reclassifies, so a crossing

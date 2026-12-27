@@ -1,0 +1,414 @@
+#include "delivery.h"
+#include "hold_search.h"
+#include "sgdc_signal.h"
+
+#include <algorithm>
+#include <bit>
+#include <map>
+
+namespace sv_cdccheck {
+namespace {
+
+struct Unsupported {
+    std::string reason;
+};
+
+// A transaction monitor over the actual FF equations. Inputs may change at
+// every event. An edge samples the handshake before updating the registers.
+class DeliverySearch {
+    using Kind = BitGraph::Kind;
+    using Functions = std::vector<Fn>;
+    slang::ast::Compilation& compilation_;
+    const ClockDatabase& clocks_;
+    BitModel& model_;
+    DeliveryCheck& report_;
+    size_t depth_;
+    Effort effort_{MaxHoldEffort, false};
+    Bdd bdd_;
+    Bit source_, dest_, reset_;
+    std::map<Bit, bool> fixed_, resets_;
+    std::map<Bit, Fn> functions_;
+    std::map<std::string, Fn> inputs_;
+    Word registers_;
+    Functions next_, expected_, sent_, received_;
+    std::vector<bool> inputsToDrop_;
+    Fn start_ = True, sourceTurn_, destTurn_, resetLevel_, pending_, accept_, take_, bad_;
+
+    Fn variable(bool input = false) {
+        if (next_.size() >= 2048)
+            throw GiveUp{"The delivery cone exceeds 2048 symbolic variables."};
+        const Fn var = bdd_.variable(static_cast<uint32_t>(next_.size()));
+        inputsToDrop_.push_back(input);
+        next_.push_back(None);
+        return var;
+    }
+
+    Word resolve(const std::string& path) {
+        auto signal = sgdc_detail::resolveSignalBits(model_, compilation_, path);
+        if (signal.bits.empty())
+            throw Unsupported{"Cannot resolve delivery signal " + path + "."};
+        return std::move(signal.bits);
+    }
+
+    Bit scalar(const std::string& path, bool input = false) {
+        const auto w = resolve(path);
+        if (w.size() != 1)
+            throw Unsupported{"Expected a scalar signal at " + path + "."};
+        const Bit b = w.front();
+        if (input && ((b & 1) || model_.graph.node(b).kind != Kind::Input || inputName(b) != path))
+            throw Unsupported{"Expected a primary input at " + path + "."};
+        return b;
+    }
+
+    std::string inputName(Bit b) const {
+        const auto& leaf = model_.graph.leafOf(b);
+        if (!leaf.symbol)
+            throw Unsupported{"A delivery input has no RTL symbol."};
+        return leaf.symbol->getHierarchicalPath() + BitModel::selectOf(*leaf.symbol, leaf.bit);
+    }
+
+    Fn function(Bit bit, unsigned depth = 0) {
+        if (BitGraph::isConstant(bit))
+            return bit;
+        if (bit & 1)
+            return function(bit ^ 1, depth) ^ 1;
+        if (const auto it = functions_.find(bit); it != functions_.end())
+            return it->second;
+        if (depth >= 1024)
+            throw GiveUp{"The delivery logic exceeds 1024 levels."};
+        const auto node = model_.graph.node(bit);
+        const auto eval = [&](Bit op) { return function(op, depth + 1); };
+        Fn value;
+        switch (node.kind) {
+        case Kind::Input:
+            if (bit == source_ || bit == dest_)
+                throw Unsupported{"A clock is used as data in the delivery cone."};
+            if (const auto it = resets_.find(bit); it != resets_.end()) {
+                value = resetLevel_ ^ Fn(it->second != report_.reset_active);
+                inputs_.emplace(inputName(bit), Fn(!it->second));
+                break;
+            }
+            if (const auto it = fixed_.find(bit); it != fixed_.end())
+                value = it->second;
+            else
+                value = variable(true);
+            inputs_.emplace(inputName(bit), value);
+            break;
+        case Kind::Register:
+            value = variable();
+            registers_.push_back(bit);
+            break;
+        case Kind::And:
+            value = bdd_.both(eval(node.a), eval(node.b));
+            break;
+        case Kind::Xor:
+            value = bdd_.differ(eval(node.a), eval(node.b));
+            break;
+        case Kind::Mux:
+            value = bdd_.ite(eval(node.a), eval(node.b), eval(node.c));
+            break;
+        default:
+            throw Unsupported{"Opaque or incomplete logic in the delivery cone."};
+        }
+        functions_.emplace(bit, value);
+        return value;
+    }
+
+    Fn withReset(Fn f, bool active) { return bdd_.compose(f, {Fn(active == report_.reset_active)}); }
+
+    const ClockSource* primary(const std::string& path) const {
+        const auto it = clocks_.root_by_path.find(path);
+        if (it == clocks_.root_by_path.end())
+            return nullptr;
+        const auto* c = it->second;
+        if (!c || c->master || c->is_unsafe_comb_clock || c->type != ClockSource::Type::Primary ||
+            c->declaration == ClockSource::Declaration::Inferred)
+            return nullptr;
+        return c;
+    }
+
+    void clockSteps() {
+        if (report_.clock_model == "free") {
+            sourceTurn_ = variable(true);
+            destTurn_ = sourceTurn_ ^ 1;
+            report_.assumptions.emplace_back("Either clock can have the next rising edge.");
+            return;
+        }
+        const auto* s = primary(report_.source_clock);
+        const auto* d = primary(report_.dest_clock);
+        if (!s || !d || s == d || !s->period_ns || !d->period_ns)
+            throw Unsupported{"Periodic delivery requires periods for two declared primary clocks."};
+        report_.source_period_ns = s->period_ns;
+        report_.dest_period_ns = d->period_ns;
+        const auto schedule = holdSchedule(*s->period_ns, *d->period_ns);
+        if (!schedule)
+            throw Unsupported{"Periods must resolve to integer fs and at most 16384 edges per cycle."};
+        Functions phase, src, dst;
+        for (unsigned i = 0; i < std::bit_width(schedule->size()); ++i)
+            phase.push_back(variable());
+        std::tie(sourceTurn_, destTurn_) = scheduleSteps(bdd_, *schedule, phase, src, dst);
+        for (size_t i = 0; i < phase.size(); ++i)
+            next_[bdd_.level(phase[i])] = bdd_.ite(sourceTurn_, src[i], dst[i]);
+        start_ = bdd_.either(sourceTurn_, destTurn_);
+        report_.assumptions.emplace_back(
+            "Both clocks run continuously at the declared periods with arbitrary initial phase.");
+    }
+
+    void registerSteps() {
+        // Reading a D input may discover more registers. Close the cone
+        // before searching so no unmodeled FF can become a free input.
+        for (size_t i = 0; i < registers_.size(); ++i) {
+            const Bit b = registers_[i];
+            const auto& c = model_.clocking(b);
+            if (c.problem || c.gate != BitGraph::True || c.runs != BitGraph::True || !c.latches.empty() ||
+                (c.edge != source_ && c.edge != dest_) || model_.startsLate(b))
+                throw Unsupported{"Delivery requires two ungated rising-edge clocks and unique FF drivers."};
+            for (const auto control : c.controls) {
+                const auto it = resets_.find(control & ~Bit(1));
+                if (it == resets_.end() || it->second != !(control & 1))
+                    throw Unsupported{"The transfer has another asynchronous control."};
+            }
+            const Fn turn = c.edge == source_ ? sourceTurn_ : destTurn_;
+            const Fn update = function(model_.next(b));
+            const Fn initial = withReset(update, true);
+            if (initial != False && initial != True)
+                throw Unsupported{"Reset must determine every tracked FF on the common reset edge."};
+            const Fn var = function(b);
+            start_ = bdd_.both(start_, var ^ (initial ^ 1));
+            next_[bdd_.level(var)] = bdd_.ite(turn, withReset(update, false), var);
+        }
+    }
+
+    Fn build(const std::string& sent, const std::string& received) {
+        source_ = scalar(report_.source_clock, true);
+        dest_ = scalar(report_.dest_clock, true);
+        reset_ = scalar(report_.reset, true);
+        if (source_ == dest_ || source_ == reset_ || dest_ == reset_)
+            throw Unsupported{"The two clocks and reset must be distinct inputs."};
+        // Resolve aliases in the original graph. In particular, a second
+        // reset must not be allowed to pulse between two active transfers.
+        resets_.emplace(reset_, report_.reset_active);
+        for (const auto& [name, high] : clocks_.sgdc_resets) {
+            const Bit bit = scalar(name);
+            const Bit root = bit & ~Bit(1);
+            if (model_.graph.node(root).kind != Kind::Input || root == source_ || root == dest_)
+                throw Unsupported{"A declared reset does not resolve to a primary reset input: " + name};
+            const bool active = high != bool(bit & 1);
+            auto [it, added] = resets_.emplace(root, active);
+            if (it->second != active)
+                throw Unsupported{"The delivery reset polarity conflicts with SGDC at " + name + "."};
+            if (added)
+                report_.assumptions.push_back(inputName(root) + " is asserted at " + (active ? "1" : "0") +
+                                              " during reset only.");
+        }
+        for (const auto& [name, high] : clocks_.clock_case_analysis) {
+            const auto b = scalar(name, true);
+            if (resets_.contains(b) || b == source_ || b == dest_)
+                throw Unsupported{"A delivery clock or reset is tied by case analysis."};
+            fixed_.emplace(b, high);
+            report_.assumptions.push_back(name + " = " + (high ? "1" : "0"));
+        }
+        resetLevel_ = variable(true); // level zero for withReset()
+        clockSteps();
+        report_.assumptions.emplace_back(
+            "One common reset edge precedes operation. No later resets, coincident edges, jitter or metastability.");
+        report_.assumptions.emplace_back("One outstanding offer. Eventual consumption is not checked.");
+        pending_ = variable();
+        start_ = bdd_.both(start_, pending_ ^ 1);
+        accept_ = bdd_.both(sourceTurn_, withReset(function(scalar(report_.accept)), false));
+        take_ = bdd_.both(destTurn_, withReset(function(scalar(report_.take)), false));
+        next_[bdd_.level(pending_)] = bdd_.either(accept_, bdd_.both(pending_, take_ ^ 1));
+
+        const auto data = resolve(sent), rx = resolve(received);
+        if (data.size() != rx.size())
+            throw Unsupported{"Sent and received widths differ."};
+        for (size_t i = 0; i < data.size(); ++i) {
+            if ((rx[i] & 1) || model_.graph.node(rx[i]).kind != Kind::Register || model_.clocking(rx[i]).edge != dest_)
+                throw Unsupported{"The received value must be the Q output of a destination register."};
+            sent_.push_back(withReset(function(data[i]), false));
+            function(rx[i]);
+            const Fn bit = variable();
+            expected_.push_back(bit);
+            next_[bdd_.level(bit)] = bdd_.ite(accept_, sent_.back(), bit);
+        }
+        registerSteps();
+        Fn different = False;
+        for (size_t i = 0; i < rx.size(); ++i) {
+            const Fn value = next_[bdd_.level(function(rx[i]))];
+            received_.push_back(value);
+            different = bdd_.either(different, bdd_.differ(expected_[i], value));
+        }
+        const Fn overwrite = bdd_.both(accept_, pending_);
+        const Fn wrong = bdd_.both(take_, bdd_.either(pending_ ^ 1, different));
+        bad_ = bdd_.either(overwrite, wrong);
+        return bdd_.both(take_, bdd_.both(pending_, different ^ 1));
+    }
+
+    // Backward fixed point. Quantify inputs afresh on every step, preserving
+    // common input values across all reads on the same edge.
+    Functions reach(Fn event) {
+        Functions rings{bdd_.exists(event, inputsToDrop_)};
+        const Fn valid = bdd_.either(sourceTurn_, destTurn_);
+        while (bdd_.both(start_, rings.back()) == False) {
+            if (rings.back() == False)
+                return {};
+            if (rings.size() >= depth_)
+                throw GiveUp{"Delivery reachability stopped at the configured depth."};
+            Fn before = bdd_.both(valid, bdd_.compose(rings.back(), next_));
+            before = bdd_.either(rings.back(), bdd_.exists(before, inputsToDrop_));
+            if (before == rings.back())
+                return {};
+            rings.push_back(before);
+        }
+        return rings;
+    }
+
+    void witness(const Functions& rings) {
+        Functions state(next_.size(), False);
+        auto pick = [&](Fn target) {
+            if (target == False)
+                throw GiveUp{"Could not reconstruct the delivery trace."};
+            for (const auto& [level, high] : bdd_.shortest(target))
+                state[level] = high;
+        };
+        pick(bdd_.both(start_, rings.back()));
+        auto eval = [&](Fn f) {
+            while (f > True)
+                f = state[bdd_.level(f)] ? bdd_.high(f) : bdd_.low(f);
+            return f;
+        };
+        auto word = [&](const Functions& value) {
+            std::string bits;
+            for (auto it = value.rbegin(); it != value.rend(); ++it)
+                bits += eval(*it) ? '1' : '0';
+            return bits;
+        };
+        std::vector<DeliveryCheck::Step> trace;
+        for (size_t i = rings.size(); i; --i) {
+            Fn goal = i == 1 ? bad_ : bdd_.compose(rings[i - 2], next_);
+            Functions fixed = state;
+            for (size_t k = 0; k < fixed.size(); ++k)
+                if (inputsToDrop_[k])
+                    fixed[k] = None;
+            pick(bdd_.compose(goal, fixed));
+            auto& step = trace.emplace_back();
+            step.edge = eval(sourceTurn_) ? 'S' : 'D';
+            step.accept = eval(accept_);
+            step.take = eval(take_);
+            step.sent = word(sent_);
+            step.received = word(received_);
+            if (eval(pending_))
+                step.expected = word(expected_);
+            for (const auto& [name, value] : inputs_)
+                step.inputs[name] = eval(value);
+            for (size_t k = 0; k < fixed.size(); ++k)
+                fixed[k] = inputsToDrop_[k] ? False : eval(next_[k]);
+            state.swap(fixed);
+        }
+        const auto& last = trace.back();
+        if (last.accept) {
+            report_.failure = "overwrite";
+            report_.reason = "A second offer was accepted before the first was consumed.";
+        } else if (last.expected.empty()) {
+            report_.failure = "unexpected_take";
+            report_.reason = "The receiver consumed a word without an outstanding offer.";
+        } else {
+            report_.failure = "mismatch";
+            report_.reason =
+                "The receiver captured " + last.received + " but the accepted word was " + last.expected + ".";
+        }
+        report_.trace = std::move(trace);
+        report_.status = "violated";
+    }
+
+public:
+    DeliverySearch(slang::ast::Compilation& compilation, const ClockDatabase& clocks, BitModel& model,
+                   DeliveryCheck& report, int depth, int nodes)
+        : compilation_(compilation), clocks_(clocks), model_(model), report_(report),
+          depth_(depth ? depth : HoldQuery{}.max_depth), bdd_(effort_, nodes ? nodes : HoldQuery{}.bdd_nodes) {}
+
+    void run(const std::string& sent, const std::string& received) {
+        const Fn traffic = build(sent, received);
+        auto failure = reach(bad_);
+        if (!failure.empty()) {
+            witness(failure);
+        } else if (reach(traffic).empty()) {
+            report_.reason = "No accepted and correctly consumed word is reachable.";
+        } else {
+            report_.status = "proven";
+            report_.reason =
+                "Every consumption matches a pending offer, no offer is overwritten and a transfer is reachable.";
+        }
+    }
+};
+} // namespace
+
+void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& clocks,
+                    const std::vector<DeliveryContract>& contracts, const std::string& top, int maxDepth, int nodeLimit,
+                    bool missingMode, std::vector<CrossingReport>& crossings) {
+    BitModel model(compilation);
+    const auto qualify = [&](std::string path) {
+        std::ranges::replace(path, '/', '.');
+        return path.starts_with(top + ".") ? path : top + "." + path;
+    };
+    const auto domain = [&](const std::string& path) -> ClockDomain* {
+        const auto root = clocks.root_by_path.find(path);
+        if (root != clocks.root_by_path.end())
+            for (const auto& d : clocks.domains)
+                if (d->source == root->second && d->edge == Edge::Posedge)
+                    return d.get();
+        return clocks.domainForSignal(path);
+    };
+    for (const auto& c : contracts) {
+        auto check = std::make_shared<DeliveryCheck>();
+        check->name = c.name;
+        check->clock_model = c.periodic ? "periodic" : "free";
+        check->source_clock = qualify(c.source_clock);
+        check->dest_clock = qualify(c.dest_clock);
+        check->reset = qualify(c.reset);
+        check->reset_active = c.reset_active;
+        check->accept = qualify(c.accept);
+        check->take = qualify(c.take);
+        auto& row = crossings.emplace_back();
+        row.rule = "Data_delivery";
+        row.relationship = "delivery";
+        row.source_signal = qualify(c.sent);
+        row.dest_signal = qualify(c.received);
+        row.path = {check->accept, check->take};
+        row.delivery_check = check;
+        row.source_domain = domain(check->source_clock);
+        row.dest_domain = domain(check->dest_clock);
+        try {
+            if (!clocks.isAsynchronous(row.source_domain, row.dest_domain))
+                throw Unsupported{"Delivery requires independent clocks. Shared edges are not modeled."};
+            if (missingMode)
+                throw Unsupported{"Case analysis could not be applied. Check the clock constraint diagnostics."};
+            DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
+                .run(row.source_signal, row.dest_signal);
+        } catch (const Unsupported& e) {
+            check->status = "unsupported";
+            check->reason = e.reason;
+        } catch (const GiveUp& e) {
+            check->reason = e.reason;
+        } catch (const BitGraph::TooLarge& e) {
+            check->reason = e.what();
+        }
+        row.rationale = "Data delivery " + check->name + " (" + check->clock_model + "): " + check->reason;
+        if (check->status == "violated") {
+            row.category = ViolationCategory::Violation;
+            row.severity = Severity::High;
+            row.id = "VIOLATION-DELIVERY-";
+            row.recommendation = "Review the accept and take edges in the delivery trace.";
+        } else if (check->status == "proven") {
+            row.category = ViolationCategory::Info;
+            row.severity = Severity::Info;
+            row.id = "INFO-DELIVERY-";
+        } else {
+            row.category = ViolationCategory::Caution;
+            row.severity = Severity::Medium;
+            row.id = "CAUTION-DELIVERY-";
+            row.recommendation = "Check the transfer bindings, assumptions and search limits.";
+        }
+    }
+}
+} // namespace sv_cdccheck

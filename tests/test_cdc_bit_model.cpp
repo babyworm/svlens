@@ -358,6 +358,48 @@ TEST_CASE("Payload hold: prove a reset guard even if the sender cone exhausts it
     CHECK_FALSE(receiverInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: a persistent completion crosses before data is used", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, ra_n, rb_n, finish, next, bypass);
+            logic done, data, loose, first, second, stale, out, early, alternate, old;
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) begin done <= 0; data <= 0; loose <= 0; end
+                else begin
+                    done <= done || finish;
+                    if (!done) data <= next;
+                    loose <= next;
+                end
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; stale <= 1; end
+                else begin first <= done; second <= first; stale <= first; end
+            always_ff @(posedge b) begin
+                if (second) out <= data;
+                if (first) early <= data;
+                if (second || bypass) alternate <= data;
+                if (stale) old <= data;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["data"]);
+    query.capture = model.value(design["out"]);
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->completion_invariant);
+    CHECK_FALSE(proof->source_invariant);
+    for (auto name : {"early", "alternate", "old"}) {
+        query.capture = model.value(design[name]);
+        CHECK_FALSE(sourceInvariant(model, query, inputs));
+    }
+    query.capture = model.value(design["out"]);
+    query.declared_resets.pop_back();
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
 TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, rst_n, guard_n, open, d, input logic [4095:0] controls);

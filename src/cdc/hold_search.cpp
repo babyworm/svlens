@@ -798,6 +798,99 @@ public:
         return {};
     }
 
+    // A sticky source flag sampled by two destination stages makes a
+    // stronger claim than "the write was disabled on the capture edge".
+    // If the second stage is high, the sender was already frozen at
+    // the preceding destination edge, even for coincident clock ticks.
+    std::optional<HoldCheck> completionInvariant() {
+        if (query_.payload.size() != 1 || query_.capture.empty() || query_.declared_resets.empty())
+            return {};
+        const Bit sender = query_.payload.front();
+        auto plain = [&](Bit x) {
+            if (!isRegister(x) || !canTrack(x))
+                return false;
+            const auto& c = model_.clocking(x);
+            return c.gate == BitGraph::True && c.runs == BitGraph::True && c.latches.empty() &&
+                   !BitGraph::isConstant(c.edge);
+        };
+        if (!plain(sender) || model_.clocking(sender).controls.size() != 1 || !plain(query_.capture.front()))
+            return {};
+        const auto src = model_.clocking(sender);
+        const auto dst = model_.clocking(query_.capture.front());
+        const Bit sr = src.controls.front();
+        auto root = [&](Bit r) -> const HoldQuery::DeclaredReset* {
+            if ((!isInput(r) && !isRegister(r)) || case_nodes_.contains(r >> 1))
+                return nullptr;
+            return declaredReset(r);
+        };
+        const auto* source = root(sr);
+        if (!source || src.edge == dst.edge)
+            return {};
+        const auto transfer = connected();
+        if (transfer.payload.empty() || transfer.capture.size() != query_.capture.size() ||
+            std::ranges::any_of(transfer.capture, [&](Bit x) { return !plain(x) || controlMayRead(x); }))
+            return {};
+        auto starts = [&](Bit x, Bit reset, const auto* r) {
+            return constantOf(model_.ungated(x), {{reset >> 1, !(reset & 1)}}, {}) == false &&
+                   originalLoad(x, r, false);
+        };
+        auto local = [&](Bit x) {
+            return x != sender && !contains(query_.capture, x) && plain(x) && model_.clocking(x).edge == dst.edge &&
+                   model_.clocking(x).controls.size() == 1;
+        };
+        std::set<Bit> candidates;
+        for (const auto& group : inputs_.groups)
+            for (Bit x : group.leaves)
+                if (local(x))
+                    candidates.insert(x);
+        for (Bit second : candidates) {
+            const Bit dr = model_.clocking(second).controls.front();
+            const auto* receiver = root(dr);
+            if (!receiver || !starts(second, dr, receiver))
+                continue;
+            const Held released{{dr >> 1, bool(dr & 1)}};
+            auto copy = [&](Bit x, Bit input) {
+                const Bit d = model_.ungated(x);
+                return constantOf(d, released, {{input, false}}) == false &&
+                       constantOf(d, released, {{input, true}}) == true;
+            };
+            const Word drivers = leavesOf(model_.ungated(second));
+            for (Bit first : drivers) {
+                if (first == second || !local(first) || model_.clocking(first).controls.front() != dr ||
+                    !starts(first, dr, receiver) || !copy(second, first))
+                    continue;
+                std::unordered_map<Bit, bool> disabled{{second, false}};
+                Bdd bdd(effort_, MaxMaskNodes);
+                if (!blocked(transfer, bdd, false, &disabled))
+                    continue;
+                const Word flags = leavesOf(model_.ungated(first));
+                for (Bit flag : flags) {
+                    if (flag == sender || !plain(flag) || model_.clocking(flag).edge != src.edge ||
+                        model_.clocking(flag).controls != src.controls || !copy(first, flag) ||
+                        !starts(flag, sr, source))
+                        continue;
+                    const Held running{{sr >> 1, bool(sr & 1)}};
+                    if (constantOf(model_.ungated(flag), running, {{flag, true}}) != true)
+                        continue;
+                    const Bit d = model_.ungated(sender);
+                    if (constantOf(d, running, {{sender, false}, {flag, true}}) != false ||
+                        constantOf(d, running, {{sender, true}, {flag, true}}) != true)
+                        continue;
+                    HoldCheck check;
+                    check.status = HoldCheck::Status::Proven;
+                    check.completion_invariant = true;
+                    check.reason = bitName(sender) + " holds after " + bitName(flag) + " asserts. " + bitName(first) +
+                                   " and " + bitName(second) + " delay its use until completion.";
+                    check.assumptions.push_back("SGDC asynchronous resets " + source->name + " and " + receiver->name +
+                                                " assert together before either releases and remain "
+                                                "inactive thereafter. Both stages start low.");
+                    return check;
+                }
+            }
+        }
+        return {};
+    }
+
     // A second, independently observed pipeline can witness elapsed
     // edges. Its request alone, or just its first stage, cannot.
     std::optional<HoldCheck> settledInvariant() {
@@ -6711,7 +6804,13 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         // The sender proof can proceed without the entire receiver model.
     }
     try {
-        return Search(model, query, inputs).controllerInvariant();
+        if (auto proof = Search(model, query, inputs).controllerInvariant())
+            return proof;
+    } catch (const GiveUp&) {
+        // A wider, independently clocked controller can still have a sticky output.
+    }
+    try {
+        return Search(model, query, inputs).completionInvariant();
     } catch (const GiveUp&) {
         return {};
     }

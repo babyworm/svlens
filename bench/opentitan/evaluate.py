@@ -54,6 +54,8 @@ def hold_result(c):
     if not (check := c.get("hold_check")):
         return "no_check"
     status = check.get("status")
+    if status == "proven" and check.get("mode_masked"):
+        return "mode_masked"
     if status == "proven" and check.get("receiver_invariant"):
         return "receiver_invariant"
     if status == "proven" and check.get("reset_masked"):
@@ -529,8 +531,11 @@ def generate_report(evals: list) -> str:
               "Each row counts crossings with a hold check. A stable payload requires a proven mux transfer.",
               "A ruled-out bit path needs no transfer. Unproven checks leave stability open."]
     columns = [("stable", "Stable payload"), ("no_path", "No bit path"), ("violated", "Violated")]
+    if any((ev["cdc"]["payload_hold"] or {}).get("mode_masked") for ev in evals):
+        lines.append("An independent mode selection blocks this sender. Other data can still reach the receiver.")
+        columns.append(("mode_masked", "Mode masked"))
     if any((ev["cdc"]["payload_hold"] or {}).get("receiver_invariant") for ev in evals):
-        lines.append("The receiver retains its reset value under the stated conditions. The source may change.")
+        lines.append("The receiver retains its initial or reset value under the stated conditions. The source may change.")
         columns.append(("receiver_invariant", "Invariant receiver"))
     if any((ev["cdc"]["payload_hold"] or {}).get("reset_masked") for ev in evals):
         lines.append("A control proven constant since reset blocks all modeled data paths from a potentially live sender.")

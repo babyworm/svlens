@@ -628,6 +628,11 @@ has the path of that port: `top.bus.tx.valid`.
     See `reason` and `assumptions` for the interval. An asynchronous
     enable or clock can still toggle. Keep the structural warning and
     check other modes, reset release and metastability separately.
+  * `mode_masked: true` means an independent SGDC selection prevents
+    this sender from affecting any modeled receiver data bit in the
+    selected mode. Other inputs can still update the receiver. A mode
+    on the sender or receiver itself cannot justify the exclusion.
+    The structural warning remains visible.
   * `reset_masked: true` -- the sender can change, but other registers
     keep their reset values and block every modeled data path into this
     receiver. The mode must hold from reset release onward. The structural

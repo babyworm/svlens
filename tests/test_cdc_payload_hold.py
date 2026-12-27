@@ -1845,6 +1845,30 @@ endmodule
                 self.assertNotIn("reset_invariant", payload["hold_check"])
                 self.assertTrue(payload["hold_check"].get("source_invariant"), payload)
 
+    def test_mode_mask_is_distinct_from_a_constant_receiver(self):
+        design = """
+module transfer(input logic a, b, d, s, we, local_data, bypass, output logic data_b);
+    logic data_a, sleep;
+    always_ff @(posedge a) begin data_a <= d; sleep <= s; end
+    wire selected = sleep;
+    always_ff @(posedge b) if (we) data_b <= (selected || BYPASS) ? data_a : local_data;
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\n"
+        idle = "set_case_analysis -name selected -value 0\n"
+        for mode, other, expected in ((idle, "0", True), ("", "0", False), (idle, "bypass", False)):
+            with self.subTest(mode=mode, other=other), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("BYPASS", other))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("mode_masked", False), expected, row)
+                if expected:
+                    self.assertEqual(row["category"], "VIOLATION")
+                    self.assertNotIn("receiver_invariant", check)
+                    self.assertIn("selected", " ".join(check["assumptions"]))
+
     def test_receiver_retains_arbitrary_state_under_a_sleep_alias(self):
         design = """
 module transfer(input logic a, b, d, s, n, bypass, output logic data_b);

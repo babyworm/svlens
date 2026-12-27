@@ -567,6 +567,7 @@ struct HoldCheck {
         std::vector<std::string> assumptions, trace;
     };
     std::shared_ptr<const FanoutCheck> fanout_check;
+    bool mode_masked = false;        // an independent SGDC selection blocks the sender's data
     bool receiver_invariant = false; // every destination bit retains its reset value despite a live source
     bool reset_masked = false;       // reset-stable guards block every data path
     bool reset_held = false;         // asynchronous control keeps all source bits at constant values

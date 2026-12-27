@@ -558,7 +558,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 for (const auto& name : *names)
                     result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
         if (result.check.source_invariant || result.check.reset_invariant || result.check.reset_held ||
-            result.check.reset_masked || result.check.receiver_invariant) {
+            result.check.reset_masked || result.check.receiver_invariant || result.check.mode_masked) {
             // A stable source or a closed gate cannot establish a synchronizer or remove a structural warning.
             row.hold_check = std::move(result.check);
             continue;

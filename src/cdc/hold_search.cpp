@@ -363,6 +363,31 @@ public:
         return check;
     }
 
+    std::optional<HoldCheck> modeMasked() {
+        // Use only independent mode variables. A selected wire can be
+        // the sender or receiver itself, even through an inversion.
+        std::unordered_map<Bit, bool> fixed;
+        for (const auto& [node, level] : case_nodes_)
+            if (isRegister(node << 1) || isInput(node << 1))
+                fixed.emplace(node << 1, level);
+        if (fixed.empty())
+            return {};
+        const auto transfer = connected();
+        if (transfer.payload.empty() || transfer.capture.empty() ||
+            std::ranges::any_of(transfer.capture, [&](Bit x) { return controlMayRead(x); }))
+            return {};
+        Bdd bdd(effort_, MaxMaskNodes);
+        if (!blocked(transfer, bdd, false, &fixed))
+            return {};
+        HoldCheck check;
+        check.status = HoldCheck::Status::Proven;
+        check.mode_masked = true;
+        check.reason = "Independent mode levels block every data path from " + nameOf(query_.payload) + " to " +
+                       nameOf(query_.capture) + ". Other data may still be captured.";
+        recordCases(check);
+        return check;
+    }
+
     std::optional<HoldCheck> receiverInvariant() {
         // The transmitter can change independently at each use. A single
         // reset domain suffices for clear-only and sticky CSR inputs.
@@ -6007,7 +6032,15 @@ std::optional<HoldCheck> receiverInvariant(BitModel& model, const HoldQuery& que
     try {
         HoldQuery reversed = query;
         std::swap(reversed.payload, reversed.capture);
-        return Search(model, reversed, inputs).receiverInvariant();
+        if (auto check = Search(model, reversed, inputs).receiverInvariant())
+            return check;
+    } catch (const GiveUp&) {
+        // Data dependence can be much smaller than a full receiver proof.
+    }
+    if (query.case_assumptions.empty())
+        return {};
+    try {
+        return Search(model, query, inputs).modeMasked();
     } catch (const GiveUp&) {
         return {};
     }

@@ -1,0 +1,7 @@
+# Conditional experiment. See README.md for reset and lifecycle assumptions.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+clock -name clk_io_i -domain IO
+reset -name rstmgr_aon_resets.rst_lc_io_div4_n[1] -value 0 -async
+# A bit shared by LcStProdEnd and LcStScrap, high since reset release.
+set_case_analysis -name u_lc_ctrl.u_lc_ctrl_fsm.lc_state_raw_q[144] -value 1

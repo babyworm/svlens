@@ -1,0 +1,10 @@
+aa13ffb9cdae3de2647f2354f2c8be81d8a691ea12a88e5a156e2a553058ea9e  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_state_pkg.sv
+76c4fd1ee9b1e1639c8a0981efd3e6e3800804ad59bb53e572336b178cab2d17  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_pkg.sv
+deb225eb6fec3ec04a3e32711ee394d5bed4ede795074b3d9896c75d52489855  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_fsm.sv
+2add4128ecca367992145c8ed67a793bce301a1202e0d5f73136ed1f2f5ed763  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_signal_decode.sv
+a213f8a8d9623ee81e8260571fe3492893820f75ccfe8fcba430860ae0e39628  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_state_transition.sv
+467d994777f880f0ee7f5ca8e35f01ac00de802284c8d201c1298c3650c11305  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_state_decode.sv
+f94b0b0a9109f79fd80a97f0c1f75ae6892d6d7ab9efb1cccc6787447d613359  .ot-src/hw/ip/prim/rtl/prim_lc_sender.sv
+e167292dfc291f46775f04ab8e8c8f22ab065d3a4492833dfae0a688a7fcded1  .ot-src/hw/ip/prim/rtl/prim_lc_sync.sv
+5a69c177315baa7207bc68abc3d74370ea3f6d5de61fed11db0a03aae959d6cc  filelists/generated/top_earlgrey/prim_flop.sv
+105807ee7d9a0e1dae1ae92f3fbac5a63f50103af534d623cd7ff70d6bb05806  filelists/generated/top_earlgrey/prim_flop_2sync.sv

@@ -40,15 +40,21 @@ void update(std::ostream& out, char id, std::string_view before, std::string_vie
 void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std::string& source,
                          const std::string& dest) const {
     const auto& hold = *row.hold_check;
+    const auto& p = hold.periodic;
+    const bool periodic = p && p->waveform.get() == this;
+    const auto& trace = periodic ? p->trace : hold.trace;
     out << "$version svlens CDC $end\n$timescale 1 ns $end\n"
-        << "$comment Data-hold violation. Logical witness only. Step N occurs at tick 10*N. Pulses mark events, not clock levels. $end\n"
-        << "$comment " << clean(row.id + " " + row.rule + " " + hold.reason) << " $end\n"
+        << (periodic ? "$comment Periodic data-hold violation. " : "$comment Data-hold violation. ")
+        << "Logical witness only. Step N occurs at tick 10*N. Pulses mark events, not clock levels. $end\n"
+        << "$comment " << clean(row.id + " " + row.rule + " " + (periodic ? p->reason : hold.reason)) << " $end\n"
         << "$comment Source " << clean(row.source_signal + " " + source) << " $end\n"
         << "$comment Destination " << clean(row.dest_signal + " " + dest) << " $end\n";
-    for (const auto& assumption : hold.assumptions)
+    if (periodic)
+        out << "$comment Scheduled edges " << p->edges << " $end\n";
+    for (const auto& assumption : periodic ? p->assumptions : hold.assumptions)
         out << "$comment Assumed: " << clean(assumption) << " $end\n";
-    for (size_t i = 0; i < hold.trace.size(); ++i)
-        out << "$comment Step " << i + 1 << ": " << clean(hold.trace[i]) << " $end\n";
+    for (size_t i = 0; i < trace.size(); ++i)
+        out << "$comment Step " << i + 1 << ": " << clean(trace[i]) << " $end\n";
 
     constexpr std::array events{"source_edge", "dest_edge", "source_changed",
                                 "late_change", "capture",   "hold_violation"};

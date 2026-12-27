@@ -237,7 +237,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       ? ['Periodic data-hold (diagnostic only)', periodic.status + '.', periodic.reason,
          ...(periodic.cycle_edges ? [periodic.source_period_ns + ' ns / ' + periodic.dest_period_ns + ' ns.',
            'Original order ' + periodic.original_edges + (periodic.original_order_possible ? ' fits.' : ' is impossible.')] : []),
-         ...(periodic.assumptions ?? []), periodic.edges ?? ''].join(' ') : '';
+         ...(periodic.assumptions ?? []), ...(periodic.vcd ? ['VCD ' + periodic.vcd] : []), periodic.edges ?? ''].join(' ') : '';
     const renderTrace = (id, steps) => $(id).replaceChildren(...(steps ?? []).map(step => {
       const item = document.createElement('li');
       item.textContent = step;

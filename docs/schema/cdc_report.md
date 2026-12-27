@@ -1618,8 +1618,6 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
   so it can differ there. Before the first entry, a register has the value of its
   reset even if its other control is active.
 
-<a id="hold-waveforms"></a>
-
 #### Periodic data-hold
 
 With `--data-hold-periodic`, a violated data-hold check can include
@@ -1649,7 +1647,16 @@ jitter, coincident edges and metastability. The check does not verify delivery.
 See the [phase and delivery benchmark](../../bench/data_hold/README.md)
 for a reproducible example and independent formal checks.
 
+<a id="hold-waveforms"></a>
+
 #### Data-hold waveforms
+
+With `--data-hold-periodic` and `--data-hold-vcd` together, a periodic
+violation adds `hold-N-periodic.vcd` beside the free-clock `hold-N.vcd`.
+The index links both. The scheduled file uses its own trace, assumptions,
+change and capture steps under `hold_check.periodic`. Its ticks also
+represent logical events. Use the edge order for comparison, since the
+pulse spacing does not reproduce the physical clock periods.
 
 ```sh
 svlens cdc --top top design.sv --data-hold-vcd waves

@@ -396,6 +396,8 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
                 << (*p->original_order_possible ? " fits" : " cannot occur at") << " these periods.\n";
         for (const auto& condition : p->assumptions)
             out << prefix << "Assumed: " << escape(condition) << "\n";
+        if (const auto& wave = p->waveform; wave && !wave->file.empty())
+            out << prefix << "Periodic VCD: " << escape(wave->file) << "\n";
         if (!p->trace.empty())
             out << prefix << "Periodic counterexample " << p->edges << ":\n";
         for (size_t i = 0; i < p->trace.size(); ++i)
@@ -1213,26 +1215,38 @@ std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::pa
         const auto& hold = row.hold_check;
         if (!hold || hold->status != HoldCheck::Status::Violated)
             continue;
-        const auto name = "hold-" + std::to_string(i + 1) + ".vcd";
-        const auto path = dir / name;
-        const auto& wave = hold->waveform;
-        if (!wave || hold->trace.empty() || hold->trace.size() != wave->steps.size())
-            return path;
-        std::ofstream out(path);
-        if (!out.is_open())
-            return path;
         const auto source = location(row.source_signal), dest = location(row.dest_signal);
-        wave->write(out, row, source, dest);
-        out.close();
-        if (!out)
-            return path;
-        wave->file = path.string();
-        list << "## [" << name << "](" << name << ") · " << row.id << " · " << row.rule << "\n\n";
-        if (wave->change_step)
-            list << "The source changed at step " << wave->change_step << ". ";
-        list << "The receiver captured at step " << wave->steps.size() << ".\n\n"
-             << "    Source       " << row.source_signal << "  " << source << "\n"
-             << "    Destination  " << row.dest_signal << "  " << dest << "\n\n";
+        const auto write = [&](const auto& check, const char* suffix) -> std::filesystem::path {
+            const auto name = "hold-" + std::to_string(i + 1) + suffix + ".vcd";
+            const auto path = dir / name;
+            const auto& wave = check.waveform;
+            if (!wave || check.trace.empty() || check.trace.size() != wave->steps.size())
+                return path;
+            std::ofstream out(path);
+            if (!out.is_open())
+                return path;
+            wave->write(out, row, source, dest);
+            out.close();
+            if (!out)
+                return path;
+            wave->file = path.string();
+            list << "## [" << name << "](" << name << ") · " << row.id << " · " << row.rule << "\n\n";
+            if (const auto& p = hold->periodic; p && p->original_order_possible)
+                list << (*suffix ? "Periodic data-hold at " + periodText(p->source_period_ns) + " ns / " +
+                                       periodText(p->dest_period_ns) + " ns. "
+                                 : "Free-clock data-hold. ");
+            if (wave->change_step)
+                list << "The source changed at step " << wave->change_step << ". ";
+            list << "The receiver captured at step " << wave->steps.size() << ".\n\n"
+                 << "    Source       " << row.source_signal << "  " << source << "\n"
+                 << "    Destination  " << row.dest_signal << "  " << dest << "\n\n";
+            return {};
+        };
+        if (auto error = write(*hold, ""); !error.empty())
+            return error;
+        if (const auto& p = hold->periodic; p && p->status == "violated")
+            if (auto error = write(*p, "-periodic"); !error.empty())
+                return error;
     }
     if (!index)
         list << "No data-hold violations in this run.\n";
@@ -1767,6 +1781,14 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     out << "}";
                 }
             };
+            const auto writeWave = [&](const auto& wave) {
+                if (wave && !wave->file.empty()) {
+                    out << ", \"vcd\": \"" << jsonEscape(wave->file) << "\"";
+                    if (wave->change_step)
+                        out << ", \"vcd_change_step\": " << wave->change_step;
+                    out << ", \"vcd_capture_step\": " << wave->steps.size();
+                }
+            };
             if (hold.periodic) {
                 const auto& p = *hold.periodic;
                 out << ", \"periodic\": {\"status\": \"" << p.status << "\", \"reason\": \"" << jsonEscape(p.reason)
@@ -1781,6 +1803,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     if (!p.trace.empty()) {
                         out << ", \"edges\": \"" << p.edges << "\"";
                         list("trace", p.trace);
+                        writeWave(p.waveform);
                     }
                 }
                 out << "}";
@@ -1820,12 +1843,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 list("invariant_bits", hold.invariant_bits);
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
-            if (const auto& wave = hold.waveform; wave && !wave->file.empty()) {
-                out << ", \"vcd\": \"" << jsonEscape(wave->file) << "\"";
-                if (wave->change_step)
-                    out << ", \"vcd_change_step\": " << wave->change_step;
-                out << ", \"vcd_capture_step\": " << wave->steps.size();
-            }
+            writeWave(hold.waveform);
             const auto startup = [&](const char* key, const HoldCheck::InitialStateReachability& reach) {
                 out << ", \"" << key << "\": {";
                 list("power_up", reach.power_up, true);

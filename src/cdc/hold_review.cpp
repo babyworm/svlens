@@ -79,6 +79,7 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
         }
         p.edges = std::move(alt.edge_order);
         p.trace = std::move(check.trace);
+        p.waveform = std::move(check.waveform);
         p.status = "violated";
     }
 }

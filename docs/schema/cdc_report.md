@@ -757,6 +757,11 @@ has the path of that port: `top.bus.tx.valid`.
     and `tracked_bits` describe the attempt that hit this limit. If a
     larger retry reached a resource limit, the earlier `step_limit` stays
     visible alongside it. Neither limit is a verdict about the circuit.
+    For the main temporal search, both limits report `peak_rings`. This is
+    the largest number of reachability rounds built in that attempt,
+    including the initial target set. Zero means no such set was built.
+    A refinement can restart from the first round. The count is neither
+    the number of transitions checked nor a physical clock duration.
   * `step_limit` is present when the next operation would exceed a hold
     search's work budget. The initial pass divides 67,108,864 steps equally
     among eligible rows, up to 16,777,216 per row. The default retry has

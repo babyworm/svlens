@@ -1699,10 +1699,10 @@ private:
             }
             if (e.resource)
                 out.check.resource_limit = std::make_shared<HoldCheck::ResourceLimit>(
-                    e.resource, phase_, e.limit, query_.effort, spent(), tracked_.size());
+                    e.resource, phase_, e.limit, query_.effort, spent(), tracked_.size(), peak_rings_);
             if (e.requested)
                 out.check.step_limit = std::make_shared<HoldCheck::StepLimit>(
-                    phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size());
+                    phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size(), peak_rings_);
         }
         out.no_condition = no_condition_;
         return out;
@@ -4427,6 +4427,7 @@ private:
     // whatever the hidden parts of the design hold.
     bool reach(Fn target, Fn from, bool must, std::vector<Fn>& rings, size_t witnessLimit = 0) {
         rings = {bdd_->both(delay_domain_, project(withoutLate(target, must), must))};
+        peak_rings_ = std::max(peak_rings_, rings.size());
         std::vector<std::vector<std::vector<bool>>> gone;
         for (const auto& step : steps_)
             gone.push_back(droppable(step, must));
@@ -4445,6 +4446,7 @@ private:
             if (next == rings.back())
                 return false;
             rings.push_back(next);
+            peak_rings_ = std::max(peak_rings_, rings.size());
             storage.trim(*bdd_, rings);
         }
         return true;
@@ -6916,6 +6918,7 @@ private:
     HoldInputs& inputs_;
     Effort effort_;
     const char* phase_ = "connectivity";
+    size_t peak_rings_ = 0;
 
     // The transfer that is being decided, and the bits of it that the current search is about.
     Word word_, capture_;

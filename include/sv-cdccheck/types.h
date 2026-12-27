@@ -543,11 +543,12 @@ struct HoldCheck {
     struct StepLimit {
         const char* phase;
         size_t budget, spent, requested, tracked_bits;
+        std::optional<size_t> peak_rings = {}; // absent on auxiliary probes
     };
     std::shared_ptr<const StepLimit> step_limit;
     struct ResourceLimit {
         const char *kind, *phase;
-        size_t limit, budget, spent, tracked_bits;
+        size_t limit, budget, spent, tracked_bits, peak_rings;
     };
     // An earlier step limit can coexist with a different stop on retry.
     std::shared_ptr<const ResourceLimit> resource_limit;

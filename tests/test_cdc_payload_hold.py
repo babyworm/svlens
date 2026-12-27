@@ -1895,6 +1895,7 @@ endmodule
                 self.assertFalse(limited["trace"])
                 self.assertEqual(limited["resource_limit"]["kind"], kind)
                 self.assertEqual(limited["resource_limit"]["limit"], 1)
+                self.assertEqual(limited["resource_limit"]["peak_rings"], 1 if kind == "depth" else 0)
         self.assertEqual(check("--hold-depth", "8192", "--hold-bdd-nodes", "2097152"), full)
 
     def test_gated_copy_retries_after_a_step_limit(self):

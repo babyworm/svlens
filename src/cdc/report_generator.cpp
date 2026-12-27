@@ -1801,11 +1801,16 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             if (const auto& stop = hold.resource_limit)
                 out << ", \"resource_limit\": {\"kind\": \"" << stop->kind << "\", \"phase\": \"" << stop->phase
                     << "\", \"limit\": " << stop->limit << ", \"budget\": " << stop->budget
-                    << ", \"spent\": " << stop->spent << ", \"tracked_bits\": " << stop->tracked_bits << "}";
-            if (const auto& limit = hold.step_limit)
+                    << ", \"spent\": " << stop->spent << ", \"tracked_bits\": " << stop->tracked_bits
+                    << ", \"peak_rings\": " << stop->peak_rings << "}";
+            if (const auto& limit = hold.step_limit) {
                 out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
                     << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
-                    << ", \"tracked_bits\": " << limit->tracked_bits << "}";
+                    << ", \"tracked_bits\": " << limit->tracked_bits;
+                if (limit->peak_rings)
+                    out << ", \"peak_rings\": " << *limit->peak_rings;
+                out << "}";
+            }
             out << "}";
         }
         if (c.fifo_structure) {

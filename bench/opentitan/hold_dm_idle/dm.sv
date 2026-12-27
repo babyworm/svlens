@@ -4,7 +4,8 @@ module step_check(
     input [4:0] fifo,
     input [40:0] request,
     input valid, response_ready, resume_ack,
-    output sampled, accepted_write,
+    output sampled, accepted_write, active, data_bit, sampled_d, changed,
+    output raises_reset, matches_lane,
     output [31:0] next_control
 );
     wire ready;
@@ -13,6 +14,13 @@ module step_check(
              .resume_ack, .ready, .sampled, .d, .ad());
     assign next_control = d[31:0];
     assign accepted_write = valid && ready && request[40:32] == {7'h10, 2'd2};
+    assign active = control[0];
+    assign data_bit = request[1];
+    assign sampled_d = next_control[1];
+    assign changed = next_control != control;
+    // A write that activates the module still uses the prior dmactive bit.
+    assign raises_reset = active && accepted_write && data_bit;
+    assign matches_lane = sampled_d == (raises_reset || (active && !accepted_write && sampled));
 endmodule
 
 // One step per DM clock edge. The witness starts at the DMI interface.

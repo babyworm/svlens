@@ -68,3 +68,26 @@ unspecified.
 
 These controls describe initial states at the FIFO cut. They leave
 earlier system operation and physical reset timing open.
+
+## The crossing only samples bit 1
+
+The [one-edge checker](dm.sv) also proves an exact next-state relation
+for arbitrary current DMCONTROL and response FIFO bits. At the local
+interface let `write` mean an accepted DMCONTROL write. With reset
+inactive the next sampled bit is
+
+```
+next_ndmreset = dmactive && (write ? request_data[1] : ndmreset)
+```
+
+Given an initial zero on bit 1, keep
+`dmactive && write && request_data[1]` false on each edge. This allows
+reads, unrelated writes and even writes to DMCONTROL. Tests leave every
+other DMCONTROL bit free, including the earlier value of dmactive.
+
+The [three witnesses](lane.csv) all accept DMCONTROL writes that change
+the word. With dmactive already high, writing a zero to bit 1 keeps it
+low. With dmactive low, an activation write can carry a one on bit 1 and
+still leave that bit low. With dmactive high, a write of one raises it.
+These are digital one-edge results at the DMI boundary. They describe
+neither a constant word nor a protocol guarantee during active traffic.

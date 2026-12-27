@@ -853,15 +853,46 @@ public:
             assignCode(prior, state, i);
             if (prior == done)
                 continue;
-            const auto couldMatch = [&](Bit x) {
-                return prior.at(x) == done.at(x) || constantOf(model_.ungated(x), running, prior) != !done.at(x);
+            bool entry = false;
+            auto check = [&](auto&& self, unsigned depth) -> bool {
+                bool unsafe = false;
+                unsigned changing = 0;
+                std::optional<Bit> split;
+                for (Bit x : state) {
+                    const auto next = constantOf(model_.ungated(x), running, prior);
+                    if (prior.at(x) != done.at(x)) {
+                        if (next == !done.at(x))
+                            return true;
+                        changing += !next;
+                    } else if (next != done.at(x)) {
+                        unsafe = true;
+                    }
+                    if (next || depth == 4)
+                        continue;
+                    // Only split a register sampled on this same event.
+                    // Foreign and opaque samples remain independent.
+                    for (const auto [node, level] : place_) {
+                        const Bit y = node << 1;
+                        if (level == UnknownLevel && (!split || y < *split) && isRegister(y) && !prior.contains(y) &&
+                            canTrack(y) && sameTicks(x, y))
+                            split = y;
+                    }
+                }
+                if (split && (unsafe || changing > 1)) {
+                    prior.emplace(*split, false);
+                    const bool low = self(self, depth + 1);
+                    prior.at(*split) = true;
+                    const bool high = low && self(self, depth + 1);
+                    prior.erase(*split);
+                    return high;
+                }
+                entry = true;
+                return !unsafe;
             };
-            if (!std::ranges::all_of(state, couldMatch))
-                continue;
-            for (Bit x : state)
-                if (prior.at(x) == done.at(x) && constantOf(model_.ungated(x), running, prior) != done.at(x))
-                    return false;
-            entries.push_back(std::move(prior));
+            if (!check(check, 0))
+                return false;
+            if (entry)
+                entries.push_back(std::move(prior));
         }
         return !entries.empty();
     }

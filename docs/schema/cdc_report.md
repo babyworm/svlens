@@ -671,6 +671,14 @@ has the path of that port: `top.bus.tx.valid`.
     The sender can change before completion. The proof requires overlapping
     resets and the declared mode from release. It leaves structural
     warnings in place and makes no claim about eventual completion.
+    The source controllers and payload must share the original clock
+    and any gate. The checker enumerates up to six bits per controller
+    including unused codes. Across coincident edges it allows each
+    sampled bit to take its old or new value independently. A possible
+    match must imply actual entry. Splitting up to four local control
+    bits preserves mutually exclusive updates. A foreign or opaque
+    sample stays unconstrained. The two-stage argument is disabled
+    when the required synchronization depth exceeds two.
   * `settled_invariant: true` applies only after a second two-stage
     pipeline on the same clock and reset witnesses two completed edges.
     A configuration bit must stay high from reset release, and both
@@ -683,7 +691,10 @@ has the path of that port: `top.bus.tx.valid`.
     establishes its reset value and proves it cannot change. This result
     requires an assertion before the interval and the stated mode from
     release onward. A joint proof requires the listed resets to overlap
-    before the first release. Each register must preserve its value on
+    before the first release. An auxiliary register may instead stay
+    in asynchronous reset. Its original constant load must already
+    have taken effect before that release and persist throughout.
+    Each released register must preserve its value on
     every independent clock edge. The checker verifies the asynchronous
     load in the original graph before applying operating mode levels.
     A single declared reset can establish several derived controls
@@ -749,6 +760,9 @@ has the path of that port: `top.bus.tx.valid`.
     `capture`, `transition`, `reachability`, `refinement`, `witness` and
     `review` for follow-up transfer checks. `initial_state_reachability`
     covers the additional search for a startup-dependent failure.
+    `completion` covers the bounded terminal-state proof when the
+    original search has no earlier step limit to report. This probe
+    gets a separate attempt with the same per-search cap.
     `fanout_sensitivity` covers the single-edge disagreement experiment.
   * `trace` -- for `violated` and `conditional`, the clock edges leading to
     a changed capture (see [Reading a trace](#reading-a-trace)). The trace

@@ -452,6 +452,51 @@ TEST_CASE("Payload hold: completion crosses from a common gated source clock", "
     CHECK(proof->completion_invariant);
 }
 
+TEST_CASE("Payload hold: completion through mutually exclusive controller branches", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, c, ra_n, rb_n, finish, next);
+            logic [2:0] state, foreign;
+            logic select, remote, data, other, first, second, f1, f2, out, unknown;
+            always_ff @(posedge c) remote <= next;
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) begin
+                    state <= 4; foreign <= 4; data <= 0; other <= 0; select <= 0;
+                end else begin
+                    select <= next;
+                    if (state == 4) state <= select ? 3'b001 : 3'b010;
+                    else if (finish) state <= 7;
+                    if (foreign == 4) foreign <= remote ? 3'b001 : 3'b010;
+                    else if (finish) foreign <= 7;
+                    if (state != 7) data <= next;
+                    if (foreign != 7) other <= next;
+                end
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; f1 <= 0; f2 <= 0; end
+                else begin
+                    first <= state == 7; second <= first;
+                    f1 <= foreign == 7; f2 <= f1;
+                end
+            always_ff @(posedge b) begin
+                if (second) out <= data;
+                if (f2) unknown <= other;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    query.payload = model.value(design["other"]);
+    query.capture = model.value(design["unknown"]);
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.payload = model.value(design["data"]);
+    query.capture = model.value(design["out"]);
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->completion_invariant);
+}
+
 TEST_CASE("Payload hold: completion through a mixed old and new code can be premature", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, finish, next);

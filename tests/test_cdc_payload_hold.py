@@ -37,6 +37,16 @@ class PayloadHold(unittest.TestCase):
                                 sgdc=clocks + extra, rtl=[HOLD.parents[2] / "bench/data_hold/staged.sv"])
         return row["hold_check"]
 
+    def test_periodic_reports_preserve_the_ratio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "clocks.sgdc").write_text("current_design run_bit\nclock -name clk_a -period 1.234567 -domain A\n"
+                                                "clock -name clk_b -period 2.469134 -domain B\n")
+            subprocess.run([BINARY, "cdc", "--top", "run_bit", *RTL, "--format", "all", "--emit-sva", "a.sva",
+                            "-o", "out", "-q", "--sgdc", "clocks.sgdc", "--data-hold-periodic"],
+                           cwd=tmp, check=True, capture_output=True)
+            for name in ("out/cdc_report.md", "a.sva"):
+                self.assertIn("1.234567 ns / 2.469134 ns", Path(tmp, name).read_text())
+
     def test_periodic_reports_preserve_both_verdicts(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "clocks.sgdc").write_text("current_design run_bit\nclock -name clk_a -period 10 -domain A\n"

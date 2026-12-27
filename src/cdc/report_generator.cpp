@@ -8,6 +8,7 @@
 #include <fstream>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <sstream>
 #include <unordered_map>
@@ -336,6 +337,13 @@ static const char* holdStatusToString(HoldCheck::Status status) {
     return "unknown";
 }
 
+// Keep the exact period ratio even when a report has low stream precision.
+static std::string periodText(double ns) {
+    char buffer[32];
+    const auto result = std::to_chars(std::begin(buffer), std::end(buffer), ns);
+    return {buffer, result.ptr};
+}
+
 static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const char* prefix, const char* indent,
                               const auto& escape) {
     const auto& fan = hold.fanout_check;
@@ -381,7 +389,7 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
     if (const auto& p = hold.periodic) {
         out << prefix << "Periodic data-hold (diagnostic only)";
         if (p->original_order_possible)
-            out << " at " << p->source_period_ns << " ns / " << p->dest_period_ns << " ns";
+            out << " at " << periodText(p->source_period_ns) << " ns / " << periodText(p->dest_period_ns) << " ns";
         out << ": " << p->status << ". " << escape(p->reason) << "\n";
         if (p->original_order_possible)
             out << prefix << "Original edge order " << p->original_edges
@@ -1764,11 +1772,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"periodic\": {\"status\": \"" << p.status << "\", \"reason\": \"" << jsonEscape(p.reason)
                     << "\", \"original_edges\": \"" << p.original_edges << "\"";
                 if (p.original_order_possible) {
-                    const auto precision = out.precision(17);
-                    out << ", \"source_period_ns\": " << p.source_period_ns
-                        << ", \"dest_period_ns\": " << p.dest_period_ns << ", \"cycle_edges\": " << p.cycle_edges
+                    out << ", \"source_period_ns\": " << periodText(p.source_period_ns)
+                        << ", \"dest_period_ns\": " << periodText(p.dest_period_ns)
+                        << ", \"cycle_edges\": " << p.cycle_edges
                         << ", \"original_order_possible\": " << (*p.original_order_possible ? "true" : "false");
-                    out.precision(precision);
                     limits(p);
                     list("assumptions", p.assumptions);
                     if (!p.trace.empty()) {

@@ -1795,6 +1795,28 @@ endmodule
 """
         self.check_wide_decode(design)
 
+    def test_wide_opcode_guard_behind_enable_chains(self):
+        # The counter write and memory request require disjoint opcodes.
+        # Nearby flags can fill every guard slot before the decoder is visited.
+        design = """
+module transfer(input logic a, b, d, input logic [WIDTH:0] x, y, output logic data_b);
+    logic [6:0] op;
+    logic [127:0] flags;
+    logic data_a;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge OP_CLK) op <= y[6:0];
+    always_ff @(posedge b) flags <= x[127:0];
+    wire load = (op == 7'h03);
+    wire store = (op == 7'h23);
+    wire access = !load && !store;
+    wire csr_write = (access || OVERLAP) & y[12] & y[13] & y[14] & y[15] & y[16];
+    wire mem_request = (load || store) & y[32] & y[33] & y[34] & y[35] & y[36];
+    wire issue = data_a & mem_request;
+    always_ff @(posedge b) data_b <= csr_write & (issue | (x < y)) & ((&flags) | (~|flags));
+endmodule
+"""
+        self.check_wide_decode(design)
+
     def test_wide_mux_selector_preserves_branch_correlation(self):
         # Both arms can read data_a. Only a settled selector aligns the two muxes.
         design = """

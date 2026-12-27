@@ -2188,7 +2188,8 @@ private:
         // sub-cones so bounded BDD passes focus on guards shared between them.
         // When the entire cone cannot fit twice, spend the remaining work on
         // possible reads and a short guard prefix. Unexpanded inputs stay unknown.
-        constexpr uint8_t GuardPrefix = 4;
+        // Keep a short prefix in cones that cannot afford even half a second walk.
+        const uint8_t guardPrefix = effort_.left < nodes.size() / 2 ? 4 : 8;
         const bool compact = nodes.size() > effort_.left;
         std::vector<uint8_t> depth(compact ? nodes.size() : 0);
         std::vector<uint8_t> role(nodes.size(), 0);
@@ -2201,7 +2202,7 @@ private:
                 continue;
             effort_.spend(1);
             if (compact && (r & 1))
-                depth[i] = GuardPrefix;
+                depth[i] = guardPrefix;
             const auto& n = nodes[i];
             if (n.kind == BitGraph::Kind::Constant || BitGraph::isLeaf(n))
                 continue;
@@ -2444,6 +2445,11 @@ private:
             }
             // Prefer shared local decodes to unrelated control bits when the cut overflows.
             if (cutVars.size() > MaxExactGuards) {
+                // A compact prefix can end at an opcode's input bits. Dropping
+                // those leaves also loses the relation between sibling decodes.
+                if (compact && guardPrefix > 4 &&
+                    runExactBdd({cutVars.begin(), cutVars.begin() + MaxExactGuards}, false))
+                    return true;
                 std::stable_partition(cutVars.begin(), cutVars.end(),
                                       [&](uint32_t i) { return !BitGraph::isLeaf(nodes[i]); });
                 cutVars.resize(MaxExactGuards);

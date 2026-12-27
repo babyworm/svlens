@@ -91,6 +91,22 @@ endmodule
         check = self.check_rtl(late, mode.replace("pin -value 1", "pin -value 0"))
         self.assertNotIn("invariant_bits", check)
 
+    def test_delayed_assignment_can_override_retention(self):
+        base = RTL.replace("ASYNC_DATA", "1'b0").replace("ENABLE", "select_i").replace("DATA", "sender[3]")
+        for value, extra in (
+            ("request", "initial #100 sender[3] = 1;"),
+            ("sender[3]", "initial #100 sender[3] = 1;"),
+            ("guard", """logic guard;
+                initial #100 guard = 1;
+                always @(posedge tx or negedge rst_n)
+                    if (!rst_n) guard <= 0; else guard <= guard;"""),
+        ):
+            with self.subTest(value=value):
+                rtl = base.replace("always_ff @(posedge tx", extra + "\n    always @(posedge tx")
+                check = self.check_rtl(rtl.replace("sender[4], request", "sender[4], " + value), IDLE)
+                self.assertNotIn("invariant_bits", check)
+                self.assertNotEqual(check["status"], "proven", check)
+
     def test_only_bit_three_reaches_receiver(self):
         check = self.observe()
         self.assertNotIn("reset_invariant", check)

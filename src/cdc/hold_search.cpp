@@ -124,11 +124,9 @@ public:
         bool usedCases = false;
         std::unordered_map<Bit, std::optional<bool>> selects;
         for (Bit bit : query_.payload) {
-            if (!isRegister(bit))
+            if (!isRegister(bit) || !canTrack(bit))
                 return {};
             const auto& clock = model_.clocking(bit);
-            if (clock.problem)
-                return {};
             for (Bit ctrl : clock.controls) {
                 if (ctrl == BitGraph::False)
                     continue;
@@ -213,6 +211,10 @@ public:
     // data-dependent asynchronous load look constant. Check both in the
     // original graph. Node numbers never cross the two graphs.
     bool originalLoad(Bit bit, const HoldQuery::DeclaredReset* declaration, bool value) {
+        // A delayed initial assignment can overwrite the reset value
+        // between clock edges, even if every D input preserves it.
+        if (model_.startsLate(bit))
+            return false;
         if (!query_.original_model)
             return true;
         const auto& leaf = g_.leafOf(bit);
@@ -389,7 +391,7 @@ public:
             if (!tried.insert(bit).second || !isRegister(bit) || case_nodes_.contains(bit >> 1))
                 return false;
             const auto& clock = model_.clocking(bit);
-            if (!canTrack(bit) || clock.controls.size() != 1)
+            if (clock.problem || clock.controls.size() != 1)
                 return false;
             const Bit ctrl = clock.controls.front();
             const auto* r = declaredReset(ctrl);

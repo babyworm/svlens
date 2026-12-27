@@ -52,6 +52,7 @@ def extract(top):
     outputs = {
         "capture": bits(R + "u_cpu_info.dump_capture_i"),
         "cpu_we": bits(R + "u_reg.cpu_info_ctrl_en_we"),
+        "hint_we": bits(P + "u_reg.control_low_power_hint_we"),
         "start": bits(W + "start_capture"),
         "fall": bits(W + "fall_through_i"),
         "entry": bits(F + "low_power_entry_i"),
@@ -120,6 +121,9 @@ def run(out, net=None):
     out.mkdir(parents=True, exist_ok=True)
     traffic = dict(witnesses("cpu.csv", "-set rst_reg_we 1 -set dump_event 1 -set en 0",
                              ("rst_reg_addr", "rst_reg_wdata", "unlocked", "rst_reg_error")))
+    traffic.update(witnesses("wake.csv", "-set pwr_reg_we 1 -set hint 0 -set record 0 -set info 0",
+                             ("pwr_reg_addr", "pwr_reg_wdata", "cfg", "pwr_reg_error",
+                              "previous", "low_power", "record_dis_i")))
     controls = ("enable", "capture", "hint_write", "cpu0", "cpu1", "reentry", *traffic)
     for name in ("banks.csv", *(f"{label}.json" for label in controls)):
         (out / name).unlink(missing_ok=True)

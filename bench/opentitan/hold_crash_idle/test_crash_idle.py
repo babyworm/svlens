@@ -21,6 +21,18 @@ def sample(path):
 
 
 class ReceiverTest(unittest.TestCase):
+    def check_traffic(self, out, filename, count, **fixed):
+        with (crash_idle.HERE / filename).open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), count)
+        self.assertEqual(len({row["case"] for row in rows}), count)
+        for row in rows:
+            name = row.pop("case")
+            with self.subTest(case=name):
+                values = sample(out / f"{name}.json")
+                expected = {**fixed, **{k: int(v) for k, v in row.items()}}
+                self.assertEqual({k: values[k] for k in expected}, expected)
+
     @unittest.skipUnless(
         crash_idle.FILELIST.exists() and shutil.which("yosys"), "requires Earlgrey and Yosys/Slang"
     )
@@ -31,15 +43,9 @@ class ReceiverTest(unittest.TestCase):
             self.assertEqual(
                 (out / "banks.csv").read_text(), (crash_idle.HERE / "expected.csv").read_text()
             )
-            self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 4)
-            with (crash_idle.HERE / "cpu.csv").open(newline="") as stream:
-                for row in csv.DictReader(stream):
-                    name = row.pop("case")
-                    with self.subTest(case=name):
-                        values = sample(out / f"{name}.json")
-                        self.assertEqual([values[k] for k in row], [int(v) for v in row.values()])
-                        self.assertEqual((values["rst_reg_we"], values["dump_event"]), (1, 1))
-                        self.assertEqual((values["en"], values["capture"], values["changed"]), (0, 0, 0))
+            self.check_traffic(out, "cpu.csv", 5, rst_reg_we=1, dump_event=1, en=0, capture=0, changed=0)
+            self.check_traffic(out, "wake.csv", 6, pwr_reg_we=1, hint=0, record=0, info=0, info_d=0, entry=0)
+            self.assertEqual((out / "prove.log").read_text().count("no model found: SUCCESS!"), 5)
             self.assertEqual(sample(out / "enable.json")["en_d"], 1)
             self.assertEqual(sample(out / "capture.json")["slots_d"], (1 << 128) - 1)
             self.assertEqual(sample(out / "hint_write.json")["hint_d"], 1)

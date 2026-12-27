@@ -50,18 +50,41 @@ capturing all 128 ones.
 ## Wake recording
 
 The two Ibex paths from fetch enable and the synchronized enable enter via
-the CPU sleep input to the power manager. After `u_pwrmgr_aon.rst_ni` with
-`u_pwrmgr_aon.u_reg.reg_we=0` from release, CONTROL.LOW_POWER_HINT remains
-zero. SAT also checks the decoded `u_pwrmgr_aon.low_power_hint` and the
-low-power entry input are zero. Consequently the fall-through input is true
-exactly in FastPwrStateFallThrough, independent of CPU sleep. Other wake
-sources remain free.
+the CPU sleep input to the power manager. This local SGDC candidate allows
+writes to other registers from reset release.
 
-A separate stronger contract requires no new rising edge of low power after
-reset, i.e. `u_pwrmgr_aon.i_wake_info.start_capture=0` on every edge. Under
-this condition record_en and all seven info bits stay zero even with arbitrary
-W1C traffic. Both low_power_q and its delayed sample reset to 1. Observing
-low power at 0 later cannot by itself establish the history.
+```text
+reset -name u_pwrmgr_aon.rst_ni -value 0 -async
+set_case_analysis -name u_pwrmgr_aon.u_reg.control_low_power_hint_we -value 0
+```
+
+For any edge starting with CONTROL.LOW_POWER_HINT zero, SAT proves
+
+```
+hint_we = reg_we && !reg_error && reg_addr == 0x10
+next_hint = hint_we && ctrl_cfg_regwen_qs && reg_wdata[0]
+```
+
+Only the second expression needs to stay false. Even a CONTROL write
+that sets bit 4 and clears bit 0 is compatible. With hint zero the decoded
+`u_pwrmgr_aon.low_power_hint` and the low-power entry input are zero.
+The fall-through input is then true exactly in FastPwrStateFallThrough,
+independent of CPU sleep. Other wake sources remain free.
+
+Keeping all seven info bits zero requires a separate argument. Starting
+with record_en and info zero, SAT proves info stays zero for any W1C
+traffic and the next record_en is
+`low_power_q && !start_capture_q1 && !record_dis_i`. The delayed sample
+always takes low_power_q. Suppressing recording only on rising edges is
+therefore sufficient, even if power repeatedly changes. Both low_power_q
+and its delayed sample reset to 1. A later low level alone says nothing
+about previous rising edges.
+
+The [six cases](wake.csv) exercise writes and re-entry at the local cut.
+The `wake_clock` and `wake_arm` inputs differ only in the specified
+recording disable bit. Only the latter arms recording. The two decoded
+write candidates in this document apply to the named cones. Other paths
+using the same CSR buses need separate checks.
 
 The four wake controls cover a write to offset 0x10, re-entry arming recording,
 and two FallThrough edges with a previously enabled hint and recording. Holding

@@ -11,7 +11,7 @@ module miter(
     output capture, start, fall, entry, sw_hint, en_d, hint_d, record_d, previous_d,
     output [127:0] slots_d,
     output [6:0] info_d,
-    output changed, fall_error, cpu_we, cpu_error
+    output changed, fall_error, cpu_we, cpu_error, hint_we, hint_error, record_error
 );
     bank dut(.*);
     assign changed = slots != slots_d;
@@ -19,6 +19,12 @@ module miter(
     wire cpu_write = rst_reg_we && !rst_reg_error && rst_reg_addr == 6'h18;
     assign cpu_error = (cpu_we != cpu_write) ||
                        (en_d != (cpu_write && unlocked && rst_reg_wdata[0]));
+    wire hint_write = pwr_reg_we && !pwr_reg_error && pwr_reg_addr == 6'h10;
+    assign hint_error = (hint_we != hint_write) ||
+                        (hint_d != (hint_write && cfg && pwr_reg_wdata[0]));
+    wire rising = low_power && !previous;
+    assign record_error = (previous_d != low_power) || (start != rising) ||
+                          (record_d != (rising && !record_dis_i));
     // FastPwrStateFallThrough from pwrmgr_pkg.sv in the pinned file list.
     assign fall_error = fall != (fsm == 5'd10);
 endmodule

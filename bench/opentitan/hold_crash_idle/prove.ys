@@ -8,8 +8,9 @@ check -assert
 # Each obligation uses current FF values at an edge with reset inactive.
 sat -set-def-inputs -set en 0 -prove cpu_error 0 -prove capture 0 -prove changed 0 -verify
 sat -set-def-inputs -set cpu_we 0 -set en 0 -prove en_d 0 -verify
-sat -set-def-inputs -set pwr_reg_we 0 -set hint 0 -prove hint_d 0 -prove sw_hint 0 -prove entry 0 -prove fall_error 0 -verify
-sat -set-def-inputs -set start 0 -set record 0 -set info 0 -prove record_d 0 -prove info_d 0 -verify
+sat -set-def-inputs -set hint 0 -prove hint_error 0 -prove sw_hint 0 -prove entry 0 -prove fall_error 0 -verify
+sat -set-def-inputs -set hint_we 0 -set hint 0 -prove hint_d 0 -verify
+sat -set-def-inputs -set record 0 -set info 0 -prove record_error 0 -prove info_d 0 -verify
 
 # A legal write arms CPU recording. The following event captures all lanes.
 sat -set-def-inputs -set en 0 -set unlocked 1 -set rst_reg_we 1 -set rst_reg_addr 24 -set rst_reg_wdata 1 -set rst_reg_error 0 -set dump_event 0 -set slots 0 -prove en_d 0 -falsify -show-inputs -show-outputs -dump_json enable.json

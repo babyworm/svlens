@@ -1043,8 +1043,9 @@ public:
 private:
     HoldResult run() {
         HoldResult out;
+        bool controlCut = false;
         try {
-            const Transfer transfer = connected();
+            const Transfer transfer = connected(&controlCut);
             if (query_.classify_direct && directCopy(transfer)) {
                 out.direct_copy = true;
                 // A clock gate is a load enable, even on a plain D input.
@@ -1127,6 +1128,11 @@ private:
             out.check.assumptions = assumptions();
         } catch (const GiveUp& e) {
             out.check = {.reason = e.reason};
+            if (controlCut) {
+                out.check.async_control_cut = true;
+                out.check.reason += " With other FF outputs fixed, every data route passes through that control "
+                                    "and the clock is independent. Check asynchronous changes and reset timing.";
+            }
             if (e.requested)
                 out.check.step_limit = std::make_shared<HoldCheck::StepLimit>(
                     phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size());
@@ -2755,8 +2761,32 @@ private:
         inputs_.steps = before - effort_.left;
     }
 
+    // Cut one compound control at its output. A separate route into a load
+    // value or any clock gate invalidates the cut. A control can still
+    // change several registers between edges, so the hold stays open.
+    bool asyncControlCut(const Transfer& transfer, Bit control) {
+        if (transfer.payload.size() != query_.payload.size() || transfer.capture.size() != query_.capture.size() ||
+            BitGraph::isLeaf(g_.node(control)))
+            return false;
+        const auto& from = sourcesOf(control);
+        if (std::ranges::none_of(transfer.payload, [&](Bit x) { return from.registers.contains(x); }))
+            return false;
+        const auto& c = model_.clocking(transfer.capture.front());
+        if (c.problem || c.controls.size() != 1 || c.controls.front() != control || clockMayRead(c.edge, true) ||
+            clockMayRead(c.gate, true) ||
+            std::ranges::any_of(c.latches, [&](const auto& gate) { return clockMayRead(gate.second, true); }))
+            return false;
+        const std::unordered_set<Bit> payload(transfer.payload.begin(), transfer.payload.end());
+        slang::flat_hash_map<Bit, bool> known;
+        known.emplace(control & ~Bit(1), false);
+        for (Bit bit : transfer.capture)
+            if (model_.clocking(bit).block != c.block || guardReads(model_.ungated(bit), payload, known, true))
+                return false;
+        return true;
+    }
+
     // The registers of the query, and of the payload the bits that the capture can depend on.
-    Transfer connected() {
+    Transfer connected(bool* controlCut = nullptr) {
         Transfer out;
         std::vector<Bit> opaque;
         std::unordered_set<Bit> read;
@@ -2770,8 +2800,16 @@ private:
         for (const Bit bit : out.capture)
             for (const Bit control : model_.clocking(bit).controls)
                 for (const Bit x : leavesOf(control))
-                    if (mayRead(x, out.payload))
+                    if (mayRead(x, out.payload)) {
+                        if (controlCut) {
+                            try {
+                                *controlCut = asyncControlCut(out, control);
+                            } catch (const GiveUp&) {
+                                // Preserve the original asynchronous-control diagnostic.
+                            }
+                        }
                         throw GiveUp{nameOf(x) + " reaches an asynchronous control of " + nameOf(bit) + "."};
+                    }
         foldInputs(out.capture);
         for (const auto& group : inputs_.groups)
             for (const Bit x : group.leaves)
@@ -2942,10 +2980,14 @@ private:
     // Keep one dependency bit per visited signal for this sender.
     // Only a complete walk can establish independence for every branch.
     // A hit establishes possible dependence for the root alone.
-    bool guardReads(Bit root, const std::unordered_set<Bit>& payload, slang::flat_hash_map<Bit, bool>& known) {
+    bool guardReads(Bit root, const std::unordered_set<Bit>& payload, slang::flat_hash_map<Bit, bool>& known,
+                    bool followLatches = false) {
         // All bits of a word can share one read list, including nested words.
         const auto representative = [&](Bit x) {
             x &= ~Bit(1);
+            // Latches have individual drivers even when their read lists are null.
+            if (followLatches)
+                return x;
             return isOpaque(x) ? alike_.try_emplace(model_.reads(x), x).first->second & ~Bit(1) : x;
         };
         root = representative(root);
@@ -2972,6 +3014,9 @@ private:
                     break;
             } else if (n.kind == BitGraph::Kind::Opaque) {
                 const auto* reads = model_.reads(x);
+                const auto latch = !reads && followLatches ? model_.latchSources(x) : std::nullopt;
+                if (latch)
+                    reads = &*latch;
                 if (!reads)
                     break;
                 effort_.spend(reads->size());
@@ -3509,7 +3554,7 @@ private:
     // Whether `query_.payload` can move `root` asynchronously, directly or
     // through latches and intermediate registers' clocks, asynchronous
     // controls, or asynchronous load values. Synchronous D inputs are skipped.
-    bool clockMayRead(Bit root) {
+    bool clockMayRead(Bit root, bool fixedState = false) {
         const std::unordered_set<Bit> payload(query_.payload.begin(), query_.payload.end());
         std::unordered_set<Bit> seen;
         Word todo{root};
@@ -3527,6 +3572,10 @@ private:
                 if (!seen.insert(x).second)
                     continue;
                 if (isRegister(x)) {
+                    // Only the one-edge cut holds pre-edge FF outputs fixed.
+                    // Transparent latches still expose their data and enable.
+                    if (fixedState)
+                        continue;
                     if (!canTrack(x))
                         return true;
                     const auto& c = model_.clocking(x);

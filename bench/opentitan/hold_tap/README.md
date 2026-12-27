@@ -15,6 +15,12 @@ python3 -B bench/opentitan/hold_tap/tap.py > tap-reference.json
 python3 -B bench/opentitan/hold_tap/tap.py --full > tap-full.json
 ```
 
+To check the svlens result, append `--report path/to/cdc_report.json`
+to the last command. Use the [declarations-only baseline](../cdc_audit/top-earlgrey-window.md).
+The extractor builds every reference before opening the report. Each pair
+must have one hold check with `async_control_cut`, an open hold and an
+unchanged violation. A missing or duplicate check fails the comparison.
+
 The default output covers the two TAP state registers. The full output
 covers 26 pairs, including both original entries. Each of the debug and
 lifecycle instances has five DMI and eight TAP registers, 166 bits in

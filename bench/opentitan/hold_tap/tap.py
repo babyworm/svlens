@@ -160,11 +160,28 @@ def check(module, full=False):
             }
 
 
+def compare(reference, rows):
+    matches = {(r["source"], r["dest"]): [] for r in reference}
+    for row in rows:
+        pair = row["source"], row["dest"]
+        if pair in matches and row.get("hold_check"):
+            matches[pair].append(row)
+    for pair, found in matches.items():
+        if len(found) != 1:
+            raise ValueError(f"{pair} has {len(found)} hold checks")
+        row, = found
+        check = row["hold_check"]
+        if (row["category"] != "VIOLATION" or check.get("status") != "unproven"
+                or check.get("async_control_cut") is not True):
+            raise ValueError(f"Missing control-path diagnostic or changed warning for {pair}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filelist", type=Path, default=ROOT.parent / "filelists/top_earlgrey.f")
     parser.add_argument("--yosys", default="yosys")
     parser.add_argument("--full", action="store_true", help="check all 26 DMI and TAP registers")
+    parser.add_argument("--report", type=Path, help="check an Earlgrey declarations-only CDC report")
     args = parser.parse_args()
     files = args.filelist.read_text().splitlines()
     for line in (ROOT / "sources.sha256").read_text().splitlines():
@@ -181,6 +198,8 @@ def main():
         )
         subprocess.run([args.yosys, "-m", "slang", "-Q", "-T", "-q", "-p", commands], check=True, cwd=work)
         rows = list(check(json.loads((work / "net.json").read_bytes())["modules"]["top_earlgrey"], full=args.full))
+    if args.report:
+        compare(rows, json.loads(args.report.read_bytes())["crossings"])
     print(json.dumps(rows, indent=2))
 
 

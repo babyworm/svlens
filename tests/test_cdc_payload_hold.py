@@ -2478,6 +2478,62 @@ endmodule
                 self.assertNotEqual(states["transfer.second"], "proven")
                 self.assertEqual(states["transfer.first"] == "proven", reset)
 
+    def test_async_control_cut_follows_latched_data(self):
+        design = """
+module transfer(input logic a, b, d, por_n, free_data, sel, output logic sample);
+    logic q, latched;
+    always_ff @(posedge a) q <= d;
+    wire local_n = sel ? por_n : q;
+    always_latch if (sel) latched <= DIN;
+    always_ff @(posedge b or negedge local_n)
+        if (!local_n) sample <= 0;
+        else sample <= latched;
+endmodule
+"""
+        for src, cut in (("free_data", True), ("q", False)):
+            with self.subTest(src=src), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("DIN", src))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = [r for r in rows if r["source"] == "transfer.q" and r["dest"] == "transfer.sample"]
+                self.assertEqual(row["hold_check"]["status"], "unproven")
+                self.assertEqual(row["hold_check"].get("async_control_cut", False), cut)
+
+    def test_async_control_cut_requires_every_lane_and_an_independent_clock(self):
+        design = """
+module transfer(input logic a, b, d, por_n, free_data, sel, output logic [1:0] sample);
+    logic q;
+    always_ff @(posedge a) q <= d;
+    wire local_n = sel ? por_n : q;
+    logic gate;
+    always_latch if (!b) gate <= ENABLE;
+    wire clk = CLOCK;
+    always_ff @(posedge clk or negedge local_n)
+        if (!local_n) sample <= RESET;
+        else sample <= DATA;
+endmodule
+"""
+        # The async load, data and clock each get a separate bypass control.
+        for clock, enable, reset, data, expected in (
+            ("b", "free_data", "'0", "{free_data, !free_data}", True),
+            ("b", "free_data", "'1", "{free_data, !free_data}", True),
+            ("b", "free_data", "'0", "{free_data, q}", False),
+            ("b", "free_data", "{q, 1'b0}", "{free_data, !free_data}", False),
+            ("sel ? (b & gate) : a", "free_data", "'0", "{free_data, !free_data}", True),
+            ("sel ? (b & gate) : a", "q", "'0", "{free_data, !free_data}", False),
+            ("b & q", "free_data", "'0", "{free_data, !free_data}", False),
+        ):
+            with self.subTest(clock=clock, enable=enable, reset=reset, data=data), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                rtl = design.replace("CLOCK", clock).replace("RESET", reset).replace("DATA", data)
+                path.write_text(rtl.replace("ENABLE", enable))
+                _, rows = self.crossings("transfer", rtl=[path])
+                row, = [r for r in rows if r["source"] == "transfer.q" and r["dest"] == "transfer.sample"]
+                self.assertEqual(row["category"], "VIOLATION", row)
+                check = row["hold_check"]
+                self.assertEqual(check["status"], "unproven", row)
+                self.assertEqual(check.get("async_control_cut", False), expected, row)
+
     def test_masked_data_keeps_asynchronous_control_paths(self):
         design = """
 module transfer(input logic a, b, d, req, next_phase, pin, arst_n,

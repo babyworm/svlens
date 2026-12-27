@@ -568,6 +568,7 @@ struct HoldCheck {
     };
     std::shared_ptr<const FanoutCheck> fanout_check;
     std::vector<std::string> invariant_bits; // sender subset when other lanes may change
+    bool async_control_cut = false;          // no independent D or clock route at fixed FF outputs
     bool mode_masked = false;        // an independent SGDC selection blocks the sender's data
     bool receiver_invariant = false; // every destination bit retains its reset value despite a live source
     bool reset_masked = false;       // reset-stable guards block every data path

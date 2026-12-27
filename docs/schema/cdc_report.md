@@ -606,6 +606,14 @@ has the path of that port: `top.bus.tx.valid`.
   at every edge of its clock or has a path that names several flops. A search
   that stops before it can tell such a load leaves the key as `unproven`. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
+  * `async_control_cut: true` -- the sender reaches a compound asynchronous
+    control. With all other FF outputs fixed, cutting that control removes
+    every route from the sender into the receiver update logic. The sender
+    has no independent clock or gate route in this one-edge model. This
+    includes asynchronous load data in the update check. Between edges,
+    the control can change other FFs, including clock selectors. The hold
+    stays `unproven` and the structural warning remains. Analyze reset
+    assertion, release and sampling timing separately.
   * `reason` -- how the payload can change, that it cannot or does not reach
     the destination, or what stopped the search. It names a payload by its
     variable, with the indices that all of the checked bits share

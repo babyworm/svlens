@@ -1,6 +1,7 @@
 import unittest
+from typing import TYPE_CHECKING
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from . import tap
 else:
     import tap
@@ -15,6 +16,17 @@ class ConeTest(unittest.TestCase):
             5: ({"type": "$buf", "connections": {"A": [2, 4], "Y": [6, 5]}}, 1),
             7: ({"type": "$mux", "connections": {"A": [3], "B": [5], "S": [4], "Y": [7]}}, 0),
         }
+
+    def test_reference_requires_one_open_control_warning(self):
+        ref = [{"source": "rst", "dest": "tap"}]
+        hold = {"status": "unproven", "async_control_cut": True}
+        row = dict(ref[0], category="VIOLATION", hold_check=hold)
+        tap.compare(ref, [row])
+        for rows in ([], [row, row], [dict(row, category="INFO")], [dict(row, dest="other")],
+                     [dict(row, hold_check={"status": "unproven"})],
+                     [dict(row, hold_check=dict(hold, status="proven"))]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                tap.compare(ref, rows)
 
     def test_state_is_free_and_reset_is_outside_d(self):
         bits = tap.support(self.drivers, {2, 4}, [7])

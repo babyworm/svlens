@@ -24,6 +24,19 @@ class OtpIdleTest(unittest.TestCase):
             out = Path(tmp)
             otp_idle.generate(out)
             self.assertEqual((out / "otp_idle.csv").read_text(), (otp_idle.HERE / "expected.csv").read_text())
+            self.assertEqual((out / "masks.csv").read_bytes(), (otp_idle.HERE / "masks.csv").read_bytes())
+            with (out / "masks.csv").open() as f:
+                mask, = csv.DictReader(f)
+            self.assertEqual(mask["minimum_pattern"], "-------0----")
+            self.assertEqual(mask["rst_ni"], "1")
+            changes = {int(code, 2) for code in mask["changing_codes"].split()}
+            self.assertEqual(changes, {217, 945, 2290, 2588})
+            idle = int(mask["reference"], 2)
+            self.assertEqual([i for i in range(12) if all((idle ^ c) & (1 << i) for c in changes)], [4])
+            # These tempting single-bit substitutes each leave one bank unprotected.
+            lock, write = witness(out / "lock.json"), witness(out / "write.json")
+            self.assertEqual((lock["state_raw_q"] >> 9 & 1, lock["gate_changed"]), (0, 1))
+            self.assertEqual((write["state_raw_q"] >> 6 & 1, write["data_changed"]), (0, 1))
             with (out / "otp_idle.csv").open() as f:
                 rows = list(csv.DictReader(f))
             proven = {r["signal"]: int(r["width"]) for r in rows if r["result"] == "proven"}

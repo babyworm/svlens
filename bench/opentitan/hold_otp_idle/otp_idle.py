@@ -10,6 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(HERE.parents[2]))
+from bench.opentitan.hold_boot_done.boot import minimum_masks, projected_codes
 from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
 
 SCOPE = "u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf."
@@ -89,12 +90,33 @@ def extract(top):
     return module(cells, inputs, outputs)
 
 
+def prove_masks(out, setup):
+    sat = "sat -set-def-inputs -set rst_ni 1"
+    query = sat + " -set update 1 -show state_raw_q -all -max 32"
+    yosys(out, "project", "\n".join([*setup, query]) + "\n")
+    changing = projected_codes((out / "project.log").read_text(), "state_raw_q", 12)
+    idle = STATE["IdleSt"]
+    proofs, rows = [], []
+    for mask in minimum_masks(idle, changing):
+        pattern = "".join(bit if used == "1" else "-" for bit, used in zip(idle, mask))
+        pins = " ".join(f"-set state_raw_q[{i}] {v}" for i, v in enumerate(reversed(pattern)) if v != "-")
+        proofs.append(f"{sat} {pins} -prove update 0 -verify")
+        rows.append([TOP + "." + SCOPE + "state_raw_q", 1, idle, " ".join(sorted(changing)), pattern])
+    yosys(out, "masks", "\n".join([*setup, *proofs]) + "\n")
+    with (out / "masks.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["state", "rst_ni", "reference", "changing_codes", "minimum_pattern"])
+        writer.writerows(rows)
+
+
 def prove(out, dut):
     (out / "dut.json").write_text(json.dumps({"modules": {"otp_dut": dut}}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
     width = len(dut["ports"]["free_bits"]["bits"])
     commands = ["read_json dut.json", f"read_verilog -sv -D FREE_BITS={width} miter.sv",
                 "hierarchy -check -top miter", "flatten", "setundef -anyseq", "opt -full", "check -assert"]
+
+    prove_masks(out, commands)
 
     def sat(state, rst):
         return f"sat -set-def-inputs -set rst_ni {rst} -set state_raw_q 12'b{STATE[state]}"
@@ -137,6 +159,7 @@ def prove(out, dut):
 def generate(out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "otp_idle.csv").unlink(missing_ok=True)
+    (out / "masks.csv").unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
     for line in (HERE / "sources.sha256").read_text().splitlines():
         digest, suffix = line.split()

@@ -8,7 +8,7 @@ module miter (
     output logic [11:0] state_d,
     output logic [7:0] gate_next,
     output logic [1919:0] data_next,
-    output logic gate_changed, data_changed, buffer_reg_en, state_changed
+    output logic gate_changed, data_changed, buffer_reg_en, state_changed, update
 );
     wire [7:0] gate_d, gate_reset;
     wire [1919:0] data_d, data_reset;
@@ -21,5 +21,6 @@ module miter (
     assign gate_changed = gate_q != gate_next;
     assign data_next = rst_ni ? data_d : data_reset;
     assign data_changed = data_q != data_next;
+    assign update = gate_changed || data_changed || buffer_reg_en;
     assign state_changed = state_raw_q != state_d;
 endmodule

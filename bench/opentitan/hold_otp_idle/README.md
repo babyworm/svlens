@@ -16,10 +16,29 @@ and four existence checks. State encodings are 12-bit binary strings.
 | IdleSt | 1 | The FSM can enter CnstyReadSt while both banks hold |
 
 The last witness rules out treating IdleSt as an invariant. A longer hold
-requires IdleSt at each relevant source edge and reset inactive throughout
-the interval. The checks leave the other state bits and local input pins
-free. They do not establish reachability from power-up, physical timing
+can be checked with a weaker condition at each relevant source edge,
+with reset inactive throughout the interval. The checks leave the other
+state bits and local input pins free. They do not establish reachability from power-up, physical timing
 or stability during reset transitions.
+
+## Smallest common condition for one edge
+
+With reset inactive, `state_raw_q[4]=0` suffices to hold all 1,928 bits
+and keep the write enable low. The [mask](masks.csv) lists the fixed
+IdleSt bit, MSB first. Dashes leave bits free. This does not imply IdleSt.
+
+The script projects every possible gate change, data change or enabled
+write onto the full 12-bit state. It includes unused encodings and rejects
+partial enumerations. Of the subsets of IdleSt bits, only bit 4 by itself
+excludes all four possible update codes. A separate SAT proof checks this
+one-bit condition. The existing controls prevent weaker interpretations.
+
+* In `lock.json`, bit 9 is low while the gate changes.
+* In `write.json`, bit 6 is low while data changes.
+* In `reset.json`, bit 4 is low while reset changes both banks.
+
+Run `yosys -s project.ys` and `yosys -s masks.ys` in the output directory
+to replay the enumeration and sufficiency proof.
 
 ## Reproduction
 

@@ -1,0 +1,2 @@
+state,rst_ni,reference,changing_codes,minimum_pattern
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q,1,100110101000,000011011001 001110110001 100011110010 101000011100,-------0----

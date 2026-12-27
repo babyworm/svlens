@@ -59,9 +59,11 @@ The data-hold check remembers every change since the last B edge, including
 pulses that return to the old value. Delivery checks that each consumption
 has an outstanding offer, that the offer was never overwritten, and that
 B captured the accepted bit. Eventual delivery is outside the proof.
-Each check also requires at least one trace that captures 1 after reset.
-The cover may use any one initial phase. It does not establish traffic at
-every phase. The `reached` values in `sweep.csv` record this same cover.
+Each check requires a traffic witness after reset. A accepts 1, B consumes
+an outstanding offer with that value, and the next step observes 1 in B's
+register. A capture without an offer cannot satisfy this cover. The witness
+may use any one initial phase. It does not establish traffic at every phase.
+The `reached` values in `sweep.csv` require this cover in both runs.
 
 A violation means that at least one trace fails. The two columns may have
 different witnesses. At 10/2 ns with `Early=1` and `ready` high, the data-hold
@@ -99,9 +101,26 @@ Expect exit code 1. For the data_a to data_b crossing the free-clock
 periods and `hold_check.periodic.status` is `proven`. Changing B to 2 ns
 also excludes SDDSD. With ready free, SDDDDDSD gives a violation.
 
+## Clock sweep
+
 [sweep.csv](sweep.csv) covers 13 B periods with and without backpressure.
-Run `DATA_HOLD_SWEEP=1 python3 -B -m unittest test_sweep` to regenerate
-the proofs and compare all 26 labels. These are variants of one design.
+For each row two independent PDR runs produce `data_hold` and `delivery`.
+The 26 rows are variants of one design with `Early=1` and A at 10 ns.
+Delivery can fail if B consumes before publication. Its earliest possible
+consume edge is two B periods plus a positive phase offset after acceptance.
+With B at 5 ns this is strictly after publication.
+
+| Data-hold | Delivery | Cases |
+| --- | --- | ---: |
+| proven | proven | 6 |
+| proven | violated | 3 |
+| violated | proven | 10 |
+| violated | violated | 7 |
+
+The three stale reads with proven data-hold occur at B periods of 2, 3
+and 3.2 ns with `ready` high. The received value can be stable and old.
+Run `DATA_HOLD_SWEEP=1 python3 -B -m unittest test_sweep` to repeat all 52
+proofs and check their traffic witnesses.
 
 ## Score data-hold against the fixed-period reference
 

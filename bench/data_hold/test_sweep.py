@@ -19,6 +19,16 @@ def labels():
 
 
 class SweepTest(unittest.TestCase):
+    def test_hold_and_delivery_can_disagree(self):
+        rows = labels()
+        self.assertEqual([int(r["period_b_ps"]) for r in rows
+                          if r["data_hold"] == "proven" and r.get("delivery") == "violated"],
+                         [2000, 3000, 3200])
+        # At the 2B=A boundary the earliest possible take is strictly after publication.
+        for row in rows:
+            if row["period_b_ps"] == "5000":
+                self.assertEqual((row["data_hold"], row["delivery"]), ("violated", "proven"))
+
     def test_timing_window(self):
         expected = [(pb, ready) for pb in (2000, 3000, 3200, 3500, 4000, 5000, 6000,
                                           7000, 8000, 9000, 10000, 11000, 13000)

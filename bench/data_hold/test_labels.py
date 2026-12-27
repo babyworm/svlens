@@ -55,8 +55,10 @@ class LabelTest(unittest.TestCase):
 
     def test_sweep(self):
         periods = (2000, 3000, 3200, 3500, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 13000)
-        expected = [(*clock_case(1, pb, ready), "reached") for pb in periods for ready in ("free", "high")]
-        self.check_rows("sweep.csv", "early period_a_ps period_b_ps ready rotations data_hold cover", expected)
+        # B can consume after two complete B periods and a positive phase offset.
+        expected = [(*clock_case(1, pb, ready), "reached", verdict(2 * pb < PA))
+                    for pb in periods for ready in ("free", "high")]
+        self.check_rows("sweep.csv", "early period_a_ps period_b_ps ready rotations data_hold cover delivery", expected)
 
 
 if __name__ == "__main__":

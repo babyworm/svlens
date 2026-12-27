@@ -26,18 +26,21 @@ module monitor(input wire clk, send, ready, d);
     );
 
     reg outstanding = 0, expected = 0, captured = 0;
+    reg took_offer = 0;
     reg dirty = 0, previous = 0;
     always @(posedge clk) if (active) begin
         // Detect every change, including a pulse that returns to its old value.
         previous <= tx;
         dirty <= !b && (dirty || tx != previous);
         captured <= b && take;
+        took_offer <= b && take && outstanding;
         if (a && accept) begin
             outstanding <= 1;
             expected <= d;
         end
         if (b && take) outstanding <= 0;
-        cover(captured && rx);
+        // A spurious consume or a stale 1 alone is not a traffic witness.
+        cover(took_offer && expected && rx);
 `ifdef DELIVERY
         if (a && accept) assert(!outstanding);
         if (b && take) assert(outstanding);

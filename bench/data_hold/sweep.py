@@ -3,8 +3,9 @@
     python3 -B sweep.py | diff -u sweep.csv -
     DATA_HOLD_SWEEP=1 python3 -B -m unittest test_sweep -v
 
-PDR checks data-hold only. The separate 36-step cover requires a capture of 1.
-No simultaneous edges, jitter or delivery guarantee are included.
+PDR checks data-hold and delivery independently. Both proof runs require
+a cover witness for an accepted and consumed 1 within 36 steps.
+No simultaneous edges, jitter or eventual delivery guarantee are included.
 """
 
 import csv
@@ -25,11 +26,12 @@ def run(out):
     for pb in periods:
         word = formal.schedule(10000, pb)
         for ready in ("free", "high"):
-            status = formal.prove(out / f"{pb}_{ready}", "data_hold", word, "1", ready)
-            # formal.prove rejects any missing cover witness before returning.
+            hold = formal.prove(out / f"{pb}_{ready}", "data_hold", word, "1", ready)
+            delivery = formal.prove(out / f"{pb}_{ready}_delivery", "delivery", word, "1", ready)
+            # Both proofs reject a missing traffic witness before returning.
             rows.append({"early": "1", "period_a_ps": "10000", "period_b_ps": str(pb),
-                         "ready": ready, "rotations": str(len(word)), "data_hold": status,
-                         "cover": "reached"})
+                         "ready": ready, "rotations": str(len(word)), "data_hold": hold,
+                         "cover": "reached", "delivery": delivery})
     return rows
 
 

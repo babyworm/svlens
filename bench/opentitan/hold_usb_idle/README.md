@@ -28,6 +28,34 @@ receiver history. The packet ends and the named register changes. The
 These are one-edge counterexamples to weaker assumptions. They establish
 neither full-chip reachability nor a silicon timing failure.
 
+## USB reset events across two clocks
+
+A separate proof covers `u_usbdev.event_link_reset_q`. Its output reaches
+24 register pairs for the 12 endpoint ready and pending bits. Assert
+both `rst_usb_48mhz_ni` and `rst_ni` low together before the interval,
+then keep the USB receive pin `usbdev_impl.usb_dp_i` high from release
+onward. The USB reset detector cannot see SE0 with D+ high. The other
+receive pins and all remaining registers are free.
+
+The extracted `event_dut` exposes the seven state bits in this order.
+
+| Bit | Register | Clock |
+| --- | --- | --- |
+| 0 | SE0 filter value | USB |
+| 2:1 | Link reset detector state | USB |
+| 3, 4, 5 | System synchronizer stages 1, 2 and delayed sample, each at lane 3 | System |
+| 6 | `event_link_reset_q` | USB |
+
+All seven asynchronous load bits are zero. From that state all seven D
+inputs stay zero, so the result holds for any order of the two clocks.
+Only the induction step assumes the all-zero state.
+
+The two controls show why both resets matter. With a previous event in
+system stage 2, `stale_system` can raise `event_link_reset_q` while the
+link detector is clear. With a pending USB reset, `stale_usb` can load
+system stage 1 while D+ is already high. These witnesses start from
+arbitrary state at the interval boundary.
+
 ## Replay
 
 Prepare the [Earlgrey filelist](../README.md) at OpenTitan
@@ -40,8 +68,8 @@ python3 -B -m unittest discover -s bench/opentitan/hold_usb_idle
 ```
 
 The [extractor](usb_idle.py) checks the [RTL hashes](sources.sha256),
-flattens Earlgrey, verifies the shared clock, reset and receiver boundary,
+flattens Earlgrey, verifies the clocks, resets and receiver boundary,
 and keeps the real D and asynchronous load values. The test uses no
 svlens report. The output contains `usb_idle.csv`, `dut.json`, the miter,
-four WaveJSON witnesses and a Yosys log. Run `yosys -s prove.ys` from
+six WaveJSON witnesses and a Yosys log. Run `yosys -s prove.ys` from
 that directory to repeat the checks.

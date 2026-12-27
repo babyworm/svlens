@@ -48,6 +48,28 @@ def extract(top):
     def net(name):
         return [stem(bit) for bit in nets[name]]
 
+    def ff(name, width, system=False):
+        q = net(name)
+        _, cell, lane = drivers[q[0]]
+        pins, params = cell["connections"], cell["parameters"]
+        clk, rst = ("clk_i", "rst_ni") if system else ("clk_usb_48mhz_i", "rst_usb_48mhz_ni")
+        require(cell["type"] == "$aldff" and lane == 0 and pins["Q"] == q
+                and len(q) == len(pins["D"]) == len(pins["AD"]) == width
+                and all(b in ("0", "1") for b in pins["AD"])
+                and int(params["CLK_POLARITY"], 2) == 1 and int(params["ALOAD_POLARITY"], 2) == 0
+                and [stem(b) for b in pins["CLK"]] == net(clk)
+                and [stem(b) for b in pins["ALOAD"]] == net(rst),
+                f"Unexpected USB register {name}")
+        return pins
+
+    def cut(inputs, outputs):
+        leaves = [bit for bits in inputs.values() for bit in bits]
+        require(len(set(leaves)) == len(leaves) and all(isinstance(b, int) for b in leaves), "Aliased inputs")
+        roots = [bit for bits in outputs.values() for bit in bits]
+        cells, free = cone(drivers, set(leaves), roots, None)
+        inputs["free_bits"] = sorted(free)
+        return module(cells, inputs, outputs)
+
     inputs, outputs = {}, {"pkt_end_o": net(RX + "pkt_end_o")}
     for pin in ("usb_dp_i", "usb_dn_i", "usb_d_i"):
         inputs[pin] = net("usbdev_impl." + pin)
@@ -62,32 +84,37 @@ def extract(top):
         **SENDERS,
     }
     for tag, (name, width) in banks.items():
-        q = net(name)
-        _, cell, lane = drivers[q[0]]
-        pins, params = cell["connections"], cell["parameters"]
-        require(cell["type"] == "$aldff" and lane == 0 and pins["Q"] == q
-                and len(q) == len(pins["D"]) == len(pins["AD"]) == width
-                and all(b in ("0", "1") for b in pins["AD"])
-                and int(params["CLK_POLARITY"], 2) == 1 and int(params["ALOAD_POLARITY"], 2) == 0
-                and [stem(b) for b in pins["CLK"]] == net("clk_usb_48mhz_i")
-                and [stem(b) for b in pins["ALOAD"]] == net("rst_usb_48mhz_ni"),
-                f"Unexpected USB register {name}")
-        inputs[tag + "_q"] = q
+        pins = ff(name, width)
+        inputs[tag + "_q"] = pins["Q"]
         outputs[tag + "_d"] = pins["D"]
         outputs[tag + "_ad"] = pins["AD"]
 
-    cut = [bit for bits in inputs.values() for bit in bits]
-    require(len(set(cut)) == len(cut) and all(isinstance(b, int) for b in cut), "Aliased inputs")
-    roots = [bit for bits in outputs.values() for bit in bits]
-    cells, free = cone(drivers, set(cut), roots, None)
-    inputs["free_bits"] = sorted(free)
-    return module(cells, inputs, outputs)
+    receiver = cut(inputs, outputs)
+
+    # The system synchronizer and its delay register carry five events.
+    # Only bit 3 is the USB reset event that crosses back to the USB clock.
+    link = "usbdev_impl.u_usbdev_linkstate."
+    event = {"link_reset": net("usbdev_impl.link_reset_o"), "pulse": net("event_link_reset")}
+    require(event["link_reset"] == [net("syncevent.d_i")[3]]
+            and event["pulse"] == [net("syncevent.q_o")[3]], "Unexpected USB reset event lane")
+    state = []
+    event["step"], event["reset_bits"] = [], []
+    for name, width in (
+        (link + "filter_se0.stored_value_q", 1), (link + "link_rst_state_q", 2),
+        ("syncevent.prim_flop_2sync.u_sync_1.q_o", 5), ("syncevent.prim_flop_2sync.u_sync_2.q_o", 5),
+        ("syncevent.d_sync_q", 5), ("event_link_reset_q", 1),
+    ):
+        system = name.startswith("syncevent.")
+        pins = ff(name, width, system)
+        for pin, bits in (("Q", state), ("D", event["step"]), ("AD", event["reset_bits"])):
+            bits.extend([pins[pin][3]] if system else pins[pin])
+    return {"usb_dut": receiver, "event_dut": cut({"state": state, "usb_dp_i": inputs["usb_dp_i"]}, event)}
 
 
-def prove(out, dut):
-    (out / "dut.json").write_text(json.dumps({"modules": {"usb_dut": dut}}))
+def prove(out, modules):
+    (out / "dut.json").write_text(json.dumps({"modules": modules}))
     (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
-    count = len(dut["ports"]["free_bits"]["bits"])
+    count = len(modules["usb_dut"]["ports"]["free_bits"]["bits"])
     commands = ["read_json dut.json", f"read_verilog -sv -D FREE_BITS={count} miter.sv",
                 "hierarchy -check -top miter", "flatten", "setundef -anyseq", "opt -full", "check -assert"]
     rows = []
@@ -110,10 +137,17 @@ def prove(out, dut):
         check("pending_" + tag, name, f"-set rst_ni 1 {J}", f"-set {tag}_hold 0", True)
     check("reset", "usbdev_impl", "-set rst_ni 0 -set pkt_end_o 0",
           "-set in_ep_hold 0 -set out_ep_hold 0 -set frame_hold 0", True)
+    commands.extend(["design -reset", "read_json dut.json", "prep -top event_dut", "check -assert"])
+    # Every D retains zero, so either clock can advance alone or both can tick.
+    event = "event_link_reset_q"
+    check("event_base", event, "", "-prove reset_bits 0")
+    check("event_step", event, "-set usb_dp_i 1 -set state 0", "-prove step 0 -prove link_reset 0 -prove pulse 0")
+    check("stale_system", event, "-set usb_dp_i 1 -set state 7'b0010000", "-set pulse 1", True)
+    check("stale_usb", event, "-set usb_dp_i 1 -set state 7'b0000100", "-set link_reset 1", True)
     yosys(out, "prove", "\n".join(commands) + "\n")
     log = (out / "prove.log").read_text()
-    require(log.count("SAT proof finished - no model found: SUCCESS!") == 5
-            and log.count("SAT solving finished - model found:") == 4, "Missing proof or negative control")
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 7
+            and log.count("SAT solving finished - model found:") == 6, "Missing proof or negative control")
     with (out / "usb_idle.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["case", "scope", "result", "witness"])
@@ -133,8 +167,8 @@ def generate(out):
         (work / "earlgrey.f").write_text(FILELIST.read_text())
         yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
               "flatten\nwrite_json -noscopeinfo net.json\n")
-        dut = extract(json.loads((work / "net.json").read_bytes())["modules"][TOP])
-    prove(out, dut)
+        modules = extract(json.loads((work / "net.json").read_bytes())["modules"][TOP])
+    prove(out, modules)
 
 
 if __name__ == "__main__":

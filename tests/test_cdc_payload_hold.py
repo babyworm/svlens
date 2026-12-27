@@ -1874,6 +1874,12 @@ endmodule
                 self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
                 self.assertEqual(row.get("hold_check", {}).get("reset_invariant", False), idle, row)
 
+                if not idle:
+                    self.assertEqual(row["hold_check"]["status"], "unproven")
+                    self.assertEqual(row["hold_check"]["copy_lanes"],
+                                     [{"source_select": "[1]", "dest_select": "", "guarded": False}])
+                    self.assertNotIn("direct_capture", row)
+
     def test_gated_copy_retries_after_a_step_limit(self):
         # Plain copies share the first budget but have no conditional capture.
         # The parity sender needs a larger search to replay the gated sample.

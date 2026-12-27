@@ -77,6 +77,7 @@ struct HoldResult {
     bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
     std::string caveat;        // Proven: why the capture can still be unsafe
     bool direct_copy = false;
+    bool word_probe = false;   // a single-bit reader triggered a word-level invariant check
     bool masked = false;       // incompatible conditions block every path at this edge
 };
 

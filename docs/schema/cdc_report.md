@@ -604,7 +604,10 @@ has the path of that port: `top.bus.tx.valid`.
   Also on an `Ac_cdc01` or `Ac_cdc05` VIOLATION, and on an `Ac_cdc04` CAUTION
   where another flop copies the capture, unless the destination loads the data
   at every edge of its clock or has a path that names several flops. A search
-  that stops before it can tell such a load leaves the key as `unproven`. Keys:
+  that stops before it can tell such a load leaves the key as `unproven`.
+  When an `Ac_cdc04` single-bit reader samples a wider word every edge and
+  an SGDC mode triggers a source invariant check, both successful and
+  unresolved checks remain visible. The structural caution stays in place. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
   * Optional `copy_lanes` gives partial structural evidence for an
     unresolved check with at most 256 bits at each endpoint. Append

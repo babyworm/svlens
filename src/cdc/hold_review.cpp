@@ -572,6 +572,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
                     answer.check.status == HoldCheck::Status::Unproven && (!answer.no_condition || directLane)) {
+                    answer.word_probe = directLane && query.capture.size() == 1;
                     auto check = sourceInvariant(model, query, logic.inputs, &answer.check);
                     // A reachable counterexample takes priority over a receiver invariant.
                     if (!check && !answer.direct_copy && !directLane &&
@@ -689,7 +690,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         const auto status = result.check.status;
         // Only the final diagnostic needs lane names. A retry with no
         // allocated steps may have left query pointing at another pair.
-        if (status == HoldCheck::Status::Unproven && named && !result.no_condition && logic.model) {
+        const bool selected = result.word_probe && row.rule == "Ac_cdc04" && isFlopChainSync(row.sync_type);
+        if (status == HoldCheck::Status::Unproven && named && (!result.no_condition || selected) && logic.model) {
             try {
                 HoldQuery lanes;
                 lanes.payload = registerBits(*logic.model, *source->second);
@@ -698,6 +700,13 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             } catch (const std::exception&) {
                 // Optional evidence must not displace the original stop.
             }
+        }
+        // The source proof stays in scope when it fails. Diagnostic
+        // lane extraction is optional and cannot decide coverage.
+        if (selected && status == HoldCheck::Status::Unproven) {
+            result.check.reason += " Retention of the source word remains unproven.";
+            row.hold_check = std::move(result.check);
+            continue;
         }
         // Scalar modes simplify the graph before the search. Even early
         // exclusions and retries must carry the model's operating conditions.

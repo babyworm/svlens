@@ -136,3 +136,31 @@ A missing path, duplicate match or unresolved result is counted separately.
 Detection rate includes every reference violation in the denominator.
 False-positive rate and precision use only decided paths. A zero denominator
 gives JSON null. These scores say nothing about delivery or other designs.
+
+## Reproduce data delivery
+
+The [delivery contract](delivery.yaml) binds a source acceptance of `d` to
+the updated `data_b` register on a destination `take`. With [stale.sgdc](stale.sgdc)
+the first three destination edges after acceptance can occur before the
+next source edge. The third edge can consume the old bit.
+
+```sh
+svlens cdc --top staged -G Early=1 staged.sv --sgdc stale.sgdc \
+  --data-hold-periodic --data-delivery delivery.yaml --format json -o out
+```
+
+Expect exit code 2. Read `delivery_check.trace` in `out/cdc_report.json`
+for the transfer failure and `hold_check.periodic` for the data-hold result.
+To compare both properties with all 26 PDR labels and replay each delivery
+failure, run the following with Verilator on PATH.
+
+```sh
+python3 -B replay_delivery.py /path/to/svlens --vcd-dir waves
+```
+
+The replay chooses a phase compatible with the reported edge order,
+drives the inputs on the original RTL and checks every sample through the
+first mismatch. Expect 10 VCD files, including `waves/staged-2000-high.vcd`.
+Only the active edge spacing is significant. The narrow clock pulses in
+the waveforms do not model duty cycle. The 16 passing delivery results
+come from the formal checks.

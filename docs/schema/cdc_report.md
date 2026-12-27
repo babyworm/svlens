@@ -705,8 +705,9 @@ has the path of that port: `top.bus.tx.valid`.
     is available, a second pass retries rows that stopped at the step
     limit with an unresolved conditional capture. Direct and unconditional
     captures skip that pass. `--hold-extra-steps N` allows one further
-    pass with N steps shared over the original retry set. Rows already
-    settled or stopped for a different reason keep their results. Shares
+    pass with N steps shared equally among rows still at the step limit
+    after the default passes. The eligible set is frozen before that pass.
+    Rows already settled or stopped for another reason keep their results. Shares
     that would not increase the prior limit are skipped. The per-search
     cap stays at 16,777,216. `budget` counts steps allocated in the
     reported attempt. `spent` counts steps before the refused operation, and

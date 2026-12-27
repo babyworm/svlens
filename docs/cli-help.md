@@ -1155,9 +1155,9 @@ prove its own hold through an alias.
 
 Use `svlens cdc --hold-extra-steps 500000000` with the usual design
 arguments for one optional pass on budget-limited hold checks. Supply a
-positive integer through 2147483647. The allowance is shared over the
-original set of retries, capped at 16777216 steps per search. It counts
-search operations, not clocks. Settled checks keep their verdicts.
+positive integer through 2147483647. Only checks still at the step limit
+after the default passes share this allowance. Each receives the same
+number of search steps, capped at 16777216. Settled checks keep their verdicts.
 Omit the option for the two default passes. With `svlens all` use
 `--cdc-hold-extra-steps`.
 

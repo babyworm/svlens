@@ -66,17 +66,29 @@ def check_labels(labels, rows):
     return errors
 
 
+def check_budget(transitions):
+    errors = []
+    for row in transitions:
+        if row["before"] == "unproven" and row["before_phase"]:
+            continue
+        if any(row["before" + s] != row["after" + s] for s in ("", "_rule", "_category")):
+            errors.append(f"Extra steps changed a completed result for {row['source']} -> {row['dest']}")
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("window", type=Path)
+    parser.add_argument("--default-window", type=Path, help="same window without extra steps")
     args = parser.parse_args()
     before, counts = load(args.baseline, strict=True)
     report = json.loads(args.window.read_bytes())
     rows = report["crossings"]
     profile = (HERE / "cdc_audit/top-earlgrey-window.sgdc").read_text().splitlines()
     after = Counter((r["source"], r["dest"]) for r in rows)
-    transitions = list(compare(before, index(rows)))
+    current = index(rows)
+    transitions = list(compare(before, current))
     errors = population_errors(counts, after, transitions)
     if len(rows) != 172220 or len(transitions) != 2799:
         errors.append(f"Unexpected population of {len(rows)} rows and {len(transitions)} pairs")
@@ -87,6 +99,15 @@ def main():
     print(f"{len(rows)} raw rows, {len(transitions)} checks", dict(sorted(results.items())))
     if any(results[k] for k in ("unproven", "conditional", "other", "violated")):
         errors.append("The conditional regression contains open checks or violations")
+    if args.default_window:
+        del report, rows
+        default = json.loads(args.default_window.read_bytes())
+        errors.extend(check_mode(default, profile))
+        rows = default["crossings"]
+        counts = Counter((r["source"], r["dest"]) for r in rows)
+        retries = list(compare(index(rows), current))
+        errors.extend(population_errors(counts, after, retries))
+        errors.extend(check_budget(retries))
     if errors:
         parser.error("\n".join(errors))
     print(f"All {len(labels)} focused results match their expected scope and structural category.")

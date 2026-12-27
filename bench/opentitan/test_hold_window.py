@@ -3,7 +3,8 @@
 import unittest
 from collections import Counter
 
-from hold_window import check_labels, check_mode, reference
+from hold_diff import compare
+from hold_window import check_budget, check_labels, check_mode, reference
 
 
 class Window(unittest.TestCase):
@@ -15,6 +16,18 @@ class Window(unittest.TestCase):
         self.assertTrue(check_mode({}, profile))
         self.assertTrue(check_mode(report, profile[:-1]))
         self.assertTrue(check_mode(report, [profile[0], profile[1].replace("value 1", "value 0")]))
+
+    def test_only_step_limited_rows_may_change(self):
+        closed = ("reset_invariant", "", "Ac_cdc01", "VIOLATION")
+        limited = ("unproven", "reset", "Ac_cdc01", "VIOLATION")
+        before = {("a", "b"): closed, ("c", "d"): limited}
+        after = dict.fromkeys(before, closed)
+        self.assertFalse(check_budget(compare(before, after)))
+        for prior in (("unproven", "", "Ac_cdc01", "VIOLATION"),
+                      ("stable", "", "Ac_cdc01", "INFO"),
+                      ("reset_invariant", "", "Ac_cdc01", "INFO")):
+            before["c", "d"] = prior
+            self.assertTrue(check_budget(compare(before, after)))
 
     def test_inventory(self):
         labels = reference()

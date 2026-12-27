@@ -79,11 +79,13 @@ set -eu
 b=bench/opentitan
 a=$b/cdc_audit
 out=build/earlgrey-window
-for tag in baseline inferred window; do
+for tag in baseline inferred normal window; do
     opts=()
-    if test "$tag" != baseline; then
-        opts=(--sgdc "$a/top-earlgrey-$tag.sgdc" --hold-extra-steps 2147483647)
-    fi
+    case "$tag" in
+        inferred) opts=(--sgdc "$a/top-earlgrey-inferred.sgdc" --hold-extra-steps 2147483647) ;;
+        normal) opts=(--sgdc "$a/top-earlgrey-window.sgdc") ;;
+        window) opts=(--sgdc "$a/top-earlgrey-window.sgdc" --hold-extra-steps 100663296) ;;
+    esac
     mkdir -p "$out/$tag"
     rc=0
     build-release/svlens cdc --single-unit --top top_earlgrey \
@@ -92,7 +94,8 @@ for tag in baseline inferred window; do
     test "$rc" -eq 254
     if grep -q 'assumptions ignored' "$out/$tag/run.log"; then exit 1; fi
 done
-python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/window/cdc_report.json"
+python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/window/cdc_report.json" \
+    --default-window "$out/normal/cdc_report.json"
 for tag in inferred window; do
     python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
         "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
@@ -105,9 +108,17 @@ for group in spi_fifo spi_readbuf dual_port usb_link clock_hints crash_idle \
 done
 ```
 
-The baseline has 2,343 unresolved pairs. With the window conditions
-and the default search budget, 12 remain. The extra budget is shared
-across eligible retries. The maximum per pair is 16,777,216 steps.
+The baseline has 2,343 unresolved pairs. With the window conditions,
+112 pairs hit the first step limit and 12 still need work after the
+default retry. Sharing 67,108,864 extra steps among those 12 leaves
+one open. With 100,663,296 extra steps each gets 8,388,608 steps.
+All results match the run at 2,147,483,647 extra steps. The per-pair
+cap is 16,777,216 steps. These counts depend on the circuit and mode.
+Of the 12, eleven retain structural warnings. The remaining pair is the
+[power-up cause](../hold_cause/README.md) with a separate digital proof.
+
 The checker compares all 172,220 raw endpoint rows with multiplicity.
+It rejects a change in classification, rule or severity for a completed
+check when the only difference is the extra budget.
 The independent post-reset regression checks 526 results and separately
 scores 108 free-start USB sensitivity pairs, including 36 negative cases.

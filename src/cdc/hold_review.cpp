@@ -594,14 +594,17 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult first;
     };
     std::vector<Pending> pending;
-    size_t retrySteps = 0, deepSteps = 0;
+    size_t retrySteps = 0, extraStart = 0;
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
         if (i == rows.size()) {
             retrySteps = holdRetryEffort(rows.size(), pending.size());
-            // Freeze shares before revisiting any row. An earlier proof cannot
-            // change how much work an unrelated crossing is allowed.
-            deepSteps = holdExtraEffort(extraSteps, pending.size(), std::max(query.effort, retrySteps));
+            extraStart = i + (retrySteps ? pending.size() : 0);
+        }
+        if (retry && i == extraStart) {
+            // Freeze the share once per pass. Only unresolved step limits
+            // survive the default retry, independent of traversal order.
+            retrySteps = holdExtraEffort(extraSteps, rows.size() + pending.size() - i, query.effort);
         }
         auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
@@ -613,18 +616,16 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         HoldResult result;
         if (retry) {
             result = std::move(pending[i - rows.size()].first);
-            for (const size_t budget : {retrySteps, deepSteps}) {
-                if (!budget)
-                    continue;
-                query.effort = budget;
+            if (retrySteps) {
+                query.effort = retrySteps;
                 auto next = search(*source->second, *dest->second, true);
-                if (next.check.status != HoldCheck::Status::Unproven) {
-                    result = std::move(next);
-                    break;
+                if (extraSteps && i < extraStart && next.check.status == HoldCheck::Status::Unproven &&
+                    next.check.step_limit) {
+                    pending.push_back({&row, std::move(next)});
+                    continue;
                 }
-                if (!next.check.step_limit)
-                    break;
-                result = std::move(next);
+                if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit)
+                    result = std::move(next);
             }
         } else if (named) {
             result = search(*source->second, *dest->second);

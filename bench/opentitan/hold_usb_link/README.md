@@ -245,3 +245,27 @@ step 50 or 2 and require a witness at step 51 or 3. Both VCDs accompany
 the generated CSV. With coherent sampling the 51-step check excludes
 mixing. A bounded pass covers only that prefix. Actual clock alignment,
 analog timing and downstream use remain outside this local experiment.
+
+### Offset 2:1 sampling
+
+The last two rows of [depth.csv](depth.csv) share a trace. The nominal
+USB and system frequencies are 48 and 24 MHz. This schedule places each
+system edge strictly between USB edges. A step with `sys_before_usb=1`
+first samples the previous USB value and then advances USB. System
+samples occur on steps 1, 3 and 5. This ordering works because the
+extracted sender has no feedback from the two receiving stages.
+
+Keep the continuous-power premises above. Start after USB edge 147,047
+with `counting=1`, `timer_q=3000` and `ns_q=47`. Both receiving FFs start
+with arbitrary values. The sender changes from 001 to 010 on step 2.
+Yosys proves the two outcomes separately.
+
+* On step 3, the first stage samples 010 after sampling 001. The sender
+  changed during the local data-hold window.
+* On step 5, the second stage copies 010. The new value is visible in
+  the pre-edge observation at step 6.
+
+The same depth command writes `offset.ys`, `offset.json` and `offset.vcd`.
+The digital data-hold violation can coexist with a clean 2-stage transfer.
+The schedule assumes passed local clocks. It does not establish gate
+availability, analog effects, or a failure in the receiving logic.

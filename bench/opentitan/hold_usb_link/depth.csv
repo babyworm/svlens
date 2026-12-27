@@ -4,3 +4,5 @@ timer_q,ns_q,steps,sampling,result,wave
 3000,0,51,coherent,no_mix_in_prefix,
 3000,48,2,independent,no_mix_in_prefix,
 3000,48,3,independent,mixed,depth3.vcd
+3000,47,3,sys_before_odd_usb,local_data_hold_violated,offset.vcd
+3000,47,6,sys_before_odd_usb,stage2_010,offset.vcd

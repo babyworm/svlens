@@ -45,6 +45,15 @@ class PostResetTest(unittest.TestCase):
         )
         self.assertEqual(Counter(r["result"] for r in audit.compare(pairs, [])), {"missing": 526})
 
+    def test_usb_sensitivity_uses_all_raw_rows_and_counts_each_pair_once(self):
+        labels = list(audit.read(audit.HERE / "hold_usb_receiver/cases.csv"))
+        positive = [r for r in labels if r["free_start"] == "sensitive"]
+        negative = [r for r in labels if r["free_start"] == "independent"]
+        perfect = audit.usb_sensitivity(positive + positive[:1])
+        self.assertEqual(perfect, {"tp": 72, "tn": 36, "fp": 0, "fn": 0})
+        changed = audit.usb_sensitivity(positive[:-1] + negative[:1])
+        self.assertEqual(changed, {"tp": 71, "tn": 35, "fp": 1, "fn": 1})
+
     def test_usb_needs_a_reset_proof_and_preserves_the_crossing(self):
         pairs = {("a", "x"): "usb"}
         for outcome, category, result in (

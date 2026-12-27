@@ -8,6 +8,7 @@ signoff metric.
 
 import argparse
 import csv
+import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -101,10 +102,33 @@ def compare(pairs, rows):
         }
 
 
+def usb_sensitivity(crossings):
+    """Compare raw structural coverage, including rows without a hold result."""
+    labels = {}
+    for row in read(HERE / "hold_usb_receiver/cases.csv"):
+        key = row["source"], row["dest"]
+        if key in labels or row["free_start"] not in {"sensitive", "independent"}:
+            raise ValueError(f"Invalid USB miter label for {key}")
+        labels[key] = row["free_start"] == "sensitive"
+    if len(labels) != 108 or sum(labels.values()) != 72:
+        raise ValueError("Unexpected USB miter population")
+    observed = set()
+    for row in crossings:
+        key = row["source"], row["dest"]
+        if key in labels:
+            observed.add(key)
+    result = dict.fromkeys(("tp", "tn", "fp", "fn"), 0)
+    for key, expected in labels.items():
+        present = key in observed
+        result[("t" if present == expected else "f") + ("p" if present else "n")] += 1
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("diff", type=Path, help="CSV from hold_diff.py --require-same-pairs")
     parser.add_argument("--csv", type=Path, help="write one result per reference pair")
+    parser.add_argument("--usb-report", type=Path, help="check all 108 USB miter pairs against raw CDC JSON")
     args = parser.parse_args(argv)
     rows = list(compare(reference(), read(args.diff)))
     if args.csv:
@@ -127,7 +151,13 @@ def main(argv=None):
                 f"got {r['after']} {r['after_category']}",
                 file=sys.stderr,
             )
-    return int(counts["match"] != len(rows))
+    failed = counts["match"] != len(rows)
+    if args.usb_report:
+        with args.usb_report.open() as stream:
+            raw = usb_sensitivity(json.load(stream)["crossings"])
+        print("USB free-start data sensitivity", raw)
+        failed |= bool(raw["fp"] or raw["fn"])
+    return int(failed)
 
 
 if __name__ == "__main__":

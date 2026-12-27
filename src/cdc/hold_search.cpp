@@ -325,6 +325,33 @@ public:
                constantOf(clock.controls.front(), cause.assertion, {}, &raw.graph) == true;
     }
 
+    // A mode level can make two clock nets identical after an
+    // extra edge on one of them. Match the original events too.
+    const BitModel::Clocking* originalClock(Bit x) {
+        if (!query_.original_model)
+            return &model_.clocking(x);
+        auto& raw = query_.original_model();
+        const auto& leaf = g_.leafOf(x);
+        const auto word = raw.value(*leaf.symbol);
+        if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
+            return nullptr;
+        return &raw.clocking(word[leaf.bit]);
+    }
+
+    // A common source gate may suppress the entire transition. Different
+    // gates could let a controller advance without the sender or its peer.
+    bool sameTicks(Bit x, Bit y, bool sameReset = true) {
+        const auto match = [&](const auto& a, const auto& b) {
+            return !a.problem && !b.problem && a.edge == b.edge && a.gate == b.gate && a.latches == b.latches &&
+                   a.runs == BitGraph::True && b.runs == BitGraph::True && (!sameReset || a.controls == b.controls);
+        };
+        if (!match(model_.clocking(x), model_.clocking(y)))
+            return false;
+        const auto* a = originalClock(x);
+        const auto* b = originalClock(y);
+        return a && b && match(*a, *b);
+    }
+
     // A filter can stay inactive even though the pipeline feeding it
     // changes after reset. Replay only the discarded hypotheses that
     // advance together. Other states are free unless still inductive.
@@ -332,28 +359,10 @@ public:
                       const std::map<Bit, bool>& dropped) {
         if (dropped.empty() || dropped.size() > MaxTracked)
             return false;
-        // A mode level can make two clock nets identical after an
-        // extra edge on one of them. Match the original events too.
-        auto original = [&](Bit x) -> const BitModel::Clocking* {
-            if (!query_.original_model)
-                return &model_.clocking(x);
-            auto& raw = query_.original_model();
-            const auto& leaf = g_.leafOf(x);
-            const auto word = raw.value(*leaf.symbol);
-            if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
-                return nullptr;
-            return &raw.clocking(word[leaf.bit]);
-        };
-        auto same = [](const BitModel::Clocking* a, const BitModel::Clocking* b) {
-            return a && b && !a->problem && !b->problem && a->controls == b->controls && a->edge == b->edge &&
-                   a->gate == b->gate && a->latches == b->latches && a->runs == BitGraph::True &&
-                   b->runs == BitGraph::True;
-        };
-        const auto* clock = original(bit);
         auto state = known;
         Word group;
         for (const auto [x, value] : dropped) {
-            if (!same(&model_.clocking(bit), &model_.clocking(x)) || !same(clock, original(x)))
+            if (!sameTicks(bit, x))
                 continue;
             state.emplace(x, value);
             group.push_back(x);
@@ -868,7 +877,6 @@ public:
                     return false;
             return true;
         };
-        const auto src = model_.clocking(sender);
         std::unordered_set<const slang::ast::ValueSymbol*> seen;
         const Word leaves = leavesOf(model_.ungated(sender));
         for (Bit candidate : leaves) {
@@ -881,9 +889,7 @@ public:
             if (inner.empty() || inner.size() > MaxCodeBits || std::ranges::any_of(inner, [&](Bit x) {
                     if (x == sender || done.contains(x) || !isRegister(x) || !canTrack(x))
                         return true;
-                    const auto& c = model_.clocking(x);
-                    return c.edge != src.edge || c.controls != src.controls || c.gate != BitGraph::True ||
-                           c.runs != BitGraph::True || !c.latches.empty();
+                    return !sameTicks(sender, x);
                 }))
                 continue;
             bool valid = true;
@@ -925,8 +931,7 @@ public:
             if (!isRegister(x) || !canTrack(x))
                 return false;
             const auto& c = model_.clocking(x);
-            return c.gate == BitGraph::True && c.runs == BitGraph::True && c.latches.empty() &&
-                   !BitGraph::isConstant(c.edge);
+            return c.runs == BitGraph::True && !BitGraph::isConstant(c.edge);
         };
         if (!plain(sender) || model_.clocking(sender).controls.size() != 1 || !plain(query_.capture.front()))
             return {};
@@ -939,19 +944,21 @@ public:
             return declaredReset(r);
         };
         const auto* source = root(sr);
-        if (!source || src.edge == dst.edge)
+        if (!source || src.edge == dst.edge || dst.gate != BitGraph::True || !dst.latches.empty())
             return {};
         const auto transfer = connected();
         if (transfer.payload.empty() || transfer.capture.size() != query_.capture.size() ||
-            std::ranges::any_of(transfer.capture, [&](Bit x) { return !plain(x) || controlMayRead(x); }))
+            std::ranges::any_of(transfer.capture, [&](Bit x) {
+                return !plain(x) || controlMayRead(x) || !sameTicks(x, query_.capture.front(), false);
+            }))
             return {};
         auto starts = [&](Bit x, Bit reset, const auto* r) {
             return constantOf(model_.ungated(x), {{reset >> 1, !(reset & 1)}}, {}) == false &&
                    originalLoad(x, r, false);
         };
         auto local = [&](Bit x) {
-            return x != sender && !contains(query_.capture, x) && plain(x) && model_.clocking(x).edge == dst.edge &&
-                   model_.clocking(x).controls.size() == 1;
+            return x != sender && !contains(query_.capture, x) && plain(x) && model_.clocking(x).controls.size() == 1 &&
+                   sameTicks(x, query_.capture.front(), false);
         };
         std::set<Bit> candidates;
         for (const auto& group : inputs_.groups)
@@ -989,8 +996,7 @@ public:
                 bool inactive = false;
                 const Word leaves = leavesOf(request);
                 for (Bit x : leaves) {
-                    if (x == sender || !plain(x) || model_.clocking(x).edge != src.edge ||
-                        model_.clocking(x).controls != src.controls)
+                    if (x == sender || !plain(x) || !sameTicks(x, sender))
                         continue;
                     const bool high = constantOf(request, released, {{x, false}}) == false;
                     if (!high && constantOf(request, released, {{x, true}}) != false)

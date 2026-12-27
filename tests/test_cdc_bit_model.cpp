@@ -413,6 +413,45 @@ TEST_CASE("Payload hold: a persistent completion crosses before data is used", "
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 
+TEST_CASE("Payload hold: completion crosses from a common gated source clock", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, open, ra_n, rb_n, finish, next);
+            logic held, data, done, first, second, out, other, late;
+            always_latch if (!a) held <= open;
+            wire gate = a & held;
+            always_ff @(posedge gate or negedge ra_n)
+                if (!ra_n) begin data <= 0; done <= 0; end
+                else begin
+                    done <= done || finish;
+                    if (!done) data <= next;
+                end
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) other <= 0;
+                else if (!done) other <= next;
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; end
+                else begin first <= done; second <= first; end
+            always_ff @(posedge b) begin
+                if (second) out <= data;
+                if (second) late <= other;
+            end
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    query.payload = model.value(design["other"]);
+    query.capture = model.value(design["late"]);
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.payload = model.value(design["data"]);
+    query.capture = model.value(design["out"]);
+    const auto proof = sourceInvariant(model, query, inputs);
+    REQUIRE(proof);
+    CHECK(proof->completion_invariant);
+}
+
 TEST_CASE("Payload hold: completion through a mixed old and new code can be premature", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, ra_n, rb_n, finish, next);

@@ -29,6 +29,8 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--cdc-config",
                                                              "--hold-vcd",
                                                              "--hold-extra-steps",
+                                                             "--hold-depth",
+                                                             "--hold-bdd-nodes",
                                                              "--emit-sva"};
     return kOptions;
 }
@@ -110,6 +112,8 @@ void cdccli::printCdcUsage() {
         "                          inside submodules, are Ac_cdc05 VIOLATIONs\n"
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
         "  --hold-extra-steps <n>   Share an optional extra pass across budget-limited holds\n"
+        "  --hold-depth <n>        Limit payload hold reachability rounds (default 4096)\n"
+        "  --hold-bdd-nodes <n>    Limit nodes per large hold decision diagram (default 1048576)\n"
         "  --hold-vcd <dir>        Dump violated payload holds as VCD (logical steps, not physical time)\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
@@ -235,8 +239,11 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 opts.userGlitchFreeMuxCells.push_back(value);
             } else if (name == "--cdc-config") {
                 opts.cdcConfigFile = value;
-            } else if (name == "--hold-extra-steps") {
-                auto error = commoncli::parseIntValue(arg, value, 1, opts.holdExtraSteps);
+            } else if (name == "--hold-extra-steps" || name == "--hold-depth" || name == "--hold-bdd-nodes") {
+                int& limit = name == "--hold-depth"       ? opts.holdDepth
+                             : name == "--hold-bdd-nodes" ? opts.holdBddNodes
+                                                          : opts.holdExtraSteps;
+                auto error = commoncli::parseIntValue(arg, value, 1, limit);
                 if (!error.empty() && valueError.empty())
                     valueError = std::move(error);
             } else if (name == "--hold-vcd") {

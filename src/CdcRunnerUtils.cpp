@@ -885,6 +885,10 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.setOutputRoutes(outputRoutes);
     verifier.setRequiredStages(opts.syncStages);
     verifier.analyze(&compilation);
+    if (opts.holdDepth)
+        verifier.setHoldDepth(opts.holdDepth);
+    if (opts.holdBddNodes)
+        verifier.setHoldBddNodes(opts.holdBddNodes);
     verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps);
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration

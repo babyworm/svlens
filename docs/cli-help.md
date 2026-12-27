@@ -857,6 +857,34 @@ count (the summary warns when CAUTIONs pass ungated); then fix or waive
 the CAUTIONs and switch the gate to `--strict -q`
 (`--cdc-strict` in `svlens all`).
 
+### Payload hold search limits
+
+Choose the limit that stopped the search. These options take a positive
+integer through 2147483647. A larger allowance can cost more time and
+memory. An exhausted search leaves the hold unproven.
+
+- `--hold-depth N` limits the number of clock-edge rounds in temporal
+  reachability and startup replay. The default is 4096. Raising it can
+  expose longer traces after the checker has built the transition model.
+- `--hold-bdd-nodes N` limits how many nodes each hold binary decision
+  diagram (BDD) may contain, including the terminal. The default is
+  1048576. Word and auxiliary diagrams retain smaller local limits.
+  This count does not bound the process's memory use in bytes.
+
+To allow up to 8192 rounds and 2097152 nodes per large BDD, add
+`--hold-depth 8192 --hold-bdd-nodes 2097152` to `svlens cdc`. With
+`svlens all`, use `--cdc-hold-depth` and `--cdc-hold-bdd-nodes`.
+
+Use `svlens cdc --hold-extra-steps 500000000` with the usual design
+arguments for one optional pass on budget-limited hold checks.
+Only checks still at the step limit
+after the default passes share this allowance. Each receives the same
+number of search steps, capped at 16777216. Settled checks keep their verdicts.
+By default, the checker can split its retry budget between two passes
+when the first half still doubles the initial per-row allowance and
+the full share would be below the cap. With `svlens all` use
+`--cdc-hold-extra-steps`.
+
 ### Synchronizer and clock-mux cells
 
 - `--sync-cell <module>` (repeatable) and the cdc-config `sync_cells` list
@@ -1152,16 +1180,6 @@ sender and receiver enable may still change. Read the stated reset
 history and mode. The checker resolves direct and inverted register
 aliases before simplifying the graph. A level on an endpoint cannot
 prove its own hold through an alias.
-
-Use `svlens cdc --hold-extra-steps 500000000` with the usual design
-arguments for one optional pass on budget-limited hold checks. Supply a
-positive integer through 2147483647. Only checks still at the step limit
-after the default passes share this allowance. Each receives the same
-number of search steps, capped at 16777216. Settled checks keep their verdicts.
-By default, the checker can split its retry budget between two passes
-when the first half still doubles the initial per-row allowance and
-the full share would be below the cap. With `svlens all` use
-`--cdc-hold-extra-steps`.
 
 The checker validates the mode against the original circuit before folding
 signals. If a target is missing, names several bits, aliases a declared

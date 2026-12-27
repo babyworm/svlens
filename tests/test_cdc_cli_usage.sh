@@ -48,6 +48,27 @@ one_error_line() {
 MS=(--top missing_sync "$F/02_missing_sync.sv")
 TWO=(--top two_ff_sync "$F/03_two_ff_sync.sv")
 
+# The hold limits take independent values and share the positive integer parser.
+run hold_limits 0 "${TWO[@]}" -o "$W/limits" --format json --hold-depth=1 --hold-bdd-nodes 2147483647
+run hold_bounds 0 "${TWO[@]}" -o "$W/bounds" --format json --hold-depth 2147483647 --hold-bdd-nodes=1
+run hold_help 0 --help
+for flag in --hold-depth --hold-bdd-nodes; do
+    has hold_help out "$flag"
+    run hold_missing 255 "${TWO[@]}" -o "$W/o" "$flag"
+    has hold_missing err "$flag requires a value"
+    run hold_dup 255 "${TWO[@]}" -o "$W/o" "$flag" 1 "$flag=2"
+    has hold_dup err "$flag given more than once"
+    for bad in 0 -2 12ms; do
+        run hold_bad 255 "${TWO[@]}" -o "$W/o" "$flag" "$bad"
+        has hold_bad err "$flag requires an integer >= 1, got '$bad'"
+    done
+    run hold_overflow 255 "${TWO[@]}" -o "$W/o" "$flag" 2147483648
+    has hold_overflow err "$flag '2147483648' is out of range"
+done
+"$BIN" all "${TWO[@]}" -o "$W/limits_all" -q --cdc-format json --conn-format json \
+    --cdc-hold-depth 8192 --cdc-hold-bdd-nodes=2097152 --cdc-hold-extra-steps 500000000
+file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
+
 # --- root-11 / cdc-17: missing values and typos name the command and option
 run missing_format 255 "${MS[@]}" -o "$W/o" --format
 one_error_line missing_format

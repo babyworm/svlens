@@ -47,6 +47,9 @@ public:
     /// have no counted chain and are not checked.
     void setRequiredStages(int n) { required_stages_ = n; }
 
+    void setHoldDepth(size_t rounds) { hold_depth_ = rounds; }
+    void setHoldBddNodes(size_t nodes) { hold_bdd_nodes_ = nodes; }
+
     /// Check actual synchronizer fan-in and bit paths instead of domain pairs.
     void setExtendedChecks(bool enabled) { extended_checks_ = enabled; }
 
@@ -304,6 +307,8 @@ private:
     int violation_counter_ = 0;
     std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
+    size_t hold_depth_ = 4096;
+    size_t hold_bdd_nodes_ = 1 << 20;
     bool extended_checks_ = false;
     std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
     std::vector<SyncCellInstance> sync_cell_instances_;

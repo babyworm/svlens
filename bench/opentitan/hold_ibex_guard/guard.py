@@ -253,6 +253,7 @@ def compare(rows, crossings):
             c = matches[0]
             ruled_out = (
                 (c.get("hold_check") or {}).get("status") == "proven"
+                and not c["hold_check"].get("source_invariant")
                 and c.get("category") == "INFO"
                 and not c.get("declaration")
                 and c.get("rule") == "Ac_cdc01"

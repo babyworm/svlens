@@ -567,6 +567,7 @@ struct HoldCheck {
         std::vector<std::string> assumptions, trace;
     };
     std::shared_ptr<const FanoutCheck> fanout_check;
+    bool source_invariant = false; // retains any starting value throughout the declared mode
 };
 
 struct PhaseControl {

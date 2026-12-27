@@ -1453,6 +1453,69 @@ endmodule
                 _, (row,) = self.payload("transfer", rtl=[path])
                 self.assertEqual(row["hold_check"]["reason"].startswith("No bit of "), guard == "!phase", row)
 
+    def test_mode_can_prove_source_retention_without_proving_the_receiver(self):
+        design = """
+module transfer(input logic a, b, rst_n, we, hw, sample, input logic [1:0] d, output logic data_b);
+    logic [1:0] data_a;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else if (we) data_a <= d;
+        UPDATE
+    always_ff @(posedge b) if (sample) data_b <= data_a[0];
+endmodule
+"""
+        inactive = "set_case_analysis -name rst_n -value 1\n"
+        frozen = "set_case_analysis -name we -value 0\n"
+        for mode, update, expected in (
+            (inactive + frozen, "", True),
+            (inactive, "", False),
+            (frozen, "", False),
+            (inactive + frozen, "else if (hw) data_a[0] <= d[0];", False),
+            (inactive + frozen, "else if (hw) data_a[1] <= d[1];", False),
+            (inactive + "quasi_static -name data_a\n", "", False),
+        ):
+            with self.subTest(mode=mode, update=update), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "capture.sv")
+                path.write_text(design.replace("UPDATE", update))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc="current_design transfer\nclock -name a -domain A\n" + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["dest"] == "transfer.data_b"
+                        and r["rule"] == "Ac_cdc01"]
+                check = row.get("hold_check", {})
+                self.assertEqual(check.get("source_invariant", False), expected, row)
+                if expected:
+                    self.assertEqual(check["status"], "proven")
+                    self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+                    self.assertIn("SGDC set_case_analysis fixes transfer.we to 0.", check["assumptions"])
+                    self.assertIn("SGDC set_case_analysis fixes transfer.rst_n to 1.", check["assumptions"])
+                    self.assertNotIn("step_limit", check)
+                    self.assertFalse(check.get("trace"))
+
+    def test_retention_proof_does_not_need_a_receiver_memory_model(self):
+        design = """
+module transfer(input logic a, b, d, we, rst_n, sample, input logic [15:0] addr, output logic data_b);
+    logic data_a;
+    logic mem [65536];
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) data_a <= 0;
+        else if (we) data_a <= d;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        sgdc = "current_design transfer\nclock -name a -domain A\nset_case_analysis -name rst_n -value 1\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "transfer.sv")
+            path.write_text(design)
+            for freeze in (False, True):
+                mode = sgdc + ("set_case_analysis -name we -value 0\n" if freeze else "")
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(row["category"], "VIOLATION")
+                self.assertEqual(check.get("source_invariant", False), freeze, row)
+                if not freeze:
+                    self.assertIn("cannot be modelled", check["reason"])
+
     def test_wide_unreset_receiver_needs_inactive_guard_reset(self):
         design = """
 module transfer(input logic a, b, d, req, phase_d, rst_n, aux_n,

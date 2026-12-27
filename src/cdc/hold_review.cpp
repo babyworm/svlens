@@ -383,12 +383,38 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 query.capture = registerBits(model, dest);
                 query.declared_resets = logic.declared_resets;
                 query.case_assumptions = logic.case_assumptions;
-                for (const auto* ff : {&source, &dest})
-                    if ((ff == &source ? query.payload : query.capture).empty()) {
-                        result.check.reason = ff->hier_path + " cannot be modelled: it is too wide, or not a flop.";
-                        return result;
-                    }
-                return searchHold(model, query, logic.inputs);
+                HoldResult answer;
+                if (query.payload.empty() || query.capture.empty()) {
+                    const auto& path = query.payload.empty() ? source.hier_path : dest.hier_path;
+                    answer.check.reason = path + " cannot be modelled: it is too wide, or not a flop.";
+                } else {
+                    answer = searchHold(model, query, logic.inputs);
+                }
+                if (query.payload.empty() || logic.scalar_levels.empty() ||
+                    answer.check.status != HoldCheck::Status::Unproven || answer.direct_copy || answer.no_condition)
+                    return answer;
+
+                // No startup or receiver state is needed if every possible
+                // source edge is an identity. Check every lane, even those
+                // that did not fit into the temporal search.
+                if (std::ranges::all_of(query.payload, [&](Bit bit) {
+                        if (model.graph.node(bit).kind != BitGraph::Kind::Register)
+                            return false;
+                        const auto& clock = model.clocking(bit);
+                        return !clock.problem &&
+                               std::ranges::all_of(clock.controls, [](Bit ctrl) { return ctrl == BitGraph::False; }) &&
+                               model.ungated(bit) == bit;
+                    })) {
+                    answer = {};
+                    answer.check.status = HoldCheck::Status::Proven;
+                    answer.check.source_invariant = true;
+                    answer.check.reason = "All bits of " + source.hier_path +
+                                          " retain any initial value throughout the declared SGDC mode. "
+                                          "Check mode entry, exit and receiver synchronization separately.";
+                    if (query.capture.empty())
+                        answer.check.reason += " The receiver could not be modeled.";
+                }
+                return answer;
             });
         } catch (const BitGraph::TooLarge& e) {
             result.check.reason = "The transfer cannot be searched: " + std::string(e.what()) + ".";
@@ -452,6 +478,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         if (status != HoldCheck::Status::Unproven)
             for (const auto& name : logic.model_case_names)
                 result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+        if (result.check.source_invariant) {
+            // A stable source cannot establish a synchronizer or remove a structural warning.
+            row.hold_check = std::move(result.check);
+            continue;
+        }
         const auto reason = result.check.reason;
         if (status == HoldCheck::Status::Proven && result.no_condition) {
             row.sync_type = SyncType::None;

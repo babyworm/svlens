@@ -613,6 +613,13 @@ has the path of that port: `top.bus.tx.valid`.
     reset that stays inactive during operation. SGDC scalar mode levels
     also apply to paths eliminated during graph construction. A grouped
     prerequisite can list multiple `quasi_static` registers.
+  * `source_invariant: true` -- the temporal search was inconclusive,
+    but every modeled source bit feeds back unchanged for all initial
+    values and its asynchronous controls are inactive in this fixed mode.
+    The hold status is `proven` only within the interval. The path remains,
+    with the original structural category and synchronizer classification.
+    Check entry, exit and absolute timing separately. An endpoint marked
+    `quasi_static` alone cannot supply this proof.
   * `initial_state_reachability` -- present only for `conditional`. Four
     string arrays describe the [startup sequence](#initial-state-reachability).
     `power_up` and `release_state` list register bits as `name=value` before

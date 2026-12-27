@@ -2,6 +2,7 @@
 
 For the pinned top_earlgrey review, see the [CDC sample and timing
 queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earlgrey-postreset.md),
+[46 focused hold cases](cdc_audit/top-earlgrey-window.md),
 [open output audit](conn_audit/README.md)
 and [external FIFO comparisons](../oss_fifo/README.md).
 

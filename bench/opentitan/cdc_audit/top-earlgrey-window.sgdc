@@ -1,0 +1,144 @@
+# Local operating intervals only. See top-earlgrey-window.md before use.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+
+# Explicit reset history. Some aliases are shared across IPs.
+reset -name rstmgr_aon_resets.rst_sys_n[1] -value 0 -async
+reset -name u_spi_device.rst_ni -value 0 -async
+reset -name u_rv_timer.rst_ni -value 0 -async
+reset -name u_spi_host0.rst_ni -value 0 -async
+reset -name u_spi_host1.rst_ni -value 0 -async
+reset -name u_i2c0.rst_ni -value 0 -async
+reset -name u_i2c1.rst_ni -value 0 -async
+reset -name u_i2c2.rst_ni -value 0 -async
+reset -name u_otp_ctrl.rst_ni -value 0 -async
+reset -name u_pwrmgr_aon.rst_ni -value 0 -async
+reset -name u_usbdev.rst_usb_48mhz_ni -value 0 -async
+reset -name u_sysrst_ctrl_aon.rst_ni -value 0 -async
+reset -name u_sysrst_ctrl_aon.rst_aon_ni -value 0 -async
+reset -name u_clkmgr_aon.rst_ni -value 0 -async
+reset -name u_pwrmgr_aon.rst_slow_ni -value 0 -async
+
+# No writes to these banks from local reset release onward.
+set_case_analysis -name u_spi_device.u_reg.reg_we -value 0
+set_case_analysis -name u_usbdev.u_reg.reg_we -value 0
+set_case_analysis -name u_spi_host0.u_reg.reg_we -value 0
+set_case_analysis -name u_pinmux_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_pwrmgr_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_rv_timer.u_reg.reg_we -value 0
+set_case_analysis -name u_uart0.u_reg.reg_we -value 0
+set_case_analysis -name u_uart1.u_reg.reg_we -value 0
+set_case_analysis -name u_uart2.u_reg.reg_we -value 0
+set_case_analysis -name u_uart3.u_reg.reg_we -value 0
+set_case_analysis -name u_gpio.u_reg.reg_we -value 0
+set_case_analysis -name u_pattgen.u_reg.reg_we -value 0
+set_case_analysis -name u_spi_host1.u_reg.reg_we -value 0
+set_case_analysis -name u_i2c0.u_reg.reg_we -value 0
+set_case_analysis -name u_i2c1.u_reg.reg_we -value 0
+set_case_analysis -name u_i2c2.u_reg.reg_we -value 0
+set_case_analysis -name u_otp_ctrl.u_reg.reg_we -value 0
+set_case_analysis -name u_sysrst_ctrl_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_adc_ctrl_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_alert_handler.u_reg_wrap.u_reg.reg_we -value 0
+set_case_analysis -name u_aes.u_reg.reg_we -value 0
+set_case_analysis -name u_rv_plic.u_reg.reg_we -value 0
+set_case_analysis -name u_edn0.u_reg.reg_we -value 0
+set_case_analysis -name u_aon_timer_aon.u_reg.reg_we -value 0
+set_case_analysis -name u_clkmgr_aon.u_reg.reg_we -value 0
+
+# HW_CFG is idle during observation. Its reset state is different.
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[0] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[1] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[2] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[3] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[4] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[5] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[6] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[7] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[8] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[9] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[10] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.state_raw_q[11] -value 1
+
+# Lifecycle bit shared by reset and ProdEnd. This excludes ordinary Prod.
+set_case_analysis -name u_lc_ctrl.u_lc_ctrl_fsm.lc_state_raw_q[144] -value 1
+
+# No strap sampling or DFT resampling during observation.
+set_case_analysis -name u_pinmux_aon.u_pinmux_strap_sampling.strap_en_i -value 0
+set_case_analysis -name u_pinmux_aon.u_pinmux_strap_sampling.dft_sampling_en -value 0
+
+# Functional scanmode (Off), deselected SPI device, USB J from release.
+set_case_analysis -name dio_in_i[12] -value 1
+set_case_analysis -name scanmode_i[0] -value 1
+set_case_analysis -name scanmode_i[1] -value 0
+set_case_analysis -name scanmode_i[2] -value 1
+set_case_analysis -name scanmode_i[3] -value 0
+set_case_analysis -name u_usbdev.cio_dp_i -value 1
+set_case_analysis -name u_usbdev.cio_dn_i -value 0
+set_case_analysis -name u_usbdev.cio_d_i -value 1
+
+# Observe with the main gate enabled and low power inactive.
+set_case_analysis -name u_clkmgr_aon.u_main_cg.en_o -value 1
+set_case_analysis -name pwrmgr_aon_low_power -value 0
+
+# Derived from pinmux reset with sampling disabled and scan Off.
+set_case_analysis -name u_dm_top.trst_n_muxed -value 0
+set_case_analysis -name u_lc_ctrl.trst_n_muxed -value 0
+
+# USB J prevents link reset and SOF. Idle B ports are separate RTL obligations.
+set_case_analysis -name u_usbdev.usbdev_impl.link_reset_o -value 0
+
+# Crash storage and enable have distinct asynchronous resets.
+reset -name u_rstmgr_aon.rst_ni -value 0 -async
+set_case_analysis -name u_rstmgr_aon.u_reg.reg_we -value 0
+
+# No KDI responses during observation. Outstanding transactions require separate checks.
+set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.scrmbl_valid_i -value 0
+set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i -value 0
+set_case_analysis -name u_usbdev.u_memory_2p.u_mem.b_req_i -value 0
+set_case_analysis -name u_spi_device.u_memory_2p.u_mem.b_req_i -value 0
+
+# VBUS remains low from USB reset release.
+set_case_analysis -name u_usbdev.cio_sense_i -value 0
+set_case_analysis -name u_pwrmgr_aon.low_power_hint -value 0
+set_case_analysis -name u_usbdev.usbdev_impl.sof_valid -value 0
+
+# Local reset initializes CPU_INFO_CTRL.EN.
+reset -name u_rstmgr_aon.local_rst_n -value 0 -async
+
+# Both lifecycle write interfaces quiet from first release.
+reset -name u_lc_ctrl.rst_ni -value 0 -async
+set_case_analysis -name u_lc_ctrl.u_reg.reg_we -value 0
+set_case_analysis -name u_lc_ctrl.u_reg_tap.reg_we -value 0
+
+# Shared Flash and debug reset. Keep DMI requests low from release.
+reset -name u_dm_top.i_dm_csrs.rst_ni -value 0 -async
+set_case_analysis -name u_dm_top.i_dm_csrs.dmi_req_valid_i -value 0
+set_case_analysis -name u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q -value 0
+
+# Observe partition 5 in IdleSt, independent of partition 2.
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[0] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[1] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[2] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[3] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[4] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[5] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[6] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[7] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[8] -value 1
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[9] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[10] -value 0
+set_case_analysis -name u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q[11] -value 1
+
+# Observe after ROM compare reaches Done.
+set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[0] -value 1
+set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[1] -value 0
+set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[2] -value 0
+set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[3] -value 1
+set_case_analysis -name u_rom_ctrl.u_checker_fsm.u_compare.state_q[4] -value 1
+
+# Synchronized RMA request stays Off after overlapping LC and Flash resets.
+set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][0] -value 1
+set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][1] -value 0
+set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][2] -value 1
+set_case_analysis -name u_flash_ctrl.u_flash_hw_if.rma_req[0][3] -value 0

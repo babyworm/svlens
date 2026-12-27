@@ -1,0 +1,113 @@
+# Earlgrey hold checks in a quiescent window
+
+The [window profile](top-earlgrey-window.sgdc) exercises local digital
+conditions at OpenTitan revision `ed044fc9760bdf9fc075d0015ba1db07fa075355`.
+With the extended search it yields zero `unproven` results among 2,799
+directed pairs. This count includes 148 direct captures and 896 path
+exclusions. Neither result proves a transfer protocol. The structural
+report still contains 442 violations and 1,477 cautions.
+
+The [46 cases](top-earlgrey-window.csv) were selected from a previous
+unresolved report. The reference circuits use independently extracted RTL.
+The CSV names the proof directory and the expected svlens classification,
+structural category and lane where applicable. This targeted set cannot
+measure whole-chip recall or defect prevalence.
+
+## Conditions and limits
+
+The profiles combine block-level obligations. The RTL tests establish
+local implications, including negative examples. They leave simultaneous
+reachability of the combined conditions in a complete boot open. SGDC
+case levels alone do not establish initialization, an elapsed number of
+clock edges, absence of earlier traffic, or continuing clock activity.
+
+* Follow the [post-reset history](top-earlgrey-postreset.md). The
+  asynchronous resets used by a joint proof must overlap before either
+  releases. Keep scan Off and CSB inactive during reset too. Inhibit
+  strap sampling and resampling since pinmux reset. The lifecycle bit
+  excludes ordinary Prod. The [strap test](../hold_straps/README.md)
+  explains the two cold TAP reset consequences.
+* The [inferred profile](top-earlgrey-inferred.sgdc) adds consequences
+  of the local histories, including closed RAM B ports, no USB frame
+  start or link reset, and a low power hint of zero. The main gate is
+  observed enabled. No case level fixes the four clock-hint outputs.
+  This profile leaves 19 open pairs with the extended search.
+* The window profile includes 28 individual CSR write restrictions,
+  including both LC interfaces and the reset manager. Require no DMI
+  requests from debug reset release and VBUS sense low from USB reset
+  release. The debug and Flash reset pins share a net. The window uses
+  its reset declaration in place of the earlier inactive case levels.
+  Assert LC and Flash reset together. The synchronized RMA request remains
+  Off under this history.
+* Observe both OTP partitions 2 and 5 in IdleSt, the ROM comparator
+  in Done, and both KDI responses low. These are observation conditions.
+  Boot, software programming, packet traffic, response edges, a prior
+  RMA transaction, partial resets, and phase changes need separate checks.
+  Recheck asynchronous fanout and physical timing separately.
+
+## Independent reference circuits
+
+The ten directories contain the extraction code, assumptions, and
+instructions to replay proofs and counterexamples with Yosys and Slang.
+
+| Cases | Reference | What is checked |
+| ---: | --- | --- |
+| 12 | [SPI FIFOs](../hold_spi_fifo/README.md) | Firmware controllers and FIFO pointers from reset |
+| 1 | [SPI read buffer](../hold_spi_readbuf/README.md) | Address, command state and read index |
+| 4 | [Two-port RAMs](../hold_dual_port/README.md) | B writes and B reads separately, A remains live |
+| 5 | [USB link](../hold_usb_link/README.md) | Frame, address, two event lanes and link state |
+| 4 | [Clock hints](../hold_clock_hints/README.md) | Two completed edges before observing the second stage |
+| 6 | [Crash and wake capture](../hold_crash_idle/README.md) | Four retained receivers and two masked inputs |
+| 7 | [OTP KDI](../hold_kdi_idle/README.md) | Arbitrary payloads between responses |
+| 3 | [OTP and ROM](../hold_boot_done/README.md) | Partition 5 retention and synchronized ROM completion |
+| 3 | [Lifecycle and Flash](../hold_lc_token_idle/README.md) | Two token paths and a five-state ACK proof |
+| 1 | [Debug control](../hold_dm_idle/README.md) | DMCONTROL and the reset request bit |
+
+For the USB event paths only bit 3 is invariant. Bit 4 can change.
+The two-port RAM result excludes the specified transfer direction.
+It does not establish that the memory contents are stable.
+
+## Replay
+
+Prepare the [filelist](../README.md), then run the following from the
+repository root. Use a fresh output directory. The pinned design has
+structural findings, so the expected CDC exit status is 254. A warning
+that SGDC assumptions were ignored invalidates the experiment.
+
+```bash
+set -eu
+b=bench/opentitan
+a=$b/cdc_audit
+out=build/earlgrey-window
+for tag in baseline inferred window; do
+    opts=()
+    if test "$tag" != baseline; then
+        opts=(--sgdc "$a/top-earlgrey-$tag.sgdc" --hold-extra-steps 2147483647)
+    fi
+    mkdir -p "$out/$tag"
+    rc=0
+    build-release/svlens cdc --single-unit --top top_earlgrey \
+        -F "$b/filelists/top_earlgrey.f" --declare "$a/top-earlgrey-declarations.yaml" \
+        --format json -q -o "$out/$tag" "${opts[@]}" > "$out/$tag/run.log" 2>&1 || rc=$?
+    test "$rc" -eq 254
+    if grep -q 'assumptions ignored' "$out/$tag/run.log"; then exit 1; fi
+done
+python3 -B "$b/hold_window.py" "$out/baseline/cdc_report.json" "$out/window/cdc_report.json"
+for tag in inferred window; do
+    python3 -B "$b/hold_diff.py" "$out/baseline/cdc_report.json" \
+        "$out/$tag/cdc_report.json" --require-same-pairs --csv "$out/$tag/changes.csv"
+    python3 -B "$b/hold_postreset.py" "$out/$tag/changes.csv" \
+        --usb-report "$out/$tag/cdc_report.json" --csv "$out/$tag/checks.csv"
+done
+for group in spi_fifo spi_readbuf dual_port usb_link clock_hints crash_idle \
+             kdi_idle boot_done lc_token_idle dm_idle; do
+    python3 -B -m unittest discover -s "$b/hold_$group"
+done
+```
+
+The baseline has 2,343 unresolved pairs. With the window conditions
+and the default search budget, 22 remain. The extra budget is shared
+across eligible retries. The maximum per pair is 16,777,216 steps.
+The checker compares all 172,220 raw endpoint rows with multiplicity.
+The independent post-reset regression checks 526 results and separately
+scores 108 free-start USB sensitivity pairs, including 36 negative cases.

@@ -1,0 +1,36 @@
+"""The conditional suite must keep its denominator, warning and lane scope."""
+
+import unittest
+from collections import Counter
+
+from hold_window import check_labels, check_mode, reference
+
+
+class Window(unittest.TestCase):
+    def test_missing_or_conflicting_operating_levels(self):
+        profile = ["reset -name rst -value 0 -async", "set_case_analysis -name enable -value 1"]
+        report = {"clock_case_analysis": {"top_earlgrey.enable": 1},
+                  "sgdc_reset_declarations": {"top_earlgrey.rst": {"active": 0, "synchronous": False}}}
+        self.assertFalse(check_mode(report, profile))
+        self.assertTrue(check_mode({}, profile))
+        self.assertTrue(check_mode(report, profile[:-1]))
+        self.assertTrue(check_mode(report, [profile[0], profile[1].replace("value 1", "value 0")]))
+
+    def test_inventory(self):
+        labels = reference()
+        self.assertEqual(len(labels), 46)
+        self.assertEqual(Counter(row["expected"] for row in labels.values()), {
+            "reset_invariant": 17, "source_invariant": 13, "mode_masked": 6,
+            "receiver_invariant": 4, "settled_invariant": 4, "lane_invariant": 2,
+        })
+
+    def test_omitted_duplicate_or_wrong_lane_fails(self):
+        labels = {("top.tx", "top.rx"): {"expected": "lane_invariant", "category": "VIOLATION", "bit": "3"}}
+        row = {"source": "top.tx", "dest": "top.rx", "category": "VIOLATION", "rule": "Ac_cdc01",
+                   "hold_check": {"status": "proven", "invariant_bits": ["tx[3]"]}}
+        self.assertFalse(check_labels(labels, [row]))
+        for rows in ([], [row, row], [dict(row, category="INFO")],
+                     [dict(row, hold_check={"status": "proven", "invariant_bits": ["tx[4]"]})],
+                     [dict(row, hold_check={"status": "proven", "reset_invariant": True})]):
+            with self.subTest(rows=rows):
+                self.assertTrue(check_labels(labels, rows))

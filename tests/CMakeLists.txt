@@ -14,6 +14,7 @@ add_executable(svlens-tests
     test_cdc_clock_database.cpp
     test_cdc_ast_utils.cpp
     test_cdc_bit_model.cpp
+    test_cdc_schedule.cpp
     test_cdc_clock_tree.cpp
     test_cdc_ff_classifier.cpp
     test_cdc_filelist.cpp

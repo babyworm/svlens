@@ -79,6 +79,25 @@ a zero-bit solution. The mask must hold at every observed edge.
 being zero. `unused_code.json` has bit 0 high without asserting done.
 Use the separate ordering proof above for captures during boot.
 
+The OTP labels separate the output gate, the data and the write enable.
+A write can leave all data unchanged. The combined flag `otp_update`
+is the OR of all three. Matching IdleSt on bit 4 alone excludes
+every changing code for all three outputs. The other single-bit choices
+cover only part of the transfer.
+
+| Output protected | All sufficient one-bit choices matching IdleSt | Codes permitting a change or write |
+| --- | --- | --- |
+| Output gate | `[4]=0`, `[6]=0`, `[8]=1` | ErrorSt, IntegDigWaitSt |
+| Data | `[4]=0`, `[9]=0` | InitWaitSt, InitDescrWaitSt |
+| Write enable | `[4]=0`, `[9]=0` | InitWaitSt, InitDescrWaitSt |
+
+`gate_only.json` permits a gate change under bit 9 low.
+`write_only.json` permits a data change under bit 6 low.
+`otp_leave.json` starts at IdleSt and `otp_unused.json` starts at the
+unused code zero. Both satisfy the one-bit mask for this edge and can
+enter ErrorSt, which violates it on the next edge. None of these free
+starts establishes reachability during boot.
+
 ## Replay
 
 Prepare the [pinned checkout and filelist](../README.md), Python 3.10+
@@ -90,7 +109,7 @@ python3 -B "$b/test_boot.py" -v
 python3 -B "$b/boot.py" --output build/boot-done
 diff -u "$b/expected.csv" build/boot-done/results.csv
 diff -u "$b/masks.csv" build/boot-done/masks.csv
-(cd build/boot-done && yosys -Q -s prove.ys)
+(cd build/boot-done && yosys -Q -s prove.ys && yosys -Q -s masks.ys)
 ```
 
 The runner checks `sources.sha256` and elaborates the full RTL. Optional

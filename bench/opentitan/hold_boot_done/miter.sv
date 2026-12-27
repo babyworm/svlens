@@ -4,7 +4,7 @@ module miter (
     input [703:0] data_q,
     input [`OTP_BITS-1:0] otp_free,
     output [11:0] otp_d,
-    output buffer_reg_en, gate_changed, data_changed, otp_stable,
+    output buffer_reg_en, gate_changed, data_changed, otp_update, otp_stable,
     input [5:0] rom_q,
     input [4:0] cmp_q, state_q,
     input first_q, second_q, matches_q, rom_tick, pwr_tick,
@@ -18,7 +18,8 @@ module miter (
     otp u_otp (.free_bits(otp_free), .otp_q, .gate_q, .data_q, .otp_d, .gate_d, .data_d, .buffer_reg_en);
     assign gate_changed = gate_q != gate_d;
     assign data_changed = data_q != data_d;
-    assign otp_stable = !(gate_changed || data_changed || buffer_reg_en);
+    assign otp_update = gate_changed || data_changed || buffer_reg_en;
+    assign otp_stable = !otp_update;
 
     wire [5:0] rom_d;
     wire first_d, second_d;

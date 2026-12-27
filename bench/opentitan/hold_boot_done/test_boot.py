@@ -50,6 +50,10 @@ class BootGuards(unittest.TestCase):
             check("stale", invariant=0, second_q=1, matches_q=1, matches_d=0, receiver_changed=1)
             check("before_check", cmp_q=4, cmp_d=18, compare_done=0, matches_changed=0)
             check("unused_code", cmp_q=1, compare_done=0, matches_changed=0)
+            check("otp_leave", otp_q=2472, otp_d=217, otp_update=0)
+            check("otp_unused", otp_q=0, otp_d=217, otp_update=0)
+            check("gate_only", gate_changed=1, data_changed=0, buffer_reg_en=0)
+            check("write_only", gate_changed=0, data_changed=1, buffer_reg_en=1)
             check("open", invariant=1, second_q=1, settled=1, receiver_changed=1)
 
 

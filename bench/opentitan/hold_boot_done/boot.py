@@ -159,16 +159,29 @@ def prove_masks(out, setup):
             rows.append((TOP + "." + path, flag, reference, " ".join(sorted(changing)), pattern))
 
     check(CMP + "state_q", "cmp_q", "11001", "matches_changed", project("cmp_q", "matches_changed", 5))
+    # A data write need not toggle a lane. Enumerate the enable separately.
+    union = set()
+    for flag in ("gate_changed", "data_changed", "buffer_reg_en"):
+        codes = project("otp_q", flag, 12)
+        check(OTP + "state_raw_q", "otp_q", "100110101000", flag, codes)
+        union.update(codes)
+    check(OTP + "state_raw_q", "otp_q", "100110101000", "otp_update", union)
+
     # Neither an arbitrary mask nor a single sample establishes completion.
+    rom = "cmp_q,cmp_d,compare_done,matches_changed"
+    otp = "otp_q,otp_d,otp_update,gate_changed,data_changed,buffer_reg_en"
     controls = {
-        "before_check": "-set cmp_q 5'b00100 -set cmp_d 5'b10010",
-        "unused_code": "-set cmp_q 5'b00001 -set compare_done 0",
+        "before_check": (rom, "-set cmp_q 5'b00100 -set cmp_d 5'b10010"),
+        "unused_code": (rom, "-set cmp_q 5'b00001 -set compare_done 0"),
+        "otp_leave": (otp, "-set otp_q 12'b100110101000 -set otp_d 12'b000011011001"),
+        "otp_unused": (otp, "-set otp_q 0 -set otp_d 12'b000011011001"),
+        "gate_only": (otp, "-set otp_q[9] 0 -set gate_changed 1"),
+        "write_only": (otp, "-set otp_q[6] 0 -set data_changed 1"),
     }
     witnesses = []
-    for name, premise in controls.items():
+    for name, (signals, premise) in controls.items():
         (out / f"{name}.json").unlink(missing_ok=True)
-        witnesses.append(f"sat -set-def-inputs {premise} -show cmp_q,cmp_d,compare_done,matches_changed "
-                         f"-dump_json {name}.json")
+        witnesses.append(f"sat -set-def-inputs {premise} -show {signals} -dump_json {name}.json")
     yosys(out, "masks", "\n".join([*setup, *checks, *witnesses]) + "\n")
     log = (out / "masks.log").read_text()
     require(log.count("SAT proof finished - no model found: SUCCESS!") == len(checks)

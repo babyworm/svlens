@@ -1,0 +1,79 @@
+# Earlgrey boot transfer guards
+
+[Three structural pairs](expected.csv) from pinned OpenTitan
+`ed044fc9760bdf9fc075d0015ba1db07fa075355` have two different proof
+conditions. The extractor reads no svlens report. It checks the actual
+clocks, asynchronous loads, reset values and connections before cutting
+the combinational D cones. All inputs to each cut remain free except
+for the named premises below.
+
+## OTP Secret2 to keymgr
+
+Require `u_otp_ctrl.rst_ni=1` and
+`u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q=12'b100110101000`
+(IdleSt) at each observed source edge. This is an extra mode condition.
+[HW_CFG](../hold_otp_idle/README.md) is partition 2 and has a separate FSM.
+IdleSt for HW_CFG does not supply this premise.
+
+SAT proves that the eight-bit output gate and all 704 ECC buffer data
+bits retain their arbitrary pre-edge values and that the buffer write
+enable is zero. The extractor confirms a structural path from each
+bank to the unreset keymgr state FFs. This proof concerns the senders.
+The keymgr FFs can also load other data.
+
+* `write.json` finds a write in InitDescrWaitSt.
+* `lock.json` shows the gate changing in ErrorSt.
+* `leave.json` shows a transition from IdleSt to CnstyReadSt. One idle
+  sample cannot justify a longer interval.
+
+## ROM comparison to power manager
+
+Apply both active-low resets together before releasing either. Keep
+them inactive thereafter. The ROM uses `rstmgr_aon_resets.rst_sys_n[1]`
+and the power manager uses `u_pwrmgr_aon.rst_ni`. No case constraint on
+the comparison, its result or the done signal is needed.
+
+The power manager synchronizes done through two FFs and takes the
+comparison result directly as the good payload. The [miter](miter.sv)
+checks the following ordering at reset and inductively for independent
+or coincident rising edges using pre-edge values.
+
+```text
+second done stage high implies first done stage high
+first done stage high implies ROM checker Done
+ROM checker Done implies comparator Done
+```
+
+In comparator Done the FSM stays there and `matches_q` retains its
+value. When the second done stage is low, changing good alone cannot
+change any of the five receiver D bits. The extractor checks that
+good is the only power FSM input with a combinational route from
+`matches_q`. The two copies share every other input and FF state.
+
+* `checking.json` permits a changing result before completion.
+* `open.json` confirms the receiver can distinguish good values when
+  the second stage is high. The real sender is stable in this case.
+* `stale.json` drops the reset-derived ordering. A high second stage
+  can then coincide with a changing payload and a sensitive receiver.
+
+These are digital local proofs and free-state controls. They do not
+establish chip boot reachability, metastability tolerance or timing.
+A later independent reset invalidates the ROM transfer argument.
+
+## Replay
+
+Prepare the [pinned checkout and filelist](../README.md), Python 3.10+
+and Yosys with Slang. Run from the repository root.
+
+```sh
+b=bench/opentitan/hold_boot_done
+python3 -B "$b/test_boot.py" -v
+python3 -B "$b/boot.py" --output build/boot-done
+diff -u "$b/expected.csv" build/boot-done/results.csv
+(cd build/boot-done && yosys -Q -s prove.ys)
+```
+
+The runner checks `sources.sha256` and elaborates the full RTL. Optional
+`--net PATH` reuses a trusted flattened Slang JSON from the same checkout.
+Verify its provenance separately. Preserve upstream licenses and
+attribution with redistributed netlists.

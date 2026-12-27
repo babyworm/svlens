@@ -1,0 +1,181 @@
+"""Independently check the OTP Secret2 and ROM boot transfers in pinned Earlgrey."""
+import argparse
+import csv
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(HERE.parents[2]))
+from bench.opentitan.hold_flash.flash import FILELIST, TOP, candidate, cone, index, module, yosys
+
+OTP = "u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf."
+ROM = "u_rom_ctrl.u_checker_fsm."
+CMP = ROM + "u_compare."
+PWR = "u_pwrmgr_aon."
+FSM = PWR + "i_fsm."
+SYNC = PWR + "i_cdc.u_sync_rom_ctrl."
+KEY = "u_keymgr.u_ctrl.key_state_q"
+DATA = OTP + "u_otp_ctrl_ecc_reg.data_q"
+GATE = OTP + "dout_gate_q"
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def extract(top):
+    drivers = index(top)
+    nets = {n: v["bits"] for n, v in top["netnames"].items()}
+
+    def origin(bit):
+        seen = set()
+        while drivers.get(bit):
+            name, cell, i = drivers[bit]
+            if cell["type"] != "$buf":
+                break
+            require(bit not in seen, "Buffer loop at " + name)
+            seen.add(bit)
+            bit = cell["connections"]["A"][i]
+        return bit
+
+    def net(name):
+        return [origin(b) for b in nets[name]]
+
+    def bank(name, domain, width, reset):
+        q = net(name)
+        require(len(q) == width and len(set(q)) == width, "Unexpected width at " + name)
+        d, ad = [], []
+        while len(d) < width:
+            _, cell, lane = drivers[q[len(d)]]
+            pins, par = cell["connections"], cell["parameters"]
+            size = len(pins["Q"])
+            require(lane == 0 and pins["Q"] == q[len(d):len(d) + size] and size == len(pins["D"])
+                    and int(par["CLK_POLARITY"], 2) == 1 and [origin(b) for b in pins["CLK"]] == net(domain + "clk_i"),
+                    "Unexpected FF clock at " + name)
+            if reset is None:
+                require(cell["type"] == "$dff", "Unexpected FF type at " + name)
+            else:
+                require(cell["type"] == "$aldff" and int(par["ALOAD_POLARITY"], 2) == 0
+                        and [origin(b) for b in pins["ALOAD"]] == net(domain + "rst_ni"),
+                        "Unexpected FF reset at " + name)
+                ad.extend(pins["AD"])
+            d.extend(pins["D"])
+        if reset is not None:
+            require(ad == list(reset[::-1]), "Unexpected reset value at " + name)
+        return q, d
+
+    def cut(prefix, inputs, outputs, omit=()):
+        external = {b for n, bits in nets.items() if n.startswith(prefix) and n.endswith("_i")
+                    and "." not in n[len(prefix):] and n not in omit for b in bits if isinstance(b, int)}
+        q = [b for word in inputs.values() for b in word]
+        require(len(set(q)) == len(q) and not external.intersection(q), "Aliased cut at " + prefix)
+        roots = [b for word in outputs.values() for b in word]
+        cells, other = cone(drivers, external.union(q), roots, None)
+        return module(cells, dict(inputs, free_bits=sorted(external | other)), outputs)
+
+    otp_q, otp_d = bank(OTP + "state_raw_q", "u_otp_ctrl.", 12, "001001101010")
+    gate_q, gate_d = bank(GATE, "u_otp_ctrl.", 8, "10100101")
+    data_q, data_d = bank(DATA, "u_otp_ctrl.", 704, "0" * 704)
+    en = net(OTP + "buffer_reg_en")
+    require(en == net(OTP + "u_otp_ctrl_ecc_reg.wren_i"), "ECC write enable disconnected")
+    _, key_d = bank(KEY, "u_keymgr.", 512, None)
+    require(net("u_otp_ctrl.clk_i") != net("u_keymgr.clk_i"), "Expected distinct OTP and keymgr clocks")
+    # Share 0 begins 16 bytes into Secret2 in the pinned register package.
+    for bit in (gate_q[0], data_q[16 * 8]):
+        require(candidate(drivers, key_d, bit), "Missing path to keymgr")
+    otp = cut(OTP, dict(otp_q=otp_q, gate_q=gate_q, data_q=data_q),
+              dict(otp_d=otp_d, gate_d=gate_d, data_d=data_d, buffer_reg_en=en))
+
+    # Packed rstmgr_out_t has nine two-bit fields below rst_sys_n. Domain0Sel is 1.
+    require(net("rstmgr_aon_resets")[19] == net("u_rom_ctrl.rst_ni")[0], "Unexpected system reset")
+    require(net("u_rom_ctrl.clk_i") != net(PWR + "clk_i"), "Expected distinct ROM and power clocks")
+    rom_q, rom_d = bank(ROM + "state_q", "u_rom_ctrl.", 6, "111101")
+    cmp_q, cmp_d = bank(CMP + "state_q", "u_rom_ctrl.", 5, "00100")
+    matches_q, matches_d = bank(CMP + "matches_q", "u_rom_ctrl.", 1, "1")
+    first_q, first_d = bank(SYNC + "u_sync_1.q_o", PWR, 1, "0")
+    second_q, second_d = bank(SYNC + "u_sync_2.q_o", PWR, 1, "0")
+    rom = cut(ROM, dict(rom_q=rom_q, cmp_q=cmp_q, matches_q=matches_q, first_q=first_q, second_q=second_q),
+              dict(rom_d=rom_d, cmp_d=cmp_d, matches_d=matches_d, first_d=first_d, second_d=second_d,
+                   compare_done=net(CMP + "done_o")))
+
+    state_q, state_d = bank(FSM + "state_q", PWR, 5, "00000")
+    good, done = FSM + "rom_ctrl_good_i", FSM + "rom_ctrl_done_i"
+    require(net(good) == matches_q and net(done) == second_q, "Unexpected power manager link")
+    for name, bits in nets.items():
+        if name.startswith(FSM) and name.endswith("_i") and "." not in name[len(FSM):] and name != good:
+            require(not candidate(drivers, bits, matches_q[0]), "Another payload path via " + name)
+    pwr = cut(FSM, dict(state_q=state_q, good=nets[good], second_q=nets[done]),
+              dict(state_d=state_d), (good, done))
+    return {"otp": otp, "rom": rom, "pwr": pwr}
+
+
+def prove(out, modules):
+    (out / "dut.json").write_text(json.dumps({"modules": modules}))
+    (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
+    widths = " ".join(f"-D {k.upper()}_BITS={len(m['ports']['free_bits']['bits'])}" for k, m in modules.items())
+    commands = ["read_json dut.json", f"read_verilog -sv {widths} miter.sv",
+                "hierarchy -check -top miter", "flatten", "proc", "setundef -anyseq", "opt -full", "check -assert"]
+    proofs = [
+        "-set otp_q 12'b100110101000 -prove otp_stable 1",
+        "-set rom_q 6'b111101 -set cmp_q 5'b00100 -set first_q 0 -set second_q 0 -prove invariant 1",
+        "-set invariant 1 -prove next_invariant 1",
+        "-set invariant 1 -set second_q 1 -prove settled 1",
+        "-set second_q 0 -prove receiver_changed 0",
+        "-set cmp_q 5'b11001 -prove settled 1",
+    ]
+    checking = "-set rom_q 6'b010000 -set cmp_q 5'b10010 -set matches_q 1 -set matches_d 0"
+    controls = {
+        "write": "-set otp_q 12'b101000011100 -set buffer_reg_en 1 -set data_changed 1",
+        "lock": "-set otp_q 12'b000011011001 -set gate_changed 1",
+        "leave": "-set otp_q 12'b100110101000 -set otp_d 12'b111111101110",
+        "checking": checking + " -set invariant 1",
+        "stale": checking + " -set second_q 1 -set receiver_changed 1",
+        "open": "-set invariant 1 -set second_q 1 -set receiver_changed 1",
+    }
+    commands.extend("sat -set-def-inputs -verify " + p for p in proofs)
+    for name, premise in controls.items():
+        (out / f"{name}.json").unlink(missing_ok=True)
+        commands.append(f"sat -set-def-inputs {premise} -show-inputs -show-outputs -dump_json {name}.json")
+    yosys(out, "prove", "\n".join(commands) + "\n")
+    log = (out / "prove.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == len(proofs)
+            and log.count("SAT solving finished - model found:") == len(controls), "Missing proof or witness")
+
+
+def run(out, net=None):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.csv").unlink(missing_ok=True)
+    files = FILELIST.read_text().splitlines()
+    for line in (HERE / "sources.sha256").read_text().splitlines():
+        digest, suffix = line.split()
+        path, = [Path(f) for f in files if f.endswith("/" + suffix)]
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"Unexpected RTL {suffix}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        if net is None:
+            work = Path(tmp)
+            (work / "earlgrey.f").write_text(FILELIST.read_text())
+            yosys(work, "elab", f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
+                  "flatten\nwrite_json -noscopeinfo net.json\n")
+            net = work / "net.json"
+        modules = extract(json.loads(net.read_bytes())["modules"][TOP])
+    prove(out, modules)
+    with (out / "results.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(("sender", "receiver", "bits", "condition", "result"))
+        for sender, width in ((GATE, 8), (DATA, 704)):
+            writer.writerow((TOP + "." + sender, TOP + "." + KEY, width, "Secret2 IdleSt and reset inactive", "Q=D"))
+        writer.writerow((TOP + "." + CMP + "matches_q", TOP + "." + FSM + "state_q", 1,
+                         "overlapping resets then no reassertion", "Q=D when synchronized done else masked"))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--net", type=Path, help="Trusted flattened JSON from the same pinned checkout")
+    args = cli.parse_args()
+    run(args.output, args.net)

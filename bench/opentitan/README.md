@@ -331,6 +331,11 @@ Use the same top, RTL, filelist, and declarations for both reports.
 python3 -B bench/opentitan/hold_diff.py before/cdc_report.json after/cdc_report.json --csv transitions.csv
 ```
 
+Use `--require-same-pairs` for controlled experiments. The command writes
+the CSV and then fails if the multiset of all raw endpoint pairs changes,
+or a checked pair goes missing, becomes ambiguous, gains or loses a check.
+This option compares endpoints, not paths through intermediate logic.
+
 The CSV joins the union of checked source and destination pairs. It keeps
 missing paths, paths without a hold check and ambiguous matches separate
 from proven stability, excluded bit paths, violations and conditional

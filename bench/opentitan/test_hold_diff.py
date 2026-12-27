@@ -3,7 +3,7 @@
 import unittest
 from collections import Counter
 
-from hold_diff import compare, index
+from hold_diff import compare, index, population_errors
 
 
 def crossing(source, status, **extra):
@@ -71,3 +71,20 @@ class HoldDiff(unittest.TestCase):
         self.assertEqual(next(compare(old, new))["after"], "direct")
         gated = index([crossing("irq", "unproven", direct_capture=True)])
         self.assertEqual(next(compare(old, gated))["after"], "unproven")
+
+    def test_same_population_checks_all_raw_pairs_and_hold_coverage(self):
+        base = [crossing("a", "unproven"), crossing("raw", None), crossing("raw", None)]
+        same = [crossing("raw", None), crossing("a", "proven"), crossing("raw", None)]
+
+        def errors(after):
+            def counts(rows):
+                return Counter((r["source"], r["dest"]) for r in rows)
+
+            return population_errors(counts(base), counts(after), list(compare(index(base), index(after))))
+
+        self.assertFalse(errors(same))
+        self.assertTrue(errors(same[:-1]))
+        self.assertTrue(errors([*same[:-1], crossing("other", None)]))
+        self.assertTrue(errors([crossing("a", None), *base[1:]]))
+        self.assertTrue(errors([crossing("a", "violated"), crossing("raw", "unproven"), base[1]]))
+        self.assertTrue(errors([base[0], crossing("raw", "unproven"), crossing("raw", "proven")]))

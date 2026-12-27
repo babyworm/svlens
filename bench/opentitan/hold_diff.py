@@ -51,16 +51,38 @@ def compare(before, after):
         }
 
 
+def population_errors(before, after, transitions):
+    """Strict mode catches disappearing rows even outside the checked subset."""
+    errors = []
+    if before != after:
+        lost = sum((before - after).values())
+        added = sum((after - before).values())
+        errors.append(f"raw endpoint rows lost {lost}, added {added}")
+    for side in ("before", "after"):
+        invalid = Counter(r[side] for r in transitions if r[side] in {"missing", "no_check", "ambiguous"})
+        if invalid:
+            errors.append(f"{side} checks {dict(sorted(invalid.items()))}")
+    return errors
+
+
+def load(path, strict):
+    rows = json.loads(path.read_bytes())["crossings"]
+    counts = Counter((r["source"], r["dest"]) for r in rows) if strict else None
+    return index(rows), counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--csv", type=Path, required=True)
-    args = parser.parse_args()
-    old, new = (
-        index(json.loads(path.read_bytes())["crossings"])
-        for path in (args.before, args.after)
+    parser.add_argument(
+        "--require-same-pairs", action="store_true",
+        help="fail on changes in raw endpoint multiplicity or missing, new or ambiguous checks",
     )
+    args = parser.parse_args()
+    old, before = load(args.before, args.require_same_pairs)
+    new, after = load(args.after, args.require_same_pairs)
     rows = list(compare(old, new))
     if not rows:
         parser.error("neither report contains payload checks")
@@ -68,6 +90,11 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    if before is not None and after is not None:
+        errors = population_errors(before, after, rows)
+        if errors:
+            parser.error(", ".join(errors))
+        print(f"matched {sum(before.values())} raw rows and {len(rows)} payload pairs")
     for (a, b), count in sorted(
         Counter((r["before"], r["after"]) for r in rows).items()
     ):

@@ -125,6 +125,34 @@ module pass(input logic clk, d, bus_if.tx b); always_ff @(posedge clk) b.data <=
                 self.assertEqual(self.rows(f"logic a; {FF_A} a <= d; {body} see u_see(clk_b, e, b, o);",
                                            extra=see.replace("READ", read)), [("a", dest, *kind)])
 
+    def test_sgdc_input_logic_requires_all_launch_domains(self):
+        rtl = """module triad(input logic clk_a, clk_b, clk_c, d, input logic [1:0] e, output logic q);
+  logic s;
+  always_ff @(posedge clk_c) begin s <= d ^ e[1]; q <= s; end
+endmodule
+"""
+        clocks = "".join(f"clock -name clk_{tag.lower()} -domain D -tag {tag} -period 10\n" for tag in "ABC")
+        first = "input -name d -clock clk_a\n"
+        both = first + "input -name e -clock clk_b\n"
+        for case, declarations, expected, violation in (
+                ("same clock", clocks + both.replace("clk_a", "clk_c").replace("clk_b", "clk_c"), ("C", "C"), False),
+                ("same domain", clocks + both, ("A", "B"), False),
+                ("missing", clocks + first, ("A", ""), True),
+                ("async", clocks.replace("clk_b -domain D", "clk_b -domain E") + both, ("A", "B"), True),
+                ("skew", clocks.replace("-tag B -period 10", "-tag B -period 13") + both, ("A", "B"), True),
+                ("launch exception", clocks + both + "sg_clock_group -group1 A -group2 B\n", ("A", "B"), True)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                sgdc = Path(tmp, "clocks.sgdc")
+                sgdc.write_text(declarations)
+                _, rows = self.report("", "--sgdc", str(sgdc), "--extended-checks", extra=rtl, top="triad")
+                hazards = [r for r in rows if r["rule"] == "Ac_cdc02"]
+                self.assertEqual([r["category"] for r in hazards], ["VIOLATION"] if violation else [])
+                chains = {r["source"]: r["source_domain"] for r in rows if r["rule"] == "Port_logic_chain"}
+                self.assertEqual(chains, {"triad.d": expected[0], "triad.e[1]": expected[1]})
+                for hazard in hazards:
+                    self.assertEqual(hazard["source_domain"], chains[hazard["source"]])
+                    self.assertCountEqual(hazard["path"], chains)
+
     def test_ports_of_the_top(self):
         # Both ports of the top have the path `bus_if`.
         extra = """

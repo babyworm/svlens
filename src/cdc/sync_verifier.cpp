@@ -582,6 +582,12 @@ static void describeInputTap(CrossingReport& row, const FFEdge& edge, const Outp
 }
 
 void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const {
+    const auto launchDomain = [&](const std::string& input) -> ClockDomain* {
+        // SGDC binds a whole port even when the sampled expression selects one bit.
+        const auto& ports = clock_db_->sgdc_port_clocks;
+        const auto it = ports.find(input.substr(0, input.find('[')));
+        return it == ports.end() ? nullptr : it->second;
+    };
     // A shared input may have a mix of synchronized and unprotected branches.
     auto unconditional = [&](const FFNode* ff, bool first = false) {
         if (!ff || !ff->domain || ff->storage_depth || ff->self_shift || ambiguous_ff_paths_.contains(ff->hier_path))
@@ -659,6 +665,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
                     chain.rule = "Port_logic_chain";
                     chain.relationship = "port_boundary";
                     chain.source_signal = source;
+                    chain.source_domain = launchDomain(source);
                     chain.dest_signal = ff->hier_path;
                     chain.dest_domain = ff->domain;
                     chain.path = {ff->hier_path, second->hier_path};
@@ -669,6 +676,13 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             }
             if (ff->input_logic_sources.size() != 2)
                 continue;
+            auto* first = launchDomain(ff->input_logic_sources.front());
+            auto* second = launchDomain(ff->input_logic_sources.back());
+            // A tag-pair exception can separate the two launches even
+            // when both agree with the receiving clock.
+            if (first && second && sameCaptureDomain(first, ff->domain) && sameCaptureDomain(second, ff->domain) &&
+                sameCaptureDomain(first, second))
+                continue;
             auto& hazard = boundaries.emplace_back();
             hazard.id = "VIOLATION-PORT-0";
             hazard.rule = "Ac_cdc02";
@@ -676,6 +690,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             hazard.category = ViolationCategory::Violation;
             hazard.severity = Severity::High;
             hazard.source_signal = ff->input_logic_sources.front();
+            hazard.source_domain = first;
             hazard.dest_signal = ff->hier_path;
             hazard.dest_domain = ff->domain;
             hazard.path = ff->input_logic_sources;
@@ -688,9 +703,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
         row.id = "INFO-PORT-0";
         row.rule = "Port_sync";
         row.source_signal = ff->input_port;
-        if (const auto src = clock_db_->sgdc_port_clocks.find(ff->input_port.substr(0, ff->input_port.find('[')));
-            src != clock_db_->sgdc_port_clocks.end())
-            row.source_domain = src->second;
+        row.source_domain = launchDomain(ff->input_port);
         row.dest_signal = ff->hier_path;
         row.dest_domain = ff->domain;
         row.relationship = "port_boundary";

@@ -573,6 +573,7 @@ struct HoldCheck {
     bool reset_masked = false;       // reset-stable guards block every data path
     bool reset_held = false;         // asynchronous control keeps all source bits at constant values
     bool reset_invariant = false;    // holds the declared asynchronous reset value after release
+    bool settled_invariant = false;  // sender reaches its steady value before the observed mode
     bool source_invariant = false; // retains any starting value throughout the declared mode
 };
 

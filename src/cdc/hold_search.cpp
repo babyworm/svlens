@@ -441,6 +441,84 @@ public:
         return check;
     }
 
+    // A second, independently observed pipeline can witness elapsed
+    // edges. Its request alone, or just its first stage, cannot.
+    std::optional<HoldCheck> settledInvariant() {
+        if (query_.payload.size() != 1 || !isRegister(query_.payload.front()) || case_nodes_.empty())
+            return {};
+        const Bit sender = query_.payload.front();
+        const auto clock = model_.clocking(sender);
+        if (clock.problem || clock.controls.size() != 1)
+            return {};
+        const Bit reset = clock.controls.front();
+        auto root = [&](Bit r) -> const HoldQuery::DeclaredReset* {
+            if ((!isInput(r) && !isRegister(r)) || case_nodes_.contains(r >> 1))
+                return nullptr;
+            return declaredReset(r);
+        };
+        const auto* stages = root(reset);
+        if (!stages)
+            return {};
+
+        auto starts = [&](Bit bit, Bit ctrl, const HoldQuery::DeclaredReset* r, bool value) {
+            return constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {}) == value &&
+                   originalLoad(bit, r, value);
+        };
+        auto stage = [&](Bit bit) {
+            const auto& c = model_.clocking(bit);
+            return !c.problem && c.edge == clock.edge && c.controls == clock.controls && c.gate == BitGraph::True &&
+                   c.runs == BitGraph::True && c.latches.empty() && starts(bit, reset, stages, false);
+        };
+        auto previous = [&](Bit bit) -> std::optional<Bit> {
+            const Bit d = model_.ungated(bit);
+            const Held released{{reset >> 1, bool(reset & 1)}};
+            for (Bit x : leavesOf(d)) {
+                if (x == bit || x >> 1 == reset >> 1 || !isRegister(x))
+                    continue;
+                if (constantOf(d, released, {{x, false}}) == false && constantOf(d, released, {{x, true}}) == true)
+                    return x;
+            }
+            return {};
+        };
+        const auto first = previous(sender);
+        if (!first || !stage(sender) || !stage(*first))
+            return {};
+        const auto cfg = previous(*first);
+        if (!cfg || *cfg == sender || contains(query_.capture, *cfg))
+            return {};
+        const auto& source = model_.clocking(*cfg);
+        if (source.problem || source.controls.size() != 1)
+            return {};
+        const Bit ctrl = source.controls.front();
+        const auto* config = root(ctrl);
+        if (!config || !starts(*cfg, ctrl, config, true) ||
+            constantOf(model_.ungated(*cfg), {{ctrl >> 1, bool(ctrl & 1)}}, {{*cfg, true}}) != true)
+            return {};
+
+        for (const auto& [node, high] : case_nodes_) {
+            const Bit marker = node << 1;
+            if (!high || !isRegister(marker) || marker == *first || marker == *cfg || !stage(marker))
+                continue;
+            const auto start = previous(marker);
+            if (!start || *start == sender || *start == *first || *start == *cfg || !stage(*start))
+                continue;
+            const auto& observed = query_.case_assumptions[case_node_index_.at(node)];
+            HoldCheck check;
+            check.status = HoldCheck::Status::Proven;
+            check.settled_invariant = true;
+            check.reason = bitName(sender) +
+                           " holds one after two completed edges of the common clock. "
+                           "Both synchronizer stages sample a configuration bit that stays high from reset.";
+            check.assumptions.push_back("SGDC asynchronous resets " + stages->name + " and " + config->name +
+                                        " overlap before release and stay inactive afterwards. "
+                                        "The configuration mode holds from release.");
+            check.assumptions.push_back("Observe only when " + observed.name + " is " + (observed.high ? "1" : "0") +
+                                        " after release.");
+            return check;
+        }
+        return {};
+    }
+
     std::optional<HoldCheck> selectedInvariant() {
         if (query_.payload.size() < 2 || query_.capture.empty() ||
             !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
@@ -6146,7 +6224,10 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         }
     }
     try {
-        return Search(model, query, inputs).selectedInvariant();
+        Search probe(model, query, inputs);
+        if (query.payload.size() == 1)
+            return probe.settledInvariant();
+        return probe.selectedInvariant();
     } catch (const GiveUp&) {
         return {};
     }

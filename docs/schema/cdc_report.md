@@ -647,6 +647,12 @@ has the path of that port: `top.bus.tx.valid`.
     sender bit to a constant value throughout the interval. The reset
     must have taken effect before the interval. Recheck operation after
     release. The structural finding remains.
+  * `settled_invariant: true` applies only after a second two-stage
+    pipeline on the same clock and reset witnesses two completed edges.
+    A configuration bit must stay high from reset release, and both
+    pipelines must start at zero. The sender can change during startup.
+    A coincident sample at the second edge is too early. The receiver
+    may still change later. Structural warnings remain visible.
   * `reset_invariant: true` -- the sender starts at its declared asynchronous
     reset value and retains it on every source edge under the reported
     conditions. A control FF can supply a constant only after the checker

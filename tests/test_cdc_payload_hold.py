@@ -1648,6 +1648,54 @@ endmodule
                     self.assertIn("csb to 1", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_settled_sender_needs_two_completed_shared_edges(self):
+        design = """
+module transfer(input logic main, csr, other, rst_n, cfg_n, write, data, run, sample,
+                input logic [15:0] addr, output logic out);
+    logic cfg, first, second, enabled, running;
+    logic mem [65536];
+    always_ff @(posedge csr or negedge cfg_n)
+        if (!cfg_n) cfg <= 1;
+        else if (write) cfg <= data;
+    always_ff @(posedge main or negedge rst_n)
+        if (!rst_n) {second,first} <= '0;
+        else {second,first} <= {first,cfg};
+    always_ff @(posedge MARKER_CLOCK or negedge rst_n)
+        if (!rst_n) {running,enabled} <= MARKER_BASE;
+        else {running,enabled} <= {enabled,run};
+    always_ff @(posedge csr) if (sample) mem[addr] <= second;
+    assign out = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name main -domain M\nclock -name csr -domain C\n"
+        base += "reset -name rst_n -value 0 -async\n"
+        for marker, clock, initial, quiet, reset, valid in (
+            ("running", "main", "'0", True, True, True),
+            ("enabled", "main", "'0", True, True, False),
+            ("running", "other", "'0", True, True, False),
+            ("running", "main", "2'b01", True, True, False),
+            ("running", "main", "'0", False, True, False),
+            ("running", "main", "'0", True, False, False),
+            ("first", "main", "'0", True, True, False),
+        ):
+            with self.subTest(marker=marker, clock=clock, initial=initial, quiet=quiet, reset=reset), \
+                    tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("MARKER_CLOCK", clock).replace("MARKER_BASE", initial))
+                mode = base + f"set_case_analysis -name {marker} -value 1\n"
+                if quiet:
+                    mode += "set_case_analysis -name write -value 0\n"
+                if reset:
+                    mode += "reset -name cfg_n -value 0 -async\n"
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=mode)
+                row, = [r for r in rows if r["source"] == "transfer.second" and r["dest"].startswith("transfer.mem")]
+                self.assertEqual(row["category"], "VIOLATION", row)
+                check = row["hold_check"]
+                self.assertEqual(check.get("settled_invariant", False), valid, row)
+                if valid:
+                    self.assertIn("running", " ".join(check["assumptions"]))
+                    self.assertNotIn("reset_invariant", check)
+
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """
 module transfer(input logic a, b, gate, por_n, clear, inject, output logic [7:0] data_b);

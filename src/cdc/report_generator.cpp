@@ -1736,6 +1736,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"reset_held\": true";
             if (hold.reset_invariant)
                 out << ", \"reset_invariant\": true";
+            if (hold.settled_invariant)
+                out << ", \"settled_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
             if (!hold.invariant_bits.empty())

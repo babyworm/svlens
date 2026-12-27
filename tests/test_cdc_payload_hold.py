@@ -1648,6 +1648,72 @@ endmodule
                     self.assertIn("csb to 1", " ".join(check["assumptions"]))
                     self.assertNotIn("reset_invariant", check)
 
+    def test_reset_invariant_closes_a_feedback_loop_across_two_resets(self):
+        design = """
+module transfer(input logic a, b, c, rst_n, aux_n, request, sample,
+                input logic [15:0] addr, output logic data_b);
+    logic data_a, first, second;
+    logic mem [65536];
+    always_ff @(posedge c or negedge aux_n)
+        if (!aux_n) first <= 0;
+        else first <= second | request;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) begin second <= INIT; data_a <= 0; end
+        else begin second <= first; data_a <= second; end
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        other = "reset -name aux_n -value 0 -async\n"
+        idle = "set_case_analysis -name request -value 0\n"
+        for mode, init, stable in ((other + idle, 0, True), (other, 0, False), (idle, 0, False),
+                                   (other + idle, 1, False), (other.replace("-async", "-sync") + idle, 0, False)):
+            with self.subTest(mode=mode, init=init), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("INIT", str(init)))
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=base + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                check = row["hold_check"]
+                self.assertEqual(check.get("reset_invariant", False), stable, row)
+                if stable:
+                    text = " ".join(check["assumptions"])
+                    for part in ("transfer.rst_n", "transfer.aux_n", "together"):
+                        self.assertIn(part, text)
+
+    def test_reset_invariant_rejects_impossible_reset_or_mode_dependent_load(self):
+        design = """
+module transfer(input logic a, b, rst_n, we, sample, input logic [15:0] addr, output logic data_b);
+    logic data_a, mask;
+    logic mem [65536];
+    wire mode = !rst_n | we;
+    wire aux_n = !rst_n | we;
+    wire local_n = rst_n | mode;
+    always_ff @(posedge a or negedge aux_n)
+        if (!aux_n) mask <= 0;
+        else mask <= mask;
+    always_ff @(posedge a or negedge RESET)
+        if (!RESET) data_a <= LOAD;
+        else data_a <= NEXT;
+    always_ff @(posedge b) if (sample) mem[addr] <= data_a;
+    assign data_b = mem[addr];
+endmodule
+"""
+        base = "current_design transfer\nclock -name a -domain A\nreset -name rst_n -value 0 -async\n"
+        frozen = "set_case_analysis -name mode -value 0\n"
+        held = "set_case_analysis -name rst_n -value 0\nset_case_analysis -name we -value 0\n"
+        cases = (("rst_n", "mode", "0", frozen), ("local_n", "0", "!rst_n", frozen),
+                 ("rst_n", "we", "0", held),
+                 ("rst_n", "0", "mask", "reset -name aux_n -value 0 -async\n"))
+        for control, load, update, mode in cases:
+            with self.subTest(control=control, mode=mode, load=load), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                path.write_text(design.replace("RESET", control).replace("LOAD", load).replace("NEXT", update))
+                clocks = base.split("reset -name")[0] if mode == held else base
+                _, rows = self.crossings("transfer", rtl=[path], sgdc=clocks + mode)
+                row, = [r for r in rows if r["source"] == "transfer.data_a" and r["rule"] == "Ac_cdc01"]
+                self.assertEqual(row["hold_check"]["status"], "unproven", row)
+
     def test_source_retention_under_a_selected_controller_state(self):
         design = """
 module transfer(input logic a, b, rst_n, d, sample, input logic [1:0] next, output logic data_b);

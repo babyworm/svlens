@@ -309,6 +309,21 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
         return it == nodes.end() ? nullptr : it->second;
     };
     HoldQuery query;
+    std::optional<BitModel> original;
+    std::map<std::string, Word> originalResets;
+    if (clock_db_ && !clock_db_->sgdc_case_analysis.empty()) {
+        query.original_model = [&]() -> BitModel& {
+            if (!original)
+                original.emplace(compilation);
+            return *original;
+        };
+        query.original_reset = [&](const std::string& path) -> const Word& {
+            auto [it, added] = originalResets.try_emplace(path);
+            if (added)
+                it->second = resolveSignalBits(query.original_model(), compilation, path).bits;
+            return it->second;
+        };
+    }
     query.collect_waveform = collectWaveforms;
     query.sync_stages = required_stages_;
     query.is_reset = [&](const ValueSymbol& input, uint32_t bit, bool level) {

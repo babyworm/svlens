@@ -51,6 +51,9 @@ struct HoldQuery {
         bool high = false;
         std::string name;
     };
+    // Evaluate the original asynchronous control and load before operating mode folding.
+    std::function<BitModel&()> original_model;
+    std::function<const Word&(const std::string&)> original_reset;
     std::vector<DeclaredReset> declared_resets;
     std::vector<CaseAssumption> case_assumptions;
     /// Whether a register bit is declared quasi_static in SGDC (used only for auxiliary dependencies).

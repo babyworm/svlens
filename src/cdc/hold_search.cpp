@@ -198,6 +198,32 @@ public:
         }
     }
 
+    // A case assignment can hide a bypass around reset or make a
+    // data-dependent asynchronous load look constant. Check both in the
+    // original graph. Node numbers never cross the two graphs.
+    bool originalLoad(Bit bit, const HoldQuery::DeclaredReset* declaration, bool value) {
+        if (!query_.original_model)
+            return true;
+        const auto& leaf = g_.leafOf(bit);
+        auto& raw = query_.original_model();
+        const auto word = raw.value(*leaf.symbol);
+        if (leaf.bit >= word.size() || raw.graph.node(word[leaf.bit]).kind != BitGraph::Kind::Register)
+            return false;
+        const Bit reg = word[leaf.bit];
+        const auto& clock = raw.clocking(reg);
+        if (clock.problem || clock.controls.size() != 1)
+            return false;
+        const Bit ctrl = clock.controls.front();
+        if (BitGraph::isConstant(ctrl))
+            return false;
+        if (declaration) {
+            const auto& reset = query_.original_reset(declaration->name);
+            if (!contains(reset, ctrl ^ Bit(!declaration->active_high)))
+                return false;
+        }
+        return constantOf(raw.ungated(reg), {{ctrl >> 1, !(ctrl & 1)}}, {}, &raw.graph) == value;
+    }
+
     std::optional<HoldCheck> heldReset() {
         if (query_.payload.empty())
             return {};
@@ -206,7 +232,7 @@ public:
                 return {};
             const auto& clock = model_.clocking(bit);
             if (clock.problem || clock.controls.size() != 1 || clock.controls.front() != BitGraph::True ||
-                !BitGraph::isConstant(model_.ungated(bit)))
+                !BitGraph::isConstant(model_.ungated(bit)) || !originalLoad(bit, nullptr, bool(model_.ungated(bit))))
                 return {};
         }
         HoldCheck check;
@@ -215,6 +241,99 @@ public:
         check.reason = nameOf(query_.payload) + " is held in asynchronous reset with a constant load on every bit.";
         check.assumptions.push_back(
             "The asynchronous reset has taken effect and stays asserted throughout the interval.");
+        return check;
+    }
+
+    // Start from actual reset values. A register can support a cyclic
+    // proof only if its own update preserves that value on every edge.
+    // Drop failed hypotheses and recheck all remaining dependencies.
+    std::optional<HoldCheck> jointResetInvariant() {
+        std::map<Bit, Bit> controls;
+        std::unordered_set<Bit> tried;
+        std::unordered_map<Bit, bool> known;
+        auto include = [&](Bit bit) {
+            if (!tried.insert(bit).second || !isRegister(bit) || case_nodes_.contains(bit >> 1))
+                return false;
+            const auto& clock = model_.clocking(bit);
+            if (clock.problem || clock.controls.size() != 1)
+                return false;
+            const Bit ctrl = clock.controls.front();
+            const auto* r = declaredReset(ctrl);
+            // A combinational reset can make simultaneous assertion
+            // impossible even if each reset is individually feasible.
+            if ((!isInput(ctrl) && !isRegister(ctrl)) || case_nodes_.contains(ctrl >> 1) || !r)
+                return false;
+            const auto base = constantOf(model_.ungated(bit), {{ctrl >> 1, !(ctrl & 1)}}, {});
+            if (!base || !originalLoad(bit, r, *base))
+                return false;
+            controls.emplace(bit, ctrl);
+            known.emplace(bit, *base);
+            return true;
+        };
+        for (Bit bit : query_.payload)
+            if (!include(bit))
+                return {};
+
+        Held running = case_nodes_;
+        bool changed;
+        do {
+            changed = false;
+            Word remove;
+            for (const auto [bit, ctrl] : controls) {
+                effort_.spend(1);
+                // Check just this register's update. Other clocks may stutter,
+                // and the other resets need not release in a particular order.
+                running.emplace(ctrl >> 1, bool(ctrl & 1));
+                const auto next = constantOf(model_.ungated(bit), running, known);
+                running.erase(ctrl >> 1);
+                if (next == known.at(bit))
+                    continue;
+                if (!next && controls.size() < MaxTracked) {
+                    Word leaves;
+                    for (const auto& [node, value] : place_)
+                        if (isRegister(node << 1) && !tried.contains(node << 1))
+                            leaves.push_back(node << 1);
+                    std::ranges::sort(leaves);
+                    bool added = false;
+                    for (Bit leaf : leaves) {
+                        if (controls.size() == MaxTracked)
+                            break;
+                        added |= include(leaf);
+                    }
+                    if (added) {
+                        changed = true;
+                        continue;
+                    }
+                }
+                if (contains(query_.payload, bit))
+                    return {};
+                remove.push_back(bit);
+            }
+            for (Bit bit : remove) {
+                controls.erase(bit);
+                known.erase(bit);
+                changed = true;
+            }
+        } while (changed);
+
+        std::set<std::string> resets;
+        for (const auto [bit, ctrl] : controls) {
+            const auto& r = *declaredReset(ctrl);
+            resets.insert(r.name + (r.active_high ? " high" : " low"));
+        }
+        HoldCheck check;
+        check.status = HoldCheck::Status::Proven;
+        check.reset_invariant = true;
+        check.reason = nameOf(query_.payload) + " retains its reset value by induction over " +
+                       std::to_string(known.size()) + " register bits across independently advancing clocks.";
+        if (query_.capture.empty())
+            check.reason += " The receiver could not be modeled.";
+        std::string condition = "SGDC asynchronous reset";
+        condition += resets.size() > 1 ? "s asserted together: " : " asserted: ";
+        for (const auto& name : resets)
+            condition += (name == *resets.begin() ? "" : ", ") + name;
+        check.assumptions.push_back(condition + ". The declared mode holds from the first release onward.");
+        recordCases(check);
         return check;
     }
 
@@ -241,7 +360,10 @@ public:
             const auto& clock = model_.clocking(bit);
             if (clock.problem || clock.controls.size() != 1 || clock.controls[0] != reset)
                 return {};
-            return constantOf(model_.ungated(bit), asserted, {});
+            const auto base = constantOf(model_.ungated(bit), asserted, {});
+            if (!base || !originalLoad(bit, declaration, *base))
+                return {};
+            return base;
         };
         std::unordered_map<Bit, bool> known;
         std::vector<std::string> guards;
@@ -283,7 +405,7 @@ public:
                 addName(guards, nameOf(leaf));
             }
             if (constantOf(d, running, known) != start)
-                return {};
+                return jointResetInvariant();
         }
         HoldCheck check;
         check.status = HoldCheck::Status::Proven;
@@ -763,7 +885,8 @@ private:
 
     // Follow only the operands needed for a three-valued result. In
     // particular, a reset mux need not expand its inactive data cone.
-    std::optional<bool> constantOf(Bit root, const Held& held, const std::unordered_map<Bit, bool>& known) {
+    std::optional<bool> constantOf(Bit root, const Held& held, const std::unordered_map<Bit, bool>& known,
+                                   const BitGraph* graph = nullptr) {
         constexpr uint32_t Unknown = 2, Pending = 3;
         // Reuse the cone scratch as a DFS stack and a per-call value cache.
         // The caller can change even one register between evaluations.
@@ -781,7 +904,7 @@ private:
         auto evaluate = [&](uint32_t index) -> uint32_t {
             if (const auto it = held.find(index); it != held.end())
                 return it->second;
-            const auto& n = g_.node(index << 1);
+            const auto& n = (graph ? *graph : g_).node(index << 1);
             if (n.kind == BitGraph::Kind::Constant)
                 return 0;
             if (BitGraph::isLeaf(n)) {

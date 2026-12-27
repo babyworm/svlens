@@ -629,7 +629,11 @@ has the path of that port: `top.bus.tx.valid`.
     conditions. A control FF can supply a constant only after the checker
     establishes its reset value and proves it cannot change. This result
     requires an assertion before the interval and the stated mode from
-    release onward. A write before entering an idle mode can invalidate
+    release onward. A joint proof requires the listed resets to overlap
+    before the first release. Each register must preserve its value on
+    every independent clock edge. The checker verifies the asynchronous
+    load in the original graph before applying operating mode levels.
+    A write before entering an idle mode can invalidate
     the conclusion. The original structural finding remains. Receiver
     synchronization, reset release and mode transitions need separate checks.
   * `initial_state_reachability` -- present only for `conditional`. Four

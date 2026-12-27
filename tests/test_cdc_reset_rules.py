@@ -369,6 +369,41 @@ module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
         self.assertEqual((duplicate["source_domain"], duplicate["dest_domain"]), ("A", "B"))
         self.assertFalse(self.findings("Reset_duplicate", body, sgdc=ASYNC))
 
+    def test_sgdc_alias_reset_keeps_declared_receivers(self):
+        for high in (False, True):
+            body = (f"wire pin = {'~' if high else ''}rst_a_n;\n" + ff("q", "d", "pin", high=high)
+                    + ff("r", "e", "pin", "clk_b", high))
+            with self.subTest(high=high):
+                rules = ASYNC + f"reset -name pin -value {int(high)} -async\n"
+                rows = self.findings("Reset_release", body, sgdc=rules)
+                self.assertCountEqual([(r["category"], r["path"]) for r in rows],
+                                      [("VIOLATION", ["top.q"]), ("VIOLATION", ["top.r"])])
+                source = "top.pin" if high else "top.rst_a_n"
+                self.assertTrue(all(r["source"] == source for r in rows))
+
+    def test_redeclared_reset_preserves_only_the_named_external_branch(self):
+        body = ("wire inv = ~rst_a_n, pin_n = ~inv; logic other;\n" + ff("q", "d", "pin_n")
+                + ff("r", "e") + ff("other", "sel", clock="clk_b"))
+        alias = "reset -name inv -value 1 -async\nreset -name pin_n -value 0 -async\n"
+        model = "reset_synchronizer -name pin_n -reset rst_a_n -clock A -value 0\n"
+        for rules in (RESET + alias, alias + RESET):
+            with self.subTest(rules=rules):
+                rows = self.run_case(body, sgdc=rules + model)
+                self.assertFalse([r for r in rows if r["rule"] == "Setup_constraint"])
+                self.assertCountEqual([(r["category"], r["path"]) for r in rows if r["rule"] == "Reset_release"],
+                                      [("INFO", ["top.q"]), ("VIOLATION", ["top.r"]), ("VIOLATION", ["top.other"])])
+
+    def test_redeclared_reset_cannot_create_an_external_contract(self):
+        model = "reset_synchronizer -name pin_n -reset rst_a_n -clock A -value 0\n"
+        pin = "reset -name pin_n -value 0 -async\n"
+        for driver, rules in (("rst_a_n", ASYNC), ("rst_a_n", RESET.replace("-async\n", "-sync\n")),
+                              ("rst_a_n", RESET.replace("-value 0", "-value 1")), ("rst_a_n & sel", RESET)):
+            with self.subTest(driver=driver, rules=rules):
+                body = f"wire pin_n = {driver};\n" + ff("q", "d", "pin_n")
+                rows = self.run_case(body, sgdc=rules + pin + model)
+                self.assertTrue(any(r["rule"] == "Setup_constraint" for r in rows))
+                self.assertFalse(any(r["rule"] == "Reset_release" and "assumed" in r["rationale"] for r in rows))
+
     def test_external_reset_synchronizer_is_scoped_to_the_capture_clock(self):
         body = "wire pin_n=rst_a_n;\n" + ff("q", "d", "pin_n") + ff("r", "e", "pin_n", "clk_b")
         for clock in ("A", "clk_a"):

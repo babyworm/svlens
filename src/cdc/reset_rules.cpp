@@ -1047,7 +1047,10 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
         ++group.count;
         const auto* reset = graph.clocks.declaredReset(*node);
-        if (reset && reset->path == pin.path && !protectedStages.contains(node.get())) {
+        // The SGDC declaration may be on a local alias. Only include
+        // receivers reached by that declaration, even for a shared root.
+        if (reset && !protectedStages.contains(node.get()) &&
+            (reset->path == pin.path || graph.root({reset->path, graph.clocks.sgdc_resets.at(reset->path)}) == pin)) {
             // Keep an inverted receiving net visible, while grouping by the declared root.
             const auto& local = pin.high == node->async_guard.high ? pin.path : node->async_guard.path;
             if (group.receivers.empty())

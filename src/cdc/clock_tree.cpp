@@ -1981,6 +1981,10 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 pending.push_back(reset.path);
             }
         }
+        // A second declaration on a transparent descendant should not
+        // interrupt root provenance. Resolve it after propagation so the
+        // result is independent of the order of the SGDC lines.
+        std::unordered_map<std::string, std::string> upstream;
         while (!pending.empty()) {
             auto pin = std::move(pending.back());
             pending.pop_back();
@@ -1999,14 +2003,29 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                         if (driver == branches.parents.end() || driver->second.origin != pin || driver->second.gated)
                             continue;
                     }
-                    if (clock_db_.sgdc_reset_pins.try_emplace(dest, SignalLevel{origin.path, origin.high != invert})
-                            .second)
+                    const bool high = origin.high != invert;
+                    const auto [alias, added] =
+                        clock_db_.sgdc_reset_pins.try_emplace(dest, SignalLevel{origin.path, high});
+                    if (added)
                         pending.push_back(dest);
+                    else if (alias->second.path == dest && alias->second.high == high && origin.path != dest)
+                        upstream.emplace(dest, origin.path);
                 }
             };
             follow(clock_db_.directed_aliases, false);
             follow(clock_db_.reset_inversions, true);
             follow(clock_db_.reset_selected_aliases, false, true);
+        }
+        if (!upstream.empty()) {
+            for (auto& [_, pin] : clock_db_.sgdc_reset_pins) {
+                auto root = upstream.find(pin.path);
+                for (size_t hops = 0; root != upstream.end() && hops < upstream.size(); ++hops) {
+                    const auto parent = upstream.find(root->second);
+                    if (parent == upstream.end())
+                        pin.path = root->second;
+                    root = parent;
+                }
+            }
         }
     }
     if (sdc_)

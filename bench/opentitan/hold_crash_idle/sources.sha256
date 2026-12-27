@@ -1,0 +1,13 @@
+4b8b6dc42d7c554e192f06b0f81b18a22ef101fa53a26931716997cbb1a6da08  .ot-src/hw/ip/prim/rtl/prim_subreg_arb.sv
+307ac44d6b36f09525a3b4bdf6d07086b668ca0e0343c7e83ae857b245dfd2d6  .ot-src/hw/ip/prim/rtl/prim_subreg.sv
+b8662acc3700738e7ded0d159de55c6d42e196750775cbd5fd42ab07b5181763  .ot-src/hw/top_earlgrey/ip/pwrmgr/rtl/autogen/pwrmgr_reg_pkg.sv
+639e76cd95cea939a8613090a4ea00503216f0ef41d51303600b8e40a646987a  .ot-src/hw/top_earlgrey/ip/pwrmgr/rtl/autogen/pwrmgr_reg_top.sv
+fb84d63d01e492ea9cdce238e19a76bfb8e1d6038ab4682ddfc5805f7fa42b29  .ot-src/hw/ip/pwrmgr/rtl/pwrmgr_pkg.sv
+2774ac87d0235d8ad11c833a94a6a68085b045c23c56993aee510efc3102d5df  .ot-src/hw/top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr_reg_pkg.sv
+5f9393fa0c3f2450c98c0779c21f5886dce47052762be3ecb2852e95c6eaf491  .ot-src/hw/top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr_reg_top.sv
+4e59c25d29cf9e927bf40af291e3b10266f32c8c84501ea16424dbb02267dc66  .ot-src/hw/top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv
+2047e4c134d9de97b4c3acf8d5ecca865c04935a38da87ac40df6b6b66914cfa  .ot-src/hw/ip/rstmgr/rtl/rstmgr_crash_info.sv
+4978111d86f8ab273797b0bbffbd8a47482ed0c142de730b21335c9cc0a9bac5  .ot-src/hw/ip/pwrmgr/rtl/pwrmgr.sv
+e624815df1769e8bf19bdd1e6e1b90798b17d8c5cec8c700e00cecee11ad6efb  .ot-src/hw/ip/pwrmgr/rtl/pwrmgr_fsm.sv
+ac1b2e5efe35849b30e1dfcd2c75adcabe4eeea2edf0e571c721b60517853edb  .ot-src/hw/ip/pwrmgr/rtl/pwrmgr_wake_info.sv
+40a1503672faac228c167a52ad6c8fa940bcf17f8d209c519b3b395458a54c4c  .ot-src/hw/top_earlgrey/rtl/autogen/top_earlgrey.sv

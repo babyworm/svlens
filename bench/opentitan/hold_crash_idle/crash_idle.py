@@ -1,0 +1,147 @@
+"""Extract the reset manager and wake recorder guards from flattened Earlgrey."""
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if not __package__:
+    sys.path.insert(0, str(HERE.parents[2]))
+
+from bench.opentitan.hold_flash.flash import FILELIST, TOP, cone, index, module, yosys
+
+R = "u_rstmgr_aon."
+P = "u_pwrmgr_aon."
+W = P + "i_wake_info."
+F = P + "i_fsm."
+
+
+def extract(top):
+    drivers = index(top)
+
+    def bits(path):
+        return top["netnames"][path]["bits"]
+
+    def root(bit):
+        seen = set()
+        while drivers.get(bit) and drivers[bit][1]["type"] == "$buf":
+            if bit in seen:
+                raise ValueError("Cyclic buffer path")
+            seen.add(bit)
+            _, cell, lane = drivers[bit]
+            bit = cell["connections"]["A"][lane]
+        return bit
+
+    pins = {
+        "dump_event": bits(R + "dump_capture"),
+        "dump": bits(R + "u_cpu_info.dump_i"),
+        "unlocked": bits(R + "u_reg.cpu_regwen_qs"),
+        "cfg": bits(P + "u_reg.ctrl_cfg_regwen_qs"),
+        "sleeping": bits(P + "pwr_cpu_i"),
+        "fsm": bits(F + "state_q"),
+    }
+    for prefix, scope in (("rst", R), ("pwr", P)):
+        for name in ("reg_we", "reg_addr", "reg_error", "reg_wdata"):
+            pins[prefix + "_" + name] = bits(scope + "u_reg." + name)
+    for name in ("abort_i", "wr_i", "data_i", "wakeups_i", "record_dis_i"):
+        pins[name] = bits(W + name)
+    outputs = {
+        "capture": bits(R + "u_cpu_info.dump_capture_i"),
+        "start": bits(W + "start_capture"),
+        "fall": bits(W + "fall_through_i"),
+        "entry": bits(F + "low_power_entry_i"),
+        "sw_hint": bits(P + "low_power_hint"),
+    }
+    rows = []
+    for label, path, width, initial in (
+        ("en", R + "u_reg.u_cpu_info_ctrl_en.q", 1, "0"),
+        ("slots", R + "u_cpu_info.slots_q", 128, "0"),
+        ("hint", P + "u_reg.u_control_low_power_hint.q", 1, "0"),
+        ("record", W + "record_en", 1, "0"),
+        ("info", W + "info", 7, "0"),
+        ("previous", W + "start_capture_q1", 1, "1"),
+        ("low_power", F + "low_power_q", 1, "1"),
+    ):
+        scope = R if path.startswith(R) else P
+        q = bits(path)
+        reset = R + "local_rst_n" if label == "en" else scope + "rst_ni"
+        if len(q) != width:
+            raise ValueError(f"Unexpected width for {path}")
+        # Slang emits the four slots as separate 32-bit FFs.
+        data = []
+        for bit in q:
+            _, cell, lane = drivers[bit]
+            ports = cell["connections"]
+            if not (
+                cell["type"] == "$aldff"
+                and ports["Q"][lane] == bit
+                and ports["AD"][lane] == initial
+                and not int(cell["parameters"]["ALOAD_POLARITY"], 2)
+                and int(cell["parameters"]["CLK_POLARITY"], 2)
+                and root(ports["ALOAD"][0]) == root(bits(reset)[0])
+                and root(ports["CLK"][0]) == root(bits(scope + "clk_i")[0])
+            ):
+                raise ValueError(f"Unexpected reset or clock for {path}")
+            data.append(ports["D"][lane])
+        rows.append((TOP + "." + path, width, reset, initial * width))
+        pins[label] = q
+        # Observation history allows any power transition compatible with
+        # the event guard. Do not assume that low power resets low.
+        if label != "low_power":
+            outputs[label + "_d"] = data
+    for name in ("pwrmgr_aon_low_power", W + "start_capture_i"):
+        if root(bits(name)[0]) != pins["low_power"][0]:
+            raise ValueError(f"Unexpected power alias {name}")
+    cut = [bit for group in pins.values() for bit in group]
+    if len(set(cut)) != len(cut) or not all(isinstance(bit, int) for bit in cut):
+        raise ValueError("Missing or aliased input in receiver cuts")
+    cells, other = cone(drivers, set(cut), [b for word in outputs.values() for b in word], None)
+    if other:
+        raise ValueError(f"Unexpected registers in receiver cuts: {sorted(other)[:10]}")
+    return module(cells, pins, outputs), rows
+
+
+def run(out, net=None):
+    out.mkdir(parents=True, exist_ok=True)
+    controls = ("enable", "capture", "hint_write", "cpu0", "cpu1", "reentry")
+    for name in ("banks.csv", *(f"{label}.json" for label in controls)):
+        (out / name).unlink(missing_ok=True)
+    files = FILELIST.read_text().splitlines()
+    for line in (HERE / "sources.sha256").read_text().splitlines():
+        digest, name = line.split()
+        path = HERE.parent / name
+        if str(path) not in files or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Missing or changed pinned RTL: {name}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        if net is None:
+            work = Path(tmp)
+            (work / "earlgrey.f").write_text(FILELIST.read_text())
+            yosys(
+                work,
+                "elab",
+                f"read_slang --top {TOP} --single-unit --ignore-assertions -F earlgrey.f\n"
+                "flatten\nwrite_json -noscopeinfo net.json\n",
+            )
+            net = work / "net.json"
+        dut, rows = extract(json.loads(net.read_bytes())["modules"][TOP])
+    (out / "bank.json").write_text(json.dumps({"modules": {"bank": dut}}))
+    (out / "miter.sv").write_bytes((HERE / "miter.sv").read_bytes())
+    yosys(out, "prove", (HERE / "prove.ys").read_text())
+    if not all((out / f"{name}.json").is_file() for name in controls):
+        raise ValueError("Missing witness")
+    with (out / "banks.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("bank", "width", "reset", "initial"))
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--net", type=Path, help="Trusted, flattened Slang JSON for the pinned top")
+    args = cli.parse_args()
+    run(args.output, args.net)

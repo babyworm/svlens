@@ -1,0 +1,8 @@
+bank,width,reset,initial
+top_earlgrey.u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q,1,u_rstmgr_aon.local_rst_n,0
+top_earlgrey.u_rstmgr_aon.u_cpu_info.slots_q,128,u_rstmgr_aon.rst_ni,00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+top_earlgrey.u_pwrmgr_aon.u_reg.u_control_low_power_hint.q,1,u_pwrmgr_aon.rst_ni,0
+top_earlgrey.u_pwrmgr_aon.i_wake_info.record_en,1,u_pwrmgr_aon.rst_ni,0
+top_earlgrey.u_pwrmgr_aon.i_wake_info.info,7,u_pwrmgr_aon.rst_ni,0000000
+top_earlgrey.u_pwrmgr_aon.i_wake_info.start_capture_q1,1,u_pwrmgr_aon.rst_ni,1
+top_earlgrey.u_pwrmgr_aon.i_fsm.low_power_q,1,u_pwrmgr_aon.rst_ni,1

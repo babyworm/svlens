@@ -1,0 +1,22 @@
+read_json bank.json
+read_verilog -sv miter.sv
+hierarchy -check -top miter
+flatten
+opt -full
+check -assert
+
+# Each obligation uses current FF values at an edge with reset inactive.
+sat -set-def-inputs -set rst_reg_we 0 -set en 0 -prove capture 0 -prove en_d 0 -prove changed 0 -verify
+sat -set-def-inputs -set pwr_reg_we 0 -set hint 0 -prove hint_d 0 -prove sw_hint 0 -prove entry 0 -prove fall_error 0 -verify
+sat -set-def-inputs -set start 0 -set record 0 -set info 0 -prove record_d 0 -prove info_d 0 -verify
+
+# A legal write arms CPU recording. The following event captures all lanes.
+sat -set-def-inputs -set en 0 -set unlocked 1 -set rst_reg_we 1 -set rst_reg_addr 24 -set rst_reg_wdata 1 -set rst_reg_error 0 -set dump_event 0 -set slots 0 -prove en_d 0 -falsify -show-inputs -show-outputs -dump_json enable.json
+sat -set-def-inputs -set en 1 -set rst_reg_we 0 -set dump_event 1 -set slots 0 -set dump -1 -prove changed 0 -falsify -show-inputs -show-outputs -dump_json capture.json
+
+# Independent controls at the local interfaces. Allow a CONTROL write,
+# re-entry, then compare two FallThrough edges with a preexisting record.
+sat -set-def-inputs -set hint 0 -set cfg 1 -set pwr_reg_we 1 -set pwr_reg_addr 16 -set pwr_reg_wdata 1 -set pwr_reg_error 0 -set fsm 8 -prove hint_d 0 -falsify -show-inputs -show-outputs -dump_json hint_write.json
+sat -set-def-inputs -set record 0 -set previous 0 -set low_power 1 -set record_dis_i 0 -prove record_d 0 -falsify -show-inputs -show-outputs -dump_json reentry.json
+sat -set-def-inputs -set pwr_reg_we 0 -set hint 1 -set fsm 10 -set record 1 -set sleeping 0 -set wr_i 0 -set info 0 -set wakeups_i 0 -set abort_i 0 -prove info_d 0 -falsify -show-inputs -show-outputs -dump_json cpu0.json
+sat -set-def-inputs -set pwr_reg_we 0 -set hint 1 -set fsm 10 -set record 1 -set sleeping 1 -set wr_i 0 -set info 0 -set wakeups_i 0 -set abort_i 0 -prove info_d 32 -falsify -show-inputs -show-outputs -dump_json cpu1.json

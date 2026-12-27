@@ -1490,6 +1490,41 @@ endmodule
                         self.assertIn("at this edge", check["reason"])
                         self.assertIn("SGDC set_case_analysis fixes transfer.rst_n to 1.", check["assumptions"])
 
+    def test_wide_static_slice_keeps_partitions_distinct(self):
+        design = """
+module transfer(input logic a, b, d, req, load,
+                input logic [2:0] state_d, input logic [4095:0] x, y,
+                output logic [31:0] data_b);
+    logic data_a;
+    logic [2:0] state_q;
+    always_ff @(posedge a) data_a <= d;
+    always_ff @(posedge STATE_CLK) state_q <= state_d;
+    wire valid = state_q == 1 || state_q == 2;
+    wire done = state_q == 3 || state_q == 4 || EARLY;
+    wire invalid = valid && ((x < y) ^ data_a);
+    wire [2047:0][7:0] banks = {x[31:0], 16320'b0, {32{data_a}}};
+    always_ff @(posedge b) begin
+        if (load) data_b <= banks[INDEX +: 4];
+        else if (((&data_b) | (~|data_b)) && done && req && !invalid) data_b <= y[31:0];
+    end
+endmodule
+"""
+        for idx, clk, early, blocked in (
+            (2044, "b", "1'b0", True),
+            (0, "b", "1'b0", False),
+            (2044, "a", "1'b0", False),
+            (2044, "b", "state_q == 2", False),
+        ):
+            with self.subTest(index=idx, clock=clk, early=early), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "transfer.sv")
+                src = design.replace("STATE_CLK", clk).replace("EARLY", early)
+                path.write_text(src.replace("INDEX", str(idx)))
+                _, (row,) = self.payload("transfer", rtl=[path])
+                check = row["hold_check"]
+                self.assertEqual(check["status"] == "proven", blocked, row)
+                if blocked:
+                    self.assertIn("at this edge", check["reason"])
+
     def test_wide_phase_exclusion_preserves_real_routes(self):
         # Same gate as the two flash mask banks, with an arbitrary wide live
         # data computation. Its size defeats ordinary BDD construction.

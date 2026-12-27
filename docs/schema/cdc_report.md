@@ -691,7 +691,7 @@ has the path of that port: `top.bus.tx.valid`.
     logic that is not modelled, would let the pointer go on. The write overwrites
     an entry unless the FIFO always leaves the one at the write address free, such
     as one that stops a word early, or the logic before the FIFO never asks for
-    it. This covers every bit, in memories of up to 8,192 bits. It can miss a
+    it. This covers every bit, in memories of up to 16,384 bits. It can miss a
     write whose address has a counter of its own, and does not look for one while
     the pointer stays for a reason of its own side, such as no request. It does
     not decide about a write that is possible while the pointer waits but reads
@@ -1274,7 +1274,7 @@ model or that is too large to search:
   without a definition, signals that nothing drives, even with an initial value,
   bits that several blocks or assigns drive, all the targets of a statement that
   assigns a bit twice (`{v, v} = w`; if only a loop or a signal in an index shows
-  that, the left one counts), and variables of more than 8,192 bits. Blocks that write
+  that, the left one counts), and variables of more than 16,384 bits. Blocks that write
   different parts of one array are told apart by constant indices and loops,
   also behind an address (`mem[addr][i*8 +: 8]`), but not by the addresses
 - a port of the top module that stands for an expression, such as

@@ -2143,8 +2143,20 @@ private:
                    (c.controls == clock.controls ||
                     std::ranges::all_of(c.controls, [](Bit b) { return b == BitGraph::False; }));
         };
+        // A wide feedback word can fill the exact guard slots before
+        // the first independent selector. Preserve BFS order in each group.
+        constexpr uint32_t MaxExactGuards = 24;
+        std::span<const uint32_t> candidates = cone.candidates;
+        Word ordered;
+        if (query_.capture.size() >= MaxExactGuards && candidates.size() > MaxExactGuards) {
+            const std::unordered_set<Bit> feedback(query_.capture.begin(), query_.capture.end());
+            ordered = cone.candidates;
+            std::stable_partition(ordered.begin(), ordered.end(),
+                                  [&](uint32_t slot) { return !feedback.contains(nodes[slot].a); });
+            candidates = ordered;
+        }
         uint64_t mask = 1;
-        for (const auto slot : cone.candidates) {
+        for (const auto slot : candidates) {
             if (!isLocalGuard(slot))
                 continue;
             values[slot] = {{0, mask}, {mask, 0}, never};
@@ -2258,7 +2270,6 @@ private:
 
         // Evaluate 3-valued exact taint over a chosen set of local-only cut nodes.
         // Every node in `vars` must depend solely on Constants and local guard FFs.
-        constexpr uint32_t MaxExactGuards = 24;
         struct Exact {
             Fn zero, one, reads;
         };
@@ -2356,7 +2367,7 @@ private:
                 if (vars.size() < MaxExactGuards && picked.insert(slot).second)
                     vars.push_back(slot);
             };
-            for (const auto slot : cone.candidates)
+            for (const auto slot : candidates)
                 if (values[slot].one.high && role[slot] == 3)
                     pick(slot);
             if (vars.size() < MaxExactGuards)
@@ -2364,7 +2375,7 @@ private:
                     if (role[i] == 3 && isLocalGuard(uint32_t(i)))
                         pick(uint32_t(i));
             if (vars.size() < MaxExactGuards)
-                for (const auto slot : cone.candidates)
+                for (const auto slot : candidates)
                     if (values[slot].one.high && role[slot] != 0)
                         pick(slot);
             if (runExactBdd(vars, true))
@@ -2456,7 +2467,7 @@ private:
             }
             // A mux selector can settle a reconvergent read even if it only
             // appears as a selector and carries no explicit blocker polarity.
-            for (const auto slot : cone.candidates) {
+            for (const auto slot : candidates) {
                 if (cutVars.size() >= MaxExactGuards)
                     break;
                 if (localOnly[slot] && values[slot].one.high && role[slot] && !det[slot]) {

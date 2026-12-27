@@ -23,7 +23,7 @@ namespace {
 
 constexpr size_t MaxNodes = size_t(4) << 20;
 constexpr size_t MaxBlock = size_t(1) << 20; // nodes that one block adds, where a statement it runs counts for four
-constexpr uint64_t MaxWidth = 8192;          // bits of one variable
+constexpr uint64_t MaxWidth = 16384;         // bits of one variable
 constexpr size_t MaxSteps = 4096;            // iterations of a loop, or places a dynamic index can reach
 // Expressions and statements inside one another, where a signal or a function counts for
 // twenty. The signals beyond it wait for settle().

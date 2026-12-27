@@ -37,6 +37,27 @@ class OtpIdleTest(unittest.TestCase):
             lock, write = witness(out / "lock.json"), witness(out / "write.json")
             self.assertEqual((lock["state_raw_q"] >> 9 & 1, lock["gate_changed"]), (0, 1))
             self.assertEqual((write["state_raw_q"] >> 6 & 1, write["data_changed"]), (0, 1))
+            self.assertEqual((out / "windows.csv").read_bytes(), (otp_idle.HERE / "windows.csv").read_bytes())
+            self.assertEqual((out / "window.log").read_text().count("no model found: SUCCESS!"), 3)
+            for tag, states, changes in (
+                ("direct", [2472, 217], "401"),
+                ("read", [2472, 4078, 217], "40.1"),
+            ):
+                with self.subTest(tag=tag):
+                    trace = json.loads((out / f"{tag}.json").read_bytes())["signal"]
+                    signals = {s["name"]: s for s in trace}
+                    self.assertEqual([int(v, 2) for v in signals["state_raw_q"]["data"]], states)
+                    self.assertEqual(signals["gate_q"]["data"], ["01011010"])
+                    for name in ("counter_q", "data_q", "ecc_q"):
+                        self.assertEqual(int(signals[name]["data"][0], 2), 0)
+                    self.assertEqual(signals["gate_next"]["data"][-1], "10100101")
+                    for name in ("gate_changed", "update"):
+                        self.assertEqual(signals[name]["wave"], changes)
+                    for name in ("data_changed", "buffer_reg_en"):
+                        self.assertEqual(signals[name]["wave"], changes[:-1] + ".")
+                    vcd = (out / f"{tag}.vcd").read_text()
+                    for signal in ("free_bits", "ecc_q", "counter_q"):
+                        self.assertIn(signal, vcd)
             with (out / "otp_idle.csv").open() as f:
                 rows = list(csv.DictReader(f))
             proven = {r["signal"]: int(r["width"]) for r in rows if r["result"] == "proven"}

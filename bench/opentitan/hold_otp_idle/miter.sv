@@ -4,6 +4,10 @@ module miter (
     input logic [11:0] state_raw_q,
     input logic [7:0] gate_q,
     input logic [1919:0] data_q,
+    input logic [239:0] ecc_q,
+    input logic [4:0] counter_q,
+    output logic [239:0] ecc_d,
+    output logic [4:0] counter_d,
     input logic [`FREE_BITS-1:0] free_bits,
     output logic [11:0] state_d,
     output logic [7:0] gate_next,
@@ -14,6 +18,7 @@ module miter (
     wire [1919:0] data_d, data_reset;
     otp_dut dut (
         .state_raw_q, .gate_q, .data_q, .free_bits,
+        .ecc_q, .ecc_d, .counter_q, .counter_d,
         .state_d, .gate_d, .gate_reset, .data_d, .data_reset, .buffer_reg_en
     );
 

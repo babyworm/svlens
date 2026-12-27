@@ -18,8 +18,8 @@ and four existence checks. State encodings are 12-bit binary strings.
 The last witness rules out treating IdleSt as an invariant. A longer hold
 can be checked with a weaker condition at each relevant source edge,
 with reset inactive throughout the interval. The checks leave the other
-state bits and local input pins free. They do not establish reachability from power-up, physical timing
-or stability during reset transitions.
+state bits and local input pins free. They do not establish reachability
+from power-up, physical timing or stability during reset transitions.
 
 ## Smallest common condition for one edge
 
@@ -39,6 +39,39 @@ one-bit condition. The existing controls prevent weaker interpretations.
 
 Run `yosys -s project.ys` and `yosys -s masks.ys` in the output directory
 to replay the enumeration and sufficiency proof.
+
+## How long one IdleSt sample protects the banks
+
+The [temporal labels](windows.csv) count the first observed IdleSt
+edge as edge 1. Reset remains inactive throughout. An asterisk allows
+any next state. These results require an actual IdleSt sample. A single
+observation of bit 4 low cannot replace that sample.
+
+The 1,920 data bits hold and the write enable stays low until reset.
+The induction starts in IdleSt. It excludes ResetSt, InitSt, InitWaitSt,
+InitDescrSt and InitDescrWaitSt. For every other code SAT proves that
+the next state still excludes those five codes and that no data change
+or write is possible on the current edge.
+
+The eight gate bits have a shorter guarantee. With an arbitrary gate
+value, they hold on edge 1. If the FSM enters CnstyReadSt at that edge,
+they hold on edge 2 as well. Two traces start with the gate unlocked
+(`0x5a`) and show the earliest local change to locked (`0xa5`).
+
+| Trace | Pre-edge state sequence | Gate changes on |
+| --- | --- | --- |
+| `direct.vcd` | IdleSt, ErrorSt | Edge 2 |
+| `read.vcd` | IdleSt, CnstyReadSt, ErrorSt | Edge 3 |
+
+The [window model](window.sv) feeds back the actual state, gate, data,
+240 ECC bits and five counter bits on every partition clock edge.
+The extractor rejects additional state in their transition cones.
+In the universal checks other registers and input pins are free. Both
+traces start with zero counter, data and ECC bits and free local inputs.
+The traces show possible paths at this boundary. They do not establish
+a complete boot sequence or reachability of the input vectors from
+the surrounding system. Replay with `yosys -s window.ys` in the output
+directory.
 
 ## Reproduction
 

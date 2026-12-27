@@ -59,6 +59,8 @@ def extract(top):
         ("state_raw_q", "state", 12, 12, "prim_flop.sv"),
         ("dout_gate_q", "gate", 8, 8, "otp_ctrl_part_buf.sv"),
         (DATA, "data", 1920, 64, "otp_ctrl_ecc_reg.sv"),
+        ("u_otp_ctrl_ecc_reg.ecc_q", "ecc", 240, 8, "otp_ctrl_ecc_reg.sv"),
+        ("cnt_q", "counter", 5, 5, "otp_ctrl_part_buf.sv"),
     ):
         q = net(name)
         require(len(q) == width, f"Wrong width for {name}")
@@ -76,7 +78,7 @@ def extract(top):
             d.extend(pins["D"])
             ad.extend(pins["AD"])
         outputs[label + "_d"] = d
-        if label != "state":
+        if label in ("gate", "data"):
             outputs[label + "_reset"] = ad
 
     # Cut at the partition's input pins before following any upstream memories.
@@ -86,7 +88,8 @@ def extract(top):
     require(len(set(q)) == len(q) and not external.intersection(q), "Aliased FF inputs")
     roots = [b for word in outputs.values() for b in word]
     cells, other = cone(drivers, external.union(q), roots, None)
-    inputs["free_bits"] = sorted(other | external)
+    require(not other, "Untracked state in the HW_CFG transition cone")
+    inputs["free_bits"] = sorted(external)
     return module(cells, inputs, outputs)
 
 
@@ -107,6 +110,40 @@ def prove_masks(out, setup):
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["state", "rst_ni", "reference", "changing_codes", "minimum_pattern"])
         writer.writerows(rows)
+
+
+def prove_window(out, width):
+    (out / "window.sv").write_bytes((HERE / "window.sv").read_bytes())
+    sat = "sat -set-def-inputs"
+    idle = sat + f" -set-init state_raw_q 12'b{STATE['IdleSt']}"
+    read = idle + " -set-at 1 state_d 12'b111111101110"
+    commands = [
+        "read_json dut.json", f"read_verilog -sv -D FREE_BITS={width} miter.sv window.sv",
+        "prep -top window -flatten", "setundef -anyseq", "opt -full", "check -assert",
+        idle + " -set-init-def -seq 1 -prove past_init 1 -verify",
+        sat + " -set-init-def -seq 1 -set past_init 1 -prove next_past_init 1"
+              " -prove data_changed 0 -prove buffer_reg_en 0 -verify",
+        read + " -set-init-def -seq 2 -prove update 0 -verify",
+    ]
+    for tag, start, length in (("direct", idle, 2), ("read", read, 3)):
+        for ext in ("json", "vcd"):
+            (out / f"{tag}.{ext}").unlink(missing_ok=True)
+        # Start unlocked. The next states and the eventual lock come from the RTL.
+        commands.append(f"{start} -seq {length} -set-init-zero -set-init gate_q 90 -set-at {length} gate_changed 1 "
+                        f"-show free_bits,ecc_q,counter_q -show-outputs -dump_json {tag}.json -dump_vcd {tag}.vcd")
+    yosys(out, "window", "\n".join(commands) + "\n")
+    log = (out / "window.log").read_text()
+    require(log.count("SAT proof finished - no model found: SUCCESS!") == 3
+            and log.count("SAT solving finished - model found:") == 2, "Incomplete temporal results")
+    with (out / "windows.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["signal", "initial_state", "first_next_state", "rst_ni", "property", "edges",
+                         "witness_initial_gate", "first_change", "witness"])
+        for signal, prop in ((DATA, "holds"), ("buffer_reg_en", "zero")):
+            writer.writerow([TOP + "." + SCOPE + signal, STATE["IdleSt"], "*", 1, prop, "until reset", "", "", ""])
+        for tag, target, count in (("direct", "*", 1), ("read", "111111101110", 2)):
+            writer.writerow([TOP + "." + SCOPE + "dout_gate_q", STATE["IdleSt"], target, 1, "holds", count,
+                             "01011010", count + 1, f"{tag}.vcd"])
 
 
 def prove(out, dut):
@@ -150,6 +187,7 @@ def prove(out, dut):
                     f"Inconsistent {name} witness")
         if tag == "leave":
             require(obs["state_d"] == "111111101110", "Expected CnstyReadSt")
+    prove_window(out, width)
     with (out / "otp_idle.csv").open("w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["signal", "width", "state_raw_q", "rst_ni", "property", "result", "witness"])
@@ -160,6 +198,7 @@ def generate(out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "otp_idle.csv").unlink(missing_ok=True)
     (out / "masks.csv").unlink(missing_ok=True)
+    (out / "windows.csv").unlink(missing_ok=True)
     files = FILELIST.read_text().splitlines()
     for line in (HERE / "sources.sha256").read_text().splitlines():
         digest, suffix = line.split()

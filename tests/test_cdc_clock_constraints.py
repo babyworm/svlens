@@ -1881,6 +1881,19 @@ clock -name c -domain C -period 30
         out = self.run_case(rtl.replace('trusted', 'sync_2ff'), model, sgdc=True, combined=True)
         self.assertEqual([r['dest'] for r in out['crossings']
                           if r['rule'] == 'Ac_cdc01' and r['category'] == 'VIOLATION'], ['top.cb.q'])
+        # A mux registration cannot widen a scoped synchronizer model.
+        scoped = clocks + 'sync_cell -name sync_2ff -from_clk a -to_clk b'
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp, 'cells.yaml')
+            config.write_text('glitch_free_mux_cells: [sync_2ff]\n')
+            for args in (('--glitch-free-mux-cell', 'sync_2ff'), ('--cdc-config', str(config))):
+                with self.subTest(extra=args):
+                    out = self.run_case(rtl.replace('trusted', 'sync_2ff'), scoped, sgdc=True, extra=args)
+                    rows = [r for r in out['crossings'] if r['rule'] == 'Ac_cdc01']
+                    self.assertEqual({r['dest'] for r in rows if r['category'] == 'VIOLATION'},
+                                     {'top.cb.q', 'top.ac.q'})
+                    self.assertTrue(any(r['rule'] == 'Setup_cell' and r['category'] == 'CAUTION'
+                                        for r in out['crossings']))
         for bad in ('-from_clk a', '-from_domain A -to_clk b', '-to_domain B -to_period 20', '-to_period nan',
                     '-to_clk b -to_clk c', '-to_clk', '-x 1', '-name trusted'):
             self.run_case(rtl, clocks + 'sync_cell -name trusted ' + bad, sgdc=True, invalid=True)
@@ -1896,9 +1909,10 @@ sampler u(b, rst_n, ENABLE, x, q);
 endmodule"""
         clocks = 'clock -name a -domain A\nclock -name b -domain B\n'
         model = 'sync_cell -name sampler -from_clk a -to_clk b\n'
-        for enable in ("1'b1", 'en'):
-            with self.subTest(enable=enable):
-                out = self.run_case(rtl.replace('ENABLE', enable), clocks + model, sgdc=True, extended=False)
+        for enable, args in (("1'b1", ()), ("en", ()), ("en", ("--sync-cell", "sampler"))):
+            with self.subTest(enable=enable, extra=args):
+                out = self.run_case(rtl.replace('ENABLE', enable), clocks + model,
+                                    sgdc=True, extended=False, extra=args)
                 row, = [r for r in out['crossings'] if r['source'] == 'top.x' and r['dest'] == 'top.u.q']
                 self.assertIn('SGDC', row['rationale'])
                 if enable == 'en':

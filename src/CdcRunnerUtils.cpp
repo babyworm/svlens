@@ -562,9 +562,7 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdcche
     inputs.declaredCells = {inputs.safeMuxCells.begin(), inputs.safeMuxCells.end()};
     inputs.declaredCells.insert(inputs.safeSyncCells.begin(), inputs.safeSyncCells.end());
     const auto& muxCells = defaultSafeMuxCells();
-    const auto& syncCells = defaultSafeSyncCells();
     inputs.safeMuxCells.insert(muxCells.begin(), muxCells.end());
-    inputs.safeSyncCells.insert(syncCells.begin(), syncCells.end());
 
     if (!opts.sdcFile.empty()) {
         auto sdc = sharedSgdc  ? *sharedSgdc
@@ -582,14 +580,17 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs, const sv_cdcche
             std::cerr << "svlens cdc: warning: --sdc '" << opts.sdcFile
                       << "': the file is empty or holds only comments (no SDC command); no SDC constraints "
                          "are applied\n";
-        for (const auto& cell : sdc.sync_cells) {
-            // Explicit filters take precedence over implicit module-name defaults.
-            if (!inputs.declaredCells.contains(cell.module))
-                inputs.safeSyncCells.erase(cell.module);
+        for (const auto& cell : sdc.sync_cells)
             inputs.declaredCells.insert(cell.module);
-        }
         inputs.sdc = std::move(sdc);
     }
+
+    // A scoped rule narrows only implicit sync names. Declared muxes
+    // contribute no synchronization credit.
+    for (const auto& name : defaultSafeSyncCells())
+        if (!inputs.sdc ||
+            std::ranges::none_of(inputs.sdc->sync_cells, [&](const auto& rule) { return rule.module == name; }))
+            inputs.safeSyncCells.insert(name);
 
     if (!opts.clockYamlFile.empty()) {
         sv_cdccheck::ClockYamlParser parser;
@@ -862,16 +863,19 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             scoped[cell.module].push_back(&cell);
     size_t syncCellInstances = 0;
     auto visitCell = [&](const std::string& name, const std::string& path) {
+        // Prefer a matching SGDC rule so the visible payload still
+        // receives data-hold review. Explicit sync cells cover other pairs.
+        const auto it = scoped.find(name);
+        if (it != scoped.end())
+            for (const auto* rule : it->second)
+                verifier.addSyncCellInstance(path, rule);
         if (inputs.safeSyncCells.contains(name)) {
             verifier.addSyncCellInstance(path);
             ++syncCellInstances;
             return true;
         }
-        if (auto it = scoped.find(name); it != scoped.end()) {
-            for (const auto* rule : it->second)
-                verifier.addSyncCellInstance(path, rule);
+        if (it != scoped.end())
             ++syncCellInstances;
-        }
         return false;
     };
     for (const auto* top : compilation.getRoot().topInstances) {

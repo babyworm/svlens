@@ -69,10 +69,8 @@ def check_labels(labels, rows):
 def check_budget(transitions):
     errors = []
     for row in transitions:
-        if row["before"] == "unproven" and row["before_phase"]:
-            continue
         if any(row["before" + s] != row["after" + s] for s in ("", "_rule", "_category")):
-            errors.append(f"Extra steps changed a completed result for {row['source']} -> {row['dest']}")
+            errors.append(f"Window result differs between budgets for {row['source']} -> {row['dest']}")
     return errors
 
 
@@ -104,6 +102,7 @@ def main():
         default = json.loads(args.default_window.read_bytes())
         errors.extend(check_mode(default, profile))
         rows = default["crossings"]
+        errors.extend(check_labels(labels, rows))
         counts = Counter((r["source"], r["dest"]) for r in rows)
         retries = list(compare(index(rows), current))
         errors.extend(population_errors(counts, after, retries))

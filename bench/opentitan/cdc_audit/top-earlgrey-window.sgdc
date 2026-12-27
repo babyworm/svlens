@@ -89,9 +89,8 @@ set_case_analysis -name u_lc_ctrl.trst_n_muxed -value 0
 reset -name u_rstmgr_aon.rst_ni -value 0 -async
 set_case_analysis -name u_rstmgr_aon.u_reg.reg_we -value 0
 
-# No KDI responses during observation. Outstanding transactions require separate checks.
+# Observe a gap in KDI valid responses. EDN ACK is derived from the reset and write history.
 set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.scrmbl_valid_i -value 0
-set_case_analysis -name u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i -value 0
 
 # VBUS remains low from USB reset release.
 set_case_analysis -name u_usbdev.cio_sense_i -value 0

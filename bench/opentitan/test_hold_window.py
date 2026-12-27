@@ -16,6 +16,7 @@ class Window(unittest.TestCase):
         for bit in range(4):
             self.assertNotIn(f"u_flash_ctrl.u_flash_hw_if.rma_req[0][{bit}]", fixed)
         self.assertFalse(fixed & {
+            "u_otp_ctrl.u_otp_ctrl_kdi.edn_ack_i",
             "u_pwrmgr_aon.low_power_hint", "u_rstmgr_aon.u_reg.u_cpu_info_ctrl_en.q",
             "u_usbdev.usbdev_impl.sof_valid", "u_usbdev.usbdev_impl.link_reset_o",
             "u_spi_device.u_memory_2p.u_mem.b_req_i", "u_usbdev.u_memory_2p.u_mem.b_req_i",
@@ -30,13 +31,13 @@ class Window(unittest.TestCase):
         self.assertTrue(check_mode(report, profile[:-1]))
         self.assertTrue(check_mode(report, [profile[0], profile[1].replace("value 1", "value 0")]))
 
-    def test_only_step_limited_rows_may_change(self):
+    def test_default_must_close_the_same_rows_as_the_extended_run(self):
         closed = ("reset_invariant", "", "Ac_cdc01", "VIOLATION")
         limited = ("unproven", "reset", "Ac_cdc01", "VIOLATION")
         before = {("a", "b"): closed, ("c", "d"): limited}
         after = dict.fromkeys(before, closed)
-        self.assertFalse(check_budget(compare(before, after)))
-        for prior in (("unproven", "", "Ac_cdc01", "VIOLATION"),
+        self.assertFalse(check_budget(compare(after, after)))
+        for prior in (limited, ("unproven", "", "Ac_cdc01", "VIOLATION"),
                       ("stable", "", "Ac_cdc01", "INFO"),
                       ("reset_invariant", "", "Ac_cdc01", "INFO")):
             before["c", "d"] = prior
@@ -46,7 +47,7 @@ class Window(unittest.TestCase):
         labels = reference()
         self.assertEqual(len(labels), 46)
         self.assertEqual(Counter(row["expected"] for row in labels.values()), {
-            "reset_invariant": 18, "source_invariant": 12, "reset_masked": 10,
+            "reset_invariant": 21, "source_invariant": 9, "reset_masked": 10,
             "settled_invariant": 4, "lane_invariant": 2,
         })
 

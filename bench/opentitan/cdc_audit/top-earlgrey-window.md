@@ -2,8 +2,8 @@
 
 The [window profile](top-earlgrey-window.sgdc) exercises local digital
 conditions at OpenTitan revision `ed044fc9760bdf9fc075d0015ba1db07fa075355`.
-With the extended search it yields zero `unproven` results among 2,799
-directed pairs. This count includes 148 direct captures and 892 path
+The default budget yields zero `unproven` results among 2,799 directed
+pairs. This count includes 148 direct captures and 892 path
 exclusions. Neither result proves a transfer protocol. The structural
 report still contains 442 violations and 1,477 cautions.
 
@@ -31,8 +31,8 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   of the local histories, including closed RAM B ports, no USB frame
   start or link reset, and a low power hint of zero. The main gate is
   observed enabled. No case level fixes the four clock-hint outputs.
-  This profile leaves 19 open pairs with the extended search.
-* The window profile has 19 reset declarations and 76 case levels.
+  This profile leaves 16 open pairs with the extended search.
+* The window profile has 19 reset declarations and 75 case levels.
   The 28 individual CSR write restrictions cover both LC interfaces
   and the reset manager. Require no DMI
   requests from debug reset release and VBUS sense low from USB reset
@@ -55,15 +55,20 @@ clock edges, absence of earlier traffic, or continuing clock activity.
   under the peripheral reset histories. In SPI Device the system
   reset must also initialize the RX and TX controllers. In USB the
   proof includes the input synchronizer startup.
+* The [EDN0 control proof](../hold_edn_idle/README.md) derives a low
+  KDI `edn_ack_i` from overlapping EDN0 and OTP resets with EDN0 CSR
+  writes disabled from the first release. The 14 control bits and 256
+  sender bits establish three nonce holds. The separate KDI valid
+  response still requires a case level.
 * Observe both OTP partitions 2 and 5 in IdleSt, the ROM comparator
-  in Done, and both KDI responses low. These are observation conditions.
+  in Done, and KDI `scrmbl_valid_i` low. These are observation conditions.
   Boot, software programming, packet traffic, response edges, a prior
   RMA transaction, partial resets, and phase changes need separate checks.
   Recheck asynchronous fanout and physical timing separately.
 
 ## Independent reference circuits
 
-The ten directories contain the extraction code, assumptions, and
+The eleven directories contain the extraction code, assumptions, and
 instructions to replay proofs and counterexamples with Yosys and Slang.
 
 | Cases | Reference | What is checked |
@@ -74,10 +79,17 @@ instructions to replay proofs and counterexamples with Yosys and Slang.
 | 5 | [USB link](../hold_usb_link/README.md) | Frame, address, two event lanes and link state |
 | 4 | [Clock hints](../hold_clock_hints/README.md) | Two completed edges before observing the second stage |
 | 6 | [Crash and wake capture](../hold_crash_idle/README.md) | Four dump paths and two wake paths masked from reset |
-| 7 | [OTP KDI](../hold_kdi_idle/README.md) | Arbitrary payloads between responses |
+| 4 | [OTP KDI](../hold_kdi_idle/README.md) | Key and seed status between valid responses |
+| 3 | [EDN0 and KDI](../hold_edn_idle/README.md) | No ACK from reset and no nonce update |
 | 3 | [OTP and ROM](../hold_boot_done/README.md) | Partition 5 retention and synchronized ROM completion |
 | 3 | [Lifecycle and Flash](../hold_lc_token_idle/README.md) | Two token paths and a five-state ACK proof |
 | 1 | [Debug control](../hold_dm_idle/README.md) | DMCONTROL and the reset request bit |
+
+The [receiver inventory](../hold_kdi_idle/README.md#independent-receiver-inventory)
+starts at the same three KDI senders without a list of target receivers.
+It covers the seven main-clock pairs and three more on a gated clock.
+The [grant-to-write bounds](../hold_kdi_response/README.md) address
+active traffic separately. They leave external response timing free.
 
 For the USB event paths only bit 3 is invariant. Bit 4 can change.
 The two-port RAM result excludes the specified transfer direction.
@@ -134,7 +146,7 @@ for tag in settled inferred window; do
         --usb-report "$out/$tag/cdc_report.json" --csv "$out/$tag/checks.csv"
 done
 for group in spi_fifo spi_readbuf dual_port usb_link clock_hints crash_idle \
-             kdi_idle boot_done lc_token_idle dm_idle; do
+             kdi_idle edn_idle kdi_response boot_done lc_token_idle dm_idle; do
     python3 -B -m unittest discover -s "$b/hold_$group"
 done
 ```
@@ -146,20 +158,24 @@ With this same file and 2,147,483,647 extra steps, revision `6141f39`
 leaves 28 open, `16c0e78` leaves 23 and `b27a304` leaves 19.
 The nine newly classified pairs cover the USB frame, two USB event
 lanes, two wake inputs and four RAM directions. Their rules and
-severities stay unchanged.
+severities stay unchanged. Revision `13f7d64` leaves 16 open in both
+the settled and inferred profiles. The three additional decisions concern
+the KDI nonce word sent to Flash and SRAM. Each remains a structural
+violation.
 
-With the window conditions, 132 pairs hit the first step limit and
-12 still need work after the default retry. Sharing 67,108,864 extra
-steps among those 12 leaves the hashed token open. For the error flag
-that run proves only sender bit 128. With 100,663,296 extra steps each
-gets 8,388,608 steps and the proof covers the whole token word.
-All classifications match the run at 2,147,483,647 extra steps. The per-pair
-cap is 16,777,216 steps. These counts depend on the circuit and mode.
-Of the 12, eleven retain structural warnings. The remaining pair is the
-[power-up cause](../hold_cause/README.md) with a separate digital proof.
+With the same 75 case levels and 19 reset declarations, revision
+`fdf4228` leaves 16 open at the default budget and four with
+100,663,296 extra steps. At `13f7d64`, all four budget settings
+(default, 67,108,864, 100,663,296 and 2,147,483,647 extra steps)
+agree with no open pairs. The default retry pool still totals
+67,108,864 steps. It can redistribute half to the remaining
+step-limited checks. Each search is capped at 16,777,216 steps.
+The [power-up cause](../hold_cause/README.md) changes from a structural
+violation to INFO with a digital hold proof. The other 15 newly
+classified pairs retain their warnings.
 
 The checker compares all 172,220 raw endpoint rows with multiplicity.
-It rejects a change in classification, rule or severity for a check
-completed at the default budget when compared to the extended run.
+It requires agreement on the result, rule and severity of each directed
+pair across budgets and checks the 46 references in both reports.
 The independent post-reset regression checks 526 results and separately
 scores 108 free-start USB sensitivity pairs, including 36 negative cases.

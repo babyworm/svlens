@@ -1762,6 +1762,23 @@ endmodule"""
                 self.assertEqual({c['signal'] for c in result['structural']['clocks'] if c['flops']},
                                  {'clk_a', 'u.clk_i'})
 
+    def test_sgdc_sync_clock_preserves_timing_and_async_exceptions(self):
+        pair = 'sync_clock -name top/clk_a -domain D\nsync_clock -domain D -name aclk\n'
+        clocks = 'clock -name clk_a -tag A -period 10\nclock -name aclk -tag B -period 10\n'
+        for combined in (False, True):
+            for text in (pair, clocks + pair, pair + clocks):
+                out = self.run_case(TWO, text, sgdc=True, combined=combined)
+                self.assertEqual(self.data(out), [])
+                self.assertEqual([c.get('domain') for c in out['structural']['clocks'] if c['flops']], ['D', 'D'])
+            async_pair = pair + clocks + 'sg_clock_group -group1 A -group2 B'
+            self.assertEqual(self.data(self.run_case(TWO, async_pair, sgdc=True, combined=combined)),
+                             [('asynchronous', 'VIOLATION')])
+        unequal = clocks.replace('B -period 10', 'B -period 20') + pair
+        self.assertEqual(self.data(self.run_case(TWO, unequal, sgdc=True)), [('same_source', 'CAUTION')])
+        for bad in ('-name clk_a', '-domain D', '-name clk_a -domain X', '-name clk_a -domain D -tag T',
+                    '-name clk_a -domain D -period 10', '-name * -domain D'):
+            self.run_case(TWO, SGDC + 'sync_clock ' + bad, sgdc=True, invalid=True)
+
     def test_sgdc_domain_requires_explicit_grouping(self):
         for combined in (True, False):
             for domain in ('D', 'OTHER', ''):

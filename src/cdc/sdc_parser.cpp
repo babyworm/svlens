@@ -177,6 +177,7 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
     std::unordered_set<std::string> targets, tags, names, quasiStatics, caseTargets;
     std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
+    std::vector<SdcClockDef> syncClocks;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
     };
@@ -376,7 +377,8 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             result.paths.push_back(std::move(rule));
             continue;
         }
-        if (words[0] != "clock") {
+        const bool syncClock = words[0] == "sync_clock";
+        if (!syncClock && words[0] != "clock") {
             if (mode == SgdcMode::Connectivity) {
                 fail("unsupported SGDC command '" + words[0] + "'");
                 break;
@@ -401,10 +403,12 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                     def.name.erase(0, top.size() + 1);
                 if (!std::regex_match(def.name, literal))
                     fail("expected a literal clock signal");
-            } else if (option == "-tag" && tag.empty() && std::regex_match(value, literal)) {
-                tag = value;
             } else if (option == "-domain" && def.sgdc_domain.empty() && std::regex_match(value, literal)) {
                 def.sgdc_domain = value;
+            } else if (syncClock) {
+                fail("expected sync_clock -name <signal> -domain <domain>");
+            } else if (option == "-tag" && tag.empty() && std::regex_match(value, literal)) {
+                tag = value;
             } else if (option == "-edge" && !def.sgdc_edges && value.starts_with('{') && value.ends_with('}')) {
                 std::istringstream pair(value.substr(1, value.size() - 2));
                 std::string rise, fall, extra;
@@ -427,7 +431,11 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         }
         if (!result.error.empty())
             break;
-        if (def.name.empty() || !targets.insert(def.name).second) {
+        if (syncClock && (def.name.empty() || def.sgdc_domain.empty())) {
+            fail("expected sync_clock -name <signal> -domain <domain>");
+            break;
+        }
+        if (!syncClock && (def.name.empty() || !targets.insert(def.name).second)) {
             fail("missing or duplicate clock -name " + def.name);
             break;
         }
@@ -437,6 +445,10 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         }
         def.target = def.name;
         def.target_kind = def.name.find('.') == std::string::npos ? "ports" : "pins";
+        if (syncClock) {
+            syncClocks.push_back(std::move(def));
+            continue;
+        }
         if (!tag.empty()) {
             tags.insert(tag);
             def.name = tag;
@@ -446,6 +458,20 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             break;
         }
         result.clocks.push_back(std::move(def));
+    }
+    // Bind by physical target after clock declarations so their waveform,
+    // tags and asynchronous exceptions survive either declaration order.
+    for (auto& def : syncClocks) {
+        if (!result.error.empty())
+            break;
+        auto clk = std::ranges::find(result.clocks, def.target, &SdcClockDef::target);
+        if (clk != result.clocks.end() && (clk->sgdc_domain.empty() || clk->sgdc_domain == def.sgdc_domain)) {
+            clk->sgdc_domain = def.sgdc_domain;
+        } else if (targets.insert(def.target).second && names.insert(def.name).second) {
+            result.clocks.push_back(std::move(def));
+        } else {
+            result.error = "line " + std::to_string(def.line) + ": conflicting sync_clock " + def.target;
+        }
     }
     // Declarations may follow their groups. An invalid pair must never
     // silently fall back to a common -domain and hide a crossing.

@@ -809,33 +809,46 @@ public:
         return constantOf(d, released, state) == true;
     }
 
-    // The synchronizer can observe an outer controller whose terminal
-    // state is entered only after a separate controller has frozen the
-    // sender. Overapproximate the entry edges, including illegal codes.
-    std::optional<std::string> upstreamCompletion(Bit sender, const Held& running, const Word& state,
-                                                  const Code& done) {
+    static void assignCode(Code& code, const Word& bits, unsigned n) {
+        for (size_t j = 0; j < bits.size(); ++j)
+            code[bits[j]] = (n >> j) & 1u;
+    }
+
+    // A coincident receiver may sample old or new independently per
+    // bit. If that can look like completion, the actual successor
+    // must agree, including bits already at their target levels.
+    bool safeDecode(const Held& running, const Word& state, const Code& done, std::vector<Code>& entries) {
+        if (state.empty() || state.size() > 6)
+            return false;
+        for (unsigned i = 0; i < (1u << state.size()); ++i) {
+            Code prior;
+            assignCode(prior, state, i);
+            if (prior == done)
+                continue;
+            const auto couldMatch = [&](Bit x) {
+                return prior.at(x) == done.at(x) || constantOf(model_.ungated(x), running, prior) != !done.at(x);
+            };
+            if (!std::ranges::all_of(state, couldMatch))
+                continue;
+            for (Bit x : state)
+                if (prior.at(x) == done.at(x) && constantOf(model_.ungated(x), running, prior) != done.at(x))
+                    return false;
+            entries.push_back(std::move(prior));
+        }
+        return !entries.empty();
+    }
+
+    // Check that the upstream controller has already frozen the sender
+    // on every possible entry, including from illegal codes.
+    std::optional<std::string> upstreamCompletion(Bit sender, const Held& running, const Word& state, const Code& done,
+                                                  std::vector<Code>& entries) {
         constexpr size_t MaxCodeBits = 6;
-        if (state.empty() || state.size() > MaxCodeBits)
-            return {};
-        auto assign = [](Code& code, const Word& bits, unsigned n) {
-            for (size_t j = 0; j < bits.size(); ++j)
-                code[bits[j]] = (n >> j) & 1u;
-        };
         auto mayEnter = [&](const Code& prior) {
             for (Bit bit : state)
                 if (constantOf(model_.ungated(bit), running, prior) == !done.at(bit))
                     return false;
             return true;
         };
-        std::vector<Code> entries;
-        for (unsigned i = 0; i < (1u << state.size()); ++i) {
-            Code prior;
-            assign(prior, state, i);
-            if (prior != done && mayEnter(prior))
-                entries.push_back(std::move(prior));
-        }
-        if (entries.empty())
-            return {};
         const auto src = model_.clocking(sender);
         std::unordered_set<const slang::ast::ValueSymbol*> seen;
         const Word leaves = leavesOf(model_.ungated(sender));
@@ -857,7 +870,7 @@ public:
             bool valid = true;
             for (unsigned i = 0; valid && i < (1u << inner.size()); ++i) {
                 Code values;
-                assign(values, inner, i);
+                assignCode(values, inner, i);
                 if (retains(sender, running, values) && std::ranges::all_of(inner, [&](Bit x) {
                         return constantOf(model_.ungated(x), running, values) == values.at(x);
                     }))
@@ -865,7 +878,7 @@ public:
                 // This inner code is not known to hold forever. No outer
                 // transition to done may be possible from it.
                 for (auto& prior : entries) {
-                    assign(prior, inner, i);
+                    assignCode(prior, inner, i);
                     if (mayEnter(prior)) {
                         valid = false;
                         break;
@@ -886,7 +899,8 @@ public:
     // If the second stage is high, the sender was already frozen at
     // the preceding destination edge, even for coincident clock ticks.
     std::optional<HoldCheck> completionInvariant() {
-        if (query_.payload.size() != 1 || query_.capture.empty() || query_.declared_resets.empty())
+        if (query_.sync_stages > 2 || query_.payload.size() != 1 || query_.capture.empty() ||
+            query_.declared_resets.empty())
             return {};
         const Bit sender = query_.payload.front();
         auto plain = [&](Bit x) {
@@ -973,9 +987,12 @@ public:
                         return constantOf(model_.ungated(x), running, done) != done.at(x);
                     }))
                     continue;
+                std::vector<Code> entries;
+                if (!safeDecode(running, state, done, entries))
+                    continue;
                 std::string driver = bitName(state.front());
                 if (!retains(sender, running, done)) {
-                    auto prior = upstreamCompletion(sender, running, state, done);
+                    auto prior = upstreamCompletion(sender, running, state, done, entries);
                     if (!prior)
                         continue;
                     driver = *prior + " before completion of " + driver;

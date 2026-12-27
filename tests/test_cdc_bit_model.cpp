@@ -391,12 +391,44 @@ TEST_CASE("Payload hold: a persistent completion crosses before data is used", "
     REQUIRE(proof);
     CHECK(proof->completion_invariant);
     CHECK_FALSE(proof->source_invariant);
+    query.sync_stages = 3;
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+    query.sync_stages = 2;
     for (auto name : {"early", "alternate", "old"}) {
         query.capture = model.value(design[name]);
         CHECK_FALSE(sourceInvariant(model, query, inputs));
     }
     query.capture = model.value(design["out"]);
     query.declared_resets.pop_back();
+    CHECK_FALSE(sourceInvariant(model, query, inputs));
+}
+
+TEST_CASE("Payload hold: completion through a mixed old and new code can be premature", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic a, b, ra_n, rb_n, finish, next);
+            logic [1:0] state;
+            logic data, first, second, out;
+            wire done = state == 2'b01;
+            always_ff @(posedge a or negedge ra_n)
+                if (!ra_n) begin state <= 0; data <= 0; end
+                else begin
+                    state <= {!(done || finish), 1'b1};
+                    if (!done) data <= next;
+                end
+            always_ff @(posedge b or negedge rb_n)
+                if (!rb_n) begin first <= 0; second <= 0; end
+                else begin first <= done; second <= first; end
+            always_ff @(posedge b) if (second) out <= data;
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    HoldInputs inputs;
+    HoldQuery query;
+    query.payload = model.value(design["data"]);
+    query.capture = model.value(design["out"]);
+    for (auto pin : {"ra_n", "rb_n"})
+        query.declared_resets.push_back({model.value(design[pin])[0], false, false, pin});
+    // A 00 to 11 transition may be sampled as 01 while data can still change.
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 

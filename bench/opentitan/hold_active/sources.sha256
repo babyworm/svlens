@@ -1,0 +1,2 @@
+725fb2eaf4f24e069c3cfa540e25d640860aa7574f08f56f0ccd3839ddbd68ce  hw/ip/pinmux/rtl/pinmux.sv
+99dce34329750b08ea8c642e59a2cc551de6a5a2bf3d32daf605c490490b8c88  hw/top_earlgrey/ip/pinmux/rtl/autogen/pinmux_reg_pkg.sv

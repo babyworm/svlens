@@ -46,11 +46,19 @@ def check_mode(report, profile):
 
 def check_labels(labels, rows):
     by_pair = defaultdict(list)
-    for r in rows:
-        key = r["source"], r["dest"]
-        if key in labels and r.get("hold_check"):
-            by_pair[key].append(r)
     errors = []
+    for r in rows:
+        if not (check := r.get("hold_check")):
+            continue
+        key = r["source"], r["dest"]
+        # hold_result selects one label by priority, which can hide conflicting evidence.
+        if check.get("completion_invariant"):
+            for flag in ("source_invariant", "settled_invariant", "reset_invariant", "reset_held",
+                         "reset_masked", "receiver_invariant", "mode_masked", "invariant_bits"):
+                if check.get(flag):
+                    errors.append(f"{key} reports both completion_invariant and {flag}")
+        if key in labels:
+            by_pair[key].append(r)
     for key, expected in labels.items():
         if len(by_pair[key]) != 1:
             errors.append(f"{key} has {len(by_pair[key])} checks")

@@ -51,6 +51,20 @@ class Window(unittest.TestCase):
             "settled_invariant": 4, "lane_invariant": 2,
         })
 
+    def test_completion_must_be_the_only_proof(self):
+        key = ("top.tx", "top.rx")
+        labels = {key: {"expected": "completion_invariant", "category": "VIOLATION", "bit": ""}}
+        check = {"status": "proven", "completion_invariant": True, "source_invariant": False}
+        row = {"source": key[0], "dest": key[1], "category": "VIOLATION", "hold_check": check}
+        self.assertFalse(check_labels(labels, [row]))
+        for flag in ("source_invariant", "settled_invariant", "reset_invariant", "reset_held",
+                     "reset_masked", "receiver_invariant", "mode_masked", "invariant_bits"):
+            with self.subTest(flag=flag):
+                mixed = dict(row, hold_check={**check, flag: ["tx[3]"] if flag == "invariant_bits" else True})
+                self.assertTrue(any(flag in error for error in check_labels(labels, [mixed])))
+                # Completion can also be hidden by a higher-priority label outside the focused cases.
+                self.assertTrue(check_labels({}, [mixed]))
+
     def test_omitted_duplicate_or_wrong_lane_fails(self):
         labels = {("top.tx", "top.rx"): {"expected": "lane_invariant", "category": "VIOLATION", "bit": "3"}}
         row = {"source": "top.tx", "dest": "top.rx", "category": "VIOLATION", "rule": "Ac_cdc01",

@@ -299,6 +299,89 @@ class AgentReviewTests(unittest.TestCase):
         self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
         self.run_agent(error=True)
 
+    @staticmethod
+    def starvation_check() -> dict:
+        source = {"edge": "S", "take": False, "inputs": {"top.allow": 1, "top.msg[0]": 0}}
+        dest = dict(source, edge="D")
+        live = {"status": "violated", "classification": "starvation", "loop_start": 1,
+                "trace": [dict(source, accept=True), source, dest]}
+        return {"progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6,
+                "clock_model": "free", "status": "violated", "failure": "deadline", "liveness": live}
+
+    def test_recovery_inputs_replay_at_the_same_edge_and_keep_the_key(self):
+        check = self.starvation_check()
+        live = check["liveness"]
+        live["trace"][1:] *= 8
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        previous, = self.run_agent("--finding", self.row["id"])["findings"]
+        take = dict(live["trace"][-1], take=True, inputs={"top.allow": 1, "top.msg[0]": 1})
+        path = live["trace"][1:-1] + [take]
+        live["recovery"] = {"trace": path, "changed_inputs": {"top.msg[0]": 1}}
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        match, = self.run_agent("--match", previous["key"])["findings"]
+        result = match["evidence"]["progress_check"]["liveness"]
+        self.assertEqual(result["trace_omitted"], 5)
+        self.assertEqual(result["recovery"], dict(live["recovery"], trace=path[:6] + path[-6:], trace_omitted=4))
+        for term in ("recovery.trace", "loop_start", "16", "top.msg[0]=1", "deadline"):
+            self.assertIn(term, match["review"])
+
+    def test_recovery_without_an_input_delta_or_with_a_limit(self):
+        check = self.starvation_check()
+        live = check["liveness"]
+        take = dict(live["trace"][-1], take=True)
+        for recovery, term in (({"trace": [take]}, "edge order"),
+                               ({"trace": [], "reason": "Depth limit."}, "recovery.reason")):
+            with self.subTest(recovery=recovery):
+                live["recovery"] = recovery
+                self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+                match, = self.run_agent("--finding", self.row["id"])["findings"]
+                self.assertIn(term, match["review"])
+                self.assertNotIn("top.msg[0]=", match["review"])
+                self.assertEqual(match["evidence"]["progress_check"]["liveness"]["recovery"], recovery)
+
+    def test_a_recovery_take_can_still_capture_the_wrong_word(self):
+        check = self.starvation_check()
+        live = check["liveness"]
+        take = dict(live["trace"][-1], take=True, expected="00", received="11")
+        live["recovery"] = {"trace": [take]}
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        match, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertIn("mismatch", match["review"])
+        self.assertIn("Data_delivery", match["review"])
+
+    def test_inconsistent_recovery_cannot_guide_an_edit(self):
+        check = self.starvation_check()
+        live = check["liveness"]
+        source, dest = live["trace"][1:]
+        take = dict(dest, take=True, inputs={"top.allow": 1, "top.msg[0]": 1})
+        direct = {"trace": [source, take], "changed_inputs": {"top.msg[0]": 1}}
+        for bad in (None, {}, {"trace": []}, {"trace": [take], "reason": "limit"},
+                    {"trace": [dest]}, {"trace": [dict(take, edge="S")]}, {"trace": [take, take]},
+                    {"trace": [dict(take, inputs={"top.allow": 0, "top.msg[0]": 1})]},
+                    dict(direct, trace=[take]), dict(direct, trace=[source, dest, source, take]),
+                    dict(direct, trace=[dict(source, inputs=take["inputs"]), take]),
+                    dict(direct, changed_inputs={}), dict(direct, changed_inputs={"top.msg[0]": 0}),
+                    dict(direct, changed_inputs={"top.msg[0]": True})):
+            with self.subTest(bad=bad):
+                live["recovery"] = bad
+                self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+                self.run_agent(error=True)
+        check["clock_model"] = "periodic"
+        live["recovery"] = {"trace": [take]}
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        self.run_agent(error=True)
+        check.update(reset="top.rst_n", reset_active=0)
+        for step in live["trace"]:
+            step["inputs"]["top.rst_n"] = 1
+        reset_take = dict(take, inputs={"top.allow": 1, "top.msg[0]": 1, "top.rst_n": 0})
+        live["recovery"] = {"trace": [source, reset_take]}
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        self.run_agent(error=True)
+        live.update(classification="blocked", recovery={"trace": [], "reason": "limit"})
+        live.pop("loop_start")
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        self.run_agent(error=True)
+
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
                      hold_check={"status": "violated"})

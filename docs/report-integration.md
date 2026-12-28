@@ -71,10 +71,21 @@ For `starvation`, identify inputs that can keep the receiver waiting and
 which change lets it recover. An `unproven` result gives no conclusion about
 permanent blockage.
 
-Replay each witness separately. The agent view shortens the deadline trace
-and the liveness trace independently, marking each with its own `trace_omitted`
-count. Apply `loop_start` to the full `progress_check.liveness.trace` in
-the CDC JSON. The zero-based index can point into an omitted section.
+The agent view shortens the deadline, liveness and recovery traces
+independently. Each has its own `trace_omitted` count. Apply `loop_start`
+to the full `progress_check.liveness.trace` in the CDC JSON. The zero-based
+index can point into an omitted section.
+
+For `starvation`, replay the liveness prefix once and the loop zero or more
+times. When available, run `liveness.recovery.trace` from this loop boundary
+to see a take under continuous permission. If `recovery.changed_inputs` is
+present, the replay matches the loop until the final destination edge.
+Apply the listed bit values together on that edge and inspect the receiver
+guard. This shows one way to recover. Other inputs or clock schedules may
+also allow a take. Without a bit map, compare the full input and edge
+sequences. Check `Data_delivery` separately since the receiver can still
+capture an incorrect word. An empty recovery trace leaves the starvation
+result intact. See `recovery.reason` for the replay limit.
 
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC

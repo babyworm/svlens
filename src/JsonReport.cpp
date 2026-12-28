@@ -143,6 +143,16 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
     if (!issue.sgdcTarget.empty())
         out << fmt::format("      \"sgdc_to\": \"{}\",\n", escapeJson(issue.sgdcTarget));
+    if (!issue.relatedPaths.empty()) {
+        out << "      \"related_paths\": [";
+        for (size_t i = 0; i < issue.relatedPaths.size(); ++i) {
+            const auto& path = issue.relatedPaths[i];
+            out << (i ? ", " : "")
+                << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\"}}", escapeJson(path.source),
+                               escapeJson(path.dest));
+        }
+        out << "],\n";
+    }
     writePortWidths(out, issue, data.graph);
     if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
         const auto it = data.graph.driverConflicts.find(issue.subject());
@@ -288,6 +298,8 @@ std::unordered_map<std::string, std::string> connectionStatusMap(const std::vect
             const auto& ic = issue.connection.value();
             statusMap.emplace(ic.source.fullPath() + "|" + ic.dest.fullPath(),
                               Issue::typeToString(issue.type)); // first-hit wins
+            for (const auto& path : issue.relatedPaths)
+                statusMap.emplace(path.source + "|" + path.dest, Issue::typeToString(issue.type));
         }
     }
     return statusMap;

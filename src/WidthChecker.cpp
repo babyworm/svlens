@@ -1,6 +1,7 @@
 #include "WidthChecker.h"
 #include <fmt/core.h>
 
+#include <unordered_map>
 #include <unordered_set>
 
 namespace connect {
@@ -8,7 +9,7 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
     auto bits = [](uint64_t width) { return width == 1 ? std::string("1 bit") : fmt::format("{} bits", width); };
     // Reported narrowings: "detail|source" per driver, "detail|source|dest" per row.
-    std::unordered_set<std::string> narrowings;
+    std::unordered_map<std::string, size_t> narrowings;
     std::unordered_set<std::string> extensions;
     auto unpaired = graph.implicitWidthChanges;
     auto report = [&](const Connection& conn, Issue::Severity severity, std::string detail, bool atDest = false) {
@@ -45,12 +46,20 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
                 bits(narrowing->width), narrowing->cast ? fmt::format("a {}-bit cast of ", narrowing->width) : "",
                 narrowing->net, narrowing->cast ? fmt::format(" into '{}'", conn.dest.fullPath()) : "",
                 conn.source.width - 1, narrowing->width);
-            const auto driver = detail + '|' + conn.source.fullPath();
-            if (!narrowings.contains(driver) &&
-                !narrowings.contains(detail + '|' + conn.dest.fullPath() + '|' + conn.source.fullPath())) {
-                narrowings.insert(driver);
-                narrowings.insert(driver + '|' + conn.dest.fullPath());
+            const auto source = conn.source.fullPath();
+            const auto dest = conn.dest.fullPath();
+            const auto driver = detail + '|' + source;
+            auto prior = narrowings.find(driver);
+            if (prior == narrowings.end())
+                prior = narrowings.find(detail + '|' + dest + '|' + source);
+            if (prior == narrowings.end()) {
+                narrowings.emplace(driver, issues.size());
+                narrowings.emplace(driver + '|' + dest, issues.size());
                 report(conn, Issue::Severity::ERROR, std::move(detail));
+            } else {
+                const size_t index = prior->second;
+                if (narrowings.emplace(driver + '|' + dest, index).second)
+                    issues[index].relatedPaths.push_back({source, dest});
             }
             continue;
         }

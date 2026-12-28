@@ -67,6 +67,13 @@ struct Issue {
     // A constraint can name a destination even when there is no connection.
     std::string sgdcTarget;
 
+    // One physical narrowing can affect several directed connections.
+    struct RelatedPath {
+        std::string source;
+        std::string dest;
+    };
+    std::vector<RelatedPath> relatedPaths;
+
     // Stable locator used in reports, waiver matching, and --diff keys:
     // the port path for port-anchored findings, otherwise `file:line`.
     std::string subject() const {

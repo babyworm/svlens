@@ -99,6 +99,9 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   severity or diff identity.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
+- optional `related_paths` lists additional connections affected by one
+  width loss. Each entry has full `source` and `dest` port names without
+  widths. Review these paths along with the representative connection.
 - optional `port_widths` (provisional) lists the implicit port conversions
   established for a `WIDTH_MISMATCH`. Each entry gives the full port path
   (`port`), `direction` (`input` or `output`), declared `formal_width` and
@@ -291,8 +294,8 @@ earlier entry already waived it. Each has the fields of
   8-bit output and reading all of `n` maps source bits 0 through 3 to
   destination bits 4 through 7. An `ERROR` `WIDTH_MISMATCH` is reported
   once per narrow net, loss and driver: another sink of the same driver, or
-  the other direction of a pair of inouts, carries `narrowing` but no issue
-  of its own, so its `status` can be `OK`. Two drivers on one narrow net
+  the other direction of a pair of inouts, shares the active issue's
+  status. A waiver applies to the entire finding. Two drivers on one narrow net
   (tri-state outputs) are two findings. Each cast is its own finding,
   naming the input it is written in. The row stays `direct`: it is
   exact for the bits that flow.

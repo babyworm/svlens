@@ -1085,6 +1085,26 @@ class SvlensCwdTests(unittest.TestCase):
 class InfoCrossingTests(unittest.TestCase):
     """Recognized synchronizers are not alerts (rs-08)."""
 
+    def test_data_hold_preserves_rule_guidance_without_legacy_downgrade_advice(self):
+        structural = ("[Ac_cdc08] Check top.sink capture. "
+                      "[Ac_cdc11] Check independent receivers.")
+        legacy = (" No structural evidence clears this crossing. If, and only if, this is intentional "
+                  "protocol assumption that structure cannot prove, declare it as protocol-assumed "
+                  "in a --declare file (with the reason) to downgrade it on that designer declaration.")
+        for status in ("violated", "conditional", "proven", "unproven"):
+            row = dict(SYNCHRONIZED, category="VIOLATION", hold_check={"status": status},
+                       recommendation=structural + legacy)
+            if status in ("violated", "conditional"):
+                row.update(category="INFO", declaration={"id": "D"})
+            cdc = {"crossings": [row]}
+            alert, = to_sarif(None, cdc, Path.cwd())["runs"][0]["results"]
+            comment, = to_pr_comments(None, cdc, Path.cwd())
+            for text in (alert["message"]["text"], comment["body"], to_pr_comment(None, cdc)):
+                self.assertIn("Data-hold is " + status, text)
+                self.assertIn(structural, text)
+                self.assertNotIn("--declare", text)
+                self.assertNotIn("no action required", text)
+
     def test_info_crossings_are_left_out_by_default(self):
         cdc = {"crossings": [SYNCHRONIZED]}
         self.assertEqual(to_sarif(None, cdc, Path.cwd())["runs"][0]["results"], [])

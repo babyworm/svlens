@@ -336,7 +336,10 @@ crossings, are emitted. INFO with a violated or conditional data-hold
 check produces a SARIF warning with `properties.category` set to `INFO`.
 The PR views also retain the warning text and original category. Other
 INFO crossings are omitted unless `--include-info` is given, and the
-Markdown summary states how many were omitted. WAIVED crossings are never
+Markdown summary states how many were omitted. SARIF and PR messages
+keep the rule-specific recommendation alongside the data-hold verdict.
+The converter omits generic `--declare` downgrade instructions from
+older data-hold recommendations. WAIVED crossings are never
 emitted. A synchronized crossing without a recommendation, declaration or
 data-hold verdict is described as
 "synchronized by a recognized `<sync_type>` synchronizer; no action required".

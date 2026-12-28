@@ -185,10 +185,13 @@ def _crossing_detail(crossing: dict) -> str:
     """Actionable text for a crossing, never 'synchronization is required'
     for a crossing svlens already recognized as synchronized."""
     advice = _hold_advice(crossing)
-    if advice:
-        return advice
-    if crossing.get("recommendation"):
-        return crossing["recommendation"]
+    recommendation = crossing.get("recommendation") or ""
+    if advice and "--declare" in recommendation:
+        # Older reports appended downgrade instructions after the rule-specific checks.
+        recommendation = recommendation.partition("No structural evidence clears this crossing.")[0]
+        recommendation = " ".join(s for s in re.split(r"(?<=[.!?])\s+", recommendation) if "--declare" not in s)
+    if advice or recommendation:
+        return " ".join(part for part in (advice, recommendation.strip()) if part)
     sync_type = crossing.get("sync_type")
     if sync_type and sync_type != "none":
         return f"synchronized by a recognized {sync_type} synchronizer; no action required"

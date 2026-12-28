@@ -440,6 +440,45 @@ clock -name aclk -domain D -period 10
             expect(self.inspector.locator("li")).to_have_count(2)
             expect(self.inspector).to_contain_text("Source edge")
 
+    def test_enter_prefers_exact_id_across_pages_and_disambiguates_signals(self):
+        report = self.open_report("cdc", "birch", "--gui")
+        # Reproduce Earlgrey's INFO-16 prefix collision on page two, and
+        # multiple FFs with the same name, without compiling a large design.
+        html = self.work / "cdc_report.html"
+        original = self.page.locator("#report-data").text_content() or ""
+        graph = self.page.locator("#network-data").text_content() or ""
+        network = json.loads(graph)
+        node = network["nodes"][0]
+        network["nodes"].extend(dict(node, name="birch.same", domain=c) for c in ("src", "dst"))
+        network["nodes"].extend(dict(node, name=n) for n in ("birch.data_extra", "birch.data"))
+        row = next(f for f in report["crossings"] if f["category"] == "INFO")
+        report["crossings"] = [dict(row, id=f"INFO-16{i}") for i in range(80)] + [dict(row, id="INFO-16")]
+        html.write_text(html.read_text().replace(original, json.dumps(report)).replace(graph, json.dumps(network)))
+        self.page.reload()
+        search = self.page.locator("#nx-search")
+        search.fill("info-16")
+        with self.page.expect_popup() as popup:
+            search.press("Enter")
+        expect(popup.value.locator("#nx-current")).to_contain_text("INFO-16 ·")
+        popup.value.close()
+        selected = self.page.locator('#nx-list [data-finding="INFO-16"]')
+        expect(selected).to_have_attribute("aria-current", "true")
+        expect(selected).to_be_in_viewport()
+
+        self.page.locator("#nx-results").click()
+        self.page.locator("#nx-signals").click()
+        search.fill("birch.data")
+        search.press("Enter")
+        current = self.page.locator("#nx-current")
+        expect(current).to_have_text("birch.data")
+        search.fill("birch.same")
+        search.press("Enter")
+        expect(current).to_have_text("birch.data")
+        expect(self.page.locator('#nx-list [data-signal="birch.same"]')).to_have_count(2)
+        search.fill("data_ex")
+        search.press("Enter")
+        expect(current).to_have_text("birch.data_extra")
+
     def test_evidence_separates_a_step_cost_from_the_retry_limit(self):
         rtl = """module transfer(input logic a, b, rst_n, en, input logic [8191:0] data,
                 output logic sample, output logic [8191:0] pad);

@@ -482,7 +482,25 @@ function search() {
 let timer;
 $('search').oninput = () => { clearTimeout(timer); timer = setTimeout(search,findings.length>5000?160:0); };
 $('search').onkeydown = e => {
-  if (e.key==='Enter') { clearTimeout(timer); search(); $('list').querySelector('button')?.click(); }
+  if (e.key!=='Enter' || e.isComposing) return;
+  e.preventDefault();
+  search();
+  if (!matches.length) return;
+  const query = $('search').value.trim();
+  const folded = query.toLowerCase();
+  const key = i => signals ? nodes[i].name : findings[i].id;
+  // Respect case-sensitive RTL names before falling back to the search's case folding.
+  let exact = query ? matches.filter(i => key(i) === query) : [];
+  if (query && !exact.length) exact = matches.filter(i => key(i)?.toLowerCase() === folded);
+  const position = exact.length ? matches.indexOf(exact[0]) : 0;
+  if (position >= pageSize) {
+    page = Math.floor(position/pageSize);
+    renderList();
+  }
+  const item = $('list').children[position % pageSize];
+  item.scrollIntoView({block:'nearest'});
+  // Several physical FFs can share a hierarchical name. Let the user choose.
+  if (exact.length <= 1) item.click();
 };
 $('level').onchange = search;
 $('clock').onchange = () => { if (!signals) clearPair(); search(); };

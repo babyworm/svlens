@@ -54,6 +54,7 @@ function rtlTab(state, tab, box) {
     if (cdc) include('Declaration',endpoint);
     include('Declaration',n);
     for (const loc of f?.[side + '_writes'] || n?.writes || []) include('Possible write',loc);
+    if (cdc) include('Trace stopped at',n?.trace_site);
     if (!cdc && f && side==='source') include('Reported at',f);
     if (sites.length) groups.push({n,side,label,sites});
   }

@@ -27,6 +27,33 @@ class RouteEvidence(unittest.TestCase):
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
 
+    def test_incomplete_trace_names_each_cause_and_only_its_affected_inputs(self):
+        rtl = (CASES / "limits.sv").read_text()
+        for flags in ((), ("--extended-checks",)):
+            with self.subTest(flags=flags):
+                rows, net = self.run_case(rtl, *flags)
+                nodes = {n["name"]: n for n in net["nodes"]}
+                setup = [r for r in rows if r["rule"] == "Setup_trace"]
+                issues = {"top.feedback_q": [{"kind": "feedback"}],
+                          "top.wide_q": [{"kind": "origin_limit", "limit": 4096}]}
+                for name, expected in issues.items():
+                    n = nodes[name]
+                    self.assertEqual(n.get("trace_issues"), expected)
+                    site = n["trace_site"]
+                    self.assertEqual(site["file"].split("/")[-1], "top.sv")
+                    self.assertIn("feedback ^" if "feedback" in name else "spread, tag_q",
+                                  rtl.splitlines()[site["line"] - 1])
+                self.assertNotIn("trace_issues", nodes["top.clean_q"])
+                self.assertNotIn("trace_site", nodes["top.clean_q"])
+                self.assertEqual(len(setup), 2 if flags else 0)
+                if flags:
+                    self.assertEqual(len({r["id"] for r in setup}), 2)
+                    self.assertEqual({r["path"][0]: r["trace_issues"] for r in setup}, issues)
+                    self.assertTrue(all(len(r["path"]) == 1 and r["category"] == "INFO" for r in setup))
+                    self.assertTrue(any("4096" in r["rationale"] for r in setup))
+                    self.assertTrue(any("feedback" in r["rationale"] for r in setup))
+                self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
+
     def test_replication_keeps_each_launch_and_its_actual_first_stage_consumers(self):
         expected = {"raw": ("VIOLATION", "Ac_cdc01", "none"),
                     "tap": ("VIOLATION", "Ac_cdc05", "two_ff"),

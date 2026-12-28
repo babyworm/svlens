@@ -68,7 +68,7 @@ function pathTab(state,tab,box) {
     const reason = edge.flags & 64 ? 'Partial trace · no ordered path recorded for this FF pair' :
       network.path_limited ? 'Path export limited · intermediate steps unavailable' :
       'No ordered path recorded for this FF pair';
-    add(strip,'span',reason,'nx-muted');
+    add(strip,'span',[reason,traceReason(b)].filter(Boolean).join(' · '),'nx-muted');
     return;
   }
 
@@ -101,7 +101,7 @@ function pathTab(state,tab,box) {
   const route = [launch,...path];
   const label = add(strip,'strong',partial ? 'Partial trace' : example ? 'Example path' : 'FF path');
   add(label,'small',branchRole);
-  label.title = 'Select a step to inspect the RTL and crossing evidence';
+  label.title = traceReason(b) || 'Select a step to inspect the RTL and crossing evidence';
   if (choices.length>1) {
     const picker = add(strip,'select');
     picker.id = 'nx-route-select';
@@ -172,7 +172,7 @@ function pathTab(state,tab,box) {
         number(map.count)+' bit mappings recorded.' : 'Multiple branches reach this FF.';
       add(info,'p',note+(choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
     }
-    if (partial) add(info,'p','Input tracing is incomplete at the capture FF.');
+    if (partial) traceNote(info,b,'dest');
     if (f) {
       const summary = add(info,'p');
       badge(summary,level(f),color(f));

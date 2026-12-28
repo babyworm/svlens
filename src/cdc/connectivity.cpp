@@ -2155,7 +2155,7 @@ private:
 
 struct Feed {
     ScalarPath scalar = ScalarPath::Unknown;
-    bool incomplete = false;
+    TraceGap incomplete;
     std::vector<Origin> origins;
     std::vector<BitRange> undriven; // the bits that take data from a signal without a known driver
     std::vector<FFNode*> flops;
@@ -2226,9 +2226,9 @@ std::string_view displayOperation(const slang::ast::Expression& expr, const Proj
 }
 
 void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput,
-             LogicPaths* paths, LogicPaths::Id hop) {
+             LogicPaths* paths, LogicPaths::Id hop, slang::SourceLocation site) {
     assert(!into.shared);
-    into.incomplete |= from.incomplete;
+    into.incomplete.merge(from.incomplete);
     into.logic |= from.logic;
     into.ambiguous_driver |= from.ambiguous_driver;
     for (const auto& bits : from.undriven)
@@ -2237,9 +2237,8 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
     const auto& routes = from.routes();
     // A pathological expression can produce a Cartesian product of slices.
     // Bound only supplemental bit evidence, never the regular FF graph.
-    constexpr size_t maxOrigins = 4096;
-    if (into.origins.size() + routes.size() > maxOrigins) {
-        into.incomplete = true;
+    if (into.origins.size() + routes.size() > TraceGap::maxOrigins) {
+        into.incomplete.merge({TraceGap::origins, site});
         return;
     }
     const auto suffix = paths ? paths->join(from.suffix, hop) : 0;
@@ -2330,7 +2329,7 @@ struct ExtendedWalk {
     // (see reportPorts).
     bool report_output_boundaries = false;
     LogicPaths* paths = nullptr;
-    std::set<std::string> incomplete;
+    std::map<std::string, TraceGap> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     WalkMemo memo;
     DriverInventory drivers;
@@ -2661,7 +2660,7 @@ bool onlyFlop(const InstanceFacts& facts, const slang::ast::ValueSymbol& symbol,
 // a combinational loop have the same sources: they take the feed of the first
 // one, which has it once the loop is done (Tarjan's strongly connected
 // components). When it traces bits, a resolution stops taking up new signals
-// after kMaxExpansions; what it found before is kept as final.
+// after TraceGap::maxExpansions; what it found before is kept as final.
 class HierarchyWalk {
 public:
     HierarchyWalk(const std::unordered_map<std::string, FFNode*>& output_map, WalkMemo& memo, InstanceFactsCache& facts,
@@ -2710,7 +2709,6 @@ public:
     }
 
 private:
-    static constexpr size_t kMaxExpansions = 100000;
     static constexpr size_t kNoLoop = std::numeric_limits<size_t>::max();
 
     // A signal to resolve for the one being resolved, and whether logic lies
@@ -2804,7 +2802,7 @@ private:
             hop = parent.name.empty() ? LogicPaths::missing
                                       : paths->step(parent.name, op, step.site, step.via.control, possible);
         }
-        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop);
+        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop, step.site);
     }
 
     Feed resolve(const InstanceFrame& frame, const SignalBits& signal) {
@@ -2826,7 +2824,8 @@ private:
             const bool looped = done.low < done.index;
             auto& entry = memo_.at(done.key);
             if (tracing()) {
-                done.feed.incomplete |= looped;
+                if (looped)
+                    done.feed.incomplete.merge({TraceGap::feedback, {}});
                 if (done.pending.size() > 1)
                     coalesce(done.feed, g_extended->paths);
                 // Projection can reserve a full cone for just one surviving lane.
@@ -2863,7 +2862,7 @@ private:
         if (const auto found = memo_.find(key); found != memo_.end()) {
             const auto& entry = found->second;
             if (!entry.done) {
-                into.incomplete = true;
+                into.incomplete.merge({TraceGap::feedback, pending.site});
                 into.logic |= pending.logic && !tracing();
                 into_low = std::min(into_low, entry.index);
             } else if (tracing())
@@ -2872,8 +2871,8 @@ private:
                 addFeed(into, (entry.first ? *entry.first : entry).feed, pending.logic);
             return;
         }
-        if (tracing() && expansions_ >= kMaxExpansions) {
-            into.incomplete = true;
+        if (tracing() && expansions_ >= TraceGap::maxExpansions) {
+            into.incomplete.merge({TraceGap::traversal, pending.site});
             return;
         }
         // Growing the stack can invalidate into and into_low. The caller copied pending.
@@ -3272,14 +3271,14 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             feed.scalar = compose(scalarPath(*assign.value), from.scalar);
         auto* paths = g_extended->paths;
         LogicPaths::Id hop = 0;
+        const auto* site = condition ? condition : assign.target;
         if (paths && !via.inactive && !from.routes().empty()) {
             const auto op = condition ? "if" : displayOperation(*assign.value, via);
-            const auto* site = condition ? condition : assign.target;
             // A fixed bit and an indexed read can share this assignment and the same FF pair.
             const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
             hop = paths->step(dest->hier_path, op, site->sourceRange.start(), via.control, possible);
         }
-        project(feed, from, signal.bits, via, false, paths, hop);
+        project(feed, from, signal.bits, via, false, paths, hop, site->sourceRange.start());
         // With more names than this one, a part of its trace that is missing can be data of the same bits.
         if (from.incomplete && dest->fanin_signals.size() > 1 && !via.control && !via.inactive)
             feed.undriven.push_back(via.output);
@@ -3377,7 +3376,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         routeReads(*guard, {}, {slice, false, true, "if"}, push);
     }
     if (feed.incomplete)
-        g_extended->incomplete.insert(dest->hier_path);
+        g_extended->incomplete[dest->hier_path].merge(feed.incomplete);
     coalesce(feed, g_extended->paths);
     for (const auto& range : feed.undriven)
         if (const auto bits = intersect(range, slice); !bits.empty())
@@ -3557,7 +3556,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
         if (!port.input) {
             const auto from = newWalk().trace(frame, {symbol, {}, {0, port.width}});
             if (from.incomplete)
-                g_extended->incomplete.insert(port.path);
+                g_extended->incomplete[port.path].merge(from.incomplete);
             if (!parents.empty() && port.width == 1 && !from.incomplete && !from.ambiguous_driver &&
                 from.routes().size() == 1) {
                 const auto& route = from.routes().front();
@@ -3994,19 +3993,37 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
     if (!ports || !boundaries)
         return;
     std::sort(ports->begin(), ports->end(), [](const auto& left, const auto& right) { return left.port < right.port; });
-    if (!context.incomplete.empty()) {
+    std::map<uint8_t, std::vector<std::string>> groups;
+    for (const auto& [name, gap] : context.incomplete)
+        groups[gap.issues].push_back(name);
+    size_t ordinal = 0;
+    for (auto& [issues, names] : groups) {
         CrossingReport r;
         r.rule = "Setup_trace";
-        r.id = "INFO-TRACE-0";
+        r.id = "INFO-TRACE-" + std::to_string(ordinal++);
+        r.trace_issues = issues;
         r.category = ViolationCategory::Info;
         r.severity = Severity::Info;
         r.relationship = "not_applicable";
         r.source_signal = "bit routes";
         r.dest_signal = "FF inputs and outputs";
-        r.path.assign(context.incomplete.begin(), context.incomplete.end());
-        r.rationale =
-            std::to_string(r.path.size()) + " FFs or outputs have incomplete bit evidence (loop or traversal limit).";
-        r.recommendation = "[Setup_trace] Check the affected logic in a smaller scope.";
+        r.path = std::move(names);
+        r.rationale = "Incomplete bit evidence at " + std::to_string(r.path.size()) +
+                      (r.path.size() == 1 ? " endpoint." : " endpoints.");
+        r.recommendation = "[Setup_trace]";
+        if (issues & TraceGap::feedback) {
+            r.rationale += " The walk revisited an active signal (possible combinational feedback).";
+            r.recommendation += " Inspect feedback and mutually exclusive controls on the input cone.";
+        }
+        if (issues & TraceGap::origins) {
+            r.rationale += " A projection exceeded the " + std::to_string(TraceGap::maxOrigins) + " bit-route limit.";
+            r.recommendation += " Check the high-fan-in expression and isolate the relevant bit slices.";
+        }
+        if (issues & TraceGap::traversal) {
+            r.rationale +=
+                " The walk reached the " + std::to_string(TraceGap::maxExpansions) + " signal expansion limit.";
+            r.recommendation += " Rerun on the smallest enclosing hierarchy that preserves the clock crossing.";
+        }
         boundaries->push_back(std::move(r));
     }
 }

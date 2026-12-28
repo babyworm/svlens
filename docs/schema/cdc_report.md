@@ -242,6 +242,13 @@ Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
+- `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
+  the causes shared by every endpoint in `path`. Each item has a `kind`.
+  `feedback` means the walk revisited an active signal. This alone cannot
+  establish a physical combinational loop. `origin_limit` and
+  `traversal_limit` add the integer `limit` for projected routes and
+  expanded signals, respectively. A report can contain multiple groups.
+  These rows describe coverage and make no CDC safety claim.
 - `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
   records read `VIOLATION-CLKMUX-<n>`, named req/ack reviews
   `CAUTION-REQACK-<n>`). Each series is numbered from 1 in report order,

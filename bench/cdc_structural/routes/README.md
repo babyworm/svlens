@@ -46,3 +46,15 @@ copies do not count as additional synchronizers.
 The regression also checks a separate case where multiple first-stage
 positions for one source bit reach second-stage FFs. Count distinct
 first-stage positions for Ac_cdc03 even if the path view groups them.
+
+## Incomplete bit evidence
+
+[limits.sv](limits.sv) deliberately combines a self-reference, an oversized
+bus projection and an unaffected FF. All four launch/capture pairs are raw
+crossings. This is a coverage test. Feedback can prevent simulation from
+settling, so the labels describe structural reads only.
+
+For the optional long-chain test run `python3 check_depth.py /path/to/svlens`.
+Every generated wire is an identity assignment. A source FF and 99,999
+aliases use the full 100,000-signal budget. One extra alias interrupts bit
+tracing. Both circuits must retain the same raw crossing.

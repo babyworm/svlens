@@ -21,6 +21,19 @@ function jump(parent, n, text, via) {
   b.title = 'Trace ' + n.name;
   return b;
 }
+function traceReason(n) {
+  return (n.trace_issues || []).map(issue=>{
+    if (issue.kind==='feedback') return 'possible combinational feedback';
+    if (issue.kind==='origin_limit') return 'bit-route limit of '+number(issue.limit);
+    if (issue.kind==='traversal_limit') return 'signal expansion limit of '+number(issue.limit);
+    return issue.kind;
+  }).join(' · ');
+}
+function traceNote(parent,n,side) {
+  const reason = traceReason(n);
+  add(parent,'p','Input tracing is incomplete'+(reason ? ' ('+reason+')' : '')+'.');
+  reference(parent,'Trace stopped at',n.trace_site,side);
+}
 function describe(parent, n, title, loc, writes) {
   if (!n) return;
   const heading = add(parent,'div','', 'nx-line');
@@ -35,6 +48,7 @@ function describe(parent, n, title, loc, writes) {
   }
   if (n.ambiguous) add(parent,'p','Multiple FFs share this name. Select a specific FF in Signals.');
   const side = title==='Destination' ? 'dest' : 'source';
+  if (cdc && n.trace_issues && title!=='Source') traceNote(parent,n,side);
   const where = loc?.file ? loc : n.binding;
   reference(parent,cdc?'RTL':'Binding',where,side);
   reference(parent,'Instance',n.instance_site,side);
@@ -176,7 +190,8 @@ function inspect(state) {
       const detail = check?.reason || f.detail || (!f.rationale && f.recommendation);
       if (detail && detail!==f.rationale) add(info,'p',detail);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
-      if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
+      if (f.rule==='Setup_trace' && f.recommendation) add(info,'p',f.recommendation);
+      else if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
       if (detail!==f.recommendation) crossingReview(info,f);
       if (!cdc && f.file) reference(info,'Reported at',f);
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
@@ -186,6 +201,10 @@ function inspect(state) {
         add(dest,'h3','Parent connection');
         add(dest,'p','The parent has no recorded binding for this port.');
         add(dest,'p','Check the instance port list. Internal consumers can still read the signal.','nx-muted');
+      } else if (f.rule==='Setup_trace' && f.path?.length) {
+        describe(source,b,'Destination');
+        add(dest,'h3','Incomplete inputs and outputs · '+number(f.path.length));
+        pages(dest,f.path,name=>names.get(name) ? jump(dest,names.get(name)) : add(dest,'p',name));
       } else if (f.rule==='Port_input' && f.path?.length) {
         add(dest,'h3','First receivers · ' + f.path.length);
         pages(dest,f.path,name=>jump(dest,resolve(name)));
@@ -495,6 +514,12 @@ function renderList() {
       add(item,'div',[n.domain,n.edge,n.inputs.length+' in',n.outputs.length+' out'].filter(Boolean).join(' · '),'nx-sub nx-elide');
     } else {
       item.dataset.finding = f.id || i;
+      if (f.rule==='Setup_trace' && f.path?.length) {
+        item.title = f.rationale;
+        add(item,'code',traceReason(f) || 'Incomplete input tracing','nx-elide');
+        add(item,'div','Affected endpoints · '+number(f.path.length),'nx-sub nx-elide');
+        continue;
+      }
       const a = sourceName(f), b = destName(f);
       item.title = [a,b].filter(Boolean).join(' → ');
       add(item,'code', b ? [a,b].filter(Boolean).map(leaf).join(' → ') : shorten(a || f.detail || '',30),'nx-elide');

@@ -1533,6 +1533,28 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
     out << "\n    ]\n  },\n";
 }
 
+static void writeTraceIssues(std::ostream& out, uint8_t issues) {
+    if (!issues)
+        return;
+    out << ",\"trace_issues\":[";
+    bool comma = false;
+    auto issue = [&](uint8_t bit, const char* kind, size_t limit = 0) {
+        if (!(issues & bit))
+            return;
+        if (comma)
+            out << ',';
+        out << "{\"kind\":\"" << kind << "\"";
+        if (limit)
+            out << ",\"limit\":" << limit;
+        out << '}';
+        comma = true;
+    };
+    issue(TraceGap::feedback, "feedback");
+    issue(TraceGap::origins, "origin_limit", TraceGap::maxOrigins);
+    issue(TraceGap::traversal, "traversal_limit", TraceGap::maxExpansions);
+    out << ']';
+}
+
 void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
     std::unordered_set<const ClockSource*> knownRoots;
     for (const auto& [path, root] : result_.clock_db.root_by_path)
@@ -1854,6 +1876,7 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         writeSourceLocation("source", c.source_signal, includeWrites);
         writeSourceLocation("dest", c.dest_signal, includeWrites);
 
+        writeTraceIssues(out, c.trace_issues);
         // Rule
         out << ", \"rule\": \"" << jsonEscape(c.rule) << "\"";
         if (includeSvaIds_) {
@@ -2372,8 +2395,15 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             out << ',';
         index.emplace(ff.get(), index.size());
         out << "{\"name\":\"" << ReportGenerator::jsonEscape(ff->hier_path) << "\",\"width\":" << ff->width;
-        if (result.logic_paths)
+        slang::SourceLocation traceSite;
+        if (result.logic_paths) {
             writePackedRange(out, *ff);
+            const auto& gaps = result.logic_paths->incomplete;
+            if (auto it = gaps.find(ff->hier_path); it != gaps.end()) {
+                writeTraceIssues(out, it->second.issues);
+                traceSite = it->second.site;
+            }
+        }
         if (ff->domain) {
             field("domain", ff->domain->canonical_name);
             field("edge", edgeName(ff->domain->edge));
@@ -2398,6 +2428,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
                 return true;
             };
             site(ff->location, ",");
+            if (site(traceSite, ",\"trace_site\":{"))
+                out << '}';
             // A graph node identifies one FF even when its name is shared.
             if (rtl) {
                 bool any = false;

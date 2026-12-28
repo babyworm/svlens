@@ -711,6 +711,7 @@ struct CrossingReport {
         std::optional<int> copies = std::nullopt;
     };
     std::vector<LaneEvidence> lane_evidence;
+    uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause
     bool direct_capture = false;         // all readers copy the source on passing edges outside reset
     std::shared_ptr<const DeliveryCheck> delivery_check;
     std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched

@@ -3,7 +3,7 @@
 #include "sv-cdccheck/types.h"
 #include <slang/text/SourceLocation.h>
 #include <cstdint>
-#include <set>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -11,6 +11,22 @@
 #include <vector>
 
 namespace sv_cdccheck {
+
+// Keep one location as an example even when several upstream inputs
+// were cut. The flags cover all causes seen at this destination.
+struct TraceGap {
+    static constexpr uint8_t feedback = 1, origins = 2, traversal = 4;
+    static constexpr size_t maxOrigins = 4096, maxExpansions = 100000;
+    uint8_t issues = 0;
+    slang::SourceLocation site;
+
+    explicit operator bool() const { return issues != 0; }
+    void merge(TraceGap other) {
+        issues |= other.issues;
+        if (!site.valid())
+            site = other.site;
+    }
+};
 
 // A projected origin carries one structural witness and an optional fork. Shared inputs can
 // append an alias to a whole cone without copying every origin in it.
@@ -39,7 +55,7 @@ struct LogicPaths {
     };
     std::vector<Step> steps;
     std::vector<std::pair<Id, Id>> joins;
-    std::set<std::string> incomplete;
+    std::map<std::string, TraceGap> incomplete;
     bool limited = false;
 
     // After a merge every subsequent projection appends the same suffix.

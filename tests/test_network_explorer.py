@@ -739,7 +739,7 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text(rdc["rationale"])
 
     def test_path_marks_incomplete_fanin_without_losing_the_live_branch(self):
-        report = self.open_path("partial", "--extended-checks")
+        report = self.open_path("partial", "--extended-checks", "--rtl-context")
         trace, = [r for r in report["crossings"] if r["rule"] == "Setup_trace"]
         self.assertIn("cdc_path_partial.capture_q", trace["path"])
         self.finding("Ac_cdc01", "VIOLATION-1")
@@ -749,6 +749,33 @@ clock -name aclk -domain D -period 10
         path.locator('[data-hop-name$=".forwarded"]').click()
         expect(self.inspector).to_contain_text("incomplete")
         expect(self.inspector).to_contain_text("No synchronizer identified")
+        expect(self.inspector).to_contain_text("feedback")
+        self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
+        expect(self.inspector.locator('[aria-current=true]').filter(has_text="feedback ^ mask_i")).to_have_count(1)
+
+    def test_trace_setup_follows_an_actual_affected_ff(self):
+        report = self.open_path("partial", "--extended-checks", "--rtl-context")
+        trace, = [r for r in report["crossings"] if r["rule"] == "Setup_trace"]
+        self.finding("Setup_trace", trace["id"])
+        expect(self.scene.locator('[data-node$=".capture_q"]')).to_have_count(1)
+        expect(self.scene.locator('[data-node$=".payload_q"]')).to_have_count(1)
+        expect(self.scene.locator('[data-node="bit routes"]')).to_have_count(0)
+        expect(self.inspector).to_contain_text("feedback")
+        self.inspector.locator('[data-follow$=".capture_q"]').last.click()
+        expect(self.page.locator("#nx-current")).to_have_text("cdc_path_partial.capture_q")
+        expect(self.inspector).to_contain_text("feedback")
+
+    def test_missing_route_keeps_the_limit_and_source_in_the_inspector(self):
+        rtl = (BENCH.parent / "cdc_structural/routes/limits.sv").read_text()
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        alert, = [r for r in report["crossings"] if r["source"] == "top.tag_q" and r["dest"] == "top.wide_q"]
+        self.finding(alert["id"], alert["id"])
+        path = self.page.locator("#nx-path")
+        expect(path).to_contain_text("no ordered path")
+        expect(path).to_contain_text("4,096")
+        expect(self.inspector).to_contain_text("4,096")
+        self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
+        expect(self.inspector.locator('[aria-current=true]').filter(has_text="spread, tag_q")).to_have_count(1)
 
     def test_path_points_to_the_condition_that_reads_the_control(self):
         self.open_path("guard", "--rtl-context")

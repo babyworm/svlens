@@ -115,6 +115,14 @@ function rowEndpoint(f, side, name) {
 }
 for (let i = 0; i < findings.length; i++) {
   const f = findings[i];
+  // A coverage summary groups independent input cones. Its labels are
+  // not circuit endpoints and there is no wire between the group members.
+  if (f.rule==='Setup_trace' && f.path?.length) {
+    const affected = f.path.map(name=>names.get(name)).filter(Boolean);
+    for (const n of affected) (n.rows ||= []).push(i);
+    endpoints.push({a:null,b:affected[0] || resolve(f.path[0])});
+    continue;
+  }
   const a = rowEndpoint(f, 'source', sourceName(f));
   const b = rowEndpoint(f, 'dest', destName(f));
   endpoints.push({a,b});

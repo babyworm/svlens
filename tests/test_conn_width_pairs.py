@@ -1,10 +1,9 @@
 """Check port conversions and data loss separately on neighboring RTL bindings."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-
+from pathlib import Path
 
 # Each binding specifies driver width, wire width, input expression, input
 # port width, and the expression width when a port must implicitly resize it.
@@ -75,7 +74,7 @@ def check(binary, directory, expected, strict):
     cmd = [binary, "conn", "pairs.sv", "--top", "top", "--format", "json", "--fail-on", "error", "-o", out]
     if strict:
         cmd.append("--strict-width")
-    p = subprocess.run(cmd, cwd=directory, text=True, capture_output=True, timeout=30)
+    p = subprocess.run(cmd, check=False, cwd=directory, text=True, capture_output=True, timeout=30)
     expected_exit = sum(strict or level == "HIGH" for level, _ in expected.values())
     assert p.returncode == expected_exit, (strict, expected_exit, p.returncode, p.stderr)
     report = json.loads((out / "connect_report.json").read_text())
@@ -86,7 +85,7 @@ def check(binary, directory, expected, strict):
            "--metrics-format", "json", "-o", out / "all"]
     if strict:
         cmd.append("--conn-strict-width")
-    p = subprocess.run(cmd, cwd=directory, text=True, capture_output=True, timeout=30)
+    p = subprocess.run(cmd, check=False, cwd=directory, text=True, capture_output=True, timeout=30)
     assert 0 <= p.returncode < 255, (p.returncode, p.stderr)
     cdc = json.loads((out / "all/cdc/cdc_report.json").read_text())
     assert [(d["name"], d["period_ns"]) for d in cdc["domains"]] == [("clk", 8)]
@@ -113,10 +112,45 @@ def check(binary, directory, expected, strict):
         if not ports:
             assert "lost" in issue["detail"] and "port_widths" not in issue, issue
         assert issue.get("port_widths", []) == [
-            dict(port=port, direction=direction, formal_width=formal, actual_width=actual)
+            {"port": port, "direction": direction, "formal_width": formal, "actual_width": actual}
             for port, direction, formal, actual in ports
         ], issue
     assert seen == expected.keys(), expected.keys() - seen
+
+
+def check_packed(binary, directory):
+    bench = Path(__file__).resolve().parents[1] / "bench/conn_width"
+    labels = json.loads((bench / "labels.json").read_text())
+    out = directory / "packed"
+    cmd = [binary, "conn", bench / "packed.sv", "--top", "packed_casts", "--format", "json", "-o", out]
+    p = subprocess.run(cmd, check=False, cwd=directory, capture_output=True, text=True, timeout=30)
+    assert p.returncode == sum(bool(row["lost"]) for row in labels.values()), p.stderr
+    report = json.loads((out / "connect_report.json").read_text())
+    for name, label in labels.items():
+        dest = "u_" + name
+        driver = label["driver"]
+        issues = [i for i in report["issues"] if i["dest"]["instance"] == "packed_casts." + dest]
+        if label["lost"]:
+            issue, = issues
+            assert issue["type"] == "WIDTH_MISMATCH" and issue["severity"] == "ERROR", issue
+            lo, hi = label["lost"]
+            assert f"bits [{hi}:{lo}] lost" in issue["detail"], issue
+        else:
+            assert not issues, issues
+        pairs = []
+        for c in report["connections"]:
+            if c["dest"] != f"packed_casts.{dest}.i[7:0]":
+                continue
+            assert c["source"] == f"packed_casts.{driver}.q[7:0]" and c["kind"] == "direct", c
+            if label["lost"]:
+                assert c["narrowing"] == {"net": "packed_casts." + ("a" if driver == "tx" else "b"),
+                                              "width": label["lost"][0], "cast": True}, c
+            else:
+                assert "narrowing" not in c, c
+            src, dst = c["source_bits"], c["dest_bits"]
+            pairs.extend(zip(range(src["low"], src["high"] + 1), range(dst["low"], dst["high"] + 1), strict=True))
+        expected = [(int(bit), i) for i, bit in enumerate(reversed(label["lanes_msb_first"])) if bit != "-"]
+        assert sorted(pairs) == sorted(expected), (name, pairs, expected)
 
 
 if __name__ == "__main__":
@@ -127,3 +161,4 @@ if __name__ == "__main__":
         (directory / "clocks.sgdc").write_text("current_design top\nclock -name top.clk -period 8 -edge {0 4} -domain SRC\n")
         for strict in (False, True):
             check(Path(sys.argv[1]).resolve(), directory, expected, strict)
+        check_packed(Path(sys.argv[1]).resolve(), directory)

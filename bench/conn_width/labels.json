@@ -1,0 +1,10 @@
+{
+  "padded":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": [4, 7]},
+  "shifted":   {"driver": "tx",  "lanes_msb_first": "3210----", "lost": [4, 7]},
+  "repeated":  {"driver": "tx",  "lanes_msb_first": "32103210", "lost": [4, 7]},
+  "sliced":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": null},
+  "restored":  {"driver": "tx",  "lanes_msb_first": "76543210", "lost": null},
+  "swapped":   {"driver": "tx",  "lanes_msb_first": "32107654", "lost": null},
+  "ascending": {"driver": "rev", "lanes_msb_first": "--3210--", "lost": [4, 7]},
+  "reversed":  {"driver": "rev", "lanes_msb_first": "76543210", "lost": null}
+}

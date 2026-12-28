@@ -138,10 +138,25 @@ bool isConstantZero(const slang::ast::Expression* expr) {
     return false;
 }
 
-bool hasNonIdentityConversion(const slang::ast::Expression& expr) {
+// A size cast inside a concatenation preserves the low ordinals of a named
+// net. Other conversions still require the ordinary port-level fallback.
+bool narrowsNamedValue(const slang::ast::ConversionExpression& cast) {
+    using namespace slang::ast;
+    const auto& operand = cast.operand();
+    return cast.conversionKind == ConversionKind::Explicit &&
+           (operand.kind == ExpressionKind::NamedValue || operand.kind == ExpressionKind::HierarchicalValue) &&
+           cast.type->isIntegral() && operand.type->isIntegral() &&
+           cast.type->isFourState() == operand.type->isFourState() &&
+           cast.type->isSigned() == operand.type->isSigned() && cast.type->getBitWidth() &&
+           cast.type->getBitWidth() < operand.type->getBitWidth() && operand.type->getBitWidth() <= 4096;
+}
+
+bool hasNonIdentityConversion(const slang::ast::Expression& expr, bool allowPackedCast = false) {
     bool changesRepresentation = false;
     auto visitor = slang::ast::makeVisitor(
         [&](auto& self, const slang::ast::ConversionExpression& conversion) {
+            if (allowPackedCast && narrowsNamedValue(conversion))
+                return;
             // A packed port pattern can promote a literal from bit to logic.
             // This does not change any of the adjacent signal lanes.
             if (conversion.isImplicit() && conversion.operand().kind == slang::ast::ExpressionKind::IntegerLiteral &&
@@ -2629,6 +2644,16 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});
     };
     const bool inputBinding = &bindings == &rangeBindings_ && port.direction == ArgumentDirection::In;
+    if (const auto* cast = value.as_if<ConversionExpression>(); inputBinding && cast && narrowsNamedValue(*cast)) {
+        const auto& signal = cast->operand();
+        auto wire = resolveWireRange(signal, scopePath, signal.type->getBitWidth());
+        if (!wire)
+            return false;
+        const auto step = wire->left >= wire->right ? 1 : -1;
+        wire->left = wire->right + step * int64_t(value.type->getBitWidth() - 1);
+        add(*wire, offset, ConnectionKind::Direct);
+        return true;
+    }
     if (const auto* mux = value.as_if<ConditionalExpression>(); inputBinding && mux) {
         const uint32_t resultWidth = value.type->getBitWidth();
         const auto* known = mux->knownSide();
@@ -3003,10 +3028,13 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 drivenInputs_.insert(input);
         }
 
+        const bool packedInput = pinfo.direction == slang::ast::ArgumentDirection::In &&
+                                 (binding->kind == slang::ast::ExpressionKind::Concatenation ||
+                                  binding->kind == slang::ast::ExpressionKind::Replication);
         const bool canBridge = portSym.kind == slang::ast::SymbolKind::Port &&
                                (pinfo.direction == slang::ast::ArgumentDirection::In ||
                                 pinfo.direction == slang::ast::ArgumentDirection::Out) &&
-                               pinfo.width > 0 && pinfo.width <= 4096 && !hasNonIdentityConversion(*expr);
+                               pinfo.width > 0 && pinfo.width <= 4096 && !hasNonIdentityConversion(*expr, packedInput);
         auto bridge = [&](const WireRange& parent, const slang::ast::Expression& actual, int64_t offset, uint32_t width,
                           bool approximate = false) {
             const auto& port = portSym.as<slang::ast::PortSymbol>();
@@ -5457,6 +5485,13 @@ void ConnectionExtractor::resolveConnections() {
             bits.high = load.port.width - 1;
         appendDynamic(driver.port, load.port, bits, selector);
     };
+    // Another operand can carry the discarded lanes to the same receiver.
+    // Decide loss only after collecting the whole pair, including aliases.
+    struct PendingLoss {
+        int64_t high = -1;
+        std::vector<std::pair<size_t, Narrowing>> rows;
+    };
+    std::map<std::pair<std::string, std::string>, PendingLoss> pendingLosses;
     auto emitRange = [&](Connection conn, const RangeBinding& driver, const RangeBinding& load) {
         if (driver.selector) {
             appendSelector(driver, load, *conn.destBits);
@@ -5464,6 +5499,17 @@ void ConnectionExtractor::resolveConnections() {
         }
         if (conn.kind == ConnectionKind::Direct && driver.width() < driver.port.width && !driver.portRight)
             conn.narrowing = Narrowing{hierarchicalNetName(driver.originalKey), driver.width(), false};
+        else if (conn.kind == ConnectionKind::Direct && load.portRight && load.actual && !driver.portRight &&
+                 driver.wire.baseKey == load.wire.baseKey && driver.width() == driver.port.width &&
+                 load.width() < driver.width() && conn.sourceBits->low == 0 &&
+                 conn.sourceBits->high + 1 == load.width()) {
+            const auto* cast = load.actual->as_if<slang::ast::ConversionExpression>();
+            if (cast && narrowsNamedValue(*cast) && cast->operand().type->getBitWidth() == driver.width()) {
+                auto& loss = pendingLosses[{conn.source.fullPath(), conn.dest.fullPath()}];
+                loss.rows.emplace_back(graph_.connections.size(),
+                                       Narrowing{hierarchicalNetName(load.wire.baseKey), load.width(), true});
+            }
+        }
         if (load.implicitExtension()) {
             conn.extendedFrom = load.width();
             conn.signExtended = load.actual->type->isSigned();
@@ -5656,6 +5702,13 @@ void ConnectionExtractor::resolveConnections() {
     // describe additional flow not covered by the precise mapping.
     std::set<std::pair<std::string, std::string>> fullyMappedPairs;
     for (const auto& conn : graph_.connections) {
+        if (!pendingLosses.empty()) {
+            if (auto it = pendingLosses.find({conn.source.fullPath(), conn.dest.fullPath()});
+                it != pendingLosses.end()) {
+                const int64_t high = conn.sourceBits ? conn.sourceBits->high : int64_t(conn.source.width) - 1;
+                it->second.high = std::max(it->second.high, high);
+            }
+        }
         if (conn.kind != ConnectionKind::Direct || !conn.sourceBits || !conn.destBits || conn.source.width == 0 ||
             conn.dest.width == 0)
             continue;
@@ -5663,6 +5716,10 @@ void ConnectionExtractor::resolveConnections() {
             conn.destBits->low == 0 && conn.destBits->high == static_cast<int64_t>(conn.dest.width) - 1)
             fullyMappedPairs.emplace(conn.source.fullPath(), conn.dest.fullPath());
     }
+    for (auto& [_, loss] : pendingLosses)
+        for (auto& [index, narrowing] : loss.rows)
+            if (loss.high < narrowing.width)
+                graph_.connections[index].narrowing = std::move(narrowing);
     std::erase_if(graph_.connections, [&](const Connection& conn) {
         return conn.kind == ConnectionKind::Direct && !conn.sourceBits && !conn.destBits &&
                fullyMappedPairs.contains({conn.source.fullPath(), conn.dest.fullPath()});

@@ -290,7 +290,11 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, c
     // synchronizer.
     auto extendsPlainChain = [this](const FFNode* stage, const FFNode* next) {
         const int stageWidth = stage->shift_stages > 0 ? stage->bitSpan() / stage->shift_stages : stage->width;
-        if (!next->plain_capture || next->width != stageWidth || outputs_.contains(stage) ||
+        // A single unconditional concatenation may restate the same word.
+        // The classifier checks coverage. The routes below must also prove order.
+        const bool slices = !next->slice_input.empty() && !next->partial_slices &&
+                            next->slice_input == stage->hier_path && !stage->self_shift;
+        if ((!next->plain_capture && !slices) || next->width != stageWidth || outputs_.contains(stage) ||
             !stage->other_reads.empty())
             return false;
         const auto it = edges_from_.find(stage);
@@ -299,7 +303,7 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, c
         for (const auto* edge : it->second) {
             if (!edge->dest || edge->dest == stage)
                 continue;
-            if (edge->dest != next)
+            if (edge->dest != next || std::ranges::any_of(edge->bit_routes, &BitRoute::broadcast))
                 return false;
             // Equal widths can hide a dropped or duplicated lane. Beyond the
             // second stage only an unchanged word extends the entire chain.
@@ -309,8 +313,11 @@ int SyncVerifier::countSyncStages(const FFNode* first, const FFEdge* incoming, c
                 return false;
             // A counted loop has already been checked by the classifier.
             // The basic graph has no bit routes, and loops can lack positions.
-            if (edge->bit_routes.empty() || !std::ranges::all_of(edge->bit_routes, &BitRoute::positional))
+            if (edge->bit_routes.empty() || !std::ranges::all_of(edge->bit_routes, &BitRoute::positional)) {
+                if (slices)
+                    return false;
                 continue;
+            }
             std::vector<std::pair<int, int>> lanes;
             for (const auto& bits : edge->bit_routes) {
                 if (bits.control || bits.src_lo != bits.dst_lo)

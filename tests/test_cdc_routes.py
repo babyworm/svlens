@@ -11,6 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
+from check_stages import stages
 from check_wide import designs
 
 
@@ -53,6 +54,16 @@ class RouteEvidence(unittest.TestCase):
                     self.assertTrue(any("4096" in r["rationale"] for r in setup))
                     self.assertTrue(any("feedback" in r["rationale"] for r in setup))
                 self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
+
+    def test_extra_synchronizer_stages_must_copy_every_lane(self):
+        for name, rtl, _, depth in stages():
+            with self.subTest(name=name):
+                for flags in ((), ("--extended-checks",)):
+                    rows, _ = self.run_case(rtl, "--sync-stages", "3", *flags)
+                    row, = [r for r in rows if r["source"] == "top.launch_q" and r["dest"] == "top.first_q"]
+                    self.assertEqual(row["sync_stages"], depth)
+                    self.assertEqual(row["sync_type"], "three_ff" if depth == 3 else "two_ff")
+                    self.assertEqual(row["category"], "CAUTION" if depth == 3 else "VIOLATION")
 
     def test_replication_keeps_each_launch_and_its_actual_first_stage_consumers(self):
         expected = {"raw": ("VIOLATION", "Ac_cdc01", "none"),

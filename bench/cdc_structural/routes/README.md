@@ -58,3 +58,13 @@ For the optional long-chain test run `python3 check_depth.py /path/to/svlens`.
 Every generated wire is an identity assignment. A source FF and 99,999
 aliases use the full 100,000-signal budget. One extra alias interrupts bit
 tracing. Both circuits must retain the same raw crossing.
+
+## Complete third stages
+
+[stages.csv](stages.csv) supplies the last D expression of
+[stages.sv](stages.sv), both directly and through an alias. The
+`lsb_first` string names the bit of `second_q` feeding each Q position
+starting at bit 0. Run `python3 check_stages.py` with Yosys on PATH.
+Only an unchanged full copy extends the whole chain under
+`--sync-stages 3`. All 20 examples retain the separate multi-bit
+coherency caution or a higher severity.

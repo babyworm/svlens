@@ -21,7 +21,7 @@ def designs():
             yield case["id"] + "_" + str(rows), text, {key: case[key] for key in ("payload_q", "tag_q")}
 
 
-def check(rtl, labels):
+def read_pins(rtl):
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(rtl)
         # Preserve unused lanes. The policy asks whether each launch reached a second FF.
@@ -30,6 +30,12 @@ def check(rtl, labels):
         net = json.loads(Path(tmp, "flat.json").read_text())["modules"]["top"]
     wires = {name: sig["bits"] for name, sig in net["netnames"].items()}
     flops = {tuple(c["connections"]["Q"]): c["connections"] for c in net["cells"].values() if c["type"] == "$dff"}
+
+    return wires, flops
+
+
+def check(rtl, labels):
+    wires, flops = read_pins(rtl)
 
     def d(name, clock):
         ff = flops[tuple(wires[name])]

@@ -1,5 +1,9 @@
 # CDC structural review cases
 
+Use the [structural scorecard](score/README.md) to compare builds on the
+separate bit routing, task and synchronizer datasets. It counts labeled FF
+pairs even when the report omits a crossing.
+
 These 20 pairs of flat SystemVerilog modules exercise three policies for
 asynchronous 10 ns and 13 ns clocks. The circuits are original examples.
 Each file defines its own `dut`. Compile one at a time. Use a common

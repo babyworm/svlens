@@ -332,6 +332,72 @@ class AgentReviewTests(unittest.TestCase):
         self.cdc.write_text(json.dumps(report))
         self.assertEqual(self.run_agent("--match", row["key"])["match_status"], "not_observed")
 
+    def test_declared_data_hold_witness_stays_visible_with_its_original_category(self):
+        declaration = dict(id="ASSUME-1", kind="protocol-assumed", original_category="VIOLATION")
+        for status in ("violated", "conditional"):
+            hold = {"status": status, "trace": ["capture"]}
+            item = dict(SYNCHRONIZED, id="INFO-2", declaration=declaration, hold_check=hold)
+            rows = [SYNCHRONIZED, item, dict(item, category="WAIVED", id="WAIVED-1")]
+            self.write(rows, [])
+            summary = self.run_agent()
+            self.assertEqual(summary["counts"], {"INFO": 1})
+            group, = summary["groups"]
+            self.assertEqual((group["level"], group["review_level"]), ("INFO", "warning"))
+            members = self.run_agent("--group", group["group"], "--include-info")["members"]
+            self.assertEqual([r["id"] for r in members], ["INFO-2"])
+            finding, = self.run_agent("--finding", "INFO-2")["findings"]
+            self.assertEqual((finding["level"], finding["review_level"]), ("INFO", "warning"))
+            self.assertEqual(finding["evidence"]["declaration"], declaration)
+            cdc = {"crossings": rows}
+            result, = to_sarif(None, cdc, self.root)["runs"][0]["results"]
+            self.assertEqual((result["level"], result["properties"]["category"]), ("warning", "INFO"))
+            summary = to_pr_comment(None, cdc, repo_root=self.root)
+            self.assertIn("1 informational CDC crossing", summary)
+            comment, = to_pr_comments(None, cdc, self.root)
+            for text in (result["message"]["text"], finding["review"], summary, comment["body"]):
+                self.assertIn("ASSUME-1", text)
+                self.assertIn("warning", text.lower())
+                self.assertIn(status, text)
+                self.assertIn("startup" if status == "conditional" else "free clock", text)
+                self.assertNotIn("no action required", text)
+
+    def test_free_clock_violation_keeps_periodic_result_separate(self):
+        for status in ("proven", "violated", "unproven", "unsupported"):
+            hold = dict(status="violated", periodic={"status": status})
+            row = dict(self.row, hold_check=hold, recommendation="Use --declare to downgrade this finding.")
+            self.write([row], [])
+            agent, = self.run_agent("--finding", row["id"])["findings"]
+            alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+            self.assertEqual(alert["level"], "error")
+            for text in (agent["review"], alert["message"]["text"]):
+                self.assertIn("violated under free clocks", text)
+                self.assertIn(f"Periodic data-hold is {status}", text)
+                self.assertIn("capture", text)
+                self.assertNotIn("--declare", text)
+
+    def test_structural_warning_is_independent_of_data_hold_result(self):
+        for status in ("proven", "unproven"):
+            row = dict(self.row, hold_check={"status": status})
+            self.write([row], [])
+            item, = self.run_agent("--finding", row["id"])["findings"]
+            alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+            for text in (item["review"], alert["message"]["text"]):
+                self.assertIn(f"Data-hold is {status}", text)
+                self.assertIn("structural VIOLATION", text)
+                self.assertNotIn("no action required", text)
+            self.write([dict(row, category="INFO", declaration={"id": "D"})], [])
+            self.assertEqual(self.run_agent()["active"], 0)
+
+    def test_declaration_alone_is_not_structural_evidence(self):
+        row = dict(SYNCHRONIZED, declaration=dict(id="DECL-2", kind="quasi-static"))
+        self.write([row], [])
+        item, = self.run_agent("--finding", row["id"], "--include-info")["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root, include_info=True)["runs"][0]["results"]
+        for text in (item["review"], alert["message"]["text"]):
+            self.assertIn("DECL-2", text)
+            self.assertIn("assumption", text)
+            self.assertNotIn("no action required", text)
+
     def test_delivery_proof_is_not_a_progress_guarantee(self):
         row = dict(self.row, rule="Data_delivery", delivery_check={"status": "proven"})
         self.write([row], [])

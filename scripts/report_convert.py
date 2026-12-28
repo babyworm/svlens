@@ -55,8 +55,8 @@ paths:
 
 CDC categories:
   VIOLATION, CAUTION, and CONVENTION crossings are emitted. INFO crossings
-  (recognized synchronizers and other informational review items) are left
-  out unless --include-info is given. WAIVED crossings are never emitted.
+  with violated or conditional data-hold are review warnings. Other INFO
+  requires --include-info. WAIVED crossings are never emitted.
 
 Agent review:
   --format agent groups active CDC and connectivity rows. By default this
@@ -141,9 +141,52 @@ def _crossing_location(crossing: dict, paths: PathMapper) -> dict | None:
     }, paths)
 
 
+def _hold_warning(row: dict) -> bool:
+    hold = row.get("hold_check")
+    return (row.get("category") == "INFO" and isinstance(hold, dict)
+            and hold.get("status") in ("violated", "conditional"))
+
+
+def _hold_advice(row: dict) -> str:
+    # A declaration can change the category while leaving the witness intact.
+    detail = []
+    if _hold_warning(row):
+        detail.append("Review this INFO crossing as a warning because it retains a data-hold counterexample.")
+    declaration = row.get("declaration")
+    if isinstance(declaration, dict):
+        detail.append(f"Declaration {declaration.get('id', '')} is a design assumption. Verify it independently.")
+    hold = row.get("hold_check")
+    if isinstance(hold, dict):
+        status = hold.get("status")
+        if status == "violated":
+            detail.append("Data-hold is violated under free clocks. Replay the trace and inspect the source "
+                          "write enable and destination capture condition.")
+        elif status == "conditional":
+            detail.append("Data-hold is conditional. Replay the counterexample with the recorded startup "
+                          "and reset sequence. Check whether that initial state is possible.")
+        elif status == "unproven":
+            detail.append("Data-hold is unproven. Inspect search limits and startup conditions. "
+                          "Reproduce a reachable failure before proposing a functional fix.")
+        elif status == "proven":
+            detail.append("Data-hold is proven under the recorded assumptions. Check traffic and delivery separately.")
+            if hold.get("unsettled_inputs"):
+                detail.append("Check each unsettled input's launch clock and capture path. Use SGDC input "
+                              "declarations with --extended-checks only for verified interface timing.")
+        if status in ("proven", "unproven") and row.get("category") in ("VIOLATION", "CAUTION", "CONVENTION"):
+            detail.append(f"Review the structural {row['category']} independently of data stability.")
+        periodic = hold.get("periodic")
+        if isinstance(periodic, dict) and periodic.get("status"):
+            detail.append(f"Periodic data-hold is {periodic['status']}. This diagnostic applies only to the "
+                          "specified schedule and leaves the free-clock verdict intact.")
+    return " ".join(detail)
+
+
 def _crossing_detail(crossing: dict) -> str:
     """Actionable text for a crossing, never 'synchronization is required'
     for a crossing svlens already recognized as synchronized."""
+    advice = _hold_advice(crossing)
+    if advice:
+        return advice
     if crossing.get("recommendation"):
         return crossing["recommendation"]
     sync_type = crossing.get("sync_type")
@@ -156,7 +199,7 @@ def _emitted_crossings(cdc: dict, include_info: bool) -> list[dict]:
     emitted = []
     for crossing in cdc.get("crossings", []):
         category = crossing.get("category", "")
-        if category not in CDC_LEVEL or (category == "INFO" and not include_info):
+        if category not in CDC_LEVEL or (category == "INFO" and not include_info and not _hold_warning(crossing)):
             continue
         emitted.append(crossing)
     return emitted
@@ -165,7 +208,8 @@ def _emitted_crossings(cdc: dict, include_info: bool) -> list[dict]:
 def _omitted_info(cdc: dict | None, include_info: bool) -> int:
     if not cdc or include_info:
         return 0
-    return sum(1 for crossing in cdc.get("crossings", []) if crossing.get("category") == "INFO")
+    return sum(1 for crossing in cdc.get("crossings", [])
+               if crossing.get("category") == "INFO" and not _hold_warning(crossing))
 
 
 def _conn_findings(report: dict, paths: PathMapper) -> list[dict]:
@@ -203,12 +247,15 @@ def _cdc_findings(report: dict, paths: PathMapper, include_info: bool) -> list[d
         physical = _crossing_location(crossing, paths)
         if physical:
             location["physicalLocation"] = physical
-        findings.append({
+        result: dict = {
             "ruleId": rule,
             "level": CDC_LEVEL[crossing["category"]],
             "message": {"text": f"{source} -> {dest}: {_crossing_detail(crossing)}"},
             "locations": [location],
-        })
+        }
+        if _hold_warning(crossing):
+            result.update(level="warning", properties={"category": crossing["category"]})
+        findings.append(result)
     return findings
 
 
@@ -510,7 +557,6 @@ def _review_advice(kind: str, row: dict) -> str:
         return ("Check the progress bindings, search limits and reachability of an acceptance under "
                 "continuous permission. Review delivery safety separately.")
     delivery = row.get("delivery_check", {})
-    hold = row.get("hold_check", {})
     if delivery.get("failure") == "mismatch":
         return ("Compare the accepted word with the updated receive FF. Check request ordering, "
                 "payload publication and the take condition. Replay the failing transfer.")
@@ -519,16 +565,9 @@ def _review_advice(kind: str, row: dict) -> str:
                 "is eventually consumed, including words that can block the take condition.")
     if delivery:
         return "Verify the accept and take bindings, outstanding transfer count and reset assumptions against the protocol."
-    if hold.get("status") == "unproven":
-        return ("Data-hold is unproven. Inspect the reported limits and startup conditions. "
-                "Reproduce a reachable failure before proposing a functional fix.")
-    if hold.get("status") == "proven" and hold.get("unsettled_inputs"):
-        return ("Data-hold is proven. Check each unsettled input's launch clock and capture path. "
-                "Use SGDC input declarations with --extended-checks only for verified interface timing. "
-                "Review asynchronous controls and clock gates independently.")
-    if hold.get("status") == "proven":
-        return ("Data-hold is proven under the recorded assumptions. Check whether the operating mode "
-                "allows real traffic and verify the consumed word before changing RTL.")
+    advice = _hold_advice(row)
+    if advice:
+        return advice
     if row["category"] == "INFO":
         return "Inspect the reported synchronization and assumptions before treating this as evidence of closure."
     return ("Check the clock relationship and identify the signal as a level, event or word. "
@@ -576,6 +615,8 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
               "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
               "locations": locations, "evidence": _review_evidence(row, limit),
               "review": _review_advice(kind, row)}
+    if kind == "cdc" and _hold_warning(row):
+        detail["review_level"] = "warning"
     if kind == "conn":
         port = _recheck_port(row)
         if port:
@@ -862,7 +903,7 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             continue
         if not isinstance(level, str) or level not in (CDC_LEVEL if cdc else CONN_LEVEL):
             raise ValueError(f"invalid {kind} level at row {i}")
-        if level == "INFO" and not include_info:
+        if level == "INFO" and not include_info and not (cdc and _hold_warning(row)):
             continue
         if cdc:
             finding = row.get("id")
@@ -962,6 +1003,8 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
         if not isinstance(row["declaration"], dict):
             raise ValueError("invalid CDC declaration")
         state["declaration"] = {k: v for k, v in row["declaration"].items() if k != "original_id"}
+    if _hold_warning(row):
+        state["review_level"] = "warning"
     for name in ("source", "dest", "sync_type", "sync_stages"):
         if name in row:
             state[name] = row[name]
@@ -1112,10 +1155,14 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
                 if not args.match or args.match == key:
                     selected.append((kind, i, finding, key, row))
                 continue
-            group_id = _review_key(group)
+            # Never mix a witnessed INFO with ordinary INFO when --include-info is toggled.
+            warning = kind == "cdc" and _hold_warning(row)
+            group_id = _review_key(group + ("warning",) if warning else group)
             if group_id not in groups:
                 groups[group_id] = {"group": group_id, "kind": kind, "level": level, "rule": rule,
                                     "source": source, "count": 0, "example_id": finding}
+                if warning:
+                    groups[group_id]["review_level"] = "warning"
                 if domains:
                     groups[group_id].update(source_domain=domains[0], dest_domain=domains[1])
             groups[group_id]["count"] += 1
@@ -1154,7 +1201,8 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
         ]
     else:
         priority = {"VIOLATION": 0, "ERROR": 0, "CAUTION": 1, "WARN": 1, "CONVENTION": 2, "INFO": 3}
-        selected = sorted(groups.values(), key=lambda g: (priority[g["level"]], -g["count"], g["group"]))
+        selected = sorted(groups.values(), key=lambda g: (
+            1 if g.get("review_level") == "warning" else priority[g["level"]], -g["count"], g["group"]))
         result["groups"] = selected[start:start + limit]
     result["total"] = len(selected)
     result["next_offset"] = start + limit if start + limit < len(selected) else None

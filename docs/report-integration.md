@@ -47,6 +47,20 @@ Pass either report alone when running one check.
    changed assumptions, omitted paths and failed checks. Verify the behavior
    with an independent test and retain the project's sign-off flow.
 
+Read the structural CDC category and `evidence.hold_check.status`
+separately. A `violated` data-hold check gives a counterexample under free
+clocks. Replay a `conditional` counterexample with the reported power-up
+and reset sequence. An `unproven` check leaves stability open. The
+optional `periodic.status` applies only under its own timing assumptions
+and leaves the free-clock result intact.
+
+An INFO crossing with a violated or conditional data-hold check remains
+visible by default. The agent reports `review_level: "warning"` on these
+groups, findings and comparison entries. It keeps the original `level`,
+category counts and finding key. The warning groups are separate from
+ordinary INFO groups even with `--include-info`. Verify any designer
+declaration against the counterexample before relying on it.
+
 For a proven data-hold check, inspect `evidence.hold_check.unsettled_inputs`
 and the remaining conditions in `reason`. Compare those paths with
 `constraints.sgdc_port_clocks` and the actual interface. Use SGDC input
@@ -158,7 +172,7 @@ Multiple rows may have the same key. A group ID includes severity and is
 only for navigating a report.
 
 `active` and `counts` cover both inputs after filtering. Agent queries omit
-INFO by default and always omit waived rows. `total` counts results of the
+ordinary INFO by default and always omit waived rows. `total` counts results of the
 current query. Lists default to ten entries. Use `--max-items N` and pass
 `next_offset` as `--offset` until it is null. Pagination limits the returned
 rows. The converter still loads the input reports into memory.
@@ -310,10 +324,13 @@ names the directory that `--svlens-cwd` resolved to.
 ## What SARIF and PR summaries include
 
 Conn issues of every severity, and VIOLATION, CAUTION and CONVENTION CDC
-crossings, are emitted. INFO crossings (recognized synchronizers and other
-informational review items) are omitted unless `--include-info` is given, and
-the Markdown summary states how many were omitted. WAIVED crossings are never
-emitted. A synchronized crossing without a recommendation is described as
+crossings, are emitted. INFO with a violated or conditional data-hold
+check produces a SARIF warning with `properties.category` set to `INFO`.
+The PR views also retain the warning text and original category. Other
+INFO crossings are omitted unless `--include-info` is given, and the
+Markdown summary states how many were omitted. WAIVED crossings are never
+emitted. A synchronized crossing without a recommendation, declaration or
+data-hold verdict is described as
 "synchronized by a recognized `<sync_type>` synchronizer; no action required".
 Conn issues whose port is not a hierarchical signal name, such as text-scan
 convention findings, get no logical location. Issues with a line but no file

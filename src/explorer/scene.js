@@ -60,7 +60,13 @@ scene.addEventListener('keydown', e => {
 $('in').onclick = () => zoomAt(1.2);
 $('out').onclick = () => zoomAt(1/1.2);
 $('fit').onclick = fit;
-new view.ResizeObserver(fit).observe(scene);
+function restoreCamera(camera) {
+  if (camera && camera.w===scene.clientWidth && camera.h===scene.clientHeight) {
+    ({tx,ty,zoom} = camera);
+    transform();
+  } else fit();
+}
+new view.ResizeObserver(()=>restoreCamera(current().camera)).observe(scene);
 
 // Internal consumers do not establish a binding at the parent instance.
 // Use the pin's own finding, never the number of visible links.
@@ -87,7 +93,7 @@ function drawNode(n, point, active, focus, compact) {
   const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
   const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
     'aria-label': n.name + ', ' + domain + ', ' + badge});
-  activate(g, () => visit({node:n}));
+  activate(g, () => follow(n));
   draw(g, 'title', {}, [n.name, pin?.label, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
   if (compact) {
     draw(g,'rect',{class:'nx-shell',y:22,width:W,height:42,rx:6,fill:active?'#1a293b':'#142030',
@@ -205,6 +211,7 @@ function drawGraph(state) {
       'data-from':e.kind === 'peer' ? e.raw.source : e.a.name,
       'data-to':e.kind === 'peer' ? e.raw.dest : e.b.name,
       'aria-label':edgeKind(e) + ' from ' + e.a.name + ' to ' + e.b.name + detail});
+    if (e===state.via) g.setAttribute('data-followed','');
     activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined}));
     draw(g,'title',{},edgeKind(e)+' · '+e.a.name+' → '+e.b.name+detail);
     let path;
@@ -246,9 +253,5 @@ function drawGraph(state) {
   if ([...links].some(e => e.kind === 'dependency')) hint.push('Dotted dependency');
   if ([...links].some(e => approximate(e))) hint.push('Approximate mapping');
   $('hint').textContent = hint.join('  ·  ');
-  const camera = state.camera;
-  if (camera && camera.w===scene.clientWidth && camera.h===scene.clientHeight) {
-    ({tx,ty,zoom} = camera);
-    transform();
-  } else fit();
+  restoreCamera(state.camera);
 }

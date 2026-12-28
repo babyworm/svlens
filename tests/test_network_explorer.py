@@ -191,6 +191,54 @@ class NetworkExplorer(unittest.TestCase):
         self.page.locator("#nx-back").click()
         expect(query).to_have_value("cells[58]")
         expect(target).to_be_visible()
+        target.click()
+        self.inspector.locator('[data-follow="fan.launch"]').click()
+        expect(self.scene.locator('[data-followed][data-to="fan.cells[58].capture"]')).to_have_count(1)
+        expect(self.page.locator("#nx-hint")).to_contain_text("Partial view")
+
+    def test_trace_returns_to_popup_finding_without_joining_search_results(self):
+        self.open_report("cdc", "birch", "--gui", "--sgdc", BENCH / "receiver.sgdc",
+                         "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        with self.page.expect_popup() as popup:
+            self.page.locator('#nx-list [data-finding="VIOLATION-1"]').click()
+        detail = popup.value
+        detail.set_default_timeout(3000)
+        detail.locator("#nx-evidence-tabs button", has_text="Evidence").click()
+        detail.locator('[data-node="birch.result"]').click()
+        detail.locator('[data-follow="birch.synced"]').click()
+        detail.locator('[data-node="birch.meta"]').click()
+        trail = detail.locator("#nx-trail")
+        self.assertEqual(trail.locator("[data-step]").all_inner_texts(), ["result", "synced", "meta"])
+        expect(trail.locator('[data-hop="control"]')).to_contain_text("←")
+        expect(trail.locator('[data-hop="data"]')).to_contain_text("←")
+        trail.locator('[data-step="birch.synced"]').click()
+        expect(detail.locator("#nx-current")).to_have_text("birch.synced")
+        detail.locator("#nx-signals").click()
+        detail.locator("#nx-search").fill("birch.meta")
+        detail.locator('#nx-list [data-signal="birch.meta"]').click()
+        expect(trail.locator("[data-hop]")).to_have_count(0)
+        detail.locator("#nx-origin").click()
+        expect(detail.locator("#nx-current")).to_contain_text("VIOLATION-1")
+        expect(detail.locator("#nx-evidence-tabs [aria-pressed=true]")).to_have_text("Evidence")
+        expect(detail.locator("#nx-list [aria-current=true]")).to_have_attribute("data-finding", "VIOLATION-1")
+        detail.close()
+
+    def test_trace_marks_disjoint_bit_ranges_and_drops_a_discarded_branch(self):
+        top = "trace_lane_split"
+        self.open_report("conn", top, path=Path(__file__).parent / "sv/trace_lane_split.sv")
+        self.signal(top + ".u.d")
+        self.inspector.locator('[data-follow="trace_lane_split.m.i"]').click()
+        self.inspector.locator('[data-follow="trace_lane_split.m.hi"]').click()
+        trail = self.page.locator("#nx-trail")
+        expect(trail).to_contain_text("Disjoint bits")
+        expect(trail).to_contain_text("[3:0]")
+        expect(trail).to_contain_text("[7:4]")
+        self.page.locator("#nx-back").click()
+        self.inspector.locator('[data-follow="trace_lane_split.m.lo"]').click()
+        expect(trail).not_to_contain_text("Disjoint bits")
+        expect(trail.locator("[data-step]")).to_have_count(3)
+        expect(trail.locator('[data-hop="copy"]')).to_contain_text("→")
+        expect(self.page.locator("#nx-forward")).to_be_disabled()
 
     def test_conn_edge_receives_a_real_pointer_click(self):
         report = self.open_report("conn", "atlas")

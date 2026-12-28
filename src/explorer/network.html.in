@@ -65,6 +65,10 @@ R"SVLENSVIEW(
         </svg>
       </button>
     </div>
+    <nav id="nx-trail" aria-label="Followed connections">
+      <button id="nx-origin" hidden></button>
+      <div id="nx-steps"></div>
+    </nav>
     <div id="nx-canvas">
       <div id="nx-legend"></div>
       <svg id="nx-scene" role="group" aria-label="Signal network" tabindex="0">

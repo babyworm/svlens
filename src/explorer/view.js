@@ -15,8 +15,8 @@ function badge(parent, text, tint) {
   tag.style.color = tint;
   return tag;
 }
-function jump(parent, n, text) {
-  const b = button(parent,text || n.name,()=>visit({node:n}));
+function jump(parent, n, text, via) {
+  const b = button(parent,text || n.name,()=>follow(n,via));
   b.dataset.follow = n.name;
   b.title = 'Trace ' + n.name;
   return b;
@@ -96,7 +96,7 @@ function inspect(state) {
           rows.replaceChildren();
           pages(rows,edges,e=>{
             const target = other(e);
-            const item = jump(rows,target);
+            const item = jump(rows,target,null,e);
             const offsets = [bits(e.raw?.source_bits),bits(e.raw?.dest_bits)].filter(Boolean).join(' → ');
             add(item,'div',[edgeKind(e), offsets, target.domain].filter(Boolean).join(' · '),'nx-muted');
           },saved.limit,count=>saved.limit=count);
@@ -240,6 +240,59 @@ const history = [];
 let cursor = -1, signals = !findings.length, page = 0, matches = [];
 const pageSize = 60;
 function current() { return history[cursor] || {}; }
+function follow(node, via) {
+  const prev = current().node;
+  if (prev && !via && prev!==node) {
+    // A clicked node may be several rings away or have parallel mappings.
+    // Only an unambiguous single dependency can extend this walk.
+    const links = prev.inputs.filter(e=>e.a===node).concat(prev.outputs.filter(e=>e.b===node));
+    if (links.length===1) via = links[0];
+  }
+  visit({node,via});
+}
+function drawTrail() {
+  const home = $('origin'), steps = $('steps'), entry = current();
+  const anchor = entry.anchor;
+  home.hidden = anchor == null || anchor === entry.index;
+  if (!home.hidden) {
+    const f = findings[anchor];
+    home.textContent = '↩ ' + (f.id || rule(f));
+    home.title = 'Return to ' + [f.id,rule(f),sourceName(f),destName(f)].filter(Boolean).join(' · ');
+    home.onclick = () => {
+      for (let i=cursor-1; i>=0; i--) {
+        if (history[i].index===anchor) return goTo(i);
+      }
+      view.openNetwork(f);
+    };
+  }
+  steps.replaceChildren();
+  let from = cursor;
+  while (from>0 && history[from].via) from--;
+  if (from===cursor) return;
+  for (let i=from; i<=cursor; i++) {
+    const {node,via} = history[i];
+    if (i>from) {
+      const prev = history[i-1];
+      const forward = via.b===node;
+      // Consecutive clicks on different lanes do not carry the same bits.
+      const incoming = prev.via;
+      if (incoming && i>from+1 && (incoming.b===prev.node)===forward) {
+        const a = incoming.raw?.[forward?'dest_bits':'source_bits'];
+        const b = via.raw?.[forward?'source_bits':'dest_bits'];
+        if (a && b && (a.high<b.low || b.high<a.low))
+          add(steps,'span','Disjoint bits '+bits(a)+' / '+bits(b),'nx-gap');
+      }
+      const hop = button(steps,(forward?'→ ':'← ')+edgeKind(via),()=>visit({edge:via}));
+      hop.dataset.hop = via.kind;
+      hop.title = 'Inspect ' + via.a.name + bits(via.raw?.source_bits) + ' → ' + via.b.name + bits(via.raw?.dest_bits);
+    }
+    const step = button(steps,shorten(leaf(node.name),28),()=>goTo(i));
+    step.dataset.step = node.name;
+    step.title = [node.name,node.domain].filter(Boolean).join(' · ');
+    step.setAttribute('aria-current',String(i===cursor));
+  }
+  steps.scrollLeft = steps.scrollWidth;
+}
 function saveView() {
   if (cursor < 0 || overview) return;
   const state = current();
@@ -258,6 +311,7 @@ function goTo(index) {
 }
 function visit(state) {
   saveView();
+  state.anchor = initial ?? state.index ?? current().anchor ?? current().index;
   state.nav = saveList();
   history.splice(cursor+1);
   history.push(state);
@@ -273,6 +327,7 @@ function show() {
   const title = state.node?.name || (state.edge && (state.edge.a.name+' → '+state.edge.b.name))
     || (f && [f.id,rule(f),f.relationship].filter(Boolean).join(' · ')) || 'Network';
   $('current').textContent = $('current').title = title;
+  drawTrail();
   drawGraph(state);
   inspect(state);
   for (const el of $('list').children)

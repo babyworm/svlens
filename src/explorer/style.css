@@ -65,7 +65,19 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-list .nx-sub { font-size:11px; color:var(--muted); }
 #nx-page { border-top: 1px solid var(--line); padding: 6px 12px 6px 16px; color: var(--muted); font-size: 12px; }
 #nx-page button { padding:0 9px; font-size:18px; }
-#nx-main { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:45px minmax(0,1fr) clamp(202px,28vh,340px); min-width:0; }
+#nx-main { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:45px auto minmax(0,1fr) clamp(202px,28vh,340px); min-width:0; }
+#nx-trail, #nx-steps { display:flex; align-items:center; min-width:0; }
+#nx-trail { background:var(--rail); padding:0 14px; }
+#nx-trail:has(button:not([hidden])) { padding-block:4px; border-bottom:1px solid var(--line); }
+#nx-steps { overflow-x:auto; gap:3px; }
+#nx-trail button { white-space:nowrap; padding:4px 7px; font:12px var(--mono); flex:none; }
+#nx-trail button[aria-current=true] { color:var(--accent); background:#1e3441; }
+#nx-trail #nx-origin {
+  color:var(--ink); background:#1c2a3b; border-color:var(--line); max-width:42%;
+  overflow:hidden; text-overflow:ellipsis; margin-right:10px;
+}
+#nx-trail [data-hop] { color:var(--muted); font:12px system-ui; }
+#nx-trail .nx-gap { flex:none; white-space:nowrap; color:var(--amber); font:12px var(--mono); }
 #nx #nx-toolbar { background: var(--base); border-bottom: 1px solid var(--line); gap: 2px; padding: 0 12px; }
 #nx-toolbar label { margin: 0 6px; color: var(--muted); font: 12px system-ui; letter-spacing: normal; text-transform: none; }
 #nx-toolbar select { padding: 3px 4px; }
@@ -110,7 +122,7 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx .nx-message { padding:20px; color:var(--muted); }
 #nx.nx-expanded { grid-template-columns: 1fr; }
 #nx.nx-expanded #nx-nav, #nx.nx-expanded #nx-inspector { display:none; }
-#nx.nx-expanded #nx-main { grid-template-rows:45px minmax(0,1fr); }
+#nx.nx-expanded #nx-main { grid-template-rows:45px auto minmax(0,1fr); }
 #nx-open { margin-left:auto; cursor:pointer; border:1px solid #3d6376; color:#78ebd3; font-weight:600; background:#182f40; border-radius:5px; padding:7px 12px; }
 @media(max-width:940px) {
   #nx #nx-totals, #nx-guide, #nx-toolbar label { display:none; }
@@ -130,7 +142,7 @@ body.nx-active > :not(#nx) { display: none !important; }
   #nx .nx-selects { flex-wrap:wrap; margin-top:4px; }
   #nx .nx-selects select { flex:1 0 92px; padding:3px; }
   #nx #nx-page { padding:0 2px; gap:1px; font-size:10px; }
-  #nx-main { grid-template-rows:40px minmax(0,1fr) minmax(122px,35%); }
+  #nx-main { grid-template-rows:40px auto minmax(0,1fr) minmax(122px,35%); }
   #nx #nx-toolbar { padding:0 4px; min-width:0; }
   #nx #nx-current { flex:1; }
   #nx #nx-canvas { min-height:0; }

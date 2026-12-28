@@ -179,7 +179,17 @@ function neighbourhood(state, rings) {
       for (const side of ['inputs','outputs']) {
         const edges = n[side];
         if (edges.length > 40) clipped = true;
-        for (const e of edges.slice(0,40)) {
+        // A user can follow the last of thousands of fan-out entries. Keep
+        // that exact edge in the first column without expanding from both ends.
+        const visible = edges.slice(0,40);
+        const via = state.via;
+        if (via && n===focus && (side==='inputs' ? via.b : via.a)===n) {
+          const at = visible.indexOf(via);
+          if (at>=0) visible.splice(at,1);
+          visible.unshift(via);
+          primary.add(via);
+        }
+        for (const e of visible) {
           if (links.has(e)) continue;
           const other = n === e.a ? e.b : e.a;
           if (isReview(selected[0] || {}) && roots.has(n) && roots.has(other)) continue;

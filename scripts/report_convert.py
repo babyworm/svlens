@@ -933,6 +933,19 @@ def _report_metadata(report: dict) -> dict:
     return {k: report[k] for k in ("version", "tool_version", "top", "summary") if k in report}
 
 
+def _accept_mode_state(check: dict, name: str) -> str:
+    # A proof excludes all three errors. A legacy counterexample establishes
+    # only its own failure, with no earlier mismatch in the validated trace.
+    if check["status"] == "violated" and "failure_modes" not in check:
+        return "first" if name == check["failure"] else "not_reported"
+    mode = check["failure_modes"][name] if "failure_modes" in check else check
+    if mode["status"] != "violated":
+        return "unreachable" if mode["status"] == "proven" else mode["status"]
+    if "can_be_first" not in mode:
+        return "unknown_first"
+    return "first" if mode["can_be_first"] else "dependent"
+
+
 def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
     # Locations, report IDs and the selected witness can move independently
     # of a verdict. Keep the projection small even for very large INFO sets.
@@ -957,6 +970,8 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
             continue
         check = row[name]
         state[name] = {k: check[k] for k in ("status", "classification", "failure") if k in check}
+        if name == "accept_check":
+            state[name]["failure_modes"] = {k: _accept_mode_state(check, k) for k in sorted(_ACCEPT_FAILURES)}
         for sub in ("periodic", "liveness"):
             if sub in check:
                 if not isinstance(check[sub], dict):

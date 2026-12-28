@@ -196,6 +196,20 @@ with both reports to include an unchanged finding and restrict counts to
 that key. Read pages using `--max-items`, `next_offset` and `--offset`.
 The converter loads one complete report at a time and indexes both sides.
 
+For `Data_accept`, compare `before.accept_check.failure_modes` and
+`after.accept_check.failure_modes`. A secondary error can change while
+the same primary `failure` persists. The comparison keeps the three
+[acceptance modes](../bench/agent_review/progress/ACCEPTANCE_EDITS.md)
+on one key and summarizes each as follows.
+
+* `first` can occur without an earlier acceptance error. `dependent`
+  requires one. `unknown_first` has a witness but its ordering is open.
+* `unreachable` rules out the error under the reported assumptions.
+  A proof of the whole acceptance rule rules out all three errors.
+* `unproven` and `unsupported` leave reachability open. `not_reported`
+  means an older report only supplied the primary failure. New evidence
+  alone can cause a change when comparing across tool versions.
+
 Check `reports.cdc.changed_constraints` for differences in the recorded
 SGDC fields or clock domains and `structural_scope_changed` for a change
 in structural reporting. Other differences in setup can go unreported.

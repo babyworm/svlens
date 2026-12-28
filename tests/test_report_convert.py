@@ -693,6 +693,52 @@ class AgentReviewTests(unittest.TestCase):
         for term in ("missed", "accept_without_offer can occur first", "accept_without_ready requires an earlier"):
             self.assertIn(term, item["review"])
 
+    def test_changes_follow_secondary_acceptance_errors_even_with_the_same_primary(self):
+        check = self.acceptance_modes()
+        row = dict(self.row, rule="Data_accept", accept_check=check)
+        self.baseline([row])
+        modes = check["failure_modes"]
+        busy = modes["accept_without_ready"]
+        self.write([row], [])
+        key = self.run_agent("--finding", row["id"])["findings"][0]["key"]
+        # A different witness of the same failure does not change the verdict.
+        busy["trace"].insert(0, busy["trace"][0])
+        self.write([row], [])
+        self.assertEqual(self.compare()["total"], 0)
+        independent = list(busy["trace"])
+        independent[-2] = dict(independent[-2], offer=True)
+        for mode, expected in [
+                (dict(busy, trace=independent, can_be_first=True), "first"),
+                ({"status": "proven"}, "unreachable"),
+                ({"status": "unproven", "reason": "Depth limit"}, "unproven"),
+                ({"status": "violated", "trace": busy["trace"], "reason": "Depth limit"}, "unknown_first")]:
+            modes["accept_without_ready"] = mode
+            self.write([row], [])
+            change, = self.compare()["changes"]
+            self.assertEqual((change["key"], change["change"]), (key, "changed"))
+            for side, value in (("before", "dependent"), ("after", expected)):
+                verdict = change[side]["accept_check"]
+                self.assertEqual(verdict["failure"], "missed_accept")
+                self.assertEqual(verdict["failure_modes"], {"missed_accept": "first",
+                                                            "accept_without_offer": "first",
+                                                            "accept_without_ready": value})
+                self.assertNotIn("trace", verdict)
+
+    def test_changes_distinguish_legacy_acceptance_from_proof(self):
+        check = self.acceptance_modes()
+        check.pop("failure_modes")
+        row = dict(self.row, rule="Data_accept", accept_check=check)
+        self.baseline([row])
+        check.pop("failure")
+        for status in ("proven", "unproven", "unsupported"):
+            self.write([dict(row, accept_check=dict(check, status=status, trace=[]))], [])
+            change, = self.compare()["changes"]
+            old = change["before"]["accept_check"]["failure_modes"]
+            self.assertEqual(old, {"missed_accept": "first", "accept_without_offer": "not_reported",
+                                   "accept_without_ready": "not_reported"})
+            expected = "unreachable" if status == "proven" else status
+            self.assertEqual(change["after"]["accept_check"]["failure_modes"], dict.fromkeys(old, expected))
+
     def test_acceptance_modes_distinguish_inconclusive_searches(self):
         check = self.acceptance_modes()
         modes = check["failure_modes"]

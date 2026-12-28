@@ -435,7 +435,9 @@ in a browser. Each file works offline and contains design names, RTL paths
 and diagnostic evidence. Share it with the same care as the RTL.
 
 1. In **Findings**, press `/` to search by rule, signal or ID. Filter by
-   severity and by clock domain or instance. For CDC, choose **Source**
+   severity and by clock domain or instance. Enter prefers an exact ID or
+   full signal name, even on a later page. If multiple registers share an
+   exact name, select the intended row. For CDC, choose **Source**
    and **Target** independently or swap the two directions. **Unknown**
    matches endpoints without an assigned clock. In Birch, select `VIOLATION-1`.
    The highlighted path runs from `payload` on `src` (10 ns) to `result` on
@@ -449,14 +451,21 @@ and diagnostic evidence. Share it with the same care as the RTL.
 3. Set **Depth** from 1 to 5 to change the visible neighbourhood. This leaves
    analysis limits unchanged. Drag the background to pan, scroll to zoom and
    click the percentage to fit. With the graph focused, use `+`, `-` and
-   `0`. Use Alt+Left or Alt+Right to revisit selections. Esc exits the
-   expanded canvas.
+   `0`. Use Alt+Left or Alt+Right to revisit up to 120 selections, including
+   the active evidence tab, filters and graph depth. Esc exits the expanded canvas.
 4. **Full report** opens the existing tables. **Network explorer** returns
    to the graph. In the CDC report, **Trace in network** opens the selected
    crossing. The table shows the first 500 matching crossings. The explorer
    pages through all matches, 60 at a time.
 
 ### Reading the graph
+
+The trail above the graph lists signals in the order you visited them.
+Arrows follow signal flow, so tracing a control input upstream shows
+`result ← FF control synced`. Click a name to revisit that step, a link
+to inspect it, or the return button to reopen the original finding.
+Search jumps start a new trail. When two signals have several links,
+choose the specific link in **Fan-in** or **Fan-out**.
 
 In CDC, solid FF links show data dependencies and dashed links show control.
 Clock relationship labels come from the reported directed FF pair.
@@ -467,10 +476,15 @@ means the report lacks a domain for that endpoint. Dotted report relations
 can connect endpoints of a check without a direct FF dependency. First
 receivers of an input appear as separate branches.
 
-In connectivity, inspect port bindings, assignments and copies. A dotted
-dependency can include logic inside an instance. **Approximate mapping**
-means the selected bits need RTL review. Following several links does not
-establish bit continuity. Use [`--trace`](#--trace) to check bit propagation.
+In connectivity, **Open output** refers to the parent connection. The signal
+can still have readers inside the instance. **Bit gaps** marks a partially
+undriven input. **Disjoint bits** means the selected ranges do not overlap
+along the walk. The explorer carries offsets across one-to-one connections
+and copies in either direction. It resets the range when you reverse direction
+or cross logic or an uncertain mapping. A dotted dependency can include logic
+inside an instance. **Approximate mapping** needs RTL review. A trail without
+a warning does not establish bit continuity. Use [`--trace`](#--trace) to
+check bit propagation.
 
 **Partial view** limits drawing to 40 signals and usually up to 65 links.
 Select a signal to filter longer neighbour lists or load 40 more entries

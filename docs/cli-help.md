@@ -908,6 +908,12 @@ For a repeatable wait, [replay the recovery](schema/cdc_report.md#replaying-a-re
 from the loop boundary. When present, `recovery.changed_inputs` identifies
 the bits to change together on the last recovery edge.
 
+Add `return_ready: ready` to a transfer to check [sender readiness after
+a take](schema/cdc_report.md#source-readiness-after-a-take). The separate
+`Data_return` row checks for a later ready source edge even if receiver
+permission drops. Both clocks must keep running. This field works without
+the deadline fields. See the [example](../bench/agent_review/return.yaml).
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

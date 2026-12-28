@@ -1841,6 +1841,44 @@ Check the final `expected` and `received` values and review `Data_delivery`.
 A take alone cannot certify data integrity or the next acceptance.
 See [reproducible examples](../../bench/agent_review/progress/RECOVERY.md).
 
+#### Source readiness after a take
+
+Add `return_ready: ready` to a transfer to request a separate `Data_return`
+row. Bind an active-high scalar readiness signal. The check works with or
+without a [take deadline](#bounded-transfer-progress). See the [example
+contract](../../bench/agent_review/return.yaml).
+
+Every destination edge sampling `take` high must be followed by a strictly
+later source edge sampling `return_ready` high. Both clocks must keep
+advancing. Samples precede FF updates. A ready sample before a take gives
+no credit, and another take cannot cancel a pending return. The checker
+does not require a new offer or continued receiver permission. Inputs
+remain free on each edge unless constrained by case analysis.
+
+The `return_check` object contains the transfer bindings, `return_ready`,
+assumptions, `status`, `reason` and `trace`. A conclusive result also has
+`classification`. Its trace uses the delivery step format with `ready`
+true only on a source edge sampling readiness. The `expected` word is
+empty. Use `Data_delivery` to check what the receiver actually captured.
+
+* `proven`, `eventual` requires at least one reachable take and a return
+  to ready after every take on every fair continuation. The sender may
+  accept a new word on the ready edge if an offer is present.
+* `violated`, `blocked` has a prefix ending in a state from which the
+  sender cannot become ready. Inspect the acknowledgment path and enables.
+* `violated`, `starvation` has a repeatable suffix advancing both clocks
+  without a ready source edge. A path to ready remains possible. Use
+  `return_check.loop_start` and `return_check.recovery` as in
+  [replaying a recovery](#replaying-a-recovery), with a final ready
+  **source** edge. Permission can change throughout the return.
+* `unproven` covers an unreachable take or a search limit. An invalid
+  signal binding or unsupported model yields `unsupported`.
+
+This property cannot guarantee another acceptance or detect readiness
+asserted too early. Review delivery safety and the actual offer protocol
+separately. The [return examples](../../bench/agent_review/progress/RETURN_READY.md)
+include a lost acknowledgment on the second word.
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

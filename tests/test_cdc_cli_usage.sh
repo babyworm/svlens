@@ -127,6 +127,9 @@ for value in 0 -1 1.5 3ns 4294967296; do
     bad_delivery "progress_source_edges" "transfers: [{$transfer, progress_allow: go, progress_source_edges: $value, progress_dest_edges: 6}]"
 done
 bad_delivery "duplicate key" "transfers: [{$transfer, progress_allow: go, progress_allow: en}]"
+bad_delivery "return_ready" "transfers: [{$transfer, return_ready: null}]"
+bad_delivery "return_ready" "transfers: [{$transfer, return_ready: [ready]}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, return_ready: ready, return_ready: other}]"
 bad_delivery "clock_model" "transfers: [{${transfer/free/auto}}]"
 rc=0
 "$BIN" all "${TWO[@]}" -o "$W/delivery_all" --cdc-data-delivery "$W/delivery.yaml" \

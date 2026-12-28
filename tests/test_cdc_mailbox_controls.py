@@ -11,9 +11,11 @@ BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH / "progress"))
 from liveness import design as repaired
+from return_ready import design as return_design
 
 LOCAL = (BENCH / "receiver.sgdc").read_text()
 PROGRESS = (BENCH / "progress.yaml").read_text()
+RETURN = (BENCH / "return.yaml").read_text()
 CLOCKS = LOCAL.split("input -name")[0]
 
 
@@ -75,6 +77,145 @@ class MailboxControls(unittest.TestCase):
                 if case["clock_model"] == "periodic":
                     self.assertEqual(check["source_period_ns"], reference["periods_ns"]["src"])
                     self.assertEqual(check["dest_period_ns"], reference["periods_ns"]["dst"])
+
+    def return_check(self, rtl, contract=RETURN, **kwargs):
+        rows, md = self.report("birch", contract=contract, rtl=rtl, **kwargs)
+        row, = [r for r in rows if r["rule"] == "Data_return"]
+        check = row["return_check"]
+        self.assertNotIn("progress_check", row)
+        self.assertNotIn("delivery_check", row)
+        self.assertEqual(row["category"], {"proven": "INFO", "violated": "VIOLATION",
+                                           "unsupported": "CAUTION", "unproven": "CAUTION"}[check["status"]])
+        self.assertIn("Data return", md)
+        return check
+
+    def test_a_good_take_can_leave_the_sender_blocked(self):
+        rtl = return_design("birch_return_lost")
+        forward, safety = self.progress(rtl=rtl)
+        self.assertEqual((safety["status"], forward["status"]), ("proven", "proven"))
+        check = self.return_check(rtl)
+        self.assertEqual(check["return_ready"], "birch.ready")
+        self.assertEqual((check["status"], check["classification"]), ("violated", "blocked"))
+        self.assertTrue(check["trace"][-1]["take"])
+        self.assertNotIn("recovery", check)
+        self.assertNotIn("loop_start", check)
+
+    def test_ready_return_is_opt_in_and_independent_of_deadlines(self):
+        rtl = repaired("birch")
+        rows, _ = self.report("birch", rtl=rtl, contract=PROGRESS)
+        self.assertFalse(any("return_check" in r for r in rows))
+        both, _ = self.report("birch", rtl=rtl, contract=RETURN)
+        self.assertEqual([r for r in both if r["rule"] != "Data_return"], rows)
+        standalone = (BENCH / "delivery.yaml").read_text() + "    return_ready: ready\n"
+        check = self.return_check(rtl, standalone)
+        self.assertEqual((check["status"], check["classification"]), ("proven", "eventual"))
+        self.assertEqual(check["trace"], [])
+        self.assertNotIn("progress_allow", check)
+
+    def test_return_needs_a_reachable_take(self):
+        check = self.return_check(return_design("birch_return_no_take"))
+        self.assertEqual(check["status"], "unproven")
+        self.assertIn("take", check["reason"])
+        self.assertNotIn("classification", check)
+
+    def test_invalid_ready_binding_does_not_hide_a_delivery(self):
+        for name in ("unbound", "msg", "src", "rst_n"):
+            with self.subTest(name=name):
+                rows, _ = self.report("birch", contract=RETURN.replace("return_ready: ready", f"return_ready: {name}"))
+                self.assertEqual([r["return_check"]["status"] for r in rows if "return_check" in r], ["unsupported"])
+                self.assertEqual([r["delivery_check"]["status"] for r in rows if "delivery_check" in r], ["proven"])
+
+    def test_return_ready_matches_independent_reachability(self):
+        cases = json.loads((BENCH / "progress/return_ready.json").read_text())["cases"]
+        self.assertEqual(len(cases), 16)
+        for case in cases:
+            name, model, expected = case["design"], case["clock_model"], case["status"]
+            with self.subTest(name=name, model=model):
+                check = self.return_check(return_design(name), RETURN.replace("free", model))
+                self.assertEqual(check.get("classification", check["status"]), expected)
+                trace = check["trace"]
+                if expected in ("eventual", "unproven"):
+                    self.assertEqual(check["status"], "proven" if expected == "eventual" else "unproven")
+                    self.assertEqual(trace, [])
+                    continue
+                self.assertEqual(check["status"], "violated")
+                self.assertTrue(all(s["edge"] == "S" or not s["ready"] for s in trace))
+                start = check.get("loop_start", len(trace))
+                prefix = trace[:start]
+                last_take = max(i for i, step in enumerate(prefix) if step["take"])
+                self.assertFalse(any(step["ready"] for step in trace[last_take:]))
+                if expected == "blocked":
+                    self.assertNotIn("loop_start", check)
+                    self.assertNotIn("recovery", check)
+                    if name == "birch_return_sticky":
+                        self.assertEqual(sum(s["take"] for s in trace), 2)
+                        self.assertTrue(any(s["ready"] and s["accept"] for s in trace[:last_take]))
+                    continue
+                loop = trace[start:]
+                self.assertEqual({s["edge"] for s in loop}, {"S", "D"})
+                recovery = check["recovery"]
+                path = recovery["trace"]
+                self.assertEqual(path[-1]["edge"], "S")
+                self.assertEqual([s["ready"] for s in path], [False] * (len(path) - 1) + [True])
+                if model == "periodic":
+                    self.assertEqual(len(loop) % 23, 0)
+                    self.assertEqual([s["edge"] for s in path], [s["edge"] for s in loop[:len(path)]])
+                if name in ("birch_return_live", "birch_return_allow"):
+                    signal = "birch.allow" if name.endswith("allow") else "birch.msg[0]"
+                    self.assertEqual(recovery["changed_inputs"], {signal: 1})
+                    self.assertEqual(loop[len(path) - 1]["inputs"][signal], 0)
+                    self.assertFalse(path[-1]["accept"])
+                else:
+                    self.assertNotIn("changed_inputs", recovery)
+                    if name == "birch_return_registered":
+                        self.assertEqual(sum(s["edge"] == "S" for s in path), 2)
+
+    def test_return_starts_at_take_even_if_permission_was_low_at_acceptance(self):
+        # Both masks require allow=0 to accept. A later allow=1 permits
+        # consumption, so a real return must still be checked.
+        for mask, expected in ((1, "blocked"), (17, "starvation")):
+            with self.subTest(mask=mask):
+                rows, _ = self.report("birch", rtl=return_design(f"birch_return_mask{mask:03d}"), contract=RETURN)
+                deadline, = [r["progress_check"] for r in rows if "progress_check" in r]
+                check, = [r["return_check"] for r in rows if "return_check" in r]
+                self.assertEqual(deadline["status"], "unproven")
+                self.assertEqual(check["classification"], expected)
+                self.assertTrue(any(s["accept"] and not s["inputs"]["birch.allow"] for s in check["trace"]))
+                self.assertTrue(any(s["take"] and s["inputs"]["birch.allow"] for s in check["trace"]))
+
+    def test_return_case_levels_and_resource_limits(self):
+        # Keep the first offer possible even if the grant is fixed low.
+        rtl = (repaired("birch").replace("src, dst,", "src, dst, grant,")
+               .replace("ready = toggle == ret1", "ready = (toggle == ret1) && (!toggle || grant)"))
+        for level, expected in ((None, "starvation"), (0, "blocked"), (1, "eventual")):
+            with self.subTest(level=level):
+                mode = LOCAL if level is None else LOCAL + f"set_case_analysis -name grant -value {level}\n"
+                check = self.return_check(rtl, sgdc=mode)
+                self.assertEqual(check["classification"], expected)
+        check = self.return_check(rtl, RETURN.replace("free", "periodic"), extra=("--data-hold-depth", "14"))
+        self.assertEqual(check["status"], "unproven")
+        self.assertNotIn("classification", check)
+        self.assertEqual(check["trace"], [])
+
+    def test_return_guards_distinguish_unreachable_from_blocked(self):
+        # Before the first acceptance toggle is low. After a take it
+        # alternates, so each half of the table must eventually open.
+        for mask in range(256):
+            rtl = return_design(f"birch_return_mask{mask:03d}")
+            if not (mask & 15):
+                expected = "unproven"
+            elif not (mask & 240):
+                expected = "blocked"
+            else:
+                expected = "eventual" if mask == 255 else "starvation"
+            for model in ("free", "periodic"):
+                with self.subTest(mask=mask, model=model):
+                    check = self.return_check(rtl, RETURN.replace("free", model))
+                    self.assertEqual(check.get("classification", check["status"]), expected)
+                    if expected == "starvation":
+                        recovery = check["recovery"]
+                        self.assertTrue(recovery["trace"][-1]["ready"])
+                        self.assertLessEqual(set(recovery["changed_inputs"]), {"birch.msg[0]", "birch.allow"})
 
     def test_progress_is_opt_in_and_independent(self):
         rows, _ = self.report("birch")

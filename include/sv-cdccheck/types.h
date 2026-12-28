@@ -611,11 +611,11 @@ struct PhaseControl {
 };
 using PhaseControls = std::shared_ptr<const std::vector<PhaseControl>>;
 
-struct DeliveryCheck {
+struct DeliveryOutcome {
     struct Step {
         char edge;
         std::map<std::string, bool> inputs;
-        bool accept, take;
+        bool accept, take, ready = false;
         std::string sent, expected, received;
     };
     struct Recovery {
@@ -623,21 +623,22 @@ struct DeliveryCheck {
         std::map<std::string, bool> changed_inputs; // only for a change on the final edge alone
         std::string reason;
     };
-    struct Liveness {
-        std::string status = "unproven", classification, reason;
-        std::vector<Step> trace;
-        std::optional<size_t> loop_start; // zero-based first event of the repeatable suffix
-        std::optional<Recovery> recovery;
-    };
+    std::string status = "unproven", classification, reason;
+    std::vector<Step> trace;
+    std::optional<size_t> loop_start; // zero-based first event of the repeatable suffix
+    std::optional<Recovery> recovery;
+};
+
+struct DeliveryCheck : DeliveryOutcome {
+    using Liveness = DeliveryOutcome;
     std::optional<Liveness> liveness;
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;
-    std::string progress_allow;
+    std::string progress_allow, return_ready;
     uint32_t progress_source_edges = 0, progress_dest_edges = 0;
     bool reset_active = false;
     std::optional<double> source_period_ns, dest_period_ns;
-    std::string status = "unproven", failure, reason;
+    std::string failure;
     std::vector<std::string> assumptions;
-    std::vector<Step> trace;
 };
 
 struct CrossingReport {

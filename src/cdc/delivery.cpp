@@ -34,6 +34,9 @@ class DeliverySearch {
     Functions next_, expected_, sent_, received_;
     std::vector<bool> inputsToDrop_;
     Fn start_ = True, sourceTurn_, destTurn_, resetLevel_, pending_, accept_, take_, bad_, waiting_;
+    Fn ready_ = False;
+
+    bool returning() const { return !report_.return_ready.empty(); }
 
     Fn variable(bool input = false) {
         if (next_.size() >= 2048)
@@ -239,7 +242,21 @@ class DeliverySearch {
         Fn remember = accept_;
         Fn waiting = bdd_.both(pending_, take_ ^ 1);
         Fn traffic = False;
-        if (report_.progress_allow.empty()) {
+        if (returning()) {
+            const Bit pin = scalar(report_.return_ready);
+            const Bit root = pin & ~Bit(1);
+            if (resets_.contains(root) || root == source_ || root == dest_)
+                throw Unsupported{"Return readiness must be distinct from clocks and resets."};
+            ready_ = bdd_.both(sourceTurn_, withReset(function(pin), false));
+            // Another take cannot clear a pending return. Permission may drop
+            // as soon as the destination consumes the original word.
+            remember = take_;
+            waiting = bdd_.both(pending_, ready_ ^ 1);
+            waiting_ = bdd_.both(waiting, bdd_.either(sourceTurn_, destTurn_));
+            traffic = bdd_.both(pending_, ready_);
+            report_.assumptions.emplace_back(
+                "Both clocks keep advancing. No continued permission or new offer is assumed after a take.");
+        } else if (report_.progress_allow.empty()) {
             report_.assumptions.emplace_back("One outstanding offer. Eventual consumption is not checked.");
         } else {
             const auto pin = scalar(report_.progress_allow, true);
@@ -276,6 +293,8 @@ class DeliverySearch {
                 throw Unsupported{"The received value must be the Q output of a destination register."};
             sent_.push_back(withReset(function(data[i]), false));
             function(rx[i]);
+            if (returning())
+                continue;
             const Fn bit = variable();
             expected_.push_back(bit);
             next_[bdd_.level(bit)] = bdd_.ite(remember, sent_.back(), bit);
@@ -285,10 +304,10 @@ class DeliverySearch {
         for (size_t i = 0; i < rx.size(); ++i) {
             const Fn value = next_[bdd_.level(function(rx[i]))];
             received_.push_back(value);
-            if (report_.progress_allow.empty())
+            if (!returning() && report_.progress_allow.empty())
                 different = bdd_.either(different, bdd_.differ(expected_[i], value));
         }
-        if (!report_.progress_allow.empty())
+        if (returning() || !report_.progress_allow.empty())
             return traffic;
         const Fn overwrite = bdd_.both(accept_, pending_);
         const Fn wrong = bdd_.both(take_, bdd_.either(pending_ ^ 1, different));
@@ -334,6 +353,7 @@ class DeliverySearch {
         step.edge = eval(sourceTurn_, state) ? 'S' : 'D';
         step.accept = eval(accept_, state);
         step.take = eval(take_, state);
+        step.ready = eval(ready_, state);
         step.sent = word(sent_);
         step.received = word(received_);
         if (eval(pending_, state))
@@ -403,8 +423,8 @@ class DeliverySearch {
         }
     }
 
-    DeliveryCheck::Recovery recover(const DeliveryCheck::Liveness& live, Functions state, const Functions& toTake,
-                                    Fn taken) {
+    DeliveryCheck::Recovery recover(const DeliveryOutcome& live, Functions state, const Functions& toCompletion,
+                                    Fn completion) {
         DeliveryCheck::Recovery result;
         Functions scratch(state.size());
         const auto first = live.trace.begin() + *live.loop_start;
@@ -414,16 +434,16 @@ class DeliverySearch {
             for (const auto& [path, input] : inputs_)
                 if (input > True)
                     state[bdd_.level(input)] = it->inputs.at(path);
-            // Freeze the clock and the entire history up to this D. Only
+            // Freeze the clock and the entire history up to this edge. Only
             // unfixed primary inputs may differ from the waiting sample.
-            if (it->edge == 'D' && eval(toTake.front(), state)) {
+            if (it->edge == (returning() ? 'S' : 'D') && eval(toCompletion.front(), state)) {
                 scratch = state;
                 for (const auto& [path, input] : inputs_)
                     if (input > True)
                         scratch[bdd_.level(input)] = None;
-                const Fn target = bdd_.compose(taken, scratch);
+                const Fn target = bdd_.compose(completion, scratch);
                 if (target == False)
-                    throw GiveUp{"Could not reproduce a permitted take at the selected edge."};
+                    throw GiveUp{"Could not reproduce completion at the selected edge."};
                 closestInputs(target, state);
                 result.trace.assign(first, it);
                 result.trace.push_back(sample(state));
@@ -436,7 +456,7 @@ class DeliverySearch {
         }
         // One full loop restored the entry state. A registered control can
         // need an earlier input change, or free clocks a different order.
-        follow(state, result.trace, toTake, taken, waiting_);
+        follow(state, result.trace, toCompletion, completion, waiting_);
         return result;
     }
 
@@ -477,19 +497,23 @@ public:
     }
 
     DeliveryCheck::Liveness liveness(const std::string& sent, const std::string& received) {
-        const Fn taken = build(sent, received, true);
+        const Fn completion = build(sent, received, true);
+        if (returning() && reach(take_).empty())
+            return {.reason = "No destination take is reachable to test the return to ready."};
         const auto enter = [&](Fn target) {
             return bdd_.both(bdd_.either(sourceTurn_, destTurn_), bdd_.compose(target, next_));
         };
         // Only complement a converged set. Every pending state outside it
-        // has no possible take while permission stays high.
-        const auto toTake = reach(taken, waiting_);
-        const Fn blocked = enter(bdd_.both(pending_, toTake.back() ^ 1));
+        // has no possible continuation to the required handshake event.
+        const auto toCompletion = reach(completion, waiting_);
+        const Fn blocked = enter(bdd_.both(pending_, toCompletion.back() ^ 1));
         if (const auto prefix = reach(blocked); !prefix.empty()) {
             DeliveryCheck::Liveness result{
                 .status = "violated",
                 .classification = "blocked",
-                .reason = "A reachable pending offer cannot be taken on any continuation with permission high."};
+                .reason = returning()
+                              ? "After a reachable take, no continuation can restore source readiness."
+                              : "A reachable pending offer cannot be taken on any continuation with permission high."};
             Functions state;
             follow(state, result.trace, prefix, blocked);
             return result;
@@ -519,7 +543,10 @@ public:
             DeliveryCheck::Liveness result{
                 .status = "violated",
                 .classification = "starvation",
-                .reason = "A take remains possible, but a repeating sequence advances both clocks without a take."};
+                .reason =
+                    returning()
+                        ? "The source can become ready, but a repeating sequence advances both clocks without a ready source edge."
+                        : "A take remains possible, but a repeating sequence advances both clocks without a take."};
             Functions state;
             follow(state, result.trace, prefix, entry);
             // Compare all state bits, including the periodic phase. Inputs
@@ -530,7 +557,7 @@ public:
                 if (!fresh) {
                     result.loop_start = it->second;
                     try {
-                        result.recovery = recover(result, state, toTake, taken);
+                        result.recovery = recover(result, state, toCompletion, completion);
                     } catch (const GiveUp& e) {
                         result.recovery.emplace().reason = e.reason;
                     }
@@ -540,6 +567,10 @@ public:
                 follow(state, result.trace, toDest, dest, waiting_);
             }
         }
+        if (returning())
+            return {.status = "proven",
+                    .classification = "eventual",
+                    .reason = "Every take is followed by a ready source edge if both clocks keep advancing."};
         return eventual();
     }
 
@@ -582,7 +613,10 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
                     return d.get();
         return clocks.domainForSignal(path);
     };
-    const auto review = [&](const DeliveryContract& c, bool progress) {
+    enum class Property { Delivery, Progress, Return };
+    const auto review = [&](const DeliveryContract& c, Property property) {
+        const bool progress = property == Property::Progress;
+        const bool returning = property == Property::Return;
         auto check = std::make_shared<DeliveryCheck>();
         check->name = c.name;
         check->clock_model = c.periodic ? "periodic" : "free";
@@ -592,17 +626,22 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         check->reset_active = c.reset_active;
         check->accept = qualify(c.accept);
         check->take = qualify(c.take);
+        if (returning)
+            check->return_ready = qualify(c.return_ready);
         if (progress) {
             check->progress_allow = qualify(c.progress_allow);
             check->progress_source_edges = c.progress_source_edges;
             check->progress_dest_edges = c.progress_dest_edges;
         }
         auto& row = crossings.emplace_back();
-        row.rule = progress ? "Data_progress" : "Data_delivery";
-        row.relationship = progress ? "progress" : "delivery";
+        row.relationship = returning ? "return" : progress ? "progress" : "delivery";
+        row.rule = "Data_" + row.relationship;
         row.source_signal = qualify(c.sent);
         row.dest_signal = qualify(c.received);
-        row.path = {check->accept, check->take};
+        if (returning)
+            row.path = {check->take, check->return_ready};
+        else
+            row.path = {check->accept, check->take};
         row.delivery_check = check;
         row.source_domain = domain(check->source_clock);
         row.dest_domain = domain(check->dest_clock);
@@ -612,8 +651,14 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
             if (missingMode)
                 throw Unsupported{"Case analysis could not be applied. Check the clock constraint diagnostics."};
             auto contract = *check;
-            DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
-                .run(row.source_signal, row.dest_signal);
+            if (returning) {
+                DeliveryOutcome& outcome = *check;
+                outcome = DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
+                              .liveness(row.source_signal, row.dest_signal);
+            } else {
+                DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
+                    .run(row.source_signal, row.dest_signal);
+            }
             if (progress && check->status == "proven") {
                 check->liveness = DeliverySearch::eventual();
             } else if (progress && check->status == "violated") {
@@ -639,34 +684,41 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         } catch (const BitGraph::TooLarge& e) {
             check->reason = e.what();
         }
-        row.rationale = (progress ? "Data progress " : "Data delivery ") + check->name + " (" + check->clock_model +
-                        "): " + check->reason;
+        row.rationale =
+            "Data " + row.relationship + " " + check->name + " (" + check->clock_model + "): " + check->reason;
         if (check->liveness)
             row.rationale += " " + check->liveness->reason;
         if (check->status == "violated") {
             row.category = ViolationCategory::Violation;
             row.severity = Severity::High;
-            row.id = progress ? "VIOLATION-PROGRESS-" : "VIOLATION-DELIVERY-";
-            row.recommendation = progress ? "Replay the edge order with " + check->progress_allow +
-                                                " high. Check the " + std::to_string(c.progress_source_edges) +
-                                                " source / " + std::to_string(c.progress_dest_edges) +
-                                                " destination edge deadline and the take logic."
-                                          : "Review the accept and take edges in the delivery trace.";
+            row.id = "VIOLATION-";
+            if (returning)
+                row.recommendation = "Trace the acknowledgment from " + check->take + " back to " +
+                                     check->return_ready + " on the source clock. Check the ready enable.";
+            else
+                row.recommendation = progress ? "Replay the edge order with " + check->progress_allow +
+                                                    " high. Check the " + std::to_string(c.progress_source_edges) +
+                                                    " source / " + std::to_string(c.progress_dest_edges) +
+                                                    " destination edge deadline and the take logic."
+                                              : "Review the accept and take edges in the delivery trace.";
         } else if (check->status == "proven") {
             row.category = ViolationCategory::Info;
             row.severity = Severity::Info;
-            row.id = progress ? "INFO-PROGRESS-" : "INFO-DELIVERY-";
+            row.id = "INFO-";
         } else {
             row.category = ViolationCategory::Caution;
             row.severity = Severity::Medium;
-            row.id = progress ? "CAUTION-PROGRESS-" : "CAUTION-DELIVERY-";
+            row.id = "CAUTION-";
             row.recommendation = "Check the transfer bindings, assumptions and search limits.";
         }
+        row.id += returning ? "RETURN-" : progress ? "PROGRESS-" : "DELIVERY-";
     };
     for (const auto& c : contracts) {
-        review(c, false);
+        review(c, Property::Delivery);
         if (!c.progress_allow.empty())
-            review(c, true);
+            review(c, Property::Progress);
+        if (!c.return_ready.empty())
+            review(c, Property::Return);
     }
 }
 } // namespace sv_cdccheck

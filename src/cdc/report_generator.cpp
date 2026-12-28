@@ -1011,8 +1011,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (summary) {
             out << "Port_input";
         } else if (c.delivery_check) {
-            out << (c.delivery_check->progress_allow.empty() ? "Data delivery " : "Data progress ")
-                << mdEscape(c.delivery_check->name);
+            out << "Data " << c.relationship << " " << mdEscape(c.delivery_check->name);
         } else if (c.source_domain && c.dest_domain) {
             out << c.source_domain->canonical_name << " -> " << c.dest_domain->canonical_name;
         } else {
@@ -1068,28 +1067,37 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.direct_capture)
             out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
         if (const auto& d = c.delivery_check) {
-            out << (d->progress_allow.empty() ? "- Data delivery for " : "- Data progress for ") << mdEscape(d->name)
-                << " is " << mdEscape(d->status) << " (" << mdEscape(d->clock_model);
+            const bool returning = !d->return_ready.empty();
+            out << "- Data " << c.relationship << " for " << mdEscape(d->name) << " is " << mdEscape(d->status) << " ("
+                << mdEscape(d->clock_model);
             if (d->source_period_ns && d->dest_period_ns)
                 out << ", " << periodText(*d->source_period_ns) << " ns / " << periodText(*d->dest_period_ns) << " ns";
             out << ").";
             out << "\n- Accept on " << mdEscape(d->source_clock) << " when " << mdEscape(d->accept)
                 << " is high. Consume on " << mdEscape(d->dest_clock) << " when " << mdEscape(d->take) << " is high.\n";
+            if (returning)
+                out << "- After every take, sample " << mdEscape(d->return_ready) << " high on a later "
+                    << mdEscape(d->source_clock) << " edge.\n";
             for (const auto& assumption : d->assumptions)
                 out << "- " << mdEscape(assumption) << "\n";
-            if (const auto& live = d->liveness) {
-                out << "- Eventual take with both clocks running is " << live->status;
+            const DeliveryOutcome* live = returning ? d.get() : d->liveness ? &*d->liveness : nullptr;
+            if (live) {
+                out << (returning ? "- Return to ready is " : "- Eventual take with both clocks running is ")
+                    << live->status;
                 if (!live->classification.empty())
                     out << " (" << live->classification << ")";
                 out << ". " << mdEscape(live->reason) << "\n";
                 if (live->loop_start)
-                    out << "- Repeat the separate liveness trace from step " << *live->loop_start + 1 << ".\n";
+                    out << (returning ? "- Repeat the return trace from step "
+                                      : "- Repeat the separate liveness trace from step ")
+                        << *live->loop_start + 1 << ".\n";
                 if (const auto& exit = live->recovery) {
                     if (exit->trace.empty()) {
                         out << "- Recovery trace unavailable. " << mdEscape(exit->reason) << "\n";
                     } else {
-                        out << "- From the start of the loop, recovery reaches a take on edge " << exit->trace.size()
-                            << " (D).";
+                        out << "- From the start of the loop, recovery reaches "
+                            << (returning ? "source readiness" : "a take") << " on edge " << exit->trace.size()
+                            << (returning ? " (S)." : " (D).");
                         if (!exit->changed_inputs.empty()) {
                             out << " Replay the same edges and change only the final sample to";
                             for (const auto& [path, bit] : exit->changed_inputs)
@@ -1099,7 +1107,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                             out << " Replay the separate recovery trace in the JSON report.";
                         }
                         const auto& last = exit->trace.back();
-                        if (last.expected != last.received)
+                        if (!returning && last.expected != last.received)
                             out << " Expected " << last.expected << ", received " << last.received << ".";
                         out << "\n";
                     }
@@ -1831,13 +1839,18 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"direct_capture\": true";
         if (const auto& d = c.delivery_check) {
             const auto quote = [](const std::string& value) { return "\"" + jsonEscape(value) + "\""; };
-            out << (d->progress_allow.empty() ? ", \"delivery_check\": " : ", \"progress_check\": ")
+            const bool returning = !d->return_ready.empty();
+            out << (returning                   ? ", \"return_check\": "
+                    : d->progress_allow.empty() ? ", \"delivery_check\": "
+                                                : ", \"progress_check\": ")
                 << "{\"name\": " << quote(d->name) << ", \"clock_model\": " << quote(d->clock_model)
                 << ", \"source_clock\": " << quote(d->source_clock) << ", \"dest_clock\": " << quote(d->dest_clock);
             if (d->source_period_ns)
                 out << ", \"source_period_ns\": " << periodText(*d->source_period_ns);
             if (d->dest_period_ns)
                 out << ", \"dest_period_ns\": " << periodText(*d->dest_period_ns);
+            if (returning)
+                out << ", \"return_ready\": " << quote(d->return_ready);
             if (!d->progress_allow.empty())
                 out << ", \"progress_allow\": " << quote(d->progress_allow)
                     << ", \"progress_source_edges\": " << d->progress_source_edges
@@ -1865,6 +1878,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     const auto& step = steps[j];
                     out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": ";
                     writeInputs(step.inputs);
+                    if (returning)
+                        out << ", \"ready\": " << (step.ready ? "true" : "false");
                     out << ", \"accept\": " << (step.accept ? "true" : "false")
                         << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
                         << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received)
@@ -1872,18 +1887,14 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 }
                 out << "]";
             };
-            out << ", ";
-            writeTrace(d->trace);
-            if (const auto& live = d->liveness) {
-                out << ", \"liveness\": {\"status\": " << quote(live->status)
-                    << ", \"reason\": " << quote(live->reason);
-                if (!live->classification.empty())
-                    out << ", \"classification\": " << quote(live->classification);
-                if (live->loop_start)
-                    out << ", \"loop_start\": " << *live->loop_start;
+            const auto writeOutcome = [&](const DeliveryOutcome& result) {
+                if (!result.classification.empty())
+                    out << ", \"classification\": " << quote(result.classification);
+                if (result.loop_start)
+                    out << ", \"loop_start\": " << *result.loop_start;
                 out << ", ";
-                writeTrace(live->trace);
-                if (const auto& exit = live->recovery) {
+                writeTrace(result.trace);
+                if (const auto& exit = result.recovery) {
                     out << ", \"recovery\": {";
                     if (!exit->reason.empty())
                         out << "\"reason\": " << quote(exit->reason) << ", ";
@@ -1895,6 +1906,12 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     writeTrace(exit->trace);
                     out << "}";
                 }
+            };
+            writeOutcome(*d);
+            if (const auto& live = d->liveness) {
+                out << ", \"liveness\": {\"status\": " << quote(live->status)
+                    << ", \"reason\": " << quote(live->reason);
+                writeOutcome(*live);
                 out << "}";
             }
             out << "}";

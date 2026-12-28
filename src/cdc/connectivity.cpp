@@ -2197,8 +2197,15 @@ bool originBefore(const Origin& a, const Origin& b) {
                 return true;
         return false;
     }
-    if (a.port != b.port)
+    if (a.port != b.port) {
+        // Both are inputs of the root scope. Ac_cdc02 uses the first
+        // declared input as the primary site of a combined-port hazard.
+        if (!a.port || !b.port)
+            return !a.port;
+        if (a.port->getIndex() != b.port->getIndex())
+            return a.port->getIndex() < b.port->getIndex();
         return a.port->name < b.port->name;
+    }
     return originKey(a) < originKey(b);
 }
 

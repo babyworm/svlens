@@ -30,6 +30,16 @@ class Ports(PairedCDC):
     def test_logic_alias(self):
         self.scalar("logic_alias", ("pad=p ^ en", "pad=p"), glitch=True)
 
+        # The primary input in a two-port diagnostic follows declaration
+        # order even when operand order or alphabetical order differs.
+        for declaration, first in (("p,en", "p"), ("en,p", "en")):
+            edits = [("p ^ en", "en ^ p")]
+            if first != "p":
+                edits.append(("cb,p,en", "cb," + declaration))
+            alias = self.run_case("logic_alias", edits)
+            self.sites(alias, "Ac_cdc02", ("V", first, "s"))
+            self.assertCountEqual(self.hit(alias, "Ac_cdc02", "V", first, "s")["path"], ["top.p", "top.en"])
+
         rows = self.run_case("logic_alias")
         self.sites(rows, "Port_logic_chain", ("I", "p", "s"), ("I", "en", "s"))
         for source in ("p", "en"):

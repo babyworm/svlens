@@ -1599,6 +1599,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         bool transformed = false;
         bool computed = false;
         bool control = false;
+        WidthLoss loss = WidthLoss::None;
     };
     auto resolved = [](const Part& part) {
         using namespace slang::ast;
@@ -1770,6 +1771,14 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                     return false;
                 }
                 parts.push_back({*wire, &operand, offset, copiedWidth, false});
+                // A selected field or a split assignment intentionally observes
+                // only part of the bus. Require a conversion of the whole value.
+                if (fromWidth > toWidth && (operand.kind == EK::NamedValue || operand.kind == EK::HierarchicalValue)) {
+                    if (explicitSize)
+                        parts.back().loss = WidthLoss::Cast;
+                    else if (&expr == &rhs && lhs.kind == EK::NamedValue)
+                        parts.back().loss = WidthLoss::Net;
+                }
                 if (operand.type->isSigned() && toWidth > fromWidth) {
                     WireRange signBit{wire->baseKey, wire->left, wire->left};
                     for (uint32_t bit = fromWidth; bit < toWidth; ++bit)
@@ -2084,6 +2093,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                                      namedBaseSymbol(*target.expr),
                                      source.approximate && !mappedConditional && !target.approximate,
                                      source.transformed && !uncertain, source.control});
+            if (!uncertain && !source.transformed && low == source.offset && high - low == source.width)
+                bitFlowLinks_.back().loss = source.loss;
             // A whole unpacked-array port binds at the array key, while an
             // exact element link uses its indexed key. Keep the coarse array
             // dependency so an aggregate port driver is not disconnected
@@ -5492,22 +5503,30 @@ void ConnectionExtractor::resolveConnections() {
         std::vector<std::pair<size_t, Narrowing>> rows;
     };
     std::map<std::pair<std::string, std::string>, PendingLoss> pendingLosses;
-    auto emitRange = [&](Connection conn, const RangeBinding& driver, const RangeBinding& load) {
+    auto emitRange = [&](Connection conn, const RangeBinding& driver, const RangeBinding& load, bool whole = true,
+                         const BitFlowLink* cut = nullptr) {
         if (driver.selector) {
             appendSelector(driver, load, *conn.destBits);
             return;
         }
         if (conn.kind == ConnectionKind::Direct && driver.width() < driver.port.width && !driver.portRight)
             conn.narrowing = Narrowing{hierarchicalNetName(driver.originalKey), driver.width(), false};
-        else if (conn.kind == ConnectionKind::Direct && load.portRight && load.actual && !driver.portRight &&
-                 driver.wire.baseKey == load.wire.baseKey && driver.width() == driver.port.width &&
-                 load.width() < driver.width() && conn.sourceBits->low == 0 &&
-                 conn.sourceBits->high + 1 == load.width()) {
-            const auto* cast = load.actual->as_if<slang::ast::ConversionExpression>();
-            if (cast && narrowsNamedValue(*cast) && cast->operand().type->getBitWidth() == driver.width()) {
+        else if (conn.kind == ConnectionKind::Direct && !driver.portRight && driver.width() == driver.port.width &&
+                 conn.sourceBits->low == 0 && conn.sourceBits->high + 1 < driver.width()) {
+            auto record = [&](const WireRange& net, uint32_t width, bool cast) {
+                if (conn.sourceBits->high + 1 != width || width >= conn.dest.width)
+                    return;
                 auto& loss = pendingLosses[{conn.source.fullPath(), conn.dest.fullPath()}];
                 loss.rows.emplace_back(graph_.connections.size(),
-                                       Narrowing{hierarchicalNetName(load.wire.baseKey), load.width(), true});
+                                       Narrowing{hierarchicalNetName(net.baseKey), width, cast});
+            };
+            if (cut && std::abs(cut->source.left - cut->source.right) + 1 == driver.width()) {
+                const bool cast = cut->loss == WidthLoss::Cast;
+                record(cast ? cut->source : cut->dest, cut->width, cast);
+            } else if (whole && load.portRight && load.actual) {
+                const auto* cast = load.actual->as_if<slang::ast::ConversionExpression>();
+                if (cast && narrowsNamedValue(*cast) && cast->operand().type->getBitWidth() == driver.width())
+                    record(load.wire, load.width(), true);
             }
         }
         if (load.implicitExtension()) {
@@ -5579,16 +5598,23 @@ void ConnectionExtractor::resolveConnections() {
         bool approximate = false;
         bool interesting = false;
         bool control = false;
+        uint32_t copyWidth = 0;
+        const BitFlowLink* cut = nullptr;
     };
     std::unordered_map<BitNode, std::vector<BitEdge>, BitNodeHash> bitEdges;
     auto wireBit = [](const WireRange& range, uint32_t offset) {
         return range.right + (range.left >= range.right ? static_cast<int64_t>(offset) : -static_cast<int64_t>(offset));
     };
     for (const auto& link : bitFlowLinks_) {
+        const bool whole = !link.sourceOffset && !link.destOffset &&
+                           link.width == std::abs(link.source.left - link.source.right) + 1 &&
+                           link.width == std::abs(link.dest.left - link.dest.right) + 1;
         for (uint32_t i = 0; i < link.width; ++i) {
             BitNode source{link.source.baseKey, wireBit(link.source, link.sourceOffset + (link.control ? 0 : i))};
             BitNode dest{link.dest.baseKey, wireBit(link.dest, link.destOffset + i)};
-            bitEdges[std::move(source)].push_back({std::move(dest), link.approximate, link.interesting, link.control});
+            bitEdges[std::move(source)].push_back({std::move(dest), link.approximate, link.interesting, link.control,
+                                                   whole ? link.width : 0,
+                                                   link.loss == WidthLoss::None ? nullptr : &link});
         }
     }
 
@@ -5598,6 +5624,8 @@ void ConnectionExtractor::resolveConnections() {
         int64_t sourceBit = 0;
         int64_t destBit = 0;
         bool approximate = false;
+        bool whole = false;
+        const BitFlowLink* cut = nullptr;
     };
     std::vector<BitConnection> bitConnections;
     auto covers = [](const RangeBinding& binding, int64_t bit) {
@@ -5646,13 +5674,18 @@ void ConnectionExtractor::resolveConnections() {
                         bitConnections.push_back({driver, load, sourceBit,
                                                   std::abs(state.dest.bit - load->portRight.value_or(load->wire.right)),
                                                   state.approximate || driver->kind == ConnectionKind::Approximate ||
-                                                      load->kind == ConnectionKind::Approximate});
+                                                      load->kind == ConnectionKind::Approximate,
+                                                  state.copyWidth == driver->width(), state.cut});
                     }
                 }
                 if (auto next = bitEdges.find(state.dest); next != bitEdges.end()) {
                     for (const auto& edge : next->second) {
+                        // Only whole copies can establish which source lanes
+                        // entered a later conversion. Preserve its site through padding.
+                        const bool whole = state.copyWidth == driver->width();
                         pending.push_back({edge.dest, state.approximate || edge.approximate,
-                                           state.interesting || edge.interesting, state.control || edge.control});
+                                           state.interesting || edge.interesting, state.control || edge.control,
+                                           whole ? edge.copyWidth : 0, whole ? edge.cut : state.cut});
                     }
                 }
             }
@@ -5680,20 +5713,26 @@ void ConnectionExtractor::resolveConnections() {
                          bitConnections.end());
     for (size_t i = 0; i < bitConnections.size();) {
         size_t end = i + 1;
+        bool whole = bitConnections[i].whole;
+        const auto* cut = bitConnections[i].cut;
         while (end < bitConnections.size() &&
                bitConnections[end].source->port.fullPath() == bitConnections[i].source->port.fullPath() &&
                bitConnections[end].dest->port.fullPath() == bitConnections[i].dest->port.fullPath() &&
                bitConnections[end].approximate == bitConnections[i].approximate &&
                bitConnections[end].sourceBit == bitConnections[end - 1].sourceBit + 1 &&
-               bitConnections[end].destBit == bitConnections[end - 1].destBit + 1)
+               bitConnections[end].destBit == bitConnections[end - 1].destBit + 1) {
+            whole &= bitConnections[end].whole;
+            if (cut != bitConnections[end].cut)
+                cut = nullptr;
             ++end;
+        }
         Connection conn;
         conn.source = bitConnections[i].source->port;
         conn.dest = bitConnections[i].dest->port;
         conn.kind = bitConnections[i].approximate ? ConnectionKind::Approximate : ConnectionKind::Direct;
         conn.sourceBits = BitRange{bitConnections[i].sourceBit, bitConnections[end - 1].sourceBit};
         conn.destBits = BitRange{bitConnections[i].destBit, bitConnections[end - 1].destBit};
-        emitRange(std::move(conn), *bitConnections[i].source, *bitConnections[i].dest);
+        emitRange(std::move(conn), *bitConnections[i].source, *bitConnections[i].dest, whole, cut);
         i = end;
     }
 

@@ -21,9 +21,9 @@ def verify(binary):
         lanes = "".join("-" if b == "0" else str(source.index(b)) for b in reversed(ports[name]["bits"]))
         assert lanes == case["lanes_msb_first"], (name, lanes)
         missing = [i for i in range(len(source)) if str(i) not in lanes]
-        if name == "sliced":
+        if case.get("selected"):
             # The designer explicitly selected a field. This is a rule policy.
-            assert missing == [4, 5, 6, 7] and case["lost"] is None
+            assert missing and case["lost"] is None, (name, missing)
         else:
             span = case["lost"]
             assert missing == (list(range(span[0], span[1] + 1)) if span else []), (name, missing)

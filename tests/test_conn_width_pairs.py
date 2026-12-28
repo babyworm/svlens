@@ -124,7 +124,8 @@ def check_packed(binary, directory):
     out = directory / "packed"
     cmd = [binary, "conn", bench / "packed.sv", "--top", "packed_casts", "--format", "json", "-o", out]
     p = subprocess.run(cmd, check=False, cwd=directory, capture_output=True, text=True, timeout=30)
-    assert p.returncode == sum(bool(row["lost"]) for row in labels.values()), p.stderr
+    expected_errors = sum(bool(row["lost"]) for row in labels.values())
+    assert p.returncode == expected_errors, (p.returncode, expected_errors, p.stderr)
     report = json.loads((out / "connect_report.json").read_text())
     for name, label in labels.items():
         dest = "u_" + name
@@ -139,12 +140,13 @@ def check_packed(binary, directory):
             assert not issues, issues
         pairs = []
         for c in report["connections"]:
-            if c["dest"] != f"packed_casts.{dest}.i[7:0]":
+            if c["dest"] != f"packed_casts.{dest}.i[7:0]" or c["source"].startswith("packed_casts.bridge."):
                 continue
             assert c["source"] == f"packed_casts.{driver}.q[7:0]" and c["kind"] == "direct", c
             if label["lost"]:
-                assert c["narrowing"] == {"net": "packed_casts." + ("a" if driver == "tx" else "b"),
-                                              "width": label["lost"][0], "cast": True}, c
+                net = label.get("net", "a" if driver == "tx" else "b")
+                assert c["narrowing"] == {"net": "packed_casts." + net, "width": label["lost"][0],
+                                          "cast": label.get("cast", True)}, c
             else:
                 assert "narrowing" not in c, c
             src, dst = c["source_bits"], c["dest_bits"]

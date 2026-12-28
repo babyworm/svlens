@@ -112,6 +112,7 @@ private:
         uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
     static std::vector<Candidate> runtimeRanges(const slang::ast::Expression& expr, const std::string& scopePath);
+    enum class WidthLoss : uint8_t { None, Net, Cast };
     struct BitFlowLink {
         WireRange source;
         WireRange dest;
@@ -125,6 +126,7 @@ private:
         bool runtimeRead = false;
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
         bool control = false;            // a scalar guard can affect the entire destination
+        WidthLoss loss = WidthLoss::None;
         size_t outputPort = 0;           // allPorts index for an output copy
     };
     struct Influence {

@@ -2,9 +2,21 @@
   "padded":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": [4, 7]},
   "shifted":   {"driver": "tx",  "lanes_msb_first": "3210----", "lost": [4, 7]},
   "repeated":  {"driver": "tx",  "lanes_msb_first": "32103210", "lost": [4, 7]},
-  "sliced":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": null},
+  "sliced":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": null, "selected": true},
   "restored":  {"driver": "tx",  "lanes_msb_first": "76543210", "lost": null},
   "swapped":   {"driver": "tx",  "lanes_msb_first": "32107654", "lost": null},
   "ascending": {"driver": "rev", "lanes_msb_first": "--3210--", "lost": [4, 7]},
-  "reversed":  {"driver": "rev", "lanes_msb_first": "76543210", "lost": null}
+  "reversed":  {"driver": "rev", "lanes_msb_first": "76543210", "lost": null},
+  "implicit_loss":  {"driver": "tx", "lanes_msb_first": "----3210", "lost": [4, 7], "net": "tmp", "cast": false},
+  "cast_alias":     {"driver": "tx", "lanes_msb_first": "----3210", "lost": [4, 7], "net": "copy"},
+  "cast_inside":    {"driver": "tx", "lanes_msb_first": "--3210--", "lost": [4, 7]},
+  "wrapped":        {"driver": "tx", "lanes_msb_first": "3210----", "lost": [4, 7], "net": "bridge.tmp", "cast": false},
+  "recovered":      {"driver": "tx", "lanes_msb_first": "76543210", "lost": null},
+  "recovered_swap": {"driver": "tx", "lanes_msb_first": "32107654", "lost": null},
+  "split":          {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true},
+  "upper":          {"driver": "tx", "lanes_msb_first": "----7654", "lost": null, "selected": true},
+  "field":          {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true},
+  "partial":        {"driver": "tx", "lanes_msb_first": "------10", "lost": null, "selected": true},
+  "hole":           {"driver": "tx", "lanes_msb_first": "76--3210", "lost": null, "selected": true},
+  "padded_field":   {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true}
 }

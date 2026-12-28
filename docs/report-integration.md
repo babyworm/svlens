@@ -163,6 +163,44 @@ current query. Lists default to ten entries. Use `--max-items N` and pass
 `next_offset` as `--offset` until it is null. Pagination limits the returned
 rows. The converter still loads the input reports into memory.
 
+### Compare saved reports after an edit
+
+Use the same top, filelist, analysis flags and constraints for both runs.
+Supply a previous report for every current report. Omit either pair to
+compare one check.
+
+```bash
+python3 scripts/report_convert.py --format agent \
+  --before-cdc old/cdc/cdc_report.json --cdc new/cdc/cdc_report.json \
+  --before-conn old/conn/connect_report.json --conn new/conn/connect_report.json
+```
+
+The `svlens.agent.changes.v1` view includes INFO on both sides so a proof
+can be followed through a severity change. Waived rows are still excluded.
+`counts` counts distinct finding keys. `changes` lists the following results
+with a report-local ID and pointer for each unique match.
+
+* `added` means a key appears only in the current report.
+* `not_observed` means it appears only in the previous report. A waiver,
+  different coverage or a renamed endpoint can also hide it.
+* `changed` means the same key has different reported evidence. Compare the
+  level, native rule, synchronizer type and stages, declaration and formal
+  check verdicts, including periodic and liveness results. Connectivity
+  comparisons include port widths, driver overlap and issue detail.
+* `ambiguous` gives the two counts if either side has duplicate keys. Use
+  `--match KEY --include-info` on each report separately to inspect them.
+
+`unchanged` counts equal summaries. IDs, line numbers, trace lengths and
+individual trace values are outside this comparison. Pass `--match KEY`
+with both reports to include an unchanged finding and restrict counts to
+that key. Read pages using `--max-items`, `next_offset` and `--offset`.
+The converter loads one complete report at a time and indexes both sides.
+
+Check `reports.cdc.changed_constraints` for differences in the recorded
+SGDC fields or clock domains and `structural_scope_changed` for a change
+in structural reporting. Other differences in setup can go unreported.
+An empty page cannot prove functional equivalence or correct RTL.
+
 ### Recheck the bits after a width warning disappears
 
 When the issue includes a destination port, use its `recheck_port` on the

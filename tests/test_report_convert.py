@@ -66,6 +66,103 @@ class AgentReviewTests(unittest.TestCase):
             return {}
         return json.loads(out)
 
+    def compare(self, *args, error=False):
+        return self.run_agent("--before-cdc", self.root / "old-cdc.json",
+                              "--before-conn", self.root / "old-conn.json", *args, error=error)
+
+    def baseline(self, rows, issues=()):
+        self.write(rows, issues)
+        shutil.copy(self.cdc, self.root / "old-cdc.json")
+        shutil.copy(self.conn, self.root / "old-conn.json")
+
+    def test_changes_follow_hold_proof_and_keep_the_previous_key(self):
+        early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync", hold_check={"status": "violated"})
+        self.baseline([early], [self.issue])
+        key = self.run_agent("--finding", early["id"])["findings"][0]["key"]
+        held = dict(early, category="INFO", id="INFO-1", rule="Ac_cdc01", hold_check={"status": "proven"})
+        self.write([SYNCHRONIZED, held], [])
+        review = self.compare()
+        self.assertEqual(review["schema"], "svlens.agent.changes.v1")
+        self.assertEqual(review["total"], 3)
+        self.assertTrue(review["include_info"])
+        item, = [r for r in review["changes"] if r["key"] == key]
+        self.assertEqual(item["change"], "changed")
+        self.assertEqual(item["before"]["hold_check"]["status"], "violated")
+        self.assertEqual(item["after"]["hold_check"]["status"], "proven")
+        self.assertEqual(item["after"]["pointer"], "/crossings/1")
+        self.assertEqual(item["after"]["id"], "INFO-1")
+        issue, = [r for r in review["changes"] if r["kind"] == "conn"]
+        self.assertEqual(issue["change"], "not_observed")
+        self.assertEqual(issue["before"]["recheck_port"], "top.u.data")
+        self.assertIsNone(issue["after"])
+        self.assertEqual(self.compare("--match", key)["changes"], [item])
+
+    def test_changes_ignore_renumbering_and_paginate_without_pairing_duplicates(self):
+        other = dict(self.row, dest="top.other", id="VIOLATION-8")
+        self.baseline([self.row, other, dict(other, id="VIOLATION-9")])
+        key = self.run_agent("--finding", self.row["id"])["findings"][0]["key"]
+        self.write([other, dict(self.row, id="VIOLATION-42", source_line=72),
+                    dict(self.row, id="VIOLATION-10", dest="top.more")], [])
+        first = self.compare("--max-items", 1)
+        self.assertEqual(first["counts"]["unchanged"], 1)
+        self.assertEqual(first["counts"]["ambiguous"], 1)
+        self.assertEqual(first["next_offset"], 1)
+        second = self.compare("--max-items", 1, "--offset", 1)
+        self.assertIsNone(second["next_offset"])
+        self.assertEqual(first["changes"] + second["changes"], self.compare()["changes"])
+        entry, = [r for r in self.compare()["changes"] if r["change"] == "ambiguous"]
+        self.assertEqual(entry["before"], {"count": 2})
+        self.assertEqual(entry["after"], {"count": 1})
+        same, = self.compare("--match", key)["changes"]
+        self.assertEqual(same["change"], "unchanged")
+        self.assertEqual(same["after"]["id"], "VIOLATION-42")
+
+    def test_changes_do_not_treat_waivers_or_new_constraints_as_repairs(self):
+        self.baseline([self.row])
+        self.write([dict(self.row, category="WAIVED")], [])
+        self.assertEqual(self.compare()["changes"][0]["change"], "not_observed")
+        self.cdc.write_text(json.dumps({"crossings": [self.row], "clock_case_analysis": {"top.mode": 0}}))
+        result = self.compare()
+        self.assertEqual(result["reports"]["cdc"]["changed_constraints"], ["clock_case_analysis"])
+        self.assertCountEqual([r["change"] for r in result["changes"]], ["not_observed", "added"])
+
+    def test_changes_skip_original_crossing_number_but_keep_declaration_identity(self):
+        decl = {"id": "approved", "original_id": "VIOLATION-1", "original_category": "VIOLATION"}
+        row = dict(self.row, category="INFO", declaration=decl)
+        self.baseline([row])
+        self.write([dict(row, declaration=dict(decl, original_id="VIOLATION-15"))], [])
+        self.assertEqual(self.compare()["total"], 0)
+        self.write([dict(row, declaration=dict(decl, id="replacement"))], [])
+        item, = self.compare()["changes"]
+        self.assertEqual(item["after"]["declaration"]["id"], "replacement")
+
+    def test_changes_expose_periodic_verdict_and_scope_even_if_free_clocks_still_fail(self):
+        hold = {"status": "violated", "periodic": {"status": "proven"}}
+        self.baseline([dict(self.row, hold_check=hold)])
+        changed = dict(self.row, hold_check=dict(hold, periodic={"status": "violated"}))
+        self.cdc.write_text(json.dumps({"crossings": [changed], "clock_case_analysis": {"top.mode": 1},
+                                        "structural": {}, "domains": [{"name": "dst", "period_ns": 7}]}))
+        result = self.compare()
+        self.assertEqual(result["reports"]["cdc"]["changed_constraints"], ["domains"])
+        self.assertTrue(result["reports"]["cdc"]["structural_scope_changed"])
+        change, = result["changes"]
+        self.assertEqual(change["before"]["hold_check"], hold)
+        self.assertEqual(change["after"]["hold_check"], changed["hold_check"])
+
+    def test_changes_check_both_inputs_and_require_consistent_pairs(self):
+        self.baseline([self.row])
+        for args in [("--before-cdc", self.cdc), ("--before-conn", self.conn)]:
+            self.run_agent(*args, error=True)
+        self.compare("--finding", self.row["id"], error=True)
+        self.compare("--port", "top.a", error=True)
+        self.assertEqual(run_main("--cdc", self.cdc, "--before-cdc", self.cdc)[0], 2)
+        self.assertEqual(run_main("--format", "agent", "--cdc", self.cdc, "--before-cdc", self.conn)[0], 2)
+        (self.root / "old-conn.json").write_text('{"top":"other","issues":[]}')
+        self.compare(error=True)
+        self.baseline([dict(self.row, category="INFO", hold_check=42)])
+        self.write([self.row], [])
+        self.compare(error=True)
+
     def test_overview_group_and_details(self):
         first = self.run_agent("--max-items", 1)
         self.assertEqual(first["schema"], "svlens.agent.v1")

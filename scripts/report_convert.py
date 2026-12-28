@@ -30,6 +30,7 @@ import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 from pathlib import Path  # noqa: E402
+from typing import NamedTuple  # noqa: E402
 
 CONN_LEVEL = {"ERROR": "error", "WARN": "warning", "INFO": "note"}
 CDC_LEVEL = {"VIOLATION": "error", "CAUTION": "warning",
@@ -61,6 +62,8 @@ Agent review:
   --format agent groups active CDC and connectivity rows. By default this
   view also skips connectivity INFO. Inspect a group with --group, a row
   with --finding and a previous key with --match KEY --include-info.
+  Add --before-cdc or --before-conn to compare saved reports. Comparisons
+  include INFO so a proof on the same key stays visible.
   Use --port to check actual bit connections even after an issue clears.
   Keep the original JSON for details and to check omitted evidence.
 
@@ -574,12 +577,17 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
               "locations": locations, "evidence": _review_evidence(row, limit),
               "review": _review_advice(kind, row)}
     if kind == "conn":
-        dest = row.get("dest")
-        if isinstance(dest, dict) and dest.get("instance") and dest.get("port"):
-            detail["recheck_port"] = f"{dest['instance']}.{dest['port']}"
-        elif row.get("sgdc_to"):
-            detail["recheck_port"] = row["sgdc_to"]
+        port = _recheck_port(row)
+        if port:
+            detail["recheck_port"] = port
     return detail
+
+
+def _recheck_port(row: dict) -> str | None:
+    dest = row.get("dest")
+    if isinstance(dest, dict) and dest.get("instance") and dest.get("port"):
+        return f"{dest['instance']}.{dest['port']}"
+    return row.get("sgdc_to")
 
 
 def _port_connections(report: dict, port: str):
@@ -894,6 +902,133 @@ def _review_rows(kind: str, report: dict, include_info: bool):
         yield (level, kind, rule, source, *domains), (i, finding, key_parts, row)
 
 
+def _report_metadata(report: dict) -> dict:
+    return {k: report[k] for k in ("version", "tool_version", "top", "summary") if k in report}
+
+
+def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
+    # Locations, report IDs and the selected witness can move independently
+    # of a verdict. Keep the projection small even for very large INFO sets.
+    state: dict = {"level": level, "rule": rule}
+    if kind == "conn":
+        for name in ("port", "source", "dest", "port_widths", "driver_overlap", "detail"):
+            if name in row:
+                state[name] = row[name]
+        port = _recheck_port(row)
+        if port:
+            state["recheck_port"] = port
+        return state
+    if "declaration" in row:
+        if not isinstance(row["declaration"], dict):
+            raise ValueError("invalid CDC declaration")
+        state["declaration"] = {k: v for k, v in row["declaration"].items() if k != "original_id"}
+    for name in ("source", "dest", "sync_type", "sync_stages"):
+        if name in row:
+            state[name] = row[name]
+    for name in ("hold_check", "delivery_check", "progress_check", "return_check", "ready_check", "accept_check"):
+        if name not in row:
+            continue
+        check = row[name]
+        state[name] = {k: check[k] for k in ("status", "classification", "failure") if k in check}
+        for sub in ("periodic", "liveness"):
+            if sub in check:
+                if not isinstance(check[sub], dict):
+                    raise ValueError(f"invalid {name}.{sub}")
+                state[name][sub] = {k: check[sub][k] for k in ("status", "classification") if k in check[sub]}
+    return state
+
+
+class _Snapshot(NamedTuple):
+    multiplicity: int
+    position: int | None = None
+    finding: str | None = None
+    state: dict | None = None
+
+
+def _change_index(kind: str, report: dict, match_key: str | None) -> tuple:
+    # Index before loading the next report. Holding both full crossing
+    # arrays can double peak memory on top-level designs.
+    metadata = _report_metadata(report)
+    constraints = {}
+    if kind == "cdc":
+        metadata["structural"] = "structural" in report
+        constraints = {k: report[k] for k in _CDC_CONSTRAINTS if k in report}
+        if "domains" in report:
+            constraints["domains"] = sorted(report["domains"], key=lambda d: json.dumps(d, sort_keys=True))
+    findings = {}
+    for group, (i, finding, identity, row) in _review_rows(kind, report, True):
+        key = _review_key(identity)
+        if match_key and key != match_key:
+            continue
+        if key in findings:
+            # Keep counts only. Report-local IDs cannot disambiguate revisions.
+            findings[key] = _Snapshot(findings[key].multiplicity + 1)
+        else:
+            findings[key] = _Snapshot(1, i, finding, _finding_state(kind, row, group[0], str(group[2])))
+    return metadata, constraints, findings
+
+
+def _finding_change(old: _Snapshot | None, new: _Snapshot | None) -> str:
+    if (old and old.multiplicity > 1) or (new and new.multiplicity > 1):
+        return "ambiguous"
+    if not old:
+        return "added"
+    if not new:
+        return "not_observed"
+    return "unchanged" if old.state == new.state else "changed"
+
+
+def _change_row(kind: str, key: str, change: str, old, new) -> dict:
+    def side(item):
+        if change == "ambiguous":
+            return {"count": item.multiplicity if item else 0}
+        if not item:
+            return None
+        collection = "crossings" if kind == "cdc" else "issues"
+        return {"id": item.finding, "pointer": f"/{collection}/{item.position}", **item.state}
+    return {"kind": kind, "key": key, "change": change, "before": side(old), "after": side(new)}
+
+
+def _agent_changes(parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict:
+    counts = dict(added=0, changed=0, not_observed=0, ambiguous=0, unchanged=0)
+    reports = {}
+    page = []
+    total = 0
+    start = args.offset or 0
+    for kind in ("conn", "cdc"):
+        if not getattr(args, kind):
+            continue
+
+        def index(prefix):
+            flag = "--" + prefix + kind
+            path = getattr(args, (prefix + kind).replace("-", "_"))
+            return _change_index(kind, load_report(parser, flag, path, kind), args.match)
+
+        before, prior, old = index("before-")
+        after, current, new = index("")
+        if before.get("top") != after.get("top"):
+            raise ValueError(f"cannot compare {kind} reports for different tops")
+        reports[kind] = {"before": before, "after": after}
+        if kind == "cdc":
+            reports[kind]["structural_scope_changed"] = before["structural"] != after["structural"]
+            reports[kind]["changed_constraints"] = sorted(
+                k for k in prior.keys() | current.keys() if k not in prior or k not in current or prior[k] != current[k])
+        for key in sorted(old.keys() | new.keys()):
+            a, b = old.get(key), new.get(key)
+            change = _finding_change(a, b)
+            counts[change] += 1
+            if change == "unchanged" and not args.match:
+                continue
+            if start <= total < start + args.max_items:
+                page.append(_change_row(kind, key, change, a, b))
+            total += 1
+    end = start + args.max_items
+    return {"schema": "svlens.agent.changes.v1", "include_info": True, "reports": reports, "counts": counts,
+            "changes": page, "total": total, "next_offset": end if end < total else None,
+            "review": "Compare analysis options, clocks and constraints. A missing key does not prove a fix. "
+                      "Inspect both reports with --match KEY --include-info and run a focused regression."}
+
+
 def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: argparse.Namespace) -> dict:
     groups = {}
     selected = []
@@ -902,7 +1037,7 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
     for kind, report in (("conn", conn), ("cdc", cdc)):
         if report is None:
             continue
-        reports[kind] = {k: report[k] for k in ("version", "tool_version", "top", "summary") if k in report}
+        reports[kind] = _report_metadata(report)
         for group, (i, finding, identity, row) in _review_rows(kind, report, args.include_info):
             level, _, rule, source, *domains = group
             counts[level] = counts.get(level, 0) + 1
@@ -970,6 +1105,8 @@ def main(argv: list[str] | None = None) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--conn", type=Path, help="connect_report.json from svlens conn")
     parser.add_argument("--cdc", type=Path, help="cdc_report.json from svlens cdc")
+    parser.add_argument("--before-cdc", type=Path, help="agent: compare with a previous cdc_report.json")
+    parser.add_argument("--before-conn", type=Path, help="agent: compare with a previous connect_report.json")
     parser.add_argument("--format", choices=("sarif", "pr-comment", "pr-comments-json", "agent"),
                         default="sarif")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(),
@@ -995,10 +1132,16 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("at least one of --conn or --cdc is required")
     if args.max_items is None:
         args.max_items = 10 if args.format == "agent" else 50
-    selectors = (args.group, args.finding, args.match, args.port, args.offset)
+    compare = args.before_conn or args.before_cdc
+    selectors = (args.group, args.finding, args.match, args.port, args.offset, compare)
     if args.format != "agent" and any(v is not None for v in selectors):
         parser.error("review selectors require --format agent")
     if args.format == "agent":
+        if compare:
+            if bool(args.conn) != bool(args.before_conn) or bool(args.cdc) != bool(args.before_cdc):
+                parser.error("supply a matching --before-conn or --before-cdc for every current report")
+            if args.group is not None or args.port is not None or args.finding is not None:
+                parser.error("report comparisons support only --match, --offset and --max-items for selection")
         if args.port is not None and (not args.conn or not args.port.strip()):
             parser.error("--port requires --conn and a nonempty endpoint")
         if args.max_items < 1 or (args.offset is not None and (args.offset < 0 or args.finding is not None)):
@@ -1009,12 +1152,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.max_items < 0:
         parser.error("--max-items must be non-negative")
 
-    conn = load_report(parser, "--conn", args.conn, "conn") if args.conn else None
-    cdc = load_report(parser, "--cdc", args.cdc, "cdc") if args.cdc else None
+    conn = load_report(parser, "--conn", args.conn, "conn") if args.conn and not compare else None
+    cdc = load_report(parser, "--cdc", args.cdc, "cdc") if args.cdc and not compare else None
     paths = PathMapper(args.repo_root, args.svlens_cwd)
     if args.format == "agent":
         try:
-            result = _agent_review(conn, cdc, paths, args)
+            result = _agent_changes(parser, args) if compare else _agent_review(conn, cdc, paths, args)
         except (TypeError, ValueError) as error:
             parser.error(str(error))
         output = json.dumps(result, ensure_ascii=False, indent=2) + "\n"

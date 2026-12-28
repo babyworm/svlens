@@ -510,6 +510,26 @@ std::optional<SelectedRange> directSelectedRange(const slang::ast::Expression& e
     return SelectedRange{member, left, right};
 }
 
+// A single unconditional blocking assignment can resize a wire just
+// like a continuous assignment. Leave compound expressions conservative.
+// recordBitFlow validates each conversion and resolves the actual lanes.
+bool simplePackedCopy(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    auto named = [](const Expression& part) {
+        const auto& raw = part.unwrapImplicitConversions();
+        const auto* cast = raw.as_if<ConversionExpression>();
+        const auto& data = cast ? cast->operand() : raw;
+        return data.kind == ExpressionKind::NamedValue || data.kind == ExpressionKind::HierarchicalValue;
+    };
+    if (expr.kind == ExpressionKind::Conversion)
+        return named(expr);
+    const auto* concat = expr.as_if<ConcatenationExpression>();
+    return concat && std::ranges::all_of(concat->operands(), [&](const Expression* part) {
+               return named(*part) || directSelectedRange(*part) || isConstantOnly(part) ||
+                      part->kind == ExpressionKind::IntegerLiteral;
+           });
+}
+
 // The spelling of a complete packed range must not bypass a driver check.
 const slang::ast::Symbol* wholeSignal(const slang::ast::Expression& expr) {
     using namespace slang::ast;
@@ -4399,12 +4419,13 @@ void ConnectionExtractor::processProceduralStatement(const slang::ast::Statement
             else {
                 const auto before = bitFlowLinks_.size();
                 const auto kind = assign.right().unwrapImplicitConversions().kind;
-                const bool computed =
+                const bool standalone =
                     exactSingleAssignment && guardKeys.empty() &&
                     assign.left().kind == slang::ast::ExpressionKind::NamedValue &&
                     (kind == slang::ast::ExpressionKind::BinaryOp ||
-                     kind == slang::ast::ExpressionKind::ConditionalOp || kind == slang::ast::ExpressionKind::UnaryOp);
-                if (recordBitFlow(assign.left(), assign.right(), scopePath, !computed) && computed)
+                     kind == slang::ast::ExpressionKind::ConditionalOp || kind == slang::ast::ExpressionKind::UnaryOp ||
+                     simplePackedCopy(assign.right()));
+                if (recordBitFlow(assign.left(), assign.right(), scopePath, !standalone) && standalone)
                     return;
                 if (guardKeys.empty() && bitFlowLinks_.size() > before &&
                     (!runtimeSelectors(assign.left()).empty() || !runtimeSelectors(assign.right()).empty()))

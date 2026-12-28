@@ -143,7 +143,9 @@ def check_packed(binary, directory):
             if c["dest"] != f"packed_casts.{dest}.i[7:0]" or c["source"].startswith("packed_casts.bridge."):
                 continue
             assert c["source"] == f"packed_casts.{driver}.q[7:0]" and c["kind"] == "direct", c
-            if label["lost"]:
+            # Replicas of a sign bit are separate one-bit edges. Only
+            # the surviving low prefix identifies the narrowing site.
+            if label["lost"] and c["source_bits"]["low"] == 0:
                 net = label.get("net", "a" if driver == "tx" else "b")
                 assert c["narrowing"] == {"net": "packed_casts." + net, "width": label["lost"][0],
                                           "cast": label.get("cast", True)}, c
@@ -153,6 +155,32 @@ def check_packed(binary, directory):
             pairs.extend(zip(range(src["low"], src["high"] + 1), range(dst["low"], dst["high"] + 1), strict=True))
         expected = [(int(bit), i) for i, bit in enumerate(reversed(label["lanes_msb_first"])) if bit != "-"]
         assert sorted(pairs) == sorted(expected), (name, pairs, expected)
+
+    # A conditional, an overwritten assignment and an inverted operand
+    # cannot establish the same single-assignment copy.
+    (directory / "guards.sv").write_text("""
+module guards(input wire [7:0] d, input wire sel, output wire [7:0] mixed, replaced, inverted);
+    wire [7:0] a;
+    producer tx(d, a);
+    logic [3:0] branch, temp;
+    logic [7:0] changed;
+    always_comb if (sel) branch = a; else branch = a[7:4];
+    always_comb begin temp = a; temp = a[7:4]; end
+    always_comb changed = {4'b0, ~a[3:0]};
+    consumer u_mixed({4'b0, branch}, mixed);
+    consumer u_replaced({4'b0, temp}, replaced);
+    consumer u_inverted(changed, inverted);
+endmodule
+""")
+    out = directory / "guards"
+    cmd = [binary, "conn", "guards.sv", bench / "packed.sv", "--top", "guards", "--format", "json", "-o", out]
+    subprocess.run(cmd, check=True, cwd=directory, capture_output=True, text=True, timeout=30)
+    report = json.loads((out / "connect_report.json").read_text())
+    assert not report["issues"], report["issues"]
+    assert {c["dest"] for c in report["connections"]} == {
+        f"guards.u_{name}.i[7:0]" for name in ("mixed", "replaced", "inverted")
+    }
+    assert all(c["kind"] == "approximate" and "narrowing" not in c for c in report["connections"])
 
 
 if __name__ == "__main__":

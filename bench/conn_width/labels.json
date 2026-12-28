@@ -18,5 +18,15 @@
   "field":          {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true},
   "partial":        {"driver": "tx", "lanes_msb_first": "------10", "lost": null, "selected": true},
   "hole":           {"driver": "tx", "lanes_msb_first": "76--3210", "lost": null, "selected": true},
-  "padded_field":   {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true}
+  "padded_field":   {"driver": "tx", "lanes_msb_first": "----3210", "lost": null, "selected": true},
+  "comb_implicit":    {"driver": "tx",  "lanes_msb_first": "----3210", "lost": [4, 7], "net": "comb_tmp", "cast": false},
+  "comb_cast":        {"driver": "rev", "lanes_msb_first": "3210----", "lost": [4, 7]},
+  "comb_pack":        {"driver": "tx",  "lanes_msb_first": "3210----", "lost": [4, 7], "net": "limited", "cast": false},
+  "comb_packed_cast": {"driver": "tx",  "lanes_msb_first": "----3210", "lost": [4, 7]},
+  "comb_signed":      {"driver": "sg",  "lanes_msb_first": "33333210", "lost": [4, 7], "net": "sign_low", "cast": false},
+  "comb_join":        {"driver": "tx",  "lanes_msb_first": "76543210", "lost": null},
+  "comb_swap":        {"driver": "rev", "lanes_msb_first": "32107654", "lost": null},
+  "comb_slice":       {"driver": "tx",  "lanes_msb_first": "----3210", "lost": null, "selected": true},
+  "comb_partial":     {"driver": "tx",  "lanes_msb_first": "------10", "lost": null, "selected": true},
+  "comb_hole":        {"driver": "tx",  "lanes_msb_first": "76--3210", "lost": null, "selected": true}
 }

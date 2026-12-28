@@ -15,7 +15,9 @@ endmodule
 module packed_casts(input wire [7:0] d, output wire [7:0] padded, shifted, repeated,
                     sliced, restored, swapped, ascending, reversed, implicit_loss,
                     cast_alias, cast_inside, wrapped, recovered, recovered_swap,
-                    split, upper, field, partial, hole, padded_field);
+                    split, upper, field, partial, hole, padded_field,
+                    comb_implicit, comb_cast, comb_pack, comb_packed_cast, comb_signed,
+                    comb_join, comb_swap, comb_slice, comb_partial, comb_hole);
     wire [7:0] a;
     wire [0:7] b;
     producer tx(d, a);
@@ -52,4 +54,33 @@ module packed_casts(input wire [7:0] d, output wire [7:0] padded, shifted, repea
     consumer u_partial({6'b0, tmp[1:0]}, partial);
     consumer u_hole({a[7:6], 2'b0, a[3:0]}, hole);
     consumer u_padded_field({4'b0, 4'(low_field)}, padded_field);
+
+    logic [3:0] comb_tmp, selected;
+    logic [0:3] comb_rev;
+    wire [3:0] limited = a;
+    logic [7:0] packed_low, packed_cast, joined;
+    always_comb comb_tmp = a;
+    always_comb comb_rev = 4'(b);
+    always_comb packed_low = {limited, 4'b0};
+    always_comb packed_cast = {4'b0, 4'(a)};
+    always_comb joined = {a[7:4], comb_tmp};
+    always_comb selected = a[3:0];
+    consumer u_comb_implicit({4'b0, comb_tmp}, comb_implicit);
+    consumer u_comb_cast({comb_rev, 4'b0}, comb_cast);
+    consumer u_comb_pack(packed_low, comb_pack);
+    consumer u_comb_packed_cast(packed_cast, comb_packed_cast);
+
+    wire signed [0:7] signed_bus;
+    logic signed [0:3] sign_low;
+    logic signed [7:0] sign_ext;
+    producer sg(d, signed_bus);
+    always_comb sign_low = signed_bus;
+    always_comb sign_ext = sign_low;
+    consumer u_comb_signed(sign_ext, comb_signed);
+
+    consumer u_comb_join(joined, comb_join);
+    consumer u_comb_swap({comb_rev, b[0:3]}, comb_swap);
+    consumer u_comb_slice({4'b0, selected}, comb_slice);
+    consumer u_comb_partial({6'b0, comb_tmp[1:0]}, comb_partial);
+    consumer u_comb_hole({a[7:6], 2'b0, comb_tmp}, comb_hole);
 endmodule

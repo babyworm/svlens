@@ -11,7 +11,7 @@ def verify(binary):
     labels = json.loads((root / "labels.json").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "flat.json"
-        script = f'read_verilog -sv packed.sv; hierarchy -top packed_casts; flatten; opt; write_json "{out}"'
+        script = f'read_verilog -sv packed.sv; hierarchy -top packed_casts; proc; flatten; opt; write_json "{out}"'
         subprocess.run([binary, "-q", "-p", script], cwd=root, check=True, timeout=30)
         ports = json.loads(out.read_text())["modules"]["packed_casts"]["ports"]
     source = ports.pop("d")["bits"]

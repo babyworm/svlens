@@ -126,6 +126,7 @@ void cdccli::printCdcUsage() {
         "                          stage-transfer asserts for verified flop chains)\n"
         "  --verbose               Detailed progress output\n"
         "  --gui                   Also open findings in the desktop browser\n"
+        "  --rtl-context           Write HTML with RTL excerpts. Review before sharing.\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
         "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, --declare, or --cdc-config\n"
@@ -285,6 +286,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             flag(opts.checkClockMux, true);
         else if (arg == "--gui")
             flag(opts.gui, true);
+        else if (arg == "--rtl-context")
+            flag(opts.rtlContext, true);
         else if (arg == "-q" || arg == "--quiet")
             flag(opts.quiet, true);
         else if (arg == "--verbose")

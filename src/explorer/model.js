@@ -4,6 +4,19 @@ const cdc = !!document.getElementById('report-data');
 const report = cdc ? window.cdcReport : window.DATA;
 const findings = cdc ? report.crossings : report.issues;
 const network = JSON.parse(document.getElementById('network-data').textContent);
+// A result window and its detail windows share one index, including when
+// the two endpoints are in different modules with the same file basename.
+const rtl = (() => {
+  const data = document.getElementById('rtl-data');
+  if (!data) return;
+  const {lines,truncated} = JSON.parse(data.textContent);
+  const files = new Map();
+  for (const [file,line,text] of lines) {
+    if (!files.has(file)) files.set(file,new Map());
+    files.get(file).set(line,text);
+  }
+  return {files,truncated};
+})();
 const nodes = network.nodes;
 const names = new Map();
 const clocks = new Map((report.domains || []).map(d => [d.name, d]));

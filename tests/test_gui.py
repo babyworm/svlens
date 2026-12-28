@@ -11,6 +11,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 RTL = Path(__file__).resolve().parents[1] / "bench/agent_review/rtl"
 CONN = "connect_report.html"
 CDC = "cdc_report.html"
+RTL_DATA = '<script id="rtl-data" type="application/json">'
 
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "desktop opener is platform-specific")
@@ -72,13 +73,49 @@ case "$3" in *"def window("*"root.mainloop()"*) exit 0;; *) exit 32;; esac
     def test_conn_table_and_gui_coexist(self):
         run = self.check_run("conn", "--format", "table", "--gui", top="atlas", opened=[CONN])
         self.assertIn("WIDTH_MISMATCH", run.stdout)
+        self.assertNotIn(RTL_DATA, (self.folder / CONN).read_text())
         self.assertFalse((self.folder / "connect_report.json").exists())
 
     def test_cdc_gui_preserves_json_and_violation_status(self):
         self.env.pop("DISPLAY")
         self.env["WAYLAND_DISPLAY"] = "wayland-0"
         self.check_run("cdc", "--gui", "--format", "json", opened=[CDC])
+        self.assertNotIn(RTL_DATA, (self.folder / CDC).read_text())
         self.assertTrue((self.folder / "cdc_report.json").is_file())
+
+    def test_rtl_context_adds_html_without_launching(self):
+        run = self.check_run("conn", "--format", "table", "--rtl-context", top="atlas")
+        self.assertIn("WIDTH_MISMATCH", run.stdout)
+        conn = (self.folder / CONN).read_text()
+        self.assertIn(RTL_DATA, conn)
+        self.assertIn("atlas_route u_route", conn)
+        self.check_run("cdc", "--rtl-context", "--format", "json")
+        cdc = (self.folder / CDC).read_text()
+        self.assertIn(RTL_DATA, cdc)
+        self.assertIn("logic toggle, receipt", cdc)
+        self.assertNotIn("logic toggle, receipt", (self.folder / "cdc_report.json").read_text())
+
+    def test_rtl_context_rejects_false_instead_of_including_source(self):
+        for mode in ("conn", "cdc", "all"):
+            with self.subTest(mode=mode):
+                run = self.check_run(mode, "--rtl-context=false", code=255)
+                self.assertIn("--rtl-context does not take a value", run.stderr)
+                self.assertFalse(self.folder.exists())
+
+    def test_all_rtl_context_can_be_scoped_independently_of_gui(self):
+        conn, cdc = "conn/" + CONN, "cdc/" + CDC
+        output = self.folder
+        for args, included, opened in (
+            (["--rtl-context"], [conn, cdc], []),
+            (["--conn-rtl-context", "--cdc-gui"], [conn], [cdc]),
+            (["--cdc-rtl-context", "--conn-gui"], [cdc], [conn]),
+        ):
+            with self.subTest(args=args):
+                self.folder = output.with_name(output.name + args[0])
+                self.log.unlink(missing_ok=True)
+                self.check_run("all", *args, "--conn-format", "json", "--cdc-format", "json", opened=opened)
+                for report in (conn, cdc):
+                    self.assertEqual(RTL_DATA in (self.folder / report).read_text(), report in included)
 
     def test_all_opens_only_requested_modes(self):
         conn, cdc = "conn/" + CONN, "cdc/" + CDC

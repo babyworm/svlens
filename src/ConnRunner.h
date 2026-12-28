@@ -36,6 +36,7 @@ struct ConnCliOptions {
     bool showHelp = false;
     bool showVersion = false;
     bool gui = false;
+    bool rtlContext = false;
     bool quiet = false;          // -q: write reports, print one summary line
     std::string failOn = "info"; // error|warn|info|none: lowest severity counted in the exit code
     bool failOnDiff = false;     // with --diff: diff changes also count toward the exit code
@@ -46,8 +47,8 @@ struct ConnCliOptions {
     bool checkUndrivenNets = false;
     bool checkUnreadInputs = false;
 
-    bool writesHtml() const { return gui || format == "html" || format == "all"; }
-    bool writesFiles() const { return gui || format != "table"; }
+    bool writesHtml() const { return gui || rtlContext || format == "html" || format == "all"; }
+    bool writesFiles() const { return format != "table" || writesHtml(); }
 };
 
 void printConnUsage();

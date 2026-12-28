@@ -34,12 +34,14 @@ function describe(parent, n, title, loc, writes) {
     if (n.reset) add(parent,'p','Reset  ' + [n.reset,n.reset_async?'async':'sync',n.reset_polarity].join(' · '),'nx-muted');
   }
   if (n.ambiguous) add(parent,'p','Multiple FFs share this name. Select a specific FF in Signals.');
-  const where = fmtSite(loc) || fmtSite(n.binding);
-  if (where) add(parent,'p',(cdc?'RTL  ':'Binding  ') + where,'nx-muted');
-  if (fmtSite(n) && fmtSite(n) !== where) add(parent,'p','Declaration  ' + fmtSite(n),'nx-muted');
+  const side = title==='Destination' ? 'dest' : 'source';
+  const where = loc?.file ? loc : n.binding;
+  reference(parent,cdc?'RTL':'Binding',where,side);
+  reference(parent,'Instance',n.instance_site,side);
+  if (fmtSite(n) !== fmtSite(where)) reference(parent,'Declaration',n,side);
   if (writes?.length) {
     add(parent,'div','Possible writes, including reset','nx-muted');
-    for (const s of writes) add(parent,'div',fmtSite(s),'nx-muted');
+    for (const s of writes) reference(parent,'',s,side);
   }
 }
 function pages(container, values, render, first = 40, remember) {
@@ -75,6 +77,7 @@ function inspect(state) {
       fn();
       box.scrollTop = 0;
     });
+    return b;
   }
   function columns() {
     const grid = add(box,'div',null,'nx-columns');
@@ -164,7 +167,7 @@ function inspect(state) {
       add(info,'p',check?.reason || f.detail || f.rationale || f.recommendation);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
       if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
-      if (!cdc && f.file) add(info,'p','Reported at '+fmtSite(f),'nx-muted');
+      if (!cdc && f.file) reference(info,'Reported at',f);
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
       if (f.undriven_bits?.length)
         add(source,'p','Undriven offsets ' + f.undriven_bits.map(bits).join(', '));
@@ -177,7 +180,7 @@ function inspect(state) {
         pages(dest,f.path,name=>jump(dest,resolve(name)));
       } else if (f.driver_sites?.length) {
         add(dest,'h3','Overlapping drivers');
-        pages(dest,f.driver_sites,s=>add(dest,'p',[s.port,bits(s),fmtSite(s)].filter(Boolean).join(' · ')));
+        pages(dest,f.driver_sites,s=>reference(dest,[s.port,bits(s)].filter(Boolean).join(' · '),s));
       } else if (f.undriven_origins?.length) {
         add(dest,'h3','Undriven origins');
         pages(dest,f.undriven_origins,s=>jump(dest,resolve(s.signal),s.signal+' '+s.bits.map(bits).join(', ')));
@@ -229,6 +232,7 @@ function inspect(state) {
     box.replaceChildren();
     add(box,'p','No finding selected. Search Signals to follow an available connection.');
   }
+  rtlTab(state,tab,box);
   (tabs.children[state.tab] || tabs.firstChild)?.click();
   box.scrollTop = state.scroll || 0;
 }
@@ -587,6 +591,10 @@ $('findings').onclick = () => listMode(false);
 
 $('mode').textContent = cdc?'CDC':'Connectivity';
 $('top').textContent = $('top').title = design;
+if (rtl) {
+  const mark = badge($('totals'),rtl.truncated?'Partial RTL':'RTL included','var(--amber)');
+  mark.title = 'This report contains source excerpts from the analyzed RTL. Review before sharing.';
+}
 $('context-label').textContent = cdc ? 'Assessment' : 'Diagnostic';
 $('findings').querySelector('span').textContent = number(findings.length);
 $('signals').querySelector('span').textContent = number(nodes.length);

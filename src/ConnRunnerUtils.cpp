@@ -240,7 +240,8 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
     if (opts.format == "dot" || all)
         ok &= writeReportFile<DotReportGenerator>(opts.outputDir, "connectivity.dot", data);
     if (opts.writesHtml())
-        ok &= writeReportFile(opts.outputDir, "connect_report.html", data, HtmlReportGenerator{opts.gui});
+        ok &= writeReportFile(opts.outputDir, "connect_report.html", data,
+                              HtmlReportGenerator{opts.gui, opts.rtlContext});
     return ok;
 }
 

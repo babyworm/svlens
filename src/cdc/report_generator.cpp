@@ -1,5 +1,6 @@
 #include "sv-cdccheck/report_generator.h"
 #include "CommonCli.h"
+#include "RtlContext.h"
 #include "cdc_html_template.h"
 #include "clock_rules.h"
 #include "hold_waveform.h"
@@ -1525,7 +1526,7 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
     out << "\n    ]\n  },\n";
 }
 
-void ReportGenerator::writeJSON(std::ostream& out) const {
+void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
     std::unordered_set<const ClockSource*> knownRoots;
     for (const auto& [path, root] : result_.clock_db.root_by_path)
         knownRoots.insert(root);
@@ -1764,6 +1765,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             return;
         const auto location = index.location(signal);
         if (auto file = escapedFile(location); !file.empty()) {
+            if (rtl)
+                rtl->add(location);
             out << ", \"" << prefix << "_file\": \"" << file << "\"";
             out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
             out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
@@ -1775,6 +1778,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             const auto file = escapedFile(loc);
             if (file.empty())
                 continue;
+            if (rtl)
+                rtl->add(loc);
             if (!started)
                 out << ", \"" << prefix << "_writes\": [";
             else
@@ -2274,7 +2279,7 @@ private:
 
 // Paths can be shared by distinct FFs. Use their positions in the node
 // array for edge endpoints, including same-domain arcs absent from crossings.
-static void writeNetwork(std::ostream& out, const AnalysisResult& result) {
+static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlContext* rtl) {
     std::unordered_map<const FFNode*, size_t> index;
     index.reserve(result.ff_nodes.size());
     auto field = [&](const char* key, const std::string& value) {
@@ -2298,6 +2303,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result) {
             field("reset_polarity", reset->polarity == ResetSignal::Polarity::ActiveLow ? "active_low" : "active_high");
         }
         if (const auto* sm = result.sourceManager; sm && ff->location.valid()) {
+            if (rtl)
+                rtl->add(ff->location);
             const std::string name(sm->getFileName(ff->location));
             if (!name.empty()) {
                 field("file", commoncli::reportPath(name));
@@ -2324,7 +2331,10 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result) {
 }
 
 bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module,
-                                   bool results_first) const {
+                                   bool results_first, bool rtl_context) const {
+    std::optional<RtlContext> rtl;
+    if (rtl_context)
+        rtl.emplace(result_.sourceManager);
     std::string title;
     for (char c : top_module.empty() ? std::string("CDC analysis") : top_module) {
         switch (c) {
@@ -2369,13 +2379,16 @@ bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, con
             out << (results_first ? "results" : "network");
         else if (marker == "{{TOP_MODULE}}")
             out << title;
-        else if (marker == "{{JSON_DATA}}" || marker == "{{NETWORK_DATA}}") {
+        else if (marker == "{{RTL_CONTEXT}}") {
+            if (rtl)
+                rtl->writeScript(out);
+        } else if (marker == "{{JSON_DATA}}" || marker == "{{NETWORK_DATA}}") {
             ScriptJsonBuffer buffer(out);
             std::ostream json(&buffer);
             if (marker == "{{JSON_DATA}}")
-                writeJSON(json);
+                writeJSON(json, rtl ? &*rtl : nullptr);
             else
-                writeNetwork(json, result_);
+                writeNetwork(json, result_, rtl ? &*rtl : nullptr);
             if (!json.flush())
                 return false;
         } else

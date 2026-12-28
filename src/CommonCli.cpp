@@ -337,6 +337,11 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             out.gui = true;
             continue;
         }
+        if (name == "--rtl-context") {
+            noValue(name);
+            out.rtlContext = true;
+            continue;
+        }
         if (name == "-q" || name == "--quiet") {
             noValue(name);
             quiet = {"-q"};

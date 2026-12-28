@@ -309,6 +309,65 @@ class NetworkExplorer(unittest.TestCase):
         wires.first.press("Enter")
         expect(self.inspector).to_contain_text("Approximate mapping")
 
+    def test_rtl_context_compares_possible_writes_in_the_popup(self):
+        self.open_report("cdc", "birch", "--gui", "--rtl-context", "--sgdc", BENCH / "receiver.sgdc",
+                         "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        with self.page.expect_popup() as popup:
+            self.page.locator('#nx-list [data-finding="VIOLATION-1"]').click()
+        win = popup.value
+        win.set_default_timeout(3000)
+        win.on("pageerror", lambda err: self.errors.append(str(err)))
+        expect(win.locator("#rtl-data")).to_have_count(0)
+        win.locator('#nx-details [data-site="17"]').click()
+        expect(win.locator("#nx-evidence-tabs [aria-pressed=true]")).to_have_text("RTL")
+        panels = win.locator(".nx-code")
+        expect(panels).to_have_count(2)
+        expect(panels.first.locator('[aria-current=true]')).to_contain_text("if (offer) payload <= msg;")
+        expect(panels.first).to_contain_text("Possible write")
+        panels.last.locator("select").select_option(label="Possible write · 30:17")
+        expect(panels.last.locator('[aria-current=true]')).to_contain_text("result <= payload;")
+        win.locator('[data-node="birch.result"]').click()
+        win.locator("#nx-back").click()
+        expect(panels.first.locator('[aria-current=true]')).to_contain_text("payload <= msg;")
+        expect(panels.last.locator('[aria-current=true]')).to_contain_text("result <= payload;")
+        win.close()
+
+    def test_rtl_context_distinguishes_instance_binding_and_declaration(self):
+        top = "open_parent_pin"
+        path = Path(__file__).parent / "sv/open_parent_pin.sv"
+        report = self.open_report("conn", top, "--rtl-context", path=path)
+        index, = [i for i, f in enumerate(report["issues"]) if f["type"] == "DANGLING_OUTPUT"]
+        self.finding("DANGLING_OUTPUT", str(index))
+        self.inspector.locator('[data-site="18"]', has_text="Instance").click()
+        panel = self.inspector.locator(".nx-code")
+        expect(panel.locator('[aria-current=true]')).to_contain_text(".status()")
+        expect(panel.locator("select")).not_to_contain_text("Binding")
+        panel.locator("select").select_option(index=1)
+        expect(panel.locator('[aria-current=true]')).to_contain_text("module pin_wrapper")
+        self.signal(top + ".u_block.data")
+        self.inspector.locator('[data-site="18"]', has_text="Binding").click()
+        expect(panel.locator('[aria-current=true]')).to_contain_text(".data(partial)")
+
+    def test_rtl_context_is_opt_in_offline_and_inert(self):
+        literal = "</script><script>window.unwanted = 1</script>{{TOP_MODULE}}"
+        rtl = f"""module tiny(input logic a,b,d, output logic y);
+    logic q; // {literal}
+    always_ff @(posedge a) q <= d;
+    always_ff @(posedge b) y <= q;
+endmodule"""
+        plain = self.open_report("cdc", "tiny", rtl=rtl)
+        html = self.work / "cdc_report.html"
+        self.assertNotIn("window.unwanted", html.read_text())
+        expect(self.page.locator("#rtl-data")).to_have_count(0)
+        with_context = self.open_report("cdc", "tiny", "--rtl-context", rtl=rtl)
+        self.assertEqual(plain, with_context)
+        (self.work / "tiny.sv").unlink()
+        self.page.reload()
+        self.signal("tiny.q")
+        self.inspector.locator('[data-site="2"]').click()
+        expect(self.inspector.locator(".nx-code [aria-current=true]")).to_contain_text(literal)
+        self.assertIsNone(self.page.evaluate("window.unwanted"))
+
     def test_open_output_retains_its_internal_reader(self):
         top = "open_parent_pin"
         report = self.open_report("conn", top, path=Path(__file__).parent / "sv/open_parent_pin.sv")

@@ -2,6 +2,7 @@
 #include "JsonReport.h"
 #include "CommonCli.h"
 #include "JsonUtils.h"
+#include "RtlContext.h"
 #include "html_template.h"
 #include <slang/text/SourceManager.h>
 #include <array>
@@ -47,7 +48,7 @@ const char* direction(slang::ast::ArgumentDirection value) {
 
 // The ordinary JSON already carries peer connections, status and bit ranges.
 // Export only the additional evidence needed to continue at either end.
-void writeNetwork(std::ostream& out, const ReportData& data) {
+void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
     using D = slang::ast::ArgumentDirection;
     using svlens::jsonStr;
     const auto& graph = data.graph;
@@ -60,16 +61,44 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
         if (nodes.contains(path) && !net.empty())
             nodes.emplace(net, nullptr);
 
-    const auto site = [&](slang::SourceLocation loc, bool binding) {
+    std::map<std::string, slang::SourceLocation> instances;
+    if (rtl) {
+        // Capture diagnostic sites before other nodes consume the excerpt budget.
+        for (const auto& issue : data.active) {
+            rtl->add(issue.port.location);
+            rtl->add(issue.port.binding);
+            if (issue.connection) {
+                rtl->add(issue.connection->source.binding);
+                rtl->add(issue.connection->dest.binding);
+            }
+            if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
+                auto it = graph.driverConflicts.find(issue.subject());
+                if (it != graph.driverConflicts.end())
+                    for (const auto& driver : it->second.sites)
+                        rtl->add(driver.location);
+            }
+        }
+        for (const auto& inst : graph.instances) {
+            auto [it, inserted] = instances.emplace(inst.scopePath + "." + inst.name, inst.location);
+            if (!inserted && it->second != inst.location)
+                it->second = {};
+        }
+    }
+    const auto site = [&](slang::SourceLocation loc, const char* field = nullptr) {
         if (!data.sourceManager || !loc.valid())
             return;
         const auto& sm = *data.sourceManager;
         const std::string filename(sm.getFileName(loc));
         if (filename.empty())
             return;
-        out << (binding ? ",\"binding\":{" : ",") << "\"file\":" << jsonStr(commoncli::reportPath(filename))
+        if (rtl)
+            rtl->add(loc);
+        out << ',';
+        if (field)
+            out << '"' << field << "\":{";
+        out << "\"file\":" << jsonStr(commoncli::reportPath(filename))
             << ",\"line\":" << sm.getLineNumber(loc) << ",\"column\":" << sm.getColumnNumber(loc);
-        if (binding)
+        if (field)
             out << '}';
     };
     out << "{\"nodes\":[";
@@ -81,8 +110,14 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
         out << "{\"name\":" << jsonStr(name);
         if (port) {
             out << ",\"direction\":\"" << direction(port->direction) << "\",\"width\":" << port->width;
-            site(port->location, false);
-            site(port->binding, true);
+            site(port->location);
+            site(port->binding, "binding");
+            // An open port has no binding expression. Point to its instance
+            // without treating the instance itself as a connected signal.
+            if (rtl && !port->binding.valid()) {
+                if (auto it = instances.find(port->instancePath); it != instances.end())
+                    site(it->second, "instance_site");
+            }
         } else
             out << ",\"direction\":\"net\"";
         out << '}';
@@ -191,6 +226,9 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
 } // anonymous namespace
 
 void HtmlReportGenerator::generate(const ReportData& data, std::ostream& out) const {
+    std::optional<RtlContext> rtl;
+    if (rtlContext_)
+        rtl.emplace(data.sourceManager);
     // Stream both payloads once. Template markers inside design names are
     // data. Both JSON writers escape '<' in strings inside script elements.
     std::string_view html(HTML_TEMPLATE);
@@ -201,7 +239,10 @@ void HtmlReportGenerator::generate(const ReportData& data, std::ostream& out) co
             break;
         html.remove_prefix(pos);
         if (html.starts_with("{{NETWORK_DATA}}")) {
-            writeNetwork(out, data);
+            writeNetwork(out, data, rtl ? &*rtl : nullptr);
+        } else if (html.starts_with("{{RTL_CONTEXT}}")) {
+            if (rtl)
+                rtl->writeScript(out);
         } else if (html.starts_with("{{JSON_DATA}}")) {
             JsonReportGenerator{}.generate(data, out);
         } else if (html.starts_with("{{INITIAL_VIEW}}")) {

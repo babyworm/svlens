@@ -29,6 +29,7 @@ struct CdcCliOptions {
     bool strict = false;
     bool groupBySource = false;
     bool gui = false;
+    bool rtlContext = false;
     bool quiet = false;
     bool verbose = false;
     bool ignoreGated = false;

@@ -1,0 +1,87 @@
+// Excerpts come from the analysis snapshot. Never resolve a reported path
+// against the browser's filesystem or load a newer version of the design.
+function reference(parent, label, loc, side = 'source') {
+  if (!loc?.file) return;
+  const text = [label,fmtSite(loc)].filter(Boolean).join('  ');
+  if (!rtl || !loc.line) return add(parent,'p',text,'nx-muted');
+  const link = button(parent,text,()=>{
+    (current().sites ||= {})[side] = fmtSite(loc);
+    $('rtl-tab').click();
+  });
+  link.dataset.site = loc.line;
+  link.title = 'Inspect RTL at ' + fmtSite(loc);
+}
+
+function rtlTab(state, tab, box) {
+  if (!rtl) return;
+  const f = findings[state.index];
+  const a = state.node || state.edge?.a || endpoints[state.index]?.a;
+  const b = state.edge?.b || endpoints[state.index]?.b;
+  const groups = [];
+  function group(n, side, label) {
+    const sites = [];
+    function include(kind, loc) {
+      if (loc?.file && loc.line && !sites.some(s=>fmtSite(s.loc)===fmtSite(loc)))
+        sites.push({kind,loc});
+    }
+    const endpoint = f && site(f,side);
+    if (!cdc) {
+      include('Binding',endpoint);
+      include('Binding',n?.binding);
+      include('Instance',n?.instance_site);
+    }
+    if (cdc) include('Declaration',endpoint);
+    include('Declaration',n);
+    for (const loc of f?.[side + '_writes'] || []) include('Possible write',loc);
+    if (!cdc && f && side==='source') {
+      include('Reported at',f);
+      for (const driver of f.driver_sites || []) include(driver.port || 'Driver',driver);
+    }
+    if (sites.length) groups.push({n,side,label,sites});
+  }
+  group(a,'source',b?'Source':'Signal');
+  group(b,'dest','Destination');
+  if (!groups.length) return;
+  const rtlButton = tab('RTL',()=>{
+    const panels = add(box,'div',null,'nx-rtl');
+    for (const {n,side,label,sites} of groups) {
+      const panel = add(panels,'div',null,'nx-code');
+      const heading = add(panel,'div',null,'nx-line');
+      badge(heading,label,n ? domainColor(groupKey(n)) : 'var(--muted)');
+      const title = add(heading,'strong',n ? leaf(n.name) : rule(f),'nx-elide');
+      title.title = n?.name || title.textContent;
+      const picker = add(heading,'select');
+      picker.setAttribute('aria-label',label+' RTL location');
+      const path = add(panel,'div',null,'nx-file nx-elide');
+      const code = add(panel,'div',null,'nx-lines');
+      for (const {kind,loc} of sites)
+        option(picker,kind+' · '+[loc.line,loc.column].filter(Boolean).join(':'),fmtSite(loc));
+      if (state.sites?.[side]) picker.value = state.sites[side];
+      function render() {
+        const {loc} = sites[picker.selectedIndex] || sites[0];
+        path.title = path.textContent = fmtSite(loc);
+        code.replaceChildren();
+        const lines = rtl.files.get(loc.file);
+        if (!lines?.has(loc.line)) {
+          add(code,'p',rtl.truncated ? 'Excerpt unavailable in this partial snapshot.' :
+            'No excerpt recorded at this location.','nx-muted');
+          return;
+        }
+        for (let i=loc.line-3; i<=loc.line+3; i++) {
+          if (!lines.has(i)) continue;
+          const row = add(code,'div');
+          if (i===loc.line) row.setAttribute('aria-current','true');
+          add(row,'span',i);
+          add(row,'code',lines.get(i));
+        }
+        code.scrollLeft = 0;
+      }
+      picker.onchange = ()=>{
+        (state.sites ||= {})[side] = picker.value;
+        render();
+      };
+      render();
+    }
+  });
+  rtlButton.id = 'nx-rtl-tab';
+}

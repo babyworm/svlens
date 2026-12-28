@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <ostream>
 
+class RtlContext;
+
 namespace sv_cdccheck {
 
 // cdc_report.json "version"; docs/schema/cdc_report.md lists what each one changed.
@@ -44,7 +46,7 @@ public:
     bool generateMarkdown(const std::filesystem::path& output_path) const;
     bool generateJSON(const std::filesystem::path& output_path) const;
     bool generateHTML(const std::filesystem::path& output_path, const std::string& top_module = "",
-                      bool results_first = false) const;
+                      bool results_first = false, bool rtl_context = false) const;
     /// Unsynchronized crossings are drawn as red "CDC" edges; synchronized and
     /// waived crossings get their own styles (see the legend in the file).
     bool generateDOT(const std::filesystem::path& output_path) const;
@@ -93,7 +95,7 @@ public:
 private:
     const AnalysisResult& result_;
     bool includeSvaIds_ = false;
-    void writeJSON(std::ostream& out) const;
+    void writeJSON(std::ostream& out, RtlContext* rtl = nullptr) const;
 };
 
 } // namespace sv_cdccheck

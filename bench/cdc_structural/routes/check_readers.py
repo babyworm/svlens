@@ -60,7 +60,18 @@ def classify(rtl):
     return "tap" if len(active) > 1 else "copy"
 
 
+def check_fanout():
+    wires, flops, _ = read_pins((HERE / "fanout.sv").read_text())
+    s, = wires["s"]
+    t, = wires["t"]
+    first = wires["f"]
+    assert flops[tuple(first)]["D"] == [s, s, t, s, s]
+    readers = flops[tuple(wires["q"])]["D"]
+    assert [readers.count(bit) for bit in first] == [1, 1, 2, 1, 1]
+
+
 if __name__ == "__main__":
+    check_fanout()
     total = 0
     for label, text, expected in readers():
         found = classify(text)

@@ -86,3 +86,9 @@ single launch to score. These are correlated variants of one template.
 | mixed | The launched lane only feeds a mux with a competing input. No second stage. |
 | tap | One D always copies the launched lane. At least one other D also uses the lane. |
 | copy | Only one D reads the launched lane, unconditionally. Other lanes may be mixed. |
+
+[fanout.sv](fanout.sv) separates two sources in a five-bit first stage.
+Only lane 2, driven by `t`, feeds multiple second-stage positions. The
+four copies of `s` instead use four independent chains. The oracle checks
+reader counts of 1, 1, 2, 1 and 1. The regression also checks equivalent
+whole-word and sliced assignments to the same receiving D pin.

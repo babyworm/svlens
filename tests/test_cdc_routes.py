@@ -56,6 +56,32 @@ class RouteEvidence(unittest.TestCase):
                     self.assertTrue(any("feedback" in r["rationale"] for r in setup))
                 self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
 
+    def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
+        for readers in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):
+            rtl = (CASES / "fanout.sv").read_text().replace("{f[4:2],f[2:0]}", readers)
+            with self.subTest(readers=readers):
+                rows, _ = self.run_case(rtl, "--extended-checks")
+                actual = {r["source"]: (r["rule"], r["category"]) for r in rows if r["dest"] == "top.f"}
+                self.assertEqual(actual, {"top.s": ("Ac_cdc03", "CAUTION"), "top.t": ("Ac_cdc05", "VIOLATION")})
+                self.assertIn("chains=4", next(r["rationale"] for r in rows if r["source"] == "top.s"))
+        for i in range(4):
+            first = "{" + ",".join("s" if j == i else "x" for j in reversed(range(4))) + "}"
+            rtl = f"""
+                module top(input logic a,b,en,d,x,output logic [3:0] q);
+                    logic s;
+                    logic [3:0] f;
+                    always_ff @(posedge a) s <= d;
+                    always_ff @(posedge b) begin
+                        f <= {first};
+                        if (en) q <= f; else q <= {{f[3:1], f[0]}};
+                    end
+                endmodule
+            """
+            with self.subTest(lane=i):
+                rows, _ = self.run_case(rtl, "--extended-checks")
+                row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
+                self.assertEqual((row["category"], row["sync_type"]), ("INFO", "two_ff"))
+
     def test_mixed_readers_cannot_claim_a_second_stage(self):
         for name, rtl, role in readers():
             if role != "mixed":

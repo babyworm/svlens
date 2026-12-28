@@ -2842,6 +2842,47 @@ void SyncVerifier::applyHoldCheck(CrossingReport& row, HoldCheck check) {
     row.hold_check = std::move(check);
 }
 
+namespace {
+struct StageRead {
+    const FFNode* dest; // null when the destination position is unknown
+    int offset, lo, hi;
+
+    static StageRead of(const FFNode* dest, const BitRoute& route) {
+        return {route.positional ? dest : nullptr, route.dst_lo - route.src_lo, route.src_lo, route.src_hi};
+    }
+    auto operator<=>(const StageRead&) const = default;
+};
+
+bool repeatedRead(const FFEdge* incoming, std::vector<StageRead>& uses) {
+    if (uses.size() < 2)
+        return false;
+    // An if/else can spell the same wiring as a word and as slices.
+    // Merge equal physical readers before looking for shared input bits.
+    std::ranges::sort(uses);
+    size_t count = 0;
+    for (const auto& use : uses) {
+        if (use.dest && count) {
+            auto& prev = uses[count - 1];
+            if (use.dest == prev.dest && use.offset == prev.offset && use.lo <= prev.hi) {
+                prev.hi = std::max(prev.hi, use.hi);
+                continue;
+            }
+        }
+        uses[count++] = use;
+    }
+    uses.resize(count);
+    std::ranges::sort(uses, {}, &StageRead::lo);
+    int end = 0;
+    for (const auto& use : uses) {
+        // A shared middle bit may belong to a different launch.
+        if (use.lo < end && usesCapturedBit(incoming, {use.lo, std::min(end, use.hi), 0, 0, false, false}))
+            return true;
+        end = std::max(end, use.hi);
+    }
+    return false;
+}
+} // namespace
+
 std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSync() {
     std::vector<std::pair<size_t, const FFNode*>> out;
     for (auto& crossing : crossings_) {
@@ -2861,14 +2902,14 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
         const auto* incoming = findEdge(crossing.source_signal, crossing.dest_signal);
         // Distinct lanes may have separate second flops. Conversely, two
         // bits of the same second register can sample one first-stage bit.
-        std::vector<std::pair<int, int>> uses;
+        std::vector<StageRead> uses;
         bool consumed = false;           // by anything but a second flop
         const FFNode* unclear = nullptr; // a second flop that may take in one bit twice
         const auto* inverter = invertingStage(incoming);
         for (const auto& own : first_sync->own_routes) {
             if (!usesCapturedBit(incoming, own) || (own.positional && own.src_lo == own.dst_lo))
                 continue; // another bit, or one that holds its value
-            uses.emplace_back(own.src_lo, own.src_hi);
+            uses.push_back(StageRead::of(first_sync, own));
             // The second stage can occupy a different bit of the first register.
             consumed |= !own.positional || sharesDestBits(*first_sync, *first_sync, own);
         }
@@ -2877,7 +2918,7 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                 if (!edge->dest)
                     continue;
                 if (edge->bit_routes.empty()) {
-                    uses.emplace_back(0, first_sync->width);
+                    uses.push_back({nullptr, 0, 0, first_sync->width});
                     continue;
                 }
                 const bool copies =
@@ -2891,7 +2932,7 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                 for (const auto& route : edge->bit_routes) {
                     if (!usesCapturedBit(incoming, route))
                         continue;
-                    uses.emplace_back(route.src_lo, route.src_hi);
+                    uses.push_back(StageRead::of(edge->dest, route));
                     consumed |= route.control || !copies || (route.broadcast && route.dst_hi - route.dst_lo > 1);
                     vague |= !route.positional && route.dst_hi - route.dst_lo > 1;
                 }
@@ -2905,13 +2946,10 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                 }
             }
         }
-        std::sort(uses.begin(), uses.end());
-        const bool fanout = consumed ||
-                            std::adjacent_find(uses.begin(), uses.end(),
-                                               [](auto a, auto b) { return b.first < a.second; }) != uses.end() ||
-                            std::ranges::any_of(first_sync->other_reads, [&](auto bits) {
-                                return usesCapturedBit(incoming, {bits.first, bits.second, 0, 0, true, false});
-                            });
+        const bool fanout =
+            consumed || repeatedRead(incoming, uses) || std::ranges::any_of(first_sync->other_reads, [&](auto bits) {
+                return usesCapturedBit(incoming, {bits.first, bits.second, 0, 0, true, false});
+            });
 
         // A packed shift exposes its final stage in the same register.
         // Only a tap overlapping the incoming lane exposes the first stage.

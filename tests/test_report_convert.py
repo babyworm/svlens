@@ -243,6 +243,35 @@ class AgentReviewTests(unittest.TestCase):
         self.assertEqual(result["match_status"], "not_observed")
         self.assertEqual(result["active"], 1)
 
+    def test_connectivity_binding_locations_keep_the_declaration_and_related_paths(self):
+        bindings = {"source_binding": {"file": "top.sv", "line": 10, "column": 11},
+                    "dest_binding": {"file": "top.sv", "line": 14, "column": 13}}
+        more = [{"source": "top.q", "dest": "top.v.data"}]
+        self.write([], [dict(self.issue, **bindings, related_paths=more)])
+        item, = self.run_agent("--finding", "conn:0")["findings"]
+        self.assertEqual(item["locations"], {"issue": {"file": "top.sv", "line": 4}, **bindings})
+        self.assertEqual(item["evidence"]["related_paths"], more)
+        self.assertIn("related_paths", item["review"])
+        for role, location in bindings.items():
+            self.assertEqual(item["evidence"][role], location)
+            self.write([], [dict(self.issue, **{role: location})])
+            same, = self.run_agent("--match", item["key"])["findings"]
+            self.assertEqual(set(same["locations"]), {"issue", role})
+
+    def test_multiple_drivers_guidance_covers_local_wires_and_assignment_sites(self):
+        wire = {"severity": "ERROR", "type": "MULTIPLE_DRIVERS", "port": "top.n",
+                "driver_overlap": [{"low": 2, "high": 3}]}
+        sites = [{"file": "top.sv", "line": 16}, {"file": "top.sv", "line": 17, "port": "top.u.y"}]
+        for row in (wire, dict(wire, driver_sites=sites)):
+            self.write([], [row])
+            item, = self.run_agent("--finding", "conn:0")["findings"]
+            self.assertEqual(item["evidence"], row)
+            self.assertNotIn("named port", item["review"])
+            self.assertIn("assignment", item["review"])
+            self.assertIn("output", item["review"])
+            self.assertIn("driver_overlap", item["review"])
+            self.assertEqual("driver_sites" in item["review"], "driver_sites" in row)
+
     def test_missing_yaml_expectations_with_different_targets_are_distinct(self):
         issue = {"severity": "ERROR", "type": "EXPECT_MISSING", "port": "expect.top.q"}
         self.write([], [dict(issue, detail="Expected connection not found: top.q -> " + port)

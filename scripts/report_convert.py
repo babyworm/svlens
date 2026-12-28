@@ -532,8 +532,18 @@ def _liveness_advice(progress: dict) -> str:
 def _review_advice(kind: str, row: dict) -> str:
     if kind == "conn":
         if row["type"] == "WIDTH_MISMATCH":
-            return ("Check the intended bits and signedness at the instance binding. "
-                    "Test the selected slice or extension with distinct high and low bits.")
+            advice = ("Check the intended bits and signedness at the instance binding. "
+                      "Test the selected slice or extension with distinct high and low bits.")
+            if row.get("related_paths"):
+                advice += " Recheck every consumer in related_paths after editing shared wiring."
+            return advice
+        if row["type"] == "MULTIPLE_DRIVERS":
+            advice = "Inspect the assignments and instance outputs driving this net."
+            if row.get("driver_sites"):
+                advice += " Check each location in driver_sites."
+            if row.get("driver_overlap"):
+                advice += " Compare the driver_overlap bit offsets with the intended ownership of each slice."
+            return advice
         if row["type"] in ("EXPECT_MISSING", "EXPECT_FORBIDDEN"):
             return "Check both endpoint bindings and verify the intended bit dependencies against the interface spec."
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
@@ -601,9 +611,16 @@ def _review_evidence(row: dict, limit: int) -> dict:
 def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
     kind, index, finding, key, row = item
     locations = {}
-    for role in (("source", "dest") if kind == "cdc" else ("issue",)):
-        prefix = "" if role == "issue" else role + "_"
-        location = _physical_location({k: row.get(prefix + k) for k in ("file", "line", "column")}, paths)
+    if kind == "cdc":
+        sites = {role: {k: row.get(role + "_" + k) for k in ("file", "line", "column")}
+                 for role in ("source", "dest")}
+    else:
+        sites = {"issue": row}
+        for role in ("source_binding", "dest_binding"):
+            if isinstance(row.get(role), dict):
+                sites[role] = row[role]
+    for role, site in sites.items():
+        location = _physical_location(site, paths)
         if location:
             region = location["region"]
             locations[role] = {"file": location["artifactLocation"]["uri"], "line": region["startLine"]}

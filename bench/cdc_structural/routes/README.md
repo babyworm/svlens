@@ -97,3 +97,22 @@ Only lane 2, driven by `t`, feeds multiple second-stage positions. The
 four copies of `s` instead use four independent chains. The oracle checks
 reader counts of 1, 1, 2, 1 and 1. The regression also checks equivalent
 whole-word and sliced assignments to the same receiving D pin.
+
+## Projection under a route limit
+
+Run `python3 check_project.py` with Yosys on PATH. The oracle works from
+D and Q pins, with no dependency on an svlens report.
+
+[project.sv](project.sv) exercises an 8,192-bit repeat and two operand
+orders. [project.csv](project.csv) gives a set of sources for each D bit
+from the least significant end. Digits identify the two word lanes and
+`t` identifies the tag. OR is monotonic here, so every reachable data pin
+can change the result with the other inputs low. A reduction can have
+thousands of equivalent paths to a single D input.
+
+[tag.csv](tag.csv) supplies eight placements and reads for [tag.sv](tag.sv).
+Only the tag changes clock. Only a copy of the tag is a second stage of
+that crossing. [distinct.sv](distinct.sv) raises the pressure to 4,097
+distinct source FFs. The two controls read opposite ends of the first
+register. The launch reaches offset 0. The structural path limit still
+applies even when an independent next-state check identifies the lane.

@@ -11,6 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
+from check_project import captures, expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
@@ -55,6 +56,28 @@ class RouteEvidence(unittest.TestCase):
                     self.assertTrue(any("4096" in r["rationale"] for r in setup))
                     self.assertTrue(any("feedback" in r["rationale"] for r in setup))
                 self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
+
+    def test_projection_charges_only_distinct_surviving_dependencies(self):
+        rtl = (CASES / "project.sv").read_text()
+        expected = {("top.tag_q" if bit == "t" else "top.word_q", "top." + name)
+                    for name, bits in projection_labels() for bit in set().union(*bits)}
+        for flags in ((), ("--extended-checks",)):
+            with self.subTest(flags=flags):
+                rows, net = self.run_case(rtl, *flags)
+                self.assertEqual({(r["source"], r["dest"]) for r in rows if r["category"] == "VIOLATION"}, expected)
+                nodes = net["nodes"]
+                traced = {(nodes[a]["name"], nodes[b]["name"])
+                          for a, b, flags_, *route in net["edges"] if route and not flags_ & 64}
+                self.assertEqual(traced, expected)
+                self.assertFalse([r for r in rows if r["rule"] == "Setup_trace"])
+
+    def test_projection_does_not_credit_an_unrelated_second_stage(self):
+        for rtl, label, lane in captures():
+            with self.subTest(label=label, lane=lane):
+                rows, _ = self.run_case(rtl)
+                crossing, = [r for r in rows if r["source"] == "top.tag_q"]
+                expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
+                self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
 
     def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
         for expr in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):

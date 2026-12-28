@@ -807,16 +807,16 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text("feedback")
 
     def test_missing_route_keeps_the_limit_and_source_in_the_inspector(self):
-        rtl = (BENCH.parent / "cdc_structural/routes/limits.sv").read_text()
+        rtl = (BENCH.parent / "cdc_structural/routes/distinct.sv").read_text()
         report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
-        alert, = [r for r in report["crossings"] if r["source"] == "top.tag_q" and r["dest"] == "top.wide_q"]
+        alert, = [r for r in report["crossings"] if r["source"] == "top.tag_q" and r["dest"] == "top.first_q"]
         self.finding(alert["id"], alert["id"])
         path = self.page.locator("#nx-path")
         expect(path).to_contain_text("no ordered path")
         expect(path).to_contain_text("4,096")
         expect(self.inspector).to_contain_text("4,096")
         self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
-        expect(self.inspector.locator('[aria-current=true]').filter(has_text="spread, tag_q")).to_have_count(1)
+        expect(self.inspector.locator('[aria-current=true]').filter(has_text="words, tag_q")).to_have_count(1)
 
     def test_path_points_to_the_condition_that_reads_the_control(self):
         self.open_path("guard", "--rtl-context")

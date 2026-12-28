@@ -2161,6 +2161,8 @@ struct Feed {
     std::vector<FFNode*> flops;
     bool logic = false;
     bool ambiguous_driver = false;
+    bool truncated = false;
+    size_t compacted = 0;
 
     // Only completed entries in the bit-tracing memo can lend their
     // storage. They are immutable and live until the walk finishes.
@@ -2169,51 +2171,70 @@ struct Feed {
     const std::vector<Origin>& routes() const { return shared ? *shared : origins; }
 };
 
-// Merge duplicate dependencies once per net. A linear search per path
-// makes every large mux tree quadratic, even through transparent aliases.
+auto originKey(const Origin& o) {
+    return std::tie(o.ff, o.port, o.source.lo, o.source.hi, o.output.lo, o.output.hi, o.control, o.positional,
+                    o.inactive, o.broadcast);
+}
+
+bool originBefore(const Origin& a, const Origin& b) {
+    if (a.ff != b.ff)
+        return std::less{}(a.ff, b.ff);
+    return originKey(a) < originKey(b);
+}
+
+void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
+    prior.repeated = true;
+    prior.logic |= origin.logic;
+    if (prior.path == LogicPaths::missing) {
+        prior.path = origin.path;
+        prior.fork = origin.fork;
+    } else if (evidence && !prior.fork && !origin.inactive && origin.ff) {
+        prior.fork = prior.path == origin.path ? origin.fork : evidence->fork(prior.path, origin.path);
+    }
+    // Equal routes can reach both a guard and an index. Preserve
+    // mux evidence and choose a stable witness across sort orders.
+    auto rank = [](std::string_view op) { return std::tuple{op != "if" && op != "?:", op.empty(), op}; };
+    if (origin.operation != prior.operation && rank(origin.operation) < rank(prior.operation))
+        prior.operation = origin.operation;
+}
+
+// Compact at net boundaries and under pressure. A projected read may have
+// thousands of identical dependencies even when its input lanes are distinct.
 void coalesce(Feed& feed, LogicPaths* evidence) {
     feed.undriven = merged(std::move(feed.undriven));
     auto& paths = feed.origins;
-    if (paths.size() < 2)
+    if (paths.size() < 2 || paths.size() == feed.compacted)
         return;
-    struct Key {
-        FFNode* ff;
-        const slang::ast::ValueSymbol* port;
-        int64_t srcLo, srcHi, dstLo, dstHi;
-        bool control, positional, inactive, broadcast;
-        auto operator<=>(const Key&) const = default;
-    };
-    auto key = [](const Origin& o) {
-        return Key{o.ff,        o.port,    o.source.lo,  o.source.hi, o.output.lo,
-                   o.output.hi, o.control, o.positional, o.inactive,  o.broadcast};
-    };
-    std::stable_sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) {
-        // Most comparisons in large muxes involve different source flops.
-        if (l.ff != r.ff)
-            return std::less{}(l.ff, r.ff);
-        return key(l) < key(r);
-    });
+    std::stable_sort(paths.begin(), paths.end(), originBefore);
     size_t count = 0;
     for (const auto& origin : paths) {
-        if (count && key(paths[count - 1]) == key(origin)) {
-            auto& prior = paths[count - 1];
-            prior.repeated = true;
-            prior.logic |= origin.logic;
-            if (prior.path == LogicPaths::missing) {
-                prior.path = origin.path;
-                prior.fork = origin.fork;
-            } else if (evidence && !prior.fork && !origin.inactive && origin.ff) {
-                prior.fork = prior.path == origin.path ? origin.fork : evidence->fork(prior.path, origin.path);
-            }
-            // Equal routes can reach both a guard and an index. Preserve
-            // mux evidence and choose a stable witness across sort orders.
-            auto rank = [](std::string_view op) { return std::tuple{op != "if" && op != "?:", op.empty(), op}; };
-            if (origin.operation != prior.operation && rank(origin.operation) < rank(prior.operation))
-                prior.operation = origin.operation;
-        } else
+        if (count && originKey(paths[count - 1]) == originKey(origin))
+            mergeOrigin(paths[count - 1], origin, evidence);
+        else
             paths[count++] = origin;
     }
+    feed.compacted = count;
     paths.resize(count);
+}
+
+// On a genuine overflow, keep witnesses from different launch points.
+// Repeating one source thousands of times must not evict an unrelated FF.
+bool keepExamples(Feed& feed) {
+    auto& paths = feed.origins;
+    auto same = [](const Origin& a, const Origin& b) { return a.ff == b.ff && a.port == b.port; };
+    size_t kept = 0;
+    for (size_t i = 0; i < paths.size();) {
+        size_t last = i;
+        while (last + 1 < paths.size() && same(paths[i], paths[last + 1]))
+            ++last;
+        paths[kept++] = paths[i];
+        if (i != last)
+            paths[kept++] = paths[last];
+        i = last + 1;
+    }
+    paths.resize(kept);
+    feed.compacted = kept;
+    return kept < TraceGap::maxOrigins;
 }
 
 // An inversion preserves lane identity in the bit model. Keep its display
@@ -2235,12 +2256,8 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         if (const auto part = intersect(bits, input); !part.empty() && !via.control && !via.inactive)
             into.undriven.push_back(via.positional ? shifted(part, via.output.lo - input.lo) : via.output);
     const auto& routes = from.routes();
-    // A pathological expression can produce a Cartesian product of slices.
-    // Bound only supplemental bit evidence, never the regular FF graph.
-    if (into.origins.size() + routes.size() > TraceGap::maxOrigins) {
-        into.incomplete.merge({TraceGap::origins, site});
+    if (into.truncated)
         return;
-    }
     const auto suffix = paths ? paths->join(from.suffix, hop) : 0;
     // A sole, unmodified input can reuse even a large mux cone.
     // Partial overlaps and shifts still need per-origin projection.
@@ -2278,6 +2295,25 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
             origin.operation = via.operation;
         if (paths && origin.ff && !origin.inactive)
             origin.path = paths->join(origin.path, suffix);
+        // Charge the budget after clipping and projection. Keep the compacted
+        // prefix searchable so a nearly full net tolerates repeated reads.
+        if (into.origins.size() >= TraceGap::maxOrigins && into.compacted != into.origins.size())
+            coalesce(into, paths);
+        if (into.compacted) {
+            auto end = into.origins.begin() + into.compacted;
+            auto it = std::lower_bound(into.origins.begin(), end, origin, originBefore);
+            if (it != end && originKey(*it) == originKey(origin)) {
+                mergeOrigin(*it, origin, paths);
+                continue;
+            }
+        }
+        if (into.origins.size() >= TraceGap::maxOrigins) {
+            into.incomplete.merge({TraceGap::origins, site});
+            if (!keepExamples(into)) {
+                into.truncated = true;
+                return;
+            }
+        }
         into.origins.push_back(origin);
     }
 }

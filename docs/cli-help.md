@@ -919,7 +919,10 @@ alongside `return_ready: ready` to enable [source handshake checks](schema/cdc_r
 `Data_ready` checks that an occupied slot cannot advertise space.
 `Data_accept` checks acceptance against ready AND offer. Use the
 [example contract](../bench/agent_review/source.yaml) only when the
-interface requires both properties.
+interface requires both properties. For a violated `Data_accept` check,
+the [failure modes](schema/cdc_report.md#acceptance-failure-modes)
+show which errors can occur first and which require a prior acceptance
+error. A search limit can leave this ordering unknown.
 
 ### Data-hold search limits
 

@@ -1131,6 +1131,27 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                     out << ", no take";
                 out << ".\n";
             }
+            for (const auto& [name, mode] : d->failure_modes) {
+                if (name == d->failure)
+                    continue;
+                out << "- " << mdEscape(name);
+                if (mode.status == "proven") {
+                    out << " is unreachable.";
+                } else if (mode.status == "unproven") {
+                    out << " is unproven.";
+                } else {
+                    out << " occurs at step " << mode.trace.size() << " in its own trace.";
+                    if (!mode.can_be_first)
+                        out << " Whether it can occur first is unknown.";
+                    else if (*mode.can_be_first)
+                        out << " It can be the first acceptance error.";
+                    else
+                        out << " It requires an earlier acceptance error.";
+                }
+                if (!mode.reason.empty())
+                    out << " " << mdEscape(mode.reason);
+                out << "\n";
+            }
         }
         if (c.hold_check) {
             out << "- Data-hold: " << holdStatusToString(c.hold_check->status) << ". " << mdEscape(c.hold_check->reason)
@@ -1917,6 +1938,26 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 }
             };
             writeOutcome(*d);
+            if (!d->failure_modes.empty()) {
+                out << ", \"failure_modes\": {";
+                bool comma = false;
+                for (const auto& [name, mode] : d->failure_modes) {
+                    out << (comma ? ", " : "") << quote(name) << ": {\"status\": " << quote(mode.status);
+                    comma = true;
+                    if (mode.can_be_first)
+                        out << ", \"can_be_first\": " << (*mode.can_be_first ? "true" : "false");
+                    if (name == d->failure) {
+                        out << ", \"primary_trace\": true";
+                    } else if (!mode.trace.empty()) {
+                        out << ", ";
+                        writeTrace(mode.trace);
+                    }
+                    if (!mode.reason.empty())
+                        out << ", \"reason\": " << quote(mode.reason);
+                    out << "}";
+                }
+                out << "}";
+            }
             if (const auto& live = d->liveness) {
                 out << ", \"liveness\": {\"status\": " << quote(live->status)
                     << ", \"reason\": " << quote(live->reason);

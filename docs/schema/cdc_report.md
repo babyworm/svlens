@@ -1922,6 +1922,33 @@ edges only. Neither source check requires clock fairness. Check eventual
 consumption and the return to ready separately. See the [independent
 labels and shortest trace lengths](../../bench/agent_review/progress/SOURCE_HANDSHAKE.md).
 
+##### Acceptance failure modes
+
+For a violated `Data_accept` check, `accept_check.failure_modes` contains
+`missed_accept`, `accept_without_offer` and `accept_without_ready`. These
+entries share one finding. The original `failure` and `trace` still give
+a shortest counterexample across all three modes. Older reports may omit
+`failure_modes`.
+
+Each entry has its own `status`. A `proven` entry rules out that mode
+under the supplied model. An `unproven` entry gives a `reason` for the
+incomplete search. A `violated` entry gives a `trace` or, for the primary
+failure, `primary_trace: true` to reuse the enclosing trace.
+
+* `can_be_first: true` means the witness has no earlier `Data_accept`
+  mismatch. The checker uses the shortest such witness even when a
+  shorter path through a different error exists.
+* `can_be_first: false` means every path to this failure requires an
+  earlier acceptance error. The trace shows a shortest path including
+  the earlier error.
+* If the search finds a witness but reaches a limit while checking
+  whether the failure can occur first, the entry stays `violated`.
+  It retains the witness, omits `can_be_first` and gives a `reason`.
+
+Only `Data_accept` errors count toward this ordering. Other rules such
+as `Data_ready` may fail earlier. See the [examples and independent
+state search](../../bench/agent_review/progress/ACCEPTANCE_MODES.md).
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

@@ -631,7 +631,13 @@ struct DeliveryOutcome {
 
 struct DeliveryCheck : DeliveryOutcome {
     enum class Property { Delivery, Progress, Return, Ready, Accept };
+    struct FailureMode {
+        std::string status = "unproven", reason;
+        std::optional<bool> can_be_first;
+        std::vector<Step> trace; // the primary mode uses the enclosing trace
+    };
     Property property = Property::Delivery;
+    std::map<std::string, FailureMode> failure_modes;
     using Liveness = DeliveryOutcome;
     std::optional<Liveness> liveness;
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;

@@ -337,12 +337,14 @@ class DeliverySearch {
         return bdd_.both(take_, bdd_.both(pending_, different ^ 1));
     }
 
-    // With a guard, collect the complete backward closure along matching
-    // steps. Otherwise stop at the first path from reset, or return no path.
-    Functions reach(Fn event, Fn guard = None) {
+    enum class Goal { FromReset, Closure };
+
+    // A guard constrains the prefix, never the final event. Liveness
+    // requires the entire closure even if reset has already been reached.
+    Functions reach(Fn event, Fn guard = None, Goal goal = Goal::FromReset) {
         Functions rings{bdd_.exists(event, inputsToDrop_)};
         const Fn valid = guard == None ? bdd_.either(sourceTurn_, destTurn_) : guard;
-        while (guard != None || bdd_.both(start_, rings.back()) == False) {
+        while (goal == Goal::Closure || bdd_.both(start_, rings.back()) == False) {
             if (rings.back() == False)
                 break;
             if (rings.size() >= depth_)
@@ -353,7 +355,7 @@ class DeliverySearch {
                 break;
             rings.push_back(before);
         }
-        if (guard == None && bdd_.both(start_, rings.back()) == False)
+        if (goal == Goal::FromReset && bdd_.both(start_, rings.back()) == False)
             return {};
         return rings;
     }
@@ -484,6 +486,58 @@ class DeliverySearch {
         return result;
     }
 
+    std::vector<DeliveryCheck::Step> acceptanceTrace(Fn event, Fn guard) {
+        const auto rings = reach(event, guard);
+        if (rings.empty())
+            return {};
+        Functions state;
+        std::vector<DeliveryCheck::Step> trace;
+        follow(state, trace, rings, event, guard);
+        return trace;
+    }
+
+    void acceptanceModes() {
+        // Keep the shortest witness for the whole rule. A failure on a
+        // different input or a later edge must not change that verdict.
+        for (const std::string name : {"missed_accept", "accept_without_offer", "accept_without_ready"}) {
+            auto& mode = report_.failure_modes[name];
+            if (name == report_.failure) {
+                mode.status = "violated";
+                mode.can_be_first = true;
+                continue;
+            }
+            try {
+                const Fn valid = bdd_.either(sourceTurn_, destTurn_);
+                const Fn event = name == "missed_accept"          ? bdd_.both(bad_, accept_ ^ 1)
+                                 : name == "accept_without_offer" ? bdd_.both(accept_, offer_ ^ 1)
+                                                                  : bdd_.both(bdd_.both(accept_, offer_), ready_ ^ 1);
+                mode.trace = acceptanceTrace(event, valid);
+                if (mode.trace.empty()) {
+                    mode.status = "proven";
+                    continue;
+                }
+                mode.status = "violated";
+                const auto mismatch = [](const DeliveryCheck::Step& step) {
+                    return step.accept != (step.offer && step.ready);
+                };
+                if (std::none_of(mode.trace.begin(), mode.trace.end() - 1, mismatch)) {
+                    mode.can_be_first = true;
+                    continue;
+                }
+                // The shortest path may use an earlier bad handshake as a
+                // shortcut. Prefer a longer independent reproduction.
+                auto clean = acceptanceTrace(event, bdd_.both(valid, bad_ ^ 1));
+                mode.can_be_first = !clean.empty();
+                if (!clean.empty())
+                    mode.trace = std::move(clean);
+            } catch (const GiveUp& e) {
+                // An unrestricted witness still proves reachability even
+                // when the search for an error-free prefix hits its limit.
+                mode.reason = e.reason;
+            }
+        }
+    }
+
     void witness(const Functions& rings) {
         Functions state;
         std::vector<DeliveryCheck::Step> trace;
@@ -543,7 +597,7 @@ public:
         };
         // Only complement a converged set. Every pending state outside it
         // has no possible continuation to the required handshake event.
-        const auto toCompletion = reach(completion, waiting_);
+        const auto toCompletion = reach(completion, waiting_, Goal::Closure);
         const Fn blocked = enter(bdd_.both(pending_, toCompletion.back() ^ 1));
         if (const auto prefix = reach(blocked); !prefix.empty()) {
             DeliveryCheck::Liveness result{
@@ -567,9 +621,9 @@ public:
                 return bdd_.both(bdd_.both(waiting_, turn), bdd_.compose(target, next_));
             };
             const Fn dest = edge(destTurn_, fair);
-            const auto toDest = reach(dest, waiting_);
+            const auto toDest = reach(dest, waiting_, Goal::Closure);
             const Fn source = edge(sourceTurn_, toDest.back());
-            const auto toSource = reach(source, waiting_);
+            const auto toSource = reach(source, waiting_, Goal::Closure);
             if (fair != toSource.back()) {
                 fair = toSource.back();
                 continue;
@@ -617,6 +671,8 @@ public:
         auto failure = reach(bad_);
         if (!failure.empty()) {
             witness(failure);
+            if (report_.property == Property::Accept)
+                acceptanceModes();
         } else if (sourceCheck()) {
             const bool ready = report_.property == Property::Ready;
             if (reach(traffic).empty()) {

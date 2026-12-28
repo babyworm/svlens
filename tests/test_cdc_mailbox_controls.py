@@ -10,6 +10,7 @@ from pathlib import Path
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH / "progress"))
+import acceptance_modes
 from liveness import design as repaired
 from return_ready import design as return_design
 from source_handshake import design as source_design
@@ -139,6 +140,75 @@ class MailboxControls(unittest.TestCase):
         self.assertNotIn("failure", accept)
         self.assertEqual(accept["trace"], [])
 
+    def test_accept_modes_distinguish_first_and_dependent_faults(self):
+        for mask, independent in ((52, False), (84, True)):
+            with self.subTest(mask=mask):
+                _, check = self.source_checks(source_design(f"birch_source_mask{mask:03d}"))
+                modes = check["failure_modes"]
+                self.assertEqual(set(modes), {"missed_accept", "accept_without_offer", "accept_without_ready"})
+                self.assertTrue(all(m["status"] == "violated" for m in modes.values()))
+                self.assertTrue(modes[check["failure"]]["primary_trace"])
+                self.assertNotIn("trace", modes[check["failure"]])
+                self.assertTrue(modes["missed_accept"]["can_be_first"])
+                self.assertTrue(modes["accept_without_offer"]["can_be_first"])
+                late = modes["accept_without_ready"]
+                self.assertIs(late["can_be_first"], independent)
+                first, last = late["trace"]
+                self.assertTrue(first["accept"] and first["ready"])
+                self.assertIs(first["offer"], independent)
+                self.assertTrue(last["offer"] and last["accept"] and not last["ready"])
+
+    def test_accept_modes_retain_primary_witness_under_a_depth_limit(self):
+        rtl = source_design("birch_source_mask084")
+        _, full = self.source_checks(rtl)
+        _, limited = self.source_checks(rtl, extra=("--data-hold-depth", "1"))
+        self.assertEqual(limited["status"], "violated")
+        self.assertEqual(limited["failure"], full["failure"])
+        self.assertEqual(limited["trace"], full["trace"])
+        modes = limited["failure_modes"]
+        self.assertEqual(modes["accept_without_ready"]["status"], "unproven")
+        self.assertIn("depth", modes["accept_without_ready"]["reason"])
+        self.assertNotIn("trace", modes["accept_without_ready"])
+        self.assertEqual(modes["missed_accept"]["status"], "violated")
+        self.assertEqual(modes["accept_without_offer"]["status"], "violated")
+
+    def test_accept_modes_match_independent_prefix_searches(self):
+        labels = json.loads((BENCH / "progress/acceptance_modes.json").read_text())
+        for case in labels["cases"]:
+            name, model = case["design"], case["clock_model"]
+            with self.subTest(name=name, model=model):
+                _, check = self.source_checks(acceptance_modes.design(name), SOURCE.replace("free", model))
+                lengths = [ref["edges"] for ref in case["modes"].values() if ref["edges"] is not None]
+                if not lengths:
+                    self.assertEqual(check["status"], "proven")
+                    self.assertNotIn("failure_modes", check)
+                    continue
+                self.assertEqual(len(check["trace"]), min(lengths))
+                for failure, ref in case["modes"].items():
+                    mode = check["failure_modes"][failure]
+                    if ref["edges"] is None:
+                        self.assertEqual(mode, {"status": "proven"})
+                        continue
+                    self.assertEqual(mode["status"], "violated")
+                    self.assertIs(mode["can_be_first"], ref["clean_edges"] is not None)
+                    self.assertEqual(mode.get("primary_trace", False), failure == check["failure"])
+                    path = check["trace"] if mode.get("primary_trace") else mode["trace"]
+                    self.assertEqual(len(path), ref["clean_edges"] or ref["edges"])
+                    errors = [acceptance_modes.violation(s["offer"], s["ready"], s["accept"]) for s in path]
+                    self.assertEqual(errors[-1], failure)
+                    self.assertEqual(any(errors[:-1]), not mode["can_be_first"])
+
+    def test_accept_modes_do_not_infer_dependency_from_a_search_limit(self):
+        for model in ("free", "periodic"):
+            with self.subTest(model=model):
+                _, check = self.source_checks(acceptance_modes.design("birch_modes_shortcut"),
+                                              SOURCE.replace("free", model), extra=("--data-hold-depth", "2"))
+                mode = check["failure_modes"]["accept_without_ready"]
+                self.assertEqual(mode["status"], "violated")
+                self.assertNotIn("can_be_first", mode)
+                self.assertIn("depth", mode["reason"])
+                self.assertEqual(len(mode["trace"]), 2)
+
     def test_source_accept_truth_tables(self):
         for mask in range(256):
             rtl = source_design(f"birch_source_mask{mask:03d}")
@@ -157,6 +227,20 @@ class MailboxControls(unittest.TestCase):
                     index = 4 * last["ready"] + 2 * last["offer"] + int(last["sent"][-1])
                     self.assertEqual(last["accept"], bool(mask & (1 << index)))
                     self.assertNotEqual(last["accept"], last["ready"] and last["offer"])
+                    # The lower nibble runs only once the slot is full.
+                    # Entering it without a prior error requires an offered
+                    # word to have been accepted while ready (bits 6 or 7).
+                    modes = accept["failure_modes"]
+                    reachable = {
+                        "missed_accept": mask & 0xc0 != 0xc0,
+                        "accept_without_offer": bool(mask & 0x30 or (mask & 0xf0 and mask & 3)),
+                        "accept_without_ready": bool(mask & 0xf0 and mask & 12),
+                    }
+                    for name, present in reachable.items():
+                        mode = modes[name]
+                        self.assertEqual(mode["status"], "violated" if present else "proven")
+                        if present:
+                            self.assertEqual(mode["can_be_first"], name != "accept_without_ready" or bool(mask & 0xc0))
 
     def test_independent_pdr_labels_and_shortest_traces(self):
         reference = json.loads((BENCH / "progress/cases.json").read_text())

@@ -1,0 +1,80 @@
+# Independent FF path check for Earlgrey
+
+[check_projection.py](check_projection.py) compares the directed FF pairs
+in two svlens CDC HTML reports with a flattened Yosys JSON netlist. It checks
+both removed pairs and retained controls. Investigate a removed pair with
+a Yosys candidate first, since it may indicate a lost dependency.
+
+## Run
+
+Use two reports for the same top, source checkout and configuration. Prepare
+the [Earlgrey file list](../README.md) at OpenTitan revision
+`ed044fc9760bdf9fc075d0015ba1db07fa075355`. The source locations, widths
+and array layouts are specific to that revision. From the repository root,
+generate the netlist once with Yosys and the Slang plugin. Reuse it for
+later comparisons against the same RTL.
+
+```sh
+mkdir -p build/ff-audit
+yosys -m slang -p 'read_slang --top top_earlgrey --single-unit --ignore-assertions -F bench/opentitan/filelists/top_earlgrey.f; flatten; write_json -noscopeinfo build/ff-audit/net.json'
+d=bench/opentitan/mux_projection
+python3 -B "$d/check_projection.py" before/cdc_report.html after/cdc_report.html \
+  build/ff-audit/net.json > build/ff-audit/comparison.json
+python3 -B -m unittest discover -s "$d" -v
+```
+
+The comparison takes three explicit input paths and needs only the standard
+Python library and repository helpers. `--examples N` limits examples per
+group and reason. The tests use small in-memory designs. Keep HTML and
+generated netlists outside the benchmark directory.
+
+## Interpret the JSON
+
+Each directed source and destination name pair counts once. A different
+node order does not change the pairing. `removed_missing` and
+`removed_partial` had no path example in the first report. The latter
+had the partial-trace flag. `removed_traced`, `retained` and `added`
+identify the other changes. The `_cross_domain` counts are subsets
+based on reported domain names, so do not sum them into the totals.
+
+| Outcome | Meaning |
+| --- | --- |
+| `candidate` | At least one sender Q bit is in the conservative fan-in of a receiver D or enable pin. |
+| `absent` | None of the matched Q bits occurs in that fan-in. |
+| `unknown` | A binding or the logic cone could not be checked. Exclude from the comparable count. |
+
+The comparable count is `candidate` plus `absent`. Missing JSON counts
+are zero. `details` separates exact hierarchical matches, matches through
+enclosing generate scopes, and explicit slices. Bindings require matching
+width, RTL file and line, clock connection and edge, and FF pin direction.
+The checker excludes duplicate names or pairs, overlapping Q bindings,
+incompatible endpoints, unsupported logic and storage mapped to memories.
+For example, counting an entire Flash read buffer as the launch for
+`out_o.data` would also include the address and validity bits.
+
+The slice rules use these OpenTitan RTL declarations:
+
+* `hw/ip/flash_ctrl/rtl/flash_phy_pkg.sv` lines 60–80 define the packed
+  fields of `rd_buf_t` and `rd_attr_t`. An overlapping whole-register
+  binding still makes a field ambiguous.
+* `hw/vendor/lowrisc_ibex/rtl/ibex_icache.sv` lines 130–156 define the
+  four packed fill buffers and two error bits per buffer.
+* In the same Ibex directory, `ibex_register_file_ff.sv` lines 45–60
+  start at register 1. `ibex_id_stage.sv` lines 259 and 391–398 use an
+  unpacked two-element array with element 1 at the low end of the netlist.
+
+## Limits
+
+The walk stops at FF outputs. It follows mux controls and selected lanes,
+includes low carry inputs for sums, and conservatively includes all inputs
+for reductions, comparisons and variable shifts. It follows the address
+and enable of an asynchronous memory read. It does not infer a payload
+connection through the stored word or test asynchronous reset pins.
+
+A structural candidate can be blocked by a condition. Yosys can also
+simplify equivalent branches before this check, so an absent path alone
+does not establish a false alarm in RTL. Pairs absent from both reports
+are outside the comparison. This test cannot establish full-chip CDC
+accuracy, data-hold safety or the absence of false negatives. See the
+[small mux cases](../../cdc_structural/routes/mux/README.md) for
+independently checked positive and negative labels.

@@ -2705,6 +2705,25 @@ public:
 
     Feed trace(const InstanceFrame& frame, const SignalBits& signal) { return resolve(frame, signal); }
 
+    // Resolve crowded output muxes in slices. Feed storage stays in the
+    // existing memo and all slices share the walk's expansion budget.
+    void traceOutput(const InstanceFrame& frame, const SignalBits& read, auto&& consume) {
+        auto split = [&](auto&& self, SignalBits slice, int depth) -> void {
+            const auto feed = trace(frame, slice);
+            const auto span = slice.bits.hi - slice.bits.lo;
+            if ((feed.incomplete.issues & TraceGap::origins) && span > 1 && !slice.uncertainSelection() && depth < 6 &&
+                expansions_ < TraceGap::maxExpansions) {
+                auto upper = slice;
+                upper.bits.lo = slice.bits.hi = slice.bits.lo + span / 2;
+                self(self, slice, depth + 1);
+                self(self, upper, depth + 1);
+                return;
+            }
+            consume(slice, feed);
+        };
+        split(split, read, 0);
+    }
+
     // Calls `found` for the register bits behind a signal that trace() can leave out, without where they end up. It
     // enters no signal of `visited`.
     template <typename Found>
@@ -3548,32 +3567,34 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             parts.assign(several->ports.rbegin(), several->ports.rend()); // from the low bits up
         auto show = [&](const SignalBits& read, const Projection& via) {
             auto walk = newWalk();
-            const auto from = walk.trace(frame, read);
-            const auto name = std::string(inst.name) + "." + std::string(symbol->name);
-            for (const auto& origin : from.routes()) {
-                const auto output = shifted(origin.output, via.output.lo - read.bits.lo);
-                if (!origin.ff || origin.inactive || output.hi > std::numeric_limits<int>::max())
-                    continue;
-                if (const auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())}); !src.empty())
-                    routes.push_back(
-                        {origin.ff,
-                         name,
-                         {int(src.lo), int(src.hi), int(output.lo), int(output.hi), origin.control, origin.positional},
-                         std::string(origin.operation)});
-            }
-            if (!from.incomplete)
-                return;
-            // One output is enough to show a register bit that the trace leaves out.
-            std::unordered_multimap<const FFNode*, BitRange> traced;
-            for (const auto& origin : from.routes())
-                if (!origin.inactive)
-                    traced.emplace(origin.ff, origin.source);
-            walk.reach(frame, read, visited, [&](const Origin& origin) {
-                const auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
-                const auto [first, last] = traced.equal_range(origin.ff);
-                if (!src.empty() &&
-                    std::none_of(first, last, [&](const auto& found) { return intersect(found.second, src) == src; }))
-                    routes.push_back({origin.ff, name, {int(src.lo), int(src.hi), 0, 0, false, false}, {}});
+            walk.traceOutput(frame, read, [&](const SignalBits& part, const Feed& from) {
+                const auto name = std::string(inst.name) + "." + std::string(symbol->name);
+                for (const auto& origin : from.routes()) {
+                    const auto output = shifted(origin.output, via.output.lo - read.bits.lo);
+                    if (!origin.ff || origin.inactive || output.hi > std::numeric_limits<int>::max())
+                        continue;
+                    if (const auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())}); !src.empty())
+                        routes.push_back({origin.ff,
+                                          name,
+                                          {int(src.lo), int(src.hi), int(output.lo), int(output.hi), origin.control,
+                                           origin.positional},
+                                          std::string(origin.operation)});
+                }
+                if (!from.incomplete)
+                    return;
+                // One output is enough to show a register bit that the trace leaves out.
+                std::unordered_multimap<const FFNode*, BitRange> traced;
+                for (const auto& origin : from.routes())
+                    if (!origin.inactive)
+                        traced.emplace(origin.ff, origin.source);
+                walk.reach(frame, part, visited, [&](const Origin& origin) {
+                    const auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
+                    const auto [first, last] = traced.equal_range(origin.ff);
+                    if (!src.empty() && std::none_of(first, last, [&](const auto& found) {
+                            return intersect(found.second, src) == src;
+                        }))
+                        routes.push_back({origin.ff, name, {int(src.lo), int(src.hi), 0, 0, false, false}, {}});
+                });
             });
         };
         BitRange bits{0, 0};
@@ -3590,32 +3611,33 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
     for (auto& [symbol, port] : g_extended->ports) {
         std::vector<std::string> aliases;
         if (!port.input) {
-            const auto from = newWalk().trace(frame, {symbol, {}, {0, port.width}});
-            if (from.incomplete)
-                g_extended->incomplete[port.path].merge(from.incomplete);
-            if (!parents.empty() && port.width == 1 && !from.incomplete && !from.ambiguous_driver &&
-                from.routes().size() == 1) {
-                const auto& route = from.routes().front();
-                if (route.ff && route.ff->width == 1 && route.positional && !route.control && !route.repeated &&
-                    !route.inactive && route.operation.empty() && clocks->declaredReset(*route.ff)) {
-                    std::string pin = port.path;
-                    std::unordered_set<std::string> seen;
-                    while (pin != route.ff->hier_path && seen.insert(pin).second) {
-                        const auto link = parents.find(pin);
-                        if (link == parents.end() || link->second.empty() ||
-                            clocks->ambiguous_reset_routes.contains(pin))
-                            break;
-                        pin = link->second;
-                        aliases.push_back(pin);
+            newWalk().traceOutput(frame, {symbol, {}, {0, port.width}}, [&](const SignalBits&, const Feed& from) {
+                if (from.incomplete)
+                    g_extended->incomplete[port.path].merge(from.incomplete);
+                if (!parents.empty() && port.width == 1 && !from.incomplete && !from.ambiguous_driver &&
+                    from.routes().size() == 1) {
+                    const auto& route = from.routes().front();
+                    if (route.ff && route.ff->width == 1 && route.positional && !route.control && !route.repeated &&
+                        !route.inactive && route.operation.empty() && clocks->declaredReset(*route.ff)) {
+                        std::string pin = port.path;
+                        std::unordered_set<std::string> seen;
+                        while (pin != route.ff->hier_path && seen.insert(pin).second) {
+                            const auto link = parents.find(pin);
+                            if (link == parents.end() || link->second.empty() ||
+                                clocks->ambiguous_reset_routes.contains(pin))
+                                break;
+                            pin = link->second;
+                            aliases.push_back(pin);
+                        }
+                        if (pin != route.ff->hier_path)
+                            aliases.clear();
+                        std::ranges::reverse(aliases);
                     }
-                    if (pin != route.ff->hier_path)
-                        aliases.clear();
-                    std::ranges::reverse(aliases);
                 }
-            }
-            for (const auto& origin : from.routes())
-                if (origin.ff && !origin.inactive)
-                    port.uses.push_back({origin.output, origin.ff});
+                for (const auto& origin : from.routes())
+                    if (origin.ff && !origin.inactive)
+                        port.uses.push_back({origin.output, origin.ff});
+            });
         }
         if (port.inout || (!g_extended->summary && !g_extended->report_output_boundaries))
             continue;

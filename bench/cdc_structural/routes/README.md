@@ -116,3 +116,20 @@ that crossing. [distinct.sv](distinct.sv) raises the pressure to 4,097
 distinct source FFs. The two controls read opposite ends of the first
 register. The launch reaches offset 0. The structural path limit still
 applies even when an independent next-state check identifies the lane.
+
+## Per-pad output clocks
+
+[pads.sv](pads.sv) is a smaller selector bank inspired by the output
+muxes in OpenTitan `pinmux.sv` (Earlgrey revision
+`ed044fc9760bdf9fc075d0015ba1db07fa075355`, lines 329–340). It uses 47
+independent pads, 96 source bits and a retention input for each pad.
+The widths and source assignments are test parameters. Run
+`python3 check_pads.py` with Yosys on PATH. It checks the selector and
+retention wiring and every selectable source's data and clock pins
+against [pads.csv](pads.csv). Range endpoints in the CSV are inclusive.
+
+Under `--extended-checks`, each of the 47 `multi` outputs requires one
+`Port_output` review with all its possible drivers. The 47 `local_only`
+outputs are single-clock controls. These labels assume free selectors
+and describe structural coverage. They make no claim that an actual
+configuration changes after reset or that a pad violates timing.

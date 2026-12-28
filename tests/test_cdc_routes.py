@@ -11,7 +11,9 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
-from check_project import captures, distinct, expected as projection_labels
+from check_pads import pads
+from check_project import captures, distinct
+from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
@@ -91,6 +93,17 @@ class RouteEvidence(unittest.TestCase):
                     self.assertIn("different bit", crossing["rationale"])
                 first, = [node for node in net["nodes"] if node["name"] == "top.first_q"]
                 self.assertEqual(first["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])
+
+    def test_wide_pad_mux_checks_every_output_clock_set(self):
+        expected = {f"top.{name}[{i}]": {"top.held"} | {f"top.g[{k}].q_{clk}" for k, clk in drivers.items()}
+                    for name, i, drivers in pads() if len(set(drivers.values())) > 1}
+        rows, _ = self.run_case((CASES / "pads.sv").read_text(), "--extended-checks")
+        ports = [r for r in rows if r["rule"] == "Port_output"]
+        self.assertEqual({r["dest"] for r in ports}, set(expected))
+        self.assertEqual(len(ports), len(expected))
+        for r in ports:
+            self.assertEqual(set(r["path"]), expected[r["dest"]])
+        self.assertFalse([r for r in rows if r["rule"] == "Setup_trace"])
 
     def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
         for expr in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):

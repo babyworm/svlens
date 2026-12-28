@@ -1991,6 +1991,9 @@ struct BitModel::Impl {
                 return eval(*call.arguments()[0], env);
             if (call.isSystemCall() && (name == "and" || name == "or" || name == "xor"))
                 return arrayReduction(call, env);
+            if (call.isSystemCall() &&
+                (name == "$onehot" || name == "$onehot0" || name == "$countones" || name == "$countbits"))
+                return bitCount(call, env);
             if (call.isSystemCall() && (name == "next" || name == "prev") && call.arguments()[0]->type->isEnum())
                 return enumerator(call, name == "next", env);
             const auto* callee = userSubroutine(call);
@@ -2009,6 +2012,54 @@ struct BitModel::Impl {
         default:
             return {};
         }
+    }
+
+    Word bitCount(const CallExpression& call, const Env* env) {
+        const auto args = call.arguments();
+        const auto name = call.getSubroutineName();
+        if (args.size() != (name == "$countbits" ? 2u : 1u) || !args[0]->type->isIntegral() ||
+            flatWidth(*args[0]->type) > MaxSteps)
+            return {};
+        bool zeros = false;
+        if (name == "$countbits") {
+            const auto control = constantOf(*args[1]);
+            if (!control.isInteger() || control.integer().getBitWidth() != 1 || control.integer().hasUnknown())
+                return {};
+            zeros = !control.integer().countOnes();
+        }
+        // X and Z count as neither zero nor one. Do not substitute arbitrary
+        // binary values for them, even through a wire or an unresolved driver.
+        auto bits = eval(*args[0], env);
+        const auto binary = [&](Bit bit) {
+            const auto kind = g.node(bit).kind;
+            return kind == Kind::Input || kind == Kind::Register;
+        };
+        if (bits.empty() || !visitLeaves(bits, binary, MaxWidth))
+            return {};
+        if (zeros)
+            bits = invert(std::move(bits));
+        const bool hot = name == "$onehot" || name == "$onehot0";
+        if (hot && std::ranges::count(bits, True) > 1)
+            return {False};
+
+        // A subtree with n inputs needs only bit_width(n) sum bits.
+        auto sum = [&](auto&& self, size_t first, size_t n) -> Word {
+            if (n == 1)
+                return {bits[first]};
+            auto left = self(self, first, n / 2);
+            auto right = self(self, first + n / 2, n - n / 2);
+            left.resize(std::bit_width(n), False);
+            right.resize(left.size(), False);
+            return add(left, right, False);
+        };
+        auto count = sum(sum, 0, bits.size());
+        if (hot) {
+            const Bit low = std::exchange(count.front(), False);
+            const Bit atMostOne = BitGraph::invert(any(count));
+            return {name == "$onehot0" ? atMostOne : g.both(atMostOne, low)};
+        }
+        count.resize(flatWidth(*call.type), False);
+        return count;
     }
 
     Word arrayReduction(const CallExpression& call, const Env* env) {
@@ -2301,18 +2352,30 @@ struct BitModel::Impl {
         return *writer;
     }
 
-    std::unordered_set<Bit> leavesIn(Word todo) {
-        std::unordered_set<Bit> leaves, seen;
+    bool visitLeaves(Word todo, const auto& visit, size_t budget = MaxNodes) {
+        std::unordered_set<Bit> seen;
         while (!todo.empty()) {
             const Bit x = todo.back() & ~Bit(1);
             todo.pop_back();
             if (!seen.insert(x).second)
                 continue;
-            if (const auto& n = g.node(x); BitGraph::isLeaf(n))
-                leaves.insert(x);
-            else if (n.kind != Kind::Constant)
+            if (seen.size() > budget)
+                return false;
+            if (const auto& n = g.node(x); BitGraph::isLeaf(n)) {
+                if (!visit(x))
+                    return false;
+            } else if (n.kind != Kind::Constant)
                 todo.insert(todo.end(), {n.a, n.b, n.c});
         }
+        return true;
+    }
+
+    std::unordered_set<Bit> leavesIn(Word todo) {
+        std::unordered_set<Bit> leaves;
+        visitLeaves(std::move(todo), [&](Bit x) {
+            leaves.insert(x);
+            return true;
+        });
         return leaves;
     }
 

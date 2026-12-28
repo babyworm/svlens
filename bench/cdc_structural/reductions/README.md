@@ -20,7 +20,8 @@ python3 check_labels.py
 svlens cdc --top top lanes.sv --sdc ../clocks.sdc --strict --format json -o reports
 ```
 
-The first command simulates every four-bit launch value, compares each
+The first command uses the [shared checker](../check_lanes.py) to simulate
+every four-bit launch value. It compares each
 capture with its four single-bit perturbations and checks the labels
 independently of svlens. This exhausts the binary input space of the
 combinational logic. It does not simulate metastability or establish

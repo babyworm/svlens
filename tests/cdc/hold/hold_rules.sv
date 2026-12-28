@@ -2354,8 +2354,7 @@ module open_word_break (input logic clk_a, clk_b, send, aux, input logic [7:0] d
     assign o = aux;
 endmodule
 
-// The word changes for either value of `kind`, with other inputs. What `kind` loads is not modelled, so a
-// trace cannot tell which.
+// A word with at most one set bit enables a later auxiliary reload without a new request.
 module open_kind (input logic clk_a, clk_b, rst_n, send, aux, input logic [7:0] d,
                   output logic [7:0] q, output logic o);
     logic [1:0] kind;

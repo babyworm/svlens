@@ -1536,6 +1536,42 @@ TEST_CASE("BitModel: plain unpacked array reductions combine corresponding bits"
     CHECK(readsOpaque(model.graph, model.value(design["variable_size"])));
 }
 
+TEST_CASE("BitModel: binary bit counts and one-hot tests match slang", "[cdc][bit_model]") {
+    const std::string code = R"(
+        module top(input logic [6:0] req, input logic signed [4:0] extra);
+            logic [31:0] population, zeros, ones;
+            logic single_req, at_most_one, scalar, masked;
+            assign population = $countones({req, extra});
+            assign zeros = $countbits(req, 1'b0);
+            assign ones = $countbits(extra, 1'b1);
+            assign single_req = $onehot(req);
+            assign at_most_one = $onehot0(extra);
+            assign scalar = $onehot0(req[3]);
+            assign masked = $onehot((req ^ 7'b0010110) & 7'b0011111);
+        endmodule
+    )";
+    CHECK(compare(code, 313, 128) == (3 * 32 + 4) * 128);
+
+    const Design design(R"(
+        module top(input logic [6:0] req, input logic flag, input logic [4096:0] wide);
+            logic [31:0] unknown_count, x_filter, dynamic_filter, two_filters, oversized;
+            logic unknown_hot;
+            assign unknown_count = $countones({req, 1'bx});
+            assign unknown_hot = $onehot({1'bz, req});
+            assign x_filter = $countbits(req, 1'bx);
+            assign dynamic_filter = $countbits(req, flag);
+            assign two_filters = $countbits(req, 1'b1, 1'b0);
+            assign oversized = $countones(wide);
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    for (const auto* name :
+         {"unknown_count", "unknown_hot", "x_filter", "dynamic_filter", "two_filters", "oversized"}) {
+        CAPTURE(name);
+        CHECK(readsOpaque(model.graph, model.value(design[name])));
+    }
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

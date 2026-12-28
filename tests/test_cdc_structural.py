@@ -34,8 +34,8 @@ endmodule
     def violation(self, body, extra="", dest="q"):
         self.assertEqual(self.crossings(body, extra), [("top.src", "top." + dest, "VIOLATION", "none")])
 
-    def test_fixed_array_reductions_only_alert_on_live_lanes(self):
-        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/reductions"
+    def check_lanes(self, fixture):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural" / fixture
         with (root / "labels.csv").open() as file:
             labels = {("top." + src, "top." + row["capture"]): int(row[src])
                       for row in csv.DictReader(file) for src in ("lo_q", "hi_q")}
@@ -53,6 +53,12 @@ endmodule
                               if (r["source"], r["dest"]) == pair and r["rule"] == "Ac_cdc01"
                               and r["category"] in ("CAUTION", "VIOLATION")]
                     self.assertEqual(alerts, ["VIOLATION"] if live else [])
+
+    def test_fixed_array_reductions_only_alert_on_live_lanes(self):
+        self.check_lanes("reductions")
+
+    def test_bit_counts_only_alert_on_live_lanes(self):
+        self.check_lanes("counts")
 
     def test_fifo_review(self):
         rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()

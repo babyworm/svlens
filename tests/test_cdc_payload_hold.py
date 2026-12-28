@@ -1160,7 +1160,6 @@ endmodule
             "open_function_result": "a function call",
             "open_carry": "data_b reads the payload through an unsupported expression",
             "open_function_body": "reads the payload through a function call",
-            "open_nested_count": "reads the payload through a function call",
             "open_long_timeout": "too many clock edges",
             "open_long_delay": "more than 96 register bits",
             "open_follower": "data_b loads data_a without a clock edge",
@@ -1168,12 +1167,25 @@ endmodule
             "open_second_writer":
                 "data_a is not a register that is modelled: a register that several always blocks write",
             "open_word_gate": "data_a is not a register that is modelled: a signal with several drivers",
-            "open_kind": "The transfer depends on a function call",
             "open_inout": "data_b reads the payload through a signal without a modelled driver (u_rx.word)",
             "open_event": "busy has an event that is not a clock edge",
             "open_late_initial": "live has an initial value that comes after a delay",
         }
-        self.assertEqual(sorted([*reasons, "open_start"]), sorted(tops("open")))
+        # bench/cdc_structural/counts/hold_replay.sv checks these schedules on the RTL.
+        counted = {"open_kind": "abbab", "open_nested_count": "abbbaaab"}
+        self.assertEqual(sorted([*reasons, *counted, "open_start"]), sorted(tops("open")))
+        for top, edges in counted.items():
+            with self.subTest(top=top):
+                code, (row,) = self.payload(top, "--strict")
+                self.assertGreater(code, 0)
+                hold = row["hold_check"]
+                self.assertEqual((row["category"], row["rule"], hold["status"]),
+                                 ("VIOLATION", "Ac_cdc01", "violated"))
+                trace = hold["trace"]
+                self.assertEqual([step.split()[0] for step in trace], [f"clk_{edge}" for edge in edges])
+                self.assertIn("data_a[0]", trace[-2])
+                self.assertIn("data_a[0]", trace[-1])
+                self.assertIn("u_rx.data_b", trace[-1])
         code, (row,) = self.payload("open_start", "--strict")
         self.assertGreater(code, 0)
         hold = row["hold_check"]
@@ -1283,7 +1295,7 @@ endmodule
                    "raw_packed_enable": "data_b[8]", "raw_two_pins": "aux and d[0]",
                    "raw_open_gate": "aux", "raw_gate_chain": "aux",
                    "raw_foreign_mode": "mode_b", "raw_gated_mode": "mode_b", "raw_moving_mode": "mode_b",
-                   "raw_function": "a function call",
+                   "raw_function": "d",
                    "raw_inout": "a signal without a modelled driver (u_rx.word) and logic that is not modelled"}
         self.assertEqual(sorted((*signals, "raw_initial", "raw_reset_block")), sorted(tops("raw")))
         for top, signal in signals.items():
@@ -1292,6 +1304,8 @@ endmodule
                 self.assertGreater(code, 0)
                 self.assertEqual((row["category"], row["hold_check"]["status"]), ("VIOLATION", "proven"))
                 self.assertIn(f"depends on {signal}, which no synchronizer has settled", row["hold_check"]["reason"])
+                if top == "raw_function":
+                    self.assertEqual(row["hold_check"]["unsettled_inputs"], ["raw_function.d"])
 
     def test_request_of_a_third_clock_needs_every_stage(self):
         for stages, required, opaque, status in ((1, 2, 0, "unproven"), (2, 2, 0, "proven"), (2, 3, 0, "unproven"),

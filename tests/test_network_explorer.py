@@ -1,0 +1,167 @@
+"""Optional offline Chromium checks. Run with Python Playwright and a built svlens.
+
+    python3 tests/test_network_explorer.py build-release/svlens -v
+"""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+
+BIN = Path(sys.argv.pop(1)).resolve()
+BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
+
+
+class NetworkExplorer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        playwright = sync_playwright().start()
+        self.addCleanup(playwright.stop)
+        browser = playwright.chromium.launch()
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(offline=True, viewport={"width": 1440, "height": 900})
+        self.page.set_default_timeout(3000)
+        self.errors = []
+        self.page.on("pageerror", lambda err: self.errors.append(str(err)))
+        self.page.on("request", lambda req: self.errors.append(req.url) if req.url.startswith("http") else None)
+        self.scene = self.page.locator("#nx-scene")
+        self.inspector = self.page.locator("#nx-inspector")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def open_report(self, mode, top, *args, rtl=None, path=None):
+        if rtl:
+            path = self.work / (top + ".sv")
+            path.write_text(rtl)
+        elif path is None:
+            path = BENCH / "rtl" / (top + ".sv")
+        cmd = [BIN, mode, path, "--top", top, "--format", "all", "-o", ".", *args]
+        run = subprocess.run(cmd, cwd=self.work, text=True, capture_output=True, timeout=30)
+        self.assertIn(run.returncode, range(255), run.stderr)
+        report = self.work / ("connect_report" if mode == "conn" else "cdc_report")
+        self.page.goto(report.with_suffix(".html").as_uri())
+        self.assertTrue(self.page.locator("#nx").is_visible(), "Expected the network view on initial load")
+        return json.loads(report.with_suffix(".json").read_bytes())
+
+    def finding(self, text, key):
+        self.page.locator("#nx-search").fill(text)
+        rows = self.page.locator("#nx-list [data-finding]")
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-finding", key)
+        rows.click()
+
+    def signal(self, name):
+        self.page.locator("#nx-signals").click()
+        self.page.locator("#nx-search").fill(name)
+        rows = self.page.locator("#nx-list [data-signal]")
+        expect(rows).to_have_count(1)
+        rows.click()
+        expect(self.page.locator("#nx-current")).to_have_text(name)
+
+    def test_conn_edge_receives_a_real_pointer_click(self):
+        report = self.open_report("conn", "atlas")
+        self.finding("WIDTH_MISMATCH", "0")
+        wire, = report["connections"]
+        edge = self.scene.locator(f'[data-from="{wire["source"]}"][data-to="{wire["dest"]}"]')
+        # A div over the graph used to swallow the click. A synthetic DOM event misses that.
+        hit = edge.locator("path[data-hit]")
+        hit.scroll_into_view_if_needed()
+        x, y = hit.evaluate("""p => {
+            const m = p.getPointAtLength(p.getTotalLength() / 2).matrixTransform(p.getScreenCTM());
+            return [m.x, m.y];
+        }""")
+        previous = self.inspector.inner_text()
+        self.page.mouse.click(x, y)
+        expect(self.inspector).not_to_have_text(previous)
+        expect(self.inspector).to_contain_text("record")
+        expect(self.inspector).to_contain_text("tag")
+        self.scene.locator('[data-node^="atlas.u_rx.record"]').click()
+        self.inspector.locator('[data-follow^="atlas.u_rx.wire_data"]').click()
+        expect(self.scene.locator('[data-node^="atlas.packet"]')).to_be_visible()
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#nx")).to_be_hidden()
+        self.page.locator("#nx-open").click()
+        expect(self.scene).to_be_visible()
+
+    def test_conn_follow_only_the_dependent_output_through_an_instance(self):
+        self.open_report("conn", "trace_port_deps", path=Path(__file__).parent / "sv/trace_port_deps.sv")
+        self.signal("trace_port_deps.u_src.o_a")
+        for target in ("u_mid.i_a", "u_mid.o_b1", "u_m1.i_x"):
+            name = "trace_port_deps." + target
+            self.inspector.locator(f'[data-follow="{name}"]').click()
+            expect(self.page.locator("#nx-current")).to_have_text(name)
+            # o_b2 is a copy of i_b, independent of i_a.
+            expect(self.scene.locator('[data-node="trace_port_deps.u_mid.o_b2"]')).to_have_count(0)
+
+    def test_cdc_follow_both_directions_across_clocks(self):
+        self.open_report("cdc", "birch")
+        self.finding("VIOLATION-1", "VIOLATION-1")
+        for signal, clock in (("payload", "src"), ("result", "dst")):
+            expect(self.scene.locator(f'[data-node="birch.{signal}"]')).to_contain_text(clock)
+        self.scene.locator('[data-node="birch.result"]').click()
+        for source, kind in (("payload", "data"), ("synced", "control")):
+            edge = self.scene.locator(f'[data-from="birch.{source}"][data-to="birch.result"]')
+            expect(edge).to_have_attribute("data-kind", kind)
+        self.inspector.locator('[data-follow="birch.synced"]').click()
+        expect(self.scene.locator('[data-node="birch.meta"]')).to_be_visible()
+        self.inspector.locator('[data-follow="birch.receipt"]').click()
+        expect(self.scene.locator('[data-node="birch.ret0"]')).to_be_visible()
+        self.page.locator("#nx-back").click()
+        expect(self.scene.locator('[data-node="birch.meta"]')).to_be_visible()
+        self.page.locator("#nx-forward").click()
+        expect(self.scene.locator('[data-node="birch.ret0"]')).to_be_visible()
+        self.signal("birch.meta")
+        receipt = self.scene.locator('[data-node="birch.receipt"]')
+        expect(receipt).to_have_count(0)
+        self.page.locator("#nx-depth").select_option("2")
+        expect(receipt).to_be_visible()
+
+    def test_cdc_parallel_receivers_and_contract_are_not_register_chains(self):
+        report = self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",
+                                  "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        self.assertEqual(json.loads(self.page.locator("#report-data").text_content() or "{}"), report)
+        port, = [row for row in report["crossings"] if row["rule"] == "Port_input"]
+        self.finding("Port_input", port["id"])
+        edges = self.scene.locator('[data-edge][data-kind="receiver"]')
+        self.assertEqual(len(port["path"]), 8)
+        self.assertCountEqual(edges.evaluate_all("es => es.map(e => [e.dataset.from, e.dataset.to])"),
+                              [[port["source"], dest] for dest in port["path"]])
+        contract, = [row for row in report["crossings"] if row["rule"] == "Data_delivery"]
+        self.finding("Data_delivery", contract["id"])
+        edge = self.scene.locator('[data-from="birch.msg"][data-to="birch.result"]')
+        expect(edge).to_have_attribute("data-kind", "finding")
+        self.page.set_viewport_size({"width": 414, "height": 896})
+        for panel in (self.scene, self.inspector):
+            self.assertLessEqual(panel.evaluate("el => el.getBoundingClientRect().right"), 414)
+        self.page.locator("#nx-report").click()
+        self.page.locator("#search-input").fill(port["id"])
+        expect(self.page.locator("#trace-path .arrow")).to_have_count(1)
+        self.page.locator("#trace-path button").click()
+        expect(edges).to_have_count(8)
+
+    def test_empty_reports_and_escaped_identifier(self):
+        for mode in ("conn", "cdc"):
+            self.open_report(mode, "empty", rtl="module empty(); endmodule")
+            expect(self.scene.locator("[data-node]")).to_have_count(0)
+        report = self.open_report("cdc", "escaped", rtl=r"""module escaped(input logic src,dst,d, output logic q);
+    logic \x</script><em>literal</em> ;
+    always_ff @(posedge src) \x</script><em>literal</em> <= d;
+    always_ff @(posedge dst) q <= \x</script><em>literal</em> ;
+endmodule
+""")
+        source = report["crossings"][0]["source"]
+        self.assertIn("<em>", source)
+        self.assertIn(source, self.scene.locator("[data-node]").evaluate_all("ns => ns.map(n => n.dataset.node)"))
+        expect(self.page.locator("em", has_text="literal")).to_have_count(0)
+
+
+if __name__ == "__main__":
+    unittest.main()

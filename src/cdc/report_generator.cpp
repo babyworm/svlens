@@ -1426,6 +1426,19 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << "},\n";
     }
 
+    if (const auto& db = result_.clock_db; !db.sgdc_port_clocks.empty()) {
+        std::map<std::string, std::string> clocks;
+        for (const auto& [port, domain] : db.sgdc_port_clocks)
+            clocks.emplace(port, domain->source->origin_signal);
+        out << "  \"sgdc_port_clocks\": {";
+        bool comma = false;
+        for (const auto& [port, clock] : clocks) {
+            out << (comma ? ", " : "") << "\"" << jsonEscape(port) << "\": \"" << jsonEscape(clock) << "\"";
+            comma = true;
+        }
+        out << "},\n";
+    }
+
     if (const auto& db = result_.clock_db; !db.sgdc_resets.empty()) {
         out << "  \"sgdc_reset_declarations\": {";
         bool comma = false;
@@ -1894,6 +1907,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             }
             if (!hold.invariant_bits.empty())
                 list("invariant_bits", hold.invariant_bits);
+            if (!hold.unsettled_inputs.empty())
+                list("unsettled_inputs", hold.unsettled_inputs);
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
             writeWave(hold.waveform);

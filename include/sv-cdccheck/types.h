@@ -591,6 +591,7 @@ struct HoldCheck {
         bool guarded;
     };
     std::vector<CopyLane> copy_lanes;        // structural data arms, independent of temporal proof
+    std::vector<std::string> unsettled_inputs; // capture or clock gate inputs still requiring review
     std::vector<std::string> invariant_bits; // sender subset when other lanes may change
     bool async_control_cut = false;          // no independent D or clock route at fixed FF outputs
     bool mode_masked = false;        // an independent SGDC selection blocks the sender's data

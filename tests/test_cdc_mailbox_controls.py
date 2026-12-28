@@ -59,6 +59,7 @@ class MailboxControls(unittest.TestCase):
                 row, delivery, _ = self.check(sgdc=sgdc, extended=extended)
                 self.assertEqual(row["category"], "VIOLATION")
                 self.assertIn("allow", row["hold_check"]["reason"])
+                self.assertEqual(row["hold_check"]["unsettled_inputs"], ["birch.allow"])
                 self.assertEqual((row["hold_check"]["status"], delivery["status"]), ("proven", "proven"))
 
     def test_same_domain_must_match_period_and_edge(self):
@@ -81,6 +82,9 @@ class MailboxControls(unittest.TestCase):
                 if clock != "dst":
                     self.assertIn("permit", row["hold_check"]["reason"])
                     self.assertNotIn("allow", row["hold_check"]["reason"])
+                    self.assertEqual(row["hold_check"]["unsettled_inputs"], ["birch.permit"])
+                else:
+                    self.assertNotIn("unsettled_inputs", row["hold_check"])
 
     def test_waveform_and_asynchronous_groups_override_shared_domain(self):
         rtl = repaired("birch").replace("src, dst,", "src, dst, other,")

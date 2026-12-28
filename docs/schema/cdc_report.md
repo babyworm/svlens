@@ -31,6 +31,11 @@ registers without identifying the clock boundary.
   the model even for direct captures with no `hold_check`. It includes
   unmatched declarations. Use `reset_usage` for observed reset pins and
   check setup diagnostics before relying on a mode.
+- `sgdc_port_clocks` (when bound with `--extended-checks`) maps each
+  whole top port path to its physical clock input name. For example,
+  `{"top.allow": "dst"}` assigns an external launch clock to an input.
+  An output binding names the external capture clock. A binding can still
+  have a `Setup_port` diagnostic if no internal receiver or driver was traced.
 - `source_groups`
 - `divided_clock_pairs` lists open divided CAUTIONs by directed edge pair.
 - `structural` (only with `--extended-checks`)
@@ -1258,11 +1263,15 @@ local to the receiving FF under an SGDC `input -name ... -clock ...`
 declaration. The launch and sampling edges must match. Distinct clocks
 also need the same explicit domain, period and waveform with no overriding
 asynchronous group. The bit remains free in the data-hold search.
-`assumptions` records the input path and physical clock. To remove a
-structural warning on this basis, every affected lane must copy a payload
-bit or retain its prior value under a locally qualified enable. A raw
-foreign control, a payload bit used as a selector, or an uncovered lane
-still requires review. Delivery and eventual progress are separate checks.
+`assumptions` records the input path and physical clock. When a proof
+leaves primary inputs to the capture logic or clock gate unsettled,
+`unsettled_inputs` lists their full signal paths once each. It can include
+an input assigned to a different clock. See `reason` for other conditions.
+To remove a structural warning on this basis, every affected lane must
+copy a payload bit or retain its prior value under a locally qualified
+enable. A raw foreign control, a payload bit used as a selector, or an
+uncovered lane still requires review. Check delivery and eventual progress
+separately.
 
 If no bit of the payload reaches the destination after all, for example because
 a function picks another element of the array, there is no crossing. `reason`

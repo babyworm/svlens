@@ -166,15 +166,36 @@ class AgentReviewTests(unittest.TestCase):
         self.assertEqual([f["id"] for f in result["findings"]], ["INFO-17"])
         self.assertEqual(result["findings"][0]["evidence"]["delivery_check"]["status"], "proven")
 
-    def test_recheck_requires_the_same_clock_case_and_reset_model(self):
+    def test_recheck_requires_the_same_clock_case_reset_and_port_model(self):
         key = self.run_agent("--finding", "VIOLATION-7")["findings"][0]["key"]
         for field, value in [("clock_case_analysis", {"top.mode": 0}),
+                             ("sgdc_port_clocks", {"top.allow": "dst"}),
                              ("sgdc_reset_declarations", {"top.rst": {"active": 0, "synchronous": False}})]:
             self.write([self.row], [])
             report = json.loads(self.cdc.read_text())
             report[field] = value
             self.cdc.write_text(json.dumps(report))
             self.assertEqual(self.run_agent("--match", key)["match_status"], "not_observed")
+
+    def test_proven_data_hold_preserves_unsettled_enable_and_external_contract(self):
+        hold = {"status": "proven", "unsettled_inputs": ["top.allow"]}
+        report = {"crossings": [dict(self.row, hold_check=hold)], "sgdc_port_clocks": {"top.allow": "src"}}
+        self.cdc.write_text(json.dumps(report))
+        result = self.run_agent("--finding", self.row["id"])
+        row, = result["findings"]
+        self.assertEqual(result["constraints"]["sgdc_port_clocks"], {"top.allow": "src"})
+        self.assertEqual(row["evidence"]["hold_check"], hold)
+        self.assertIn("launch clock", row["review"])
+        self.assertIn("--extended-checks", row["review"])
+        report["sgdc_port_clocks"] = {"top.allow": "dst"}
+        self.cdc.write_text(json.dumps(report))
+        self.assertEqual(self.run_agent("--match", row["key"])["match_status"], "not_observed")
+
+    def test_delivery_proof_is_not_a_progress_guarantee(self):
+        row = dict(self.row, rule="Data_delivery", delivery_check={"status": "proven"})
+        self.write([row], [])
+        advice = self.run_agent("--finding", row["id"])["findings"][0]["review"]
+        self.assertIn("progress", advice)
 
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",

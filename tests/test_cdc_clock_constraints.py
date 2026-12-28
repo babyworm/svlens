@@ -1998,6 +1998,7 @@ endmodule"""
                         'output -name q -clock D', 'output -name t -clock aclk'):
             with self.subTest(command=command):
                 result = self.run_case(TWO, PORT_CLOCKS + command, sgdc=True)
+                self.assertNotIn('sgdc_port_clocks', result)
                 self.assertEqual(self.data(result), [('asynchronous', 'VIOLATION')])
                 issue, = [c for c in result['crossings'] if c['rule'].startswith('Setup_')]
                 self.assertEqual((issue['rule'], issue['source'], issue['dest']), ('Setup_port', 'SGDC', '4'))
@@ -2012,6 +2013,8 @@ endmodule"""
         rtl = PORT_RTL.replace('assign q = t;', 'always_ff @(posedge aclk) q <= t;')
         clocks = PORT_CLOCKS + 'input -name top.d -clock top.clk_a; output -name q -clock aclk'
         out = self.run_case(rtl, clocks, sgdc=True)
+        self.assertEqual(out['sgdc_port_clocks'], {'top.d': 'clk_a', 'top.q': 'aclk'})
+        self.assertNotIn('sgdc_port_clocks', self.run_case(rtl, clocks, sgdc=True, extended=False))
         stage, = [c for c in out['crossings'] if c['rule'] == 'Port_sync']
         self.assertEqual((stage['source_domain'], stage['dest_domain']), ('clk_a', 'aclk'))
         self.assertFalse([c for c in out['crossings'] if c['category'] != 'INFO'])

@@ -1697,8 +1697,12 @@ private:
                     out.caveat += " The input clock declaration does not establish a guarded payload copy. "
                                   "Check the capture logic for unsynchronized controls.";
                 std::vector<std::string> names;
-                for (const auto& [name, bits] : unsettled_)
+                for (const auto& [name, bits] : unsettled_) {
                     names.push_back(bits.empty() ? name : nameOf(bits));
+                    for (Bit bit : bits)
+                        if (isInput(bit) && g_.leafOf(bit).symbol)
+                            addName(out.check.unsettled_inputs, g_.leafOf(bit).symbol->getHierarchicalPath());
+                }
                 if (!names.empty())
                     out.caveat +=
                         " The capture also depends on " + list(names, 4) + ", which no synchronizer has settled.";

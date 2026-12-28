@@ -47,9 +47,18 @@ Pass either report alone when running one check.
    changed assumptions, omitted paths and failed checks. Verify the behavior
    with an independent test and retain the project's sign-off flow.
 
+For a proven data-hold check, inspect `evidence.hold_check.unsettled_inputs`
+and the remaining conditions in `reason`. Compare those paths with
+`constraints.sgdc_port_clocks` and the actual interface. Use SGDC input
+clocks with `--extended-checks` only when the external launch timing is
+known. A delivery proof checks transfer safety. Test progress under the
+specified receiver permissions separately.
+
 The key ignores report numbering and severity. It uses the rule and
-endpoints, CDC domains, reported case analysis and reset declarations,
-and the bindings and clock model of a named delivery check when present.
+endpoints, CDC domains, reported case analysis, reset declarations, SGDC
+port clock bindings and the bindings and clock model of a named delivery
+check when present. Changing a port binding changes every CDC key in the
+report. Check clock periods, waveforms and relationships separately.
 When both rows carry a data-hold check, it follows that check between
 `Ac_cdc15` and `Ac_cdc01` even if the recognized synchronizer changes.
 The returned row always shows the rule and status reported for that revision.

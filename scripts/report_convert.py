@@ -395,11 +395,18 @@ def _review_advice(kind: str, row: dict) -> str:
     if delivery.get("failure") == "mismatch":
         return ("Compare the accepted word with the updated receive FF. Check request ordering, "
                 "payload publication and the take condition. Replay the failing transfer.")
+    if delivery.get("status") == "proven":
+        return ("Check progress separately. With the receiver ready, verify that every accepted word "
+                "is eventually consumed, including words that can block the take condition.")
     if delivery:
         return "Verify the accept and take bindings, outstanding transfer count and reset assumptions against the protocol."
     if hold.get("status") == "unproven":
         return ("Data-hold is unproven. Inspect the reported limits and startup conditions. "
                 "Reproduce a reachable failure before proposing a functional fix.")
+    if hold.get("status") == "proven" and hold.get("unsettled_inputs"):
+        return ("Data-hold is proven. Check each unsettled input's launch clock and capture path. "
+                "Use SGDC input declarations with --extended-checks only for verified interface timing. "
+                "Review asynchronous controls and clock gates independently.")
     if hold.get("status") == "proven":
         return ("Data-hold is proven under the recorded assumptions. Check whether the operating mode "
                 "allows real traffic and verify the consumed word before changing RTL.")
@@ -468,14 +475,16 @@ def _port_connections(report: dict, port: str):
             yield {**edge, "pointer": f"/connections/{i}"}
 
 
-_CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations")
+_CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations", "sgdc_port_clocks")
 _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "source_period_ns",
                       "dest_period_ns", "reset", "reset_active", "accept", "take", "sent", "received")
 
 
 def _review_rows(kind: str, report: dict, include_info: bool):
     cdc = kind == "cdc"
-    mode = _review_key(tuple(report.get(k) for k in _CDC_CONSTRAINTS)) if cdc else None
+    # Keep the original two-field keys for reports without port bindings.
+    mode = _review_key(tuple(report.get(k) for k in _CDC_CONSTRAINTS
+                             if k != "sgdc_port_clocks" or k in report)) if cdc else None
     rows = report.get("crossings" if cdc else "issues")
     if not isinstance(rows, list):
         raise TypeError(f"expected a {kind} findings array")

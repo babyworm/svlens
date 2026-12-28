@@ -76,14 +76,37 @@ struct Stage {
 struct SourceGroup {
     // A source bit can feed distinct first-stage lanes in one packed register.
     // Count a lane only once even if its second stage copies it twice.
-    using Lane = std::pair<size_t, int>; // crossing and first-stage offset relative to source
+    struct Lane {
+        size_t index;
+        int offset; // first-stage position relative to source
+        int copies;
+        auto operator<=>(const Lane&) const = default;
+    };
     std::map<int, std::vector<std::pair<Lane, bool>>> events;
     std::set<size_t> indices;
 
-    void record(size_t index, Bits range, int offset = 0) {
+    void record(size_t index, Bits range, int offset = 0, int copies = 1) {
         indices.insert(index);
-        events[range.lo].emplace_back(Lane{index, offset}, true);
-        events[range.hi].emplace_back(Lane{index, offset}, false);
+        events[range.lo].emplace_back(Lane{index, offset, copies}, true);
+        events[range.hi].emplace_back(Lane{index, offset, copies}, false);
+    }
+
+    // Several second-stage slices may overlap. Count each first-stage
+    // position once, without expanding a broadcast into individual bits.
+    static size_t chains(const std::map<Lane, int>& active) {
+        size_t total = 0, previous = 0;
+        int64_t end = 0;
+        for (const auto& [lane, count] : active) {
+            if (!total || previous != lane.index)
+                end = lane.offset;
+            const auto next = int64_t(lane.offset) + lane.copies;
+            if (next > end) {
+                total += size_t(next - std::max(end, int64_t(lane.offset)));
+                end = next;
+            }
+            previous = lane.index;
+        }
+        return total;
     }
 };
 
@@ -253,8 +276,10 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                 enter(*first, {input.dst_lo, input.dst_hi}, i, 1, {});
                 if (!input.control && !edge->has_comb_logic)
                     forDomain(c.dest_domain, [&](Pair pair) {
-                        groups[{edge->source, pair}].record(i, {input.src_lo, input.src_hi},
-                                                            input.positional ? input.dst_lo - input.src_lo : 0);
+                        groups[{edge->source, pair}].record(
+                            i, {input.src_lo, input.src_hi},
+                            input.positional || input.broadcast ? input.dst_lo - input.src_lo : 0,
+                            input.broadcast ? input.dst_hi - input.dst_lo : 1);
                     });
             }
             continue;
@@ -294,8 +319,11 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                         source.hi -= input.dst_hi - middle.hi;
                     }
                     forDomain(c.dest_domain, [&](Pair pair) {
-                        groups[{edge->source, pair}].record(i, source,
-                                                            input.positional ? input.dst_lo - input.src_lo : 0);
+                        const auto offset = input.broadcast    ? middle.lo - input.src_lo
+                                            : input.positional ? input.dst_lo - input.src_lo
+                                                               : 0;
+                        groups[{edge->source, pair}].record(
+                            i, source, offset, input.broadcast && copy.positional ? middle.hi - middle.lo : 1);
                     });
                     if (edge->source->width > 1)
                         c.rationale += " " + c.source_signal + source.label() + " -> " + c.dest_signal +
@@ -334,16 +362,17 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             Bits bits{it->first, std::next(it)->first};
             if (!active.empty())
                 width += bits.hi - bits.lo;
-            if (active.size() < 2)
+            const auto chains = SourceGroup::chains(active);
+            if (chains < 2)
                 continue;
             for (const auto& [lane, count] : active) {
-                const auto index = lane.first;
+                const auto index = lane.index;
                 if (duplicated[index])
                     continue;
                 duplicated[index] = true;
                 auto& c = crossings_[index];
                 c.rationale += " Independent synchronizers duplicate=" + c.source_signal + bits.label() +
-                               " chains=" + std::to_string(active.size()) + ".";
+                               " chains=" + std::to_string(chains) + ".";
                 flag(c, "Ac_cdc03", "Share one synchronizer output for this source bit in the receiving domain.");
             }
         }

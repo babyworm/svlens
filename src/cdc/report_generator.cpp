@@ -2345,7 +2345,10 @@ struct DisplayBits {
 };
 
 static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
-    const auto kind = bits.control ? "control" : bits.positional ? "aligned" : "dependency";
+    const auto kind = bits.control      ? "control"
+                      : bits.broadcast  ? "broadcast"
+                      : bits.positional ? "aligned"
+                                        : "dependency";
     out << "{\"source\":[" << bits.src_lo << ',' << bits.src_hi << "],\"dest\":[" << bits.dst_lo << ',' << bits.dst_hi
         << "],\"kind\":\"" << kind << "\"}";
 }

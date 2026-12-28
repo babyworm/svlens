@@ -201,8 +201,9 @@ bool SyncVerifier::isMixture(const FFNode& ff) const {
     if (const auto it = data_to_.find(&ff); added && known->second && it != data_to_.end())
         known->second = std::ranges::any_of(it->second, [&](const FFEdge* input) {
             return input->has_comb_logic || input->bit_mapping_missing || sharesDestBits(*input) ||
-                   std::ranges::any_of(input->bit_routes,
-                                       [](const BitRoute& bits) { return bits.control || !bits.positional; });
+                   std::ranges::any_of(input->bit_routes, [](const BitRoute& bits) {
+                       return bits.control || (!bits.positional && !bits.broadcast);
+                   });
         });
     return known->second;
 }
@@ -218,7 +219,7 @@ bool SyncVerifier::sharesDestBits(const FFEdge& edge) const {
 
 bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, const BitRoute& route) const {
     // The routes of a loop or an array copy give every lane the whole range.
-    if (route.control || !route.positional)
+    if (route.control || (!route.positional && !route.broadcast))
         return false;
     auto overlaps = [&](int lo, int hi) { return route.dst_lo < hi && lo < route.dst_hi; };
     auto other = [&](const FFNode* from, const BitRoute& b) {
@@ -230,7 +231,7 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
     const auto it = data_to_.find(&dest);
     return it != data_to_.end() && std::ranges::any_of(it->second, [&](const FFEdge* input) {
                return std::ranges::any_of(input->bit_routes, [&](const BitRoute& b) {
-                   return !b.control && b.positional && other(input->source, b);
+                   return !b.control && (b.positional || b.broadcast) && other(input->source, b);
                });
            });
 }
@@ -2875,7 +2876,7 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                     if (!usesCapturedBit(incoming, route))
                         continue;
                     uses.emplace_back(route.src_lo, route.src_hi);
-                    consumed |= route.control || !copies;
+                    consumed |= route.control || !copies || (route.broadcast && route.dst_hi - route.dst_lo > 1);
                     vague |= !route.positional && route.dst_hi - route.dst_lo > 1;
                 }
                 if (vague && !consumed) {

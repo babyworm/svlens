@@ -600,6 +600,24 @@ clock -name aclk -domain D -period 10
         expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
         expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
 
+    def test_replicated_launch_shows_both_the_single_bit_and_the_capture_count(self):
+        self.open_report("cdc", "sampled", "--extended-checks", "--rtl-context", rtl="""
+            module sampled(input logic src_clk, dst_clk, input logic [1:0] d, output logic [7:0] copied_q);
+                logic [1:0] payload_q;
+                logic [7:0] first_q;
+                always_ff @(posedge src_clk) payload_q <= d;
+                always_ff @(posedge dst_clk) begin
+                    first_q <= {8{payload_q[1]}};
+                    copied_q <= first_q;
+                end
+            endmodule
+        """)
+        self.page.locator('#nx-path [data-hop-name$=".first_q"]').click()
+        self.assertEqual(self.path_bits("Bit replication"), ("payload_q[1]", "first_q[7:0]"))
+        expect(self.inspector).to_contain_text("Ac_cdc03")
+        expect(self.inspector).to_contain_text("duplicate=sampled.payload_q[1] chains=8")
+        expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text("{8{payload_q[1]}}")
+
     def test_path_bits_distinguish_swapped_halves_on_the_same_route(self):
         self.open_path("permute")
         picker = self.page.locator("#nx-route-select")

@@ -10,6 +10,8 @@ from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
+sys.path.insert(0, str(CASES))
+from check_wide import designs
 
 
 class RouteEvidence(unittest.TestCase):
@@ -24,6 +26,61 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_replication_keeps_each_launch_and_its_actual_first_stage_consumers(self):
+        expected = {"raw": ("VIOLATION", "Ac_cdc01", "none"),
+                    "tap": ("VIOLATION", "Ac_cdc05", "two_ff"),
+                    "copy": ("INFO", "Ac_cdc01", "two_ff")}
+        for name, rtl, labels in designs():
+            for flags in ((), ("--extended-checks",)):
+                rows, net = self.run_case(rtl, *flags)
+                with self.subTest(name=name, flags=flags):
+                    targets = [(r["source"].split(".")[-1], (r["category"], r["rule"], r["sync_type"]))
+                               for r in rows if r["dest"] == "top.first_q" and r["rule"].startswith("Ac_cdc")]
+                    self.assertCountEqual(targets, [(k, expected[v]) for k, v in labels.items() if v != "absent"])
+                    self.assertFalse(any(e[2] & 64 for e in net["edges"]))
+                    self.assertNotIn(None, net["edge_bits"])
+                    self.assertNotIn("Setup_trace", [r["rule"] for r in rows])
+
+    def test_reduced_replication_does_not_evict_a_different_source(self):
+        for expr in ("tag_q | (|spread)", "(|spread) | tag_q"):
+            rtl = (CASES / "wide.sv").read_text().split("    wire [High:0] combined")[0] + f"""
+                always_ff @(posedge dst_clk) q <= {expr};
+                assign debug_o = 1'b0;
+            endmodule
+            """
+            with self.subTest(expr=expr):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                self.assertEqual(len(net["edges"]), 2)
+                self.assertNotIn(None, net["edge_bits"])
+                self.assertFalse(any(e[2] & 64 for e in net["edges"]))
+                self.assertNotIn("Setup_trace", [r["rule"] for r in rows])
+
+    def test_replicated_input_counts_only_distinct_first_lanes_that_reach_a_copy(self):
+        for capture, copies in (("first_q", 512), ("{first_q[511],first_q[0]}", 2),
+                                ("{first_q[511],first_q[511]}", 1), ("first_q[7:0]", 8)):
+            width = 2 if capture.startswith("{") else copies
+            rtl = f"""
+                module top(input logic a,b,d,output logic [{width-1}:0] q);
+                    logic s;
+                    logic [511:0] first_q;
+                    always_ff @(posedge a) s <= d;
+                    always_ff @(posedge b) begin
+                        first_q <= {{512{{s}}}};
+                        q <= {capture};
+                    end
+                endmodule
+            """
+            with self.subTest(capture=capture):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.first_q"]
+                if copies == 1:
+                    self.assertEqual(row["rule"], "Ac_cdc05")
+                    self.assertNotIn("duplicate=", row["rationale"])
+                else:
+                    self.assertEqual(row["rule"], "Ac_cdc03")
+                    self.assertIn(f"duplicate=top.s[0] chains={copies}.", row["rationale"])
+                self.assertTrue(any(m["primary"]["kind"] == "broadcast" for m in net["bit_maps"]))
 
     def test_bypass_has_only_the_sources_and_roles_of_its_selected_arm(self):
         with (CASES / "bypass.csv").open() as file:

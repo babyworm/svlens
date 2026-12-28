@@ -22,3 +22,27 @@ are missing from the graph. The live roles have the following policy.
 | copy | The first FF samples the launch FF directly. Its only reader is the second FF. No warning. |
 | control | An asynchronous bit selects a value before capture. Copying the result does not synchronize the selector. Report Ac_cdc01. |
 | logic | Combinational data feeds a two-stage chain. Flag the possible glitch with Ac_cdc02. |
+
+## Repeated bits and first-stage taps
+
+[wide.sv](wide.sv) repeats a source bit across a bus. The low bit comes
+from either that source or a separate tag. A single second FF copies one
+end, and a debug port can expose the opposite end. The intermediate rows
+exercise composition through aliases. [wide.csv](wide.csv) lists the eight
+configurations. Run `python3 check_wide.py` with Yosys on PATH. It checks
+the D, Q, clock and debug pins before unused bits are optimized away.
+
+The 48 labels cover two launch FFs at each of 4,033, 4,097 and 4,161 bits
+for every configuration. Score each launch separately. Unused first-stage
+copies do not count as additional synchronizers.
+
+| Role | Expected behavior |
+|---|---|
+| absent | No first-stage D bit reads this launch. Expect no edge. |
+| raw | The second FF copies a different launch. Report Ac_cdc01. |
+| tap | The launch reaches both the second FF and an exposed first-stage Q. Report Ac_cdc05. |
+| copy | The second FF reads this launch and no debug output taps it. No warning. |
+
+The regression also checks a separate case where multiple first-stage
+positions for one source bit reach second-stage FFs. Count distinct
+first-stage positions for Ac_cdc03 even if the path view groups them.

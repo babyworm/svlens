@@ -156,6 +156,7 @@ struct BitRoute {
     int src_lo, src_hi, dst_lo, dst_hi;
     bool control;
     bool positional;
+    bool broadcast = false; // one source bit drives every position in the destination interval
     auto operator<=>(const BitRoute&) const = default;
 };
 

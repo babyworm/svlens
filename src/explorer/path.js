@@ -81,7 +81,7 @@ function pathTab(state,tab,box) {
     const ranges = [ffRange(a,mapping?.source),ffRange(b,mapping?.dest)];
     const possible = steps.some(s=>s.possible);
     const label = control ? 'Control dependency' : possible ? 'Possible dependency' :
-      mapping?.kind==='aligned' ? 'Lane mapping' : 'Range dependency';
+      mapping?.kind==='aligned' ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
     return {steps, ranges, mapping, label, role:control ? 'Control' : 'Data'};
   }
   const choices = [describe(primary,map?.primary)];

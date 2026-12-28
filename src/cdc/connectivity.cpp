@@ -892,6 +892,7 @@ struct Projection {
     bool logic = false; // of a variable of the block: it passes through logic, see logicParts()
     bool mux = false;   // of a variable of the block: one of several values that it can have
     bool guard = false; // of a variable of the block: read by an if, a case or an index, not in the value
+    bool broadcast = false;
     bool operator==(const Projection&) const = default;
 };
 
@@ -1317,6 +1318,7 @@ struct Origin {
     bool repeated = false;
     bool inactive = false;
     bool logic = false, guard = false; // as in Projection
+    bool broadcast = false;
     std::string_view operation;
     LogicPaths::Id path = 0;
     LogicPaths::Id fork = 0;
@@ -1563,6 +1565,15 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
     case EK::Replication: {
         const auto& value = expr.as<ReplicationExpression>().concat();
         const auto width = widthOf(value);
+        // Every selected output bit reads the same scalar. A single
+        // one-to-many dependency preserves that relationship even when
+        // nested replications would exhaust the per-net route budget.
+        if (width == 1 && want.hi - want.lo > 1) {
+            via.broadcast = via.positional && !via.control && !via.logic;
+            via.positional = false;
+            routeReads(value, {0, 1}, via, push);
+            return;
+        }
         if (width > 0 && width != kAllBits && want.hi / width - want.lo / width <= kMaxIndexedRows) {
             for (auto offset = want.lo / width * width; offset < want.hi; offset += width)
                 routeReads(value, shifted(want, -offset), via, push);
@@ -1760,6 +1771,7 @@ void expandLocal(const LocalValue& local, BitRange bits, Projection via, const R
         auto part = via;
         if (via.positional)
             part.output = shifted(overlap, via.output.lo - bits.lo);
+        part.broadcast = (part.broadcast && route.positional) || (route.broadcast && part.positional);
         part.positional &= route.positional;
         part.control |= route.control;
         part.logic |= route.logic;
@@ -2168,12 +2180,12 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
         FFNode* ff;
         const slang::ast::ValueSymbol* port;
         int64_t srcLo, srcHi, dstLo, dstHi;
-        bool control, positional, inactive;
+        bool control, positional, inactive, broadcast;
         auto operator<=>(const Key&) const = default;
     };
     auto key = [](const Origin& o) {
         return Key{o.ff,        o.port,    o.source.lo,  o.source.hi, o.output.lo,
-                   o.output.hi, o.control, o.positional, o.inactive};
+                   o.output.hi, o.control, o.positional, o.inactive,  o.broadcast};
     };
     std::stable_sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) {
         // Most comparisons in large muxes involve different source flops.
@@ -2250,10 +2262,18 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         if (origin.positional)
             origin.source = shifted(overlap, origin.source.lo - origin.output.lo);
         origin.output = via.positional ? shifted(overlap, via.output.lo - input.lo) : via.output;
+        origin.broadcast = (origin.broadcast && via.positional) || (origin.positional && via.broadcast);
         origin.positional &= via.positional;
         origin.control |= via.control;
         origin.inactive |= via.inactive;
         origin.logic |= via.logic;
+        if (origin.broadcast) {
+            origin.broadcast = !origin.control && !origin.logic && origin.source.hi == origin.source.lo + 1;
+            if (origin.broadcast && origin.output.hi == origin.output.lo + 1) {
+                origin.positional = true;
+                origin.broadcast = false;
+            }
+        }
         origin.guard |= via.guard;
         if (!via.operation.empty())
             origin.operation = via.operation;
@@ -3375,8 +3395,9 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         }
         auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
         auto dst = intersect(origin.output, slice);
-        BitRoute route{int(src.lo), int(src.hi),    int(dst.lo),
-                       int(dst.hi), origin.control, origin.positional && src.hi - src.lo == dst.hi - dst.lo};
+        BitRoute route{int(src.lo),     int(src.hi),    int(dst.lo),
+                       int(dst.hi),     origin.control, origin.positional && src.hi - src.lo == dst.hi - dst.lo,
+                       origin.broadcast};
         if (origin.ff == dest) {
             route.positional &= !origin.logic; // a mux only holds the value
             if (origin.control)

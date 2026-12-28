@@ -458,6 +458,43 @@ and diagnostic evidence. Share it with the same care as the RTL.
    crossing. The table shows the first 500 matching crossings. The explorer
    pages through all matches, 60 at a time.
 
+### RTL excerpts
+
+Enable **Include RTL excerpts in HTML** in the desktop window or pass
+`--rtl-context` to `conn`, `cdc` or `all`. Source excerpts are off by default.
+The option adds an HTML report even with `--format json` or `conn --format table`.
+Use `--gui` as well to open the results after analysis.
+
+```sh
+svlens cdc bench/agent_review/rtl/birch.sv --top birch \
+  --sgdc bench/agent_review/receiver.sgdc --extended-checks \
+  --data-delivery bench/agent_review/source.yaml --gui --rtl-context -o out
+```
+
+Open `VIOLATION-1` and click a file location or the **RTL** tab. In the two
+menus choose **Possible write** at line 17 for `payload` and line 30 for
+`result`. Compare the conditions on the two assignments with the clocks
+shown in the graph. Possible writes include reset branches. Use **Events**
+to inspect the recorded counterexample. The highlighted lines reflect your
+selection and do not establish which branches executed.
+
+In connectivity reports, compare the source and destination bindings or
+two overlapping drivers. For an open port, **Instance** shows the parent
+instantiation when available. **Declaration** shows the port definition.
+The instance location can point to the start of a multi-line port list.
+
+**Review the HTML before sharing.** It contains source text, including
+comments, from the analyzed buffers. The viewer works offline and does not
+read later edits from disk. Rerun the analysis to refresh it. Previously
+generated files and already open windows retain their original contents.
+
+Each location includes up to three lines on either side. The exporter
+prioritizes finding locations, keeps at most 131,072 distinct source sites,
+and caps the encoded excerpt data at 8 MiB per report. It skips lines longer
+than 4,096 bytes, malformed text and conflicting file/line mappings.
+**Partial RTL** flags omitted context. Unavailable locations can still carry
+a filename and line number. These limits affect only the excerpts.
+
 ### Reading the graph
 
 The trail above the graph lists signals in the order you visited them.
@@ -1563,7 +1600,9 @@ approximate. Key points:
 
 - `--gui` opens the connectivity and CDC results after the summary is written.
   Use `--conn-gui` or `--cdc-gui` to open just one.
-- Only `--top`, `-o/--output`, `-q`, `--gui`, `-h/--help` and `--version` are written
+- `--rtl-context` embeds [RTL excerpts](#rtl-excerpts) in both HTML reports.
+  Use `--conn-rtl-context` or `--cdc-rtl-context` to include code in just one.
+- Only `--top`, `-o/--output`, `-q`, `--gui`, `--rtl-context`, `-h/--help` and `--version` are written
   unprefixed. Every other option belongs to one analysis and takes its
   prefix: `--conn-<option>`, `--cdc-<option>`, `--metrics-<option>` (for
   example `--conn-format json`, `--cdc-sdc syn/clocks.sdc`,

@@ -53,6 +53,11 @@ window while keeping the filtered list in place.
 
 This example reports a width mismatch and exits with code 1.
 
+To compare the two bindings under the graph, check **Include RTL excerpts
+in HTML** or add [`--rtl-context`](docs/cli-help.md#rtl-excerpts) and open
+the **RTL** tab. This option embeds source code in the report. Review it
+before sharing.
+
 Every mode accepts source files directly or via filelist.
 For real projects, **always use `-f` or `-F`**:
 

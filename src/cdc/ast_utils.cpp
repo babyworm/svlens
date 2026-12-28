@@ -1211,6 +1211,38 @@ const std::optional<BodyState>& replayed(const slang::ast::SubroutineSymbol& sub
     return fill(g_subroutine_cache->replays, std::move(key));
 }
 
+// A task selects in the formal's index space. When its input is a
+// concatenation, a selected operand can be a direct FF copy on its own.
+const slang::ast::NamedValueExpression* packedTaskBase(const slang::ast::Expression& select) {
+    using namespace slang::ast;
+    const auto* bit = select.as_if<ElementSelectExpression>();
+    const auto* slice = select.as_if<RangeSelectExpression>();
+    if (!bit && !slice)
+        return nullptr;
+    const auto* base = (bit ? bit->value() : slice->value()).as_if<NamedValueExpression>();
+    return base && base->type->isSimpleBitVector() && constantBitSpan(select) ? base : nullptr;
+}
+
+const slang::ast::Expression* selectedOperand(const slang::ast::Expression& select,
+                                              const slang::ast::Expression& actual) {
+    using namespace slang::ast;
+    const auto* concat = actual.as_if<ConcatenationExpression>();
+    const auto span = constantBitSpan(select);
+    if (!concat || !span || !actual.type->isIntegral() || actual.type->getBitWidth() != span->total)
+        return nullptr;
+    int64_t offset = span->total;
+    const Expression* part = nullptr;
+    for (const auto* item : concat->operands()) {
+        // Do not discard side effects on the other operands.
+        if (!item || (!item->getConstant() && !isPlainCopy(*item)))
+            return nullptr;
+        offset -= item->type->getBitWidth();
+        if (offset == span->lsb && item->type->isEquivalent(*select.type))
+            part = item;
+    }
+    return part;
+}
+
 // The values a call's body leaves in its outputs, in the caller's terms.
 class CallOutputs {
 public:
@@ -1352,6 +1384,13 @@ private:
                                          const slang::ast::FormalArgumentSymbol* output) const {
         if (expr.getConstant())
             return &expr;
+        if (const auto* base = packedTaskBase(expr);
+            base && sub_->subroutineKind == slang::ast::SubroutineKind::Task &&
+            sub_->defaultLifetime == slang::ast::VariableLifetime::Automatic && input(base->symbol) &&
+            (!output || expr.type->getBitWidth() <= output->getType().getBitWidth())) {
+            if (const auto* actual = caller(*base, nullptr))
+                return selectedOperand(expr, *actual);
+        }
         if (const auto* ref = expr.unwrapImplicitConversions().as_if<slang::ast::NamedValueExpression>();
             ref && ref->symbol.as_if<slang::ast::FormalArgumentSymbol>()) {
             const auto* input = this->input(ref->symbol);
@@ -1758,6 +1797,22 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
         }
         if (e.kind == ExpressionKind::IntegerLiteral || e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
             return const_cast<Expression*>(&e);
+        if (const auto* base = packedTaskBase(e)) {
+            auto* arg = self(self, *base, depth + 1);
+            if (!arg)
+                return nullptr;
+            if (!singleUse)
+                if (const auto* part = selectedOperand(e, *arg))
+                    return const_cast<Expression*>(part);
+            // Equivalent packed arguments can have different index ranges.
+            if (!base->type->isMatching(*arg->type))
+                arg = nodes.emplace<ConversionExpression>(*base->type, ConversionKind::Implicit, *arg, arg->sourceRange);
+            if (const auto* bit = e.as_if<ElementSelectExpression>())
+                return nodes.emplace<ElementSelectExpression>(*e.type, *arg, bit->selector(), e.sourceRange);
+            const auto& slice = e.as<RangeSelectExpression>();
+            return nodes.emplace<RangeSelectExpression>(slice.getSelectionKind(), *e.type, *arg, slice.left(),
+                                                        slice.right(), e.sourceRange);
+        }
         if (const auto* conv = e.as_if<ConversionExpression>(); conv && conv->isImplicit()) {
             if (auto* operand = self(self, conv->operand(), depth + 1))
                 return nodes.emplace<ConversionExpression>(*e.type, conv->conversionKind, *operand, e.sourceRange);

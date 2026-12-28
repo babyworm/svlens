@@ -1,0 +1,61 @@
+{
+  "progress": {
+    "progress_allow": "allow",
+    "progress_source_edges": 4,
+    "progress_dest_edges": 6
+  },
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "design": "birch",
+      "clock_model": "free",
+      "status": "proven",
+      "first_failure_edges": null
+    },
+    {
+      "design": "cedar",
+      "clock_model": "free",
+      "status": "proven",
+      "first_failure_edges": null
+    },
+    {
+      "design": "dune",
+      "clock_model": "free",
+      "status": "violated",
+      "first_failure_edges": 11
+    },
+    {
+      "design": "birch_drop_zero",
+      "clock_model": "free",
+      "status": "violated",
+      "first_failure_edges": 11
+    },
+    {
+      "design": "birch",
+      "clock_model": "periodic",
+      "status": "proven",
+      "first_failure_edges": null
+    },
+    {
+      "design": "cedar",
+      "clock_model": "periodic",
+      "status": "proven",
+      "first_failure_edges": null
+    },
+    {
+      "design": "dune",
+      "clock_model": "periodic",
+      "status": "proven",
+      "first_failure_edges": null
+    },
+    {
+      "design": "birch_drop_zero",
+      "clock_model": "periodic",
+      "status": "violated",
+      "first_failure_edges": 13
+    }
+  ]
+}

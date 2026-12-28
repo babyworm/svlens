@@ -13,20 +13,17 @@ import unittest
 
 if __package__:
     from . import score
+    from .progress.reference import design
 else:
     import score
+    from progress.reference import design
 
 
 SVLENS = os.environ.get("SVLENS_BINARY") or shutil.which("svlens") or ""
 
 
 def birch(drop_zero):
-    rtl = (score.HERE / "rtl/birch.sv").read_text()
-    rtl = rtl.replace("if (offer) payload", "if (accept) payload")
-    if drop_zero:
-        # The low bit cannot change while the sender awaits an acknowledgement.
-        rtl = rtl.replace("take = allow &&", "take = allow && payload[0] &&")
-    return rtl
+    return design("birch_drop_zero" if drop_zero else "birch")
 
 
 class DropZeroTest(unittest.TestCase):

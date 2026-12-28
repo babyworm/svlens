@@ -35,6 +35,7 @@ class Launcher(unittest.TestCase):
             with self.subTest(mode=mode):
                 cmd = self.command(mode)
                 self.assertEqual(cmd[:3], ["svlens", mode, "--gui"])
+                self.assertNotIn("--rtl-context", cmd)
                 self.assertEqual(cmd[-5:], ["-I", str(self.work), "-F", str(self.flist), str(self.rtl)])
                 self.assertEqual(cmd[cmd.index("-o") + 1], "out dir")
                 self.assertEqual(cmd[cmd.index("--top") + 1], "top")
@@ -48,6 +49,12 @@ class Launcher(unittest.TestCase):
                     prefix = "--cdc-" if mode == "all" else "--"
                     self.assertEqual(cmd[cmd.index(prefix + "sgdc") + 1], str(self.sgdc))
                     self.assertIn(prefix + "extended-checks", cmd)
+
+    def test_rtl_context_is_explicit_in_every_mode(self):
+        for mode in ("all", "conn", "cdc"):
+            with self.subTest(mode=mode):
+                cmd = LAUNCH["command"]("svlens", mode, self.inputs, "top", "out", "", False, rtl_context=True)
+                self.assertEqual(cmd.count("--rtl-context"), 1)
 
     def test_validate_again_on_rerun(self):
         self.command("cdc")
@@ -103,25 +110,32 @@ class Launcher(unittest.TestCase):
             self.skipTest("Tk cannot access the display")
         root.withdraw()
         self.addCleanup(root.destroy)
+        root.tk.call("tk", "scaling", 2.0)
         display = LAUNCH["window"]
         display(root, "svlens")
         controls = [w for frame in root.winfo_children() if isinstance(frame, tk.Frame)
-                    for w in frame.winfo_children() if isinstance(w, (tk.Button, tk.Radiobutton))]
+                    for w in frame.winfo_children() if isinstance(w, (tk.Button, tk.Radiobutton, tk.Checkbutton))]
         buttons = {w["text"]: w for w in controls}
         with patch.object(filedialog, "askopenfilenames", return_value=(str(self.rtl),)):
             buttons["Add RTL"].invoke()
         top, sgdc, _ = [w for w in root.winfo_children() if isinstance(w, tk.Entry)]
         top.insert(0, "top")
         run = buttons["Run analysis"]
+        context = buttons["Include RTL excerpts in HTML"]
+        root.update_idletasks()
+        self.assertGreaterEqual(root.minsize()[0], context.master.winfo_reqwidth() + 2 * int(root["padx"]))
         launches = []
         with patch.dict(display.__globals__, start=lambda *args: launches.append(args) or object()):
             for index, mode in enumerate(("Connectivity", "CDC"), 1):
                 buttons[mode].invoke()
                 self.assertEqual(sgdc["state"], "disabled" if index == 1 else "normal")
+                if index == 2:
+                    context.invoke()
                 run.invoke()
                 run.invoke()
                 self.assertEqual(run["state"], "disabled")
                 self.assertEqual(len(launches), index)
+                self.assertEqual("--rtl-context" in launches[-1][0], index == 2)
                 launches[-1][1].put(254)
                 deadline = time.monotonic() + 3
                 while run["state"] == "disabled" and time.monotonic() < deadline:

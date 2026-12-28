@@ -12,7 +12,7 @@ from threading import Thread
 EXAMPLE = "svlens all --top top -F sources.f --conn-format html --cdc-format html -o reports"
 
 
-def command(binary, mode, inputs, top, output, sgdc, extended):
+def command(binary, mode, inputs, top, output, sgdc, extended, rtl_context=False):
     if not any(flag != "-I" for flag, _ in inputs):
         raise ValueError("Add RTL files or a filelist.")
     if not top.strip():
@@ -20,6 +20,8 @@ def command(binary, mode, inputs, top, output, sgdc, extended):
     if not output.strip():
         raise ValueError("Choose an output folder.")
     args = [binary, mode, "--gui", "--top", top.strip(), "-o", output]
+    if rtl_context:
+        args.append("--rtl-context")
     args += ["--conn-format", "html", "--cdc-format", "html"] if mode == "all" else ["--format", "html"]
     if mode != "conn":
         prefix = "--cdc-" if mode == "all" else "--"
@@ -73,12 +75,12 @@ def window(root, binary):
     ink, muted, accent, error = "#e4edf6", "#a8bbd0", "#63dfc2", "#ff8379"
     root.title("svlens  /  New analysis")
     root.configure(bg=base, padx=22, pady=18)
-    root.minsize(660, 500)
     root.columnconfigure(1, weight=1)
     root.rowconfigure(3, weight=1)
-    root.rowconfigure(8, weight=2)
+    root.rowconfigure(9, weight=2)
     mode = tk.StringVar(root, "all")
     extended = tk.BooleanVar(root)
+    rtl_context = tk.BooleanVar(root)
     inputs = []
     events = Queue(maxsize=8)
     child = None
@@ -165,7 +167,8 @@ def window(root, binary):
         if child is not None:
             return
         try:
-            args = command(binary, mode.get(), inputs, top.get(), output.get(), sgdc.get(), extended.get())
+            args = command(binary, mode.get(), inputs, top.get(), output.get(), sgdc.get(), extended.get(),
+                           rtl_context=rtl_context.get())
             child = start(args, events)
         except (ValueError, OSError) as exc:
             state_label.configure(text="Cannot start analysis", fg=error)
@@ -207,15 +210,24 @@ def window(root, binary):
     sgdc, choose_sgdc = entry(5, "CDC SGDC (optional)", filedialog.askopenfilename)
     output, _ = entry(6, "Output folder", filedialog.askdirectory)
     output.insert(0, "reports")
-    footer = row(7)
+    context = row(7)
+    tk.Checkbutton(context, choice, text="Include RTL excerpts in HTML", variable=rtl_context).pack(side="left")
+    tk.Label(context, text="Review source before sharing reports.", bg=base, fg=muted).pack(side="left")
+    footer = row(8)
     state_label = tk.Label(footer, text="Ready", bg=base, fg=muted)
     state_label.pack(side="left")
     run = button(footer, "Run analysis", launch, primary=True)
     run.pack(side="right")
     log = tk.Text(root, width=60, height=7, bg=field, fg=muted, wrap="char", padx=10, pady=8, relief="flat")
-    log.grid(row=8, column=0, columnspan=3, sticky="nsew")
+    log.grid(row=9, column=0, columnspan=3, sticky="nsew")
     write("Add source files in compile order and enter the top module.\nReports open in your browser.")
     root.protocol("WM_DELETE_WINDOW", close)
+    # At high DPI the sharing warning needs more room. Only the file list and
+    # log can shrink, so limit their combined height loss to one list.
+    root.update_idletasks()
+    controls = max(group.winfo_reqwidth() for group in (analysis, actions, context))
+    root.minsize(max(660, controls + 2 * int(root["padx"])),
+                 max(500, root.winfo_reqheight() - file_area.winfo_reqheight()))
 
 
 def main():

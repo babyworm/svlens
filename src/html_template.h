@@ -1748,6 +1748,7 @@ if (document.querySelector('.tab-btn.active').dataset.tab === 'graph') {
   if (typeof vis !== 'undefined') { try { initGraph(); } catch(e) {} }
 }
 </script>
+<script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
 </body>
 </html>
 )HTMLTPL";

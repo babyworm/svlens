@@ -91,7 +91,9 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
-    extractor.setRecordPortDependencies(!opts.traceSignal.empty(), !opts.sgdcFile.empty());
+    // Keep explicit SGDC checks on their normal extraction settings.
+    const bool explore = (opts.format == "html" || opts.format == "all") && opts.sgdcFile.empty();
+    extractor.setRecordPortDependencies(!opts.traceSignal.empty() || explore, !opts.sgdcFile.empty() || explore);
     extractor.setRecordUnreadOutputs(opts.checkUnread);
     extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
     extractor.setCheckPartialInputs(opts.warnPartialInputs);

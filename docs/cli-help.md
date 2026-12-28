@@ -489,9 +489,9 @@ read later edits from disk. Rerun the analysis to refresh it. Previously
 generated files and already open windows retain their original contents.
 
 Each location includes up to three lines on either side. The exporter
-prioritizes finding locations and intermediate steps on CDC violation paths,
-keeps at most 131,072 distinct source sites,
-and caps the encoded excerpt data at 8 MiB per report. It skips lines longer
+prioritizes finding locations, then intermediate steps on CDC violation
+paths, followed by caution paths. It keeps at most 131,072 distinct
+source sites and 8 MiB of encoded excerpts per report. It skips lines longer
 than 4,096 bytes, malformed text and conflicting file/line mappings.
 **Partial RTL** flags omitted context. Unavailable locations can still carry
 a filename and line number. These limits affect only the excerpts.

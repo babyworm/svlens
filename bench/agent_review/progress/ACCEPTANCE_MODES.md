@@ -77,3 +77,6 @@ diff -u acceptance_modes.json "$work/named.json"
 python3 -B acceptance_modes.py --sweep > "$work/sweep.json"
 python3 -B -c 'import acceptance_modes as am; print(am.design("birch_modes_shortcut"))' > "$work/design.sv"
 ```
+
+See [paired RTL edits](ACCEPTANCE_EDITS.md) for examples where a change
+removes one error and exposes another.

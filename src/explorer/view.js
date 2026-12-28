@@ -66,6 +66,13 @@ function findingButton(container, i) {
   const text = [f.id || level(f), rule(f), destName(f) || f.port].filter(Boolean).join(' · ');
   button(container,text,()=>visit({index:i})).style.color = color(f);
 }
+// For a crossing with a synchronizer, the clock relationship alone
+// does not explain a warning such as a glitch before the first stage.
+function crossingReview(info, f) {
+  if (f.rule?.startsWith('Ac_cdc') && ['VIOLATION','CAUTION'].includes(f.category) &&
+      f.recommendation && f.recommendation!==f.rationale && f.recommendation!==f.hold_check?.reason)
+    add(info,'p',f.recommendation);
+}
 function inspect(state) {
   const box = $('details'), tabs = $('evidence-tabs');
   tabs.replaceChildren();
@@ -170,6 +177,7 @@ function inspect(state) {
       if (detail && detail!==f.rationale) add(info,'p',detail);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
       if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
+      if (detail!==f.recommendation) crossingReview(info,f);
       if (!cdc && f.file) reference(info,'Reported at',f);
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
       if (f.undriven_bits?.length)

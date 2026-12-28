@@ -109,6 +109,7 @@ function pathTab(state,tab,box) {
     if (partial) add(info,'p','Input tracing is incomplete at the capture FF. Only a recorded branch is shown.');
     if (example) add(info,'p',edge.mixed ? 'This pair has both data and control dependencies. One route is shown.' :
       'Multiple branches reconverge. One route is shown.','nx-muted');
+    if (f) crossingReview(info,f);
     const source = add(grid,'div',null,'nx-code');
     const location = fmtSite(step);
     const declaration = !i && launch===a && a.writes?.length>1;

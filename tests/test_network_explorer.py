@@ -631,6 +631,22 @@ clock -name aclk -domain D -period 10
         self.scene.locator("[data-edge]").first.press("Enter")
         expect(steps).to_have_count(6)
 
+    def test_path_explains_a_glitch_warning_even_with_a_synchronizer(self):
+        self.open_report("cdc", "glitch", rtl="""
+            module glitch(input logic a, b, d, mask, output logic q);
+                logic launch, meta;
+                always_ff @(posedge a) launch <= d;
+                wire gated = launch & mask;
+                always_ff @(posedge b) begin meta <= gated; q <= meta; end
+            endmodule
+        """)
+        self.finding("Ac_cdc02", "CAUTION-1")
+        expect(self.inspector).to_contain_text("glitch risk")
+        self.scene.locator('[data-edge][data-from="glitch.launch"]').click()
+        self.page.locator('[data-hop-name="glitch.gated"]').click()
+        expect(self.inspector).to_contain_text("Synchronization · two_ff")
+        expect(self.inspector).to_contain_text("glitch risk")
+
     def test_path_keeps_the_selected_reset_rule_when_following_the_link(self):
         report = self.open_report("cdc", "reset_pair", "--extended-checks", rtl="""
             module reset_pair(input logic clk, ra, rb, d, output logic q);

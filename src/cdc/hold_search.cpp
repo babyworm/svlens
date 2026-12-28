@@ -1617,7 +1617,7 @@ private:
             if (query_.classify_direct && directCopy(transfer)) {
                 out.direct_copy = true;
                 // A clock gate is a load enable, even on a plain D input.
-                if (std::ranges::all_of(transfer.capture, [&](Bit bit) {
+                if (!query_.diagnose_direct && std::ranges::all_of(transfer.capture, [&](Bit bit) {
                         const auto& clock = model_.clocking(bit);
                         return isInput(clock.edge) && clock.latches.empty() && clock.gate == BitGraph::True &&
                                clock.runs == BitGraph::True;
@@ -1626,6 +1626,8 @@ private:
                     return out;
                 }
             }
+            if (query_.diagnose_direct && !out.direct_copy)
+                throw GiveUp{"Could not verify a direct copy of this payload."};
             if (isUnread(transfer)) {
                 out.no_condition = true;
                 out.masked = !transfer.payload.empty();
@@ -1647,7 +1649,10 @@ private:
                 if (!doubt_.empty())
                     throw GiveUp{doubt_};
                 out.check.status = HoldCheck::Status::Violated;
-                if (late_dependency_.empty())
+                if (query_.diagnose_direct && !edge_order_.empty() && edge_order_.find('D') == edge_order_.size() - 1)
+                    out.check.reason = nameOf(transfer.payload) + " can change before the first " + clock +
+                                       " edge in this trace, when " + nameOf(transfer.capture) + " samples it.";
+                else if (late_dependency_.empty())
                     out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock +
                                        " edge before " + nameOf(transfer.capture) + " captures it.";
                 else
@@ -1664,8 +1669,28 @@ private:
                                  (held_in_reset_.empty() ? ", which no reset or initial value defines."
                                                          : ", which the reset does not define.")};
                 }
-                if (outcome == Outcome::Unused)
+                if (outcome == Outcome::Unused) {
+                    // An idle source cannot exercise a transfer. Require a
+                    // separate induction over the entire word from reset.
+                    if (query_.diagnose_direct && !query_.schedule && !unreachable_capture_ &&
+                        !query_.declared_resets.empty()) {
+                        Search sender(model_, query_, inputs_);
+                        sender.effort_.left = effort_.left;
+                        try {
+                            auto retained = sender.sourceInvariant();
+                            if (!retained)
+                                retained = sender.resetProofs();
+                            if (retained && (retained->source_invariant || retained->reset_invariant)) {
+                                out.check = std::move(*retained);
+                                return out;
+                            }
+                        } catch (const GiveUp&) {
+                            // Keep the non-exercised diagnostic.
+                        }
+                        effort_.left = sender.effort_.left;
+                    }
                     throw GiveUp{unused_ + inactivePins("search")};
+                }
                 phase_ = "review";
                 if (!allHeld(1, &out.check)) {
                     out.no_condition = no_condition_;
@@ -5544,7 +5569,7 @@ private:
                 // Complementary guards can cover every edge without any
                 // individual receiver loading on every edge.
                 const auto always = [](const Capture& c) { return c.when == True; };
-                if (nested_ || hidden_ || std::ranges::any_of(captures_, always)) {
+                if (nested_ || hidden_ || (!query_.diagnose_direct && std::ranges::any_of(captures_, always))) {
                     if (direct.empty())
                         direct = nameOf(captured_) + " captures " + nameOf(payload_[0]) + " at every " +
                                  clockName(to_) + " edge.";
@@ -5663,6 +5688,7 @@ private:
     bool exercised(Fn from) {
         std::vector<Fn> rings;
         if (!reach(may_capture_, from, false, rings)) {
+            unreachable_capture_ = true;
             unused_ = "No capture of " + nameOf(payload_[0]) + " is reachable from the start.";
             return false;
         }
@@ -6499,7 +6525,10 @@ private:
             copy ? "" : (reader ? bitName(reader) : nameOf(capture_)) + " depends on " + bitName(payload_[0]);
         const auto event =
             copy ? nameOf(reader) + " captures " + bitName(payload_[0]) : "the next value of " + late_dependency_;
-        addPart(out, event + ", which changed since the previous " + clockName(to_) + " edge");
+        if (query_.diagnose_direct && edge_order_.find('D') == std::string::npos)
+            addPart(out, event + ", which changed before the first " + clockName(to_) + " edge in this trace");
+        else
+            addPart(out, event + ", which changed since the previous " + clockName(to_) + " edge");
         if (waveform_)
             record(to_, false, {});
         if (query_.collect_order)
@@ -7215,7 +7244,7 @@ private:
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;
-    bool guarded_copies_ = true;
+    bool guarded_copies_ = true, unreachable_capture_ = false;
     std::string unused_, doubt_;
 
     // Of the trace that is being written: the registers that are followed although they are not tracked,

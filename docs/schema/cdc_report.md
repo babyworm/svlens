@@ -631,6 +631,8 @@ has the path of that port: `top.bus.tx.valid`.
   where another flop copies the capture, unless the destination loads the data
   at every edge of its clock or has a path that names several flops. A search
   that stops before it can tell such a load leaves the key as `unproven`.
+  [Direct capture diagnostics](#direct-capture-data-hold) can add the
+  otherwise omitted check for an exact destination.
   When an `Ac_cdc04` single-bit reader samples a wider word every edge and
   an SGDC mode triggers a source invariant check, both successful and
   unresolved checks remain visible. The structural caution stays in place. Keys:
@@ -1686,6 +1688,34 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
   so it can differ there. Before the first entry, a register has the value of its
   reset even if its other control is active.
 
+#### Direct capture data-hold
+
+`--data-hold-direct DEST` selects an exact hierarchical destination from
+`crossings[*].dest`. Wildcards and partial names do not match. Eligible
+rows are structural `Ac_cdc04` CAUTIONs with `direct_capture: true`,
+a `two_ff`, `three_ff` or `n_ff` chain, uniquely identified endpoints and
+no existing `hold_check`. A warning explains an empty selection. The
+existing category, severity, rule, synchronizer, declaration, waiver and
+exit code are preserved. A direct copy alone gives no protocol guarantee.
+
+The added `hold_check.reason` starts with `Direct capture diagnostic.`
+The same label appears in periodic evidence and waveform comments.
+The direct search shares a separate 16,777,216-step allowance among
+matching source words after the ordinary searches and retries. It uses
+the configured depth and BDD limits. With `--data-hold-periodic`,
+each violated direct check gets another search with the same share.
+The optional checks do not draw on the normal retry allowance.
+
+On an unconditional read, a change since the preceding destination
+edge can violate data-hold even when both synchronizer stages work
+as designed. A trace with no preceding destination edge describes a
+change before the first sample in that trace. Inspect the receiving
+protocol separately for mixed data, lost events or unsafe use.
+A missing capture is inconclusive. For an idle source under declared
+reset, `proven` requires a separate whole-word retention proof marked
+`source_invariant` or `reset_invariant`. This proof leaves the structural
+finding in place.
+
 #### Periodic data-hold
 
 With `--data-hold-periodic`, a violated data-hold check can include
@@ -1720,7 +1750,8 @@ not verify delivery.
   schedule. These rows omit the schedule and feasibility fields. A search
   that stops without a verdict returns `unproven` and can include its own
   `resource_limit` or `step_limit`. The diagnostic uses the depth and BDD
-  limits. Each violation receives the larger of its original allowance
+  limits. Outside the separate direct diagnostic, each violation receives
+  the larger of its original allowance
   and an equal share of 67,108,864 steps. Rows still at the step limit
   share one further pool of that size when it increases the allowance.
   Each attempt remains capped at 16,777,216 steps.

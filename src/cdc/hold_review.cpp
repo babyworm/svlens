@@ -629,7 +629,9 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
     });
 }
 
-void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms, size_t extraSteps) {
+std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation,
+                                                                          bool collectWaveforms, size_t extraSteps,
+                                                                          std::string_view directDestination) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
     collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels);
@@ -785,7 +787,7 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             }
             return matched;
         };
-        query.is_quasi_static = [this, match](const BitGraph& graph, const Word& payload) {
+        query.is_quasi_static = [this, match, &query](const BitGraph& graph, const Word& payload) {
             // A partial match cannot discharge the dependency. Keep the
             // unused declarations independent of bit traversal order.
             std::unordered_set<std::string> patterns;
@@ -794,7 +796,8 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 if (!leaf.symbol || !match(*leaf.symbol, leaf.bit, patterns))
                     return false;
             }
-            auxiliary_patterns_.merge(patterns);
+            if (!query.diagnose_direct)
+                auxiliary_patterns_.merge(patterns);
             return true;
         };
     }
@@ -837,6 +840,9 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 if (query.payload.empty() || query.capture.empty()) {
                     const auto& path = query.payload.empty() ? source.hier_path : dest.hier_path;
                     answer.check.reason = path + " cannot be modelled: it is too wide, or not a flop.";
+                } else if (query.diagnose_direct) {
+                    HoldInputs scratch;
+                    return searchHold(model, query, scratch);
                 } else {
                     answer = searchHold(model, query, logic.inputs);
                 }
@@ -1121,14 +1127,11 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     // Let Logic::ask discard a partial model on failure, just as in the main pass.
     // Hundreds of already proven paths should not dilute the optional
     // diagnostic budget. Redistribute one bounded retry across step stops.
-    const auto recheck = [&](const Recheck& item, size_t effort) {
-        auto& hold = item.row->hold_check;
-        if (!hold || hold->status != HoldCheck::Status::Violated)
-            return;
+    const auto periodic = [&](const Recheck& item, size_t effort) {
         query.effort = effort;
         query.classify_direct = item.direct;
         try {
-            hold->periodic = logic.ask(models, [&](BitModel& model) {
+            return logic.ask(models, [&](BitModel& model) {
                 prepare(model, *item.source, *item.dest);
                 auto p = std::make_shared<HoldCheck::Periodic>();
                 reviewPeriodic(*p, model, query, *item.source, *item.dest, item.order, clock_db_);
@@ -1139,12 +1142,17 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 return p;
             });
         } catch (const std::exception& e) {
-            auto& p = hold->periodic;
-            p = std::make_shared<HoldCheck::Periodic>();
+            auto p = std::make_shared<HoldCheck::Periodic>();
             p->status = "unproven";
             p->original_edges = item.order;
             p->reason = e.what();
+            return p;
         }
+    };
+    const auto recheck = [&](const Recheck& item, size_t effort) {
+        auto& hold = item.row->hold_check;
+        if (hold && hold->status == HoldCheck::Status::Violated)
+            hold->periodic = periodic(item, effort);
     };
     if (!rechecks.empty()) {
         const auto share = std::min(MaxHoldEffort, TotalEffort / rechecks.size());
@@ -1159,6 +1167,40 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
             if (const auto more = holdExtraEffort(TotalEffort, limited.size(), std::max(share, item->effort)))
                 recheck(*item, more);
     }
+
+    if (directDestination.empty())
+        return {};
+    // One exact destination can have several launch words. Share a separate
+    // bounded allowance across them, after all ordinary checks and retries.
+    std::erase_if(rows, [&](const auto* row) {
+        return row->dest_signal != directDestination || row->hold_check || !row->direct_capture ||
+               row->category != ViolationCategory::Caution || row->rule != "Ac_cdc04" ||
+               !isFlopChainSync(row->sync_type) || !isNamed(row->source_signal) || !isNamed(row->dest_signal);
+    });
+    if (rows.empty())
+        return {};
+    models = 0;
+    query.effort = MaxHoldEffort / rows.size();
+    query.classify_direct = query.diagnose_direct = query.collect_order = true;
+    std::vector<std::pair<size_t, HoldCheck>> diagnostics;
+    for (auto* row : rows) {
+        const auto* source = ff_by_path_.at(row->source_signal);
+        const auto* dest = ff_by_path_.at(row->dest_signal);
+        auto result = search(*source, *dest);
+        auto& check = result.check;
+        for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
+            for (const auto& name : *names)
+                check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
+        const std::string scope = "Direct capture diagnostic. ";
+        check.reason = scope + check.reason + result.caveat;
+        if (hold_periodic_ && check.status == HoldCheck::Status::Violated) {
+            check.periodic =
+                periodic({row, source, dest, query.effort, true, std::move(result.edge_order)}, query.effort);
+            check.periodic->reason = scope + check.periodic->reason;
+        }
+        diagnostics.emplace_back(row - crossings_.data(), std::move(check));
+    }
+    return diagnostics;
 }
 
 } // namespace sv_cdccheck

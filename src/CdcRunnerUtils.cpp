@@ -958,7 +958,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (opts.holdBddNodes)
         verifier.setHoldBddNodes(opts.holdBddNodes);
     verifier.setHoldPeriodic(opts.holdPeriodic);
-    verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps);
+    auto direct =
+        verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps, opts.holdDirect);
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration
     // must not make a crossing disappear from the connectivity graph.
@@ -1149,6 +1150,13 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
     }
 
+    // Checks above append rows without reordering them. Do this before
+    // filtering, and after even the declaration/waiver guidance is final.
+    if (!opts.holdDirect.empty() && direct.empty())
+        std::cerr << "svlens cdc: warning: --data-hold-direct '" << opts.holdDirect
+                  << "' matched no unchecked Ac_cdc04 direct-copy CAUTION. Use the exact destination FF path.\n";
+    for (auto& [index, check] : direct)
+        crossings[index].hold_check = std::move(check);
     if (opts.ignoreGated) {
         crossings.erase(std::remove_if(crossings.begin(), crossings.end(),
                                        [](const sv_cdccheck::CrossingReport& c) {

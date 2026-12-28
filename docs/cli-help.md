@@ -1081,6 +1081,26 @@ For `svlens all`, use `--cdc-data-hold-periodic`. This optional diagnostic
 assumes continuous, noncoincident edges and digital sampling. It adds
 evidence to the report and keeps the original verdict and exit code.
 
+### Direct capture data-hold
+
+Use `--data-hold-direct DEST` to inspect a bus sampled on every
+destination edge. Copy the full `dest` path from the CDC JSON. The option
+selects [unchecked direct copies](schema/cdc_report.md#direct-capture-data-hold)
+on `Ac_cdc04` flop-chain CAUTIONs. A missing match produces a warning.
+The structural finding, declarations, waivers and exit status stay unchanged.
+With `svlens all`, use `--cdc-data-hold-direct DEST`.
+
+```sh
+svlens cdc --top usb_startup -D DIRECT bench/opentitan/hold_usb_startup/usb_startup.sv \
+  --sgdc bench/opentitan/hold_usb_startup/clocks.sgdc --data-hold-direct usb_startup.stage1 \
+  --data-hold-periodic --data-hold-vcd waves --format json -o out
+```
+
+In this [USB startup example](../bench/opentitan/hold_usb_startup/README.md),
+the unrestricted trace starts with nine USB edges before the first system
+edge. The periodic trace includes earlier system samples. A changing
+source alone cannot establish a consumer failure.
+
 ### Data delivery
 
 Use [`--data-delivery FILE`](schema/cdc_report.md#data-delivery)

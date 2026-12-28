@@ -29,6 +29,7 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--cdc-config",
                                                              "--data-delivery",
                                                              "--data-hold-vcd",
+                                                             "--data-hold-direct",
                                                              "--data-hold-extra-steps",
                                                              "--data-hold-depth",
                                                              "--data-hold-bdd-nodes",
@@ -119,6 +120,8 @@ void cdccli::printCdcUsage() {
         "                          Limit nodes per large data-hold decision diagram (default 1048576)\n"
         "  --data-hold-periodic    Recheck violations at declared periods (diagnostic only)\n"
         "                          Assume noncoincident, continuously running clocks\n"
+        "  --data-hold-direct <dest>\n"
+        "                          Diagnose unchecked Ac_cdc04 direct copies to this exact FF path\n"
         "  --data-hold-vcd <dir>   Dump data-hold violations as VCD (logical steps only)\n"
         "  --data-delivery <file>  Check accepted and received values using YAML transfer contracts\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
@@ -260,6 +263,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                     valueError = std::move(error);
             } else if (name == "--data-hold-vcd") {
                 opts.holdVcdDir = value;
+            } else if (name == "--data-hold-direct") {
+                opts.holdDirect = value;
             } else if (name == "--data-delivery") {
                 opts.deliveryFile = value;
             } else if (name == "--emit-sva") {

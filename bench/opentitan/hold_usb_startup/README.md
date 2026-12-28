@@ -107,6 +107,9 @@ The following observations were reproduced with svlens 0.5.4 and Yosys
 | periodic | violated | unsupported | 10 |
 | fixed_open | not_checked | not_checked | 0 |
 | direct | not_checked | not_checked | 0 |
+| fixed_probe | violated | violated | 10 |
+| direct_probe | violated | violated | 10 |
+| vbus_low | proven | not_checked | 0 |
 
 The first two modes use [clock declarations](clocks.sgdc) and synthetic
 latch gates with free enables. The witness uses nine USB edges followed
@@ -115,3 +118,22 @@ clock schedule. [Fixed open](open.sgdc) ties both enables high. DIRECT
 removes the gates. Both still permit the oracle schedules. All modes
 except default request a periodic recheck. `not_checked` means the
 corresponding JSON object was absent. It supplies no proof of stability.
+
+The two probe modes add `--data-hold-direct usb_startup.stage1` to
+`fixed_open` and `direct`. The structural `Ac_cdc04` CAUTION stays in
+place. The free-clock trace has no preceding system sample. Its nine
+consecutive USB edges cannot occur at the declared 2:1 periods.
+Both periodic rechecks generate a second VCD with the order
+`USUUSUUSUUSUUS` and six initial high VBUS samples. The USB update at
+step 13 and system capture at step 14 correspond to steps 14 and 15
+of `early_6.vcd`, which includes the reset step. The CSV column
+`periodic_usb_sys` uses U for USB and S for system. An empty column
+means the tool supplied no periodic witness. This single trace does
+not cover the other three bounded labels.
+
+`vbus_low` uses DIRECT with the same diagnostic and fixes VBUS low
+throughout operation. The comparison checks the source invariant
+independently by Yosys temporal induction with arbitrary ticks
+(`vbus_low/low.ys` and `low.log`). This is a stronger constraint than
+the five-high control. The latter only rules out a change through the
+specified capture. Neither scope establishes a chip-level verdict.

@@ -11,6 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 HOLD = Path(__file__).resolve().parent / "cdc/hold"
 RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"]
+STARTUP = HOLD.parents[2] / "bench/opentitan/hold_usb_startup"
 
 
 def tops(kind):
@@ -988,6 +989,112 @@ endmodule
                         # value. A preceding idle B edge leaves it unchanged.
                         self.assertEqual(len(hold["trace"]), 2)
                         self.assertIn(f"captures data_a[{bit}]", hold["trace"][-1])
+
+    def test_direct_diagnostic_preserves_crossing_and_replays_usb_startup(self):
+        target = ("--data-hold-direct", "usb_startup.stage1")
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed), tempfile.TemporaryDirectory() as tmp:
+                args = ["--sgdc", STARTUP / ("open.sgdc" if fixed else "clocks.sgdc"),
+                        "--data-hold-periodic", "--strict"]
+                if not fixed:
+                    args.extend(["-D", "DIRECT"])
+                rtl = [STARTUP / "usb_startup.sv"]
+                code, original = self.run_report("usb_startup", *args, rtl=rtl)
+                self.assertEqual(code, 1)
+                self.assertNotIn("hold_check", original["crossings"][0])
+                code, report = self.run_report("usb_startup", *args, *target, "--data-hold-vcd", tmp, rtl=rtl)
+                self.assertEqual(code, 1)
+                row, = report["crossings"]
+                check = row.pop("hold_check")
+                self.assertEqual(report, original)
+                self.assertEqual(check["status"], "violated")
+                self.assertIn("Direct capture", check["reason"])
+                self.assertIn("before the first sys_clk edge", check["reason"])
+                self.assertIn("before the first sys_clk edge", check["trace"][-1])
+                self.assertNotIn("previous", check["trace"][-1])
+                p = check["periodic"]
+                self.assertEqual(p["status"], "violated")
+                self.assertEqual(p["original_edges"], "S" * 9 + "D")
+                self.assertFalse(p["original_order_possible"])
+                # USU, with one additional reset step in expected.csv.
+                self.assertEqual(p["edges"], "SDSSDSSDSSDSSD")
+                self.assertEqual((p["vcd_change_step"], p["vcd_capture_step"]), (13, 14))
+                self.assertIn("previous sys_clk edge", p["trace"][-1])
+                samples = [line for line in p["trace"] if line.startswith("usb_clk edge")]
+                self.assertEqual(len(samples), 9)
+                self.assertTrue(all("vbus=1" in line for line in samples[:6]))
+                for evidence in (check, p):
+                    self.assertIn("Direct capture", Path(evidence["vcd"]).read_text())
+                    if fixed:
+                        for enable in ("usb_run", "sys_run"):
+                            self.assertIn(f"SGDC set_case_analysis fixes usb_startup.{enable} to 1.",
+                                          evidence["assumptions"])
+
+    def test_direct_diagnostic_preserves_stable_sources_and_overrides(self):
+        clock = (STARTUP / "clocks.sgdc").read_text()
+        no_resets = "".join(line for line in clock.splitlines(keepends=True) if not line.startswith("reset "))
+        for status, options in (
+            ("proven", {"sgdc": clock + "set_case_analysis -name vbus -value 0\n"}),
+            ("unproven", {"sgdc": no_resets + "set_case_analysis -name vbus -value 0\n"}),
+            ("violated", {"sgdc": clock, "waiver": 'waivers:\n  - {id: W, pattern: "*.link_state_q", reason: USB}\n'}),
+            ("violated", {"sgdc": clock, "declare": 'declarations:\n  - id: D\n    kind: quasi-static\n'
+                           '    signal: "usb_startup.link_state_q"\n    reason: USB\n'}),
+        ):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                args = ["-D", "DIRECT", "--strict", "--data-hold-vcd", tmp]
+                rtl = [STARTUP / "usb_startup.sv"]
+                before, original = self.run_report("usb_startup", *args, rtl=rtl, **options)
+                code, report = self.run_report("usb_startup", *args, "--data-hold-direct=usb_startup.stage1",
+                                               rtl=rtl, **options)
+                self.assertEqual(code, before)
+                row, = report["crossings"]
+                check = row.pop("hold_check")
+                self.assertEqual(check["status"], status)
+                self.assertEqual(report, original)
+                if status == "unproven":
+                    self.assertIn("never changes", check["reason"])
+                    self.assertNotIn("reset_invariant", check)
+                    self.assertEqual(check["trace"], [])
+                elif status == "proven":
+                    self.assertEqual(code, 1)
+                    self.assertTrue(check["reset_invariant"])
+                    self.assertFalse(list(Path(tmp).glob("*.vcd")))
+                    self.assertIn("SGDC set_case_analysis fixes usb_startup.vbus to 0.", check["assumptions"])
+                else:
+                    self.assertEqual(code, 0)
+
+    def test_direct_diagnostic_respects_limits_and_exact_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [BINARY, "cdc", "--top", "usb_startup", STARTUP / "usb_startup.sv",
+                   "--sgdc", STARTUP / "clocks.sgdc", "--format", "json", "-o", "out", "-q"]
+            for target, extra in (("*.stage1", ["-D", "DIRECT"]), ("stage1", ["-D", "DIRECT"]),
+                                  ("usb_startup.stage1", []),  # Already has a guarded check.
+                                  ("usb_startup.stage1", ["-D", "DIRECT", "--sync-stages", "3"])):
+                with self.subTest(target=target, extra=extra):
+                    def invoke(*args):
+                        report = Path(tmp, "out/cdc_report.json")
+                        report.unlink(missing_ok=True)
+                        proc = subprocess.run([*cmd, *extra, *args], cwd=tmp, text=True, capture_output=True)
+                        self.assertTrue(report.exists(), proc.stderr)
+                        return proc, json.loads(report.read_text())
+                    baseline, original = invoke()
+                    proc, report = invoke("--data-hold-direct", target)
+                    self.assertEqual(proc.returncode, baseline.returncode, proc.stderr)
+                    self.assertEqual(report, original)
+                    self.assertIn("--data-hold-direct", proc.stderr)
+                    self.assertIn("matched no", proc.stderr)
+            _, (limited,) = self.crossings("usb_startup", "-D", "DIRECT", "--data-hold-direct",
+                                           "usb_startup.stage1", "--data-hold-depth", "2",
+                                           rtl=[STARTUP / "usb_startup.sv"], sgdc=(STARTUP / "clocks.sgdc").read_text())
+            self.assertEqual(limited["hold_check"]["status"], "unproven")
+            self.assertEqual(limited["hold_check"]["resource_limit"]["kind"], "depth")
+            all_cmd = [BINARY, "all", "--top", "usb_startup", "-D", "DIRECT", STARTUP / "usb_startup.sv",
+                       "--cdc-sgdc", STARTUP / "clocks.sgdc", "--cdc-format", "json", "-o", "both", "-q",
+                       "--cdc-data-hold-direct", "usb_startup.stage1", "--cdc-data-hold-periodic"]
+            proc = subprocess.run(all_cmd, cwd=tmp, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 255, proc.stderr)
+            row, = json.loads(Path(tmp, "both/cdc/cdc_report.json").read_text())["crossings"]
+            self.assertEqual(row["hold_check"]["periodic"]["status"], "violated")
 
     def test_direct_bus_checks_each_reader_and_respects_gates(self):
         _, (row,) = self.payload("run_own_gate")

@@ -209,13 +209,17 @@ def run(out, extracted=None):
         check(row, out)
 
 
-def classify(rows, periodic):
+def crossing(rows):
     hits = [
         r for r in rows if r["source"] == "usb_startup.link_state_q" and r["dest"] == "usb_startup.stage1"
     ]
     if len(hits) != 1 or hits[0]["sync_type"] != "two_ff" or hits[0]["rule"] != "Ac_cdc04":
         raise ValueError("Expected one Ac_cdc04 link_state_q -> stage1 crossing")
-    hold = hits[0].get("hold_check") or {}
+    return hits[0]
+
+
+def classify(rows, periodic):
+    hold = crossing(rows).get("hold_check") or {}
     recheck = hold.get("periodic") or {}
     return (
         hold.get("status", "not_checked"),
@@ -224,20 +228,43 @@ def classify(rows, periodic):
     )
 
 
+def low_control(work, clocks):
+    # Five highs give a negative control at one capture only. Prove
+    # permanent low separately, allowing arbitrary tick sequences.
+    pinned = " ".join(f"-prove {name} 0" for name in (
+        "first_q", "second_q", "history_q", "power_q", "link_state_q",
+        "stage1", "stage2", "dirty", "changed_capture", "late_capture",
+    ))
+    script = f"""read_verilog -sv -DORACLE "{HERE / 'usb_startup.sv'}"
+prep -top usb_startup
+async2sync
+opt -full
+check -assert
+sat -set-init-def -set-def-inputs -set usb_reset_n 1 -set sys_reset_n 1 -set-at 1 usb_reset_n 0 -set-at 1 sys_reset_n 0 -set vbus 0 -tempinduct -seq 3 -maxsteps 5 {pinned} -verify
+"""
+    if "Induction step proven: SUCCESS!" not in yosys(work, "low", script, 0):
+        raise ValueError("Could not establish permanent-low source invariant")
+    low = work / "low.sgdc"
+    low.write_text(clocks.read_text() + "set_case_analysis -name vbus -value 0\n")
+    return low.resolve()
+
+
 def score(out, binary):
     # No startup schedule or expected label is supplied to this independent tool run.
     scores = []
-    for mode in ("default", "periodic", "fixed_open", "direct"):
+    for mode in ("default", "periodic", "fixed_open", "direct", "fixed_probe", "direct_probe", "vbus_low"):
         work = out / mode
         work.mkdir(parents=True, exist_ok=True)
-        sgdc = "open.sgdc" if mode == "fixed_open" else "clocks.sgdc"
+        sgdc = HERE / ("open.sgdc" if mode in ("fixed_open", "fixed_probe") else "clocks.sgdc")
+        if mode == "vbus_low":
+            sgdc = low_control(work, sgdc)
         cmd = [
             str(binary.resolve()),
             "cdc",
             "--top",
             "usb_startup",
             "--sgdc",
-            str(HERE / sgdc),
+            str(sgdc),
             "--format",
             "json",
             "-o",
@@ -248,16 +275,21 @@ def score(out, binary):
         ]
         if mode != "default":
             cmd.append("--data-hold-periodic")
-        if mode == "direct":
+        if mode in ("direct", "direct_probe", "vbus_low"):
             cmd.extend(["-D", "DIRECT"])
+        if mode in ("fixed_probe", "direct_probe", "vbus_low"):
+            cmd.extend(["--data-hold-direct", "usb_startup.stage1"])
         subprocess.run([*cmd, str(HERE / "usb_startup.sv")], cwd=work, check=True, timeout=60)
         report = json.loads((work / "cdc_report.json").read_bytes())
         status, periodic, steps = classify(report["crossings"], mode != "default")
-        scores.append((mode, report["tool_version"], status, periodic, steps))
-        print(f"{mode}: data-hold={status}, periodic={periodic}, trace_steps={steps}")
+        row = crossing(report["crossings"])
+        evidence = (row.get("hold_check") or {}).get("periodic") or {}
+        edges = evidence.get("edges", "").translate(str.maketrans("SD", "US"))
+        scores.append((mode, report["tool_version"], status, periodic, steps, edges))
+        print(f"{mode}: data-hold={status}, periodic={periodic}, trace_steps={steps}, scheduled={edges}")
     with (out / "svlens.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["mode", "tool_version", "data_hold", "periodic", "trace_steps"])
+        writer.writerow(["mode", "tool_version", "data_hold", "periodic", "trace_steps", "periodic_usb_sys"])
         writer.writerows(scores)
 
 

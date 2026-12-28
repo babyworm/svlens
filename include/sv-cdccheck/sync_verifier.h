@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sv-cdccheck/types.h"
+#include <string_view>
 #include <unordered_set>
 
 namespace slang::ast {
@@ -30,7 +31,11 @@ public:
 
     /// After analyze(), search whether the source holds each payload that is
     /// captured under a condition, and grade those rows by the result.
-    void reviewPayloadHold(slang::ast::Compilation& compilation, bool collectWaveforms = false, size_t extraSteps = 0);
+    /// Optional direct-copy diagnostics are returned by row index so the
+    /// caller can attach them after grading, declarations and waivers.
+    std::vector<std::pair<size_t, HoldCheck>> reviewPayloadHold(slang::ast::Compilation& compilation,
+                                                                bool collectWaveforms = false, size_t extraSteps = 0,
+                                                                std::string_view directDestination = {});
 
     bool matchedAuxiliarySignal(const std::string& pattern) const { return auxiliary_patterns_.contains(pattern); }
 

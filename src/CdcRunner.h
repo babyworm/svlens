@@ -21,6 +21,7 @@ struct CdcCliOptions {
     std::string cdcConfigFile; // YAML config for safe-cell registry (--cdc-config)
     std::string svaOutputFile; // --emit-sva: optional SVA output path
     std::string holdVcdDir;
+    std::string holdDirect;
     int holdExtraSteps = 0;
     int holdDepth = 0; // Zero keeps the verifier default.
     int holdBddNodes = 0;

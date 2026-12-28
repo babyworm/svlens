@@ -74,6 +74,7 @@ struct HoldQuery {
     std::optional<HoldSchedule> schedule;
     bool collect_waveform = false;
     bool classify_direct = false; // only for structural findings without a claimed hold
+    bool diagnose_direct = false; // explicit diagnostic on an otherwise skipped direct copy
     size_t max_depth = 4096;      // main reachability rings and startup replay
     size_t bdd_nodes = size_t(1) << 20; // per diagram, including the terminal
 };

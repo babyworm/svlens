@@ -348,6 +348,36 @@ class NetworkExplorer(unittest.TestCase):
         self.inspector.locator('[data-site="18"]', has_text="Binding").click()
         expect(panel.locator('[aria-current=true]')).to_contain_text(".data(partial)")
 
+    def test_rtl_context_follows_assignments_past_the_reported_crossing(self):
+        self.open_report("cdc", "birch", "--rtl-context")
+        self.signal("birch.synced")
+        expect(self.inspector.locator('[data-site="27"]')).to_have_count(1)
+        self.scene.locator('[data-from="birch.meta"][data-to="birch.synced"]').first.press("Enter")
+        self.inspector.locator("#nx-rtl-tab").click()
+        panels = self.inspector.locator(".nx-code")
+        expect(panels).to_have_count(2)
+        for panel, signal in [(panels.first, "meta"), (panels.last, "synced")]:
+            expect(panel.locator("strong")).to_have_text(signal)
+            picker = panel.locator("select")
+            expect(picker.locator("option")).to_have_count(3)
+            picker.select_option(index=2)
+            expect(panel.locator("[aria-current=true]")).to_contain_text("{synced, meta} <= {meta, toggle}")
+
+    def test_rtl_context_compares_overlapping_drivers(self):
+        rtl = """module sink(input wire [3:0] a); endmodule
+module drivers(input wire [3:0] a, b);
+    wire [3:0] shared;
+    assign shared = a;
+    assign shared = b;
+    sink u(.a(shared));
+endmodule"""
+        self.open_report("conn", "drivers", "--rtl-context", rtl=rtl)
+        self.inspector.locator('[data-site="5"]').click()
+        lines = self.inspector.locator(".nx-code [aria-current=true]")
+        expect(lines).to_have_count(2)
+        expect(lines.first).to_contain_text("assign shared = a")
+        expect(lines.last).to_contain_text("assign shared = b")
+
     def test_rtl_context_is_opt_in_offline_and_inert(self):
         literal = "</script><script>window.unwanted = 1</script>{{TOP_MODULE}}"
         rtl = f"""module tiny(input logic a,b,d, output logic y);

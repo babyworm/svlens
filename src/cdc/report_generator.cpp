@@ -306,14 +306,11 @@ std::string EndpointLocations::describe(std::string_view path) const {
     return format(location(path));
 }
 
-std::vector<slang::SourceLocation> EndpointLocations::writeSites(std::string_view path) const {
+static std::vector<slang::SourceLocation> possibleWrites(const FFNode& ff) {
     // These are possible assignment sites, including reset writes. They
     // cannot establish which branch a counterexample took.
-    const auto match = find(path);
-    if (!match.first || match.first != match.last)
-        return {};
     std::vector<slang::SourceLocation> seen;
-    for (const auto* target : match.first->targets) {
+    for (const auto* target : ff.targets) {
         if (!target)
             continue;
         const auto loc = target->sourceRange.start();
@@ -321,6 +318,13 @@ std::vector<slang::SourceLocation> EndpointLocations::writeSites(std::string_vie
             seen.push_back(loc);
     }
     return seen;
+}
+
+std::vector<slang::SourceLocation> EndpointLocations::writeSites(std::string_view path) const {
+    const auto match = find(path);
+    if (!match.first || match.first != match.last)
+        return {};
+    return possibleWrites(*match.first);
 }
 
 std::string EndpointLocations::writes(std::string_view path) const {
@@ -2302,14 +2306,31 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             out << ",\"reset_async\":" << (reset->is_async ? "true" : "false");
             field("reset_polarity", reset->polarity == ResetSignal::Polarity::ActiveLow ? "active_low" : "active_high");
         }
-        if (const auto* sm = result.sourceManager; sm && ff->location.valid()) {
-            if (rtl)
-                rtl->add(ff->location);
-            const std::string name(sm->getFileName(ff->location));
-            if (!name.empty()) {
-                field("file", commoncli::reportPath(name));
-                out << ",\"line\":" << sm->getLineNumber(ff->location)
-                    << ",\"column\":" << sm->getColumnNumber(ff->location);
+        if (const auto* sm = result.sourceManager) {
+            const auto site = [&](slang::SourceLocation loc, const char* prefix) {
+                if (!loc.valid())
+                    return false;
+                const std::string name(sm->getFileName(loc));
+                if (name.empty())
+                    return false;
+                if (rtl)
+                    rtl->add(loc);
+                out << prefix << "\"file\":\"" << ReportGenerator::jsonEscape(commoncli::reportPath(name))
+                    << "\",\"line\":" << sm->getLineNumber(loc) << ",\"column\":" << sm->getColumnNumber(loc);
+                return true;
+            };
+            site(ff->location, ",");
+            // A graph node identifies one FF even when its name is shared.
+            if (rtl) {
+                bool any = false;
+                for (const auto loc : possibleWrites(*ff)) {
+                    if (site(loc, any ? ",{" : ",\"writes\":[{")) {
+                        out << '}';
+                        any = true;
+                    }
+                }
+                if (any)
+                    out << ']';
             }
         }
         out << '}';

@@ -18,12 +18,15 @@ function rtlTab(state, tab, box) {
   const a = state.node || state.edge?.a || endpoints[state.index]?.a;
   const b = state.edge?.b || endpoints[state.index]?.b;
   const groups = [];
+  const drivers = f?.driver_sites || [];
   function group(n, side, label) {
-    const sites = [];
+    const sites = [], seen = new Set();
     function include(kind, loc) {
-      if (loc?.file && loc.line && !sites.some(s=>fmtSite(s.loc)===fmtSite(loc)))
-        sites.push({kind,loc});
+      if (!loc?.file || !loc.line || seen.has(fmtSite(loc))) return;
+      seen.add(fmtSite(loc));
+      sites.push({kind,loc});
     }
+    for (const driver of drivers) include(driver.port || 'Driver',driver);
     const endpoint = f && site(f,side);
     if (!cdc) {
       include('Binding',endpoint);
@@ -32,15 +35,13 @@ function rtlTab(state, tab, box) {
     }
     if (cdc) include('Declaration',endpoint);
     include('Declaration',n);
-    for (const loc of f?.[side + '_writes'] || []) include('Possible write',loc);
-    if (!cdc && f && side==='source') {
-      include('Reported at',f);
-      for (const driver of f.driver_sites || []) include(driver.port || 'Driver',driver);
-    }
+    for (const loc of f?.[side + '_writes'] || n?.writes || []) include('Possible write',loc);
+    if (!cdc && f && side==='source') include('Reported at',f);
     if (sites.length) groups.push({n,side,label,sites});
   }
-  group(a,'source',b?'Source':'Signal');
-  group(b,'dest','Destination');
+  group(a,'source',drivers.length ? 'Driver A' : b?'Source':'Signal');
+  if (drivers.length>1) group(a,'dest','Driver B');
+  else if (!drivers.length) group(b,'dest','Destination');
   if (!groups.length) return;
   const rtlButton = tab('RTL',()=>{
     const panels = add(box,'div',null,'nx-rtl');
@@ -56,6 +57,7 @@ function rtlTab(state, tab, box) {
       const code = add(panel,'div',null,'nx-lines');
       for (const {kind,loc} of sites)
         option(picker,kind+' · '+[loc.line,loc.column].filter(Boolean).join(':'),fmtSite(loc));
+      if (drivers.length>1 && side==='dest') picker.selectedIndex = 1;
       if (state.sites?.[side]) picker.value = state.sites[side];
       function render() {
         const {loc} = sites[picker.selectedIndex] || sites[0];

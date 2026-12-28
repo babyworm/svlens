@@ -39,6 +39,7 @@ function describe(parent, n, title, loc, writes) {
   reference(parent,cdc?'RTL':'Binding',where,side);
   reference(parent,'Instance',n.instance_site,side);
   if (fmtSite(n) !== fmtSite(where)) reference(parent,'Declaration',n,side);
+  writes ||= n.writes;
   if (writes?.length) {
     add(parent,'div','Possible writes, including reset','nx-muted');
     for (const s of writes) reference(parent,'',s,side);
@@ -180,7 +181,8 @@ function inspect(state) {
         pages(dest,f.path,name=>jump(dest,resolve(name)));
       } else if (f.driver_sites?.length) {
         add(dest,'h3','Overlapping drivers');
-        pages(dest,f.driver_sites,s=>reference(dest,[s.port,bits(s)].filter(Boolean).join(' · '),s));
+        pages(dest,f.driver_sites,s=>reference(dest,[s.port,bits(s)].filter(Boolean).join(' · '),s,
+          s===f.driver_sites[0] ? 'source' : 'dest'));
       } else if (f.undriven_origins?.length) {
         add(dest,'h3','Undriven origins');
         pages(dest,f.undriven_origins,s=>jump(dest,resolve(s.signal),s.signal+' '+s.bits.map(bits).join(', ')));

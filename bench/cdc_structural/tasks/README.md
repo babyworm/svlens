@@ -1,4 +1,6 @@
-# Packed inputs to automatic tasks
+# Automatic tasks and CDC
+
+## Packed inputs
 
 [lanes.sv](lanes.sv) passes two FFs from different clocks to a task.
 Only one bit reaches `first` on `clk_b`. [labels.csv](labels.csv)
@@ -14,13 +16,31 @@ The examples include a task that assigns a module FF, a task that
 copies its output to a local temporary before an FF write, ascending
 indices, opposite argument ranges and a nonzero-based part-select.
 
+## Local copies
+
+[locals.sv](locals.sv) adds 10 variants with a blocking assignment to a
+task-local temporary, followed by nonblocking writes to destination FFs.
+[locals.csv](locals.csv) names the two drivers independently. A `src`
+connection to `first` is part of a two-stage chain ending in `q`. A
+`src` connection to `raw` is always a violation, even if the same source
+also feeds the chain.
+
+Modes 0 and 1 isolate the extra tap. Modes 2 and 3 reuse the temporary
+between writes. Modes 4 and 5 share its value. Modes 6 and 7 select
+packed inputs. Modes 8 and 9 overwrite the temporary before the FF
+samples it. A later blocking assignment cannot change an earlier
+scheduled nonblocking write.
+
+## Reproduce
+
 From this directory run `python3 check_labels.py` with Yosys on PATH.
-The checker synthesizes all 20 variants and verifies each positive-edge
-FF's clock and immediate D input independently of svlens. To inspect one
-variant, run the following.
+The checker synthesizes all 30 variants and verifies each positive-edge
+FF's clock and immediate D input independently of svlens. Both examples
+below should report one violation.
 
 ```sh
 svlens cdc --top top lanes.sv -G MODE=0 -G STAGES=1 --sdc ../clocks.sdc --strict --format json -o reports
+svlens cdc --top top locals.sv -G MODE=0 --sdc ../clocks.sdc --strict --format json -o taps
 ```
 
 The structural labels assume asynchronous clocks. They do not establish

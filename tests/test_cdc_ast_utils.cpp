@@ -498,11 +498,18 @@ TEST_CASE("taskRegisterWrites: a function argument must be evaluated once before
             task automatic skip(input logic a); q <= 1'b1 || a; endtask
             task automatic unused(input logic a); q <= 1'b0; endtask
             task automatic guarded(input logic a); if (d) q <= a; endtask
+            task automatic fanout(input logic a);
+                logic t;
+                t = a;
+                q <= t;
+                state <= t;
+            endtask
             always @(posedge clk) once(step(d));
             always @(posedge clk) twice(step(d));
             always @(posedge clk) skip(step(d));
             always @(posedge clk) unused(step(d));
             always @(posedge clk) guarded($unsigned(step(d)));
+            always @(posedge clk) fanout(step(d));
         endmodule
     )";
     auto compiled = testutils::cdc::compileInlineSV(source, "task_once");
@@ -514,6 +521,67 @@ TEST_CASE("taskRegisterWrites: a function argument must be evaluated once before
             const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
             CAPTURE(call.getSubroutineName());
             CHECK((sv_cdccheck::taskRegisterWrites(call) != nullptr) == (call.getSubroutineName() == "once"));
+            ++checked;
+        }
+    }
+    CHECK(checked == 6);
+}
+
+TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    const char* source = R"(
+        module dut(input logic clk, d, aux, output logic q, r);
+            task automatic load(input logic a, b);
+                logic d;
+                d = a;
+                q <= d;
+                d = b;
+                r <= d;
+            endtask
+            task automatic conditional(input logic a);
+                logic t;
+                if (aux) t = a;
+                q <= t;
+            endtask
+            task automatic old(input logic a);
+                logic t;
+                q <= t;
+                t = a;
+            endtask
+            task automatic persistent(input logic a);
+                static logic t;
+                q <= t;
+                t = a;
+            endtask
+            always @(posedge clk) load(d, aux);
+            always @(posedge clk) load(aux, d);
+            always @(posedge clk) conditional(d);
+            always @(posedge clk) old(d);
+            always @(posedge clk) persistent(d);
+        endmodule
+    )";
+    auto compiled = testutils::cdc::compileInlineSV(source, "task_locals");
+    REQUIRE(compiled);
+    size_t checked = 0;
+    for (const auto* top : compiled.compilation->getRoot().topInstances) {
+        for (const auto& block : top->body.membersOfType<ProceduralBlockSymbol>()) {
+            const auto& stmt = block.getBody().as<TimedStatement>().stmt;
+            const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
+            CAPTURE(call.getSubroutineName());
+            const auto* body = sv_cdccheck::taskRegisterWrites(call);
+            if (call.getSubroutineName() == "load") {
+                REQUIRE(body);
+                const auto writes = body->as<StatementList>().list;
+                REQUIRE(writes.size() == 2);
+                for (size_t i = 0; i < writes.size(); ++i) {
+                    const auto& write = writes[i]->as<ExpressionStatement>().expr.as<AssignmentExpression>();
+                    CHECK(write.isNonBlocking());
+                    CHECK(&write.right() == call.arguments()[i]);
+                }
+            }
+            else {
+                CHECK_FALSE(body);
+            }
             ++checked;
         }
     }

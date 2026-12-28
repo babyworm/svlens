@@ -1,0 +1,11 @@
+mode,form,first,raw
+0,tap,src,src
+1,tap,src,side
+2,ordered,src,side
+3,ordered,side,src
+4,share,src,src
+5,share,side,side
+6,unpack_pair,src,side
+7,unpack_pair,side,src
+8,replace_value,src,side
+9,replace_value,side,side

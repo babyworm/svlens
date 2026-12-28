@@ -60,25 +60,42 @@ endmodule
     def test_bit_counts_only_alert_on_live_lanes(self):
         self.check_lanes("counts")
 
-    def test_task_selected_lanes_preserve_the_crossing_and_sync_depth(self):
+    def task_variants(self, labels_file, rtl, stages):
         root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/tasks"
-        with (root / "labels.csv").open() as file:
+        with (root / labels_file).open() as file:
             labels = list(csv.DictReader(file))
         self.assertEqual([int(row["mode"]) for row in labels], list(range(10)))
         for label in labels:
-            for stages in (1, 2):
-                with self.subTest(label=label, stages=stages), tempfile.TemporaryDirectory() as tmp:
-                    cmd = [BINARY, "cdc", "--top", "top", root / "lanes.sv", "--sdc", root.parent / "clocks.sdc",
-                           "-G", f"MODE={label['mode']}", "-G", f"STAGES={stages}", "--strict", "--format", "json",
-                           "-q", "-o", tmp]
-                    run = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
-                    self.assertIn(run.returncode, range(255), run.stderr)
-                    rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
-                    actual = [(r["source"], r["dest"].split(".")[-1], r["category"], r["sync_type"]) for r in rows]
+            with tempfile.TemporaryDirectory() as tmp:
+                cmd = [BINARY, "cdc", "--top", "top", root / rtl, "--sdc", root.parent / "clocks.sdc",
+                       "-G", f"MODE={label['mode']}", "--strict", "--format", "json", "-q", "-o", tmp]
+                if stages:
+                    cmd.extend(["-G", f"STAGES={stages}"])
+                run = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
+                self.assertIn(run.returncode, range(255), run.stderr)
+                rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+                actual = [(r["source"], r["dest"].split(".")[-1], r["category"], r["sync_type"]) for r in rows]
+            yield label, run.returncode, actual
+
+    def test_task_selected_lanes_preserve_the_crossing_and_sync_depth(self):
+        for stages in (1, 2):
+            for label, code, actual in self.task_variants("labels.csv", "lanes.sv", stages):
+                with self.subTest(label=label, stages=stages):
                     status = ("VIOLATION", "none") if stages == 1 else ("INFO", "two_ff")
                     expected = [("top.src", "first", *status)] if label["driver"] == "src" else []
                     self.assertEqual(actual, expected)
-                    self.assertEqual(run.returncode, int(label["driver"] == "src" and stages == 1))
+                    self.assertEqual(code, int(label["driver"] == "src" and stages == 1))
+
+    def test_task_locals_keep_raw_taps_separate_from_two_stage_copies(self):
+        for label, code, actual in self.task_variants("locals.csv", "locals.sv", None):
+            with self.subTest(label=label):
+                expected = []
+                if label["first"] == "src":
+                    expected.append(("top.src", "first", "INFO", "two_ff"))
+                if label["raw"] == "src":
+                    expected.append(("top.src", "raw", "VIOLATION", "none"))
+                self.assertCountEqual(actual, expected)
+                self.assertEqual(code, int(label["raw"] == "src"))
 
     def test_fifo_review(self):
         rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()

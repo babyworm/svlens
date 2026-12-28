@@ -1784,10 +1784,16 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
 
     // Keep the conversions at both the input and the assignment.
     size_t uses = 0;
+    std::unordered_map<const ValueSymbol*, Expression*> locals;
+    bool settingLocal = false;
     auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
         if (depth > 8)
             return nullptr;
         if (const auto* ref = e.as_if<NamedValueExpression>()) {
+            // Allow aliases, but do not expand computed chains such as
+            // repeated t = t + t into exponentially many copies.
+            if (const auto it = locals.find(&ref->symbol); it != locals.end())
+                return settingLocal && depth ? nullptr : it->second;
             for (size_t i = 0; i < formals.size(); ++i)
                 if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type)) {
                     ++uses;
@@ -1835,30 +1841,41 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
     // Reuse the normal statement visitors so all consumers see the same
     // guards and nonblocking write order. Reject the whole call on a gap.
     size_t left = 128;
-    auto expand = [&](auto&& self, const Statement& stmt) -> const Statement* {
+    auto expand = [&](auto&& self, const Statement& stmt, bool guarded) -> const Statement* {
         if (!left)
             return nullptr;
         --left;
         if (const auto* block = stmt.as_if<BlockStatement>())
-            return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body) : nullptr;
+            return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body, guarded) : nullptr;
         if (singleUse && stmt.kind != StatementKind::ExpressionStatement)
             return nullptr;
         if (const auto* list = stmt.as_if<StatementList>()) {
             std::vector<const Statement*> items;
             for (const auto* child : list->list) {
-                const auto* item = self(self, *child);
+                const auto* item = self(self, *child, guarded);
                 if (!item)
                     return nullptr;
-                items.push_back(item);
+                if (item->kind != StatementKind::Empty)
+                    items.push_back(item);
             }
+            if (items.size() == 1)
+                return items.front();
             return nodes.emplace<StatementList>(nodes.copyFrom<const Statement*>(items), expr.sourceRange);
+        }
+        if (const auto* decl = stmt.as_if<VariableDeclStatement>()) {
+            const auto& local = decl->symbol;
+            if (guarded || local.lifetime != VariableLifetime::Automatic || !declaredIn(local, *sub) ||
+                !local.getType().isSimpleBitVector() || local.getInitializer())
+                return nullptr;
+            locals[&local] = nullptr;
+            return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;
             const auto* condition = bind(bind, *branch->conditions[0].expr, 0);
-            const auto* yes = self(self, branch->ifTrue);
-            const auto* no = branch->ifFalse ? self(self, *branch->ifFalse) : nullptr;
+            const auto* yes = self(self, branch->ifTrue, true);
+            const auto* no = branch->ifFalse ? self(self, *branch->ifFalse, true) : nullptr;
             if (!condition || !yes || (branch->ifFalse && !no))
                 return nullptr;
             const ConditionalStatement::Condition guard{condition};
@@ -1867,9 +1884,22 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
         }
         const auto* effect = stmt.as_if<ExpressionStatement>();
         const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-        if (!write || !write->isNonBlocking() || write->timingControl || write->isCompound())
+        if (!write || write->timingControl || write->isCompound())
             return nullptr;
         const auto* lhs = write->left().as_if<NamedValueExpression>();
+        if (!write->isNonBlocking()) {
+            // A blocking write replaces this call's binding. Earlier NBAs
+            // keep the value that was current when they were scheduled.
+            if (guarded || !lhs || !locals.contains(&lhs->symbol))
+                return nullptr;
+            settingLocal = true;
+            auto* value = bind(bind, write->right(), 0);
+            settingLocal = false;
+            if (!value || !value->type->isEquivalent(*lhs->type))
+                return nullptr;
+            locals[&lhs->symbol] = value;
+            return nodes.emplace<EmptyStatement>(expr.sourceRange);
+        }
         auto* value = bind(bind, write->right(), 0);
         if (!lhs || !instanceSignal(lhs->symbol) || !value || (singleUse && uses != 1))
             return nullptr;
@@ -1878,7 +1908,7 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
                                                          expr.sourceRange);
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
-    const auto* result = expand(expand, sub->getBody());
+    const auto* result = expand(expand, sub->getBody(), false);
     if (g_subroutine_cache)
         g_subroutine_cache->task_writes.emplace(call, result);
     return result;

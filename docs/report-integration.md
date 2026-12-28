@@ -201,6 +201,28 @@ SGDC fields or clock domains and `structural_scope_changed` for a change
 in structural reporting. Other differences in setup can go unreported.
 An empty page cannot prove functional equivalence or correct RTL.
 
+#### Check wiring changes when there are no warnings
+
+Comparing two connectivity reports with `connections` also produces
+`kind: connection` rows. Each `port` names one destination without the
+reported vector width. The converter compares the set of reported edges
+at that port, including source, offsets, width, status and extraction
+kind. Reordering or repeating the same edge leaves the set unchanged.
+This lets an agent distinguish two equal-width edits, even when neither
+version triggers a warning.
+
+Each side shows up to 12 edges unique to that side with JSON pointers and
+an `edges_omitted` count. A missing destination has a null side. Use
+`--port PORT` on each report separately for the full list. Check bit order,
+approximate dependencies and `bit_flow_gaps` against the interface and RTL.
+A changed mapping alone cannot indicate which version is correct.
+
+`reports.conn.connection_counts` counts destination ports separately from
+finding keys. It is null when either edge array is absent or when filtering
+by `--match`. Mapping changes share the page and `total` with findings.
+The native [connectivity diff](schema/connect_report.md#diff-with---diff)
+is still available when running the analyzer. It groups by endpoint pair.
+
 ### Recheck the bits after a width warning disappears
 
 When the issue includes a destination port, use its `recheck_port` on the

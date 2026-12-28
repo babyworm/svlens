@@ -590,18 +590,45 @@ def _recheck_port(row: dict) -> str | None:
     return row.get("sgdc_to")
 
 
-def _port_connections(report: dict, port: str):
+def _connections(report: dict):
     edges = report.get("connections")
     if not isinstance(edges, list):
-        raise ValueError("expected a connections array for --port")
+        raise ValueError("expected a connections array")
     for i, edge in enumerate(edges):
         if not isinstance(edge, dict) or not all(isinstance(edge.get(k), str) and edge[k]
                                                  for k in ("source", "dest")):
             raise ValueError(f"invalid connection at row {i}")
-        # JsonReport appends [width-1:0] to vector names. Keep instance indices.
-        if any(name == port or re.sub(r"\[[0-9]+:0\]$", "", name) == port
-               for name in (edge["source"], edge["dest"])):
+        yield i, edge
+
+
+def _bare_port(name: str) -> str:
+    # JsonReport appends [width-1:0] to vectors. Keep instance indices.
+    return re.sub(r"\[[0-9]+:0\]$", "", name)
+
+
+def _port_connections(report: dict, port: str):
+    for i, edge in _connections(report):
+        if any(name == port or _bare_port(name) == port for name in (edge["source"], edge["dest"])):
             yield {**edge, "pointer": f"/connections/{i}"}
+
+
+def _connection_index(report: dict) -> dict:
+    # A single destination can have many slices or drivers. Match the
+    # reported set so ordering and repeated edges cannot create changes.
+    ports = {}
+    for i, edge in _connections(report):
+        port = _bare_port(edge["dest"])
+        data = json.dumps(edge, sort_keys=True, separators=(",", ":"))
+        ports.setdefault(port, {}).setdefault(data, i)
+    return ports
+
+
+def _edge_changes(edges: dict, other: dict) -> dict | None:
+    if not edges:
+        return None
+    changed = sorted(edges.keys() - other.keys())
+    sample = [{**json.loads(key), "pointer": f"/connections/{edges[key]}"} for key in changed[:12]]
+    return {"edges": sample, "edges_omitted": len(changed) - len(sample)}
 
 
 _CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations", "sgdc_port_clocks")
@@ -965,7 +992,10 @@ def _change_index(kind: str, report: dict, match_key: str | None) -> tuple:
             findings[key] = _Snapshot(findings[key].multiplicity + 1)
         else:
             findings[key] = _Snapshot(1, i, finding, _finding_state(kind, row, group[0], str(group[2])))
-    return metadata, constraints, findings
+    ports = None
+    if kind == "conn" and not match_key and "connections" in report:
+        ports = _connection_index(report)
+    return metadata, constraints, findings, ports
 
 
 def _finding_change(old: _Snapshot | None, new: _Snapshot | None) -> str:
@@ -995,7 +1025,7 @@ def _agent_changes(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     page = []
     total = 0
     start = args.offset or 0
-    for kind in ("conn", "cdc"):
+    for kind in ("cdc", "conn"):
         if not getattr(args, kind):
             continue
 
@@ -1004,8 +1034,8 @@ def _agent_changes(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
             path = getattr(args, (prefix + kind).replace("-", "_"))
             return _change_index(kind, load_report(parser, flag, path, kind), args.match)
 
-        before, prior, old = index("before-")
-        after, current, new = index("")
+        before, prior, old, old_ports = index("before-")
+        after, current, new, new_ports = index("")
         if before.get("top") != after.get("top"):
             raise ValueError(f"cannot compare {kind} reports for different tops")
         reports[kind] = {"before": before, "after": after}
@@ -1022,11 +1052,28 @@ def _agent_changes(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
             if start <= total < start + args.max_items:
                 page.append(_change_row(kind, key, change, a, b))
             total += 1
+        if kind == "conn":
+            reports[kind]["connection_counts"] = None
+        if old_ports is None or new_ports is None:
+            continue
+        mapping = dict(added=0, changed=0, not_observed=0, unchanged=0)
+        reports[kind]["connection_counts"] = mapping
+        for port in sorted(old_ports.keys() | new_ports.keys()):
+            left, right = old_ports.get(port, {}), new_ports.get(port, {})
+            if left.keys() == right.keys():
+                mapping["unchanged"] += 1
+                continue
+            change = "added" if not left else "not_observed" if not right else "changed"
+            mapping[change] += 1
+            if start <= total < start + args.max_items:
+                page.append({"kind": "connection", "port": port, "change": change,
+                             "before": _edge_changes(left, right), "after": _edge_changes(right, left)})
+            total += 1
     end = start + args.max_items
     return {"schema": "svlens.agent.changes.v1", "include_info": True, "reports": reports, "counts": counts,
             "changes": page, "total": total, "next_offset": end if end < total else None,
             "review": "Compare analysis options, clocks and constraints. A missing key does not prove a fix. "
-                      "Inspect both reports with --match KEY --include-info and run a focused regression."}
+                      "Check --match KEY --include-info or --port PORT on both reports and run a focused regression."}
 
 
 def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: argparse.Namespace) -> dict:

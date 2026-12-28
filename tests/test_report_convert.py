@@ -163,6 +163,50 @@ class AgentReviewTests(unittest.TestCase):
         self.write([self.row], [])
         self.compare(error=True)
 
+    def test_changes_compare_bit_sets_without_pairing_rows_by_index(self):
+        self.baseline([])
+        edge = {"source": "u.a[7:0]", "dest": "top.slot[0].d[1:0]", "kind": "direct", "status": "OK",
+                "source_bits": {"low": 2, "high": 3}, "dest_bits": {"low": 0, "high": 1}}
+        other = dict(edge, source="u.b[7:0]")
+        old = self.root / "old-conn.json"
+
+        def save(path, edges):
+            path.write_text(json.dumps({"top": "top", "issues": [], "connections": edges}))
+
+        save(old, [edge, other, edge])
+        save(self.conn, [other, edge])
+        self.assertEqual(self.compare()["total"], 0)
+        save(self.conn, [other, dict(edge, kind="approximate")])
+        result = self.compare()
+        self.assertEqual(result["counts"]["changed"], 0)
+        self.assertEqual(result["reports"]["conn"]["connection_counts"]["changed"], 1)
+        item, = result["changes"]
+        self.assertEqual(item["port"], "top.slot[0].d")
+        self.assertEqual(item["before"]["edges"], [dict(edge, pointer="/connections/0")])
+        self.assertEqual(item["after"]["edges"][0]["pointer"], "/connections/1")
+        self.assertEqual(item["after"]["edges"][0]["kind"], "approximate")
+        save(self.conn, [dict(edge, dest="top.slot[1].d[1:0]")])
+        self.assertCountEqual([r["change"] for r in self.compare()["changes"]], ["added", "not_observed"])
+        save(self.conn, [{"source": "bad"}])
+        self.compare(error=True)
+
+    def test_changes_page_connections_and_bound_the_changed_edge_sample(self):
+        self.baseline([], [self.issue])
+        edges = [{"source": f"x{i}", "dest": "port"} for i in range(30)]
+        self.conn.write_text(json.dumps({"top": "top", "issues": [], "connections": edges}))
+        self.assertIsNone(self.compare()["reports"]["conn"]["connection_counts"])
+        (self.root / "old-conn.json").write_text(json.dumps({"top": "top", "issues": [self.issue],
+                                                            "connections": []}))
+        first = self.compare("--max-items", 1)
+        self.assertEqual(first["next_offset"], 1)
+        self.assertEqual(first["total"], 2)
+        item, = self.compare("--max-items", 1, "--offset", 1)["changes"]
+        self.assertEqual(item["kind"], "connection")
+        self.assertEqual(item["after"]["edges_omitted"] + len(item["after"]["edges"]), 30)
+        self.assertIsNone(item["before"])
+        issue_key = first["changes"][0]["key"]
+        self.assertEqual(self.compare("--match", issue_key)["total"], 1)
+
     def test_overview_group_and_details(self):
         first = self.run_agent("--max-items", 1)
         self.assertEqual(first["schema"], "svlens.agent.v1")

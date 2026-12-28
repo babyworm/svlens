@@ -157,6 +157,9 @@ add_test(NAME report_convert
             -p test_report_convert.py
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_test(NAME agent_connections
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_agent_connections.py $<TARGET_FILE:svlens>)
+
 add_test(NAME agent_review_score
     COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/agent_review/test_score.py)
 

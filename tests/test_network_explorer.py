@@ -243,6 +243,43 @@ class NetworkExplorer(unittest.TestCase):
         wires.first.press("Enter")
         expect(self.inspector).to_contain_text("Approximate mapping")
 
+    def test_open_output_retains_its_internal_reader(self):
+        top = "open_parent_pin"
+        report = self.open_report("conn", top, path=Path(__file__).parent / "sv/open_parent_pin.sv")
+        port = top + ".u_block.status"
+        index, = [i for i, f in enumerate(report["issues"]) if f["type"] == "DANGLING_OUTPUT"]
+        self.finding("DANGLING_OUTPUT", str(index))
+        node = self.scene.locator(f'[data-node="{port}"]')
+        expect(node.locator("text")).to_contain_text(["OPEN OUTPUT"])
+        expect(self.inspector).to_contain_text("Parent connection")
+        expect(self.inspector).to_contain_text(port)
+        reader = top + ".u_block.u_reader.status"
+        links = self.scene.locator(f'[data-from="{port}"]')
+        expect(links).to_have_count(1)
+        expect(links).to_have_attribute("data-to", reader)
+        node.click()
+        expect(node.locator("text")).to_contain_text(["OPEN OUTPUT"])
+        self.inspector.locator(f'[data-follow="{reader}"]').click()
+        expect(self.page.locator("#nx-current")).to_have_text(reader)
+        expect(self.scene.locator(f'[data-node="{reader}"]')).not_to_contain_text("OPEN OUTPUT")
+
+    def test_partially_undriven_input_keeps_the_parent_binding(self):
+        top = "open_parent_pin"
+        report = self.open_report("conn", top, path=Path(__file__).parent / "sv/open_parent_pin.sv")
+        port = top + ".u_block.data"
+        index, = [i for i, f in enumerate(report["issues"]) if f["port"] == port]
+        self.finding(port, str(index))
+        node = self.scene.locator(f'[data-node="{port}"]')
+        expect(node.locator("text")).to_contain_text(["BIT GAPS"])
+        expect(self.inspector).to_contain_text("Undriven offsets [3:2]")
+        expect(self.inspector).to_contain_text("open_parent_pin.partial")
+        expect(self.inspector).to_contain_text("Binding")
+        expect(node).not_to_contain_text("OPEN")
+        expect(self.inspector).not_to_contain_text("Parent connection")
+        cfg = top + ".u_block.cfg"
+        self.signal(cfg)
+        expect(self.scene.locator(f'[data-node="{cfg}"] text')).to_contain_text(["UNDRIVEN"])
+
     def test_cdc_clock_labels_follow_sgdc_findings_instead_of_clock_names(self):
         rtl = """module top(input logic clk_a, aclk, d, output logic q);
             logic s;

@@ -62,20 +62,39 @@ $('out').onclick = () => zoomAt(1/1.2);
 $('fit').onclick = fit;
 new view.ResizeObserver(fit).observe(scene);
 
+// Internal consumers do not establish a binding at the parent instance.
+// Use the pin's own finding, never the number of visible links.
+function pinWarning(n) {
+  if (cdc || !n.rows || !n.direction || n.direction === 'net') return;
+  for (const i of n.rows) {
+    const f = findings[i];
+    if (f.port !== n.name) continue;
+    if (f.type === 'DANGLING_OUTPUT')
+      return {label:'OPEN ' + nodeKind(n).toUpperCase(), short:'OPEN', tint:color(f)};
+    if (f.type === 'UNDRIVEN_INPUT' && n.width && f.undriven_bits?.length) {
+      const [range] = f.undriven_bits;
+      const full = range.low === 0 && range.high === n.width - 1;
+      return {label:full?'UNDRIVEN':'BIT GAPS', short:full?'NO DRIVE':'GAPS', tint:color(f)};
+    }
+  }
+}
+
 function drawNode(n, point, active, focus, compact) {
   const {x,y} = point;
   const tint = domainColor(groupKey(n));
-  const badge = nodeKind(n).toUpperCase();
+  const pin = pinWarning(n);
+  const badge = pin?.label || nodeKind(n).toUpperCase();
   const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
   const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
     'aria-label': n.name + ', ' + domain + ', ' + badge});
   activate(g, () => visit({node:n}));
-  draw(g, 'title', {}, [n.name, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
+  draw(g, 'title', {}, [n.name, pin?.label, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
   if (compact) {
     draw(g,'rect',{class:'nx-shell',y:22,width:W,height:42,rx:6,fill:active?'#1a293b':'#142030',
       stroke:active?tint:'#384a60','stroke-width':focus?2.6:1.3});
     draw(g,'text',{x:10,y:39,'font-family':'var(--mono)','font-weight':650,'font-size':14,fill:'#f0f5fc'},
-      shorten(leaf(n.name),21));
+      shorten(leaf(n.name),pin ? 20-pin.short.length : 21));
+    if (pin) draw(g,'text',{x:W-10,y:39,'font-size':11,'font-weight':700,'text-anchor':'end',fill:pin.tint},pin.short);
     draw(g,'text',{x:10,y:56,'font-family':'var(--mono)','font-size':13,fill:tint},shorten(domain,22));
     return;
   }
@@ -86,8 +105,9 @@ function drawNode(n, point, active, focus, compact) {
   const icon = cdc && !n.reported ? 'M15 12h15v14H15z M15 16l5 3-5 3 M11 19h4m15 0h4'
     : 'M12 14h11l6 5-6 5H12z M29 19h5';
   draw(g,'path',{d:icon,stroke:tint,'stroke-width':1.5,'stroke-linejoin':'round',fill:'none'});
-  label(badge,41,23,{fill:tint,'font-size':10.8,'letter-spacing':1,'font-weight':700});
   const instance = parent(n.name), width = nodeWidth(n);
+  label(pin && width.length > 9 ? pin.short : badge,41,23,{fill:pin?.tint || tint,'font-size':10.8,
+    'letter-spacing':pin ? 0 : 1,'font-weight':700});
   // The instance and bit count share one line. Keep the full width visible.
   const room = Math.min(11, 16 - width.length);
   if (badge==='FF' && instance.includes('.') && room >= 3)

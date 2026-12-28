@@ -166,7 +166,13 @@ function inspect(state) {
       if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
       if (!cdc && f.file) add(info,'p','Reported at '+fmtSite(f),'nx-muted');
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
-      if (f.rule==='Port_input' && f.path?.length) {
+      if (f.undriven_bits?.length)
+        add(source,'p','Undriven offsets ' + f.undriven_bits.map(bits).join(', '));
+      if (f.type==='DANGLING_OUTPUT' && a) {
+        add(dest,'h3','Parent connection');
+        add(dest,'p','The parent has no recorded binding for this port.');
+        add(dest,'p','Check the instance port list. Internal consumers can still read the signal.','nx-muted');
+      } else if (f.rule==='Port_input' && f.path?.length) {
         add(dest,'h3','First receivers · ' + f.path.length);
         pages(dest,f.path,name=>jump(dest,resolve(name)));
       } else if (f.driver_sites?.length) {

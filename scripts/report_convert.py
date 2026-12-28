@@ -390,6 +390,17 @@ def _review_advice(kind: str, row: dict) -> str:
         if row["type"] in ("EXPECT_MISSING", "EXPECT_FORBIDDEN"):
             return "Check both endpoint bindings and verify the intended bit dependencies against the interface spec."
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
+    progress = row.get("progress_check", {})
+    if progress:
+        if progress.get("failure") == "deadline":
+            return ("No take occurred by the deadline under continuous permission. Replay the full clock "
+                    "schedule from acceptance. Check for a late request or a blocked take before inferring "
+                    "a permanent stall. Verify delivery safety separately.")
+        if progress.get("status") == "proven":
+            return ("Confirm the clock schedule, permission and edge bounds match the interface. "
+                    "Check delivery safety separately for overwrites and incorrect or unexpected transfers.")
+        return ("Check the progress bindings, search limits and reachability of an acceptance under "
+                "continuous permission. Review delivery safety separately.")
     delivery = row.get("delivery_check", {})
     hold = row.get("hold_check", {})
     if delivery.get("failure") == "mismatch":
@@ -424,7 +435,7 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
-        if key in ("delivery_check", "hold_check", "periodic") and isinstance(value, dict):
+        if key in ("delivery_check", "progress_check", "hold_check", "periodic") and isinstance(value, dict):
             result[key] = _review_evidence(value, limit)
         elif isinstance(value, list) and len(value) > limit:
             first = limit // 2
@@ -478,6 +489,7 @@ def _port_connections(report: dict, port: str):
 _CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations", "sgdc_port_clocks")
 _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "source_period_ns",
                       "dest_period_ns", "reset", "reset_active", "accept", "take", "sent", "received")
+_PROGRESS_BOUNDS = ("progress_source_edges", "progress_dest_edges")
 
 
 def _review_rows(kind: str, report: dict, include_info: bool):
@@ -507,7 +519,17 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             check = row.get("delivery_check", {})
             if not isinstance(check, dict) or not isinstance(row.get("hold_check", {}), dict):
                 raise ValueError(f"invalid check at CDC row {i}")
-            contract = tuple(check.get(k) for k in _DELIVERY_BINDINGS) if check else None
+            bindings = _DELIVERY_BINDINGS
+            if rule == "Data_progress" or "progress_check" in row:
+                check = row.get("progress_check")
+                if rule != "Data_progress" or not isinstance(check, dict) or "delivery_check" in row:
+                    raise ValueError(f"invalid progress check at CDC row {i}")
+                allow = check.get("progress_allow")
+                if not isinstance(allow, str) or not allow.strip() or any(
+                        type(check.get(k)) is not int or not 1 <= check[k] <= 0xFFFFFFFF for k in _PROGRESS_BOUNDS):
+                    raise ValueError(f"invalid progress contract at CDC row {i}")
+                bindings += ("progress_allow", *_PROGRESS_BOUNDS)
+            contract = tuple(check.get(k) for k in bindings) if check else None
             identity = (target, mode, contract)
         else:
             finding = f"conn:{i}"

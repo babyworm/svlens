@@ -197,6 +197,45 @@ class AgentReviewTests(unittest.TestCase):
         advice = self.run_agent("--finding", row["id"])["findings"][0]["review"]
         self.assertIn("progress", advice)
 
+    def test_progress_recheck_preserves_both_ends_and_requires_the_same_contract(self):
+        contract = {"name": "word", "clock_model": "free", "accept": "top.accept", "take": "top.take",
+                    "progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6}
+        trace = [{"edge": "S", "accept": True, "sent": "10"}] + [{"edge": "D"}] * 20 + [
+            {"edge": "S"}] * 4 + [{"edge": "D", "expected": "10", "take": False}]
+        failure = dict(contract, status="violated", failure="deadline", trace=trace)
+        progress = dict(SYNCHRONIZED, id="VIOLATION-1", category="VIOLATION", rule="Data_progress",
+                        progress_check=failure)
+        self.write([progress], [])
+        row, = self.run_agent("--finding", progress["id"])["findings"]
+        evidence = row["evidence"]["progress_check"]
+        self.assertEqual(evidence["trace"], trace[:6] + trace[-6:])
+        self.assertEqual(evidence["trace_omitted"], len(trace) - 12)
+        for term in ("deadline", "permission", "clock", "take"):
+            self.assertIn(term, row["review"].lower())
+        passed = dict(contract, status="proven")
+        changes = [{"progress_allow": "top.other"}, {"progress_source_edges": 3}, {"progress_dest_edges": 7},
+                   {"take": "top.other_take"}, {"clock_model": "periodic"}]
+        self.write([dict(progress, id=f"INFO-{i}", category="INFO", progress_check=dict(passed, **update))
+                    for i, update in enumerate([{}, *changes])], [])
+        match, = self.run_agent("--match", row["key"], "--include-info")["findings"]
+        self.assertEqual(match["id"], "INFO-0")
+        self.assertIn("delivery", match["review"].lower())
+
+    def test_progress_rejects_invalid_bindings(self):
+        check = {"progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6}
+        for bad in (None, [], {}, dict(check, progress_allow=""), dict(check, progress_source_edges=True),
+                    dict(check, progress_dest_edges=0), dict(check, progress_dest_edges="6"),
+                    dict(check, progress_source_edges=2**32)):
+            with self.subTest(bad=bad):
+                self.write([dict(self.row, rule="Data_progress", progress_check=bad)], [])
+                self.run_agent(error=True)
+        self.write([dict(self.row, rule="Data_progress")], [])
+        self.run_agent(error=True)
+        self.write([dict(self.row, rule="Data_delivery", progress_check=check)], [])
+        self.run_agent(error=True)
+        self.write([dict(self.row, rule="Data_progress", delivery_check={}, progress_check=check)], [])
+        self.run_agent(error=True)
+
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
                      hold_check={"status": "violated"})

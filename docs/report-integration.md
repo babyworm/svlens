@@ -54,6 +54,14 @@ clocks with `--extended-checks` only when the external launch timing is
 known. A delivery proof checks transfer safety. Test progress under the
 specified receiver permissions separately.
 
+When the contract sets a [take deadline](schema/cdc_report.md#bounded-transfer-progress),
+inspect `evidence.progress_check` on the separate `Data_progress` row.
+A deadline miss can be a late request or a blocked receiver. Replay the
+full edge sequence from the original JSON, including any steps omitted
+from the agent excerpt. Check whether that order is possible with the
+intended clocks. Changing the permission signal or either deadline count
+changes the progress key. The delivery key still follows the value check.
+
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC
 port clock bindings and the bindings and clock model of a named delivery

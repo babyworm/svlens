@@ -17,6 +17,7 @@ from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
+from mux.check_mux import cases as mux_cases
 
 
 class RouteEvidence(unittest.TestCase):
@@ -31,6 +32,25 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_mux_keeps_only_the_lanes_that_reach_the_capture(self):
+        for name, rtl, labels in mux_cases():
+            wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=name, options=options):
+                    rows, net = self.run_case(rtl, *options)
+                    nodes = net["nodes"]
+                    actual = {}
+                    for a, b, flags, *route in net["edges"]:
+                        self.assertEqual(nodes[b]["name"], f"top.{name}.first_q")
+                        source = nodes[a]["name"]
+                        self.assertNotIn(source, actual)
+                        actual[source] = ("control" if flags & 16 else "data") if route else "missing"
+                        self.assertFalse(flags & (32 | 64))
+                    self.assertEqual(actual, wanted)
+                    self.assertCountEqual(
+                        [(r["source"], r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                        [(source, f"top.{name}.first_q", "VIOLATION") for source in wanted])
 
     def test_incomplete_trace_names_each_cause_and_only_its_affected_inputs(self):
         rtl = (CASES / "limits.sv").read_text()

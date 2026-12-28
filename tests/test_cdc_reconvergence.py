@@ -1097,24 +1097,23 @@ assign other={c,f};
 assign bus=EXPR;
 always_ff @(posedge clk_b) q<=bus.FIELD;
 """
-        for expr, field, expected, others in (
-            ("choose ? p : g", "low", {"choose", "b", "f"}, {}),
-            ("choose ? p : g", "high", {"choose", "a", "c"}, {}),
-            ("choose ? g : p", "low", {"choose", "b", "f"}, {}),
-            ("{a,choose} ? p : g", "low", {"choose", "a", "b", "f"}, {}),
-            # Preserve conservative reads for other layouts and expressions. No bit of the others is read.
-            ("choose ? p : other", "low", {"choose", "b", "f"}, {"a", "c"}),
-            ("choose ? {b,a} : g", "low", {"choose", "a", "f"}, {"b", "c"}),
-            ("choose ? (p+g) : 2'b0", "high", {"choose", "a", "b", "c", "f"}, {}),
-            ("choose ? $signed(b) : 2'sd0", "high", {"choose", "b"}, {}),
+        for expr, field, expected in (
+            ("choose ? p : g", "low", {"choose", "b", "f"}),
+            ("choose ? p : g", "high", {"choose", "a", "c"}),
+            ("choose ? g : p", "low", {"choose", "b", "f"}),
+            ("{a,choose} ? p : g", "low", {"choose", "a", "b", "f"}),
+            ("choose ? p : other", "low", {"choose", "b", "f"}),
+            ("choose ? {b,a} : g", "low", {"choose", "a", "f"}),
+            ("choose ? (p+g) : 2'b0", "low", {"choose", "b", "f"}),
+            ("choose ? (p+g) : 2'b0", "high", {"choose", "a", "b", "c", "f"}),
+            ("choose ? $signed(b) : 2'sd0", "high", {"choose", "b"}),
         ):
             for extended in (False, True):
                 with self.subTest(expr=expr, field=field, extended=extended):
                     rtl = body.replace("EXPR", expr).replace("FIELD", field)
                     rows = self.run_cdc(rtl, extended=extended)
                     self.assertCountEqual([(r["source"], r["category"]) for r in rows],
-                                          [("top." + s, "VIOLATION") for s in expected] +
-                                          [("top." + s, "INFO") for s in others])
+                                          [("top." + s, "VIOLATION") for s in expected])
 
         # The mux is still logic before a chain, and its select is still asynchronous.
         chain = body.replace("EXPR", "choose ? p : g").replace("FIELD", "low")

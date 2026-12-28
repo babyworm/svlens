@@ -6,6 +6,10 @@ structural policy. They do not establish physical metastability or timing.
 Run `python3 tests/test_cdc_routes.py build-release/svlens -v` from the repository
 root to check the CLI. The labels are fixed before the implementation changes.
 
+The [packed mux cases](mux/README.md) check that a selected lane reaches
+the receiver with the correct data and control inputs. They also check
+for unrelated launch FFs left in the graph as informational crossings.
+
 ## Fixed bypass pins
 
 In [bypass.sv](bypass.sv), the two instances have opposite one-bit straps.

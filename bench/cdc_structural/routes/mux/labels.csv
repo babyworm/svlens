@@ -1,0 +1,9 @@
+case,name,sel_q,alt_q,a_q,b_q,c_q,d_q
+0,descending,control,absent,data,data,absent,absent
+1,ascending,control,absent,absent,absent,data,absent
+2,packed_guard,control,absent,absent,absent,control,data
+3,nested_select,control,control,data,data,absent,absent
+4,unused_select,control,absent,absent,absent,data,data
+5,repeated_constant,control,absent,data,absent,absent,absent
+6,repeated_pair,control,absent,absent,data,absent,data
+7,shared_arm,control,absent,data,data,absent,absent

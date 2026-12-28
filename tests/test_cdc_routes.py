@@ -11,6 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
+sys.path.insert(0, str(CASES.parent))
 from check_pads import pads
 from check_project import captures, crowded_mask, declaration_orders, distinct, roles
 from check_project import expected as projection_labels
@@ -18,6 +19,7 @@ from check_readers import readers
 from check_stages import stages
 from check_wide import designs
 from mux.check_mux import cases as mux_cases
+from tasks.rewrite.check_labels import cases as task_updates
 
 
 class RouteEvidence(unittest.TestCase):
@@ -32,6 +34,25 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_task_updates_keep_only_the_last_value_scheduled_for_capture(self):
+        for name, rtl, data, sync in task_updates():
+            sources = ("p", "t") if data == "xor" else (data,)
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=name, options=options):
+                    rows, net = self.run_case(rtl, *options)
+                    nodes = net["nodes"]
+                    self.assertCountEqual(
+                        [(nodes[a]["name"], bool(route)) for a, b, _, *route in net["edges"]
+                         if nodes[b]["name"] == "top.q"],
+                        [("top." + src + ("_sync" if sync else ""), True) for src in sources])
+                    if sync:
+                        rule, category = ("Ac_cdc03", "CAUTION") if data == "xor" else ("Ac_cdc01", "INFO")
+                        wanted = [("top.p", "top.f", rule, category), ("top.t", "top.g", rule, category)]
+                    else:
+                        wanted = [("top." + s, "top.q", "Ac_cdc01", "VIOLATION") for s in sources]
+                    self.assertCountEqual(
+                        [(r["source"], r["dest"], r["rule"], r["category"]) for r in rows], wanted)
 
     def test_mux_keeps_only_the_lanes_that_reach_the_capture(self):
         for name, rtl, labels in mux_cases():

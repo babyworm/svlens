@@ -1815,6 +1815,9 @@ namespace {
 struct TaskExpansion {
     std::array<const slang::ast::SubroutineSymbol*, 8> active{};
     size_t remaining = 128;
+    // Visitors follow every occurrence of a shared expression. Charge
+    // substitutions as well as statements to bound repeated t = t + t.
+    size_t expressions = 16384;
 };
 
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
@@ -1863,16 +1866,22 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
 
     // Keep the conversions at both the input and the assignment.
     size_t uses = 0;
-    std::unordered_map<const ValueSymbol*, Expression*> locals;
-    bool settingLocal = false;
+    struct Local {
+        Expression* value = nullptr;
+        size_t children = 0;
+    };
+    std::unordered_map<const ValueSymbol*, Local> locals;
     auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
-        if (depth > 8)
+        if (depth > 8 || !expansion.expressions)
             return nullptr;
+        --expansion.expressions;
         if (const auto* ref = e.as_if<NamedValueExpression>()) {
-            // Allow aliases, but do not expand computed chains such as
-            // repeated t = t + t into exponentially many copies.
-            if (const auto it = locals.find(&ref->symbol); it != locals.end())
-                return settingLocal && depth ? nullptr : it->second;
+            if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
+                if (it->second.children > expansion.expressions)
+                    return nullptr;
+                expansion.expressions -= it->second.children;
+                return it->second.value;
+            }
             for (size_t i = 0; i < formals.size(); ++i)
                 if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type)) {
                     ++uses;
@@ -1955,7 +1964,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             if (guarded || local.lifetime != VariableLifetime::Automatic || !declaredIn(local, *sub) ||
                 !local.getType().isSimpleBitVector() || local.getInitializer())
                 return nullptr;
-            locals[&local] = nullptr;
+            locals.try_emplace(&local);
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
@@ -1980,7 +1989,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return body ? self(self, *body, guarded) : nullptr;
         }
         const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-        if (!write || write->timingControl || write->isCompound())
+        if (!write || write->timingControl)
             return nullptr;
         const auto* lhs = write->left().as_if<NamedValueExpression>();
         if (!write->isNonBlocking()) {
@@ -1988,12 +1997,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             // keep the value that was current when they were scheduled.
             if (guarded || !lhs || !locals.contains(&lhs->symbol))
                 return nullptr;
-            settingLocal = true;
+            if (write->isCompound())
+                write = writtenOut(*write);
+            const size_t before = expansion.expressions;
             auto* value = bind(bind, write->right(), 0);
-            settingLocal = false;
             if (!value || !value->type->isEquivalent(*lhs->type))
                 return nullptr;
-            locals[&lhs->symbol] = value;
+            locals[&lhs->symbol] = {value, before - expansion.expressions - 1};
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         auto* value = bind(bind, write->right(), 0);

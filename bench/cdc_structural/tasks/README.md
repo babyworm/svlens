@@ -18,6 +18,10 @@ indices, opposite argument ranges and a nonzero-based part-select.
 
 ## Local copies
 
+The [sequential updates](rewrite/README.md) exercise blocking updates
+to a local before the final nonblocking write. They check raw crossings,
+reconvergence after two independent synchronizers and overwritten inputs.
+
 [locals.sv](locals.sv) adds 10 variants with a blocking assignment to a
 task-local temporary, followed by nonblocking writes to destination FFs.
 [locals.csv](locals.csv) names the two drivers independently. A `src`

@@ -1,0 +1,21 @@
+{
+  "desc": [4, 7],
+  "asc": [0, 3],
+  "inner_up": [5, 6],
+  "inner_down": [1, 2],
+  "outer_down": [2, 3],
+  "outer_up": [4, 5],
+  "hdr": [4, 7],
+  "aliases": [4, 7],
+  "independent": null,
+  "single_lane": [7, 7],
+  "subfield": [1, 2],
+  "wrapped": [4, 7],
+  "generated": [0, 3],
+  "separate": null,
+  "fields": null,
+  "inner_clean": null,
+  "outer_clean": null,
+  "partial_clean": null,
+  "switched": null
+}

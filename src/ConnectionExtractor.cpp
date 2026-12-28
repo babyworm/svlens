@@ -483,6 +483,22 @@ struct SelectedRange {
     int64_t right = 0;
 };
 
+// One packed vector keeps its declared indices. Additional dimensions use
+// offsets from the least significant bit of the entire object.
+bool flatPackedArray(const slang::ast::Type& type) {
+    return type.isPackedArray() && !type.isSimpleBitVector();
+}
+
+bool packedRecord(const slang::ast::Type& type) {
+    const auto& record = type.getCanonicalType();
+    return record.kind == slang::ast::SymbolKind::PackedStructType ||
+           (record.isPackedUnion() && !record.isTaggedUnion());
+}
+
+int64_t wireRight(const slang::ast::Type& type) {
+    return flatPackedArray(type) ? 0 : type.getFixedRange().right;
+}
+
 // Slang keeps indexed part-select operands as (base, width), not (left, right).
 // Resolve their actual bounds only when both operands are elaboration-time
 // constants and the entire interval lies within the selected packed range.
@@ -500,11 +516,15 @@ std::optional<std::pair<int64_t, int64_t>> constantRangeSelectBounds(const slang
         return std::nullopt;
 
     const auto declared = select.value().type->getFixedRange();
+    // Part-select widths count elements of the selected dimension.
+    const uint64_t stride = select.value().type->getBitWidth() / declared.fullWidth();
+    if (!stride || select.type->getBitWidth() % stride)
+        return std::nullopt;
+    const auto count = select.type->getBitWidth() / stride;
     int64_t left = *firstValue;
     int64_t right = *secondValue;
     if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple) {
-        if (right <= 0 || static_cast<uint64_t>(right) != select.type->getBitWidth() || left < declared.lower() ||
-            left > declared.upper())
+        if (right <= 0 || static_cast<uint64_t>(right) != count || left < declared.lower() || left > declared.upper())
             return std::nullopt;
         const int64_t span = right - 1;
         int64_t low = left;
@@ -522,7 +542,7 @@ std::optional<std::pair<int64_t, int64_t>> constantRangeSelectBounds(const slang
         right = declared.left >= declared.right ? low : high;
     }
     if (std::min(left, right) < declared.lower() || std::max(left, right) > declared.upper() ||
-        static_cast<uint64_t>(std::max(left, right) - std::min(left, right)) + 1 != select.type->getBitWidth())
+        static_cast<uint64_t>(std::max(left, right) - std::min(left, right)) + 1 != count)
         return std::nullopt;
     return std::pair{left, right};
 }
@@ -1386,7 +1406,6 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
         current->type->getBitWidth() == portWidth) {
         const slang::ast::Expression* node = current;
         uint64_t offset = 0;
-        bool selectedPackedElement = false;
         bool selectedPackedField = false;
         while (node->kind == EK::MemberAccess || node->kind == EK::ElementSelect) {
             if (node->kind == EK::MemberAccess) {
@@ -1395,9 +1414,10 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
                 const auto fieldOffset = member.member.kind == slang::ast::SymbolKind::Field
                                              ? member.member.as<slang::ast::FieldSymbol>().bitOffset
                                              : 0;
+                if (value.type && value.type->getCanonicalType().isTaggedUnion())
+                    return std::nullopt;
                 if (member.member.kind != slang::ast::SymbolKind::Field || !value.type || !node->type ||
-                    value.type->getCanonicalType().kind != slang::ast::SymbolKind::PackedStructType ||
-                    fieldOffset > value.type->getBitWidth() ||
+                    !packedRecord(*value.type) || fieldOffset > value.type->getBitWidth() ||
                     node->type->getBitWidth() > value.type->getBitWidth() - fieldOffset)
                     break;
                 offset += fieldOffset;
@@ -1421,18 +1441,18 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
                     offset += static_cast<uint64_t>(std::abs(*index - range.right)) * elementWidth;
                 } else
                     break;
-                selectedPackedElement = true;
                 node = &value;
             }
         }
         const auto storage = unpackedOffset(*node);
-        if ((selectedPackedElement || selectedPackedField) && storage &&
-            (node->kind == EK::NamedValue || node->kind == EK::ElementSelect) && node->type &&
-            node->type->isIntegral() && node->type->hasFixedRange() && node->type->getBitWidth() <= 4096) {
+        // This is a single interval even on a wide record. Falling back to
+        // field-local indices can make disjoint members appear to overlap.
+        if (selectedPackedField && storage && (node->kind == EK::NamedValue || node->kind == EK::ElementSelect) &&
+            node->type && node->type->isIntegral() && node->type->hasFixedRange()) {
             const auto resolved = resolveExpr(node);
             if (!resolved.approximate && !resolved.tieOff && resolved.netNames.size() == 1) {
                 const auto rootWidth = node->type->getBitWidth();
-                if (offset + portWidth <= rootWidth && (current->kind == EK::MemberAccess || selectedPackedField))
+                if (offset + portWidth <= rootWidth)
                     return WireRange{
                         netKeyForExpression(*node, resolved.netNames.front(), resolved.is_absolute, scopePath),
                         static_cast<int64_t>(offset + portWidth - 1), static_cast<int64_t>(offset), *storage};
@@ -1450,25 +1470,18 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
             return std::nullopt;
         std::tie(left, right) = *bounds;
         base = &select.value();
-        // A constant slice of a packed-struct field must use the same
-        // aggregate key as the whole field, with its selected ordinal
-        // offsets. The ordinary textual field key cannot meet a whole-
-        // struct module-port bridge.
-        if (base->kind == EK::MemberAccess && base->type && base->type->isIntegral() && base->type->hasFixedRange() &&
-            base->type->getFixedRange().fullWidth() == base->type->getBitWidth()) {
-            const auto field = resolveWireRange(*base, scopePath, base->type->getBitWidth());
-            const auto resolved = resolveExpr(base);
-            if (field && field->left >= field->right && !resolved.approximate && !resolved.tieOff &&
-                resolved.netNames.size() == 1 &&
-                field->baseKey !=
-                    netKeyForExpression(*base, resolved.netNames.front(), resolved.is_absolute, scopePath)) {
-                const auto declared = base->type->getFixedRange();
-                if (std::min(left, right) >= declared.lower() && std::max(left, right) <= declared.upper()) {
-                    const auto first = std::abs(left - declared.right);
-                    const auto last = std::abs(right - declared.right);
-                    return WireRange{field->baseKey, field->right + first, field->right + last, field->storageOffset};
-                }
-            }
+        // A nested slice belongs to the same storage as its enclosing
+        // element or field. Keep its offset, including ascending dimensions.
+        if (base->kind == EK::MemberAccess || base->kind == EK::ElementSelect || flatPackedArray(*base->type)) {
+            const auto width = base->type->getBitWidth();
+            const auto whole = resolveWireRange(*base, scopePath, width);
+            if (!whole)
+                return std::nullopt;
+            const auto declared = base->type->getFixedRange();
+            const int64_t stride = width / declared.fullWidth();
+            const auto step = whole->left >= whole->right ? 1 : -1;
+            const auto last = whole->right + step * std::abs(right - declared.right) * stride;
+            return WireRange{whole->baseKey, last + step * (int64_t(portWidth) - 1), last, whole->storageOffset};
         }
     } else if (current->kind == EK::ElementSelect) {
         const auto& select = current->as<slang::ast::ElementSelectExpression>();
@@ -1492,12 +1505,12 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
             if (!storage)
                 return std::nullopt;
             const auto range = current->type->getFixedRange();
-            const bool flatPackedArray = current->type->isPackedArray() && range.fullWidth() != portWidth;
-            if (range.fullWidth() != portWidth && !flatPackedArray)
+            const bool flatten = flatPackedArray(*current->type);
+            if (range.fullWidth() != portWidth && !flatten)
                 return std::nullopt;
             return WireRange{netKeyForExpression(*current, resolved.netNames.front(), resolved.is_absolute, scopePath),
-                             flatPackedArray ? static_cast<int64_t>(portWidth) - 1 : range.left,
-                             flatPackedArray ? 0 : range.right, *storage};
+                             flatten ? static_cast<int64_t>(portWidth) - 1 : range.left, flatten ? 0 : range.right,
+                             *storage};
         }
         // A single vector uses declared indices, as do its whole-wire and
         // part-select bindings. Only nested packed dimensions need flattening.
@@ -1556,10 +1569,10 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
     if (!base->type || !base->type->isIntegral() || !base->type->hasFixedRange())
         return std::nullopt;
     const auto declared = base->type->getFixedRange();
-    const bool flatPackedArray = base->type->isPackedArray() && declared.fullWidth() != base->type->getBitWidth();
-    if (declared.fullWidth() != base->type->getBitWidth() && !flatPackedArray)
+    const bool flatten = flatPackedArray(*base->type);
+    if (declared.fullWidth() != base->type->getBitWidth() && !flatten)
         return std::nullopt;
-    if (flatPackedArray && (current->kind == EK::RangeSelect || current->kind == EK::ElementSelect))
+    if (flatten && (current->kind == EK::RangeSelect || current->kind == EK::ElementSelect))
         return std::nullopt;
     if ((current->kind == EK::RangeSelect || current->kind == EK::ElementSelect) &&
         (std::min(left, right) < declared.lower() || std::max(left, right) > declared.upper()))
@@ -1567,8 +1580,8 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
     if (current->kind != EK::RangeSelect && current->kind != EK::ElementSelect) {
         if (base->type->getBitWidth() != portWidth)
             return std::nullopt;
-        left = flatPackedArray ? static_cast<int64_t>(portWidth) - 1 : declared.left;
-        right = flatPackedArray ? 0 : declared.right;
+        left = flatten ? static_cast<int64_t>(portWidth) - 1 : declared.left;
+        right = flatten ? 0 : declared.right;
     }
     if (base->kind == EK::HierarchicalValue) {
         const auto& symbol = base->as<slang::ast::HierarchicalValueExpression>().symbol;
@@ -3237,10 +3250,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 const auto& type = port.getType();
                 if (type.isIntegral() && type.hasFixedRange() && type.getBitWidth() == pinfo.width) {
                     const auto range = type.getFixedRange();
-                    const bool flatPackedArray = type.isPackedArray() && range.fullWidth() != pinfo.width;
+                    const bool flatten = flatPackedArray(type);
                     internal = WireRange{childPath + "::" + std::string(portSym.name),
-                                         flatPackedArray ? static_cast<int64_t>(pinfo.width) - 1 : range.left,
-                                         flatPackedArray ? 0 : range.right};
+                                         flatten ? static_cast<int64_t>(pinfo.width) - 1 : range.left,
+                                         flatten ? 0 : range.right};
                 }
             }
             if (!internal)
@@ -4772,11 +4785,11 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
     } else if (symbol->kind != SymbolKind::Net || symbol->as<NetSymbol>().netType.netKind != NetType::Wire)
         return;
     const auto& type = symbol->as<ValueSymbol>().getType();
-    if (!type.isSimpleBitVector() || !type.hasFixedRange())
+    if ((!type.isSimpleBitVector() && !type.isPackedArray() && !packedRecord(type)) || !type.hasFixedRange())
         return;
-    const auto bounds = type.getFixedRange();
-    const auto low = std::abs(range.right - bounds.right);
-    const auto high = std::abs(range.left - bounds.right);
+    const auto right = wireRight(type);
+    const auto low = std::abs(range.right - right);
+    const auto high = std::abs(range.left - right);
     if (low <= high && high < type.getBitWidth())
         activeDrives_[symbol].push_back({{low, high}, location, port});
 }
@@ -4947,8 +4960,7 @@ void ConnectionExtractor::projectOutputDrives() {
         auto it = activeDrives_.find(link.sourceSymbol);
         if (it == activeDrives_.end())
             continue;
-        const auto declared = link.sourceSymbol->as<ValueSymbol>().getType().getFixedRange();
-        const auto offset = std::abs(link.source.right - declared.right);
+        const auto offset = std::abs(link.source.right - wireRight(link.sourceSymbol->as<ValueSymbol>().getType()));
         std::vector<BitRange> driven(it->second.begin(), it->second.end());
         mergeBitRanges(driven);
         for (const auto& bits : driven) {
@@ -5055,8 +5067,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 return nullptr;
         }
         auto& coverage = driven[symbol];
-        const auto range = element->getFixedRange();
-        coverage.right = range.fullWidth() == element->getBitWidth() ? range.right : 0;
+        coverage.right = wireRight(*element);
         coverage.writers.resize(type.getBitstreamWidth(), value.getInitializer() ? 1 : 0);
         return &coverage;
     };

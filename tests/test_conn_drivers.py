@@ -1,10 +1,10 @@
 """Keep independent continuous drivers distinct from data dependencies."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
@@ -58,6 +58,47 @@ endmodule
 
 
 class Drivers(unittest.TestCase):
+    def test_packed_wire_overlap(self):
+        fixture = Path(__file__).resolve().parents[1] / "bench/conn_multidriver"
+        rtl = (fixture / "packed.sv").read_text()
+        labels = json.loads((fixture / "labels.json").read_text())
+        expected = {f"top.{name}": [span] for name, span in labels.items() if span}
+        for combined in (False, True):
+            with self.subTest(combined=combined):
+                issues = self.check(rtl, expected, combined=combined)
+                self.check(rtl, {}, disabled=True, combined=combined)
+                for issue in issues:
+                    if issue["type"] != "MULTIPLE_DRIVERS":
+                        continue
+                    name = issue["port"].split(".")[-1]
+                    low, high = labels[name]
+                    self.assertIn(f"bit offsets [{high}:{low}]", issue["detail"])
+                    sites = issue["driver_sites"]
+                    self.assertEqual(len(sites), 2, name)
+                    self.assertEqual(max(s["low"] for s in sites), low, name)
+                    self.assertEqual(min(s["high"] for s in sites), high, name)
+                    for site in sites:
+                        line = rtl.splitlines()[site["line"] - 1]
+                        self.assertTrue(line[site["column"] - 1:].startswith(name), site)
+                    if name == "generated":
+                        self.assertEqual({s["port"] for s in sites},
+                                         {"top.gen[0].u.q", "top.gen[1].u.q"})
+
+    def test_large_packed_struct_fields(self):
+        # Above the per-bit mapping budget, offsets must still be relative
+        # to the whole record. The fields have identical local indices.
+        rtl = """typedef struct packed {
+            logic [2048:0] upper;
+            logic [2048:0] lower;
+        } wide_t;
+        module top(input wire [2048:0] a, b);
+            wire wide_t bus;
+            assign bus.upper = a;
+            assign bus.lower = b;
+        endmodule"""
+        self.check(rtl, {})
+        self.check(rtl.replace("bus.lower", "bus.upper"), {"top.bus": [(2049, 4097)]})
+
     def test_guarded_wire(self):
         rtl = GUARDED_WIRE
         for combined in (False, True):
@@ -250,7 +291,7 @@ class Drivers(unittest.TestCase):
                 cmd.append("--conn-ignore-nc" if combined else "--ignore-nc")
             if disabled:
                 cmd.append("--conn-no-check-drivers" if combined else "--no-check-drivers")
-            proc = subprocess.run(cmd, cwd=tmp, timeout=30, capture_output=True, text=True)
+            proc = subprocess.run(cmd, cwd=tmp, timeout=30, capture_output=True, text=True, check=False)
             self.assertIn(proc.returncode, range(255), proc.stderr)
             report = Path(tmp, "out/conn" if combined else "out", "connect_report.json")
             doc = json.loads(report.read_text())
@@ -259,7 +300,7 @@ class Drivers(unittest.TestCase):
         for issue in hits:
             self.assertEqual(issue["severity"], "ERROR")
             self.assertEqual(issue["driver_overlap"], [
-                dict(low=low, high=high) for low, high in expected[issue["port"]]])
+                {"low": low, "high": high} for low, high in expected[issue["port"]]])
             self.assertEqual([r["level"] for r in doc["analysis"]["risks"]
                               if r["port"] == issue["port"]], ["HIGH"])
         if not combined:

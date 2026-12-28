@@ -12,7 +12,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 from check_pads import pads
-from check_project import captures, distinct
+from check_project import captures, crowded_mask, distinct, roles
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
@@ -80,6 +80,38 @@ class RouteEvidence(unittest.TestCase):
                 crossing, = [r for r in rows if r["source"] == "top.tag_q"]
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
+
+    def test_live_data_and_select_survive_masked_siblings_at_the_route_limit(self):
+        for rtl, n, data, select in roles():
+            with self.subTest(n=n, data=data, select=select):
+                rows, net = self.run_case(rtl)
+                self.assertEqual(any(r["category"] == "VIOLATION" for r in rows), data or select)
+                got = set()
+                for edge, ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    if net["nodes"][edge[0]]["name"] != "top.tag_q" or ref is None:
+                        continue
+                    self.assertGreater(len(edge), 3)
+                    mapping = net["bit_maps"][ref]
+                    for key in ("primary", "alternate"):
+                        if key in mapping:
+                            bit = mapping[key]
+                            self.assertEqual(bit["source"], [0, 1])
+                            got.add((bit["kind"], *bit["dest"]))
+                low = n * 128
+                expected = set()
+                if data:
+                    expected.add(("aligned", low + 1, low + 2))
+                if select:
+                    expected.add(("control", low + 2, low + 3))
+                self.assertEqual(got, expected)
+
+    def test_a_mask_on_one_write_cannot_exclude_an_untraced_source_on_another(self):
+        for rtl, first in crowded_mask():
+            with self.subTest(live_first=first):
+                rows, net = self.run_case(rtl)
+                crossing, = [r for r in rows if r["source"] == "top.tag_q"]
+                self.assertEqual((crossing["category"], crossing["dest"]), ("VIOLATION", "top.first_q"))
+                self.assertTrue(any(net["nodes"][a]["name"] == "top.tag_q" for a, *_ in net["edges"]))
 
     def test_unmapped_input_requires_proof_of_the_actual_copy(self):
         for rtl, copies in distinct():

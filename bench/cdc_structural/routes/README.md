@@ -140,3 +140,19 @@ configuration changes after reset or that a pad violates timing.
 local values and six sensitizable cycles with live and masked paths. Run
 `python3 -B check_accum.py` with Yosys to check the 38 destination bits
 against the reduced designs. The original OpenTitan comparison is optional.
+
+## Active roles at the route limit
+
+[roles.sv](roles.sv) surrounds two candidate reads of the tag with
+constant-masked reads of that same FF. The two middle bits can use the
+tag as data, a mux select, both or neither, as listed in [roles.csv](roles.csv).
+For each side width W in 3,968, 4,096, 8,192 and 8,320, Yosys checks the
+entire receiver input. Bit W+1 takes the tag as data and bit W+2 as
+select when present. Each unused bit is zero. A partial route can still
+show these exact offsets.
+
+`check_project.py` also generates two guarded writes from [distinct.sv](distinct.sv).
+One arm drives zero, the other receives all 4,097 distinct sources through
+an alias. Reversing the arms must preserve the asynchronous tag crossing.
+When a whole source may be missing, seeing a masked use alone cannot
+justify removing that source.

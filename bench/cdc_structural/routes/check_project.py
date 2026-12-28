@@ -45,6 +45,60 @@ def distinct():
         yield base.replace("first_q[N]", f"first_q[{lane}]"), lane == "0"
 
 
+def roles():
+    template = (HERE / "roles.sv").read_text()
+    with (HERE / "roles.csv").open() as stream:
+        for row in csv.DictReader(stream):
+            for n in (31, 32, 64, 65):
+                rtl = template.replace("Rows = 32", f"Rows = {n}")
+                if row["data"] == "0":
+                    rtl = rtl.replace(", tag_q,", ", 1'b0,")
+                if row["select"] == "0":
+                    rtl = rtl.replace("tag_q ? word_q[1] : word_q[0]", "1'b0")
+                yield rtl, n, row["data"] == "1", row["select"] == "1"
+
+
+def verify_roles():
+    for rtl, n, data, select in roles():
+        wires, flops, cells = read_pins(rtl)
+        tag, = wires["tag_q"]
+        word = wires["word_q"]
+        assert flops[(tag,)]["CLK"] == wires["src_clk"]
+        assert flops[tuple(word)]["CLK"] == wires["dst_clk"]
+        receiver = flops[tuple(wires["first_q"])]
+        assert receiver["CLK"] == wires["dst_clk"]
+        field = ["0", tag if data else "0", "0", "0"]
+        if select:
+            mux, = [cell["connections"] for cell in cells.values() if cell["type"] == "$mux"]
+            assert mux["S"] == [tag] and mux["A"] + mux["B"] == word
+            field[2], = mux["Y"]
+        spread = word * (64 * n)
+        assert receiver["D"] == spread + field + spread
+    print("Verified 16 data, select and masked lane configurations.")
+
+
+def crowded_mask():
+    rtl, _ = next(distinct())
+    rtl = rtl.replace("    always_ff @(posedge dst_clk) begin",
+                      "    wire [N:0] alias_d = combined;\n    always_ff @(posedge dst_clk) begin")
+    blocked = "{{N{1'b0}}, tag_q & 1'b0}"
+    for first in (True, False):
+        a, b = ("alias_d", blocked) if first else (blocked, "alias_d")
+        update = f"if (data_i[0]) first_q <= {a}; else first_q <= {b};"
+        yield rtl.replace("first_q <= combined;", update), first
+
+
+def verify_crowded_mask():
+    for rtl, first in crowded_mask():
+        wires, flops, cells = read_pins(rtl)
+        data = flops[tuple(wires["first_q"])]["D"]
+        mux, = [cell["connections"] for cell in cells.values() if cell["type"] == "$mux"]
+        assert mux["Y"] == data and mux["S"] == wires["data_i"][:1]
+        assert mux["B" if first else "A"] == wires["tag_q"] + wires["words"]
+        assert mux["A" if first else "B"] == ["0"] * 4097
+    print("Verified both blocked and live arms above 4,096 distinct sources.")
+
+
 def verify_distinct():
     for rtl, copies in distinct():
         wires, flops, _ = read_pins(rtl)
@@ -97,3 +151,5 @@ if __name__ == "__main__":
     verify()
     verify_captures()
     verify_distinct()
+    verify_roles()
+    verify_crowded_mask()

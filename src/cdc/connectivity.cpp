@@ -2163,6 +2163,12 @@ struct Feed {
     bool logic = false;
     bool ambiguous_driver = false;
     bool truncated = false;
+    // Sampling bit routes can preserve every participating FF. A cut
+    // through the samples or a dropped source invalidates that guarantee.
+    bool missing_sources = false;
+    bool mayOmitSources() const {
+        return truncated || missing_sources || (incomplete.issues & (TraceGap::feedback | TraceGap::traversal));
+    }
     size_t compacted = 0;
 
     // Only completed entries in the bit-tracing memo can lend their
@@ -2173,8 +2179,8 @@ struct Feed {
 };
 
 auto originKey(const Origin& o) {
-    return std::tie(o.ff, o.port, o.source.lo, o.source.hi, o.output.lo, o.output.hi, o.control, o.positional,
-                    o.inactive, o.broadcast);
+    return std::tie(o.ff, o.port, o.inactive, o.control, o.source.lo, o.source.hi, o.output.lo, o.output.hi,
+                    o.positional, o.broadcast);
 }
 
 bool originBefore(const Origin& a, const Origin& b) {
@@ -2222,20 +2228,25 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
 // Repeating one source thousands of times must not evict an unrelated FF.
 bool keepExamples(Feed& feed) {
     auto& paths = feed.origins;
-    auto same = [](const Origin& a, const Origin& b) { return a.ff == b.ff && a.port == b.port; };
-    size_t kept = 0;
-    for (size_t i = 0; i < paths.size();) {
-        size_t last = i;
-        while (last + 1 < paths.size() && same(paths[i], paths[last + 1]))
-            ++last;
-        paths[kept++] = paths[i];
-        if (i != last)
-            paths[kept++] = paths[last];
-        i = last + 1;
-    }
-    paths.resize(kept);
-    feed.compacted = kept;
-    return kept < TraceGap::maxOrigins;
+    // Preserve active data and selects separately from masked reads.
+    // Drop the second example first if most sources have only two lanes.
+    auto sample = [&](bool both) {
+        size_t kept = 0;
+        for (size_t i = 0; i < paths.size();) {
+            auto group = [](const Origin& o) { return std::tie(o.ff, o.port, o.inactive, o.control); };
+            size_t last = i;
+            while (last + 1 < paths.size() && group(paths[i]) == group(paths[last + 1]))
+                ++last;
+            paths[kept++] = paths[i];
+            if (both && i != last)
+                paths[kept++] = paths[last];
+            i = last + 1;
+        }
+        paths.resize(kept);
+        feed.compacted = kept;
+        return kept < TraceGap::maxOrigins;
+    };
+    return sample(true) || sample(false);
 }
 
 // An inversion preserves lane identity in the bit model. Keep its display
@@ -2254,6 +2265,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
     // so the regular graph can discard the blocked reads.
     if (!via.inactive) {
         into.incomplete.merge(from.incomplete);
+        into.missing_sources |= from.mayOmitSources();
         into.logic |= from.logic;
         into.ambiguous_driver |= from.ambiguous_driver;
     }
@@ -2278,8 +2290,11 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         into.origins.reserve(routes.size());
     for (auto origin : routes) {
         const auto overlap = intersect(origin.output, input);
-        if (overlap.empty())
+        if (overlap.empty()) {
+            if (!via.inactive && !origin.inactive && from.incomplete)
+                into.missing_sources = true;
             continue;
+        }
         if (origin.positional)
             origin.source = shifted(overlap, origin.source.lo - origin.output.lo);
         origin.output = via.positional ? shifted(overlap, via.output.lo - input.lo) : via.output;
@@ -2398,6 +2413,7 @@ struct ExtendedWalk {
     LogicPaths* paths = nullptr;
     std::map<std::string, TraceGap> incomplete;
     std::unordered_set<size_t> masked, unmapped;
+    std::unordered_set<const FFNode*> missing_sources;
     WalkMemo memo;
     OrderedValues ordered;
     DriverInventory drivers;
@@ -2870,6 +2886,7 @@ private:
         if (stack.empty()) {
             into.scalar = cached.scalar;
             into.incomplete = cached.incomplete;
+            into.missing_sources = cached.mayOmitSources();
             into.logic = cached.logic;
             into.ambiguous_driver = cached.ambiguous_driver;
             into.undriven = cached.undriven;
@@ -3468,6 +3485,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     }
     if (feed.incomplete)
         g_extended->incomplete[dest->hier_path].merge(feed.incomplete);
+    if (feed.mayOmitSources())
+        g_extended->missing_sources.insert(dest);
     coalesce(feed, g_extended->paths);
     for (const auto& range : feed.undriven)
         if (const auto bits = intersect(range, slice); !bits.empty())
@@ -4071,12 +4090,12 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
             if (!port.driver_aliases.empty() && ambiguous.contains(port.driver_aliases.front()))
                 port.driver_aliases.clear();
     }
-    // A live use on any assignment to the same FF wins. Keep unresolved
-    // edges when a loop or resource limit interrupted the bit walk.
+    // A live use on any assignment wins. A mask can exclude an FF even
+    // when its siblings have more lane mappings than the trace can show.
     for (const auto index : context.masked) {
         auto& edge = edges_[index];
         if (edge.bit_routes.empty() && !context.unmapped.contains(index) &&
-            !context.incomplete.contains(edge.dest->hier_path))
+            !context.missing_sources.contains(edge.dest))
             edge.source = nullptr;
     }
     std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });

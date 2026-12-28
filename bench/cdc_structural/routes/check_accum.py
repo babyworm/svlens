@@ -57,7 +57,7 @@ def derive(name, cycles):
 
 
 def labels():
-    return [*derive("accum", 0), *derive("loops", 5), *derive("order", 0)]
+    return [*derive("accum", 0), *derive("loops", 5), *derive("order", 0), *derive("masked", 1)]
 
 
 if __name__ == "__main__":
@@ -66,4 +66,4 @@ if __name__ == "__main__":
     actual = labels()
     if actual != expected:
         raise ValueError(f"Unexpected support: {actual}")
-    print(f"Verified {len(actual)} destination bits and five combinational cycles.")
+    print(f"Verified {len(actual)} destination bits and six combinational cycles.")

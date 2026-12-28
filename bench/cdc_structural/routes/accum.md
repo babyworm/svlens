@@ -12,11 +12,18 @@ Two more blocks read their own value before initialization.
 Each cycle can be sensitized. For the initial-value loop set pick to zero
 and seed to one. For the update loop use seed zero, pick one and data one.
 For the condition loop also use seed zero, pick one and data one.
-For the two direct reads, set pick and data to one. Each yields x = !x. These are structural test inputs
-and must not be used as settling simulations.
+For the two direct reads, set pick and data to one. Each yields x = !x.
+These are structural test inputs and must not be used as settling simulations.
+
+[masked.sv](masked.sv) feeds a single cycle into seven receivers. AND
+with zero, OR with one and a fixed multiplexer select each eliminate
+its contribution. The alias exercises the same cut one hop upstream.
+All four then sample only the independent guard FF. The three live
+receivers include a signal with a second, unmasked read of the loop.
+This ensures that a cut cannot silence another use of the same signal.
 
 Run `python3 -B check_accum.py` with Yosys on PATH. It maps to single-bit
-cells, checks for zero or five strongly connected components, then
+cells, checks for zero, one or five strongly connected components, then
 traces each FF data pin to the first upstream FF outputs. The
 [labels](accum.csv) record structural fan-in, including conditions, per
 destination bit. The cycle labels refer to paths between FFs, with the

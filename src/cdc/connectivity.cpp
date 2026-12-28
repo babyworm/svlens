@@ -2250,9 +2250,13 @@ std::string_view displayOperation(const slang::ast::Expression& expr, const Proj
 void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput,
              LogicPaths* paths, LogicPaths::Id hop, slang::SourceLocation site) {
     assert(!into.shared);
-    into.incomplete.merge(from.incomplete);
-    into.logic |= from.logic;
-    into.ambiguous_driver |= from.ambiguous_driver;
+    // A constant mask cuts even a cyclic cone. Keep its origins below
+    // so the regular graph can discard the blocked reads.
+    if (!via.inactive) {
+        into.incomplete.merge(from.incomplete);
+        into.logic |= from.logic;
+        into.ambiguous_driver |= from.ambiguous_driver;
+    }
     for (const auto& bits : from.undriven)
         if (const auto part = intersect(bits, input); !part.empty() && !via.control && !via.inactive)
             into.undriven.push_back(via.positional ? shifted(part, via.output.lo - input.lo) : via.output);

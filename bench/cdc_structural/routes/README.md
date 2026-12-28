@@ -137,6 +137,6 @@ configuration changes after reset or that a pad violates timing.
 ## Ordered updates and cycles
 
 [Accumulator and ECC cases](accum.md) cover blocking reads of earlier
-local values and five sensitizable feedback paths. Run
-`python3 -B check_accum.py` with Yosys to check the 31 destination bits
+local values and six sensitizable cycles with live and masked paths. Run
+`python3 -B check_accum.py` with Yosys to check the 38 destination bits
 against the reduced designs. The original OpenTitan comparison is optional.

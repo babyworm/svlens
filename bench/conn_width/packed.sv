@@ -17,7 +17,11 @@ module packed_casts(input wire [7:0] d, output wire [7:0] padded, shifted, repea
                     cast_alias, cast_inside, wrapped, recovered, recovered_swap,
                     split, upper, field, partial, hole, padded_field,
                     comb_implicit, comb_cast, comb_pack, comb_packed_cast, comb_signed,
-                    comb_join, comb_swap, comb_slice, comb_partial, comb_hole);
+                    comb_join, comb_swap, comb_slice, comb_partial, comb_hole,
+                    twice, twice_rev, twice_signed, twice_signed_rev,
+                    cast_twice, cast_rev, cast_signed, cast_signed_rev, last_cast,
+                    recover_middle, move_middle, recover_all, move_all, middle_gap,
+                    select_first, select_last, select_after, shuffle);
     wire [7:0] a;
     wire [0:7] b;
     producer tx(d, a);
@@ -83,4 +87,49 @@ module packed_casts(input wire [7:0] d, output wire [7:0] padded, shifted, repea
     consumer u_comb_slice({4'b0, selected}, comb_slice);
     consumer u_comb_partial({6'b0, comb_tmp[1:0]}, comb_partial);
     consumer u_comb_hole({a[7:6], 2'b0, comb_tmp}, comb_hole);
+
+    wire signed [7:0] c;
+    producer sd(d, c);
+    wire [5:0] step6 = a;
+    wire [5:0] step_copy = step6;
+    wire [3:0] step4 = step_copy;
+    wire [0:5] rev6 = b;
+    wire [0:3] rev4 = rev6;
+    wire signed [5:0] signed6 = c;
+    wire signed [3:0] signed4 = signed6;
+    wire signed [0:5] asc6 = signed_bus;
+    wire signed [0:3] asc4 = asc6;
+    consumer u_twice({4'b0, step4}, twice);
+    consumer u_twice_rev({4'b0, rev4}, twice_rev);
+    consumer u_twice_signed({4'b0, signed4}, twice_signed);
+    consumer u_twice_signed_rev({4'b0, asc4}, twice_signed_rev);
+
+    wire [5:0] sized6 = 6'(a);
+    wire [3:0] sized4 = 4'(sized6);
+    wire [0:5] sized_rev6 = 6'(b);
+    wire [0:3] sized_rev4 = 4'(sized_rev6);
+    wire signed [5:0] sc6 = 6'(c);
+    wire signed [3:0] sc4 = 4'(sc6);
+    wire signed [0:5] sc_rev6 = 6'(signed_bus);
+    wire signed [0:3] sc_rev4 = 4'(sc_rev6);
+    consumer u_cast_twice({4'b0, sized4}, cast_twice);
+    consumer u_cast_rev({4'b0, sized_rev4}, cast_rev);
+    consumer u_cast_signed({4'b0, sc4}, cast_signed);
+    consumer u_cast_signed_rev({4'b0, sc_rev4}, cast_signed_rev);
+    consumer u_last_cast({4'b0, 4'(step6)}, last_cast);
+
+    consumer u_recover_middle({2'b0, a[5:4], step4}, recover_middle);
+    consumer u_move_middle({b[2:3], 2'b0, rev4}, move_middle);
+    consumer u_recover_all({a[7:4], step4}, recover_all);
+    consumer u_move_all({rev4, b[0:3]}, move_all);
+    consumer u_middle_gap({c[7:6], 2'b0, signed4}, middle_gap);
+
+    wire [5:0] field6 = a[5:0];
+    wire [3:0] field4 = field6;
+    wire [5:0] permuted = {step6[2:0], step6[5:3]};
+    wire [3:0] permuted4 = permuted;
+    consumer u_select_first({4'b0, field4}, select_first);
+    consumer u_select_last({4'b0, step6[3:0]}, select_last);
+    consumer u_select_after({6'b0, step4[1:0]}, select_after);
+    consumer u_shuffle({4'b0, permuted4}, shuffle);
 endmodule

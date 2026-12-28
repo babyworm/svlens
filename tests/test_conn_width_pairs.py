@@ -183,6 +183,31 @@ endmodule
     assert all(c["kind"] == "approximate" and "narrowing" not in c for c in report["connections"])
 
 
+def check_shared_wire(binary, directory):
+    # A second producer already starts at six bits. It did not pass
+    # through the first producer's eight-to-six-bit conversion.
+    (directory / "shared.sv").write_text("""
+module tx #(parameter W=8)(input wire [W-1:0] d, output wire [W-1:0] q);
+    assign q=d;
+endmodule
+module top(input wire [7:0] d, input wire [5:0] narrow, output wire [7:0] q);
+    wire [7:0] a;
+    tx wide(d, a);
+    wire [5:0] m = a;
+    tx #(6) shared(narrow, m);
+    wire [3:0] t = m;
+    tx sink({2'b0, m[5:4], t}, q);
+endmodule
+""")
+    out = directory / "shared"
+    cmd = [binary, "conn", "shared.sv", "--top", "top", "--format", "json", "-o", out]
+    result = subprocess.run(cmd, check=False, cwd=directory, capture_output=True, text=True, timeout=30)
+    assert 0 <= result.returncode < 255, result.stderr
+    report = json.loads((out / "connect_report.json").read_text())
+    issue, = [row for row in report["issues"] if row["type"] == "WIDTH_MISMATCH"]
+    assert issue["source"]["instance"] == "top.wide" and "bits [7:6] lost" in issue["detail"], issue
+
+
 if __name__ == "__main__":
     rtl, expected = design()
     with tempfile.TemporaryDirectory() as tmp:
@@ -192,3 +217,4 @@ if __name__ == "__main__":
         for strict in (False, True):
             check(Path(sys.argv[1]).resolve(), directory, expected, strict)
         check_packed(Path(sys.argv[1]).resolve(), directory)
+        check_shared_wire(Path(sys.argv[1]).resolve(), directory)

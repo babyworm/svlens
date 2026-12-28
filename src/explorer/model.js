@@ -26,7 +26,7 @@ const shorten = (s, size) => s.length > size ? '…' + s.slice(1 - size) : s;
 const number = n => n.toLocaleString('en-US');
 const level = f => f.category || f.severity;
 const rule = f => f.rule || f.type || 'Review';
-const warning = f => f.category === 'INFO' && (['violated', 'conditional'].includes(f.hold_check?.status)
+const warning = f => f.category === 'INFO' && (!!f.task_limit || ['violated', 'conditional'].includes(f.hold_check?.status)
   || (f.declaration && f.hold_check?.status === 'unproven'));
 const tone = f => ({VIOLATION: 'red', ERROR: 'red', CAUTION: 'amber', WARN: 'amber',
   CONVENTION: 'blue', INFO: warning(f) ? 'amber' : 'accent'})[level(f)] || 'muted';
@@ -115,6 +115,10 @@ function rowEndpoint(f, side, name) {
 }
 for (let i = 0; i < findings.length; i++) {
   const f = findings[i];
+  if (f.task_limit) {
+    endpoints.push({a:null,b:null});
+    continue;
+  }
   // A coverage summary groups independent input cones. Its labels are
   // not circuit endpoints and there is no wire between the group members.
   if (f.rule==='Setup_trace' && f.path?.length) {

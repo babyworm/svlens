@@ -154,8 +154,19 @@ function drawGraph(state) {
   $('defs').replaceChildren();
   $('legend').replaceChildren();
   $('empty').hidden = !!focus;
+  $('main').classList.toggle('nx-task-limit',!!f?.task_limit);
   if (!focus) {
     bounds = null;
+    if (f?.task_limit) {
+      const panel = $('empty'), loc = site(f,'dest');
+      panel.replaceChildren();
+      badge(panel,'Task expansion stopped','var(--amber)');
+      add(panel,'h3',f.source);
+      add(panel,'p',fmtSite(loc));
+      if (rtl && loc.file) renderExcerpt(add(panel,'div',null,'nx-lines'),loc);
+      $('hint').textContent = 'No register path available for this call';
+      return;
+    }
     $('empty').textContent = nodes.length ? 'Select a signal in the Signals tab to trace its connections.' : 'No signals in this report.';
     $('hint').textContent = '';
     return;

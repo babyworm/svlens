@@ -38,3 +38,18 @@ the generated RTL and the expected role for each launch.
 
 These original cases cover structural dependencies. Whether a protocol
 allows the two synchronized bits to change together is outside their scope.
+
+## Limits and coverage
+
+[limits.csv](limits.csv) pairs an in-budget control with a call that
+exceeds one expansion limit. Run `python3 -B limits.py` here with
+Icarus Verilog to confirm that both circuits still transfer the same
+value to `q` for all four input combinations. The expression cases use
+repeated OR with the same value. This preserves data but doubles the
+number of reads in a fully substituted expression on each update.
+
+Run `python3 -B tests/test_cdc_routes.py build-release/svlens -k task_expansion`
+at the repository root. The controls must retain their real crossings.
+Over-budget calls must report one `Setup_task` coverage notice per call
+with the caller, the stopping location and the applicable limit. Score
+these separately from CDC detections.

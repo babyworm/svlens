@@ -797,6 +797,25 @@ clock -name aclk -domain D -period 10
         self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
         expect(self.inspector.locator('[aria-current=true]').filter(has_text="feedback ^ mask_i")).to_have_count(1)
 
+    def test_task_limit_shows_the_call_instead_of_drawing_a_synthetic_register_path(self):
+        rtl = (BENCH.parent / "cdc_structural/tasks/rewrite/top.sv").read_text()
+        rtl = rtl.replace("v = r; v = v ^ l;", "v = r;" + " v = v | v;" * 12)
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = report["crossings"]
+        self.finding("Setup_task", row["id"])
+        expect(self.scene.locator("[data-node]")).to_have_count(0)
+        expect(self.page.locator("#nx-empty")).to_contain_text("top.mix")
+        expect(self.inspector).to_contain_text("may be missing")
+        expect(self.inspector).to_contain_text("Inspect the call site")
+        expect(self.page.locator("#nx-empty [aria-current=true]")).to_contain_text("q <= v;")
+        self.inspector.get_by_role("button", name="Task call", exact=False).click()
+        excerpts = self.inspector.locator(".nx-lines [aria-current=true]")
+        expect(excerpts).to_have_count(2)
+        expect(excerpts.first).to_contain_text("mix(p, t)")
+        expect(excerpts.last).to_contain_text("q <= v;")
+        self.page.locator("#nx-level").select_option("review")
+        expect(self.page.locator("#nx-list [data-finding]")).to_have_count(1)
+
     def test_trace_setup_follows_an_actual_affected_ff(self):
         report = self.open_path("partial", "--extended-checks", "--rtl-context")
         trace, = [r for r in report["crossings"] if r["rule"] == "Setup_trace"]

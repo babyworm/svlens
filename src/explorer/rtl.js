@@ -58,7 +58,7 @@ function rtlTab(state, tab, box) {
       include('Binding',n?.binding);
       if (!pin) include('Instance',n?.instance_site);
     }
-    if (cdc) include('Declaration',endpoint);
+    if (cdc) include(f?.task_limit ? (side==='source'?'Task call':'Expansion stopped') : 'Declaration',endpoint);
     include('Declaration',n);
     if (pin) include('Instance',n?.instance_site);
     for (const loc of f?.[side + '_writes'] || n?.writes || []) include('Possible write',loc);
@@ -66,9 +66,9 @@ function rtlTab(state, tab, box) {
     if (!cdc && f && side==='source') include('Reported at',f);
     if (sites.length) groups.push({n,side,label,sites});
   }
-  group(a,'source',drivers.length ? 'Driver A' : b?'Source':'Signal');
+  group(a,'source',f?.task_limit ? 'Caller' : drivers.length ? 'Driver A' : b?'Source':'Signal');
   if (drivers.length>1) group(a,'dest','Driver B');
-  else if (!drivers.length) group(b,'dest','Destination');
+  else if (!drivers.length) group(b,'dest',f?.task_limit ? 'Task body':'Destination');
   if (!groups.length) return;
   const rtlButton = tab('RTL',()=>{
     const panels = add(box,'div',null,'nx-rtl');
@@ -76,7 +76,7 @@ function rtlTab(state, tab, box) {
       const panel = add(panels,'div',null,'nx-code');
       const heading = add(panel,'div',null,'nx-line');
       badge(heading,label,n ? domainColor(groupKey(n)) : 'var(--muted)');
-      const title = add(heading,'strong',n ? leaf(n.name) : rule(f),'nx-elide');
+      const title = add(heading,'strong',n ? leaf(n.name) : f?.task_limit ? leaf(f.source):rule(f),'nx-elide');
       title.title = n?.name || title.textContent;
       const picker = add(heading,'select');
       picker.setAttribute('aria-label',label+' RTL location');

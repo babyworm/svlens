@@ -254,6 +254,15 @@ function inspect(state) {
       badge(title,level(f),color(f));
       add(title,'strong',rule(f));
       if (f.rationale) add(info,'p',f.rationale);
+      if (f.task_limit) {
+        add(source,'h3','Task');
+        add(source,'code',f.source);
+        reference(source,'Task call',site(f,'source'));
+        reference(source,'Expansion stopped',site(f,'dest'),'dest');
+        add(dest,'h3','Review');
+        add(dest,'p',f.recommendation);
+        return;
+      }
       if (warning(f)) add(info,'p',hold.status==='unproven'?'Review required · data-hold is unresolved':
         'Review required · counterexample retained');
       if (check) {
@@ -553,7 +562,8 @@ function resultRow(item,i,f) {
     const cell = add(item,'div');
     add(cell,'code',name || '–');
     const domain = domainsOf(f,side);
-    if (cdc && name) add(cell,'small',clockLabel(domain)).style.color = domainColor(domain);
+    if (f.task_limit) add(cell,'small',fmtSite(site(f,side)));
+    else if (cdc && name) add(cell,'small',clockLabel(domain)).style.color = domainColor(domain);
     else if (!cdc && name && fmtSite(site(f,side))) add(cell,'small',fmtSite(site(f,side)));
   }
   const reason = f.hold_check ? 'Data-hold · ' + f.hold_check.status :
@@ -588,6 +598,12 @@ function renderList() {
       add(item,'div',[n.domain,n.edge,n.inputs.length+' in',n.outputs.length+' out'].filter(Boolean).join(' · '),'nx-sub nx-elide');
     } else {
       item.dataset.finding = f.id || i;
+      if (f.task_limit) {
+        item.title = f.rationale;
+        add(item,'code',f.source,'nx-elide');
+        add(item,'div',fmtSite(site(f,'source')),'nx-sub nx-elide');
+        continue;
+      }
       if (f.rule==='Setup_trace' && f.path?.length) {
         item.title = f.rationale;
         add(item,'code',traceReason(f) || 'Incomplete input tracing','nx-elide');

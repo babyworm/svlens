@@ -996,6 +996,25 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     for (auto& report : boundaries)
         crossings.push_back(std::move(report));
 
+    // A skipped task can leave no FF edge at all, even in the default report.
+    for (const auto& stop : subroutineReads.taskLimits()) {
+        auto& row = crossings.emplace_back();
+        row.id = "INFO-SETUP-0";
+        row.rule = "Setup_task";
+        row.severity = sv_cdccheck::Severity::Info;
+        row.source_signal = stop.task;
+        row.dest_signal = "task expansion";
+        row.relationship = "not_applicable";
+        row.task_limit = std::make_shared<sv_cdccheck::TaskLimit>(stop);
+        const auto unit = stop.kind == "expressions"        ? "expression visits"
+                          : stop.kind == "statements"       ? "statements"
+                          : stop.kind == "expression_depth" ? "levels of expression nesting"
+                                                            : "nested task calls";
+        row.rationale = "Task expansion reached the limit of " + std::to_string(stop.limit) + " " + unit +
+                        ". Register writes and crossings through this call may be missing.";
+        row.recommendation = "[Setup_task] Inspect the call site and check its register writes in a smaller example.";
+    }
+
     // Record the clock boundary of a named req/ack primitive even when its
     // internal FF graph is opaque to the generic crossing detector. A name
     // and port signature merit CAUTION, not a claim of safe synchronization.

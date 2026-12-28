@@ -103,6 +103,7 @@ private:
 };
 
 struct SubroutineReadsCacheData;
+struct TaskLimit;
 
 /// While alive, subroutineReads() keeps what it finds per subroutine and per
 /// call. Install one around the analysis of one compilation; without one,
@@ -113,6 +114,7 @@ public:
     ~SubroutineReadsCache();
     SubroutineReadsCache(const SubroutineReadsCache&) = delete;
     SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;
+    std::span<const TaskLimit> taskLimits() const;
 
 private:
     std::unique_ptr<SubroutineReadsCacheData> data_;

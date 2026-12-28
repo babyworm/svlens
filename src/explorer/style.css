@@ -116,6 +116,14 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-scene [data-edge]:is(:hover,:focus-visible) .nx-wire { stroke:#fff; stroke-width:2.5; }
 #nx #nx-footer { justify-content: space-between; padding: 6px 16px 12px; font-size: 11px; color:#8da0b7; }
 #nx-empty { position:absolute; place-self:center; max-width:84%; color:var(--muted); }
+#nx .nx-task-limit #nx-toolbar .nx-space ~ :not(#nx-expand),
+#nx .nx-task-limit #nx-guide { display:none; }
+#nx .nx-task-limit #nx-empty {
+  width:720px; max-height:90%; overflow:auto; padding:20px; border:1px solid var(--line);
+  background:var(--base); color:var(--ink); border-radius:6px; overflow-wrap:anywhere;
+}
+#nx .nx-task-limit #nx-empty h3 { font:600 16px var(--mono); color:var(--ink); margin:12px 0 0; }
+#nx .nx-task-limit #nx-empty p { font:12px var(--mono); margin:6px 0 12px; }
 #nx-inspector { background:var(--base); border-top:1px solid #344358; display:flex; flex-direction:column; min-height:0; }
 #nx #nx-evidence-tabs { padding: 0 20px; overflow-x:auto; }
 #nx #nx-evidence-tabs button { flex:none; }

@@ -542,6 +542,11 @@ source contributes through logic, the sample names a dependency.
 controls work without a VCD file. You can zoom and pan the graph while
 comparing the traces. Click the zoom percentage to fit it again.
 
+If **Review INFO** lists `Setup_task`, a call reached an expansion limit.
+Some writes and their CDC paths may be missing. The explorer shows where
+expansion stopped. With `--rtl-context`, click **Task call** or **Expansion
+stopped** to see the caller and task body side by side.
+
 When branches reach the same FF, use the route selector next to
 **Example path** or **Partial trace**. The viewer shows up to two recorded
 examples. It prefers one data and one control route when both exist.

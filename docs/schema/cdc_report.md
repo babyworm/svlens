@@ -242,6 +242,18 @@ Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
+- `task_limit` (only on `Setup_task`) identifies an automatic task call
+  that reached an expansion limit. The object contains `kind` and the
+  numeric `limit`. The kinds are `call_depth` (8 calls), `statements` (128
+  including blocks), `expression_depth` (8 levels) and `expressions`
+  (16,384 expression visits including substituted local values).
+  `source` names the outer task, and `source_file`, `source_line` and
+  `source_column` identify its call. The corresponding `dest_*` location
+  points to the statement or expression where expansion stopped. These
+  locations are available when the compiler can map them to source.
+  The INFO row appears in both modes because the register writes and FF
+  paths for the call can be missing. It does not increase the exit count.
+  Absence of this row only rules out these particular expansion limits.
 - `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
   the causes shared by every endpoint in `path`. Each item has a `kind`.
   `feedback` means the walk revisited an active signal. This alone cannot
@@ -1519,8 +1531,9 @@ model or that is too large to search:
   use sequential blocks and simple `if` statements to schedule untimed,
   nonblocking writes to whole registers. The checker substitutes input
   arguments and keeps the order of writes and the conditions around each.
-  It accepts up to 128 statements including blocks and up to eight levels
-  of implicit conversions and unary or binary operators. A `$signed` or
+  Simple blocking updates to unguarded local bit vectors use the value
+  at each statement. The `Setup_task` entry above describes the limits
+  on substitution, statements and nesting. A `$signed` or
   `$unsigned` argument keeps the evaluation rules of its operand. Other
   calls in an argument require one input, used exactly once in an
   unconditional register write with no short-circuit operators or other

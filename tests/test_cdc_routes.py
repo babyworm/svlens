@@ -20,6 +20,7 @@ from check_stages import stages
 from check_wide import designs
 from mux.check_mux import cases as mux_cases
 from tasks.rewrite.check_labels import cases as task_updates
+from tasks.rewrite.limits import cases as task_limits
 
 
 class RouteEvidence(unittest.TestCase):
@@ -34,6 +35,38 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_task_expansion_limits_explain_missing_receivers_at_the_call_site(self):
+        for rtl, task, kind, limit, data in task_limits():
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(kind=kind, limit=limit, options=options):
+                    rows, _ = self.run_case(rtl, *options)
+                    if not limit:
+                        expected = ("p", "t") if data == "xor" else ("p",)
+                        self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in rows],
+                                              [("top." + name, "top.q", "VIOLATION") for name in expected])
+                        continue
+                    self.assertEqual(len(rows), 1)
+                    row = rows[0]
+                    self.assertEqual((row["rule"], row["category"], row["source"]),
+                                     ("Setup_task", "INFO", "top." + task))
+                    self.assertEqual(row["task_limit"], {"kind": kind, "limit": limit})
+                    self.assertEqual(Path(row["source_file"]).name, "top.sv")
+                    self.assertIn(task + "(p, t)", rtl.splitlines()[row["source_line"] - 1])
+                    self.assertEqual(Path(row["dest_file"]).name, "top.sv")
+                    self.assertLess(row["dest_line"], row["source_line"])
+                    self.assertGreater(row["dest_column"], 0)
+                    self.assertIn("may be missing", row["rationale"])
+
+    def test_reused_task_expansion_reports_each_call_site_once(self):
+        rtl, *_ = list(task_limits())[-1]
+        rtl = rtl.replace("mix(p, t);", "begin mix(p, t); mix(t, p); end")
+        rows, _ = self.run_case(rtl)
+        self.assertEqual([r["rule"] for r in rows], ["Setup_task", "Setup_task"])
+        self.assertEqual(len({r["id"] for r in rows}), 2)
+        calls = [rtl.splitlines()[r["source_line"] - 1][r["source_column"] - 1:] for r in rows]
+        self.assertCountEqual([line.split(";")[0] for line in calls], ["mix(p, t)", "mix(t, p)"])
+        self.assertEqual(len({(r["dest_line"], r["dest_column"]) for r in rows}), 1)
 
     def test_task_updates_keep_only_the_last_value_scheduled_for_capture(self):
         for name, rtl, data, sync in task_updates():

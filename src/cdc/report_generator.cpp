@@ -1789,10 +1789,11 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             file->second = jsonEscape(commoncli::reportPath(filename));
         return file->second;
     };
-    auto writeSourceLocation = [&](const char* prefix, const std::string& signal, bool includeWrites) {
+    auto writeSourceLocation = [&](const char* prefix, const std::string& signal, bool includeWrites,
+                                   slang::SourceLocation call = {}) {
         if (!result_.sourceManager)
             return;
-        const auto location = index.location(signal);
+        const auto location = call.valid() ? call : index.location(signal);
         if (auto file = escapedFile(location); !file.empty()) {
             if (rtl)
                 rtl->add(location);
@@ -1883,9 +1884,14 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         }
         const bool includeWrites = c.category == ViolationCategory::Violation ||
                                    c.category == ViolationCategory::Caution || c.declaration.has_value();
-        writeSourceLocation("source", c.source_signal, includeWrites);
-        writeSourceLocation("dest", c.dest_signal, includeWrites);
+        writeSourceLocation("source", c.source_signal, includeWrites,
+                            c.task_limit ? c.task_limit->call : slang::SourceLocation{});
+        writeSourceLocation("dest", c.dest_signal, includeWrites,
+                            c.task_limit ? c.task_limit->stopped_at : slang::SourceLocation{});
 
+        if (const auto& stop = c.task_limit)
+            out << ", \"task_limit\": {\"kind\": \"" << jsonEscape(stop->kind) << "\", \"limit\": " << stop->limit
+                << "}";
         writeTraceIssues(out, c.trace_issues);
         // Rule
         out << ", \"rule\": \"" << jsonEscape(c.rule) << "\"";

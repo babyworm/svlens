@@ -1,4 +1,5 @@
 #include "sv-cdccheck/ast_utils.h"
+#include "sv-cdccheck/types.h"
 #include "slice_writers.h"
 #include "PackedOperands.h"
 #include "constant_branch.h"
@@ -499,6 +500,7 @@ struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
     std::unordered_map<const slang::ast::CallExpression*, const slang::ast::Statement*> task_writes;
+    std::vector<TaskLimit> task_limits;
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
     std::unordered_map<const void*, std::optional<TaskOutputReads>> task_reads; // by call, or by one output
@@ -640,6 +642,10 @@ SubroutineReadsCache::SubroutineReadsCache()
 }
 SubroutineReadsCache::~SubroutineReadsCache() {
     g_subroutine_cache = saved_;
+}
+
+std::span<const TaskLimit> SubroutineReadsCache::taskLimits() const {
+    return data_->task_limits;
 }
 
 std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call) {
@@ -1814,10 +1820,24 @@ namespace {
 
 struct TaskExpansion {
     std::array<const slang::ast::SubroutineSymbol*, 8> active{};
-    size_t remaining = 128;
+    static constexpr size_t maxStatements = 128, maxExpressions = 16384, maxDepth = 8;
+    size_t remaining = maxStatements;
     // Visitors follow every occurrence of a shared expression. Charge
     // substitutions as well as statements to bound repeated t = t + t.
-    size_t expressions = 16384;
+    size_t expressions = maxExpressions;
+    const char* kind = nullptr;
+    size_t limit = 0;
+
+    slang::SourceLocation stopped_at;
+
+    std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site) {
+        if (!kind) {
+            kind = reason;
+            limit = maximum;
+            stopped_at = site;
+        }
+        return nullptr;
+    }
 };
 
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
@@ -1827,7 +1847,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     if (!sub)
         return nullptr;
     if (level >= expansion.active.size())
-        return nullptr;
+        return expansion.stop("call_depth", expansion.active.size(), expr.sourceRange.start());
     for (size_t i = 0; i < level; ++i)
         if (expansion.active[i] == sub)
             return nullptr;
@@ -1872,13 +1892,15 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     std::unordered_map<const ValueSymbol*, Local> locals;
     auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
-        if (depth > 8 || !expansion.expressions)
-            return nullptr;
+        if (depth > TaskExpansion::maxDepth)
+            return expansion.stop("expression_depth", TaskExpansion::maxDepth, e.sourceRange.start());
+        if (!expansion.expressions)
+            return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
         --expansion.expressions;
         if (const auto* ref = e.as_if<NamedValueExpression>()) {
             if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
                 if (it->second.children > expansion.expressions)
-                    return nullptr;
+                    return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
                 expansion.expressions -= it->second.children;
                 return it->second.value;
             }
@@ -1940,7 +1962,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // guards and nonblocking write order. Reject the whole call on a gap.
     auto expand = [&](auto&& self, const Statement& stmt, bool guarded) -> const Statement* {
         if (!expansion.remaining)
-            return nullptr;
+            return expansion.stop("statements", TaskExpansion::maxStatements, stmt.sourceRange.start());
         --expansion.remaining;
         if (const auto* block = stmt.as_if<BlockStatement>())
             return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body, guarded) : nullptr;
@@ -2015,8 +2037,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
     const auto* result = expand(expand, sub->getBody(), false);
-    if (!level && g_subroutine_cache)
+    if (!level && g_subroutine_cache) {
         g_subroutine_cache->task_writes.emplace(call, result);
+        if (!result && expansion.kind)
+            g_subroutine_cache->task_limits.push_back({sub->getHierarchicalPath(), expansion.kind, expansion.limit,
+                                                       expr.sourceRange.start(), expansion.stopped_at});
+    }
     return result;
 }
 

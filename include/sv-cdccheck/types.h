@@ -663,6 +663,12 @@ struct DeliveryCheck : DeliveryOutcome {
     std::vector<std::string> assumptions;
 };
 
+struct TaskLimit {
+    std::string task, kind;
+    size_t limit;
+    slang::SourceLocation call, stopped_at;
+};
+
 struct CrossingReport {
     std::string id; // e.g., "VIOLATION-001"
     ViolationCategory category = ViolationCategory::Info;
@@ -727,6 +733,7 @@ struct CrossingReport {
         std::optional<int> other_first_offset, other_reader_offset;
     };
     std::shared_ptr<const StageRead> stage_read;
+    std::shared_ptr<const TaskLimit> task_limit;
     uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause
     bool direct_capture = false;         // all readers copy the source on passing edges outside reset
     std::shared_ptr<const DeliveryCheck> delivery_check;

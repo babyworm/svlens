@@ -69,6 +69,47 @@ class Diagnostics(unittest.TestCase):
         self.assertNotIn("counterexample", proc.stderr)
         self.assertNotIn("1 declared", proc.stdout)
 
+    def test_default_console_shows_both_sites_and_distinguishes_the_clock_models(self):
+        proc, rows = self.staged(code=1, period=2)
+        row, = [r for r in rows if "hold_check" in r]
+        self.assertIn("Source: ", proc.stdout)
+        self.assertIn("Destination: ", proc.stdout)
+        for number in (4, 19, 32):
+            self.assertIn(f"staged.sv:{number}:", proc.stdout)
+        self.assertIn("Data-hold violated", proc.stdout)
+        self.assertIn("periodic proven", proc.stdout)
+        self.assertIn(row["hold_check"]["reason"], proc.stdout)
+        self.assertIn("capture", proc.stdout)
+        self.assertNotIn("event Replay", row["recommendation"])
+        quiet, _ = self.staged("--quiet", code=1, period=2)
+        self.assertEqual(len(quiet.stdout.splitlines()), 2)
+        grouped, _ = self.staged("--group-by-source", code=1, period=2)
+        self.assertNotIn("VIOLATION-1", grouped.stdout)
+
+    def test_contract_error_names_the_field_without_strict_or_verbose(self):
+        bad = (STAGED.parent / "delivery.yaml").read_text().replace("received: data_b", "received: invalid_q")
+        (self.work / "transfer.yaml").write_text(bad)
+        line = next(n for n, value in enumerate(bad.splitlines(), 1) if "received:" in value)
+        for flags in ((), ("--quiet", "--group-by-source"), ("--strict",)):
+            with self.subTest(flags=flags):
+                proc, rows = self.staged("--data-delivery", "transfer.yaml", *flags,
+                                         code=2 if "--strict" in flags else 1)
+                row, = [r for r in rows if r["rule"] == "Data_delivery"]
+                self.assertEqual(row["delivery_check"]["status"], "unsupported")
+                reason = row["delivery_check"]["reason"]
+                self.assertIn("staged.invalid_q", reason)
+                self.assertIn("received", reason)
+                self.assertIn(f"transfer.yaml:{line}", reason)
+                self.assertIn(reason, proc.stderr + proc.stdout)
+                self.assertIn("staged_word", proc.stderr + proc.stdout)
+
+    def test_contract_mismatch_points_to_the_triggering_edge(self):
+        proc, rows = self.staged("--data-delivery", STAGED.parent / "delivery.yaml", period=2, code=2)
+        check, = [r["delivery_check"] for r in rows if r["rule"] == "Data_delivery"]
+        self.assertIn(check["reason"], proc.stdout)
+        self.assertIn(f"event {len(check['trace'])}", proc.stdout)
+        self.assertIn("staged_word", proc.stdout)
+
     def test_clean_declaration_has_no_counterexample_warning(self):
         rtl = ROOT / "tests/cdc/basic/02_missing_sync.sv"
         (self.work / "intent.yaml").write_text(DECLARATION.replace("*.data_a", "*.q_a"))

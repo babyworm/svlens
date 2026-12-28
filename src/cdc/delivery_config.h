@@ -23,6 +23,13 @@ struct DeliveryContract {
     bool periodic = false;
     std::string progress_allow, return_ready, source_offer;
     uint32_t progress_source_edges = 0, progress_dest_edges = 0;
+    // Keep each field site even when two roles bind the same signal.
+    struct Binding {
+        std::string key, value;
+        int line;
+    };
+    std::string filename;
+    std::vector<Binding> bindings;
 };
 
 inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& filename) {
@@ -57,6 +64,7 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
         if (!entry.IsMap())
             throw std::runtime_error(context + "expected a mapping");
         DeliveryContract c;
+        c.filename = filename;
         std::string active, model, sourceEdges, destEdges;
         const std::map<std::string, std::string*> fields{{"name", &c.name},
                                                          {"source_clock", &c.source_clock},
@@ -91,6 +99,8 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
                 value.find_first_of("\t\r\n") != std::string::npos || value.find('\0') != std::string::npos)
                 throw std::runtime_error(context + "'" + key +
                                          "' requires a non-empty single-line scalar without padding");
+            if (!number && key != "name" && key != "clock_model")
+                c.bindings.push_back({key, value, field.first.Mark().line + 1});
         }
         const bool progress = !c.progress_allow.empty() || !sourceEdges.empty() || !destEdges.empty();
         if (!c.source_offer.empty() && c.return_ready.empty())

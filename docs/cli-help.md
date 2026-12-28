@@ -690,9 +690,17 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
 
 ### Terminal output
 
-- Default: progress lines, then `=== CDC Findings ===` with one line per
-  VIOLATION (and per CAUTION with `--strict`), then the `=== CDC Summary ===`
-  counts.
+- The default terminal view lists each VIOLATION and, with `--strict`,
+  each CAUTION. Below the ID it shows the known source and destination
+  locations and possible FF writes, including reset writes. They can share
+  a declaration or come from different branches. Check the conditions in
+  the RTL before choosing a line to edit.
+- Data-hold findings distinguish the original status from the optional
+  periodic result. Named transfers show the contract name, clock model
+  and reason. A failing event number counts source and destination edges
+  together after reset. An unresolved binding can also identify the YAML
+  field and line. If an inconclusive transfer is absent from the detailed
+  listing, its diagnostic goes to stderr even without `--strict`.
 - With `--strict`, the console groups a `Port_input` caution with open
   `Port_unsync` violations for the same input slice and listed receivers.
   Markdown also groups these records. Ambiguous matches and waived rows

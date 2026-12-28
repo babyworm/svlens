@@ -15,6 +15,7 @@ using Property = DeliveryCheck::Property;
 
 struct Unsupported {
     std::string reason;
+    std::string signal = {};
 };
 
 // A transaction monitor over the actual FF equations. Inputs may change at
@@ -54,17 +55,17 @@ class DeliverySearch {
     Word resolve(const std::string& path) {
         auto signal = sgdc_detail::resolveSignalBits(model_, compilation_, path);
         if (signal.bits.empty())
-            throw Unsupported{"Cannot resolve delivery signal " + path + "."};
+            throw Unsupported{"Cannot resolve delivery signal " + path + ".", path};
         return std::move(signal.bits);
     }
 
     Bit scalar(const std::string& path, bool input = false) {
         const auto w = resolve(path);
         if (w.size() != 1)
-            throw Unsupported{"Expected a scalar signal at " + path + "."};
+            throw Unsupported{"Expected a scalar signal at " + path + ".", path};
         const Bit b = w.front();
         if (input && ((b & 1) || model_.graph.node(b).kind != Kind::Input || inputName(b) != path))
-            throw Unsupported{"Expected a primary input at " + path + "."};
+            throw Unsupported{"Expected a primary input at " + path + ".", path};
         return b;
     }
 
@@ -128,7 +129,7 @@ class DeliverySearch {
         const Bit pin = scalar(path);
         const Bit root = pin & ~Bit(1);
         if (resets_.contains(root) || root == source_ || root == dest_)
-            throw Unsupported{"Source handshake signal " + path + " must be distinct from clocks and resets."};
+            throw Unsupported{"Source handshake signal " + path + " must be distinct from clocks and resets.", path};
         return bdd_.both(sourceTurn_, withReset(function(pin), false));
     }
 
@@ -788,6 +789,11 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         } catch (const Unsupported& e) {
             check->status = "unsupported";
             check->reason = e.reason;
+            for (const auto& binding : c.bindings) {
+                if (qualify(binding.value) == e.signal)
+                    check->reason +=
+                        " Check " + binding.key + " at " + c.filename + ":" + std::to_string(binding.line) + ".";
+            }
         } catch (const GiveUp& e) {
             check->reason = e.reason;
         } catch (const BitGraph::TooLarge& e) {

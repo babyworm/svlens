@@ -74,3 +74,12 @@ edge once both the four-source-edge and six-destination-edge thresholds
 have been reached. They do not cover every input sequence, phase, startup
 state or physical metastability. Review the RTL diff separately for preserved
 interfaces, synchronizer structure and minimality. Keep sign-off checks.
+
+## Check progress separately
+
+Run `SVLENS_BINARY=/path/to/svlens python3 -B test_drop_zero.py -v` with
+Verilator on PATH. This optional regression builds two temporary variants
+of the same mailbox. Both pass data-hold and the single-outstanding-word
+delivery safety check. In one variant the low payload bit qualifies the
+receive enable. An accepted even word can never be consumed. The simulation
+checks for an outstanding message at the end of every schedule.

@@ -461,6 +461,102 @@ class AgentReviewTests(unittest.TestCase):
             self.write([bad], [])
             self.run_agent(error=True)
 
+    @staticmethod
+    def source_check() -> dict:
+        edge = dict(edge="S", ready=True, offer=True, accept=True, take=False, pending=False)
+        return dict(return_ready="top.ready", source_offer="top.offer", accept="top.accept",
+                    status="violated", failure="early_ready",
+                    trace=[edge, dict(edge, offer=False, accept=False, pending=True)])
+
+    def test_source_checks_use_distinct_keys_and_follow_both_bindings(self):
+        check = dict(self.source_check(), status="proven", trace=[])
+        check.pop("failure")
+        keys = set()
+        for rule, field in (("Data_ready", "ready_check"), ("Data_accept", "accept_check")):
+            row = dict(self.row, rule=rule, category="INFO")
+            self.write([dict(row, **{field: check})], [])
+            first, = self.run_agent("--finding", row["id"], "--include-info")["findings"]
+            keys.add(first["key"])
+            self.assertIn("ready", first["review"].lower())
+            changes = [{}, {"source_offer": "top.other"}, {"return_ready": "top.other"}, {"accept": "top.other"}]
+            self.write([dict(row, id=f"INFO-{i}", **{field: dict(check, **change)})
+                        for i, change in enumerate(changes)], [])
+            match, = self.run_agent("--match", first["key"], "--include-info")["findings"]
+            self.assertEqual(match["id"], "INFO-0")
+        self.assertEqual(len(keys), 2)
+
+    def test_source_ready_checks_pending_before_the_edge_and_clips(self):
+        check = self.source_check()
+        accepted, early = check["trace"]
+        dest = dict(early, edge="D", ready=False)
+        check["trace"] = [accepted, dict(dest, take=True), accepted] + [dest] * 16 + [early]
+        self.write([dict(self.row, rule="Data_ready", ready_check=check)], [])
+        item, = self.run_agent("--finding", self.row["id"])["findings"]
+        evidence = item["evidence"]["ready_check"]
+        self.assertEqual(evidence["trace_omitted"], 8)
+        self.assertEqual(evidence["trace"][-1], early)
+        for term in ("ready", "pending", "take"):
+            self.assertIn(term, item["review"].lower())
+        self.assertNotIn("overwrite", item["review"].lower())
+
+    def test_source_accept_guidance_follows_the_actual_failure(self):
+        check = self.source_check()
+        edge = check["trace"][0]
+        for failure, step, phrase in (
+                ("missed_accept", dict(edge, accept=False), "missed"),
+                ("accept_without_offer", dict(edge, offer=False), "without an offer"),
+                ("accept_without_offer", dict(edge, offer=False, ready=False), "without an offer"),
+                ("accept_without_ready", dict(edge, ready=False), "without ready")):
+            self.write([dict(self.row, rule="Data_accept", accept_check=dict(check, failure=failure, trace=[step]))], [])
+            item, = self.run_agent("--finding", self.row["id"])["findings"]
+            self.assertIn(phrase, item["review"].lower())
+            self.assertNotIn("payload", item["review"].lower())
+        for status in ("unproven", "unsupported"):
+            bound = dict(check, status=status, trace=[])
+            bound.pop("failure")
+            self.write([dict(self.row, rule="Data_accept", accept_check=bound)], [])
+            item, = self.run_agent("--finding", self.row["id"])["findings"]
+            self.assertIn(status, item["review"])
+
+    def test_source_rejects_inconsistent_contracts_and_witnesses(self):
+        check = self.source_check()
+        accepted, early = check["trace"]
+        dest = dict(early, edge="D", ready=False)
+        for bad in (None, {}, dict(check, source_offer=" "), dict(check, return_ready=False),
+                    dict(check, status="proven"), dict(check, status="violated", trace=[]),
+                    dict(check, failure="missed_accept"), dict(check, trace=[early]),
+                    dict(check, trace=[accepted, dict(early, pending=False)]),
+                    dict(check, trace=[accepted, dict(dest, take=True), early]),
+                    dict(check, trace=[accepted, dict(dest, offer=True), early]),
+                    dict(check, trace=[accepted, dict(early, edge="D")]),
+                    dict(check, trace=[accepted, dict(early, ready=1)]),
+                    dict(check, trace=[accepted, early, early])):
+            with self.subTest(bad=bad):
+                self.write([dict(self.row, rule="Data_ready", ready_check=bad)], [])
+                self.run_agent(error=True)
+        row = dict(self.row, rule="Data_ready", ready_check=check)
+        wrong = dict(check, failure="accept_without_ready", trace=[dict(accepted, offer=False, ready=False)])
+        for bad in (dict(self.row, rule="Data_accept"), dict(row, rule="Data_return"),
+                    dict(row, delivery_check={}), dict(row, accept_check={}), dict(row, return_check={}),
+                    dict(self.row, rule="Data_accept", accept_check=wrong)):
+            self.write([bad], [])
+            self.run_agent(error=True)
+
+    def test_source_checks_primary_inputs_only_on_their_sampled_edges(self):
+        check = self.source_check()
+        accepted, early = check["trace"]
+        inputs = {"top.offer": 1, "top.rst_n": 1}
+        source = dict(accepted, inputs=inputs)
+        dest = dict(early, edge="D", ready=False, inputs=inputs)
+        final = dict(early, inputs={**inputs, "top.offer": 0})
+        check.update(reset="top.rst_n", reset_active=0, trace=[source, dest, final])
+        self.write([dict(self.row, rule="Data_ready", ready_check=check)], [])
+        self.run_agent()
+        for pins in (inputs, {**inputs, "top.offer": 0, "top.rst_n": 0}, {"top.offer": 0}, []):
+            check["trace"][-1] = dict(final, inputs=pins)
+            self.write([dict(self.row, rule="Data_ready", ready_check=check)], [])
+            self.run_agent(error=True)
+
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
                      hold_check={"status": "violated"})

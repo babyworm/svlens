@@ -422,6 +422,24 @@ def _return_advice(check: dict) -> str:
     return detail + " Trace the acknowledgment back to the source and inspect the ready condition."
 
 
+def _source_advice(check: dict, ready: bool) -> str:
+    if check["status"] == "proven":
+        return ("Ready stays low while an accepted word awaits a take. Check eventual return separately."
+                if ready else "Acceptance matches ready and offer on every source edge. Check delivery separately.")
+    if check["status"] != "violated":
+        trigger = "an acceptance" if ready else "ready and offer together"
+        return (f"The source check is {check['status']}. Check bindings, search limits and whether "
+                f"{trigger} can occur on a source edge.")
+    return {
+        "early_ready": ("Ready was high with a pending word before its take. Inspect the busy state and "
+                        "acknowledgment path even if there was no new offer."),
+        "missed_accept": ("The source missed an offer with ready high. Inspect any extra enable "
+                          "suppressing acceptance on that source edge."),
+        "accept_without_offer": "The source accepted without an offer. Check the offer binding and acceptance logic.",
+        "accept_without_ready": "The source accepted an offer without ready. Check the ready gate on acceptance.",
+    }[check["failure"]]
+
+
 def _liveness_advice(progress: dict) -> str:
     deadline = "Check the take deadline separately."
     if progress.get("failure") == "deadline":
@@ -456,6 +474,10 @@ def _review_advice(kind: str, row: dict) -> str:
         if row["type"] in ("EXPECT_MISSING", "EXPECT_FORBIDDEN"):
             return "Check both endpoint bindings and verify the intended bit dependencies against the interface spec."
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
+    if "ready_check" in row:
+        return _source_advice(row["ready_check"], True)
+    if "accept_check" in row:
+        return _source_advice(row["accept_check"], False)
     if "return_check" in row:
         return _return_advice(row["return_check"])
     progress = row.get("progress_check", {})
@@ -505,8 +527,8 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
-        if isinstance(value, dict) and key in ("delivery_check", "progress_check", "return_check", "liveness", "recovery",
-                                              "hold_check", "periodic"):
+        if isinstance(value, dict) and key in ("delivery_check", "progress_check", "return_check", "ready_check",
+                                              "accept_check", "liveness", "recovery", "hold_check", "periodic"):
             result[key] = _review_evidence(value, limit)
         elif isinstance(value, list) and len(value) > limit:
             first = limit // 2
@@ -561,6 +583,61 @@ _CDC_CONSTRAINTS = ("clock_case_analysis", "sgdc_reset_declarations", "sgdc_port
 _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "source_period_ns",
                       "dest_period_ns", "reset", "reset_active", "accept", "take", "sent", "received")
 _PROGRESS_BOUNDS = ("progress_source_edges", "progress_dest_edges")
+_SOURCE_BINDINGS = ("return_ready", "source_offer")
+
+
+def _valid_inputs(check: dict, inputs: dict, first: dict) -> bool:
+    reset = check.get("reset")
+    return (inputs.keys() == first.keys()
+            and all(type(v) is int and v in (0, 1) for v in inputs.values())
+            and (reset not in first or inputs[reset] != check.get("reset_active")))
+
+
+def _valid_source(check: dict, ready: bool) -> bool:
+    if any(not isinstance(check.get(k), str) or not check[k].strip() for k in _SOURCE_BINDINGS):
+        return False
+    if any(k in check for k in ("liveness", "classification", "recovery", "loop_start", "progress_allow")):
+        return False
+    trace = check.get("trace")
+    if check.get("status") != "violated":
+        return check.get("status") in ("proven", "unsupported", "unproven") and trace == [] and "failure" not in check
+    if not isinstance(trace, list):
+        return False
+    # An S sample sees the old slot state. Only a D take clears it.
+    pending = False
+    for i, step in enumerate(trace):
+        if (not isinstance(step, dict) or step.get("edge") not in ("S", "D")
+                or not _valid_return_step(step) or step.get("pending") is not pending
+                or type(step.get("accept")) is not bool or type(step.get("offer")) is not bool):
+            return False
+        inputs = step.get("inputs", {})
+        if not isinstance(inputs, dict) or not _valid_inputs(check, inputs, trace[0].get("inputs", {})):
+            return False
+        samples = (("take", "take"),) if step["edge"] == "D" else (
+            ("accept", "accept"), ("source_offer", "offer"), ("return_ready", "ready"))
+        for binding, signal in samples:
+            pin = check.get(binding)
+            if pin in inputs and step[signal] != inputs[pin]:
+                return False
+        if step["edge"] == "D":
+            if step["accept"] or step["offer"]:
+                return False
+            pending = pending and not step["take"]
+            continue
+        failure = None
+        if ready:
+            if pending and step["ready"]:
+                failure = "early_ready"
+        elif step["accept"] and not step["offer"]:
+            failure = "accept_without_offer"
+        elif step["accept"] and not step["ready"]:
+            failure = "accept_without_ready"
+        elif step["offer"] and step["ready"] and not step["accept"]:
+            failure = "missed_accept"
+        if failure:
+            return i == len(trace) - 1 and check.get("failure") == failure
+        pending = pending or step["accept"]
+    return False
 
 
 def _valid_return_step(step: dict) -> bool:
@@ -579,20 +656,16 @@ def _valid_recovery(check: dict, loop: list, *, returning: bool) -> bool:
         return isinstance(reason, str) and bool(reason.strip()) and "changed_inputs" not in recovery
     if "reason" in recovery or not isinstance(loop[0].get("inputs"), dict):
         return False
-    pins = loop[0]["inputs"].keys()
     for step in loop + path:
         if not isinstance(step, dict) or step.get("edge") not in ("S", "D"):
             return False
         inputs = step.get("inputs")
-        if (not isinstance(inputs, dict) or inputs.keys() != pins
-                or any(type(v) is not int or v not in (0, 1) for v in inputs.values())):
+        if not isinstance(inputs, dict) or not _valid_inputs(check, inputs, loop[0]["inputs"]):
             return False
         if returning:
             if not _valid_return_step(step):
                 return False
         elif inputs.get(check["progress_allow"]) != 1:
-            return False
-        if check.get("reset") in pins and inputs[check["reset"]] == check.get("reset_active"):
             return False
     event, edge = ("ready", "S") if returning else ("take", "D")
     for i, step in enumerate(path):
@@ -693,7 +766,16 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             if not isinstance(check, dict) or not isinstance(row.get("hold_check", {}), dict):
                 raise ValueError(f"invalid check at CDC row {i}")
             bindings = _DELIVERY_BINDINGS
-            if rule == "Data_return" or "return_check" in row:
+            if rule in ("Data_ready", "Data_accept") or "ready_check" in row or "accept_check" in row:
+                ready = rule == "Data_ready"
+                check = row.get("ready_check" if ready else "accept_check")
+                if (rule not in ("Data_ready", "Data_accept") or not isinstance(check, dict)
+                        or ("accept_check" if ready else "ready_check") in row
+                        or any(k in row for k in ("delivery_check", "progress_check", "return_check"))
+                        or not _valid_source(check, ready)):
+                    raise ValueError(f"invalid source contract or witness at CDC row {i}")
+                bindings += _SOURCE_BINDINGS
+            elif rule == "Data_return" or "return_check" in row:
                 check = row.get("return_check")
                 if (rule != "Data_return" or not isinstance(check, dict)
                         or "delivery_check" in row or "progress_check" in row):

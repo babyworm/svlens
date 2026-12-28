@@ -102,6 +102,28 @@ loop boundary. Its final source edge samples ready. Apply any listed
 traces independently. Changing the ready binding changes the return key
 and leaves the delivery and progress keys intact.
 
+For the [single-slot source contract](../bench/agent_review/source.yaml),
+read both source rows. Each samples the handshake before the source FFs
+update. The checks can fail independently or on the same edge.
+
+* In `Data_ready`, `evidence.ready_check.failure` equal to `early_ready`
+  means ready was high while a word awaited a destination take. Follow
+  `pending` from acceptance through the last source edge. Inspect the
+  busy state and acknowledgment path even if no other offer arrived.
+  Check `Data_delivery` separately for an actual overwrite.
+* In `Data_accept`, inspect the final source sample in
+  `evidence.accept_check.trace`. A `missed_accept` means ready and offer
+  were high but acceptance was low. Look for an extra enable. An
+  `accept_without_offer` or `accept_without_ready` means the source
+  accepted despite a missing prerequisite. Check both gates when both
+  were low. The report names the missing offer first.
+
+A readiness proof requires a reachable acceptance. An acceptance proof
+requires a reachable source edge with both ready and offer high. Check
+the bindings, reachable traffic and limits for an inconclusive result.
+Changing either `source_offer` or `return_ready` changes both source keys.
+Changing only `source_offer` leaves the return key intact.
+
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC
 port clock bindings and the bindings and clock model of a named delivery

@@ -382,6 +382,30 @@ def _review_key(parts: tuple) -> str:
     return hashlib.sha256(data.encode()).hexdigest()[:24]
 
 
+def _liveness_advice(progress: dict) -> str:
+    deadline = "Check the take deadline separately."
+    if progress.get("failure") == "deadline":
+        deadline = "No take occurred by the deadline."
+    elif progress.get("status") == "proven":
+        deadline = "The take deadline holds."
+    live = progress["liveness"]
+    classification = live.get("classification")
+    if classification == "blocked":
+        detail = ("A reachable pending state cannot reach take. Check the payload and enable guards. "
+                  "The liveness trace may differ from the deadline trace.")
+    elif classification == "starvation":
+        detail = ("A fair cycle can avoid take indefinitely even though recovery is possible. "
+                  "Replay the liveness cycle separately from the deadline trace.")
+        if "loop_start" in live:
+            detail += " loop_start is a zero-based index into the full liveness.trace."
+    elif classification == "eventual":
+        detail = "Every fair path eventually reaches take. Check publication latency against the clock schedule."
+    else:
+        detail = "Eventual take remains unproven. Check the reported limits before inferring a stall."
+    return (f"{deadline} Liveness assumes continuous permission and both clocks advancing indefinitely. "
+            f"{detail} Verify delivery safety separately.")
+
+
 def _review_advice(kind: str, row: dict) -> str:
     if kind == "conn":
         if row["type"] == "WIDTH_MISMATCH":
@@ -392,6 +416,8 @@ def _review_advice(kind: str, row: dict) -> str:
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
     progress = row.get("progress_check", {})
     if progress:
+        if "liveness" in progress:
+            return _liveness_advice(progress)
         if progress.get("failure") == "deadline":
             return ("No take occurred by the deadline under continuous permission. Replay the full clock "
                     "schedule from acceptance. Check for a late request or a blocked take before inferring "
@@ -435,7 +461,7 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
-        if key in ("delivery_check", "progress_check", "hold_check", "periodic") and isinstance(value, dict):
+        if key in ("delivery_check", "progress_check", "liveness", "hold_check", "periodic") and isinstance(value, dict):
             result[key] = _review_evidence(value, limit)
         elif isinstance(value, list) and len(value) > limit:
             first = limit // 2
@@ -492,6 +518,36 @@ _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "sour
 _PROGRESS_BOUNDS = ("progress_source_edges", "progress_dest_edges")
 
 
+def _valid_liveness(check: dict) -> bool:
+    live = check["liveness"]
+    if not isinstance(live, dict):
+        return False
+    classification = live.get("classification")
+    if check.get("status") == "proven":
+        if classification != "eventual" or "failure" in check:
+            return False
+    elif check.get("status") != "violated" or check.get("failure") != "deadline":
+        return False
+    if (live.get("status"), classification) not in (("proven", "eventual"), ("unproven", None),
+                                                    ("violated", "blocked"), ("violated", "starvation")):
+        return False
+    trace = live.get("trace", [])
+    if not isinstance(trace, list) or any(
+            not isinstance(step, dict) or step.get("edge") not in ("S", "D") for step in trace):
+        return False
+    if live["status"] != "violated":
+        return not trace and "loop_start" not in live
+    if classification == "blocked":
+        return "loop_start" not in live and any(step.get("accept") for step in trace)
+    start = live.get("loop_start")
+    if type(start) is not int or not 0 < start < len(trace):
+        return False
+    loop = trace[start:]
+    return (any(step.get("accept") for step in trace[:start])
+            and not any(step.get("take") for step in loop)
+            and {step["edge"] for step in loop} == {"S", "D"})
+
+
 def _review_rows(kind: str, report: dict, include_info: bool):
     cdc = kind == "cdc"
     # Keep the original two-field keys for reports without port bindings.
@@ -528,6 +584,8 @@ def _review_rows(kind: str, report: dict, include_info: bool):
                 if not isinstance(allow, str) or not allow.strip() or any(
                         type(check.get(k)) is not int or not 1 <= check[k] <= 0xFFFFFFFF for k in _PROGRESS_BOUNDS):
                     raise ValueError(f"invalid progress contract at CDC row {i}")
+                if "liveness" in check and not _valid_liveness(check):
+                    raise ValueError(f"invalid progress liveness at CDC row {i}")
                 bindings += ("progress_allow", *_PROGRESS_BOUNDS)
             contract = tuple(check.get(k) for k in bindings) if check else None
             identity = (target, mode, contract)

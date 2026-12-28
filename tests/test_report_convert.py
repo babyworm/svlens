@@ -236,6 +236,69 @@ class AgentReviewTests(unittest.TestCase):
         self.write([dict(self.row, rule="Data_progress", delivery_check={}, progress_check=check)], [])
         self.run_agent(error=True)
 
+    def test_liveness_recheck_keeps_distinct_witnesses_and_original_loop_index(self):
+        deadline = [{"edge": "S", "sent": "10"}] + [{"edge": "D"}] * 20
+        check = {"progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6,
+                 "status": "violated", "failure": "deadline", "trace": deadline}
+        row = dict(SYNCHRONIZED, rule="Data_progress", category="VIOLATION", progress_check=check)
+        self.write([row], [])
+        old, = self.run_agent("--finding", row["id"])["findings"]
+        witness = [{"edge": "S", "sent": "01", "accept": True}] + [{"edge": "D"}, {"edge": "S"}] * 17
+        live = {"status": "violated", "classification": "starvation", "reason": "Take can be delayed.",
+                "loop_start": 17, "trace": witness}
+        self.write([dict(row, progress_check=dict(check, liveness=live))], [])
+        match, = self.run_agent("--match", old["key"])["findings"]
+        result = match["evidence"]["progress_check"]
+        self.assertEqual(result["trace"], deadline[:6] + deadline[-6:])
+        self.assertEqual(result["trace_omitted"], len(deadline) - 12)
+        self.assertEqual(result["liveness"], dict(live, trace=witness[:6] + witness[-6:],
+                                                  trace_omitted=len(witness) - 12))
+        for term in ("fair", "recovery", "zero-based", "full", "liveness.trace", "deadline"):
+            self.assertIn(term, match["review"].lower())
+
+    def test_liveness_advice_keeps_the_deadline_outcome(self):
+        check = {"progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6,
+                 "status": "violated", "failure": "deadline"}
+        for live, hint in (({"status": "proven", "classification": "eventual"}, "eventually"),
+                           ({"status": "violated", "classification": "blocked",
+                             "trace": [{"edge": "S", "accept": True}]}, "cannot"),
+                           ({"status": "unproven"}, "unproven")):
+            with self.subTest(live=live):
+                row = dict(SYNCHRONIZED, rule="Data_progress", category="VIOLATION",
+                           progress_check=dict(check, liveness=dict(live, reason="Details")))
+                self.write([row], [])
+                advice = self.run_agent("--finding", row["id"])["findings"][0]["review"].lower()
+                for term in (hint, "deadline", "permission", "clock", "delivery"):
+                    self.assertIn(term, advice)
+                self.assertIn("no take", advice)
+        check.pop("failure")
+        check.update(status="proven", liveness={"status": "proven", "classification": "eventual"})
+        self.write([dict(SYNCHRONIZED, rule="Data_progress", progress_check=check)], [])
+        row, = self.run_agent("--finding", SYNCHRONIZED["id"], "--include-info")["findings"]
+        self.assertIn("deadline holds", row["review"])
+
+    def test_invalid_liveness_metadata_cannot_claim_a_result(self):
+        check = {"progress_allow": "top.allow", "progress_source_edges": 4, "progress_dest_edges": 6,
+                 "status": "violated", "failure": "deadline"}
+        prefix = [{"edge": "S", "accept": True}]
+        live = {"status": "violated", "classification": "starvation", "trace": prefix + [{"edge": "D"}]}
+        for bad in ([], live, dict(live, loop_start=0), dict(live, status="proven"),
+                    dict(live, trace="step"), dict(live, loop_start=-1),
+                    dict(live, loop_start=True), dict(live, loop_start=1),
+                    dict(live, loop_start=1, trace=prefix + [{"edge": "S"}, {"edge": "D", "take": True}]),
+                    dict(live, classification="blocked", trace=[]),
+                    dict(live, classification="eventual", status="proven")):
+            with self.subTest(bad=bad):
+                self.write([dict(self.row, rule="Data_progress", progress_check=dict(check, liveness=bad))], [])
+                self.run_agent(error=True)
+        check.update(status="proven", liveness={"classification": "eventual", "status": "proven"})
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        self.run_agent(error=True)
+        check.pop("failure")
+        check["liveness"] = {"classification": "blocked", "status": "violated", "trace": prefix}
+        self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
+        self.run_agent(error=True)
+
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
                      hold_check={"status": "violated"})

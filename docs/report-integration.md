@@ -62,6 +62,20 @@ from the agent excerpt. Check whether that order is possible with the
 intended clocks. Changing the permission signal or either deadline count
 changes the progress key. The delivery key still follows the value check.
 
+When present, [`evidence.progress_check.liveness`](schema/cdc_report.md#eventual-consumption)
+explains whether consumption is guaranteed with continuous permission and
+both clocks running. This result leaves the key and deadline verdict intact.
+For `eventual`, check the request latency against the intended deadline.
+For `blocked`, inspect which stored values disable every path to a take.
+For `starvation`, identify inputs that can keep the receiver waiting and
+which change lets it recover. An `unproven` result gives no conclusion about
+permanent blockage.
+
+Replay each witness separately. The agent view shortens the deadline trace
+and the liveness trace independently, marking each with its own `trace_omitted`
+count. Apply `loop_start` to the full `progress_check.liveness.trace` in
+the CDC JSON. The zero-based index can point into an omitted section.
+
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC
 port clock bindings and the bindings and clock model of a named delivery

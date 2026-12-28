@@ -10,6 +10,7 @@ mode: help pages, option syntax, exit codes, error messages, filelists, and
 - [Exit codes](#exit-codes)
 - [Error messages](#error-messages)
 - [Source files and filelists](#source-files-and-filelists)
+- [Offline network explorer](#offline-network-explorer)
 - [conn reference](#conn-reference)
 - [cdc reference](#cdc-reference)
 - [metrics reference](#metrics-reference)
@@ -382,6 +383,62 @@ opened, the message adds where it was referenced and what it resolved to:
 `-f 'sub/missing.f': cannot open file (referenced from top.f:1, resolved to
 '<absolute path>')`. These filelist checks come after the input files named
 by options (see [Check order](#check-order)).
+
+## Offline network explorer
+
+Both `conn` and `cdc` include an interactive graph in `--format html` and
+the default `--format all`. Try these two designs from the repository root.
+
+```sh
+svlens conn bench/agent_review/rtl/atlas.sv --top atlas --format html -o out
+svlens cdc bench/agent_review/rtl/birch.sv --top birch \
+  --sgdc bench/agent_review/receiver.sgdc --extended-checks \
+  --data-delivery bench/agent_review/source.yaml --format html -o out
+```
+
+The examples intentionally produce findings and exit with codes 1 and 10,
+respectively. Open `out/connect_report.html` or `out/cdc_report.html` directly
+in a browser. Each file works offline and contains design names, RTL paths
+and diagnostic evidence. Share it with the same care as the RTL.
+
+1. In **Findings**, press `/` to search by rule, signal or ID. Filter by
+   severity and by clock domain or instance. In Birch, select `VIOLATION-1`.
+   The highlighted path runs from `payload` on `src` (10 ns) to `result` on
+   `dst` (13 ns). Check **Evidence** for assumptions and **Events** for the
+   recorded data-hold counterexample when available.
+2. Click a wire to inspect its endpoints. Click a signal to see **Fan-in**
+   and **Fan-out**. Follow `result` back through the control input `synced` to
+   `meta`. The inspector shows clock edges, reset details, RTL locations and
+   possible writes when recorded. Use **Signals** to start from any exported
+   signal, including one without a finding.
+3. Set **Depth** from 1 to 5 to change the visible neighbourhood. This leaves
+   analysis limits unchanged. Drag the background to pan, scroll to zoom and
+   click the percentage to fit. With the graph focused, use `+`, `-` and
+   `0`. Use Alt+Left or Alt+Right to revisit selections. Esc exits the
+   expanded canvas.
+4. **Full report** opens the existing tables. **Network explorer** returns
+   to the graph. In the CDC report, **Trace in network** opens the selected
+   crossing. The table shows the first 500 matching crossings. The explorer
+   pages through all matches, 60 at a time.
+
+### Reading the graph
+
+In CDC, solid FF links show data dependencies and dashed links show control.
+The clock labels identify domains even when colors repeat. **Clock unknown**
+means the report lacks a domain for that endpoint. Dotted report relations
+can connect endpoints of a check without a direct FF dependency. First
+receivers of an input appear as separate branches.
+
+In connectivity, inspect port bindings, assignments and copies. A dotted
+dependency can include logic inside an instance. **Approximate mapping**
+means the selected bits need RTL review. Following several links does not
+establish bit continuity. Use [`--trace`](#--trace) to check bit propagation.
+
+**Partial view** limits drawing to 40 signals and usually up to 65 links.
+Select a signal to filter longer neighbour lists or load 40 more entries
+at a time. **Dependency export limited** is a separate warning. The HTML
+file contains at most 250,000 supplementary input/output dependency pairs.
+Missing pairs cannot be traversed in that file.
 
 ## conn reference
 

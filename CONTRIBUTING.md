@@ -17,6 +17,12 @@ make debug    # or: cmake -B build -DCMAKE_PREFIX_PATH="$HOME/.local" -DCMAKE_BU
 make test
 ```
 
+For changes to the [offline network explorer](docs/cli-help.md#offline-network-explorer),
+the optional browser suite exercises generated reports with network access
+disabled. With Python Playwright and its Chromium browser available, run
+`python3 tests/test_network_explorer.py build/svlens -v`. Substitute
+`build-release/svlens` for a Release build.
+
 `fmt` comes from slang's bundled copy (or a system `fmt`). `yaml-cpp` and
 `Catch2` are taken from the system or your prefix when installed; otherwise
 CMake downloads them with `FetchContent` at configure time. For offline /

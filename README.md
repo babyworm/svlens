@@ -15,6 +15,9 @@ and reset assumptions, then repeat the checks on the revised RTL.
 [Coding agents](docs/report-integration.md#coding-agent-review) can query
 compact JSON for a group, a finding or a previously reported path.
 Engineers can inspect the same evidence in HTML and Markdown.
+Open the [offline network explorer](docs/cli-help.md#offline-network-explorer)
+to follow drivers and loads, see which clock drives each register and
+step through a reported counterexample.
 Verify the intended behavior independently and keep final sign-off checks.
 Try the [six RTL review tasks](bench/agent_review/README.md) to score
 repairs against simulation and check for unnecessary edits to correct RTL.
@@ -295,7 +298,7 @@ default output directory is `./connect_reports/`.
 | `md` | markdown report | `connect_report.md` |
 | `csv` | connection matrix | `connection_matrix.csv` |
 | `dot` | graphviz block diagram | `connectivity.dot` |
-| `html` | interactive dashboard | `connect_report.html` |
+| `html` | offline port and dependency explorer with the full report | `connect_report.html` |
 
 ---
 
@@ -433,7 +436,7 @@ is `./cdc_reports/`.
 |--------|-------------|------|
 | `md` | markdown CDC report | `cdc_report.md` |
 | `json` | machine-readable CDC report | `cdc_report.json` |
-| `html` | self-contained crossing explorer | `cdc_report.html` |
+| `html` | offline register and clock domain explorer with the full report | `cdc_report.html` |
 | `sdc` | review-only timing template (comments; no executable constraints) | `cdc_constraints.sdc` |
 | `waiver` | suggested waivers folded by source, largest first (never written over the `--waiver` file) | `cdc_waiver_template.yaml` |
 | (`--dump-graph <file>`) | DOT graph; unsynchronized crossings in red | the given file |
@@ -817,7 +820,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - CDC JSON distinguishes local clock domains from top-clock root provenance. The latter can follow recognized one-input gates/dividers; a unique equal root makes the pair a divided/related-clock CAUTION (phase and setup/hold still need STA review, `--strict` gates it), never a waiver or a safe-capture claim. Ambiguous roots (for example a module named `prim_clock_div` whose output toggles on another clock) and explicit asynchronous declarations keep the asynchronous VIOLATION.
 - Generated-block FFs prefer the nearest scoped clock net before any global same-name fallback. Unresolved external/mux clocks remain distinct rather than being merged by a leaf name.
 - A declared generated clock can follow an SDC `get_pins` child output to its connected parent signal; it does not override unrelated same-named ports.
-- `--format html` writes a self-contained CDC crossing explorer with module/category filters and a signal trace panel.
+- [`--format html`](docs/cli-help.md#offline-network-explorer) highlights the selected crossing, labels both clocks and lets you follow data and control dependencies in either direction.
 - On unresolved FIFO storage paths, [`fifo_review`](docs/schema/cdc_report.md) can identify pointer, address, flow-control and reset concerns. The [external FIFO benchmark](bench/oss_fifo/README.md) checks these hints separately from the gate result.
 - `Ac_cdc13` flags a FIFO memory write missing an enable condition required by the write pointer, or one that can happen while the write pointer waits for the read side (for memories of up to 8,192 bits). If it cannot decide about the latter, the INFO row says so. `Ac_cdc14` flags a sampled input level followed by an XOR edge detector across an asynchronous boundary. `Ac_cdc15` flags a payload that is not proven to stay unchanged until it is captured. All three are CAUTIONs and gate with `--strict`. `Ac_cdc15` is a VIOLATION when the payload changes at every clock edge and the declared periods leave its enable no time to arrive. See [CDC evidence and limits](docs/schema/cdc_report.md).
 - `Ac_cdc12` is a quasi-static hint based on names or empty FF fan-in. `Ac_cdc10` requires a unique hierarchical FF driver reached from an undeclared clock origin through direct assignments or directed ports; a same-named FF in another instance is not treated as its driver. Instance-scoped inferred clocks stay separate when siblings reuse a signal name. Top-level data-as-clock inputs remain naming hints because a non-clock name alone does not establish their source or timing intent. Full RDC analysis is absent.

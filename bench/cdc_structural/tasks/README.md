@@ -50,17 +50,31 @@ exercise named arguments written out of declaration order.
 The task model expands input-only automatic tasks in the same module.
 An expansion can have up to eight active calls and 128 statement visits,
 including the pass that substitutes each caller's arguments. Expression
-substitution stops beyond depth eight. Recursive calls, nested output
-arguments and side-effecting arguments are outside this model. An
-unsupported call can leave a path unreported.
+substitution stops beyond depth eight. Recursive calls and side-effecting
+arguments are outside this model. An unsupported call can leave a path
+unreported.
+
+## Nested output copies
+
+[output.sv](output.sv) passes an input through a nested task's output
+and a local temporary before the FF write. [output.csv](output.csv)
+identifies the input that reaches the FF. Modes 2 and 3 put the output
+first in both argument lists and copy the second input.
+
+An automatic wrapper can forward one output when its only statement
+calls an automatic task that copies one input with a blocking assignment.
+Each argument must name a distinct whole signal with a type equivalent
+to its formal parameter.
+Aliases, side effects, conditional writes and conversions keep the full
+call as a possible dependency, so an unused input may still cause a warning.
 
 ## Reproduce
 
 From this directory run `python3 check_labels.py` with Yosys on PATH.
-The checker synthesizes 51 variants with `read_verilog` and verifies
+The checker synthesizes 59 variants with `read_verilog` and verifies
 each positive-edge FF's clock and immediate D input independently of
 svlens. Run `python3 check_labels.py --read-slang` if Yosys provides
-`read_slang`. It adds the four named-argument variants, for 55 total.
+`read_slang`. It adds the four named-argument variants, for 63 total.
 That front end shares the slang parser with svlens. Yosys checks the
 resulting FF connections. Both examples below should report one violation.
 

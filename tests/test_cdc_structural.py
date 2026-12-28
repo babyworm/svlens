@@ -93,6 +93,26 @@ endmodule
         self.check_task_forwarding("nested.csv", "nested.sv")
         self.check_task_forwarding("named.csv", "named.sv", 2)
 
+    def test_task_nested_outputs_preserve_the_crossing_and_sync_depth(self):
+        self.check_task_forwarding("output.csv", "output.sv", 4)
+
+    def test_task_nested_logic_is_not_a_clean_two_stage_copy(self):
+        for body in ("r = x ^ side;", "if (side) r = x; else r = 1'b0;"):
+            with self.subTest(body=body):
+                rows = self.crossings(f"""
+                    logic side, first;
+                    always_ff @(posedge clk_b) side <= other;
+                    task automatic inner(input logic x, output logic r); {body} endtask
+                    task automatic outer(input logic a, b, output logic z); inner(a, z); endtask
+                    always_ff @(posedge clk_b) begin
+                        logic tmp;
+                        outer(src, side, tmp);
+                        first <= tmp;
+                    end
+                    always_ff @(posedge clk_b) q <= first;
+                """)
+                self.assertEqual(rows, [("top.src", "top.first", "CAUTION", "two_ff")])
+
     def test_task_locals_keep_raw_taps_separate_from_two_stage_copies(self):
         for label, code, actual in self.task_variants("locals.csv", "locals.sv", None):
             with self.subTest(label=label):

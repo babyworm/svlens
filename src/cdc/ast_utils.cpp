@@ -1244,6 +1244,76 @@ const slang::ast::Expression* selectedOperand(const slang::ast::Expression& sele
     return part;
 }
 
+const slang::ast::SubroutineSymbol* localAutomaticTask(const slang::ast::CallExpression& call) {
+    using namespace slang::ast;
+    const auto* sub = moduleCallee(call);
+    if (!sub || sub->subroutineKind != SubroutineKind::Task || call.thisClass() ||
+        sub->defaultLifetime != VariableLifetime::Automatic || (sub->flags & ~MethodFlags::Static))
+        return nullptr;
+    // A hierarchical call would bind the callee's register in the caller's instance.
+    const auto* invocation = call.syntax ? call.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
+    const auto* name = invocation ? invocation->left.get() : call.syntax;
+    return name && name->kind == slang::syntax::SyntaxKind::IdentifierName ? sub : nullptr;
+}
+
+// The output actual is an lvalue assignment in slang. Do not skip a
+// conversion or a side effect on either side of the call boundary.
+const slang::ast::NamedValueExpression* taskArgument(const slang::ast::FormalArgumentSymbol& formal,
+                                                     const slang::ast::Expression* actual) {
+    using namespace slang::ast;
+    if (formal.direction == ArgumentDirection::Out) {
+        const auto* output = actual ? actual->as_if<AssignmentExpression>() : nullptr;
+        actual = output && output->isLValueArg() ? &output->left() : nullptr;
+    } else if (formal.direction != ArgumentDirection::In) {
+        return nullptr;
+    }
+    const auto* name = actual ? actual->as_if<NamedValueExpression>() : nullptr;
+    return name && name->type->isSimpleBitVector() && name->type->isEquivalent(formal.getType()) ? name : nullptr;
+}
+
+// Recognize only a wrapper whose entire body calls a one-input,
+// one-output blocking copy. Check actuals here, outside the shared body
+// replay, since another invocation may alias the output or have effects.
+const slang::ast::Expression* nestedTaskCopy(const slang::ast::CallExpression& call, size_t output) {
+    using namespace slang::ast;
+    const auto* outer = localAutomaticTask(call);
+    const auto* stmt = outer ? outer->getBody().as_if<ExpressionStatement>() : nullptr;
+    const auto* nested = stmt ? stmt->expr.as_if<CallExpression>() : nullptr;
+    const auto* inner = nested ? localAutomaticTask(*nested) : nullptr;
+    if (!inner || inner->getArguments().size() != 2 || nested->arguments().size() != 2)
+        return nullptr;
+    const auto ports = inner->getArguments();
+    const size_t src = ports[0]->direction == ArgumentDirection::In ? 0 : 1;
+    const size_t dst = 1 - src;
+    const auto* body = inner->getBody().as_if<ExpressionStatement>();
+    const auto* copy = body ? body->expr.as_if<AssignmentExpression>() : nullptr;
+    if (ports[src]->direction != ArgumentDirection::In || ports[dst]->direction != ArgumentDirection::Out || !copy ||
+        copy->isNonBlocking() || copy->isCompound() || copy->timingControl || namedSignal(copy->left()) != ports[dst] ||
+        namedSignal(copy->right()) != ports[src] || !ports[src]->getType().isEquivalent(ports[dst]->getType()))
+        return nullptr;
+
+    const auto* from = taskArgument(*ports[src], nested->arguments()[src]);
+    const auto* to = taskArgument(*ports[dst], nested->arguments()[dst]);
+    const auto formals = outer->getArguments();
+    if (!from || !to || formals.size() != call.arguments().size() || output >= formals.size() ||
+        &to->symbol != formals[output] || formals[output]->direction != ArgumentDirection::Out)
+        return nullptr;
+    std::unordered_set<const ValueSymbol*> seen;
+    const Expression* value = nullptr;
+    for (size_t i = 0; i < formals.size(); ++i) {
+        const auto* actual = taskArgument(*formals[i], call.arguments()[i]);
+        if (!actual || !seen.insert(&actual->symbol).second)
+            return nullptr;
+        if (i == output)
+            continue;
+        if (formals[i]->direction != ArgumentDirection::In)
+            return nullptr;
+        if (&from->symbol == formals[i])
+            value = actual;
+    }
+    return value;
+}
+
 // The values a call's body leaves in its outputs, in the caller's terms.
 class CallOutputs {
 public:
@@ -1268,7 +1338,7 @@ public:
             return std::nullopt;
         std::vector<Value> values;
         for (const auto& write : *writes) {
-            const auto* value = write.value ? caller(*write.value, formal(i)) : nullptr;
+            const auto* value = write.value ? caller(*write.value, formal(i)) : nestedTaskCopy(call_, i);
             if (!value)
                 return std::nullopt;
             std::vector<const slang::ast::Expression*> guards;
@@ -1750,14 +1820,8 @@ struct TaskExpansion {
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
-    const auto* sub = call ? moduleCallee(*call) : nullptr;
-    if (!sub || sub->subroutineKind != SubroutineKind::Task || call->thisClass() ||
-        sub->defaultLifetime != VariableLifetime::Automatic || (sub->flags & ~MethodFlags::Static))
-        return nullptr;
-    // A hierarchical call would bind the callee's register in the caller's instance.
-    const auto* invocation = expr.syntax ? expr.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
-    const auto* name = invocation ? invocation->left.get() : expr.syntax;
-    if (!name || name->kind != slang::syntax::SyntaxKind::IdentifierName)
+    const auto* sub = call ? localAutomaticTask(*call) : nullptr;
+    if (!sub)
         return nullptr;
     if (level >= expansion.active.size())
         return nullptr;

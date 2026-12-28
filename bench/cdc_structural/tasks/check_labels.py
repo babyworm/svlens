@@ -47,7 +47,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--read-slang", action="store_true", help="also synthesize named task arguments")
     args = parser.parse_args()
-    variants = [("lanes", "labels"), ("nested", "nested")]
+    variants = [("lanes", "labels"), ("nested", "nested"), ("output", "output")]
     if args.read_slang:
         variants.append(("named", "named"))
     total = 0

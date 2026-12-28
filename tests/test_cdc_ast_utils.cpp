@@ -677,6 +677,67 @@ TEST_CASE("taskRegisterWrites: nested calls share limits and bind only pure inpu
     CHECK(checked == 13);
 }
 
+TEST_CASE("splitCallOutputs: only an unaliased, unchanged nested copy can bypass a task call",
+          "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    const char* source = R"(
+        module dut(input logic clk, d, aux, output logic q);
+            logic state;
+            function automatic logic step(input logic x);
+                state = x;
+                return x;
+            endfunction
+            task automatic copy(input logic x, output logic y); y = x; endtask
+            task automatic relay(input logic a, b, output logic z); copy(a, z); endtask
+            task automatic effect(input logic a, output logic z); copy(step(a), z); endtask
+            task automatic write_both(input logic x, output logic y); state = x; y = x; endtask
+            task automatic extra(input logic a, output logic z); write_both(a, z); endtask
+            task automatic guarded(input logic x, output logic y); if (aux) y = x; endtask
+            task automatic conditional(input logic a, output logic z); guarded(a, z); endtask
+            task automatic cast(input bit x, output logic y); y = x; endtask
+            task automatic converted(input logic a, output logic z); cast(a, z); endtask
+            task automatic in_place(input logic a, output logic z); copy(z, z); endtask
+            task static saved(input logic x, output logic y); y = x; endtask
+            task automatic persistent(input logic a, output logic z); saved(a, z); endtask
+
+            always @(posedge clk) relay(d, aux, q);
+            always @(posedge clk) relay(d, step(aux), q);
+            always @(posedge clk) relay(d, q, q);
+            always @(posedge clk) relay(q, aux, q);
+            always @(posedge clk) effect(d, q);
+            always @(posedge clk) extra(d, q);
+            always @(posedge clk) conditional(d, q);
+            always @(posedge clk) converted(d, q);
+            always @(posedge clk) in_place(d, q);
+            always @(posedge clk) persistent(d, q);
+            always @(posedge clk) relay(.z(q), .b(d), .a(aux));
+        endmodule
+    )";
+    auto compiled = testutils::cdc::compileInlineSV(source, "task_nested_output");
+    REQUIRE(compiled);
+    sv_cdccheck::SubroutineReadsCache cache;
+    size_t checked = 0;
+    for (const auto* top : compiled.compilation->getRoot().topInstances) {
+        for (const auto& block : top->body.membersOfType<ProceduralBlockSymbol>()) {
+            const auto& stmt = block.getBody().as<TimedStatement>().stmt;
+            const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
+            CAPTURE(checked, call.getSubroutineName());
+            // A safe call before and after the unsafe calls exercises the shared cache.
+            const Expression* expected = checked == 0 || checked == 10 ? call.arguments()[0] : &call;
+            size_t outputs = 0;
+            sv_cdccheck::splitCallOutputs(
+                call, [&](const auto&, auto, auto, const auto&, const Expression& value, auto guards) {
+                    CHECK(&value == expected);
+                    CHECK(guards.empty());
+                    ++outputs;
+                });
+            CHECK(outputs == 1);
+            ++checked;
+        }
+    }
+    CHECK(checked == 11);
+}
+
 TEST_CASE("subroutineReads: one read per signal bits, and indices fixed by constant arguments",
           "[cdc][ast_utils][subroutine]") {
     const char* source = R"(

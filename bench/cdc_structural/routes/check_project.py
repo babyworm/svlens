@@ -1,6 +1,7 @@
 """Check every destination bit by following positive OR logic back to Yosys Q pins."""
 
 import csv
+from itertools import permutations
 from pathlib import Path
 
 from check_wide import read_pins
@@ -56,6 +57,25 @@ def roles():
                 if row["select"] == "0":
                     rtl = rtl.replace("tag_q ? word_q[1] : word_q[0]", "1'b0")
                 yield rtl, n, row["data"] == "1", row["select"] == "1"
+
+
+def declaration_orders():
+    lines = (HERE / "declarations.sv").read_text().splitlines(keepends=True)
+    for order in permutations(lines[1:4]):
+        yield "".join([lines[0], *order, *lines[4:]])
+
+
+def verify_orders():
+    for rtl in declaration_orders():
+        wires, flops, _ = read_pins(rtl)
+        x, y, z = (wires[name] for name in "xyz")
+        for i, bits in enumerate((x, y, z)):
+            ff = flops[tuple(bits)]
+            assert ff["D"] == wires["din"][i:i+1] and ff["CLK"] == wires["src_clk"]
+        spread = (y + y + x + x) * 1024
+        dst = flops[tuple(wires["dst"])]
+        assert dst["D"] == spread + z + spread and dst["CLK"] == wires["dst_clk"]
+    print("Verified the same 8,193 D pins for all six declaration orders.")
 
 
 def verify_roles():
@@ -153,3 +173,4 @@ if __name__ == "__main__":
     verify_distinct()
     verify_roles()
     verify_crowded_mask()
+    verify_orders()

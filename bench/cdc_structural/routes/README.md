@@ -156,3 +156,12 @@ One arm drives zero, the other receives all 4,097 distinct sources through
 an alias. Reversing the arms must preserve the asynchronous tag crossing.
 When a whole source may be missing, seeing a masked use alone cannot
 justify removing that source.
+
+## Repeatable path evidence
+
+The three independent FFs in [declarations.sv](declarations.sv) can appear
+in any of six orders. `check_project.py` verifies all 8,193 input pins
+in each order. The chosen lane examples and the FF edge flags should
+be identical despite the route limit. For two reports from unchanged
+RTL, the [repeatability checker](../repeat/README.md) also compares the
+ordered intermediate steps, including their RTL locations.

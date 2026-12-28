@@ -12,7 +12,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 from check_pads import pads
-from check_project import captures, crowded_mask, distinct, roles
+from check_project import captures, crowded_mask, declaration_orders, distinct, roles
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
@@ -80,6 +80,20 @@ class RouteEvidence(unittest.TestCase):
                 crossing, = [r for r in rows if r["source"] == "top.tag_q"]
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
+
+    def test_saturated_lane_examples_are_independent_of_ff_allocation_order(self):
+        first = None
+        for rtl in declaration_orders():
+            _, net = self.run_case(rtl)
+            routes = {}
+            for edge, ref in zip(net["edges"], net["edge_bits"], strict=True):
+                src = net["nodes"][edge[0]]["name"]
+                self.assertIsNotNone(ref, src)
+                routes[src] = (edge[2], net["bit_maps"][ref])
+            self.assertEqual(set(routes), {"top.x", "top.y", "top.z"})
+            if first is None:
+                first = routes
+            self.assertEqual(routes, first)
 
     def test_live_data_and_select_survive_masked_siblings_at_the_route_limit(self):
         for rtl, n, data, select in roles():

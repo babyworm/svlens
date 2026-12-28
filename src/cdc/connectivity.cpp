@@ -2184,8 +2184,21 @@ auto originKey(const Origin& o) {
 }
 
 bool originBefore(const Origin& a, const Origin& b) {
-    if (a.ff != b.ff)
-        return std::less{}(a.ff, b.ff);
+    // Allocation order varies between elaborations. Once a projection
+    // reaches its limit the order decides which lanes remain visible.
+    if (a.ff != b.ff) {
+        if (!a.ff || !b.ff)
+            return !a.ff;
+        if (const auto order = a.ff->hier_path.compare(b.ff->hier_path))
+            return order < 0;
+        // Several procedural writers can share the same hierarchical name.
+        for (auto* other = a.ff->same_path; other; other = other->same_path)
+            if (other == b.ff)
+                return true;
+        return false;
+    }
+    if (a.port != b.port)
+        return a.port->name < b.port->name;
     return originKey(a) < originKey(b);
 }
 

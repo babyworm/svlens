@@ -165,6 +165,8 @@ add_test(NAME conn_diagnostics
 
 add_test(NAME gui_launch
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_gui.py $<TARGET_FILE:svlens>)
+add_test(NAME gui_picker
+    COMMAND python3 -BI ${CMAKE_CURRENT_SOURCE_DIR}/test_gui_launcher.py)
 
 add_test(NAME agent_connections
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_agent_connections.py $<TARGET_FILE:svlens>)

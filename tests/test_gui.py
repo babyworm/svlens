@@ -45,6 +45,22 @@ exit "${GUI_EXIT:-0}"
             self.assertIn('id="nx"', (self.folder / path).read_text())
         return run
 
+    def test_file_picker_does_not_depend_on_the_checkout(self):
+        python = self.work / "python3"
+        python.write_text("""#!/bin/sh
+test "$1" = -I && test "$2" = -c && test "$4" = "$SVLENS" || exit 31
+case "$3" in *"def window("*"root.mainloop()"*) exit 0;; *) exit 32;; esac
+""")
+        python.chmod(0o755)
+        self.env["SVLENS"] = str(BIN)
+        run = subprocess.run([BIN, "--gui"], cwd=self.work, env=self.env, check=False, timeout=5)
+        self.assertEqual(run.returncode, 0)
+        python.unlink()
+        run = subprocess.run([BIN, "--gui"], cwd=self.work, env=self.env, check=False, timeout=5,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 255)
+        self.assertIn("python3", run.stderr)
+
     def test_html_alone_never_launches(self):
         self.check_run("cdc", "--format", "html")
         self.assertTrue((self.folder / CDC).is_file())

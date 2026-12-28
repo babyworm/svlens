@@ -156,7 +156,8 @@ void printUsage(std::FILE* out) {
                               commoncli::usageLine("all") +
                               "\n"
                               "  svlens help [check|conn|cdc|metrics|all]\n"
-                              "  svlens --version\n\n"
+                              "  svlens --version\n"
+                              "  svlens --gui                     Choose RTL and run checks (Python 3 + Tk)\n\n"
                               "Modes:\n"
                               "  check     Compile and check all selected roots without generating reports\n"
                               "  conn      Port / connectivity analysis\n"
@@ -169,6 +170,7 @@ void printUsage(std::FILE* out) {
                               "  svlens metrics -f rtl/filelist.f --top soc_top\n"
                               "  svlens all -f rtl/filelist.f --top soc_top -o reports\n\n"
                               "Options:\n"
+                              "  Add --gui to conn, cdc or all to open the results after analysis.\n"
                               "  Run 'svlens help <mode>' for a mode's options. In 'svlens all', give each\n"
                               "  analysis's options with its prefix (--conn-format, --cdc-sdc, --metrics-topk).\n"
                               "  An option that takes a value accepts '--name value' and '--name=value'.\n\n"
@@ -780,6 +782,14 @@ std::string programName(const std::vector<std::string>& args) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc == 2 && std::string_view(argv[1]) == "--gui") {
+        static constexpr char launcher[] =
+#include "launcher.inc"
+            ;
+        execlp("python3", "python3", "-I", "-c", launcher, argv[0], static_cast<char*>(nullptr));
+        printError("svlens", "cannot start python3 for the file picker. Try svlens all --gui --top top -F sources.f");
+        return kToolErrorExit;
+    }
 #ifdef SIGPIPE
     // A reader that stops early (`svlens conn ... | head`) must not kill the
     // run: console output then fails quietly, and the reports and the exit

@@ -191,13 +191,14 @@ target_include_directories(svlens-common-lib PUBLIC src include)
 target_link_libraries(svlens-common-lib PUBLIC slang::slang)
 
 # Inline the same offline network explorer in both standalone reports.
-foreach(_part IN ITEMS style.css model.js scene.js view.js)
+foreach(_part IN ITEMS style.css model.js scene.js view.js launcher.py)
     set(_asset "${CMAKE_CURRENT_SOURCE_DIR}/src/explorer/${_part}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_asset}")
     get_filename_component(_name "${_part}" NAME_WE)
     file(READ "${_asset}" "explorer_${_name}")
 endforeach()
 configure_file(src/explorer/network.html.in generated/network_explorer.inc @ONLY)
+file(CONFIGURE OUTPUT generated/launcher.inc CONTENT "R\"SVLENSPY(@explorer_launcher@)SVLENSPY\"" @ONLY)
 set_property(SOURCE src/HtmlReport.cpp src/cdc/report_generator.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
@@ -277,6 +278,7 @@ target_include_directories(svlens-metrics-lib PUBLIC src include)
 target_link_libraries(svlens-metrics-lib PUBLIC svlens-common-lib slang::slang ${FMT_TARGET})
 
 add_executable(svlens src/svlens_main.cpp)
+target_include_directories(svlens PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(svlens PRIVATE svlens-common-lib svlens-conn-lib svlens-cdc-lib svlens-metrics-lib ${FMT_TARGET})
 
 include(GNUInstallDirs)

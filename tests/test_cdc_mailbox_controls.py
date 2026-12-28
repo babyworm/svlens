@@ -10,7 +10,7 @@ from pathlib import Path
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH / "progress"))
-from reference import design as repaired
+from liveness import design as repaired
 
 LOCAL = (BENCH / "receiver.sgdc").read_text()
 PROGRESS = (BENCH / "progress.yaml").read_text()
@@ -129,6 +129,7 @@ class MailboxControls(unittest.TestCase):
             with self.subTest(sgdc=sgdc):
                 check, _ = self.progress(rtl=rtl, sgdc=sgdc)
                 self.assertEqual(check["status"], "unproven")
+                self.assertNotIn("liveness", check)
 
     def test_permission_is_sampled_per_event_and_per_transfer(self):
         rtl = repaired("birch").replace("    logic toggle", """    logic blocked;
@@ -158,6 +159,101 @@ class MailboxControls(unittest.TestCase):
                 self.assertEqual((check["status"], check["failure"]), ("violated", "deadline"))
                 self.assertEqual(check["trace"][0]["sent"], check["trace"][-1]["expected"])
                 self.assertEqual(safety["status"], "unproven" if "offer" in accept else "violated")
+
+    def test_exhaustive_clock_fair_reference(self):
+        oracle = json.loads((BENCH / "progress/liveness.json").read_text())
+        self.assertEqual(len(oracle["cases"]), 10)
+        for case in oracle["cases"]:
+            with self.subTest(case=case):
+                name = case["design"]
+                contract = PROGRESS.replace("free", case["clock_model"])
+                check, safety = self.progress(name.split("_")[0], contract, rtl=repaired(name))
+                self.assertEqual(safety["status"], "proven")
+                live = check["liveness"]
+                self.assertEqual(live["classification"], case["status"])
+                self.assertEqual(live["status"], "proven" if case["status"] == "eventual" else "violated")
+
+    def test_every_two_input_take_predicate(self):
+        for mask in range(16):
+            # Each pair of bits covers both live inputs for one held value.
+            if not (mask & 3) or not (mask & 12):
+                expected = "blocked"
+            else:
+                expected = "eventual" if mask == 15 else "starvation"
+            rtl = repaired(f"birch_mask{mask:02d}")
+            for model in ("free", "periodic"):
+                with self.subTest(mask=mask, model=model):
+                    check, _ = self.progress(rtl=rtl, contract=PROGRESS.replace("free", model))
+                    self.assertEqual(check["liveness"]["classification"], expected)
+
+    def test_recovery_respects_declared_levels(self):
+        rtl = (repaired("birch").replace("src, dst,", "src, dst, grant,")
+               .replace("take = allow &&", "take = allow && grant &&"))
+        for level, expected in ((None, "starvation"), (0, "blocked"), (1, "eventual")):
+            with self.subTest(level=level):
+                mode = LOCAL if level is None else LOCAL + f"set_case_analysis -name grant -value {level}\n"
+                check, _ = self.progress(rtl=rtl, sgdc=mode)
+                self.assertEqual(check["liveness"]["classification"], expected)
+
+    def test_deadline_does_not_imply_permanent_blockage(self):
+        for model in ("free", "periodic"):
+            with self.subTest(model=model):
+                check, _ = self.progress("dune", PROGRESS.replace("free", model))
+                self.assertEqual(check["status"], "violated" if model == "free" else "proven")
+                live = check["liveness"]
+                self.assertEqual((live["status"], live["classification"]), ("proven", "eventual"))
+                self.assertNotIn("loop_start", live)
+
+    def test_input_starvation_has_a_repeatable_fair_loop(self):
+        rtl = repaired("birch_starve")
+        for model in ("free", "periodic"):
+            with self.subTest(model=model):
+                check, _ = self.progress(contract=PROGRESS.replace("free", model), rtl=rtl)
+                live = check["liveness"]
+                self.assertEqual((live["status"], live["classification"]), ("violated", "starvation"))
+                trace = live["trace"]
+                self.assertGreater(live["loop_start"], 0)
+                self.assertTrue(any(s["accept"] for s in trace[:live["loop_start"]]))
+                loop = trace[live["loop_start"]:]
+                self.assertEqual({s["edge"] for s in loop}, {"S", "D"})
+                self.assertTrue(all(not s["take"] and s["inputs"]["birch.allow"] for s in loop))
+                self.assertTrue(all(s["sent"][-1] == "0" for s in loop if s["edge"] == "D"))
+                if model == "periodic":
+                    self.assertEqual(len(loop) % 23, 0)
+                    self.assertEqual(sum(s["edge"] == "S" for s in loop) * 23, 13 * len(loop))
+
+    def test_blocked_offer_has_no_possible_take_even_with_new_inputs(self):
+        for qualifier in ("payload[0]", "msg[0] && payload[0]"):
+            with self.subTest(qualifier=qualifier):
+                rtl = repaired("birch").replace("take = allow &&", f"take = allow && {qualifier} &&")
+                check, _ = self.progress(rtl=rtl)
+                live = check["liveness"]
+                self.assertEqual((live["status"], live["classification"]), ("violated", "blocked"))
+                self.assertNotIn("loop_start", live)
+                offer, = [s for s in live["trace"] if s["accept"]]
+                self.assertEqual(offer["sent"][-1], "0")
+                self.assertTrue(offer["inputs"]["birch.allow"])
+
+    def test_liveness_search_covers_more_than_the_first_miss(self):
+        # Any offer misses this deadline. Only a later acceptance can enter the trap.
+        rtl = repaired("birch").replace("take = allow &&", "take = allow && !receipt &&")
+        early = PROGRESS.replace("edges: 4", "edges: 1").replace("edges: 6", "edges: 1")
+        check, _ = self.progress(rtl=rtl, contract=early)
+        self.assertEqual(len(check["trace"]), 3)
+        self.assertEqual(check["liveness"]["classification"], "blocked")
+        self.assertGreaterEqual(sum(s["accept"] for s in check["liveness"]["trace"]), 2)
+
+    def test_liveness_budget_preserves_the_deadline_witness(self):
+        # The periodic starvation loop must include at least 23 events.
+        rtl = repaired("birch_starve")
+        contract = PROGRESS.replace("free", "periodic")
+        full, _ = self.progress(contract=contract, rtl=rtl)
+        limited, _ = self.progress(contract=contract, rtl=rtl, extra=("--data-hold-depth", "14"))
+        self.assertEqual(limited["status"], "violated")
+        self.assertEqual(limited["trace"], full["trace"])
+        self.assertEqual(limited["liveness"]["status"], "unproven")
+        self.assertNotIn("classification", limited["liveness"])
+        self.assertNotIn("loop_start", limited["liveness"])
 
     def test_progress_does_not_certify_data_integrity(self):
         check, safety = self.progress("dune", rtl=mailbox("dune"), contract=PROGRESS.replace("free", "periodic"))

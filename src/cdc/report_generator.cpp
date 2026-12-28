@@ -1077,6 +1077,14 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << " is high. Consume on " << mdEscape(d->dest_clock) << " when " << mdEscape(d->take) << " is high.\n";
             for (const auto& assumption : d->assumptions)
                 out << "- " << mdEscape(assumption) << "\n";
+            if (const auto& live = d->liveness) {
+                out << "- Eventual take with both clocks running is " << live->status;
+                if (!live->classification.empty())
+                    out << " (" << live->classification << ")";
+                out << ". " << mdEscape(live->reason) << "\n";
+                if (live->loop_start)
+                    out << "- Repeat the separate liveness trace from step " << *live->loop_start + 1 << ".\n";
+            }
             if (!d->failure.empty() && !d->trace.empty()) {
                 const auto& last = d->trace.back();
                 out << "- Step " << d->trace.size() << " (" << last.edge << ") ended in " << mdEscape(d->failure);
@@ -1822,20 +1830,35 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"failure\": " << quote(d->failure);
             out << ", \"reason\": " << quote(d->reason);
             list("assumptions", d->assumptions);
-            out << ", \"trace\": [";
-            for (size_t j = 0; j < d->trace.size(); ++j) {
-                const auto& step = d->trace[j];
-                out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": {";
-                bool comma = false;
-                for (const auto& [path, high] : step.inputs) {
-                    out << (comma ? ", " : "") << quote(path) << ": " << int(high);
-                    comma = true;
+            const auto writeTrace = [&](const std::vector<DeliveryCheck::Step>& steps) {
+                out << ", \"trace\": [";
+                for (size_t j = 0; j < steps.size(); ++j) {
+                    const auto& step = steps[j];
+                    out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": {";
+                    bool comma = false;
+                    for (const auto& [path, high] : step.inputs) {
+                        out << (comma ? ", " : "") << quote(path) << ": " << int(high);
+                        comma = true;
+                    }
+                    out << "}, \"accept\": " << (step.accept ? "true" : "false")
+                        << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
+                        << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received)
+                        << "}";
                 }
-                out << "}, \"accept\": " << (step.accept ? "true" : "false")
-                    << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
-                    << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received) << "}";
+                out << "]";
+            };
+            writeTrace(d->trace);
+            if (const auto& live = d->liveness) {
+                out << ", \"liveness\": {\"status\": " << quote(live->status)
+                    << ", \"reason\": " << quote(live->reason);
+                if (!live->classification.empty())
+                    out << ", \"classification\": " << quote(live->classification);
+                if (live->loop_start)
+                    out << ", \"loop_start\": " << *live->loop_start;
+                writeTrace(live->trace);
+                out << "}";
             }
-            out << "]}";
+            out << "}";
         }
         if (c.hold_check) {
             const auto& hold = *c.hold_check;

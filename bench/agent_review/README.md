@@ -93,9 +93,10 @@ svlens cdc "$work/rtl/dune.sv" --top dune --data-delivery progress.yaml --format
 ```
 
 Read `Data_progress` and `Data_delivery` independently. The free-clock
-model permits arbitrary edge orders. Compare the [eight formal reference
-cases](progress/README.md) for free and periodic schedules. Keep these
-references outside the candidate workspace during blind review.
+model permits arbitrary edge orders. Compare the [eight deadline
+cases](progress/README.md) and [ten eventual consumption cases](progress/LIVENESS.md)
+for free and periodic schedules. Keep these references outside the
+candidate workspace during blind review.
 
 Run `SVLENS_BINARY=/path/to/svlens python3 -B test_drop_zero.py -v` with
 Verilator on PATH. This optional regression builds two temporary variants

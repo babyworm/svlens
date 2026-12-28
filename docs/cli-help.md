@@ -899,6 +899,12 @@ The [example](../bench/agent_review/progress.yaml) uses four subsequent
 source edges and six destination edges. A take on the first destination
 edge meeting both thresholds is still on time.
 
+For a conclusive deadline result, `progress_check.liveness` also reports
+[eventual consumption](schema/cdc_report.md#eventual-consumption) under
+continuous permission with both clocks running. After a miss, inspect the
+separate result for a guaranteed late take, a permanently blocked transfer,
+a repeatable wait with a possible exit, or an inconclusive search.
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

@@ -618,6 +618,12 @@ struct DeliveryCheck {
         bool accept, take;
         std::string sent, expected, received;
     };
+    struct Liveness {
+        std::string status = "unproven", classification, reason;
+        std::vector<Step> trace;
+        std::optional<size_t> loop_start; // zero-based first event of the repeatable suffix
+    };
+    std::optional<Liveness> liveness;
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;
     std::string progress_allow;
     uint32_t progress_source_edges = 0, progress_dest_edges = 0;

@@ -32,7 +32,7 @@ class DeliverySearch {
     Word registers_;
     Functions next_, expected_, sent_, received_;
     std::vector<bool> inputsToDrop_;
-    Fn start_ = True, sourceTurn_, destTurn_, resetLevel_, pending_, accept_, take_, bad_;
+    Fn start_ = True, sourceTurn_, destTurn_, resetLevel_, pending_, accept_, take_, bad_, waiting_;
 
     Fn variable(bool input = false) {
         if (next_.size() >= 2048)
@@ -198,7 +198,7 @@ class DeliverySearch {
         return full;
     }
 
-    Fn build(const std::string& sent, const std::string& received) {
+    Fn build(const std::string& sent, const std::string& received, bool unbounded = false) {
         source_ = scalar(report_.source_clock, true);
         dest_ = scalar(report_.dest_clock, true);
         reset_ = scalar(report_.reset, true);
@@ -249,9 +249,13 @@ class DeliverySearch {
             // cannot postpone its deadline. Dropping permission cancels it.
             remember = bdd_.both(allow, bdd_.both(accept_, pending_ ^ 1));
             waiting = bdd_.both(waiting, allow);
-            const Fn src = edgeCount(waiting, sourceTurn_, report_.progress_source_edges);
-            const Fn dst = edgeCount(waiting, destTurn_, report_.progress_dest_edges - 1);
-            bad_ = bdd_.both(bdd_.both(waiting, destTurn_), bdd_.both(src, dst));
+            if (unbounded) {
+                waiting_ = bdd_.both(waiting, bdd_.either(sourceTurn_, destTurn_));
+            } else {
+                const Fn src = edgeCount(waiting, sourceTurn_, report_.progress_source_edges);
+                const Fn dst = edgeCount(waiting, destTurn_, report_.progress_dest_edges - 1);
+                bad_ = bdd_.both(bdd_.both(waiting, destTurn_), bdd_.both(src, dst));
+            }
             traffic = bdd_.both(allow, bdd_.both(pending_, take_));
             report_.assumptions.push_back(
                 report_.progress_allow +
@@ -291,34 +295,39 @@ class DeliverySearch {
         return bdd_.both(take_, bdd_.both(pending_, different ^ 1));
     }
 
-    // Backward fixed point. Quantify inputs afresh on every step, preserving
-    // common input values across all reads on the same edge.
-    Functions reach(Fn event) {
+    // With a guard, collect the complete backward closure along matching
+    // steps. Otherwise stop at the first path from reset, or return no path.
+    Functions reach(Fn event, Fn guard = None) {
         Functions rings{bdd_.exists(event, inputsToDrop_)};
-        const Fn valid = bdd_.either(sourceTurn_, destTurn_);
-        while (bdd_.both(start_, rings.back()) == False) {
+        const Fn valid = guard == None ? bdd_.either(sourceTurn_, destTurn_) : guard;
+        while (guard != None || bdd_.both(start_, rings.back()) == False) {
             if (rings.back() == False)
-                return {};
+                break;
             if (rings.size() >= depth_)
                 throw GiveUp{"Delivery reachability stopped at the configured depth."};
             Fn before = bdd_.both(valid, bdd_.compose(rings.back(), next_));
             before = bdd_.either(rings.back(), bdd_.exists(before, inputsToDrop_));
             if (before == rings.back())
-                return {};
+                break;
             rings.push_back(before);
         }
+        if (guard == None && bdd_.both(start_, rings.back()) == False)
+            return {};
         return rings;
     }
 
-    void witness(const Functions& rings) {
-        Functions state(next_.size(), False);
+    void follow(Functions& state, std::vector<DeliveryCheck::Step>& trace, const Functions& rings, Fn event,
+                Fn guard = True) {
         auto pick = [&](Fn target) {
             if (target == False)
                 throw GiveUp{"Could not reconstruct the delivery trace."};
             for (const auto& [level, high] : bdd_.shortest(target))
                 state[level] = high;
         };
-        pick(bdd_.both(start_, rings.back()));
+        if (state.empty()) {
+            state.resize(next_.size(), False);
+            pick(bdd_.both(start_, rings.back()));
+        }
         auto eval = [&](Fn f) {
             while (f > True)
                 f = state[bdd_.level(f)] ? bdd_.high(f) : bdd_.low(f);
@@ -330,9 +339,13 @@ class DeliverySearch {
                 bits += eval(*it) ? '1' : '0';
             return bits;
         };
-        std::vector<DeliveryCheck::Step> trace;
-        for (size_t i = rings.size(); i; --i) {
-            Fn goal = i == 1 ? bad_ : bdd_.compose(rings[i - 2], next_);
+        const auto first = std::ranges::find_if(rings, [&](Fn ring) { return eval(ring) == True; });
+        if (first == rings.end())
+            throw GiveUp{"The delivery trace cannot reach the next event."};
+        for (size_t i = size_t(first - rings.begin()) + 1; i; --i) {
+            if (trace.size() >= depth_)
+                throw GiveUp{"Delivery trace stopped at the configured depth."};
+            Fn goal = i == 1 ? event : bdd_.both(guard, bdd_.compose(rings[i - 2], next_));
             Functions fixed = state;
             for (size_t k = 0; k < fixed.size(); ++k)
                 if (inputsToDrop_[k])
@@ -352,6 +365,12 @@ class DeliverySearch {
                 fixed[k] = inputsToDrop_[k] ? False : eval(next_[k]);
             state.swap(fixed);
         }
+    }
+
+    void witness(const Functions& rings) {
+        Functions state;
+        std::vector<DeliveryCheck::Step> trace;
+        follow(state, trace, rings, bad_);
         const auto& last = trace.back();
         if (!report_.progress_allow.empty()) {
             report_.failure = "deadline";
@@ -377,6 +396,74 @@ public:
                    DeliveryCheck& report, int depth, int nodes)
         : compilation_(compilation), clocks_(clocks), model_(model), report_(report),
           depth_(depth ? depth : HoldQuery{}.max_depth), bdd_(effort_, nodes ? nodes : HoldQuery{}.bdd_nodes) {}
+
+    static DeliveryCheck::Liveness eventual() {
+        return {.status = "proven",
+                .classification = "eventual",
+                .reason = "Every continuously permitted offer is eventually taken if both clocks keep advancing."};
+    }
+
+    DeliveryCheck::Liveness liveness(const std::string& sent, const std::string& received) {
+        const Fn taken = build(sent, received, true);
+        const auto enter = [&](Fn target) {
+            return bdd_.both(bdd_.either(sourceTurn_, destTurn_), bdd_.compose(target, next_));
+        };
+        // Only complement a converged set. Every pending state outside it
+        // has no possible take while permission stays high.
+        const Fn possible = reach(taken, waiting_).back();
+        const Fn blocked = enter(bdd_.both(pending_, possible ^ 1));
+        if (const auto prefix = reach(blocked); !prefix.empty()) {
+            DeliveryCheck::Liveness result{
+                .status = "violated",
+                .classification = "blocked",
+                .reason = "A reachable pending offer cannot be taken on any continuation with permission high."};
+            Functions state;
+            follow(state, result.trace, prefix, blocked);
+            return result;
+        }
+
+        // Greatest fixed point of states that can wait through an S and
+        // then a D, allowing any number of intervening waiting steps.
+        Fn fair = pending_;
+        for (size_t round = 0; fair != False; ++round) {
+            if (round >= depth_)
+                throw GiveUp{"Fair clock search stopped at the configured depth."};
+            const auto edge = [&](Fn turn, Fn target) {
+                return bdd_.both(bdd_.both(waiting_, turn), bdd_.compose(target, next_));
+            };
+            const Fn dest = edge(destTurn_, fair);
+            const auto toDest = reach(dest, waiting_);
+            const Fn source = edge(sourceTurn_, toDest.back());
+            const auto toSource = reach(source, waiting_);
+            if (fair != toSource.back()) {
+                fair = toSource.back();
+                continue;
+            }
+            const Fn entry = enter(fair);
+            const auto prefix = reach(entry);
+            if (prefix.empty())
+                break;
+            DeliveryCheck::Liveness result{
+                .status = "violated",
+                .classification = "starvation",
+                .reason = "A take remains possible, but a repeating sequence advances both clocks without a take."};
+            Functions state;
+            follow(state, result.trace, prefix, entry);
+            // Compare all state bits, including the periodic phase. Inputs
+            // are cleared after each event. Every round covers both clocks.
+            std::map<Functions, size_t> visited;
+            for (;;) {
+                const auto [it, fresh] = visited.emplace(state, result.trace.size());
+                if (!fresh) {
+                    result.loop_start = it->second;
+                    return result;
+                }
+                follow(state, result.trace, toSource, source, waiting_);
+                follow(state, result.trace, toDest, dest, waiting_);
+            }
+        }
+        return eventual();
+    }
 
     void run(const std::string& sent, const std::string& received) {
         const Fn traffic = build(sent, received);
@@ -446,8 +533,26 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
                 throw Unsupported{"Delivery requires independent clocks. Shared edges are not modeled."};
             if (missingMode)
                 throw Unsupported{"Case analysis could not be applied. Check the clock constraint diagnostics."};
+            auto contract = *check;
             DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
                 .run(row.source_signal, row.dest_signal);
+            if (progress && check->status == "proven") {
+                check->liveness = DeliverySearch::eventual();
+            } else if (progress && check->status == "violated") {
+                // Start with fresh budgets. A diagnostic stop cannot erase
+                // the independently established finite deadline violation.
+                auto& live = check->liveness.emplace();
+                try {
+                    live = DeliverySearch(compilation, clocks, model, contract, maxDepth, nodeLimit)
+                               .liveness(row.source_signal, row.dest_signal);
+                } catch (const GiveUp& e) {
+                    live.reason = e.reason;
+                } catch (const Unsupported& e) {
+                    live.reason = e.reason;
+                } catch (const BitGraph::TooLarge& e) {
+                    live.reason = e.what();
+                }
+            }
         } catch (const Unsupported& e) {
             check->status = "unsupported";
             check->reason = e.reason;
@@ -458,6 +563,8 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         }
         row.rationale = (progress ? "Data progress " : "Data delivery ") + check->name + " (" + check->clock_model +
                         "): " + check->reason;
+        if (check->liveness)
+            row.rationale += " " + check->liveness->reason;
         if (check->status == "violated") {
             row.category = ViolationCategory::Violation;
             row.severity = Severity::High;

@@ -1785,6 +1785,38 @@ In particular, a free-clock trace can place many destination edges before
 the source publishes a staged word. Verify that the clock model fits the
 interface before treating a deadline miss as a design defect.
 
+#### Eventual consumption
+
+When the deadline is `proven` or `violated`, inspect `progress_check.liveness`.
+It asks whether a permitted acceptance always leads to a take if permission
+stays high and **both clocks keep advancing indefinitely**. Other inputs
+remain free on each edge unless constrained. This result covers all
+reachable transactions under the contract. Its witness can involve a
+different transfer from the one in `progress_check.trace`.
+
+The nested object has `status`, `reason`, `trace` and, for a conclusive
+result, `classification`. The checker tests for permanent blockage first.
+
+* `violated`, `blocked` means a reachable pending state admits no path
+  to a take while permission stays high. The trace ends on entry to such
+  a state. Inspect the stored value and the conditions enabling the receiver.
+* `violated`, `starvation` means recovery is possible from every reachable
+  pending state, yet a repeating sequence can prevent a take forever.
+  Replay the prefix once, then repeat the suffix starting at `loop_start`,
+  a zero-based index into the full `liveness.trace`. The suffix advances
+  both clocks and restores the state, including the periodic phase.
+* `proven`, `eventual` means every such transfer eventually reaches a take.
+  This can coexist with a missed deadline. Check data integrity separately
+  in `Data_delivery`.
+* `unproven` leaves the classification absent. See `reason` for the stop.
+
+A deadline proof implies eventual consumption under these assumptions.
+After a miss, a separate search drops the deadline counters and uses
+fresh depth and BDD budgets. A limit during that search or trace
+reconstruction preserves the deadline verdict and its original witness.
+An inconclusive or unsupported deadline has no `liveness` object.
+See the [two-clock examples and independent checks](../../bench/agent_review/progress/LIVENESS.md).
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

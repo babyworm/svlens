@@ -262,11 +262,29 @@ const levels = [...new Set(findings.map(level))];
 option($('level'),'All levels');
 for (const key of levels) option($('level'),key,key);
 if (findings.some(warning)) option($('level'),'Review INFO','review');
+const sourceClock = $('source-clock'), destClock = $('dest-clock');
 option($('clock'),cdc?'All clocks':'All modules');
 const groups = new Set(nodes.map(groupKey).filter(Boolean));
-if (cdc) for (const key of clocks.keys()) groups.add(key);
-for (const key of [...groups].sort().slice(0,1000)) option($('clock'),key,key);
+if (cdc) {
+  for (const key of clocks.keys()) groups.add(key);
+  for (const f of findings) {
+    groups.add(domainsOf(f,'source'));
+    groups.add(domainsOf(f,'dest'));
+  }
+  groups.delete('');
+  option(sourceClock,'Source');
+  option(destClock,'Target');
+  // Index zero means unrestricted. Empty domain names identify unassigned clocks.
+  for (const el of [sourceClock,destClock]) option(el,'Unknown');
+}
+for (const key of [...groups].sort().slice(0,1000)) {
+  option($('clock'),key,key);
+  if (cdc) for (const el of [sourceClock,destClock]) option(el,key,key);
+}
 if (groups.size > 1000) $('clock').title = 'First 1,000 groups listed. Search by full name for any group.';
+function clearPair() {
+  sourceClock.selectedIndex = destClock.selectedIndex = 0;
+}
 function renderList() {
   const list = $('list');
   list.replaceChildren();
@@ -308,17 +326,27 @@ function renderList() {
 }
 function search() {
   const q = $('search').value.trim().toLowerCase(), severity = $('level').value, key = $('clock').value;
+  const from = !signals && sourceClock.selectedIndex > 0 ? sourceClock.value : null;
+  const to = !signals && destClock.selectedIndex > 0 ? destClock.value : null;
+  $('swap-clocks').disabled = from === to;
+  $('clear-clocks').disabled = !key && from === null && to === null;
+  if (cdc) {
+    sourceClock.title = 'Source clock · ' + (from === null ? 'Any' : from || 'Unknown');
+    destClock.title = 'Destination clock · ' + (to === null ? 'Any' : to || 'Unknown');
+  }
   matches = [];
   const items = signals?nodes:findings;
   for (let i=0;i<items.length;i++) {
     const v = items[i];
     if (!signals && severity && (severity==='review' ? !warning(v) : level(v)!==severity)) continue;
+    if (from !== null && domainsOf(v,'source') !== from) continue;
+    if (to !== null && domainsOf(v,'dest') !== to) continue;
     if (key && (signals ? groupKey(v)!==key :
       cdc ? domainsOf(v,'source')!==key && domainsOf(v,'dest')!==key :
         ![sourceName(v),destName(v)].some(p=>p && parent(p)===key))) continue;
     if (q) {
       const values = signals ? [v.name,v.clock,v.domain,v.reset,v.direction] :
-        [sourceName(v),destName(v),v.id,rule(v),v.source_domain,v.dest_domain,v.hold_check?.status,v.detail];
+        [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check?.status,v.detail];
       if (!values.some(x=>x && x.toLowerCase().includes(q))) continue;
     }
     matches.push(i);
@@ -331,11 +359,27 @@ $('search').oninput = () => { clearTimeout(timer); timer = setTimeout(search,fin
 $('search').onkeydown = e => {
   if (e.key==='Enter') { clearTimeout(timer); search(); $('list').querySelector('button')?.click(); }
 };
-$('level').onchange = $('clock').onchange = search;
+$('level').onchange = search;
+$('clock').onchange = () => { if (!signals) clearPair(); search(); };
+sourceClock.onchange = destClock.onchange = () => { $('clock').value = ''; search(); };
+$('swap-clocks').onclick = () => {
+  [sourceClock.selectedIndex,destClock.selectedIndex] = [destClock.selectedIndex,sourceClock.selectedIndex];
+  search();
+};
+$('clear-clocks').onclick = () => {
+  clearPair();
+  $('clock').value = '';
+  search();
+};
 $('prev').onclick = () => { page--; renderList(); };
 $('next').onclick = () => { page++; renderList(); };
 function listMode(mode) {
+  // Preserve the directed pair when switching back from a signal search.
+  if (!mode && signals && (sourceClock.selectedIndex > 0 || destClock.selectedIndex > 0))
+    $('clock').value = '';
   signals = mode;
+  $('clock-pair').hidden = $('clear-clocks').hidden = !cdc || signals;
+  if (cdc && groups.size <= 1000) $('clock').title = signals ? 'Filter by clock' : 'Filter by either clock';
   $('level').hidden = signals;
   $('search').value = '';
   $('search').placeholder = signals?'Signal or clock':'Signal, rule or ID';
@@ -366,6 +410,7 @@ window.openNetwork = crossing => {
   document.body.classList.add('nx-active');
   if (crossing) {
     const i = findings.indexOf(crossing);
+    clearPair();
     $('level').value = $('clock').value = '';
     listMode(false);
     page = Math.floor(i/pageSize);

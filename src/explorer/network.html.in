@@ -23,6 +23,12 @@ R"SVLENSVIEW(
       <div class="nx-selects">
         <select id="nx-level" aria-label="Filter by severity"></select>
         <select id="nx-clock" aria-label="Filter by clock or module"></select>
+        <button id="nx-clear-clocks" title="Clear clocks" aria-label="Clear clocks" hidden>×</button>
+      </div>
+      <div id="nx-clock-pair" class="nx-selects" hidden>
+        <select id="nx-source-clock" aria-label="Source clock"></select>
+        <button id="nx-swap-clocks" title="Swap clocks" aria-label="Swap clocks">⇄</button>
+        <select id="nx-dest-clock" aria-label="Destination clock"></select>
       </div>
     </div>
     <div id="nx-list" aria-label="Matching findings or signals"></div>

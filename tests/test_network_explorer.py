@@ -116,6 +116,49 @@ class NetworkExplorer(unittest.TestCase):
         wires.first.press("Enter")
         expect(self.inspector).to_contain_text("Approximate mapping")
 
+    def test_cdc_clock_direction_filters_only_the_findings_list(self):
+        report = self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",
+                                  "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        rows = self.page.locator("#nx-list [data-finding]")
+        source = self.page.get_by_label("Source clock", exact=True)
+        dest = self.page.get_by_label("Destination clock", exact=True)
+        either = self.page.locator("#nx-clock")
+
+        def check(src=None, dst=None, either_side=None):
+            expected = [r["id"] for r in report["crossings"]
+                        if (src is None or r.get("source_domain", "") == src)
+                        and (dst is None or r.get("dest_domain", "") == dst)
+                        and (either_side is None or either_side in (r.get("source_domain"), r.get("dest_domain")))]
+            self.assertEqual(rows.evaluate_all("rs => rs.map(r => r.dataset.finding)"), expected)
+
+        dest.select_option("dst")
+        check(dst="dst")
+        source.select_option("src")
+        check("src", "dst")
+        self.page.get_by_role("button", name="Swap clocks").click()
+        check("dst", "src")
+        self.page.locator("#nx-signals").click()
+        expect(source).to_be_hidden()
+        expect(self.page.locator('#nx-list [data-signal="birch.payload"]')).to_be_visible()
+        self.page.locator("#nx-findings").click()
+        check("dst", "src")
+        source.select_option(label="Unknown")
+        check("", "src")
+        self.page.get_by_role("button", name="Swap clocks").click()
+        check("src", "")
+        self.page.get_by_role("button", name="Clear clocks").click()
+        check()
+        source.select_option("dst")
+        check(src="dst")
+        either.select_option("src")
+        expect(source).to_have_value("")
+        check(either_side="src")
+        dest.select_option("dst")
+        check(dst="dst")
+        self.page.locator("#nx-report").click()
+        self.page.get_by_text("Trace in network", exact=True).click()
+        check()
+
     def test_cdc_follow_both_directions_across_clocks(self):
         self.open_report("cdc", "birch")
         self.finding("VIOLATION-1", "VIOLATION-1")

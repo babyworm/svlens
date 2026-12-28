@@ -106,6 +106,8 @@ private:
     /// Whether `edge` feeds an FF of the same domain with no logic in between, as in a sync
     /// chain. Follow only bits that the incoming edge actually delivers to the first FF.
     bool isNextStage(const FFEdge& edge, const FFEdge* incoming = nullptr) const;
+    // A different lane of a packed receiver can contain a mux.
+    std::optional<BitRoute> directStageBit(const FFEdge& edge, const FFEdge* incoming) const;
 
     /// The first next stage of `ff`. A status register that samples `ff` is one as well, so a
     /// check that needs a certain next stage has to look at every edge.

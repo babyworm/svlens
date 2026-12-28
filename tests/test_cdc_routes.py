@@ -57,9 +57,9 @@ class RouteEvidence(unittest.TestCase):
                 self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
 
     def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
-        for readers in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):
-            rtl = (CASES / "fanout.sv").read_text().replace("{f[4:2],f[2:0]}", readers)
-            with self.subTest(readers=readers):
+        for expr in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):
+            rtl = (CASES / "fanout.sv").read_text().replace("{f[4:2],f[2:0]}", expr)
+            with self.subTest(readers=expr):
                 rows, _ = self.run_case(rtl, "--extended-checks")
                 actual = {r["source"]: (r["rule"], r["category"]) for r in rows if r["dest"] == "top.f"}
                 self.assertEqual(actual, {"top.s": ("Ac_cdc03", "CAUTION"), "top.t": ("Ac_cdc05", "VIOLATION")})
@@ -82,15 +82,33 @@ class RouteEvidence(unittest.TestCase):
                 row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
                 self.assertEqual((row["category"], row["sync_type"]), ("INFO", "two_ff"))
 
-    def test_mixed_readers_cannot_claim_a_second_stage(self):
+    def test_each_mixed_reader_is_qualified_at_the_launched_bit(self):
+        expected = {"mixed": ("Ac_cdc01", "VIOLATION", "none"),
+                    "copy": ("Ac_cdc01", "INFO", "two_ff"),
+                    "tap": ("Ac_cdc05", "VIOLATION", "two_ff")}
         for name, rtl, role in readers():
-            if role != "mixed":
-                continue
-            with self.subTest(name=name):
+            with self.subTest(name=name, role=role):
                 rows, _ = self.run_case(rtl)
                 row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
-                self.assertEqual((row["rule"], row["category"], row["sync_type"]),
-                                 ("Ac_cdc01", "VIOLATION", "none"))
+                self.assertEqual((row["rule"], row["category"], row["sync_type"]), expected[role])
+
+    def test_a_replacement_value_or_enable_is_not_an_identity_copy(self):
+        for other in ("~f[0]", "f[1]", "1'b0", "d", "f[0] & x", "f[0] | x", "q[0]", "f[en]", "f[0] ^ f[2]"):
+            rtl = f"""
+                module top(input logic a,b,en,d,x,output logic [3:0] q);
+                    logic s;
+                    logic [3:0] f;
+                    always_ff @(posedge a) s <= d;
+                    always_ff @(posedge b) begin
+                        f <= {{x,x,x,s}};
+                        if (en) q <= f; else q <= {{{{3{{f[1]}}}},{other}}};
+                    end
+                endmodule
+            """
+            with self.subTest(other=other):
+                rows, _ = self.run_case(rtl, "--extended-checks")
+                row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
+                self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
 
     def test_same_source_at_different_broadcast_offsets_is_not_a_mux(self):
         for word, part in (("{{3{f[0]}},f[3]}", "{2{f[0]}}"),

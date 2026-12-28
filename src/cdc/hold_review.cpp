@@ -431,6 +431,7 @@ struct SyncVerifier::PointerLogic : Logic {
         int models = 0;
     } pointers, storage, stages, rings;
     std::unordered_map<const FFNode*, size_t> ring_sizes;
+    std::unordered_map<const FFEdge*, std::vector<int>> direct_readers;
 
     // Asks within a part of the budget. Without an answer, that is the default of its type.
     template <typename Question> auto prove(Budget& budget, const Question& question) {
@@ -511,6 +512,56 @@ std::optional<bool> SyncVerifier::readsTwice(const FFNode& first, const FFNode& 
                 own.insert(stage[i]);
         return sv_cdccheck::readsTwice(model, stage, own, registerBits(model, second), effort);
     });
+}
+
+std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const FFEdge* incoming) const {
+    if (!pointer_logic_ || !incoming || incoming->dest != edge.source || !edge.dest || edge.source->width <= 1 ||
+        edge.source->self_shift || edge.dest->self_shift || edge.dest->overlaps || edge.indexed_read ||
+        edge.indexed_write || edge.control_only || edge.bit_mapping_partial || incoming->bit_mapping_partial ||
+        incoming->bit_routes.size() != 1 || edge.bit_routes.size() < 2 ||
+        !sameCaptureDomain(edge.source->domain, edge.dest->domain) ||
+        sameCaptureDomain(incoming->source->domain, edge.dest->domain))
+        return std::nullopt;
+    const auto& input = incoming->bit_routes.front();
+    if (input.control || !input.positional || input.dst_hi - input.dst_lo != 1 || !edge.source->variable ||
+        !edge.dest->variable || !edge.source->variable->getType().isSimpleBitVector() ||
+        !edge.dest->variable->getType().isSimpleBitVector() ||
+        std::ranges::any_of(edge.bit_routes, [](auto r) { return r.control || (!r.positional && !r.broadcast); }))
+        return std::nullopt;
+
+    // Require the actual next-state bit to be the first FF's Q. Stripping
+    // gates, inversions or enable conditions could approve a different D pin.
+    const auto [it, fresh] = pointer_logic_->direct_readers.try_emplace(&edge);
+    if (fresh) {
+        it->second = pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) {
+            const auto from = registerBits(model, *edge.source), to = registerBits(model, *edge.dest);
+            std::vector<int> reader;
+            if (std::ssize(from) != edge.source->bitSpan() || std::ssize(to) != edge.dest->bitSpan())
+                return reader;
+            effort.spend(from.size() + to.size());
+            std::unordered_map<Bit, int> index;
+            for (int i = 0; i < std::ssize(from); ++i)
+                if (model.graph.node(from[i]).kind == BitGraph::Kind::Register)
+                    index.emplace(from[i], i);
+            reader.resize(from.size(), -1);
+            for (int i = 0; i < std::ssize(to); ++i) {
+                if (model.graph.node(to[i]).kind != BitGraph::Kind::Register || model.clocking(to[i]).problem)
+                    continue;
+                if (const auto pos = index.find(model.next(to[i])); pos != index.end())
+                    reader[pos->second] = i;
+            }
+            return reader;
+        });
+    }
+    const int bit = input.dst_lo;
+    if (bit < 0 || bit >= std::ssize(it->second) || it->second[bit] < 0)
+        return std::nullopt;
+    const int output = it->second[bit];
+    for (const auto& r : edge.bit_routes)
+        if (r.src_lo <= bit && bit < r.src_hi && r.dst_lo <= output && output < r.dst_hi &&
+            (r.broadcast || bit - r.src_lo == output - r.dst_lo))
+            return BitRoute{bit, bit + 1, output, output + 1, false, true};
+    return std::nullopt;
 }
 
 std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNode& dest) {

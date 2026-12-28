@@ -3986,8 +3986,10 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
             edge.source = nullptr;
     }
     std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
-    for (auto& edge : edges_)
+    for (auto& edge : edges_) {
         edge.bit_mapping_missing = edge.bit_routes.empty();
+        edge.bit_mapping_partial = context.incomplete.contains(edge.dest->hier_path);
+    }
     if (paths)
         paths->incomplete = context.incomplete;
     if (!ports || !boundaries)

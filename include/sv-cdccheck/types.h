@@ -453,6 +453,7 @@ struct FFEdge {
     bool reconvergent = false;
     std::string operation;
     bool bit_mapping_missing = false; // bit tracing ran but could not identify a captured lane
+    bool bit_mapping_partial = false; // another input to the same capture escaped the bit walk
     // A runtime address selects the receiving storage.
     bool indexed_write = false;
     // A runtime index picks the value read, from this source or another one.

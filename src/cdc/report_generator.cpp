@@ -2482,7 +2482,7 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         // A mux select can be buried behind a data-looking RHS net.
         if (std::ranges::any_of(edge.bit_routes, &BitRoute::control))
             flags |= std::ranges::all_of(edge.bit_routes, &BitRoute::control) ? 16 : 32;
-        if (paths && paths->incomplete.contains(edge.dest->hier_path))
+        if (paths && edge.bit_mapping_partial)
             flags |= 64;
         out << '[' << src->second << ',' << dst->second << ',' << flags;
         if (paths)

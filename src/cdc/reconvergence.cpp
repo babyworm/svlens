@@ -7,6 +7,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 
@@ -292,13 +293,17 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         const auto count = stages.size();
         const auto* inverter = invertingStage(edge);
         for (const auto* capture : out->second) {
-            if (capture != inverter && !isSyncCopy(*capture, c.source_domain))
+            const bool whole =
+                capture == inverter || (isSyncCopy(*capture, c.source_domain) && !sharesDestBits(*capture));
+            const auto direct = whole ? std::nullopt : directStageBit(*capture, edge);
+            if (!whole && !direct)
                 continue;
+            const auto copies = direct ? std::span(&*direct, 1) : std::span(capture->bit_routes);
             const auto* second = capture->dest;
             for (const auto& input : edge->bit_routes) {
                 if (input.control)
                     continue;
-                for (const auto& copy : capture->bit_routes) {
+                for (const auto& copy : copies) {
                     const auto bits = project({input.dst_lo, input.dst_hi}, copy);
                     if (copy.control || bits.lo >= bits.hi)
                         continue;

@@ -246,10 +246,11 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
 }
 
 bool SyncVerifier::isNextStage(const FFEdge& edge, const FFEdge* incoming) const {
-    return isSyncCopy(edge, incoming ? incoming->source->domain : nullptr) && !sharesDestBits(edge) &&
-           (edge.source->self_shift || !incoming || edge.bit_routes.empty() ||
-            std::ranges::any_of(edge.bit_routes,
-                                [&](const BitRoute& use) { return !use.control && usesCapturedBit(incoming, use); }));
+    if (!isSyncCopy(edge, incoming ? incoming->source->domain : nullptr) || sharesDestBits(edge))
+        return directStageBit(edge, incoming).has_value();
+    return edge.source->self_shift || !incoming || edge.bit_routes.empty() ||
+           std::ranges::any_of(edge.bit_routes,
+                               [&](const BitRoute& use) { return !use.control && usesCapturedBit(incoming, use); });
 }
 
 const FFNode* SyncVerifier::findNextFF(const FFNode* ff, const FFEdge* incoming) const {
@@ -2928,12 +2929,16 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                      sameCaptureDomain(edge->dest->domain, first_sync->domain) && !sharesDestBits(*edge) &&
                      (edge->dest->proven_shift || std::ranges::all_of(edge->bit_routes, &BitRoute::positional) ||
                       !isMixture(*edge->dest)));
+                const auto direct = copies ? std::nullopt : directStageBit(*edge, incoming);
                 bool vague = false; // a route without positions, as from a loop: do two bits take in the same one?
                 for (const auto& route : edge->bit_routes) {
                     if (!usesCapturedBit(incoming, route))
                         continue;
                     uses.push_back(StageRead::of(edge->dest, route));
-                    consumed |= route.control || !copies || (route.broadcast && route.dst_hi - route.dst_lo > 1);
+                    const bool sameReader =
+                        direct && route.positional && route.dst_lo - route.src_lo == direct->dst_lo - direct->src_lo;
+                    consumed |= route.control || (!copies && !sameReader) ||
+                                (route.broadcast && route.dst_hi - route.dst_lo > 1);
                     vague |= !route.positional && route.dst_hi - route.dst_lo > 1;
                 }
                 if (vague && !consumed) {

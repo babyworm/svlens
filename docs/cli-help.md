@@ -10,6 +10,7 @@ mode: help pages, option syntax, exit codes, error messages, filelists, and
 - [Exit codes](#exit-codes)
 - [Error messages](#error-messages)
 - [Source files and filelists](#source-files-and-filelists)
+- [Desktop workflow](#desktop-workflow)
 - [Offline network explorer](#offline-network-explorer)
 - [conn reference](#conn-reference)
 - [cdc reference](#cdc-reference)
@@ -384,6 +385,38 @@ opened, the message adds where it was referenced and what it resolved to:
 '<absolute path>')`. These filelist checks come after the input files named
 by options (see [Check order](#check-order)).
 
+## Desktop workflow
+
+Run `svlens --gui` on a desktop with Python 3.8+ and Tk. Choose **Connectivity**,
+**CDC** or **All**. Add RTL files in compilation order, a filelist (`-F`) or
+include folders (`-I`). Enter the top module and choose an output directory.
+The default is `reports` under the working directory. For CDC, optionally
+select an SGDC and extended checks. Click **Run analysis**. The log shows
+the command and its output. Edit the RTL and click **Run again** to refresh
+the analysis. Reusing the output folder replaces reports with the same names.
+
+For existing command lines, add `--gui` to `conn`, `cdc` or `all`. These
+commands run without Python or Tk. The flag adds HTML alongside the requested
+formats, even with `--format json` or `conn --format table`.
+
+```sh
+svlens cdc --top birch bench/agent_review/rtl/birch.sv --gui --format html
+svlens all --top soc_top -F rtl/filelist.f --conn-format json --cdc-format json --gui
+```
+
+Each selected analysis opens a results list, with errors and violations
+first. Click a row to open the exact finding in a separate graph window.
+The list retains its filters, page and scroll position. The graph shares
+the loaded snapshot, so a previous window still describes the previous run.
+If popups are blocked, the graph opens inline. Use **Results** to go back.
+**Network explorer** also works for a clean run.
+
+Linux uses `xdg-open` and macOS uses `open`. If there is no display on
+Linux or the opener fails to start, svlens prints the path to stderr.
+Open that file locally. Desktop launch does not change the analysis exit
+code. Codes 1 through 254 can still produce a report. An analysis or
+output error (255) prevents automatic opening.
+
 ## Offline network explorer
 
 Both `conn` and `cdc` include an interactive graph in `--format html` and
@@ -402,7 +435,9 @@ in a browser. Each file works offline and contains design names, RTL paths
 and diagnostic evidence. Share it with the same care as the RTL.
 
 1. In **Findings**, press `/` to search by rule, signal or ID. Filter by
-   severity and by clock domain or instance. In Birch, select `VIOLATION-1`.
+   severity and by clock domain or instance. For CDC, choose **Source**
+   and **Target** independently or swap the two directions. **Unknown**
+   matches endpoints without an assigned clock. In Birch, select `VIOLATION-1`.
    The highlighted path runs from `payload` on `src` (10 ns) to `result` on
    `dst` (13 ns). Check **Evidence** for assumptions and **Events** for the
    recorded data-hold counterexample when available.
@@ -424,6 +459,9 @@ and diagnostic evidence. Share it with the same care as the RTL.
 ### Reading the graph
 
 In CDC, solid FF links show data dependencies and dashed links show control.
+Clock relationship labels come from the reported directed FF pair.
+An asynchronous pair can show **CDC**, while other links can show **Gated**,
+**Divided** or **Same source**. An unlabelled link alone cannot establish safety.
 The clock labels identify domains even when colors repeat. **Clock unknown**
 means the report lacks a domain for that endpoint. Dotted report relations
 can connect endpoints of a check without a direct FF dependency. First
@@ -1509,7 +1547,9 @@ approximate. Key points:
 
 ### Options
 
-- Only `--top`, `-o/--output`, `-q`, `-h/--help` and `--version` are written
+- `--gui` opens the connectivity and CDC results after the summary is written.
+  Use `--conn-gui` or `--cdc-gui` to open just one.
+- Only `--top`, `-o/--output`, `-q`, `--gui`, `-h/--help` and `--version` are written
   unprefixed. Every other option belongs to one analysis and takes its
   prefix: `--conn-<option>`, `--cdc-<option>`, `--metrics-<option>` (for
   example `--conn-format json`, `--cdc-sdc syn/clocks.sdc`,

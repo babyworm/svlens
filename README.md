@@ -41,6 +41,18 @@ build an optimized binary with `make release` (in `./build-release`) or add
 `-DCMAKE_BUILD_TYPE=Release`; `make install-release PREFIX=$HOME/.local`
 installs it. See [`docs/install.md`](docs/install.md).
 
+Run `./build/svlens --gui` to choose RTL or a filelist, enter the top
+module and start an analysis. The optional file picker needs Python 3.8+
+with Tk. To open results directly from a command, add `--gui` to `conn`,
+`cdc` or `all`. Click an error or warning to open its graph in a separate
+window while keeping the filtered list in place.
+
+```sh
+./build/svlens conn bench/agent_review/rtl/atlas.sv --top atlas --gui
+```
+
+This example reports a width mismatch and exits with code 1.
+
 Every mode accepts source files directly or via filelist.
 For real projects, **always use `-f` or `-F`**:
 

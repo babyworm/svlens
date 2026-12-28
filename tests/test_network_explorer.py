@@ -365,6 +365,29 @@ endmodule"""
         self.inspector.locator("#nx-rtl-tab").click()
         self.assertIn("repair here", self.inspector.inner_text())
 
+    def test_rtl_context_keeps_violation_path_before_unrelated_logic(self):
+        # Each escaped comment consumes 24 KB of the shared 8 MiB budget.
+        filler = "<" * 4000
+        unrelated = "\n".join(
+            f"wire t{i} = launch & mask; // {filler}\nlogic r{i}; always_ff @(posedge a) r{i} <= t{i};"
+            for i in range(400))
+        self.open_report("cdc", "crowded", "--rtl-context", rtl=f"""
+            module crowded(input logic a, b, d, mask, output logic q);
+              logic launch;
+              always_ff @(posedge a) launch <= d;
+              {unrelated}
+              wire a0 = launch;\n\n\n\n
+              wire selected = a0 & mask; // crossing site
+              \n\n\n\n
+              wire a1 = selected;
+              always_ff @(posedge b) q <= a1;
+            endmodule
+        """)
+        self.finding("Ac_cdc01", "VIOLATION-1")
+        expect(self.page.locator("#nx-totals")).to_contain_text("Partial RTL")
+        self.page.locator('[data-hop-name="crowded.selected"]').click()
+        expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text("crossing site")
+
     def test_rtl_context_follows_assignments_past_the_reported_crossing(self):
         self.open_report("cdc", "birch", "--rtl-context")
         self.signal("birch.synced")

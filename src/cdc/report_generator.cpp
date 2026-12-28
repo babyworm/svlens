@@ -2282,11 +2282,47 @@ private:
     }
 };
 
+// Finding endpoints have already claimed their excerpts. Reserve space for
+// their intermediate assignments before adding unrelated graph neighbours.
+static void addViolationPaths(RtlContext& rtl, const AnalysisResult& result) {
+    const auto& paths = *result.logic_paths;
+    std::set<std::pair<std::string_view, std::string_view>> violations;
+    for (const auto& row : result.crossings)
+        if (row.category == ViolationCategory::Violation)
+            violations.emplace(row.source_signal, row.dest_signal);
+    if (violations.empty())
+        return;
+    std::vector<bool> visited(paths.joins.size());
+    std::vector<LogicPaths::Id> todo;
+    for (const auto& edge : result.edges) {
+        if (!edge.display_path || !edge.source || !edge.dest ||
+            !violations.contains({edge.source->hier_path, edge.dest->hier_path}))
+            continue;
+        todo.push_back(edge.display_path);
+        while (!todo.empty()) {
+            const auto id = todo.back();
+            todo.pop_back();
+            if (!(id & LogicPaths::branch)) {
+                rtl.add(paths.steps[id - 1].location);
+                continue;
+            }
+            const auto i = id ^ LogicPaths::branch;
+            if (!visited[i]) {
+                visited[i] = true;
+                todo.push_back(paths.joins[i].second);
+                todo.push_back(paths.joins[i].first);
+            }
+        }
+    }
+}
+
 // Paths can be shared by distinct FFs. Use their positions in the node
 // array for edge endpoints, including same-domain arcs absent from crossings.
 static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlContext* rtl) {
     std::unordered_map<const FFNode*, size_t> index;
     index.reserve(result.ff_nodes.size());
+    if (rtl && result.logic_paths)
+        addViolationPaths(*rtl, result);
     auto field = [&](const char* key, const std::string& value) {
         if (!value.empty())
             out << ",\"" << key << "\":\"" << ReportGenerator::jsonEscape(value) << "\"";

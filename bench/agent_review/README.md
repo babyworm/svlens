@@ -84,6 +84,19 @@ interfaces, synchronizer structure and minimality. Keep sign-off checks.
 
 ## Check progress separately
 
+The optional [progress contract](progress.yaml) follows the task's four
+source and six destination edge deadline under continuous permission.
+Run this example from the reference directory with a submitted copy.
+
+```sh
+svlens cdc "$work/rtl/dune.sv" --top dune --data-delivery progress.yaml --format json -o "$work/progress"
+```
+
+Read `Data_progress` and `Data_delivery` independently. The free-clock
+model permits arbitrary edge orders. Compare the [eight formal reference
+cases](progress/README.md) for free and periodic schedules. Keep these
+references outside the candidate workspace during blind review.
+
 Run `SVLENS_BINARY=/path/to/svlens python3 -B test_drop_zero.py -v` with
 Verilator on PATH. This optional regression builds two temporary variants
 of the same mailbox. Both pass data-hold and the single-outstanding-word

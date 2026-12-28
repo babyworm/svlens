@@ -1011,7 +1011,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (summary) {
             out << "Port_input";
         } else if (c.delivery_check) {
-            out << "Data delivery " << mdEscape(c.delivery_check->name);
+            out << (c.delivery_check->progress_allow.empty() ? "Data delivery " : "Data progress ")
+                << mdEscape(c.delivery_check->name);
         } else if (c.source_domain && c.dest_domain) {
             out << c.source_domain->canonical_name << " -> " << c.dest_domain->canonical_name;
         } else {
@@ -1067,8 +1068,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.direct_capture)
             out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
         if (const auto& d = c.delivery_check) {
-            out << "- Data delivery for " << mdEscape(d->name) << " is " << mdEscape(d->status) << " ("
-                << mdEscape(d->clock_model);
+            out << (d->progress_allow.empty() ? "- Data delivery for " : "- Data progress for ") << mdEscape(d->name)
+                << " is " << mdEscape(d->status) << " (" << mdEscape(d->clock_model);
             if (d->source_period_ns && d->dest_period_ns)
                 out << ", " << periodText(*d->source_period_ns) << " ns / " << periodText(*d->dest_period_ns) << " ns";
             out << ").";
@@ -1081,7 +1082,11 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << "- Step " << d->trace.size() << " (" << last.edge << ") ended in " << mdEscape(d->failure);
                 if (!last.expected.empty())
                     out << ", expected " << last.expected;
-                out << (last.take ? ", received " : ", sent ") << (last.take ? last.received : last.sent) << ".\n";
+                if (d->progress_allow.empty())
+                    out << (last.take ? ", received " : ", sent ") << (last.take ? last.received : last.sent);
+                else
+                    out << ", no take";
+                out << ".\n";
             }
         }
         if (c.hold_check) {
@@ -1798,13 +1803,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"direct_capture\": true";
         if (const auto& d = c.delivery_check) {
             const auto quote = [](const std::string& value) { return "\"" + jsonEscape(value) + "\""; };
-            out << ", \"delivery_check\": {\"name\": " << quote(d->name)
-                << ", \"clock_model\": " << quote(d->clock_model) << ", \"source_clock\": " << quote(d->source_clock)
-                << ", \"dest_clock\": " << quote(d->dest_clock);
+            out << (d->progress_allow.empty() ? ", \"delivery_check\": " : ", \"progress_check\": ")
+                << "{\"name\": " << quote(d->name) << ", \"clock_model\": " << quote(d->clock_model)
+                << ", \"source_clock\": " << quote(d->source_clock) << ", \"dest_clock\": " << quote(d->dest_clock);
             if (d->source_period_ns)
                 out << ", \"source_period_ns\": " << periodText(*d->source_period_ns);
             if (d->dest_period_ns)
                 out << ", \"dest_period_ns\": " << periodText(*d->dest_period_ns);
+            if (!d->progress_allow.empty())
+                out << ", \"progress_allow\": " << quote(d->progress_allow)
+                    << ", \"progress_source_edges\": " << d->progress_source_edges
+                    << ", \"progress_dest_edges\": " << d->progress_dest_edges;
             out << ", \"accept\": " << quote(d->accept) << ", \"take\": " << quote(d->take)
                 << ", \"reset\": " << quote(d->reset) << ", \"reset_active\": " << int(d->reset_active)
                 << ", \"sent\": " << quote(c.source_signal) << ", \"received\": " << quote(c.dest_signal)
@@ -2471,6 +2480,10 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             out << "// Rationale : " << c.rationale << "\n";
         out << "// ----------------------------------------------------------------\n";
 
+        if (c.delivery_check) {
+            out << "// Review the transfer contract and trace in cdc_report.json.\n\n";
+            continue;
+        }
         if (c.category == ViolationCategory::Violation && c.sync_type == SyncType::None) {
             // Unsynchronized crossing: emit a cover property documenting the
             // glitch surface. Cover (not assert) so simulation does not

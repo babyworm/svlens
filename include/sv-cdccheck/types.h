@@ -619,6 +619,8 @@ struct DeliveryCheck {
         std::string sent, expected, received;
     };
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;
+    std::string progress_allow;
+    uint32_t progress_source_edges = 0, progress_dest_edges = 0;
     bool reset_active = false;
     std::optional<double> source_period_ns, dest_period_ns;
     std::string status = "unproven", failure, reason;

@@ -9,7 +9,11 @@ from pathlib import Path
 
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
+sys.path.insert(0, str(BENCH / "progress"))
+from reference import design as repaired
+
 LOCAL = (BENCH / "receiver.sgdc").read_text()
+PROGRESS = (BENCH / "progress.yaml").read_text()
 CLOCKS = LOCAL.split("input -name")[0]
 
 
@@ -17,31 +21,157 @@ def mailbox(top):
     return (BENCH / "rtl" / f"{top}.sv").read_text()
 
 
-def repaired(top):
-    return (mailbox(top).replace("if (offer) payload", "if (accept) payload")
-            .replace("published <= msg;", "published <= stage;"))
-
-
 class MailboxControls(unittest.TestCase):
-    def check(self, top="birch", *, rtl=None, sgdc=LOCAL, extended=True, extra=()):
+    def report(self, top, *, rtl=None, sgdc=LOCAL, extended=True, extra=(), contract=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "design.sv").write_text(rtl or repaired(top))
             (root / "ports.sgdc").write_text(f"current_design {top}\n" + sgdc)
+            (root / "check.yaml").write_text(contract or (BENCH / "delivery.yaml").read_text())
             cmd = [BIN, "cdc", "design.sv", "--top", top, "--sgdc", "ports.sgdc",
-                   "--data-delivery", BENCH / "delivery.yaml", "--format", "json", "-o", ".", "-q", *extra]
+                   "--data-delivery", "check.yaml", "--format", "all", "-o", ".", "-q", *extra]
             if extended:
                 cmd.append("--extended-checks")
             proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=30)
             self.assertIn(proc.returncode, range(255), proc.stderr)
             report = json.loads((root / "cdc_report.json").read_text())
             self.assertEqual(proc.returncode, min(254, report["summary"]["violations"]))
-        rows = report["crossings"]
+            return report["crossings"], (root / "cdc_report.md").read_text()
+
+    def check(self, top="birch", **kwargs):
+        rows, _ = self.report(top, **kwargs)
         signal = {"birch": "payload", "dune": "published", "cedar": "data_reg"}[top]
         data, = [r for r in rows if r["source"] == f"{top}.{signal}" and r["dest"] == f"{top}.result"
                  and "hold_check" in r]
         delivery, = [r["delivery_check"] for r in rows if r["rule"] == "Data_delivery"]
         return data, delivery, rows
+
+    def progress(self, top="birch", contract=PROGRESS, **kwargs):
+        rows, md = self.report(top, contract=contract, **kwargs)
+        safety, = [r["delivery_check"] for r in rows if r["rule"] == "Data_delivery"]
+        row, = [r for r in rows if r["rule"] == "Data_progress"]
+        self.assertNotIn("delivery_check", row)
+        self.assertIn("Data progress", md)
+        check = row["progress_check"]
+        self.assertEqual(row["category"], {"proven": "INFO", "violated": "VIOLATION",
+                                           "unsupported": "CAUTION", "unproven": "CAUTION"}[check["status"]])
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
+        return check, safety
+
+    def test_independent_pdr_labels_and_shortest_traces(self):
+        reference = json.loads((BENCH / "progress/cases.json").read_text())
+        self.assertEqual(len(reference["cases"]), 8)
+        for case in reference["cases"]:
+            with self.subTest(case=case):
+                name = case["design"]
+                contract = PROGRESS.replace("free", case["clock_model"])
+                top = name.split("_")[0]
+                check, safety = self.progress(top, contract, rtl=repaired(name))
+                self.assertEqual(safety["status"], "proven")
+                self.assertEqual(check["status"], case["status"])
+                self.assertEqual(len(check["trace"]) or None, case["first_failure_edges"])
+                for key, value in reference["progress"].items():
+                    self.assertEqual(check[key], f"{top}.{value}" if key == "progress_allow" else value)
+                if case["clock_model"] == "periodic":
+                    self.assertEqual(check["source_period_ns"], reference["periods_ns"]["src"])
+                    self.assertEqual(check["dest_period_ns"], reference["periods_ns"]["dst"])
+
+    def test_progress_is_opt_in_and_independent(self):
+        rows, _ = self.report("birch")
+        self.assertFalse(any(r["rule"] == "Data_progress" for r in rows))
+        for top in ("birch", "cedar"):
+            with self.subTest(top=top):
+                check, safety = self.progress(top)
+                self.assertEqual((check["status"], safety["status"]), ("proven", "proven"))
+                self.assertEqual(safety, self.check(top)[1])
+                self.assertEqual(check["progress_allow"], f"{top}.allow")
+                self.assertEqual((check["progress_source_edges"], check["progress_dest_edges"]), (4, 6))
+
+    def test_stuck_even_word_has_a_replayable_deadline_witness(self):
+        rtl = repaired("birch_drop_zero")
+        for model in ("free", "periodic"):
+            with self.subTest(model=model):
+                check, safety = self.progress(rtl=rtl, contract=PROGRESS.replace("free", model))
+                self.assertEqual(safety["status"], "proven")
+                self.assertEqual((check["status"], check["failure"]), ("violated", "deadline"))
+                trace = check["trace"]
+                start, = [i for i, step in enumerate(trace) if step["accept"]]
+                self.assertEqual(trace[start]["sent"][-1], "0")
+                self.assertEqual(trace[-1]["expected"], trace[start]["sent"])
+                self.assertTrue(all(s["inputs"]["birch.allow"] and not s["take"] for s in trace[start:]))
+                edges = "".join(s["edge"] for s in trace[start+1:])
+                self.assertEqual(edges[-1], "D")
+                self.assertGreaterEqual(edges.count("S"), 4)
+                self.assertGreaterEqual(edges.count("D"), 6)
+                if model == "free":
+                    self.assertEqual(len(edges), 10)
+
+    def test_deadline_counts_only_edges_after_acceptance_and_includes_current_take(self):
+        # A synchronized request can be consumed on D3. A D2 deadline is too early.
+        for dest, expected in ((1, "violated"), (2, "violated"), (3, "proven")):
+            with self.subTest(dest=dest):
+                contract = PROGRESS.replace("edges: 4", "edges: 1").replace("edges: 6", f"edges: {dest}")
+                check, _ = self.progress(contract=contract)
+                self.assertEqual(check["status"], expected)
+                if dest < 3:
+                    edges = "".join(s["edge"] for s in check["trace"])
+                    self.assertEqual((edges[0], edges[-1], edges.count("S"), edges.count("D")), ("S", "D", 2, dest))
+
+    def test_free_order_can_delay_publication(self):
+        free, _ = self.progress("dune")
+        self.assertEqual((free["status"], free["failure"]), ("violated", "deadline"))
+        periodic, _ = self.progress("dune", contract=PROGRESS.replace("free", "periodic"))
+        self.assertEqual(periodic["status"], "proven")
+
+    def test_no_eligible_offer_cannot_prove_progress(self):
+        for rtl, sgdc in ((repaired("birch"), LOCAL + "set_case_analysis -name allow -value 0\n"),
+                          (repaired("birch").replace("ready && offer", "ready && offer && !allow"), LOCAL)):
+            with self.subTest(sgdc=sgdc):
+                check, _ = self.progress(rtl=rtl, sgdc=sgdc)
+                self.assertEqual(check["status"], "unproven")
+
+    def test_permission_is_sampled_per_event_and_per_transfer(self):
+        rtl = repaired("birch").replace("    logic toggle", """    logic blocked;
+    always_ff @(posedge src) begin
+        if (!rst_n) blocked <= 0;
+        else if (!allow) blocked <= 1;
+    end
+    logic toggle""").replace("take = allow", "take = allow && !blocked")
+        # A stall before acceptance can poison the next permitted transfer.
+        check, _ = self.progress(rtl=rtl)
+        self.assertEqual(check["status"], "violated")
+        trace = check["trace"]
+        start = next(i for i, s in enumerate(trace) if s["accept"])
+        self.assertTrue(any(not s["inputs"]["birch.allow"] for s in trace[:start]))
+        self.assertTrue(all(s["inputs"]["birch.allow"] for s in trace[start:]))
+        # A low S sample cancels this window even if every D sample is high.
+        rtl = rtl.replace("if (!rst_n) blocked", "if (!rst_n || accept) blocked")
+        check, _ = self.progress(rtl=rtl)
+        self.assertEqual(check["status"], "proven")
+
+    def test_no_consumption_and_overwrites_cannot_hide_a_missed_deadline(self):
+        for accept in ("ready && offer", "1'b1"):
+            with self.subTest(accept=accept):
+                rtl = (repaired("birch").replace("ready && offer", accept)
+                       .replace("allow && (synced != receipt)", "1'b0"))
+                check, safety = self.progress(rtl=rtl)
+                self.assertEqual((check["status"], check["failure"]), ("violated", "deadline"))
+                self.assertEqual(check["trace"][0]["sent"], check["trace"][-1]["expected"])
+                self.assertEqual(safety["status"], "unproven" if "offer" in accept else "violated")
+
+    def test_progress_does_not_certify_data_integrity(self):
+        check, safety = self.progress("dune", rtl=mailbox("dune"), contract=PROGRESS.replace("free", "periodic"))
+        self.assertEqual(check["status"], "proven")
+        self.assertEqual(safety["failure"], "mismatch")
+
+    def test_invalid_permission_and_limits_are_local_to_the_progress_check(self):
+        for pin in ("missing", "result", "synced", "src", "rst_n"):
+            with self.subTest(pin=pin):
+                check, safety = self.progress(contract=PROGRESS.replace("allow: allow", f"allow: {pin}"))
+                self.assertEqual((check["status"], safety["status"]), ("unsupported", "proven"))
+        for option in ("--data-hold-depth", "--data-hold-bdd-nodes"):
+            check, _ = self.progress(extra=(option, "2"))
+            self.assertEqual(check["status"], "unproven")
 
     def test_local_enable_stays_variable(self):
         for top in ("birch", "cedar", "dune"):

@@ -121,6 +121,12 @@ bad_delivery "name" "transfers: [{${transfer/name: tx/name: null}}]"
 bad_delivery "name" "transfers: [{${transfer/name: tx/name: !!null null}}]"
 bad_delivery "sent" "transfers: [{${transfer/sent: d/sent: [d]}}]"
 bad_delivery "reset_active" "transfers: [{${transfer/active: 0/active: 2}}]"
+bad_delivery "progress" "transfers: [{$transfer, progress_allow: go}]"
+bad_delivery "progress" "transfers: [{$transfer, progress_dest_edges: 6, progress_source_edges: 4}]"
+for value in 0 -1 1.5 3ns 4294967296; do
+    bad_delivery "progress_source_edges" "transfers: [{$transfer, progress_allow: go, progress_source_edges: $value, progress_dest_edges: 6}]"
+done
+bad_delivery "duplicate key" "transfers: [{$transfer, progress_allow: go, progress_allow: en}]"
 bad_delivery "clock_model" "transfers: [{${transfer/free/auto}}]"
 rc=0
 "$BIN" all "${TWO[@]}" -o "$W/delivery_all" --cdc-data-delivery "$W/delivery.yaml" \

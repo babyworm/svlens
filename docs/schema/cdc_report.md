@@ -1737,6 +1737,54 @@ The object includes the resolved contract, `assumptions`, `status`,
 - `unsupported` (CAUTION) means the checker could not model the contract,
   such as an ambiguous driver, incompatible clocks or an unresolved reset.
 
+#### Bounded transfer progress
+
+To check a take deadline, add all three optional fields to one transfer
+in the [delivery contract](../../bench/agent_review/progress.yaml).
+
+```yaml
+    progress_allow: allow
+    progress_source_edges: 4
+    progress_dest_edges: 6
+```
+
+This adds a separate `Data_progress` row with a `progress_check` object.
+The safety row and its search budget stay independent. Use an active-high
+scalar primary input for permission, distinct from the clocks and resets.
+Both counts are positive decimal integers up to 4,294,967,295. The depth
+and BDD node limits can stop a search before a verdict.
+
+The monitor starts at a source acceptance with permission high. Both
+counts start at zero. A subsequent low sample on either clock cancels
+this obligation. Raising permission again without another acceptance
+does not restart it. Additional acceptances cannot reset the deadline of
+the oldest outstanding offer. Check overwrites in `Data_delivery`.
+
+Take must occur **by the first destination edge meeting both thresholds**.
+Count the current destination edge and exclude the acceptance edge. An
+earlier take or a take on that edge meets the deadline. If one clock stops
+before the threshold, this property cannot guarantee eventual consumption.
+The model samples permission on each event and leaves it free before
+acceptance unless the user has explicitly constrained it.
+
+The object includes the delivery bindings, three progress fields,
+`assumptions`, `status`, `reason` and a `trace` using the delivery step
+format. Here `expected` identifies the oldest continuously permitted word
+before the edge. `received` is the post-edge register value. Only the
+delivery check compares those values.
+
+* `proven` requires no reachable missed deadline and at least one reachable
+  continuously permitted acceptance and take.
+* `violated` has `failure` equal to `deadline`. The final event is a
+  destination edge without a take. Later consumption can still be possible.
+* `unproven` covers a search limit or no reachable permitted transfer.
+  Invalid signal bindings or unsupported clocks yield `unsupported`.
+
+Compare the [public examples and independent reference](../../bench/agent_review/progress/README.md).
+In particular, a free-clock trace can place many destination edges before
+the source publishes a staged word. Verify that the clock model fits the
+interface before treating a deadline miss as a design defect.
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

@@ -891,6 +891,14 @@ violation. Inspect `delivery_check.status` in `out/cdc_report.json`.
 An unsupported or inconclusive check is a CAUTION and can exit 0.
 The YAML `clock_model` controls delivery independently of `--data-hold-periodic`.
 
+For a [bounded take deadline](schema/cdc_report.md#bounded-transfer-progress),
+add `progress_allow`, `progress_source_edges` and `progress_dest_edges` to
+the same transfer. The extra `Data_progress` row checks continuously
+permitted offers. Inspect `progress_check.trace` for a late or missing take.
+The [example](../bench/agent_review/progress.yaml) uses four subsequent
+source edges and six destination edges. A take on the first destination
+edge meeting both thresholds is still on time.
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

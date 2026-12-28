@@ -179,6 +179,25 @@ class DeliverySearch {
         }
     }
 
+    // Saturate at the threshold. A long pause on the other clock must
+    // neither wrap an age nor count the acceptance edge toward its budget.
+    Fn edgeCount(Fn counting, Fn turn, uint32_t limit) {
+        Functions bits;
+        Fn full = True;
+        for (unsigned i = 0; i < std::bit_width(limit); ++i) {
+            const auto bit = variable();
+            bits.push_back(bit);
+            start_ = bdd_.both(start_, bit ^ 1);
+            full = bdd_.both(full, (limit >> i) & 1 ? bit : bit ^ 1);
+        }
+        Fn carry = bdd_.both(turn, full ^ 1);
+        for (Fn bit : bits) {
+            next_[bdd_.level(bit)] = bdd_.both(counting, bdd_.differ(bit, carry));
+            carry = bdd_.both(bit, carry);
+        }
+        return full;
+    }
+
     Fn build(const std::string& sent, const std::string& received) {
         source_ = scalar(report_.source_clock, true);
         dest_ = scalar(report_.dest_clock, true);
@@ -212,12 +231,37 @@ class DeliverySearch {
         clockSteps();
         report_.assumptions.emplace_back(
             "One common reset edge precedes operation. No later resets, coincident edges, jitter or metastability.");
-        report_.assumptions.emplace_back("One outstanding offer. Eventual consumption is not checked.");
         pending_ = variable();
         start_ = bdd_.both(start_, pending_ ^ 1);
         accept_ = bdd_.both(sourceTurn_, withReset(function(scalar(report_.accept)), false));
         take_ = bdd_.both(destTurn_, withReset(function(scalar(report_.take)), false));
-        next_[bdd_.level(pending_)] = bdd_.either(accept_, bdd_.both(pending_, take_ ^ 1));
+        Fn remember = accept_;
+        Fn waiting = bdd_.both(pending_, take_ ^ 1);
+        Fn traffic = False;
+        if (report_.progress_allow.empty()) {
+            report_.assumptions.emplace_back("One outstanding offer. Eventual consumption is not checked.");
+        } else {
+            const auto pin = scalar(report_.progress_allow, true);
+            if (resets_.contains(pin) || pin == source_ || pin == dest_)
+                throw Unsupported{"Progress permission must be a primary input distinct from clocks and resets."};
+            const Fn allow = function(pin);
+            // Track the oldest continuously permitted offer. Another accept
+            // cannot postpone its deadline. Dropping permission cancels it.
+            remember = bdd_.both(allow, bdd_.both(accept_, pending_ ^ 1));
+            waiting = bdd_.both(waiting, allow);
+            const Fn src = edgeCount(waiting, sourceTurn_, report_.progress_source_edges);
+            const Fn dst = edgeCount(waiting, destTurn_, report_.progress_dest_edges - 1);
+            bad_ = bdd_.both(bdd_.both(waiting, destTurn_), bdd_.both(src, dst));
+            traffic = bdd_.both(allow, bdd_.both(pending_, take_));
+            report_.assumptions.push_back(
+                report_.progress_allow +
+                " must stay high from acceptance through every subsequent edge for this deadline to apply.");
+            report_.assumptions.push_back("Take is due by the first destination edge with at least " +
+                                          std::to_string(report_.progress_source_edges) + " source and " +
+                                          std::to_string(report_.progress_dest_edges) +
+                                          " destination edges since acceptance, including that edge.");
+        }
+        next_[bdd_.level(pending_)] = bdd_.either(remember, waiting);
 
         const auto data = resolve(sent), rx = resolve(received);
         if (data.size() != rx.size())
@@ -229,15 +273,18 @@ class DeliverySearch {
             function(rx[i]);
             const Fn bit = variable();
             expected_.push_back(bit);
-            next_[bdd_.level(bit)] = bdd_.ite(accept_, sent_.back(), bit);
+            next_[bdd_.level(bit)] = bdd_.ite(remember, sent_.back(), bit);
         }
         registerSteps();
         Fn different = False;
         for (size_t i = 0; i < rx.size(); ++i) {
             const Fn value = next_[bdd_.level(function(rx[i]))];
             received_.push_back(value);
-            different = bdd_.either(different, bdd_.differ(expected_[i], value));
+            if (report_.progress_allow.empty())
+                different = bdd_.either(different, bdd_.differ(expected_[i], value));
         }
+        if (!report_.progress_allow.empty())
+            return traffic;
         const Fn overwrite = bdd_.both(accept_, pending_);
         const Fn wrong = bdd_.both(take_, bdd_.either(pending_ ^ 1, different));
         bad_ = bdd_.either(overwrite, wrong);
@@ -306,7 +353,11 @@ class DeliverySearch {
             state.swap(fixed);
         }
         const auto& last = trace.back();
-        if (last.accept) {
+        if (!report_.progress_allow.empty()) {
+            report_.failure = "deadline";
+            report_.reason = "No take by the specified destination edge while " + report_.progress_allow +
+                             " stayed high. The outstanding word is " + last.expected + ".";
+        } else if (last.accept) {
             report_.failure = "overwrite";
             report_.reason = "A second offer was accepted before the first was consumed.";
         } else if (last.expected.empty()) {
@@ -332,6 +383,13 @@ public:
         auto failure = reach(bad_);
         if (!failure.empty()) {
             witness(failure);
+        } else if (!report_.progress_allow.empty()) {
+            if (reach(traffic).empty()) {
+                report_.reason = "No continuously permitted transfer is reachable.";
+                return;
+            }
+            report_.status = "proven";
+            report_.reason = "Every continuously permitted offer meets the specified take deadline.";
         } else if (reach(traffic).empty()) {
             report_.reason = "No accepted and correctly consumed word is reachable.";
         } else {
@@ -359,7 +417,7 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
                     return d.get();
         return clocks.domainForSignal(path);
     };
-    for (const auto& c : contracts) {
+    const auto review = [&](const DeliveryContract& c, bool progress) {
         auto check = std::make_shared<DeliveryCheck>();
         check->name = c.name;
         check->clock_model = c.periodic ? "periodic" : "free";
@@ -369,9 +427,14 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         check->reset_active = c.reset_active;
         check->accept = qualify(c.accept);
         check->take = qualify(c.take);
+        if (progress) {
+            check->progress_allow = qualify(c.progress_allow);
+            check->progress_source_edges = c.progress_source_edges;
+            check->progress_dest_edges = c.progress_dest_edges;
+        }
         auto& row = crossings.emplace_back();
-        row.rule = "Data_delivery";
-        row.relationship = "delivery";
+        row.rule = progress ? "Data_progress" : "Data_delivery";
+        row.relationship = progress ? "progress" : "delivery";
         row.source_signal = qualify(c.sent);
         row.dest_signal = qualify(c.received);
         row.path = {check->accept, check->take};
@@ -393,22 +456,32 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         } catch (const BitGraph::TooLarge& e) {
             check->reason = e.what();
         }
-        row.rationale = "Data delivery " + check->name + " (" + check->clock_model + "): " + check->reason;
+        row.rationale = (progress ? "Data progress " : "Data delivery ") + check->name + " (" + check->clock_model +
+                        "): " + check->reason;
         if (check->status == "violated") {
             row.category = ViolationCategory::Violation;
             row.severity = Severity::High;
-            row.id = "VIOLATION-DELIVERY-";
-            row.recommendation = "Review the accept and take edges in the delivery trace.";
+            row.id = progress ? "VIOLATION-PROGRESS-" : "VIOLATION-DELIVERY-";
+            row.recommendation = progress ? "Replay the edge order with " + check->progress_allow +
+                                                " high. Check the " + std::to_string(c.progress_source_edges) +
+                                                " source / " + std::to_string(c.progress_dest_edges) +
+                                                " destination edge deadline and the take logic."
+                                          : "Review the accept and take edges in the delivery trace.";
         } else if (check->status == "proven") {
             row.category = ViolationCategory::Info;
             row.severity = Severity::Info;
-            row.id = "INFO-DELIVERY-";
+            row.id = progress ? "INFO-PROGRESS-" : "INFO-DELIVERY-";
         } else {
             row.category = ViolationCategory::Caution;
             row.severity = Severity::Medium;
-            row.id = "CAUTION-DELIVERY-";
+            row.id = progress ? "CAUTION-PROGRESS-" : "CAUTION-DELIVERY-";
             row.recommendation = "Check the transfer bindings, assumptions and search limits.";
         }
+    };
+    for (const auto& c : contracts) {
+        review(c, false);
+        if (!c.progress_allow.empty())
+            review(c, true);
     }
 }
 } // namespace sv_cdccheck

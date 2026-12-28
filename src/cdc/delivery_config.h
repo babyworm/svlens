@@ -2,6 +2,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <charconv>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <set>
@@ -19,6 +21,8 @@ struct DeliveryContract {
     std::string reset;
     bool reset_active = false;
     bool periodic = false;
+    std::string progress_allow;
+    uint32_t progress_source_edges = 0, progress_dest_edges = 0;
 };
 
 inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& filename) {
@@ -53,7 +57,7 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
         if (!entry.IsMap())
             throw std::runtime_error(context + "expected a mapping");
         DeliveryContract c;
-        std::string active, model;
+        std::string active, model, sourceEdges, destEdges;
         const std::map<std::string, std::string*> fields{{"name", &c.name},
                                                          {"source_clock", &c.source_clock},
                                                          {"dest_clock", &c.dest_clock},
@@ -63,7 +67,10 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
                                                          {"received", &c.received},
                                                          {"reset", &c.reset},
                                                          {"reset_active", &active},
-                                                         {"clock_model", &model}};
+                                                         {"clock_model", &model},
+                                                         {"progress_allow", &c.progress_allow},
+                                                         {"progress_source_edges", &sourceEdges},
+                                                         {"progress_dest_edges", &destEdges}};
         for (const auto& field : entry) {
             if (!text(field.first))
                 throw std::runtime_error(context + "expected a string key");
@@ -74,17 +81,31 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
             auto& value = *it->second;
             if (!value.empty())
                 throw std::runtime_error(context + "duplicate key '" + key + "'");
+            const bool number = key == "reset_active" || key == "progress_source_edges" || key == "progress_dest_edges";
             if (text(field.second) ||
-                (key == "reset_active" && field.second.IsScalar() && field.second.Tag() == "tag:yaml.org,2002:int"))
+                (number && field.second.IsScalar() && field.second.Tag() == "tag:yaml.org,2002:int"))
                 value = field.second.Scalar();
             if (value.empty() || value.front() == ' ' || value.back() == ' ' ||
                 value.find_first_of("\t\r\n") != std::string::npos || value.find('\0') != std::string::npos)
                 throw std::runtime_error(context + "'" + key +
                                          "' requires a non-empty single-line scalar without padding");
         }
+        const bool progress = !c.progress_allow.empty() || !sourceEdges.empty() || !destEdges.empty();
         for (const auto& [key, value] : fields)
-            if (value->empty())
+            if (value->empty() && (progress || !key.starts_with("progress_")))
                 throw std::runtime_error(context + "missing key '" + key + "'");
+        if (progress) {
+            const auto count = [&](const std::string& key, const std::string& raw) {
+                uint32_t n = 0;
+                const auto end = raw.data() + raw.size();
+                const auto [ptr, ec] = std::from_chars(raw.data(), end, n);
+                if (ec != std::errc{} || ptr != end || !n)
+                    throw std::runtime_error(context + "'" + key + "' must be a positive 32-bit integer");
+                return n;
+            };
+            c.progress_source_edges = count("progress_source_edges", sourceEdges);
+            c.progress_dest_edges = count("progress_dest_edges", destEdges);
+        }
         if (!names.insert(c.name).second)
             throw std::runtime_error(context + "duplicate name '" + c.name + "'");
         if (active != "0" && active != "1")

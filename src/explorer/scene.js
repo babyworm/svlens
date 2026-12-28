@@ -62,7 +62,7 @@ $('out').onclick = () => zoomAt(1/1.2);
 $('fit').onclick = fit;
 new ResizeObserver(fit).observe(scene);
 
-function drawNode(n, point, active, focus) {
+function drawNode(n, point, active, focus, compact) {
   const {x,y} = point;
   const tint = domainColor(groupKey(n));
   const badge = nodeKind(n).toUpperCase();
@@ -71,6 +71,14 @@ function drawNode(n, point, active, focus) {
     'aria-label': n.name + ', ' + domain + ', ' + badge});
   activate(g, () => visit({node:n}));
   draw(g, 'title', {}, [n.name, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
+  if (compact) {
+    draw(g,'rect',{class:'nx-shell',y:22,width:W,height:42,rx:6,fill:active?'#1a293b':'#142030',
+      stroke:active?tint:'#384a60','stroke-width':focus?2.6:1.3});
+    draw(g,'text',{x:10,y:39,'font-family':'var(--mono)','font-weight':650,'font-size':14,fill:'#f0f5fc'},
+      shorten(leaf(n.name),21));
+    draw(g,'text',{x:10,y:56,'font-family':'var(--mono)','font-size':13,fill:tint},shorten(domain,22));
+    return;
+  }
   if (focus) draw(g,'rect',{x:-5,y:-5,width:W+10,height:H+10,rx:12,stroke:tint,'stroke-opacity':.3,fill:'none'});
   draw(g,'rect',{class:'nx-shell',width:W,height:H,rx:8,fill:active?'#1a293b':'#142030',
     stroke:active?tint:'#384a60','stroke-width':active?1.8:1.1});
@@ -118,21 +126,24 @@ function drawGraph(state) {
     label.title = key;
     if (cdc && d?.period_ns) add(item,'small',d.period_ns + ' ns');
   }
+  const compact = [...layers.values()].some(column=>column.length > 4);
   const positions = new Map();
   for (const [col,column] of layers) {
+    if (compact && f?.rule==='Port_input') column.sort((a,b)=>(a.domain || '').localeCompare(b.domain || ''));
     // Centre the two selected endpoints on the same track. The rest of
     // each column grows alternately above and below the highlighted path.
     const centre = column.length % 2 === 0 && !column.some(n=>roots.has(n)) ? .5 : 0;
     column.forEach((n,i) => {
       const row = i%2 ? -(i+1)/2 : i/2;
-      positions.set(n,{x:col*pitchX,y:(row+centre)*pitchY});
+      const y = compact ? (i-(column.length-1)/2)*52 : (row+centre)*pitchY;
+      positions.set(n,{x:col*pitchX,y});
     });
   }
   const points = [...positions.values()];
   const xs = points.map(p=>p.x), ys = points.map(p=>p.y);
   let minX = Math.min(...xs)-12, maxX = Math.max(...xs)+W+12;
-  const minY = Math.min(...ys)-8;
-  let maxY = Math.max(...ys)+H+8;
+  const minY = Math.min(...ys)+(compact?18:-8);
+  let maxY = Math.max(...ys)+(compact?68:H+8);
   const markers = new Map();
   function arrow(tint) {
     if (!markers.has(tint)) {
@@ -159,7 +170,7 @@ function drawGraph(state) {
     const dx = to.x-from.x;
     const cross = cdc && e.a.domain && e.b.domain && e.a.domain !== e.b.domain;
     const tint = active ? (f ? color(f) : '#62dfc4') : cross ? '#a695e0' : '#6b829e';
-    const special = isReview(e) || e.kind === 'dependency' || e.raw?.approximate;
+    const special = isReview(e) || e.kind === 'dependency' || approximate(e);
     const dashed = special ? '3 5' : e.kind === 'control' ? '9 4' : '';
     const g = draw(world,'g',{'data-edge':index++,'data-kind':e.kind,
       'data-from':e.kind === 'peer' ? e.raw.source : e.a.name,
@@ -186,9 +197,9 @@ function drawGraph(state) {
     draw(g,'path',{class:'nx-wire',d:path,stroke:tint,'stroke-width':active?2.8:1.8,'stroke-dasharray':dashed,
       'stroke-linejoin':'round',fill:'none','marker-end':arrow(tint)});
     const hit = draw(g,'path',{d:path,'data-hit':'',stroke:'transparent','stroke-width':14,fill:'none','pointer-events':'stroke'});
-    if ((active || cross || e.kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
+    if (!compact && (active || cross || e.kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
       const mid = hit.getPointAtLength(hit.getTotalLength()/2);
-      const txt = e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
+      const txt = approximate(e) ? 'Approximate' : e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
         e.a.width+' → '+e.b.width+' bit' : isReview(e) ? edgeKind(e) : cross ? 'CDC' : edgeKind(e);
       draw(g,'text',{x:mid.x,y:mid.y-11,fill:tint,'text-anchor':'middle','font-size':11.5,
         'font-weight':650,stroke:'#0c131d','stroke-width':5,'paint-order':'stroke'},txt);
@@ -196,7 +207,7 @@ function drawGraph(state) {
   }
   for (const e of links) if (!primary.has(e)) wire(e);
   for (const e of primary) wire(e);
-  for (const [n,p] of positions) drawNode(n,p,roots.has(n),n===state.node);
+  for (const [n,p] of positions) drawNode(n,p,roots.has(n),n===state.node,compact);
   bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   const hint = [positions.size + ' signals', links.size + ' links'];
   if (graph.clipped) hint.push('Partial view · follow a signal for more');
@@ -204,7 +215,7 @@ function drawGraph(state) {
   if ([...links].some(e => e.kind === 'control')) hint.push('Dashed control');
   if ([...links].some(isReview)) hint.push('Dotted report relation');
   if ([...links].some(e => e.kind === 'dependency')) hint.push('Dotted dependency');
-  if ([...links].some(e => e.raw?.approximate)) hint.push('Approximate mapping');
+  if ([...links].some(e => approximate(e))) hint.push('Approximate mapping');
   $('hint').textContent = hint.join('  ·  ');
   fit();
 }

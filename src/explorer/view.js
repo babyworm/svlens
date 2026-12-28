@@ -84,11 +84,31 @@ function inspect(state) {
       for (const [panel,edges,side] of [[ins,n.inputs,'Fan-in'],[outs,n.outputs,'Fan-out']]) {
         add(panel,'h3',side + ' · ' + number(edges.length));
         if (!edges.length) add(panel,'p','No recorded links','nx-muted');
-        pages(panel,edges,e=>{
-          const target = panel===ins ? e.a : e.b;
-          const item = jump(panel,target);
-          add(item,'div',[edgeKind(e), bits(e.raw?.source_bits), target.domain].filter(Boolean).join(' · '),'nx-muted');
-        });
+        if (!edges.length) continue;
+        const other = e => panel === ins ? e.a : e.b;
+        const rows = document.createElement('div');
+        function neighbours(edges) {
+          rows.replaceChildren();
+          pages(rows,edges,e=>{
+            const target = other(e);
+            const item = jump(rows,target);
+            const offsets = [bits(e.raw?.source_bits),bits(e.raw?.dest_bits)].filter(Boolean).join(' → ');
+            add(item,'div',[edgeKind(e), offsets, target.domain].filter(Boolean).join(' · '),'nx-muted');
+          });
+        }
+        if (edges.length > 10) {
+          const filter = add(panel,'input');
+          filter.type = 'search';
+          filter.placeholder = 'Filter ' + side.toLowerCase();
+          filter.setAttribute('aria-label',filter.placeholder);
+          filter.oninput = () => {
+            const q = filter.value.trim().toLowerCase();
+            neighbours(edges.filter(e => other(e).name.toLowerCase().includes(q)));
+            if (!rows.children.length) add(rows,'p','No matches','nx-muted');
+          };
+        }
+        panel.append(rows);
+        neighbours(edges);
       }
     });
     if (n.rows?.length) tab('Findings · '+n.rows.length,()=>pages(box,n.rows,i=>findingButton(box,i)));
@@ -104,7 +124,7 @@ function inspect(state) {
       if (e.flags & 8) add(info,'p','Reconvergent path');
       if (e.raw?.status) add(info,'p',[e.raw.status,e.raw.kind].join(' · '));
       if (e.raw?.route_count) add(info,'p',number(e.raw.route_count)+' bit mappings');
-      if (e.raw?.approximate) add(info,'p','Approximate mapping');
+      if (approximate(e)) add(info,'p','Possible dependency only. Verify the index and selected bits in RTL.');
       if (e.raw?.source_bits || e.raw?.dest_bits)
         add(info,'p','Bit offsets  ' + (bits(e.raw.source_bits)||'?')+' → '+(bits(e.raw.dest_bits)||'?'));
       if (e.raw?.narrowing) add(info,'p','Narrowing at '+e.raw.narrowing.net+' · '+e.raw.narrowing.width+' bits');

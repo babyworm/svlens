@@ -101,6 +101,22 @@ class NetworkExplorer(unittest.TestCase):
             # o_b2 is a copy of i_b, independent of i_a.
             expect(self.scene.locator('[data-node="trace_port_deps.u_mid.o_b2"]')).to_have_count(0)
 
+    def test_dynamic_index_never_appears_as_eight_definite_connections(self):
+        top = "bit_flow_gaps_top"
+        report = self.open_report("conn", top, path=Path(__file__).parent / "sv/bit_flow_gaps.sv")
+        src = top + ".u_bit_source.o_data"
+        self.signal(src)
+        row, *_ = [r for r in report["connections"] if r["source"].startswith(src)]
+        self.assertEqual(row["kind"], "approximate")
+        wires = self.scene.locator(f'[data-from="{row["source"]}"][data-to="{row["dest"]}"]')
+        expect(wires).to_have_count(8)
+        expect(self.page.locator("#nx-hint")).to_contain_text("Approximate")
+        expect(self.inspector).to_contain_text("Approximate")
+        for wire in wires.all():
+            self.assertTrue(wire.locator(".nx-wire").get_attribute("stroke-dasharray"))
+        wires.first.press("Enter")
+        expect(self.inspector).to_contain_text("Approximate mapping")
+
     def test_cdc_follow_both_directions_across_clocks(self):
         self.open_report("cdc", "birch")
         self.finding("VIOLATION-1", "VIOLATION-1")
@@ -134,6 +150,9 @@ class NetworkExplorer(unittest.TestCase):
         self.assertEqual(len(port["path"]), 8)
         self.assertCountEqual(edges.evaluate_all("es => es.map(e => [e.dataset.from, e.dataset.to])"),
                               [[port["source"], dest] for dest in port["path"]])
+        # Wide fanout uses compact rows so the clocks stay legible at the fitted zoom.
+        self.assertGreaterEqual(self.scene.locator('[data-node="birch.meta"] text').last.evaluate(
+            "t => t.getScreenCTM().a * parseFloat(getComputedStyle(t).fontSize)"), 10)
         contract, = [row for row in report["crossings"] if row["rule"] == "Data_delivery"]
         self.finding("Data_delivery", contract["id"])
         edge = self.scene.locator('[data-from="birch.msg"][data-to="birch.result"]')

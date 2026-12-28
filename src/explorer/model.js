@@ -28,7 +28,8 @@ const site = (f, role) => !cdc ? f[role + '_binding'] : {
 const fmtSite = loc => loc?.file ? [loc.file, loc.line, loc.column].filter(Boolean).join(':') : '';
 const bits = range => range ? '[' + range.high + ':' + range.low + ']' : '';
 const isReview = e => ['finding','receiver','origin','driver'].includes(e.kind);
-const edgeKind = e => ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
+const approximate = e => e.raw?.kind === 'approximate';
+const edgeKind = e => approximate(e) ? 'Approximate mapping' : ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
   origin:'Undriven origin', driver:'Driver', data:'FF data', control:'FF control', peer:'Port connection',
   binding:'Port binding', assignment:'Assignment', copy:'Copy'})[e.kind] || e.kind;
 

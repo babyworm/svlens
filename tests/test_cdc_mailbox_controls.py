@@ -185,6 +185,11 @@ class MailboxControls(unittest.TestCase):
                 with self.subTest(mask=mask, model=model):
                     check, _ = self.progress(rtl=rtl, contract=PROGRESS.replace("free", model))
                     self.assertEqual(check["liveness"]["classification"], expected)
+                    live = check["liveness"]
+                    if expected == "starvation":
+                        self.assertEqual(list(live["recovery"]["changed_inputs"]), ["birch.msg[0]"])
+                    else:
+                        self.assertNotIn("recovery", live)
 
     def test_recovery_respects_declared_levels(self):
         rtl = (repaired("birch").replace("src, dst,", "src, dst, grant,")
@@ -233,6 +238,105 @@ class MailboxControls(unittest.TestCase):
                 offer, = [s for s in live["trace"] if s["accept"]]
                 self.assertEqual(offer["sent"][-1], "0")
                 self.assertTrue(offer["inputs"]["birch.allow"])
+
+    def test_recovery_branches_from_the_repeated_state(self):
+        for model in ("free", "periodic"):
+            with self.subTest(model=model):
+                rows, md = self.report("birch", rtl=repaired("birch_starve"),
+                                       contract=PROGRESS.replace("free", model))
+                live, = [r["progress_check"]["liveness"] for r in rows if r["rule"] == "Data_progress"]
+                loop = live["trace"][live["loop_start"]:]
+                recovery = live["recovery"]
+                trace = recovery["trace"]
+                self.assertEqual(len(trace), 1 + next(i for i, step in enumerate(loop) if step["edge"] == "D"))
+                self.assertEqual(trace[:-1], loop[:len(trace) - 1])
+                self.assertEqual(recovery["changed_inputs"], {"birch.msg[0]": 1})
+                before, after = loop[len(trace) - 1], trace[-1]
+                self.assertEqual(after["inputs"], {**before["inputs"], "birch.msg[0]": 1})
+                self.assertEqual((after["edge"], after["take"]), ("D", True))
+                self.assertEqual(after["expected"], before["expected"])
+                self.assertEqual(after["received"], before["expected"])
+                self.assertIn("birch.msg[0]", md)
+
+    def test_recovery_does_not_claim_a_correct_capture(self):
+        rtl = repaired("birch_starve").replace("result <= payload;", "result <= ~payload;")
+        check, safety = self.progress(rtl=rtl)
+        last = check["liveness"]["recovery"]["trace"][-1]
+        self.assertTrue(last["take"])
+        self.assertNotEqual(last["expected"], last["received"])
+        self.assertEqual(safety["failure"], "mismatch")
+
+    def test_recovery_matches_receiver_variants(self):
+        cases = json.loads((BENCH / "progress/recovery.json").read_text())["cases"]
+        self.assertEqual(len(cases), 12)
+        for case in cases:
+            name, model = case["design"], case["clock_model"]
+            with self.subTest(name=name, model=model):
+                check, _ = self.progress(contract=PROGRESS.replace("free", model), rtl=repaired(name))
+                live = check["liveness"]
+                self.assertEqual(live["classification"], case["status"])
+                if case["status"] == "eventual":
+                    self.assertNotIn("recovery", live)
+                    continue
+                loop = live["trace"][live["loop_start"]:]
+                recovery = live["recovery"]
+                path = recovery["trace"]
+                edges = "".join(s["edge"] for s in path)
+                self.assertEqual(path[-1]["edge"], "D")
+                self.assertEqual([s["take"] for s in path], [False] * (len(path) - 1) + [True])
+                self.assertTrue(all(s["inputs"]["birch.allow"] == 1 for s in path))
+                self.assertTrue(all(s["expected"] == loop[0]["expected"] for s in path))
+                if model == "periodic":
+                    self.assertEqual(edges, "".join(loop[i % len(loop)]["edge"] for i in range(len(path))))
+                if name == "birch_registered":
+                    self.assertNotIn("changed_inputs", recovery)
+                    self.assertEqual(edges.count("D"), 2)
+                    self.assertEqual(path[edges.index("D")]["inputs"]["birch.msg[0]"], 1)
+                elif name == "birch_order":
+                    self.assertNotIn("changed_inputs", recovery)
+                    self.assertNotEqual(edges, "".join(s["edge"] for s in loop[:len(path)]))
+                else:
+                    changes = {"birch.msg[0]": int(name != "birch_invert")}
+                    if name == "birch_joint":
+                        changes["birch.msg[1]"] = 1
+                    self.assertEqual(recovery["changed_inputs"], changes)
+                    self.assertEqual(path[:-1], loop[:len(path) - 1])
+                    self.assertEqual(path[-1]["inputs"], {**loop[len(path) - 1]["inputs"], **changes})
+
+    def test_recovery_cannot_change_a_case_constraint(self):
+        rtl = (repaired("birch_starve").replace("src, dst,", "src, dst, grant,")
+               .replace("allow && msg[0]", "allow && (grant || msg[0])"))
+        check, _ = self.progress(rtl=rtl, sgdc=LOCAL + "set_case_analysis -name grant -value 0\n")
+        recovery = check["liveness"]["recovery"]
+        self.assertEqual(recovery["changed_inputs"], {"birch.msg[0]": 1})
+        self.assertTrue(all(s["inputs"]["birch.grant"] == 0 for s in recovery["trace"]))
+
+    def test_minimum_recovery_change_for_every_live_guard(self):
+        def index(step):
+            inputs = step["inputs"]
+            return 4 * inputs["birch.offer"] + 2 * inputs["birch.msg[1]"] + inputs["birch.msg[0]"]
+
+        for mask in range(256):
+            rtl = repaired(f"birch_live{mask:03d}")
+            enabled = [value for value in range(8) if mask & (1 << value)]
+            for model in ("free", "periodic"):
+                with self.subTest(mask=mask, model=model):
+                    check, _ = self.progress(rtl=rtl, contract=PROGRESS.replace("free", model))
+                    live = check["liveness"]
+                    if mask in (0, 255):
+                        self.assertEqual(live["classification"], "blocked" if mask == 0 else "eventual")
+                        continue
+                    self.assertEqual(live["classification"], "starvation")
+                    loop = live["trace"][live["loop_start"]:]
+                    first = next(i for i, step in enumerate(loop) if step["edge"] == "D")
+                    path = live["recovery"]["trace"]
+                    self.assertEqual(path[:-1], loop[:first])
+                    before, after = index(loop[first]), index(path[-1])
+                    self.assertNotIn(before, enabled)
+                    self.assertIn(after, enabled)
+                    minimum = min((value ^ before).bit_count() for value in enabled)
+                    self.assertEqual((before ^ after).bit_count(), minimum)
+                    self.assertEqual(len(live["recovery"]["changed_inputs"]), minimum)
 
     def test_liveness_search_covers_more_than_the_first_miss(self):
         # Any offer misses this deadline. Only a later acceptance can enter the trap.

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <map>
+#include <unordered_map>
 
 namespace sv_cdccheck {
 namespace {
@@ -316,6 +317,38 @@ class DeliverySearch {
         return rings;
     }
 
+    Fn eval(Fn f, const Functions& state) const {
+        while (f > True)
+            f = state[bdd_.level(f)] ? bdd_.high(f) : bdd_.low(f);
+        return f;
+    }
+
+    DeliveryCheck::Step sample(const Functions& state) const {
+        auto word = [&](const Functions& value) {
+            std::string bits;
+            for (auto it = value.rbegin(); it != value.rend(); ++it)
+                bits += eval(*it, state) ? '1' : '0';
+            return bits;
+        };
+        DeliveryCheck::Step step;
+        step.edge = eval(sourceTurn_, state) ? 'S' : 'D';
+        step.accept = eval(accept_, state);
+        step.take = eval(take_, state);
+        step.sent = word(sent_);
+        step.received = word(received_);
+        if (eval(pending_, state))
+            step.expected = word(expected_);
+        for (const auto& [name, value] : inputs_)
+            step.inputs[name] = eval(value, state);
+        return step;
+    }
+
+    void advance(Functions& state, Functions& scratch) const {
+        for (size_t k = 0; k < state.size(); ++k)
+            scratch[k] = inputsToDrop_[k] ? False : eval(next_[k], state);
+        state.swap(scratch);
+    }
+
     void follow(Functions& state, std::vector<DeliveryCheck::Step>& trace, const Functions& rings, Fn event,
                 Fn guard = True) {
         auto pick = [&](Fn target) {
@@ -328,18 +361,7 @@ class DeliverySearch {
             state.resize(next_.size(), False);
             pick(bdd_.both(start_, rings.back()));
         }
-        auto eval = [&](Fn f) {
-            while (f > True)
-                f = state[bdd_.level(f)] ? bdd_.high(f) : bdd_.low(f);
-            return f;
-        };
-        auto word = [&](const Functions& value) {
-            std::string bits;
-            for (auto it = value.rbegin(); it != value.rend(); ++it)
-                bits += eval(*it) ? '1' : '0';
-            return bits;
-        };
-        const auto first = std::ranges::find_if(rings, [&](Fn ring) { return eval(ring) == True; });
+        const auto first = std::ranges::find_if(rings, [&](Fn ring) { return eval(ring, state) == True; });
         if (first == rings.end())
             throw GiveUp{"The delivery trace cannot reach the next event."};
         for (size_t i = size_t(first - rings.begin()) + 1; i; --i) {
@@ -351,20 +373,71 @@ class DeliverySearch {
                 if (inputsToDrop_[k])
                     fixed[k] = None;
             pick(bdd_.compose(goal, fixed));
-            auto& step = trace.emplace_back();
-            step.edge = eval(sourceTurn_) ? 'S' : 'D';
-            step.accept = eval(accept_);
-            step.take = eval(take_);
-            step.sent = word(sent_);
-            step.received = word(received_);
-            if (eval(pending_))
-                step.expected = word(expected_);
-            for (const auto& [name, value] : inputs_)
-                step.inputs[name] = eval(value);
-            for (size_t k = 0; k < fixed.size(); ++k)
-                fixed[k] = inputsToDrop_[k] ? False : eval(next_[k]);
-            state.swap(fixed);
+            trace.push_back(sample(state));
+            advance(state, fixed);
         }
+    }
+
+    // Minimize bit flips from a concrete input sample. A shortest BDD
+    // cube minimizes the number of decisions, which can favor more flips.
+    void closestInputs(Fn target, Functions& state) {
+        std::unordered_map<Fn, size_t> memo;
+        const auto cost = [&](auto&& self, Fn f) -> size_t {
+            if (f <= True)
+                return f == True ? 0 : state.size() + 1;
+            if (const auto it = memo.find(f); it != memo.end())
+                return it->second;
+            effort_.spend(1);
+            const bool bit = state[bdd_.level(f)];
+            const auto best = std::min(self(self, bdd_.low(f)) + bit, self(self, bdd_.high(f)) + !bit);
+            memo.emplace(f, best);
+            return best;
+        };
+        while (target > True) {
+            const auto k = bdd_.level(target);
+            const auto same = state[k] ? bdd_.high(target) : bdd_.low(target);
+            const auto other = state[k] ? bdd_.low(target) : bdd_.high(target);
+            const bool flip = cost(cost, other) + 1 < cost(cost, same);
+            state[k] ^= flip;
+            target = flip ? other : same;
+        }
+    }
+
+    DeliveryCheck::Recovery recover(const DeliveryCheck::Liveness& live, Functions state, const Functions& toTake,
+                                    Fn taken) {
+        DeliveryCheck::Recovery result;
+        Functions scratch(state.size());
+        const auto first = live.trace.begin() + *live.loop_start;
+        for (auto it = first; it != live.trace.end(); ++it) {
+            if (report_.clock_model == "free")
+                state[bdd_.level(sourceTurn_)] = it->edge == 'S';
+            for (const auto& [path, input] : inputs_)
+                if (input > True)
+                    state[bdd_.level(input)] = it->inputs.at(path);
+            // Freeze the clock and the entire history up to this D. Only
+            // unfixed primary inputs may differ from the waiting sample.
+            if (it->edge == 'D' && eval(toTake.front(), state)) {
+                scratch = state;
+                for (const auto& [path, input] : inputs_)
+                    if (input > True)
+                        scratch[bdd_.level(input)] = None;
+                const Fn target = bdd_.compose(taken, scratch);
+                if (target == False)
+                    throw GiveUp{"Could not reproduce a permitted take at the selected edge."};
+                closestInputs(target, state);
+                result.trace.assign(first, it);
+                result.trace.push_back(sample(state));
+                for (const auto& [path, bit] : result.trace.back().inputs)
+                    if (it->inputs.at(path) != bit)
+                        result.changed_inputs.emplace(path, bit);
+                return result;
+            }
+            advance(state, scratch);
+        }
+        // One full loop restored the entry state. A registered control can
+        // need an earlier input change, or free clocks a different order.
+        follow(state, result.trace, toTake, taken, waiting_);
+        return result;
     }
 
     void witness(const Functions& rings) {
@@ -410,8 +483,8 @@ public:
         };
         // Only complement a converged set. Every pending state outside it
         // has no possible take while permission stays high.
-        const Fn possible = reach(taken, waiting_).back();
-        const Fn blocked = enter(bdd_.both(pending_, possible ^ 1));
+        const auto toTake = reach(taken, waiting_);
+        const Fn blocked = enter(bdd_.both(pending_, toTake.back() ^ 1));
         if (const auto prefix = reach(blocked); !prefix.empty()) {
             DeliveryCheck::Liveness result{
                 .status = "violated",
@@ -456,6 +529,11 @@ public:
                 const auto [it, fresh] = visited.emplace(state, result.trace.size());
                 if (!fresh) {
                     result.loop_start = it->second;
+                    try {
+                        result.recovery = recover(result, state, toTake, taken);
+                    } catch (const GiveUp& e) {
+                        result.recovery.emplace().reason = e.reason;
+                    }
                     return result;
                 }
                 follow(state, result.trace, toSource, source, waiting_);

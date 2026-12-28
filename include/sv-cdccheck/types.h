@@ -618,10 +618,16 @@ struct DeliveryCheck {
         bool accept, take;
         std::string sent, expected, received;
     };
+    struct Recovery {
+        std::vector<Step> trace;                    // branch from the state immediately before loop_start
+        std::map<std::string, bool> changed_inputs; // only for a change on the final edge alone
+        std::string reason;
+    };
     struct Liveness {
         std::string status = "unproven", classification, reason;
         std::vector<Step> trace;
         std::optional<size_t> loop_start; // zero-based first event of the repeatable suffix
+        std::optional<Recovery> recovery;
     };
     std::optional<Liveness> liveness;
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;

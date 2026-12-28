@@ -1817,6 +1817,30 @@ reconstruction preserves the deadline verdict and its original witness.
 An inconclusive or unsupported deadline has no `liveness` object.
 See the [two-clock examples and independent checks](../../bench/agent_review/progress/LIVENESS.md).
 
+##### Replaying a recovery
+
+For `starvation`, `progress_check.liveness.recovery` shows one way out of
+the reported loop. Replay `liveness.trace` up to but excluding `loop_start`,
+then zero or more whole loops, then `recovery.trace`. The recovery starts
+from the same register values, pending word and clock phase. Permission
+stays high through the final destination edge, where `take` is true.
+
+* When `changed_inputs` is present, the checker found a destination edge
+  where changing only that event's inputs enables a take. All previous
+  events in this iteration match the loop. The map gives the new 0 or 1
+  value for each changed primary bit. Apply them together. The checker
+  minimizes the number of changed bits at the **first** such edge. Other
+  assignments may work, including on later edges.
+* Otherwise, a nonempty trace is a shortest permitted path to a take
+  from the loop boundary. Earlier inputs can change. Under free clocks,
+  the edge order can also change. Periodic clocks retain their schedule.
+* An empty trace with a `reason` means recovery reconstruction stopped.
+  The starvation result and original loop remain available.
+
+Check the final `expected` and `received` values and review `Data_delivery`.
+A take alone cannot certify data integrity or the next acceptance.
+See [reproducible examples](../../bench/agent_review/progress/RECOVERY.md).
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

@@ -1084,6 +1084,26 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << ". " << mdEscape(live->reason) << "\n";
                 if (live->loop_start)
                     out << "- Repeat the separate liveness trace from step " << *live->loop_start + 1 << ".\n";
+                if (const auto& exit = live->recovery) {
+                    if (exit->trace.empty()) {
+                        out << "- Recovery trace unavailable. " << mdEscape(exit->reason) << "\n";
+                    } else {
+                        out << "- From the start of the loop, recovery reaches a take on edge " << exit->trace.size()
+                            << " (D).";
+                        if (!exit->changed_inputs.empty()) {
+                            out << " Replay the same edges and change only the final sample to";
+                            for (const auto& [path, bit] : exit->changed_inputs)
+                                out << " " << mdEscape(path) << "=" << int(bit);
+                            out << ".";
+                        } else {
+                            out << " Replay the separate recovery trace in the JSON report.";
+                        }
+                        const auto& last = exit->trace.back();
+                        if (last.expected != last.received)
+                            out << " Expected " << last.expected << ", received " << last.received << ".";
+                        out << "\n";
+                    }
+                }
             }
             if (!d->failure.empty() && !d->trace.empty()) {
                 const auto& last = d->trace.back();
@@ -1830,23 +1850,29 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                 out << ", \"failure\": " << quote(d->failure);
             out << ", \"reason\": " << quote(d->reason);
             list("assumptions", d->assumptions);
+            const auto writeInputs = [&](const auto& inputs) {
+                out << "{";
+                bool comma = false;
+                for (const auto& [path, high] : inputs) {
+                    out << (comma ? ", " : "") << quote(path) << ": " << int(high);
+                    comma = true;
+                }
+                out << "}";
+            };
             const auto writeTrace = [&](const std::vector<DeliveryCheck::Step>& steps) {
-                out << ", \"trace\": [";
+                out << "\"trace\": [";
                 for (size_t j = 0; j < steps.size(); ++j) {
                     const auto& step = steps[j];
-                    out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": {";
-                    bool comma = false;
-                    for (const auto& [path, high] : step.inputs) {
-                        out << (comma ? ", " : "") << quote(path) << ": " << int(high);
-                        comma = true;
-                    }
-                    out << "}, \"accept\": " << (step.accept ? "true" : "false")
+                    out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": ";
+                    writeInputs(step.inputs);
+                    out << ", \"accept\": " << (step.accept ? "true" : "false")
                         << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
                         << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received)
                         << "}";
                 }
                 out << "]";
             };
+            out << ", ";
             writeTrace(d->trace);
             if (const auto& live = d->liveness) {
                 out << ", \"liveness\": {\"status\": " << quote(live->status)
@@ -1855,7 +1881,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     out << ", \"classification\": " << quote(live->classification);
                 if (live->loop_start)
                     out << ", \"loop_start\": " << *live->loop_start;
+                out << ", ";
                 writeTrace(live->trace);
+                if (const auto& exit = live->recovery) {
+                    out << ", \"recovery\": {";
+                    if (!exit->reason.empty())
+                        out << "\"reason\": " << quote(exit->reason) << ", ";
+                    if (!exit->changed_inputs.empty()) {
+                        out << "\"changed_inputs\": ";
+                        writeInputs(exit->changed_inputs);
+                        out << ", ";
+                    }
+                    writeTrace(exit->trace);
+                    out << "}";
+                }
                 out << "}";
             }
             out << "}";

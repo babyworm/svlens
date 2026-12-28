@@ -904,6 +904,9 @@ For a conclusive deadline result, `progress_check.liveness` also reports
 continuous permission with both clocks running. After a miss, inspect the
 separate result for a guaranteed late take, a permanently blocked transfer,
 a repeatable wait with a possible exit, or an inconclusive search.
+For a repeatable wait, [replay the recovery](schema/cdc_report.md#replaying-a-recovery)
+from the loop boundary. When present, `recovery.changed_inputs` identifies
+the bits to change together on the last recovery edge.
 
 ### Data-hold search limits
 
